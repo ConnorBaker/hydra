@@ -1,5 +1,6 @@
 import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
+import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWorkerLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -594,7 +595,13 @@ Within one valid realization registry, request and generation determine owner, s
 Separate realization registries can issue key `(0,0)` to different scopes with identical token and output. Forks can reuse a parent invocation. Applications must justify parent, report and evidence. Replacement attempts may differ. Execution and publication require further observations.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer") (tags := "open-obligation")
+:::theorem "web-shard-allocation-recovery" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, reserved-registration-history, native-registration-transfer") (lean := "Hydra.Web.Jobsets.Sharded.initial_slot, Hydra.Web.Jobsets.Sharded.same_child, Hydra.Web.Jobsets.Sharded.recover_registration")
+The checked chunk number fits the journal key and preserves the existing epoch-zero numbering. Child numbers start at one and retain the full parent invocation. Under one checked range assignment and comparable histories per owner, equal allocated child keys identify the owner, encoded scope, trigger token, original run and chunk index.
+
+With the original registration protected and the promoted lookup faithful to its serving view, a retry recovers the original receipt. Two writable copies of one registry can still issue the same next key to different scopes. Exclusive allocator history and launch correspondence require separate evidence.
+:::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery") (tags := "open-obligation")
 *Open obligation.* Distinguish all accepted triggers reaching one journal. Bind admission, launch and retries to the original allocator, key and authority. Serialize shared allocation. Recover lost replies by allocator and trigger identity.
 
 Fixed writers share a sequence across jobsets. Separate registries need separate journals or disjoint ranges enforced on every route through failover. Key order across ranges need not reflect commit order.

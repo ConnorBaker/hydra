@@ -38,8 +38,13 @@ private def chunkFor (geometry : ShardPlanner.Geometry) (obligation : SQLite.Obl
     if scope geometry chunk == obligation then some chunk else none
   else none
 
-private def producerAttempt (run : DurableReceipt) (chunk : Nat) : Attempt :=
-  ⟨run.attempt.invocation, (chunk + 1).toUInt64⟩
+/-- Child numbers begin at one, leaving zero for the registered parent.
+The checked Iets geometry fits the journal key without any further bound. -/
+def producerAttempt (run : DurableReceipt) (geometry : ShardPlanner.Geometry)
+    (chunk : Fin geometry.count) : Attempt :=
+  let fits : chunk.val + 1 < UInt64.size :=
+    lt_trans (lt_of_le_of_lt chunk.isLt geometry.fitsUInt32) (by decide : UInt32.size < UInt64.size)
+  ⟨run.attempt.invocation, UInt64.ofNatLT (chunk.val + 1) fits⟩
 
 /-- Select a listener only for the exact retained producer and source. -/
 def resolve (live : Option ShardConfig.Plan) (worker : ShardConfig.Worker)
@@ -74,10 +79,10 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
     (identity : JournalBinding.Identity) : IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
   let input := inputFor run plan
-  let some index := geometry.chunks.find? (fun chunk => producerAttempt run chunk.val == identity.producerAttempt)
+  let some index := geometry.chunks.find? (fun chunk => producerAttempt run geometry chunk == identity.producerAttempt)
     | return none
   let some worker := plan.workers[index.val]? | return none
-  let attempt := producerAttempt run index.val
+  let attempt := producerAttempt run geometry index
   let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
   let some current := resolve live worker identity attempt origin.binding | return none
   let moved := current.host != worker.host || current.port != worker.port
@@ -154,7 +159,7 @@ private def provision (service : IetsRun.Service Grpc.Start.Error) (run : Durabl
   geometry.chunks.mapM fun chunk => do
     let obligation := scope geometry chunk
     let some worker := plan.workers[chunk.val]? | throw (IO.userError "retained shard placement is incomplete")
-    let supplied : IetsRun.Worker := ⟨worker.authority, producerAttempt run chunk.val, worker.originStore, worker.profile⟩
+    let supplied : IetsRun.Worker := ⟨worker.authority, producerAttempt run geometry chunk, worker.originStore, worker.profile⟩
     match ← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied with
     | .recorded (.assigned assignment) | .replayed (.assigned assignment) => pure assignment
     | _ => throw (IO.userError "the retained shard assignment could not be confirmed")

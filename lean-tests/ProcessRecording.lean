@@ -3,7 +3,8 @@ import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ReservedSQLite
 import HydraEvaluation.PhaseTelemetry
-import HydraForecast.RecordingForecast
+import HydraForecast.RecordingForecast.Coverage
+import HydraMetering.ProfileCharge
 import Std.Time
 
 /-! Linux fixture. Two logical worker roles evaluate the same expression
@@ -97,25 +98,97 @@ private def offer (key : Key) (row : Recording) (op : String) (start : Nat) : Js
 
 private structure Population where
   pid : UInt32
-  step : IO Unit
+  command : String → String → IO Unit
+
+private def Population.step (pop : Population) : IO Unit :=
+  pop.command "run" "done"
 
 -- Both background processes wait for a command. Run only shell builtins,
 -- so the busy loop remains in the measured process across both readings.
 private def withPopulation (bash : String) (use : Population → IO Unit) : IO Unit := do
   let child ← IO.Process.spawn {
     cmd := bash
-    args := #["-c", "echo ready; while read go; do for ((i=0;i<100000;i++)); do :; done; echo done; done"]
+    args := #["-c", r#"
+      work() { for ((i=0;i<100000;i++)); do :; done; }
+      echo ready
+      while read go; do
+        work
+        if [[ $go == split ]]; then
+          echo halfway
+          read gate && [[ $gate == resume ]] || exit 1
+          work
+        fi
+        echo done
+      done"#]
     stdin := .piped
     stdout := .piped }
   try
     check ((← child.stdout.getLine) == "ready\n") "missing population"
-    use ⟨child.pid, do
-      child.stdin.putStrLn "run"
+    use ⟨child.pid, fun command reply => do
+      child.stdin.putStrLn command
       child.stdin.flush
-      check ((← child.stdout.getLine) == "done\n") "background task stopped"⟩
+      check ((← child.stdout.getLine) == reply ++ "\n") "background task stopped"⟩
   finally
     if (← child.tryWait).isNone then child.kill
     discard child.wait
+
+-- The exact sampled interval fills the grid while the same live process
+-- can still accrue CPU. The marker is the initial post-spawn observation.
+private def checkPrefix (pop : Population) (hz : Nat) : IO Unit := do
+  let first ← readProcess pop.pid hz
+  let id := first.incarnation
+  let scope : PhaseProfile.Scope := ⟨"proc-stat", id, .process, none⟩
+  let endpoint ← IO.mkRef (none : Option PhaseSampler.Reading)
+  let initial ← IO.mkRef true
+  let source := Hydra.Evaluator.PhaseTelemetry.source ⟨"fixture", ⟨2, 0⟩, id⟩
+    id "A" "loop" scope .elapsed (do
+      if ← initial.modifyGet (fun b => (b, false)) then return some first
+      let last ← readProcess pop.pid hz
+      endpoint.set (some last)
+      return some last)
+  let some row ← collectFrom source .postSpawn first.clockUsec 1 (pop.command "split" "halfway")
+    | throw (IO.userError "no process recording")
+  let some last ← endpoint.get | throw (IO.userError "missing final reading")
+  let (some start, some stop) := (first.cpuUsec, last.cpuUsec)
+    | throw (IO.userError "no CPU endpoints")
+  let p := row.profile
+  let execution : PhaseProfile.Execution := ⟨"fixture", "2/0", id⟩
+  let width := last.clockUsec - first.clockUsec
+  let used := stop - start
+  check (id == last.incarnation && width > 0 && used > 0 && row.offsetUsec == 0 &&
+    row.stopped == .sampleLimit && p.citation.build == id && p.points.map (·.runningUsec) == #[width] &&
+    p.cpuFor scope .elapsed execution .evaluation "A" "loop" == some used)
+    "sampled segment lost its identity, elapsed span or CPU increment"
+  let cut := p.citation.recordedAtMs
+  let offer : Hydra.Scheduler.RecordingForecast.Offer :=
+    ⟨"2/0", "a", 0, ⟨"A", "loop", .evaluation, p.citation, execution, .postSpawn, 0⟩⟩
+  let replay := fun slot => do
+    let grid : Grid := ⟨cut, slot, 1,
+      #[⟨"A", .cpuMilli, 10000, #[some 0], some ⟨.process, none⟩⟩], some .elapsed⟩
+    let feed ← IO.ofExcept (Hydra.Scheduler.RecordingForecast.project
+      { history := "live", grid, recordings := #[], cutMs := cut, offers := #[offer] } #[row] cut)
+    let #[matched] := feed.alignment | throw (IO.userError "selection failed")
+    check (matched.stopped == .sampleLimit && matched.observedEndUsec == width &&
+      matched.alignedUsec == 0) "wrong measured span"
+    return feed
+  let exact ← replay width
+  let rate := (used * 1000 + width - 1) / width
+  check ((exact.checkCoverage .complete).isOk && exact.report.issues.isEmpty &&
+    exact.report.offers.map (·.charges) == #[#[rate]]) "wrong projected CPU rate"
+  let wider ← replay (width + 1)
+  let .error .noCommon := wider.checkCoverage .complete
+    | throw (IO.userError "unsupported microsecond extended coverage")
+  check (wider.report.offers.isEmpty && wider.report.issues.any fun issue =>
+    issue.request == some offer.request && issue.alternative == some offer.alternative &&
+      issue.dimension == some (name "A" .cpuMilli 0)) "missing coverage diagnostics"
+  -- Continue this same command after the sample limit, without a new assignment.
+  pop.command "resume" "done"
+  let later ← readProcess pop.pid hz
+  let some finish := later.cpuUsec | throw (IO.userError "lost CPU after sample limit")
+  check (later.incarnation == id && later.clockUsec > last.clockUsec && finish > stop &&
+    p.cpuFor scope .elapsed execution .evaluation "A" "loop" != some (finish - start))
+    "expected more CPU on the same process after the measured prefix"
+  IO.println s!"{id} CPU {start}→{stop}→{finish} us, {width} us complete at {rate} milli, +1 us noCommon"
 
 deriving instance Lean.ToJson for PhaseSampler.Reading
 
@@ -214,6 +287,7 @@ private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (dire
   for file in files, row in #[a, b] do IO.FS.writeFile file (toJson row).compress
   IO.println (toJson #[a, b]).compress
   withPopulation bash fun left => withPopulation bash fun right => do
+    checkPrefix left hz
     let measure (busy : Population) := do
       let firstA ← readProcess left.pid hz
       let firstB ← readProcess right.pid hz

@@ -99,7 +99,7 @@ Interpret ordinary recoverable resolution on exact decoded rows from a reachable
 A superseded grant for the same worker is stale even after the winning request commits. A projected store with an inconsistent assignment can disagree with the abstract guard. Reachability rules that case out. Actual SQL execution, encoding and durability remain obligations of the adapters.
 :::
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract, recoverable-resolution-rows") (tags := "open-obligation")
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows") (tags := "open-obligation")
 *Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
 :::
 

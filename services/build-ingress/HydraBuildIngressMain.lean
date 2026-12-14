@@ -427,6 +427,353 @@ theorem accepted_result {input : ByteArray} {reply : Grpc.CallResult} {result : 
     exact ⟨encoded, id, build, decoded, invoked⟩
   · cases accepted
 
+namespace Observe
+
+private abbrev Bytes := List UInt8
+
+private def blob (tag : Nat) (value : ByteArray) : Bytes :=
+  Varint.digits ((tag <<< 3) + 2).toUInt64 ++ (Varint.digits value.size.toUInt64 ++ value.data.toList)
+
+private def scalar (tag value : UInt64) : Bytes :=
+  Varint.digits tag ++ Varint.digits value
+
+private theorem bytes_field (acc : ByteArray) (n : Nat) (b : ByteArray) :
+    (encodeBytes acc n b).data.toList = acc.data.toList ++ blob n b := by
+  simp only [encodeBytes, encodeKey, Bytes.Pool.pushBytes, ByteArray.data_append,
+    Array.toList_append, Varint.encoded, WireType.toNat, blob, List.append_assoc]
+
+private theorem uint_field (acc : ByteArray) (n : Nat) (v : UInt64) :
+    (number acc n v).data.toList = acc.data.toList ++ scalar (n <<< 3).toUInt64 v := by
+  simp only [number, encodeKey, Varint.encoded, WireType.toNat, Nat.add_zero, scalar, List.append_assoc]
+
+private def takeBlob (tag : Nat) (bytes : Bytes) : Option (ByteArray × Bytes) := do
+  let (t, bytes) ← Varint.read bytes
+  guard (t = ((tag <<< 3) + 2).toUInt64)
+  let (size, bytes) ← Varint.read bytes
+  let field := bytes.take size.toNat
+  guard (field.length = size.toNat)
+  return (⟨field.toArray⟩, bytes.drop size.toNat)
+
+private def takeScalar (tag : UInt64) (bytes : Bytes) : Option (UInt64 × Bytes) := do
+  let (t, bytes) ← Varint.read bytes
+  guard (t = tag)
+  Varint.read bytes
+
+private theorem blob_read {tag : Nat} {b : ByteArray} {rest : Bytes}
+    (fits : b.size < 2^64) :
+    takeBlob tag (blob tag b ++ rest) = some (b, rest) := by
+  have same : b.size.toUInt64.toNat = b.size := Nat.mod_eq_of_lt fits
+  simp [takeBlob, blob, Varint.read_digits, guard, same]
+
+private theorem blob_end {tag : Nat} {b : ByteArray} (fits : b.size < 2^64) :
+    takeBlob tag (blob tag b) = some (b, []) := by
+  simpa only [List.append_nil] using blob_read (tag := tag) (rest := []) fits
+
+private theorem scalar_read (tag value : UInt64) (rest : Bytes) :
+    takeScalar tag (scalar tag value ++ rest) = some (value, rest) := by
+  simp [takeScalar, scalar, Varint.read_digits, guard]
+
+private theorem scalar_end (tag value : UInt64) :
+    takeScalar tag (scalar tag value) = some (value, []) := by
+  simpa only [List.append_nil] using scalar_read tag value []
+
+private def key? (bytes : ByteArray) : Option Key := do
+  let (request, tail) ← takeScalar 8 bytes.data.toList
+  let (generation, []) ← takeScalar 16 tail | none
+  return ⟨request, generation⟩
+
+private theorem key_read (key : Key) : key? (keyBytes key) = some key := by
+  change key? (number (number ByteArray.empty 1 key.request) 2 key.generation) = _
+  unfold key?
+  rw [uint_field, uint_field]
+  change (do
+    let (request, tail) ← takeScalar 8 (scalar 8 key.request ++ scalar 16 key.generation)
+    let (generation, []) ← takeScalar 16 tail | none
+    return (⟨request, generation⟩ : Key)) = _
+  simp [scalar_read, scalar_end]
+
+private theorem string_field (acc : ByteArray) (n : Nat) (s : String) :
+    (encodeString acc n s).data.toList = acc.data.toList ++ blob n s.toUTF8 :=
+  bytes_field _ _ _
+
+private def takeText (tag : Nat) (bytes : Bytes) : Option (String × Bytes) := do
+  let (value, rest) ← takeBlob tag bytes
+  return (← String.fromUTF8? value, rest)
+
+private theorem text_read {tag : Nat} {s : String} {rest : Bytes}
+    (fits : s.toUTF8.size < 2^64) :
+    takeText tag (blob tag s.toUTF8 ++ rest) = some (s, rest) := by
+  unfold takeText
+  rw [blob_read fits]
+  simp [String.fromUTF8?, String.fromUTF8, s.isValidUTF8]
+
+private theorem text_end {tag : Nat} {s : String} (fits : s.toUTF8.size < 2^64) :
+    takeText tag (blob tag s.toUTF8) = some (s, []) := by
+  simpa only [List.append_nil] using text_read (tag := tag) (rest := []) fits
+
+private def build? (bytes : ByteArray) : Option Build := do
+  let (source, bs) ← takeText 1 bytes.data.toList
+  let (digest, bs) ← takeBlob 2 bs
+  let (store, bs) ← takeText 3 bs
+  let (drv, bs) ← takeText 4 bs
+  let (output, bs) ← takeText 5 bs
+  let (path, bs) := match takeText 6 bs with
+    | some (path, rest) => (some path, rest)
+    | none => (none, bs)
+  let (policy, []) ← takeText 7 bs | none
+  return ⟨source, Hydra.Hex.encode digest, store, drv, output, path, policy, none⟩
+
+private theorem no_path (policy : String) :
+    takeText 6 (blob 7 policy.toUTF8) = none := by
+  simp only [takeText, takeBlob, blob, Varint.read_digits, Option.bind_eq_bind, Option.bind, guard]
+  rfl
+
+/-- Only the local build shape survives encoding. Normalize the digest
+via the same byte sequence used by the service. -/
+def Local (build : Build) : Prop :=
+  build.destination = none ∧ ∃ digest, Hydra.Hex.decode build.inputManifestSha256 = some digest ∧
+    Hydra.Hex.encode digest = build.inputManifestSha256
+
+private theorem build_read {build : Build} {bytes : ByteArray}
+    (localBuild : Local build) (encoded : buildBytes build a = .ok bytes b)
+    (fits : bytes.size < 2^64) : build? bytes = some build := by
+  obtain ⟨dest, digest, parsed, canonical⟩ := localBuild
+  unfold buildBytes at encoded
+  rw [parsed] at encoded
+  cases encoded
+  have size := fits
+  rw [← ByteArray.size_data, ← Array.length_toList] at size
+  cases present : build.expectedPath <;>
+    simp only [present, Option.elim_none, Option.elim_some, string_field, bytes_field,
+      ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc] at size <;>
+    simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at size <;>
+    simp (disch := omega) only [build?, Option.elim_none, Option.elim_some,
+      string_field, bytes_field, ByteArray.data_empty, Array.toList_empty, List.nil_append,
+      List.append_assoc, text_read, blob_read, text_end, no_path, Option.bind_eq_bind,
+      Option.bind, pure, canonical] <;>
+    exact congrArg₂ (fun path dst => some { build with expectedPath := path, destination := dst })
+      present.symm dest.symm
+
+private def grant? (bytes : ByteArray) : Option Grant := do
+  let (operation, bs) ← takeScalar 8 bytes.data.toList
+  let (assignment, bs) ← takeText 2 bs
+  let (held, []) ← takeScalar 24 bs | none
+  let n ← assignment.toNat?
+  guard (toString n = assignment ∧ held ≤ 1)
+  return ⟨operation, n, held == 1⟩
+
+private def grantBytes (g : Grant) : ByteArray :=
+  encodeBool (encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment))
+    3 g.chargeHeld
+
+private theorem grant_read (g : Grant) (fits : (grantBytes g).size < 2^64) :
+    grant? (grantBytes g) = some g := by
+  have fields : (grantBytes g).data.toList =
+      scalar 8 g.operation ++ (blob 2 (toString g.assignment).toUTF8 ++
+        scalar 24 (if g.chargeHeld then 1 else 0)) := by
+    unfold grantBytes encodeBool encodeUInt32
+    change (number _ 3 _).data.toList = _
+    rw [uint_field, string_field, uint_field]
+    simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc]
+    cases g.chargeHeld <;> rfl
+  rw [← ByteArray.size_data, ← Array.length_toList, fields] at fits
+  simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at fits
+  have short : (toString g.assignment).toUTF8.size < 2^64 := by omega
+  unfold grant?
+  rw [fields]
+  simp only [scalar_read, text_read short, scalar_end, Option.bind_eq_bind, Option.bind]
+  simp only [Nat.toString_eq_repr, Nat.toNat?_repr, guard, pure]
+  cases g with
+  | mk op n held => cases held <;> rfl
+
+private def decision? : UInt64 → Option Hydra.Completion.Observation
+  | 0 => some .unknown
+  | 1 => some .pending
+  | 2 => some (.terminal .succeeded)
+  | 3 => some (.terminal .failed)
+  | 4 => some (.terminal .cancelled)
+  | _ => none
+
+private theorem decision_read (d : Hydra.Completion.Observation) :
+    decision? (decisionTag d).toUInt64 = some d := by
+  cases d with
+  | terminal outcome => cases outcome <;> rfl
+  | _ => rfl
+
+private def registration? (bytes : ByteArray) : Option Observation := do
+  let (key, bs) ← takeBlob 1 bytes.data.toList
+  let (build, bs) ← takeBlob 2 bs
+  let (tag, bs) ← takeScalar 24 bs
+  let grant ← if bs.isEmpty then some none else do
+    let (data, []) ← takeBlob 4 bs | none
+    pure (some (← grant? data))
+  return .registered (← key? key) (← build? build) (← decision? tag) grant
+
+private def registration (key : Key) (build : ByteArray) (d : Hydra.Completion.Observation)
+    (grant : Option Grant) : ByteArray :=
+  let fields := encodeBytes (encodeBytes ByteArray.empty 1 (keyBytes key)) 2 build
+  let fields := encodeUInt32 fields 3 (decisionTag d)
+  grant.elim fields fun g => encodeBytes fields 4 (grantBytes g)
+
+private theorem registration_read {build : Build} {bytes : ByteArray}
+    (localBuild : Local build) (encoded : buildBytes build a = .ok bytes b)
+    (key : Key) (d : Hydra.Completion.Observation) (grant : Option Grant)
+    (fits : (registration key bytes d grant).size < 2^64) :
+    registration? (registration key bytes d grant) = some (.registered key build d grant) := by
+  have fields : (registration key bytes d grant).data.toList =
+      blob 1 (keyBytes key) ++ (blob 2 bytes ++
+        (scalar 24 (decisionTag d).toUInt64 ++ grant.elim [] (fun g => blob 4 (grantBytes g)))) := by
+    cases grant <;>
+      simp only [registration, Option.elim_none, Option.elim_some, bytes_field,
+        show ∀ acc tag, encodeUInt32 acc 3 tag = number acc 3 tag.toUInt64 from fun _ _ => rfl,
+        uint_field, ByteArray.data_empty, Array.toList_empty, List.nil_append, List.append_assoc,
+        List.append_nil] <;> rfl
+  rw [← ByteArray.size_data, ← Array.length_toList, fields] at fits
+  unfold registration?
+  rw [fields]
+  cases grant <;>
+    simp only [Option.elim_none, Option.elim_some, blob, List.length_append, Array.length_toList,
+      ByteArray.size_data] at fits <;>
+    simp (disch := omega) only [Option.elim_none, Option.elim_some, blob_read, scalar_read,
+      key_read, build_read localBuild encoded, decision_read, Option.bind_eq_bind, Option.bind]
+  · rfl
+  · rename_i g
+    have nonempty : (blob 4 (grantBytes g)).isEmpty = false := by
+      unfold blob
+      rw [digit _ (by decide)]
+      rfl
+    simp (disch := omega) [nonempty, blob_end, grant_read]
+
+/-- The native wire omits a delivery destination and sends the manifest
+digest as bytes. This is a representation condition, not an approval check. -/
+def Representable : Observation → Prop
+  | .registered _ build _ _ => Local build
+  | .absent | .keyMismatch => True
+
+private def outcome (rest : Bytes) : Option Observation := do
+  match takeBlob 5 rest with
+  | some (bytes, []) => registration? bytes
+  | _ =>
+    if rest = [18, 0] then return .absent
+    if rest = [50, 0] then return .keyMismatch
+    none
+
+/-- Decode a bounded Observe answer for the exact input bytes. The caller
+retains the query. This reader does not authenticate the server or certify
+that the observed registration matches the caller's saved submission. -/
+def decodeAnswer (limit : Nat) (input payload : ByteArray) : Option Observation := do
+  guard (input.size ≤ maxRequestBytes ∧ payload.size ≤ limit)
+  let (heard, rest) ← takeBlob 1 payload.data.toList
+  guard (heard = input)
+  outcome rest
+
+private theorem echoed {input bytes : ByteArray} {tag limit : Nat}
+    (fits : input.size ≤ maxRequestBytes)
+    (small : (encodeBytes (echo input) tag bytes).size ≤ limit) :
+    decodeAnswer limit input (encodeBytes (echo input) tag bytes) = outcome (blob tag bytes) := by
+  have short : input.size < 2^64 := by unfold maxRequestBytes at fits; omega
+  unfold decodeAnswer
+  simp only [fits, small, and_self, guard, ite_true, pure, Option.bind_eq_bind, Option.bind]
+  unfold echo
+  rw [bytes_field, bytes_field]
+  simp only [ByteArray.data_empty, Array.toList_empty, List.nil_append, blob_read short,
+    ite_true]
+
+private theorem marker (tag : Nat) (other : tag = 2 ∨ tag = 6) :
+    takeBlob 5 (blob tag ByteArray.empty) = none := by
+  simp only [takeBlob, blob, Varint.read_digits, Option.bind_eq_bind, Option.bind, guard]
+  rcases other with rfl | rfl <;> rfl
+
+/-- Recover the exact generated outcome, including both uint64 fields,
+optional expected path, decision, optional grant, operation, unbounded
+decimal assignment and the explicitly present hold flag. -/
+theorem roundtrip {limit : Nat} {input : ByteArray} {result : Observation}
+    (localResult : Representable result)
+    (fits : input.size ≤ maxRequestBytes) (bounded : payload.size ≤ limit) (native : limit < 2^64)
+    (encoded : observation (echo input) result a = .ok payload b) :
+    decodeAnswer limit input payload = some result := by
+  cases result with
+  | absent =>
+    cases encoded
+    rw [echoed fits bounded]
+    unfold outcome
+    rw [marker 2 (.inl rfl)]
+    simp only [blob, digit _ (by decide : ((2 : Nat) <<< 3) + 2 < 128),
+      digit _ (by decide : ByteArray.empty.size < 128)]
+    rfl
+  | keyMismatch =>
+    cases encoded
+    rw [echoed fits bounded]
+    unfold outcome
+    rw [marker 6 (.inr rfl)]
+    simp only [blob, digit _ (by decide : ((6 : Nat) <<< 3) + 2 < 128),
+      digit _ (by decide : ByteArray.empty.size < 128)]
+    rfl
+  | registered key build decision grant =>
+    unfold observation at encoded
+    obtain ⟨bytes, _, built, sent⟩ := Hydra.EST.bind_ok.mp encoded
+    have eq : payload = encodeBytes (echo input) 5 (registration key bytes decision grant) := by
+      cases grant <;> cases sent <;> rfl
+    subst payload
+    rw [echoed fits bounded]
+    have fitsReg : (registration key bytes decision grant).size < 2^64 := by
+      rw [← ByteArray.size_data, ← Array.length_toList, bytes_field] at bounded
+      simp only [blob, List.length_append, Array.length_toList, ByteArray.size_data] at bounded
+      omega
+    unfold outcome
+    rw [blob_end fitsReg]
+    exact registration_read localResult built key decision grant fitsReg
+
+/-- Distinct builds with the same local fields but different destinations
+give identical encoder actions. No decoder can recover both. -/
+theorem destination_erased (input : ByteArray) (key : Key) (build : Build)
+    (path : String) (decision : Hydra.Completion.Observation) (grant : Option Grant) :
+    let localOnly := Observation.registered key { build with destination := none } decision grant
+    let remote := Observation.registered key { build with destination := some path } decision grant
+    localOnly ≠ remote ∧ observation (echo input) localOnly = observation (echo input) remote := by
+  refine ⟨?_, rfl⟩
+  intro eq
+  cases eq
+
+/-- The paired query and exact decoded observation are backed by the
+same application read. The scope check alone cannot authorize a client. -/
+def Returned (scope : Scope) (service : Service) (a mid : World) (limit : Nat)
+    (result : Observation) (input payload : ByteArray) : Prop :=
+  decodeAnswer limit input payload = some result ∧
+    ∃ id expected, decodeRequest query input = .ok (id, expected) ∧
+      Invoked scope service.observe id expected result a mid
+
+/-- Project one paired successful Observe invocation. The representation
+premise concerns this provider's answers. Neither the network pairing nor
+the durability of the registration follows from the echo. -/
+theorem received {input : ByteArray} {limit : Nat} {response : H2.Response}
+    {reply : Grpc.CallResult} {s t : World}
+    (received : unaryResult limit response s = .ok reply t)
+    (sent : messages[0]? = some input)
+    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages
+      reply.message reply.status a b)
+    (good : reply.status.code = .ok)
+    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
+    (supported : ∀ id expected result mid,
+      decodeRequest query input = .ok (id, expected) →
+      Invoked scope service.observe id expected result a mid → Representable result)
+    (old : Hydra.Protocol.AuthorityCall.Value ByteArray ByteArray) :
+    messages = #[input] ∧ ∃ result mid,
+      Returned scope service a mid limit result input reply.message ∧
+      ∃ bytes, Decoded limit response bytes s t ∧
+        Hydra.Protocol.AuthorityCall.Answered (Returned scope service a mid limit result)
+          input old [bytes] reply.message := by
+  obtain ⟨bytes, id, expected, result, mid, rfl, fits, decoded, invoked, encoded⟩ :=
+    observe_ok ran good
+  have same : bytes = input := Option.some.inj sent
+  subst bytes
+  have localResult := supported _ _ _ _ decoded invoked
+  have called : Returned scope service a mid limit result input reply.message :=
+    ⟨roundtrip localResult fits bounded native encoded, id, expected, decoded, invoked⟩
+  exact ⟨rfl, result, mid, called, (unaryResult_answered _ _ _ received good).mpr called⟩
+
+end Observe
+
 end Hydra.Controller.BuildIngress.Native
 
 open Hydra.Controller.BuildIngress.Native

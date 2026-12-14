@@ -91,6 +91,8 @@ The `postgres-evidenced-worker-gateway` VM exercises the {bpref "web-fixed-postg
 
 The `postgres-routed-evidenced-worker-gateway` fixture uses two PostgreSQL guests with physical replication and a surviving SQLite route. During a charged detached build it promotes the standby and fences the former writer. It checks that the surviving authority recovers the original assignment, records exactly one release, and publishes the receiving closure. The check reads the former writer separately to detect stale settlement or publication.
 
+The `postgres-external-evidenced-worker-gateway` fixture moves the route authority to a separate PostgreSQL guest. The worker and original gateway stop before cooperative cutoff. With the former writer offline, the gateway reopens and the replacement worker recovers a joined build while its slot is still charged. The fixture checks the original grants, exact retained result and one release on the successor. After publication and the former writer’s return, both restarted gateways must return the same result. Collection leaves the receiving closure usable.
+
 The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting ambient settings, supervisor and detached reader agree on authenticated service and claim. The reader rejects another pool. Injected systemd and Nix commands check absence of the ambient password and supply checked output for completion and settlement. The managed Nix VM exercises actual processes.
 
 :::table +header
@@ -224,7 +226,7 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
 * * Interrupted download for the next output
   * Receive part of its archive and lose the connection. The receiver has neither the selected path nor its retention record or root. Collect both private stores and check the source and previously retained receiver closure. Retry the same claim, receive the complete archive and verify the closure offline.
 * * Signed cache and two local daemon endpoints
-  * Reject an untrusted cache signature. Cut the trusted compressed response or the selected NAR entering the receiving Unix socket. Retry the same artifact. Check the receiving closure, release the protected source separately and collect it, then recheck and release the receiving root under its own authority. The byte counts describe different stages of the two transfers.
+  * Reject an untrusted cache signature. Cut the trusted compressed response or the selected NAR entering the receiving Unix socket. The two trials use the same root and closure under different worker references. Each retries its own claim, checks the receiving closure, releases and collects the protected source separately, then rechecks and releases the receiving root under its own authority. The byte counts describe different transfer stages.
 * * Another registry on same store after prerequisite archive removal
   * Zero archive bytes. A cold store fails.
 * * Changed dependency metadata or corrupt local bytes
@@ -309,6 +311,8 @@ Two 100-microsecond slots illustrate {bpref "recorded-cpu-slots"}[CPU rates]. Sp
 `ProcessRecording.lean` compares two local Iets roles on Linux with readable procfs. Bash signals readiness and waits for the first sample before handing off. The second sample follows the first result byte. PID and start tick must match. Both evaluations return the same two MiB.
 
 CPU includes launcher time within the interval and all Iets threads, excluding children. Short runs can show zero ticks despite elapsed time exceeding a tick. Hashing a shared four KiB input 32,767 more times after the first known digest exercises tick advancement. Require positive delta and a pipe small enough to keep the writer present.
+
+A gated command on one PID and start tick records a CPU prefix and exactly fills a forecast slot. Extending that slot by one microsecond leaves the selection intact and reports missing coverage. Resuming the same command advances CPU beyond the recorded prefix. Forecast coverage and correctly charged observed CPU can coexist with outstanding physical work.
 
 Two live Bash processes alternate bounded loops. Measure both each turn. Set each advisory limit to historical CPU rate plus measured busy rate minus one milli-thread. Three SQLite trials reuse these limits, Iets histories and a {bpref "metered-recording-cut"}[metered baseline]. Check effect, operation, descriptor and single hard hold.
 
@@ -589,7 +593,7 @@ Linux `WorkerStartup.py` checks configuration before listening. A single daemon 
   * Move the cached builder from the winner to the other store after registration and grant. Reconciliation retains the operation, assignment and charges. The original winner builds and settles. In the pinned fixture its new input registrations grow from 840 to 1,324,008 uncompressed NAR bytes. These counts exclude output and measure store registrations.
 :::
 
-The signed HTTP variant gives each worker its own loopback cache endpoint. Planning fetches metadata only. The granted worker’s endpoint serves 528 compressed archive body bytes with a stable cache and 600,492 after the builder moves. The grant stays the same. The fixture checks completed response bodies and independent destination registrations. Header and transport overhead, client receipt and cross-host traffic require separate evidence.
+The signed HTTP variant gives each worker its own loopback cache endpoint. Planning fetches metadata only. The granted worker’s endpoint serves 528 compressed archive body bytes with a stable cache and 600,492 after the builder moves. Each trial rechecks its original grant before dispatch. The fixture checks completed response bodies and independent destination registrations. Header and transport overhead, client receipt and cross-host traffic require separate evidence.
 
 Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2000 and 4160 bytes for job one, 2120 and 2000 for job two. Check inequalities since sizes vary.
 

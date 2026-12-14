@@ -27,6 +27,8 @@ import HydraStore.NamedReceipt
 import HydraStore.NamedReceipt.Handoff
 import HydraStore.NamedReceipt.Probe
 import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraStoreLaws.NamedReceipt.Guard
+import HydraStoreLaws.NamedReceipt.Receiver
 import HydraStoreLaws.NamedReceipt.Recovery
 import HydraStore.NamedReceipt.Report
 import HydraNix.Nix
@@ -377,6 +379,14 @@ Replacing `a.b` in both job fields by segments `a`, `b` leaves the assembled ord
 
 :::theorem "named-receiver-probe" (parent := "retained-publication-implementation") (uses := "named-receipt-active-retry, saved-receipt-recheck") (lean := "Hydra.Store.NamedReceipt.Handoff.Bound, Hydra.Store.NamedReceipt.Handoff.checkBound, Hydra.Store.NamedReceipt.Receiver.checkReport, Hydra.Store.NamedReceipt.Receiver.probe, Hydra.Store.NamedReceipt.Receiver.probe_returns, Hydra.Store.NamedReceipt.Receiver.openCall")
 A successful probe can request publication only without a supplied reference. Every positive report encodes a local observation honoring any pin. If the reference matches a historical record but the root is missing, observation fails. This failure cannot authorize upload. Failure or refusal proves neither absence nor release.
+:::
+
+:::theorem "named-receiver-observe" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff") (lean := "Hydra.Store.NamedReceipt.Receiver.openCall_observe")
+A provisioned receiver confirming an Observe for a pinned reference checks the exact provisioned order and emits the fresh, recursively captured closure for that reference. An existing saved confirmation still requires this capture. Release and collection can occur after capture and before the caller receives the reply.
+:::
+
+:::theorem "retention-lock-calls" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff, nix-retention-registry") (lean := "Hydra.Store.Retention.Registry.withRetained_guarded, Hydra.Store.Retention.ReleaseAuthority.release_recorded")
+A successful retained handoff acquires the registry lock, checks the exact binding, release marker and roots, runs the callback and unlocks. A release returning true reads or writes its marker and visits the registered names before unlocking. Physical exclusion requires cooperating callers, stable paths and shared access to the same lock file.
 :::
 
 `--serve-named-receiver` binds one order per receiving key before serving. Existing bindings require the corresponding order record. Saving the first confirmation before reply lets a later probe observe the same reference after reply loss.

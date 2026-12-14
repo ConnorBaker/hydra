@@ -168,11 +168,11 @@ The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin fr
 *Open obligation.* Interpret the derivation and output names under the accepted membership’s provenance. Establish one coherent realization of generated derivations and one observation of the artifacts and reference closure at the destination. Justify advertised availability across evaluation, realization and transfer systems.
 :::
 
-:::proof "job-output-to-store" (uses := "compose-output-lookups, generated-output-publication, reference-closure-certificate, nix-cited-publication-bridge, retained-job-transfer, published-output-reads")
+:::proof "job-output-to-store" (uses := "compose-output-lookups, generated-output-publication, reference-closure-certificate, nix-cited-publication-bridge, retained-job-transfer, published-output-reads, named-receipt-handoff")
 *Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[report] to the origin derivation and declared outputs. Apply attributed publication. Check every declared reference during {bpref "retained-job-transfer"}[transfer], bind the {bpref "named-receipt-handoff"}[receipt] to the route and prove every selected name was queried. Apply {bpref "published-output-reads"}[complete reads] with one interpretation and a common receiver observation. Interval guarantees require protection throughout handoff.
 :::
 
-:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-reconciliation-report, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract") (tags := "open-obligation")
+:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-reconciliation-report, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract, named-receiver-observe, retention-lock-calls") (tags := "open-obligation")
 *Open obligation.* Trace every confirmation, including recovery after reply loss, to the authorized assignment and intended receiver.
 
 * *Issuance.* Link the pinned run and accepted job revision to registration and worker histories. Authenticate the original report and separately pinned source reference. Protect the record binding them to the selection and winning grant. A forked restore can reuse identifiers. Distinct assignments can yield identical bytes. The order omits the citation.
@@ -190,7 +190,7 @@ Configured jobset execution
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 
-:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict, displayed-publication-reads")
+:::proof "web-jobset-publication" (uses := "remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict, displayed-publication-reads, reserved-publication-origin, joint-capture-projections, displayed-release-eligibility, guarded-outcome-refinement")
 *Proposed argument.* Recover the original offers and winning journal. Bind trigger, first citation, dispatch, decision and receipt to one request. Verify the citation and decision authority at commit. A first-page seal can cover unread rows.
 
 Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker path]. Check the {bpref "durable-run-verdict"}[displayed selection]. The reserved SQLite gateway checks the winning grants against one receiving capture and compares overlapping {bpref "reserved-publication-origin"}[source reports]. The {bpref "joint-capture-projections"}[projection theorem] derives the per-job deliveries required for {bpref "displayed-release-eligibility"}[release eligibility] when the origin and coverage premises hold. The adapter must establish those premises, including one admitted interpretation per job. Preserve uncertainty after reply loss until the authority answers. With revocation, establish the {bpref "guarded-outcome-refinement"}[order of replacement and resolution].
@@ -301,6 +301,7 @@ htmlSplit := .never
 * *Required.* {bpref "authority-handoff-history"}[Close the writer] and apply its final protected prefix before publishing the successor route. Missing closure or cutoff leaves handoff pending.
 * *Tested.* {ref "routed-realization-deployment"}[Routed PostgreSQL] uses an independent SQLite route ledger. One direct promotion preserves a consumed claim through successor settlement of a live builder.
 * *Evidenced handoff.* `postgres-routed-evidenced-worker-gateway` exercises physical promotion and fencing during a charged build. The successor recovers the original occurrence, settles the slot once, and publishes the exact retained result. The test keeps the route authority, worker boundary and receiving store. The general {bpref "replicated-web-jobset-publication"}[publication correspondence] remains open.
+* *External route.* `postgres-external-evidenced-worker-gateway` keeps a separate PostgreSQL route authority online. After cooperative cutoff, the former writer host stops while work is still charged. A replacement worker and both gateways recover the same past run and published closure. The fixture exercises the gateway API with one jobset.
 
 ## Fenced topology across authority loss
 

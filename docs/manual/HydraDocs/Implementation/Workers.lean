@@ -11,6 +11,7 @@ import HydraWorker.ExecutionAuthority.Observation
 import HydraWorkerLaws.ExecutionAuthority.Origin
 import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import HydraWorkerLaws.ExecutionAuthority.Retirement
+import HydraWorkerLaws.ExecutionAuthority.Terminal
 import HydraWorker.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraWorkerServer.Grpc.Completion
@@ -31,6 +32,7 @@ import HydraNixExecution.NixExecutionBoundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
+import HydraWorkerLaws.NixExecutionBoundary.Joined
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -610,7 +612,7 @@ Separate interpreter IO boundaries imply neither worker order nor persistence. C
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, worker-reply-session, worker-refusal-attribution")
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, worker-reply-session, worker-refusal-attribution")
 *Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
@@ -772,6 +774,14 @@ Record a nonzero helper-observed Nix exit with occurrence and work after systemd
 With `ledger.terminalJoinedFailure`, managed `named-sqlite` workers permit bounded `reconcileManagedPage` to propose failure only for a current held assignment of the configured claimant with matching nonzero exit, occurrence and work. All workers must count even infrastructure exits as terminal. IO errors, lost replies, missing or contradictory records and quiescence alone cannot justify failure.
 
 Charge consumed claims through observed decision or supersession and independent quiescence. Revocation or reply loss alone cannot release capacity. SQLite tests inject retained records and interrupt resolution before and after commit. {bpref "controller-worker-trace-refinement"}[Native correspondence] remains open.
+:::
+
+:::theorem "managed-worker-terminal-page" (parent := "worker-control-implementation") (uses := "managed-nix-joined-failure, scoped-worker-recovery-sweep") (lean := "Hydra.Agent.ExecutionAuthority.Worker.terminal_page")
+A returned settled row matches an inventoried occurrence and the configured claimant. If its dispatch still matches at recheck, the handler observes the matching permission and joined-failure response, proposes guarded failure, obtains a committed or replayed decision and proceeds through retirement. The flag reports whether the final retirement call returned a new release.
+:::
+
+:::theorem "nix-joined-failure-record" (parent := "worker-control-implementation") (uses := "managed-worker-terminal-page, managed-local-nix-execution") (lean := "Hydra.Agent.NixExecutionBoundary.joined_failure_of_open, Hydra.Agent.ExecutionAuthority.Worker.FailureReceipt.nix")
+An affirmative configured Nix callback requires a canonical failure record with a matching occurrence and a nonzero 32-bit exit code. The adapter resolves the selected work and the failure trace links that resolution to the exact guarded proposal. The conclusion concerns observed record bytes and ordered calls. Actual shutdown requires trustworthy quiescence evidence.
 :::
 
 # Scaling a pool of named workers

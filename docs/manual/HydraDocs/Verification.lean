@@ -295,7 +295,7 @@ On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned d
 
 ## Choose an opt-in run
 
-The grouped Linux suite already runs the HiGHS and producer-recovery comparisons. Use their commands below to repeat either check in isolation. The other targets run separately. Budget for the host and image layers in addition to guest memory. A Nix cache hit reuses earlier observations.
+The grouped Linux suite runs the HiGHS and producer-recovery comparisons and the external PostgreSQL route quota check. Use the commands below to rerun those checks or select additional ones. Budget for the host and image layers in addition to guest memory. A Nix cache hit reuses earlier observations.
 
 ### Build directly or schedule a jobset
 %%%
@@ -394,6 +394,12 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x8
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-builder-loss.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
+```
+
+The two PostgreSQL route scenarios exercise shared quota and retained publication.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.postgres-external-route-gateway .#checks.x86_64-linux.postgres-external-evidenced-worker-gateway
 ```
 
 ### Traverse a full release

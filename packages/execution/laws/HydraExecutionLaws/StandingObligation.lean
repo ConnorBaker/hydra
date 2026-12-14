@@ -375,4 +375,179 @@ public theorem same_subscribers_lost_start (owner other : Key) (different : othe
   simp [owing, terms, original, recovered, Delivery.Journal.record,
     Delivery.Journal.recover, Delivery.Journal.pending, Bool.exists_bool]
 
+section Replay
+
+open Delivery (Journal Change)
+
+/-- A receipt in the original journal makes an occurrence irrelevant to
+premature interruption. Otherwise the recovered journal must agree on both
+prior recording and the absence of a receipt. -/
+@[expose] public def MatchesUnpaid {E : Type*} (original recovered : Journal E) (e : E) : Prop :=
+  e ∉ original.acknowledged →
+    e ∉ recovered.acknowledged ∧ (e ∈ original.occurred ↔ e ∈ recovered.occurred)
+
+/-- Common changes preserve the one-sided test, including a receipt
+attempt that each journal checks against its own recorded occurrences. -/
+public theorem MatchesUnpaid.replay {E : Type*} {original recovered : Journal E} {e : E}
+    (same : MatchesUnpaid original recovered e) (changes : List (Change E)) :
+    MatchesUnpaid (changes.foldl Change.journal original)
+      (changes.foldl Change.journal recovered) e := by
+  induction changes generalizing original recovered with
+  | nil => exact same
+  | cons change rest ih =>
+    apply ih
+    cases change with
+    | record batch =>
+      intro unpaid
+      obtain ⟨absent, recorded⟩ := same unpaid
+      exact ⟨absent, or_congr recorded Iff.rfl⟩
+    | acknowledge receipts =>
+      intro unpaid
+      obtain ⟨absent, recorded⟩ := same (fun h => unpaid (.inl h))
+      exact ⟨fun h => h.elim absent (fun got => unpaid (.inr ⟨got.1, recorded.mpr got.2⟩)), recorded⟩
+
+/-- Exactly the information needed to preserve this pending occurrence
+through every common finite sequence of records and receipt attempts.
+The test allows an acknowledgment before the corresponding record. -/
+public theorem pending_after_replay_iff {E : Type*} (original recovered : Journal E) (e : E) :
+    (∀ changes : List (Change E),
+      e ∈ (changes.foldl Change.journal original).recover.pending →
+      e ∈ (changes.foldl Change.journal recovered).recover.pending) ↔
+    MatchesUnpaid original recovered e := by
+  constructor
+  · intro transfer unpaid
+    have late := transfer [.record {e}] ⟨.inr rfl, unpaid⟩
+    refine ⟨late.2, fun occurred => (transfer [] ⟨occurred, unpaid⟩).1, ?_⟩
+    intro extra
+    by_contra absent
+    have seen := transfer [.acknowledge {e}, .record {e}]
+      ⟨.inr rfl, fun h => h.elim unpaid (fun ack => absent ack.2)⟩
+    exact seen.2 (.inr ⟨rfl, extra⟩)
+  · intro same changes pending
+    obtain ⟨absent, recorded⟩ := same.replay changes pending.2
+    exact ⟨recorded.mp pending.1, absent⟩
+
+/-- At and after a recovery cut, protect every occurrence that can still
+support the execution. Hold policy and occurrence identities fixed.
+Subscriber sets may shrink by withdrawal. Quantify over all common finite
+sequences of journal changes, with arbitrary receipt batches as in the
+single-cut test. More restrictive adapters need only the sufficient direction. -/
+public theorem retirement_after_replay_iff
+    (terms : Policy Occurrence Work) (original recovered : Journal (Key × Occurrence))
+    (cut : Nat) (active : Set Key) (work : Work) :
+    (∀ changes : List (Change (Key × Occurrence)), ∀ now ≥ cut, ∀ survivors ⊆ active,
+      reconcile True (owing terms (changes.foldl Change.journal recovered) now)
+          survivors work .pending = .quiescent →
+      reconcile True (owing terms (changes.foldl Change.journal original) now)
+          survivors work .pending = .quiescent) ↔
+    ∀ e, e.1 ∈ active → (e, work) ∈ terms.supports →
+      max cut (terms.opens e) < terms.expires e → MatchesUnpaid original recovered e := by
+  constructor
+  · intro safe e member link future
+    apply (pending_after_replay_iff original recovered e).mp
+    intro changes pending
+    let now := max cut (terms.opens e)
+    have cover := (retirement_safe_iff terms terms (changes.foldl Change.journal original)
+      (changes.foldl Change.journal recovered) now active work).mp (by
+        intro survivors remaining receipts
+        have h := safe (changes ++ [.acknowledge receipts]) now (le_max_left _ _) survivors remaining
+        rw [List.foldl_append, List.foldl_append] at h
+        exact h)
+    exact (cover (show e ∈ liveReasons terms (changes.foldl Change.journal original) now active work from
+      ⟨member, pending, le_max_right _ _, future, link⟩)).2.1
+  · intro same changes now later survivors remaining
+    have cover : liveReasons terms (changes.foldl Change.journal original) now active work ⊆
+        liveReasons terms (changes.foldl Change.journal recovered) now active work := by
+      rintro e ⟨member, pending, opened, unexpired, link⟩
+      have eq := same e member link (lt_of_le_of_lt (max_le later opened) unexpired)
+      exact ⟨member, (pending_after_replay_iff original recovered e).mpr eq changes pending,
+        opened, unexpired, link⟩
+    have safe := (retirement_safe_iff terms terms _ _ now active work).mpr cover survivors remaining ∅
+    simpa [Journal.acknowledge] using safe
+
+/-- A surplus occurrence passes the single-cut safety test. The recovered
+journal accepts an early receipt that the original ignores. After the
+owner withdraws and the other subscriber's record arrives, recovery
+prematurely retires the shared permission. -/
+public theorem surplus_loses_start (owner other : Key) (different : other ≠ owner) :
+    let request : Request Unit Unit Nat := ⟨owner, (), (), none, none⟩
+    let terms : Policy Unit Unit := ⟨fun _ => 0, fun _ => 2, Set.univ⟩
+    let original : Journal (Key × Unit) := ⟨{(owner, ())}, ∅, Set.empty_subset _⟩
+    let recovered := original.record {(other, ())}
+    let active := ({owner, other} : Set Key)
+    let remaining := request.withdraw owner () active
+    let changes : List (Change (Key × Unit)) := [.acknowledge {(other, ())}, .record {(other, ())}]
+    let after := fun journal => changes.foldl Change.journal journal
+    let check := fun journal => reconcile True (owing terms (after journal) 1) remaining () .pending
+    request.authorizesWithdrawal owner () ∧
+      liveReasons terms original 0 active () ⊆ liveReasons terms recovered 0 active () ∧
+      (other, ()) ∈ (after original).recover.pending ∧
+      (other, ()) ∈ (after recovered).acknowledged ∧
+      (check original).start = (.started, .active) ∧
+      (check recovered).start = (.unavailable, .quiescent) := by
+  intro request terms original recovered active remaining changes after check
+  have withdrawn : remaining = {other} := by
+    ext k
+    simp [remaining, active, Request.withdraw, Request.authorizesWithdrawal, request]
+    grind
+  have pending : (other, ()) ∈ (after original).recover.pending := by
+    simp [after, changes, Change.journal, Journal.recover, Journal.pending, Journal.record,
+      Journal.acknowledge, original, different]
+  have receipt : (other, ()) ∈ (after recovered).acknowledged := .inr ⟨rfl, .inr rfl⟩
+  have supported : () ∈ (owing terms (after original) 1).image remaining :=
+    ⟨other, by simp [withdrawn], (), pending, Nat.zero_le _, Nat.lt_succ_self _, trivial⟩
+  have stopped : () ∉ (owing terms (after recovered) 1).image remaining := by
+    rintro ⟨k, member, u, due, _⟩
+    have same : k = other := by simpa [withdrawn] using member
+    subst k
+    exact due.2 receipt
+  refine ⟨⟨rfl, rfl⟩, ?_, pending, receipt, ?_, ?_⟩
+  · rintro e ⟨member, due, window⟩
+    exact ⟨member, pending_record.mpr ⟨.inl due.1, due.2⟩, window⟩
+  · simp [check, reconcile, supported, Phase.start]
+  · simp [check, reconcile, stopped, Phase.advance, Phase.start]
+
+/-- A narrower contract permits an acknowledgment batch only after all
+its occurrences have been recorded in the original journal. -/
+@[expose] public def KnownReceipts {E : Type*} (journal : Journal E) : List (Change E) → Prop
+  | [] => True
+  | .record entries :: rest => KnownReceipts (journal.record entries) rest
+  | .acknowledge receipts :: rest =>
+    receipts ⊆ journal.occurred ∧ KnownReceipts (journal.acknowledge receipts) rest
+
+/-- With receipts restricted to known events, extra pending entries are
+safe for this one-sided check. Recovery must cover outstanding events and
+must not add receipts that could suppress a late record. -/
+public theorem pending_after_known_replay_iff {E : Type*} (original recovered : Journal E) :
+    (∀ changes, KnownReceipts original changes →
+      (changes.foldl Change.journal original).pending ⊆
+      (changes.foldl Change.journal recovered).pending) ↔
+    original.pending ⊆ recovered.pending ∧ recovered.acknowledged ⊆ original.acknowledged := by
+  constructor
+  · intro transfer
+    refine ⟨transfer [] trivial, fun e receipt => ?_⟩
+    by_contra absent
+    have late := transfer [.record {e}] trivial (show e ∈ (original.record {e}).pending from
+      ⟨.inr rfl, absent⟩)
+    exact late.2 receipt
+  · rintro ⟨pending, receipts⟩ changes known
+    induction changes generalizing original recovered with
+    | nil => exact pending
+    | cons change rest ih =>
+      cases change with
+      | record batch =>
+        apply ih (original.record batch) (recovered.record batch) _ receipts known
+        rintro e ⟨occurred, unpaid⟩
+        exact ⟨occurred.elim (fun old => .inl (pending ⟨old, unpaid⟩).1) Or.inr,
+          fun h => unpaid (receipts h)⟩
+      | acknowledge batch =>
+        rw [KnownReceipts] at known
+        apply ih (original.acknowledge batch) (recovered.acknowledge batch) _
+          (Set.union_subset_union receipts (fun _ h => ⟨h.1, known.1 h.1⟩)) known.2
+        rintro e ⟨occurred, unpaid⟩
+        have prior := pending (show e ∈ original.pending from ⟨occurred, fun h => unpaid (.inl h)⟩)
+        exact ⟨prior.1, fun h => h.elim prior.2 (fun ack => unpaid (.inr ⟨ack.1, occurred⟩))⟩
+
+end Replay
+
 end Hydra.StandingObligation

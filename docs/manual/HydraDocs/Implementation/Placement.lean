@@ -52,6 +52,7 @@ import HydraPlacementRpcConfig.Envelope
 import HydraForecast.ForecastGuard
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Grpc.Routes
+import HydraPlacementLaws.Grpc.Status
 import HydraPlacementLaws.Grpc.Unary
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementLaws.Grpc.Upload.Allocation
@@ -371,6 +372,12 @@ Pair every successful call with the handler on that request and the same reply b
 :::
 
 *Counterexample.* In `lean-tests/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Invocation pairing and codec fidelity] remain open.
+
+:::theorem "paired-placement-refusal" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, native-placement-routes, unary-request-cardinality") (lean := "Hydra.Scheduler.Grpc.Unary.status_refusal, Hydra.Scheduler.Grpc.Unary.configured_failure, Hydra.Scheduler.Grpc.Unary.request_collision")
+Pair the client status with one native Plan invocation on its exact singleton input and assume faithful decoding. Refusal then identifies a request rejected for size before planning or a planner outcome followed by its server checks. The latter covers planner error, an error carrying OK, invalid advice, and oversized valid advice.
+
+Identical diagnostics can arise with zero or one planner call. The diagnostic alone cannot identify the handler or classifier branch.
+:::
 
 ## Reading one plan across pages
 

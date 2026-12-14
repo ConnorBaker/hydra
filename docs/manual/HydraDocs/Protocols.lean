@@ -411,10 +411,14 @@ After a cut, a registered observation recovers the receipt for the saved submiss
 :::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered")
 Pair the decoded answer with the service invocation in the configured scope. A successful Submit establishes the correlated answer. A successful SQLite Observe also establishes agreement with any expected key for a registered reply. Absence and key mismatch remain distinct. The native handlers have separate proofs of their registered method, scoped invocation and encoder result.
 
-The native Submit receipt checker validates the entire echoed request and all four result alternatives, including the full two-part registration key. With successful unary status and the response paired to the exact Submit invocation, the checker returns that invocation’s result. The serialized Observe reply and durable history across calls remain separate obligations.
+The native Submit receipt checker validates the entire echoed request and all four result alternatives, including the full two-part registration key. With successful unary status and the response paired to the exact Submit invocation, the checker returns that invocation’s result.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-local-representation" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.LocalBuild, Hydra.Controller.BuildIngress.Session.registered_local")
+A registered observation from the SQLite ingress returns a build without a destination and with a canonical hex encoding of a 32-byte manifest digest. These are the representation premises of the native Observe decoder. The served handler and checker agree on registered, absent and key-mismatch answers for a paired successful unary reply within a bound below 2⁶⁴ bytes. A destination alone can distinguish two builds with the same encoded reply.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
 :::
 
@@ -1056,7 +1060,7 @@ For valid input, a local size refusal can arise from the Finish preflight, an ov
 In a loopback test with eleven fixed-width requests, a 106-byte limit admitted ten Appends before refusal. Before the preflight checks, a 36-byte limit on an empty upload allowed Begin and blocked Finish and Release locally. The server retained the upload. Cleanup attempts give no deletion evidence.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption, placement-upload-local-size-refusal") (tags := "open-obligation")
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, paired-placement-refusal, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption, placement-upload-local-size-refusal") (tags := "open-obligation")
 *Open obligation.* Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Relate packing sizes to encoding. Account for malformed replies and thrown IO exceptions. The caller’s Release attempt supplies no receipt.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie each successful {bpref "placement-upload-begin"}[Begin reply] to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.

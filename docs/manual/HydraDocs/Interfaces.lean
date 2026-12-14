@@ -13,6 +13,7 @@ import HydraRegistryLaws.GrantRecoveryTrace
 import HydraRegistryApi.JobsetRunRegistry
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.Inbox
+import HydraNotifications.Notifications.Observation
 import HydraNotifications.Notifications.Runtime
 import HydraNotifications.Notifications.Subscribers
 import HydraRegistry.RealizationHandoff
@@ -753,7 +754,13 @@ Start with both pending and commit one exact acknowledgement. After modeled send
 Register subscriptions, preserve routes and independent histories and schedule further sweeps. An event key alone conflates subscribers. An empty replacement inbox can admit a duplicate.
 :::
 
-:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-publisher-identity, notification-hint-journal-refinement") (tags := "open-obligation")
+:::theorem "notification-sweep-observation" (parent := "backend-correctness") (uses := "notification-sweep-runtime, notification-hint-journal-refinement") (lean := "Hydra.Controller.Notifications.Runtime.hint_invariant_iff, Hydra.Controller.Notifications.Runtime.returned_observation, Hydra.Controller.Notifications.Runtime.ordered_results_distinguish")
+For an inventory with unique keys, invariance under every hint list at every input order is equivalent to invariance under permutation. A client with that invariance sees the reference observation when the sweep reads those rows and each result projects to the fixed report for its row. Reports may include errors.
+
+A client that reads the first result can distinguish two sweeps with the same pending inventory and no receipts. Continued service requires persistent sender and recipient histories and further service opportunities.
+:::
+
+:::theorem "notification-backend-refinement" (parent := "backend-correctness") (uses := "notification-replacement-sweep, notification-inbox-replay, notification-subscriber-recovery, notification-publisher-identity, notification-hint-journal-refinement, notification-sweep-observation") (tags := "open-obligation")
 *Open obligation.* Preserve scoped inventory and first exact acknowledgement through replacement. After reply loss, relate repeatable recipient effects or observations to the acknowledgement. Specify outage visibility and recipient assumptions for progress.
 :::
 
