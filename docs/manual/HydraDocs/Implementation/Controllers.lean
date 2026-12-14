@@ -487,9 +487,13 @@ No-skip assumes exact pages and eventual submission. Concurrent database corresp
 With `remote.headlessReconciliation` enabled, the gateway keeps registration and both reads. Its startup bypasses the supplied poller and its trigger callback returns false without scheduling work. A registration can therefore succeed while every controller is offline.
 :::
 
+:::theorem "detached-worker-observation" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation") (lean := "Hydra.Web.Jobsets.RemoteConfig.headless_driver, Hydra.Web.Jobsets.RemoteService.detached_build")
+The detached listener receives a worker observation callback. Its worker driver constructor returns `none`, and dispatch with that observer and no driver returns the controller-required error. Registry initialization still checks and records the configured policy.
+:::
+
 Separate controllers scan the same protected registry history. Each owns its cursor and running tasks. They can recover the registered evaluation operation and the original realization grant. Authority checks govern launch and settlement. Neither registration nor a scan elects a leader.
 
-For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with an explicit fixed writer, evaluation admission and one reserved native worker. The stored policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
+For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with SQLite or a fixed PostgreSQL writer, evaluation admission and one reserved native worker. The stored policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
 
 :::theorem "native-planned-grant-recovery" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation") (lean := "Hydra.Web.Jobsets.NativeWorker.Pool.offer, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_receipt, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_missing")
 If the receipt lookup for the exact first call returns `none`, `advanceGranted` returns false in the state left by the lookup. A true return requires a recorded grant for the offer’s first call in this pool.
