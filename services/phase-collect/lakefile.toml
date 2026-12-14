@@ -5,8 +5,8 @@ name           = "hydra-phase-collect"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-elasticity"
-path = "../../packages/elasticity/core"
+name = "hydra-lib-elasticity-rpc"
+path = "../../packages/elasticity/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-nix-execution"

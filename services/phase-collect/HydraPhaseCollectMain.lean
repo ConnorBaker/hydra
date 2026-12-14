@@ -2,8 +2,8 @@ import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecution.RealizationTelemetry
 import HydraPlanningSystemd.SystemdBaseline
 import HydraPlanning.Planning.Baseline.Producer
-import HydraElasticity.Planning.Baseline.Grpc
-import HydraElasticity.Planning.Baseline.Relay
+import HydraElasticityRpc.Planning.Baseline.Grpc
+import HydraElasticityRpc.Planning.Baseline.Relay
 
 open Hydra.Controller.Planning
 

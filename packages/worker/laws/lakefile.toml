@@ -56,10 +56,6 @@ name = "hydra-lib-worker"
 path = "../core"
 
 [[require]]
-name = "hydra-lib-worker-filesystem"
-path = "../implementations/filesystem"
-
-[[require]]
 name = "hydra-lib-worker-rpc"
 path = "../implementations/grpc"
 

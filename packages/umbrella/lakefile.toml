@@ -9,6 +9,10 @@ name = "hydra-lib-admission"
 path = "../admission/core"
 
 [[require]]
+name = "hydra-lib-admission-postgres"
+path = "../admission/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "../execution/authority"
 

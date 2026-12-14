@@ -1,5 +1,5 @@
 import HydraElasticity.Planning.Baseline.Relay.File
-import HydraElasticity.Planning.Baseline.Grpc
+import HydraElasticityRpc.Planning.Baseline.Grpc
 
 /-! Poll the operator's fixed baseline endpoint independently of the scaler. -/
 

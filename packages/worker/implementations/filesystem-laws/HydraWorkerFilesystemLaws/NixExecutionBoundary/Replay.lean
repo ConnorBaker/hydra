@@ -1,5 +1,5 @@
 import Batteries.Tactic.OpenPrivate
-import HydraWorkerLaws.NixExecutionBoundary.Positive
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerServer.Grpc
 import HydraFoundation.EST
@@ -20,7 +20,7 @@ variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : Token}
 
 open private Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced from HydraWorkerServer.Grpc
 open private Hydra.Agent.NixExecutionBoundary.readback Hydra.Agent.NixExecutionBoundary.recovered
-  from HydraWorkerLaws.NixExecutionBoundary.Positive
+  from HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 
 /-- A terminal read binds the replay reply to the full original dispatch,
 the named evidence and the actual end of that read. This assumes a

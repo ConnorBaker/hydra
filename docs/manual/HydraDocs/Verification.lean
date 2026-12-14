@@ -189,14 +189,17 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `queue` owns request number ranges, eligibility, consumption and projections for named work. `queue/implementations/sqlite` owns the stored cursor, queue and worker-facing selection reads. Workers read the pinned registration and current placement through this adapter. The scheduler separately owns the planning configuration and reconciliation loop.
 * Direct build ingress and evaluation materialization share `HydraQueue.NamedPlacement.Offer` for validating demand and encoding offers. On Observe, ingress decodes stored placements through `HydraQueue.DurableQueue.Capacity.Placements` and checks the winning assignment against its grant receipt in the pinned ledger. A Submit retry checks the frozen registration. The scheduler composes the queue configuration with its planning and dispatch procedures.
 * `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
-* The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. The elasticity relay owns its gRPC adapter. Planning needs no transport package.
+* The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
+* `admission/implementations/postgres` owns the PostgreSQL proposal journal. `admission/core` owns the proposal types, admission decision and SQLite-backed admission procedures.
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
 
 `HydraCompletionRouting.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
 
 `worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
+
+`worker/implementations/filesystem-laws` holds the proofs that inspect the worker’s filesystem decision and retained execution evidence. `worker/laws` supplies the generic dispatch and authority proofs.
 
 The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 

@@ -44,6 +44,10 @@ name = "hydra-lib-admission"
 path = "packages/admission/core"
 
 [[require]]
+name = "hydra-lib-admission-postgres"
+path = "packages/admission/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-admission-rpc"
 path = "packages/admission/implementations/grpc"
 
@@ -114,6 +118,10 @@ path = "packages/elasticity/core"
 [[require]]
 name = "hydra-lib-elasticity-laws"
 path = "packages/elasticity/laws"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc"
+path = "packages/elasticity/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-evaluation"
@@ -358,6 +366,10 @@ path = "packages/worker/core"
 [[require]]
 name = "hydra-lib-worker-filesystem"
 path = "packages/worker/implementations/filesystem"
+
+[[require]]
+name = "hydra-lib-worker-filesystem-laws"
+path = "packages/worker/implementations/filesystem-laws"
 
 [[require]]
 name = "hydra-lib-worker-laws"

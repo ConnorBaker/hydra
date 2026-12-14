@@ -224,6 +224,7 @@ def check_component_imports(graph, roots, libraries):
     registry_adapters = (*registry_implementations, *sql, "hydra-lib-transport")
     boundaries = {
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
+        "hydra-lib-worker-laws": ("hydra-lib-worker-filesystem",),
         "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
         "hydra-lib-sql": (
             "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
@@ -255,7 +256,7 @@ def check_component_imports(graph, roots, libraries):
             "HydraCompletionSql.Codec", "HydraCompletionSQLite.History",
             "HydraCompletionPostgres.Gate", "HydraCompletionPostgres.Store", *completion_laws,
         ),
-        "HydraAdmission.PostgresGrantProposalJournal": completion_providers,
+        "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite"),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
         "HydraWorkerRpc.NamedObservation": worker_providers,
@@ -369,7 +370,8 @@ def check_component_imports(graph, roots, libraries):
             "HydraForecast.RecordingForecast",
         ),
         "hydra-lib-admission": (
-            "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_storage,
+            "hydra-lib-admission-postgres", "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
+            "hydra-lib-sql-postgres", *registry_storage,
         ),
         "hydra-lib-directory-api": (
             "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql, "hydra-lib-worker-rpc",
@@ -411,6 +413,7 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-postgres": (
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
         ),
+        "hydra-lib-elasticity": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
         "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport", "hydra-lib-metering-linux"),
     }
 

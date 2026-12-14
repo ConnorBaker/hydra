@@ -1,4 +1,4 @@
-import HydraAdmission.PostgresGrantProposalJournal
+import HydraAdmissionPostgres.GrantProposalJournal
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.NativeAdmission

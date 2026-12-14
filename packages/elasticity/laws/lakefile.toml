@@ -21,6 +21,10 @@ name = "hydra-lib-elasticity"
 path = "../core"
 
 [[require]]
+name = "hydra-lib-elasticity-rpc"
+path = "../implementations/grpc"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 

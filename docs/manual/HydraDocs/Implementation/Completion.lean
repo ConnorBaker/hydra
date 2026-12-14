@@ -11,7 +11,7 @@ import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
-import HydraAdmission.PostgresGrantProposalJournal
+import HydraAdmissionPostgres.GrantProposalJournal
 import HydraAdmission.Recoverable
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraAdmission.SharedRealization

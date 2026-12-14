@@ -15,11 +15,6 @@ name = "cslib"
 rev  = "9e39574834fb71045320561c54dd2408e95edda8"
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 git  = "https://github.com/leanprover-community/mathlib4.git"
 name = "mathlib"
 rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
@@ -47,10 +42,6 @@ path = "../../protocol/sessions"
 [[require]]
 name = "hydra-lib-sql-sqlite"
 path = "../../sql/implementations/sqlite"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"

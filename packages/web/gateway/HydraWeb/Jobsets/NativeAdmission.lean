@@ -1,5 +1,5 @@
 import HydraAdmission.LiveAdmission
-import HydraAdmission.PostgresGrantProposalJournal
+import HydraAdmissionPostgres.GrantProposalJournal
 import HydraFoundation.Hex
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraEvaluationShards.ShardAuthority.Materialize

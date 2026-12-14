@@ -133,7 +133,7 @@ public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 public import HydraQueueLaws.Planning.WorkerLocality.Trace
 public import HydraRegistryLaws.PositiveDiscovery
-public import HydraAdmission.PostgresGrantProposalJournal
+public import HydraAdmissionPostgres.GrantProposalJournal
 public import HydraRegistryPostgres.JobsetRunRegistry
 public import HydraRegistryPostgres.RealizationRegistration
 public import HydraAdmission.PreparedGrant
