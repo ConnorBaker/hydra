@@ -1,7 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.Publication
-import all HydraDelivery.PublicationDispatch
+import HydraDelivery.PublicationDispatch
 
 /-! Joint publication reads for the reserved SQLite gateway. The trigger
 registry supplies the attempt's original selections and the immutable

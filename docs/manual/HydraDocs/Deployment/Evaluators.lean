@@ -344,7 +344,7 @@ Configure `remote.publication` on unused SQLite for a retained colocated closure
 
 Gateways share destination binding and completion policy. Configure `remote.reservations` and `remote.publication` together on first use for both guarantees. Reply loss before preparation leaves work pending and charged. Exact retained preparation can resume without repeating realization.
 
-The site shows recorded success and any producer label. It shows the destination path only with confirmed current retention. Unconfirmed verification preserves recorded success.
+The site shows recorded success and any producer label. With both reservations and publication configured, the gateway exposes current paths only after checking retention for the entire registered selection. A pending output or lost root withholds all current paths for that run and preserves the recorded decisions. Without reservations, the gateway checks retention for each output.
 
 Preserve registry and roots across restarts. The {bpref "gateway-retained-publication"}[gateway] registers roots without offering release. Coordinate automated reclamation and database promotion separately.
 

@@ -46,7 +46,7 @@ public theorem Description.encode_eq_retainedFormat (description : Description) 
 public def Description.matches (expected : Description) (descriptor : String) : Prop :=
   (Json.parse descriptor >>= fromJson?) = .ok expected
 
-instance (expected : Description) (descriptor : String) : Decidable (expected.matches descriptor) :=
+public instance (expected : Description) (descriptor : String) : Decidable (expected.matches descriptor) :=
   inferInstanceAs (Decidable (_ = Except.ok expected))
 
 /-- One retained grant cannot authorize publication for two different
