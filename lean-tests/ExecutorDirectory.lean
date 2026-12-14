@@ -1,4 +1,4 @@
-import HydraDirectory.ExecutorDirectory.Admission
+import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraQueueSQLite.DurableQueue

@@ -53,16 +53,28 @@ name = "hydra-lib-direct"
 path = "../jobset/direct"
 
 [[require]]
-name = "hydra-lib-directory"
-path = "../directory/implementations/named"
-
-[[require]]
 name = "hydra-lib-directory-api"
 path = "../directory/api"
 
 [[require]]
+name = "hydra-lib-directory-kubernetes"
+path = "../directory/implementations/kubernetes"
+
+[[require]]
 name = "hydra-lib-directory-memory"
 path = "../directory/implementations/memory"
+
+[[require]]
+name = "hydra-lib-directory-named"
+path = "../directory/named"
+
+[[require]]
+name = "hydra-lib-directory-postgres"
+path = "../directory/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-directory-scheduler"
+path = "../directory/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-elasticity"

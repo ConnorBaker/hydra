@@ -2,9 +2,9 @@ import HydraPlacementRpc.Grpc
 import HydraPlacementRpc.Grpc.Upload
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Pins
-import HydraDirectory.ExecutorDirectory.Admission
-import HydraDirectory.ExecutorDirectory.Command
-import HydraDirectory.ExecutorDirectory.Kubernetes.Command
+import HydraDirectoryScheduler.ExecutorDirectory.Admission
+import HydraDirectoryScheduler.ExecutorDirectory.Command
+import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraQueueRpc.Planning.WorkerLocality
 import HydraElasticity.WarmPool.Command
 import HydraQueueSQLite.NamedEvaluationConsumer

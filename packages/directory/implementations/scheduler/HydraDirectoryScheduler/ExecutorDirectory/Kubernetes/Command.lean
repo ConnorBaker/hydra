@@ -1,8 +1,8 @@
 module
 
-import HydraDirectory.ExecutorDirectory.Admission
-import HydraDirectory.ExecutorDirectory.Command
-import HydraDirectory.ExecutorDirectory.Kubernetes
+import HydraDirectoryScheduler.ExecutorDirectory.Admission
+import HydraDirectoryScheduler.ExecutorDirectory.Command
+import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraElasticity.WarmPool.Command
 
 /-! Refresh one enrolled worker from its pinned Deployment without acquiring the scaler or a launch permit. -/

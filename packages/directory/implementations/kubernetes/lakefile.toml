@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraDirectoryKubernetes" ]
+name           = "hydra-lib-directory-kubernetes"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../../api"
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../../elasticity/core"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../worker/core"
+
+[[lean_lib]]
+globs = [ "HydraDirectoryKubernetes.+" ]
+name  = "HydraDirectoryKubernetes"

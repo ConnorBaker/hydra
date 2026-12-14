@@ -1,8 +1,8 @@
 module
 
 import HydraQueueSQLite.DurableQueue.Pins
-import HydraDirectory.ExecutorDirectory.Admission
-import HydraDirectory.ExecutorDirectory.Postgres
+import HydraDirectoryScheduler.ExecutorDirectory.Admission
+import HydraDirectoryPostgres.ExecutorDirectory
 import Lean.Data.Json
 
 /-! Operator changes to a shared executor directory. Read the named pins

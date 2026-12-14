@@ -2,8 +2,8 @@ module
 
 public import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 public import HydraWorker.ReservationScope.Core
-import all HydraDirectory.ExecutorDirectory.Kubernetes
-import all HydraDirectory.ExecutorDirectory.Named
+import all HydraDirectoryKubernetes.ExecutorDirectory
+import all HydraDirectoryNamed.ExecutorDirectory
 import all HydraDirectoryApi.Protocol.ExecutorRegistration
 import all Init.System.IO
 import all Init.System.ST

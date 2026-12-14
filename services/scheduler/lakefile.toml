@@ -9,8 +9,8 @@ name = "hydra-lib-admission-rpc"
 path = "../../packages/admission/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-directory"
-path = "../../packages/directory/implementations/named"
+name = "hydra-lib-directory-scheduler"
+path = "../../packages/directory/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-elasticity"

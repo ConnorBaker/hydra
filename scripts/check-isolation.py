@@ -228,6 +228,10 @@ def check_component_imports(graph, roots, libraries):
         row["module"] for path, row in graph.items()
         if path.startswith(f"{libraries['hydra-lib-nix']}/") and row["module"] != "HydraNix.Iets.Report"
     )
+    directory_storage = ("hydra-lib-directory-memory", "hydra-lib-directory-postgres")
+    directory_consumers = (
+        "hydra-lib-directory-named", "hydra-lib-directory-kubernetes", "hydra-lib-directory-scheduler",
+    )
     boundaries = {
         "hydra-lib-jobset-laws": (
             "hydra-lib-direct", "hydra-lib-web", "hydra-lib-web-local", "hydra-lib-web-laws",
@@ -308,16 +312,6 @@ def check_component_imports(graph, roots, libraries):
         "HydraQueueNix.NamedPlacement.Offer": sql,
         "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
         "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
-        "HydraDirectory.ExecutorDirectory.Named": (
-            "hydra-lib-queue-sqlite", *sql,
-        ),
-        "HydraDirectory.ExecutorDirectory.Kubernetes": (
-            "HydraDirectory.ExecutorDirectory.Postgres",
-            "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql,
-        ),
-        "HydraDirectory.ExecutorDirectory.Postgres": (
-            *registry_storage, *completion_providers,
-        ),
         "HydraQueue.DurableQueue.RealizationEnrollment": (
             *registry_storage,
         ),
@@ -423,12 +417,26 @@ def check_component_imports(graph, roots, libraries):
             *sql, *registry_storage,
         ),
         "hydra-lib-directory-api": (
-            "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql, "hydra-lib-worker-rpc",
+            *directory_storage, *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
+            "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory-memory": (
-            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-queue-sqlite", "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
+            "hydra-lib-directory-postgres", *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
+            "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
-        "hydra-lib-directory": ("hydra-lib-directory-memory",),
+        "hydra-lib-directory-postgres": (
+            "hydra-lib-directory-memory", *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
+            "hydra-lib-elasticity", "hydra-lib-sql-sqlite", *registry_storage, *completion_providers,
+        ),
+        "hydra-lib-directory-named": (
+            *directory_storage, "hydra-lib-directory-kubernetes", "hydra-lib-directory-scheduler",
+            "hydra-lib-queue-sqlite", "hydra-lib-elasticity", *sql,
+        ),
+        "hydra-lib-directory-kubernetes": (
+            *directory_storage, "hydra-lib-directory-named", "hydra-lib-directory-scheduler",
+            "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql,
+        ),
+        "hydra-lib-directory-scheduler": ("hydra-lib-directory-memory", "HydraQueueSQLite.DurableQueue"),
         "hydra-lib-authority": ("hydra-lib-registry-realization-api", "hydra-lib-execution-laws"),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "HydraWeb.Jobsets.Durable": registry_adapters,

@@ -1,8 +1,8 @@
-import HydraDirectory.ExecutorDirectory.Postgres
+import HydraDirectoryPostgres.ExecutorDirectory
 
 open Hydra.Controller.ExecutorDirectory
 open Hydra.Agent (WorkerInstance)
-open Hydra.Completion.Postgres (transactionOn Transaction)
+open Hydra.Sql.Postgres (transactionOn Transaction)
 
 private def expect (ok : Bool) (message : String) : IO Unit := do
   unless ok do throw (IO.userError message)
