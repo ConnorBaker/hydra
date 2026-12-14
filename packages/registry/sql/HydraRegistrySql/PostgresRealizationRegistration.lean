@@ -13,7 +13,7 @@ the bindings independently of assignment and completion. -/
 namespace Hydra.Controller.PostgresRealizationRegistration
 
 open Hydra.Controller.RealizationHandoff (Registry)
-open Hydra.Completion.Postgres (Transaction)
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Evaluator.Journal (Attempt)
 open Hydra.Realization.Registration (Intent Result)
 

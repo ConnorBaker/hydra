@@ -20,4 +20,4 @@ path = "../../packages/evaluation/grpc"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-lean-evaluator"
-root         = "HydraEvaluatorMain"
+root         = "HydraLeanEvaluatorMain"

@@ -4,7 +4,7 @@ public import Init.System.IO
 
 /-! Bounded decimal identifiers shared by SQL adapters. -/
 
-namespace Hydra.Completion.Sql
+namespace Hydra.Sql
 
 private def identifier (digits : String) : Except String UInt64 := do
   let some value := digits.toNat?
@@ -19,5 +19,12 @@ public def parseUInt64 (digits : String) : Option UInt64 :=
 /-- Preserve the original registry diagnostics for SQL clients. -/
 public def decodeUInt64 (digits : String) : IO UInt64 :=
   IO.ofExcept (identifier digits)
+
+end Hydra.Sql
+
+-- Compatibility for callers using the original completion namespace.
+namespace Hydra.Completion.Sql
+
+export Hydra.Sql (parseUInt64 decodeUInt64)
 
 end Hydra.Completion.Sql

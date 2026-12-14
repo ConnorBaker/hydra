@@ -5,7 +5,7 @@ public import Lean.Data.Json.FromToJson.Basic
 
 /-! Explicit libpq service configuration for fixed PostgreSQL transactions. -/
 
-namespace Hydra.Completion.Postgres
+namespace Hydra.Sql.Postgres
 
 open Lean (FromJson ToJson)
 
@@ -55,5 +55,26 @@ public def Service.client (service : Service) : IO IO.Process.SpawnArgs := do
 process carries only the explicit service configuration. -/
 public def Service.transaction (service : Service) : Postgres.Transaction := fun command readOnly => do
   Postgres.transactionOn (← service.client) command readOnly
+
+end Hydra.Sql.Postgres
+
+-- Compatibility for callers using the original completion namespace.
+namespace Hydra.Completion.Postgres
+
+export Hydra.Sql.Postgres
+  (Service ServiceTarget instFromJsonService instToJsonService instFromJsonServiceTarget instToJsonServiceTarget
+   instFromJsonService.fromJson instToJsonService.toJson instFromJsonServiceTarget.fromJson instToJsonServiceTarget.toJson)
+
+namespace Service
+export Hydra.Sql.Postgres.Service
+  (mk psql serviceFile name validate client transaction rec recOn casesOn ctorIdx noConfusion noConfusionType
+   mk.inj mk.injEq mk.noConfusion mk.sizeOf_spec)
+end Service
+
+namespace ServiceTarget
+export Hydra.Sql.Postgres.ServiceTarget
+  (mk service serviceFile connection rec recOn casesOn ctorIdx noConfusion noConfusionType
+   mk.inj mk.injEq mk.noConfusion mk.sizeOf_spec)
+end ServiceTarget
 
 end Hydra.Completion.Postgres

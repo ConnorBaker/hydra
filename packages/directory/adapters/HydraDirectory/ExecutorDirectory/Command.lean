@@ -85,7 +85,7 @@ public def runFile (file : System.FilePath) (args : List String) : IO UInt32 := 
   let openDirectory := Postgres.openProvider psql id
   match args with
   | ["provision"] =>
-    Postgres.provision (Hydra.Completion.Postgres.transactionOn { cmd := psql.toString }) id
+    Postgres.provision (Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }) id
   | "show" :: fields => do
     let role ← IO.ofExcept (parseRole fields)
     IO.println (observation (← (← openDirectory).read) role).compress

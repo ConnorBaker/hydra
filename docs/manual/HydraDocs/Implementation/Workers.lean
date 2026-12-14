@@ -329,7 +329,7 @@ Without that limit, a higher request arriving before each one-row pass can keep 
 :::
 
 :::theorem "held-grant-progress" (parent := "queue-admission-implementation") (uses := "held-grant-rounds, held-grant-revisit") (lean := "Hydra.Completion.ResourceReservedSQLite.heldUpper, Hydra.Completion.ResourceReservedSQLite.markerFields, Hydra.Completion.ResourceReservedSQLite.markerText, Hydra.Completion.ResourceReservedSQLite.held_step, Hydra.Completion.ResourceReservedSQLite.finite_anchors, Hydra.Completion.ResourceReservedSQLite.held_progress")
-Start at a saved marker. A successful `heldRound` keeps the upper bound on a nonempty suffix. On an empty suffix it reads a new maximum and, when a grant remains in range at that read, requests a fresh page. It pairs the last returned tuple with the bound used for that page.
+The scan reaches the target tuple within the page bound under the following conditions. Start at a saved marker. A successful `heldRound` keeps the upper bound on a nonempty suffix. On an empty suffix it reads a new maximum and, when a grant remains in range at that read, requests a fresh page. It pairs the last returned tuple with the bound used for that page.
 
 Apply the {bpref "held-grant-revisit"}[page bound] to consecutive winning revisions for one ledger, roster and range. Require exact ordered pages, positive limits and faithful transfer of each saved marker. Include the target request when determining each new maximum. Keep the target visible at the separate fresh read and whenever it is ahead of the cursor within the current bound. Require successful progress through the page budget or the first hit.
 
@@ -683,8 +683,10 @@ This pool records status. The {bpref "postgres-evidenced-launch-authority"}[mana
 The fixed-service reader pins the original lineage, pool, quota and managed mode in its transactions. A historical claim can remain available after resolution or replacement. Current launch eligibility requires the exact claimed operation, a pending held assignment and an occurrence still eligible for entry. The reader leaves schema initialization to the original authority. The protected local boundary arbitrates entry against retirement.
 :::
 
-:::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
+:::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.Routing.Provider.openStore, Hydra.Agent.RecoveryPostgres.Routing.ExternalConfig.resolve, Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
 Capacity, completion and launch share one opaque launch authority. Its routed constructors use the same scope for the retained pool binding and the writer gate checked in each transaction. Each external transaction also checks the configured data cluster identity. The caller supplies the locator for the configured route authority and its libpq client.
+
+The promoter and workers share the route ledger provider in `HydraCompletion.PromotionRoute.Provider`. Its public name retains `Hydra.Agent.RecoveryPostgres.Routing` for compatibility. Opening the route ledger leaves data writer selection and launch journal access to worker recovery.
 
 Detached executors resolve the serialized provider to local SQLite or shared named PostgreSQL and read the claim and pool without initialization.
 
@@ -950,8 +952,8 @@ Under commit and marker assumptions, an attempt still dependent on its instance 
 History alone permits permission on an old connection, inherited names or deletion targeting current workers. One rollout marker cannot distinguish replacements within it.
 :::
 
-:::definition "warm-pool-inspection" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, kubernetes-warm-worker-scaling, warm-pool-pressure-command") (lean := "Hydra.Controller.WarmPool.inspectFile, Hydra.Controller.WarmPool.SQLite.inspect, Hydra.Completion.Sql.readOnlySQLite, Hydra.Controller.WarmPool.Inspection.observe, Hydra.Controller.WarmPool.Inspection.matched, Hydra.Controller.WarmPool.Inspection.pressure")
-One read-only SQLite query checks history, scope, gate schema and enrollments. Assume retained history and assigned holds. Compare each row with a later provider read. Unavailability leaves the comparison unknown. Pressure preview uses observed charges and zero watermark. Live scaling may already have consumed the interval.
+:::definition "warm-pool-inspection" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, kubernetes-warm-worker-scaling, warm-pool-pressure-command") (lean := "Hydra.Controller.WarmPool.inspectFile, Hydra.Controller.WarmPool.SQLite.inspect, Hydra.Sql.readOnlySQLite, Hydra.Controller.WarmPool.Inspection.observe, Hydra.Controller.WarmPool.Inspection.matched, Hydra.Controller.WarmPool.Inspection.pressure")
+The shared SQL adapter runs one read-only SQLite query. Warm pool inspection uses it to check history, scope, gate schema and enrollments. Assume retained history and assigned holds. Compare each row with a later provider read. Unavailability leaves the comparison unknown. Pressure preview uses observed charges and zero watermark. Live scaling may already have consumed the interval.
 :::
 
 :::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")

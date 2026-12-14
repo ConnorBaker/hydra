@@ -6,9 +6,9 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-completion"
-path = "../../packages/completion/core"
+path = "../../packages/completion/storage"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-postgres-promote"
-root         = "HydraPostgresPromotionMain"
+root         = "HydraPostgresPromoteMain"

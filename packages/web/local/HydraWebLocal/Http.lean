@@ -8,11 +8,15 @@ namespace Hydra.Web.Http
 open Lean Std.Async Std.Http
 open Hydra.Protocol.JobsetGateway (Result handle)
 
+/-- Both gateway executables serve this HTTP interface. Keep the cause on stderr. -/
+def reportFailure (cause : IO.Error) : IO Unit :=
+  IO.eprintln s!"Hydra jobset gateway: {cause}"
+
 /-- Call the service once with the decoded command and check its reply before
 serialization. Unavailability leaves a trigger's effect uncertain. The caller
 is responsible for authorization before submitting a command. -/
 def dispatch (service : Jobset.Service) (command : Jobset.Command) : IO (Result command) :=
-  handle service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") command
+  handle service reportFailure command
 
 private def maxRequestBytes : Nat := 4096
 
@@ -278,7 +282,7 @@ private instance : Server.Handler Gateway where
   onRequest gateway request := do
     try route gateway.service request
     catch error =>
-      discard (IO.eprintln s!"hydra-web-gateway: {error}").toBaseIO
+      discard (reportFailure error).toBaseIO
       unavailable
 
 /-- Listen for the lifetime of the callback. The web application supplies operator

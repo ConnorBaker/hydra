@@ -21,8 +21,9 @@ program
       nixTools ? nix,
     }:
 
-    writeShellApplication {
+    writeShellApplication rec {
       name = "hydra-realization-worker";
+      runtimeEnv.HYDRA_CLI_NAME = name;
       inheritPath = false;
       text = ''
         export HYDRA_WORKER_NIX=${nixTools}/bin/nix
@@ -74,6 +75,7 @@ program
       config = {
         Entrypoint = [ "/bin/hydra-realization-worker" ];
         Env = [
+          "HYDRA_CLI_NAME=hydra-realization-worker"
           "HYDRA_WORKER_NIX=/bin/nix"
           "HYDRA_WORKER_NIX_STORE=/bin/nix-store"
           "NIX_REMOTE=daemon?real=/host/nix/store"

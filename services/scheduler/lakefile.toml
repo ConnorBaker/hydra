@@ -10,7 +10,7 @@ path = "../../packages/admission/grpc"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../../packages/directory/discovery"
+path = "../../packages/directory/adapters"
 
 [[require]]
 name = "hydra-lib-elasticity"

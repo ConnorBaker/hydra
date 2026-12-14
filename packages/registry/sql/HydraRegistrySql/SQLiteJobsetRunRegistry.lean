@@ -4,7 +4,7 @@ public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistrySql.JobsetRunRegistrySql
 import HydraRegistrySql.RegistrationSql
-import HydraSql.Sql
+import HydraSql.Batch
 
 /-! The SQLite adapter uses a single transaction to compare the immutable
 submission, allocate an invocation, and publish the source binding. -/
@@ -252,7 +252,7 @@ public def openAttachedRegistry (executable database : System.FilePath) (authori
     ON CONFLICT DO NOTHING;
     SELECT CASE WHEN authority = {blob authority} THEN lower(hex(identity)) ELSE 'different' END
       FROM hydra_jobset_registry_attachment WHERE singleton = 1;"
-  let some identity := Hydra.Completion.Sql.decodeBlob answer
+  let some identity := Hydra.Sql.decodeBlob answer
     | throw (IO.userError "the SQLite trigger registry has a different retained authority")
   unless identity.size == 32 do throw (IO.userError "invalid SQLite trigger registry attachment")
   let attachment : Attachment := ⟨database, authority, identity⟩

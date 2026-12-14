@@ -12,10 +12,10 @@ open Hydra.Completion.GrantRecovery (Dispatch)
 open Hydra.Agent.Recovery
 
 /-- Fixed writer shared by the worker and its detached executor. -/
-public abbrev Service := Postgres.Service
+public abbrev Service := Hydra.Sql.Postgres.Service
 
 /-- Deployment reference for a fixed worker journal. -/
-public abbrev Target := Postgres.ServiceTarget
+public abbrev Target := Hydra.Sql.Postgres.ServiceTarget
 
 /-- Open a pool through the configured service, isolating its connection
 from the worker's ambient PostgreSQL environment. -/

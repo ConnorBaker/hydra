@@ -18,7 +18,7 @@ public inductive Provider where
   /-- A retained local route ledger. -/
   | sqlite (executable database : System.FilePath)
   /-- A route database physically independent of the identified data cluster. -/
-  | postgres (service : Postgres.Service) (identity : PromotionRoute.Postgres.Identity) (dataSystemId : Nat)
+  | postgres (service : Hydra.Sql.Postgres.Service) (identity : PromotionRoute.Postgres.Identity) (dataSystemId : Nat)
   deriving FromJson, ToJson
 
 /-- Check the serialized reference without selecting a data writer. -/

@@ -46,7 +46,7 @@ The two-guest `evaluator-start` VM checks independent protobuf starts and replay
 
 Prepare sources before admission or configure {ref "evaluator-input-staging-deployment"}[staging]. The launcher disables import-from-derivation and uses the local Nix daemon. Private networking and cgroup supervision cover the local evaluator tree. Account for daemon use, remote execution and host loss separately. The {bpref "detached-managed-evaluator-capture"}[capture owner] survives gRPC replacement. Losing it after begin can leave an open attempt charged.
 
-For managed `nix-eval-jobs` retain `managedIets` and default Iets. Use the absolute executable obtained above in worker `profiles`. Match source and arguments to the jobset.
+The `managedIets` settings configure supervision for both Iets and `nix-eval-jobs`. Keep the default Iets executable configured. To select `nix-eval-jobs`, set `bindingDescriptor.nixEvalJobs` to its absolute path in the evaluator profile. Match source and arguments to the jobset.
 
 ```
 {
@@ -128,7 +128,7 @@ nix run .#hydra-evaluator-worker -- --provision-journal ./evaluator.json
 
 Save the printed SQLite journal identity (`hydra-journal-v1:` and 64 lowercase hex digits) as `evaluator.json` field `prelaunchAuthority`. Match evaluator authority in registrations, routes and selection rules. On the matching `evaluators` entry in `queue.json` set `authority` to this identity and `enablePrelaunch` to `true`. Start normally.
 
-The {bpref "protected-evaluator-rpcs"}[protected route] checks identity on Start, pages and chunks. No fallback on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary Start requires a separate unprotected listener. Both protection settings default off.
+The `prelaunchAuthority` field pins the journal for `StartAtAuthority`, `Prelaunch`, qualified page and chunk reads, and publication repair. The {bpref "protected-evaluator-rpcs"}[protected route] never falls back to legacy calls on mismatch or old peers. Legacy reads lack recovery identity evidence. Ordinary `Start` requires a separate unprotected listener. Both protection settings default off.
 
 Restrict access to trusted controllers. Identity cannot authenticate callers. Prelaunch can seal matching profiles without presenting scheduler grants. Fence old writers and preserve one history across moves. Stale backups carry the same identity.
 

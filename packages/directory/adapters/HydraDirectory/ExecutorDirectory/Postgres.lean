@@ -16,7 +16,7 @@ namespace Hydra.Controller.ExecutorDirectory
 
 namespace Postgres
 
-open Hydra.Completion.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Agent (WorkerInstance)
 open Hydra.Agent.ReservationScope (valid)
 
@@ -109,7 +109,7 @@ private def read (execute : Transaction) (id : Identity) (verify : String) : IO 
   let mut entries : Std.HashMap Role (Nat × Option (Entry Address)) := {}
   for row in rows.splitOn "\n" do
     let [claim, journal, rev, worker, host, port, drain] := row.splitOn ":" | throw invalid
-    let claimant ← Hydra.Completion.Sql.decodeUInt64 claim
+    let claimant ← Hydra.Sql.decodeUInt64 claim
     let some revision := rev.toNat? | throw invalid
     let role ← if journal.isEmpty then pure (.realization claimant : Role)
       else pure (.evaluation claimant (← text journal))

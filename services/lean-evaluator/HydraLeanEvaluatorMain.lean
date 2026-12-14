@@ -29,9 +29,9 @@ private structure Config where
   prelaunchAuthority : Option String := none
   deriving FromJson
 
-private def usage := "usage: hydra-lean-evaluator CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
-  "       hydra-lean-evaluator --provision-journal CONFIG\n" ++
-  "       hydra-lean-evaluator --repair-publication CONFIG CITATION.json"
+private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
+  s!"       {program} --provision-journal CONFIG\n" ++
+  s!"       {program} --repair-publication CONFIG CITATION.json"
 
 private def tool (configured : Option String) (envName : String) : IO String := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv envName)
@@ -146,7 +146,7 @@ private def serve (file bind : String) : IO Unit := do
     IO.cancel task
     discard (IO.wait task)
 
-def main : List String → IO Unit
+private def runCommand (usage : String) : List String → IO Unit
   | ["--repair-publication", file, citation] => repair file citation
   | ["--provision-journal", file] => provision file
   | ["--help"] | ["-h"] => IO.println usage
@@ -157,3 +157,9 @@ def main : List String → IO Unit
   | [file] => serve file "127.0.0.1:50060"
   | [file, bind] => serve file bind
   | _ => throw (IO.userError usage)
+
+def main (args : List String) : IO Unit := do
+  let program := if (← IO.getEnv "HYDRA_CLI_NAME") == some "hydra-evaluator-worker" then
+      "hydra-evaluator-worker"
+    else "hydra-lean-evaluator"
+  runCommand (usage program) args

@@ -107,8 +107,7 @@ initial state has the same one-call trace language, allowing reply loss.
 Only the error reporter varies. -/
 theorem callerTraces_eq (service : Service) (s : Token) (report : IO.Error → IO Unit) :
     callerTraces (replies service report s) = callerTraces (dispatched service s) :=
-  congrArg callerTraces
-    (replies_eq service report (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") s)
+  congrArg callerTraces (replies_eq service report reportFailure s)
 
 /-- Run number and Boolean alone cannot distinguish local reuse from
 durable replay. Both replies pass the command checks. Only the registered

@@ -86,6 +86,8 @@ Use the default app for a prepared local store or stock binary cache. For `grpc:
   * Unique authority-local `key`, `originStore`, `targetStore`, `systems` and optional `storeDir` (default `/nix/store`). Enable `ledger.durableLaunches` at the ledger owner.
 :::
 
+On the worker control wire, `HeldDispatch.profile` carries the complete launch descriptor. Preserve the exact value from the grant, including any named capacity binding.
+
 Scopes can coexist with profiles. Preserve physical store bindings across replacement. A version 1 grant descriptor fixes scope, both selectors, store directory, derivation, output name and any known `outputPath`. A new derivation needs a new grant.
 
 {bpref "fresh-scoped-worker-start"}[Scoped admission] checks the origin graph, selected output and required system before consuming permission. On missing or ineligible inputs retry or retire the grant. Require checked worker evidence for success. The {bpref "web-dynamic-worker-realization"}[evidenced SQLite route] can recover a previously unknown path. Managed builds require prepared local stores under either policy.
@@ -147,6 +149,8 @@ Share database, `ledger.pool` and `ledger.slots` across the pool.
 The status-only PostgreSQL worker leaves the lineage pin empty. The evidenced worker records the PostgreSQL domain and identity in `ledger.json`. Dedicate the directory to one pool history. Enforce writer exclusivity and fence obsolete routes externally.
 
 Both processes select the service explicitly. Preserve the binding during outstanding calls and protect the service file and libpq `passfile`. Detached services need access after supervisor exit. Exclude passwords from worker settings, arguments and environment. Writer moves require {bpref "postgres-worker-launch-refinement"}[promotion correspondence].
+
+The worker control protocol calls the settled phase `RETIRED`. At that point the reservation has been released. An attempt in `STOPPING` or `QUIESCENT` also blocks new starts. Neither phase confirms release. A lost release reply can leave the local phase at `QUIESCENT`.
 
 From startup the worker {bpref "scoped-worker-recovery-sweep"}[scans held work in bounded pages].
 

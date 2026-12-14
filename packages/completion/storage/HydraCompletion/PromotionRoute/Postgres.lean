@@ -13,7 +13,7 @@ This adapter serializes reservations and publication within that authority. -/
 
 namespace Hydra.Completion.PromotionRoute.Postgres
 
-open Hydra.Completion.Postgres (Transaction)
+open Hydra.Sql.Postgres (Transaction)
 open Hydra.Completion.Promotion
 open Lean (FromJson ToJson toJson)
 

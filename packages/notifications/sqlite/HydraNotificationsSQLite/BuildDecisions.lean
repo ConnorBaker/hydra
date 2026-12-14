@@ -45,7 +45,7 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
   for journal in #[config.sender] ++ config.subscribers.map (·.inbox) do
     unless journal.database.isAbsolute && !paths.contains journal.database &&
         journal.identity.utf8ByteSize == 64 && journal.identity == journal.identity.toLower &&
-        (Hydra.Completion.Sql.decodeBlob journal.identity).isSome &&
+        (Hydra.Sql.decodeBlob journal.identity).isSome &&
         !identities.contains journal.identity do
       throw (IO.userError "notifications require distinct absolute journal paths and pinned identities")
     paths := paths.push journal.database
@@ -54,7 +54,7 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
       (config.subscribers.map (·.name)).toList.eraseDups.length == config.subscribers.size do
     throw (IO.userError "notifications require a nonempty roster of distinct named subscribers")
   let routes := config.subscribers.map fun r => (r.subscriber, r.inbox.identity)
-  let binding := Hydra.Completion.Sql.encodeBlob (toJson (config.sender.identity, routes)).compress.toUTF8
+  let binding := Hydra.Sql.encodeBlob (toJson (config.sender.identity, routes)).compress.toUTF8
   let history ← Hydra.Completion.SQLiteHistory.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (

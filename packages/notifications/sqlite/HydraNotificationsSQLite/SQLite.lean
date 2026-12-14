@@ -11,7 +11,7 @@ by the caller. Receipt validation belongs to the caller. -/
 
 namespace Hydra.Controller.Notifications.SQLite
 
-open Hydra.Completion.Sql (encodeBlob decodeBlob runInput)
+open Hydra.Sql (encodeBlob decodeBlob runInput)
 open Hydra.Completion.SQLiteHistory
 open Lean (ToJson FromJson toJson fromJson? Json)
 

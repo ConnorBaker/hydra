@@ -53,7 +53,7 @@ path = "packages/execution/authority"
 
 [[require]]
 name = "hydra-lib-completion"
-path = "packages/completion/core"
+path = "packages/completion/storage"
 
 [[require]]
 name = "hydra-lib-completion-api"
@@ -69,7 +69,7 @@ path = "packages/jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "packages/directory/discovery"
+path = "packages/directory/adapters"
 
 [[require]]
 name = "hydra-lib-directory-api"
@@ -197,7 +197,7 @@ path = "packages/registry/api"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "packages/registry/colocated"
+path = "packages/registry/colocated-sqlite"
 
 [[require]]
 name = "hydra-lib-registry-laws"

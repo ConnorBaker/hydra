@@ -31,7 +31,9 @@ The {ref "design"}[denotational design] specifies the allowed observations. Ever
 
 {flow_chart HydraDocs.JobsetFlow.diagram "Evidence for one selected output. The planner can propose a build while evaluation continues."}
 
-The {bpref "proposal-attribution"}[fresh grant] authorizes an assignment. Evaluation itself can also be scheduled. Publication can reuse accepted outputs and also requires destination evidence. The optional {bpref "notification-contract"}[notice] applies only if policy records a delivery obligation for that grant.
+When each rotating proposal takes effect in the next frame, the {bpref "proposal-attribution"}[live grant] authorizes work. The worker still checks authority at start. Evaluation itself can also be scheduled. Publication can reuse accepted outputs and also requires destination evidence.
+
+If the {bpref "current-dispatch-recovery"}[dispatch journal] records exactly the successful grants, a current dispatch qualifies for delivery at that observation exactly when its key and grant operation lack an acknowledgement. The gateway’s optional {bpref "build-decision-notification-projection"}[build notifications] report terminal decisions.
 
 See the {ref "system-architecture"}[deployment diagrams] for one host, remote evaluators and builders, and replicated databases. The {ref "semantics"}[publication diagram] traces the evidence behind an answer.
 

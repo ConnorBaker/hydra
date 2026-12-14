@@ -23,6 +23,7 @@ import HydraRegistrySql.PostgresJobsetRunRegistry
 import HydraRegistrySql.PostgresRealizationRegistration
 import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraSql.Postgres
 import HydraCompletion.Postgres
 import HydraCompletion.SQLite
 import HydraEvaluationRpc.Grpc.Endpoint
@@ -274,7 +275,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       | some prepared, _, _ => prepared.execute
       | none, some route, _ => route.transaction
       | none, none, some service => service.transaction
-      | none, none, none => Hydra.Completion.Postgres.transactionOn { cmd := psql.toString }
+      | none, none, none => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }
     let triggers ← PostgresJobsetRunRegistry.openWith execute
     let intents ← PostgresRealizationRegistration.openWith execute 0 last
     let completion ← Hydra.Completion.Postgres.openGuardedWith execute

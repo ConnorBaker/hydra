@@ -21,13 +21,13 @@ abbrev operation := Hydra.Protocol.JobsetGateway.invoke
 variable {service : Service} {c : Command} {s t : Token}
 
 /-- The gateway returns the checked response to that exact service invocation.
-A service exception yields unavailability after logging. -/
+A service exception yields unavailability even if reporting it fails. -/
 theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
     dispatch service c s = match operation service c s with
       | .ok raw u => .ok (checkReply service.logsEnabled c raw) u
       | .error cause u =>
-        .ok .unavailable ((IO.eprintln s!"hydra-web-gateway: {cause}").toBaseIO u).state :=
-  handle_outcome service (fun cause => IO.eprintln s!"hydra-web-gateway: {cause}") c s
+        .ok .unavailable ((reportFailure cause).toBaseIO u).state :=
+  handle_outcome service reportFailure c s
 
 /-- The typed caller and both projected roles can make the exchange for
 each returned result, including the response after a service exception. -/

@@ -54,7 +54,7 @@ private def decodeNat (digits : String) : IO Nat := do
 
 /-- Decode a bounded identifier without wrapping. -/
 public def decodeUInt64 (digits : String) : IO UInt64 :=
-  Hydra.Completion.Sql.decodeUInt64 digits
+  Hydra.Sql.decodeUInt64 digits
 
 /-- The SQL engines return a stable request, conflict, or exhausted namespace. -/
 public def decodeResult (decodeRequest : String → IO UInt64) (answer : String) :

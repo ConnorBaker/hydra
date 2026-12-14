@@ -15,9 +15,18 @@ private structure Config where
   routeAuthority : Option ExternalConfig := none
   deriving FromJson
 
-private def usage := "usage: hydra-postgres-promote provision|promote [ROUTE_DB] CONFIG_JSON"
+private def arguments := "provision|promote [ROUTE_DB] CONFIG_JSON"
+private def usage := "usage: hydra-postgres-promote " ++ arguments
 
 def main (args : List String) : IO UInt32 := do
+  match args with
+  | ["--help"] | ["-h"] =>
+    IO.println ("usage: hydra-postgres-promote PSQL SQLITE " ++ arguments)
+    return 0
+  | [_, _, "--help"] | [_, _, "-h"] =>
+    IO.println usage
+    return 0
+  | _ => pure ()
   let (psql, sqlite, command, database, configPath) ← match args with
     | [psql, sqlite, command, database, configPath] => pure (psql, sqlite, command, some database, configPath)
     | [psql, sqlite, command, configPath] => pure (psql, sqlite, command, none, configPath)

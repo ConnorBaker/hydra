@@ -1,7 +1,7 @@
 module
 
 import HydraExecutionLaws.CausalAdmission
-import HydraCompletionApi.Delivery
+import HydraCompletionApi.GrantRecovery
 import HydraExecutionLaws.JobPublication
 import HydraAuthority.StandingDemand
 import HydraExecutionLaws.JobsetFlow
@@ -13,12 +13,12 @@ namespace HydraDocs.JobsetFlow
 
 public inductive Role where
   | request | input | evaluation | scheduling | grant
-  | realization | history | publication | destination | notifications
+  | realization | history | publication | destination | journal
   deriving DecidableEq, Repr
 
 public def roles : List Role :=
   [.request, .input, .evaluation, .scheduling, .grant,
-   .realization, .history, .publication, .destination, .notifications]
+   .realization, .history, .publication, .destination, .journal]
 
 public def role : Role → String × String
   | .request => ("Jobset request", "standing-evaluation-evidence")
@@ -30,25 +30,26 @@ public def role : Role → String × String
   | .history => ("Job history", "membership-history")
   | .publication => ("Cited publication", "attributed-job-publication")
   | .destination => ("Destination", "addressed-closure-certificate")
-  | .notifications => ("Notifications", "notification-contract")
+  | .journal => ("Dispatch journal", "current-dispatch-recovery")
 
 public inductive Contribution where
-  | policy | snapshot | job | proposal | assignment
-  | notice | membership | citation | outputs | availability
+  | policy | snapshot | job | proposal | liveGrant
+  | dispatchId | membership | citation | outputs | availability
   deriving DecidableEq, Repr
 
 public def overview : List Contribution :=
-  [.policy, .snapshot, .job, .proposal, .assignment,
-   .notice, .membership, .citation, .outputs, .availability]
+  [.policy, .snapshot, .job, .proposal, .liveGrant,
+   .dispatchId, .membership, .citation, .outputs, .availability]
 
 /-- Each contribution cites the contract or theorem behind its caption. -/
 private def entry : Contribution → Role × Role × String × Lean.Name
   | .policy => (.request, .evaluation, "permitted source", ``Hydra.StandingDemand.discharged)
   | .snapshot => (.input, .evaluation, "input observation", ``Hydra.Evaluation.Result.membership_iff_lookup)
-  | .job => (.evaluation, .scheduling, "selected job", ``Hydra.CausalAdmission.Work.present_iff)
+  | .job => (.evaluation, .scheduling, "reported job", ``Hydra.CausalAdmission.Work.present_iff)
   | .proposal => (.scheduling, .grant, "proposal", ``Hydra.CausalAdmission.proposed_safe)
-  | .assignment => (.grant, .realization, "assignment", ``Hydra.JobsetFlow.proposal_attribution)
-  | .notice => (.grant, .notifications, "optional notice", ``Hydra.Delivery.Journal.recover_record)
+  | .liveGrant => (.grant, .realization, "live grant", ``Hydra.JobsetFlow.proposal_attribution)
+  | .dispatchId => (.grant, .journal, "dispatch ID",
+      ``Hydra.Completion.GrantRecovery.State.pending_dispatch_candidate_iff)
   | .membership => (.evaluation, .history, "membership", ``Hydra.Evaluation.MembershipHistory.lookup_record_of_accepts)
   | .citation => (.history, .publication, "citation", ``Hydra.JobPublication.citedResults_of_lookup)
   | .outputs => (.realization, .publication, "outputs", ``Hydra.JobPublication.mem_directResults_iff)

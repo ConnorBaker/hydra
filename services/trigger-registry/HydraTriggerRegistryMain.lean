@@ -12,7 +12,7 @@ private structure Config where
   backend : String
   executable : Option System.FilePath := none
   database : Option System.FilePath := none
-  postgres : Option Hydra.Completion.Postgres.ServiceTarget := none
+  postgres : Option Hydra.Sql.Postgres.ServiceTarget := none
   colocatedGateway : Option Bool := none
   invocationRanges : Option (Array JobsetRunRegistry.InvocationRange) := none
   deriving FromJson

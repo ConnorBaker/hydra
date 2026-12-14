@@ -5,7 +5,7 @@ import HydraFoundation.Hex
 
 /-! Blob literals and SQL batch execution shared by archive and ledger adapters. -/
 
-namespace Hydra.Completion.Sql
+namespace Hydra.Sql
 
 /-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
 public def decodeBlob (encoded : String) : Option ByteArray :=
@@ -51,5 +51,12 @@ user's startup file and reject warnings as well as unsuccessful exits. -/
 public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String :=
   Sql.runInput sqlite #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
     "-cmd", ".timeout 5000", "-ifexists", "-readonly", "--", file.toString] sql (rejectStderr := true)
+
+end Hydra.Sql
+
+-- Compatibility for callers using the original completion namespace.
+namespace Hydra.Completion.Sql
+
+export Hydra.Sql (encodeBlob decodeBlob runConfigured runConfiguredInput run runInput readOnlySQLite)
 
 end Hydra.Completion.Sql

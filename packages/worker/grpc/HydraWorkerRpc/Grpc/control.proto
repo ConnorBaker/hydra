@@ -40,6 +40,8 @@ enum Phase {
   ACTIVE = 3;
   STOPPING = 4;
   QUIESCENT = 5;
+  // Legacy name for the settled phase. The reservation has been released.
+  // STOPPING and QUIESCENT also block starts. Neither confirms release.
   RETIRED = 6;
 }
 
@@ -56,6 +58,8 @@ message HeldDispatch {
   string operation = 3;
   string claimant = 4;
   string assignment = 5;
+  // Preserve the full launch descriptor from the grant, including any
+  // named capacity binding. A fixed profile key is one possible descriptor.
   string profile = 6;
 }
 

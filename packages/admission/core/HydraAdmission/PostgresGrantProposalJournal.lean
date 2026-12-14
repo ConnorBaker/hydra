@@ -11,6 +11,7 @@ writer. Grants and slot charges remain in the configured authority. -/
 namespace Hydra.Controller.PostgresGrantProposalJournal
 
 open Hydra.Completion
+open Hydra.Sql.Postgres (Transaction transactionOn)
 open Hydra.Controller.GrantProposalJournal
 
 private abbrev Call := GrantProposal.Call UInt64 UInt64 String
@@ -64,7 +65,7 @@ private def parseEntry (row : String) : IO State := do
   let .recorded result ← Sql.parseGrantResult receipt | throw invalid
   return .settled call result
 
-private def prepare (execute : Postgres.Transaction) (scope : UInt64) (call : Call) :
+private def prepare (execute : Transaction) (scope : UInt64) (call : Call) :
     IO Preparation := do
   let descriptor ← Sql.encodeDispatchDescriptor call.request.descriptor
   -- A conflicting insert may commit after INSERT takes its snapshot. Read
@@ -82,13 +83,13 @@ private def prepare (execute : Postgres.Transaction) (scope : UInt64) (call : Ca
   | .settled stored receipt => return if stored = call then .settled receipt else .conflict
   | .unprepared => throw (IO.userError "missing PostgreSQL grant preparation")
 
-private def lookup (execute : Postgres.Transaction) (scope : UInt64)
+private def lookup (execute : Transaction) (scope : UInt64)
     (key : Key) (operation : UInt64) : IO State := do
   let answer ← execute s!"{entries} WHERE {condition scope key operation};" true
   if answer.isEmpty then return .unprepared
   parseEntry answer
 
-private def pending (execute : Postgres.Transaction) (scope : UInt64) : IO (Array Call) := do
+private def pending (execute : Transaction) (scope : UInt64) : IO (Array Call) := do
   let answer ← execute s!"{entries} WHERE scope = {scope} AND receipt IS NULL;" true
   if answer.isEmpty then return #[]
   (answer.splitOn "\n").toArray.mapM fun row => do
@@ -96,7 +97,7 @@ private def pending (execute : Postgres.Transaction) (scope : UInt64) : IO (Arra
       | throw (IO.userError "unexpected settled PostgreSQL grant proposal")
     return call
 
-private def settle (execute : Postgres.Transaction) (scope : UInt64) (call : Call)
+private def settle (execute : Transaction) (scope : UInt64) (call : Call)
     (result : ReservedGrant.Result) : IO Settlement := do
   let .grant (.recorded receipt) := result | return .notRecorded
   let encoded := match receipt with
@@ -128,7 +129,7 @@ every operation through a READ COMMITTED transaction. Keep the scope bound
 to the same grant authority and operation identities across callers and
 failover. Only authenticated recorded replies may settle calls. Scope and
 descriptor each admit up to 16384 UTF-8 bytes. -/
-public def openWith (execute : Postgres.Transaction) (scope : String) :
+public def openWith (execute : Transaction) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
   let name ← Sql.encodeDispatchDescriptor scope
   let id ← Sql.decodeUInt64 (← execute (initializeScope name) false)
@@ -142,6 +143,6 @@ public def openWith (execute : Postgres.Transaction) (scope : String) :
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openJournal (executable : System.FilePath) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) :=
-  openWith (Postgres.transactionOn {cmd := executable.toString}) scope
+  openWith (transactionOn {cmd := executable.toString}) scope
 
 end Hydra.Controller.PostgresGrantProposalJournal

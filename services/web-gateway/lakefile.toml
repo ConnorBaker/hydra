@@ -23,4 +23,4 @@ path = "../../packages/web/local"
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-web-gateway"
-root         = "HydraWebMain"
+root         = "HydraWebGatewayMain"

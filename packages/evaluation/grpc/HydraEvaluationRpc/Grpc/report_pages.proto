@@ -43,7 +43,9 @@ message PageReply {
   string boundary = 5; // The retained next or first available ordinal.
   bytes source = 6;
   ReportBatch reports = 7;
-  Terminal terminal = 8; // Presence records producer termination.
+  // The journal may seal before launch with zero reports. A seal can also
+  // precede delivery of the last report to this reader.
+  Terminal terminal = 8;
 }
 
 message ReportAt {
@@ -72,7 +74,9 @@ message ReportChunkReply {
   string report_size = 5; // Total byte size of this ordinal's stored report.
   bytes source = 6;
   bytes payload = 7;
-  Terminal terminal = 8; // Presence records producer termination.
+  // Seal visible at this range read. The reconstructed page retains the
+  // terminal observation from offset zero even if a later range sees a seal.
+  Terminal terminal = 8;
 }
 
 // Guarded reads keep the original page and chunk formats inside distinct

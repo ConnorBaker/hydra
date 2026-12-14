@@ -28,10 +28,14 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       calls.modify (· + 1)
       if (← calls.get) == 1 then throw (IO.userError "private commit diagnostic")
       return .registered 7 true }
-  let .unavailable ← Hydra.Web.Http.dispatch service .steps
-    | throw (IO.userError "unsupported steps looked like an empty scope")
-  let .observed #[] ← Hydra.Web.Http.dispatch { service with steps := pure #[] } .steps
-    | throw (IO.userError "empty steps scope treated as unavailable")
+  let diagnostics ← IO.mkRef ({} : IO.FS.Stream.Buffer)
+  IO.withStderr (.ofBuffer diagnostics) do
+    let .unavailable ← Hydra.Web.Http.dispatch service .steps
+      | throw (IO.userError "unsupported steps looked like an empty scope")
+    let .observed #[] ← Hydra.Web.Http.dispatch { service with steps := pure #[] } .steps
+      | throw (IO.userError "empty steps scope treated as unavailable")
+  unless (← diagnostics.get).data == "Hydra jobset gateway: step observations unavailable\n".toUTF8 do
+    throw (IO.userError "expected one shared jobset gateway diagnostic for the failed command")
   let status : Hydra.Jobset.Operations := {
     mode := .scheduled
     jobsets := #[]

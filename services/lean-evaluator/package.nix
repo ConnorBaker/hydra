@@ -21,8 +21,9 @@ program
       iets,
     }:
 
-    writeShellApplication {
+    writeShellApplication rec {
       name = "hydra-evaluator-worker";
+      runtimeEnv.HYDRA_CLI_NAME = name;
       inheritPath = false;
       runtimeInputs = [
         gitMinimal

@@ -19,7 +19,7 @@ namespace Hydra.Controller.PostgresJobsetRunRegistry
 
 open JobsetRunRegistry JobsetRunRegistrySql
 open RegistrationSql (encodeHex)
-open Hydra.Completion.Postgres (Transaction transactionOn)
+open Hydra.Sql.Postgres (Transaction transactionOn)
 
 private def schema : String := r#"
 SELECT pg_advisory_xact_lock(hashtext('hydra_jobset_run_registry.schema'));

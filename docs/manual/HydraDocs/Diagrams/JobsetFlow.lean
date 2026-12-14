@@ -12,7 +12,7 @@ private def box (r : Role) : Flow.Box :=
     | .scheduling => (255, 188, 144)
     | .grant => (255, 268, 144)
     | .realization => (255, 364, 144)
-    | .notifications => (84, 308, 146)
+    | .journal => (84, 308, 146)
     | .destination => (84, 364, 146)
     | .history => (426, 268, 146)
     | .publication => (255, 444, 160)
@@ -25,8 +25,8 @@ private def route (e : Contribution) : Flow.Route :=
   | .snapshot => { title, x := 426, y := 76, start := .bottom, finish := .right, via := [(426, 108)] }
   | .job => { title, x := 204, y := 148, start := .bottom, finish := .top }
   | .proposal => { title, x := 216, y := 228, start := .bottom, finish := .top }
-  | .assignment => { title, x := 206, y := 324, start := .bottom, finish := .top }
-  | .notice => { title, x := 114, y := 254, start := .left, finish := .top, via := [(84, 268)] }
+  | .liveGrant => { title, x := 206, y := 324, start := .bottom, finish := .top }
+  | .dispatchId => { title, x := 114, y := 254, start := .left, finish := .top, via := [(84, 268)] }
   | .membership =>
     { title, x := 426, y := 200, start := .bottom, finish := .top,
       via := [(298, 148), (426, 148)], startOffset := 43 }

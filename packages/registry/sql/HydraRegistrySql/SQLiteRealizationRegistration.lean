@@ -4,7 +4,7 @@ public import HydraRegistry.RealizationHandoff
 public import HydraRegistry.SelectedIntent
 import HydraRegistrySql.RegistrationSql
 import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraSql.Batch
 
 /-! A durable realization registry in a local SQLite file. The registry owns a
 configured request-ID interval. It records accepted intent before scheduling
@@ -133,7 +133,7 @@ public def registryPage (sqlite database : System.FilePath) (scopes : Array Byte
     (before : Option Nat) (limit : Nat) (decode : Nat → String → IO α) :
     IO (Array α × Bool) := do
   let page := pageQuery scopes before limit
-  let text ← Hydra.Completion.Sql.readOnlySQLite sqlite database s!"
+  let text ← Hydra.Sql.readOnlySQLite sqlite database s!"
     BEGIN;
     SELECT NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation);
     {page}
@@ -149,7 +149,7 @@ public def scheduledPage (sqlite database : System.FilePath) (identity : String)
     (scopes : Array ByteArray) (before : Option Nat) (limit : Nat)
     (decode : Nat → String → IO α) :
     IO (Array α × Bool × Array (SelectedIntent × Hydra.Completion.Key) × String) := do
-  unless identity.utf8ByteSize == 64 && (Hydra.Completion.Sql.decodeBlob identity).isSome do
+  unless identity.utf8ByteSize == 64 && (Hydra.Sql.decodeBlob identity).isSome do
     throw invalid
   let page := pageQuery scopes before limit
   let text ← Hydra.Completion.SQLiteHistory.query sqlite database s!"

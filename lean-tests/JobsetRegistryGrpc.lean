@@ -35,7 +35,7 @@ private def registryFor (backend : String) (executable locator : System.FilePath
   if backend == "sqlite" then
     SQLiteJobsetRunRegistry.openRegistry executable locator
   else
-    let target : Hydra.Completion.Postgres.ServiceTarget := ⟨serviceName, locator⟩
+    let target : Hydra.Sql.Postgres.ServiceTarget := ⟨serviceName, locator⟩
     PostgresJobsetRunRegistry.openWith (target.connection executable).transaction
 
 private def serveCut (backend : String) (executable locator marker : System.FilePath) (port : UInt16) : IO Unit := do

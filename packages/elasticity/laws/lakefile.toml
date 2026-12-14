@@ -10,7 +10,7 @@ path = "../../execution/authority"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../../directory/discovery"
+path = "../../directory/adapters"
 
 [[require]]
 name = "hydra-lib-directory-api"

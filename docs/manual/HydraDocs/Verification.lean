@@ -124,6 +124,13 @@ Group Hydra packages by responsibility. Keep the model and caller contracts avai
 
 In `packages/notifications/`, `core/` owns decision messages and subscriber behavior, and `sqlite/` owns the SQLite journal and roster. The SQLite leaf requires the sibling core package. Both have separate Lake and Nix entries. The responsibility directory groups the sources without adding a dependency.
 
+### Name a boundary
+
+* Use the responsibility for the family directory, then the role of the leaf. Use `api` for caller contracts, `session` for interaction models, and `laws` for proofs. Name a concrete adapter for its implementation, such as `grpc`, `postgres`, or `sqlite`.
+* Use hyphenated `hydra-lib-*` names for libraries and `hydra-<role>` for service targets under `services/<role>/`. A service entry module uses `Hydra<Role>Main`. Each library owns a distinct Lean module root. Declaration namespaces follow the concept they define, which can span modules and providers.
+* Show the public command in its help and examples. Reserve `-unwrapped` selectors for the underlying service build. When a wrapper selects a backend or provisions tools, describe that choice at the selector and keep the service's wire identity available to its callers.
+* Treat existing imports, declarations, JSON keys, and protobuf names as compatibility boundaries. Add a canonical name when the owning responsibility changes and migrate callers that use the new name. Keep Blueprint anchors stable and make the visible titles and diagram captions describe the observations established by their evidence.
+
 ### Find a source directory
 
 :::table +header
@@ -135,6 +142,12 @@ In `packages/notifications/`, `core/` owns decision messages and subscriber beha
   * `packages/admission/core/` for proposals and `packages/queue/durable/` for durable queue state
 * * Follow a planner call
   * `packages/placement/session/` for the exchange and `packages/placement/grpc/` for gRPC
+* * Choose completion storage
+  * `packages/completion/storage/` for SQLite, PostgreSQL, and promotion
+* * Connect the executor directory
+  * `packages/directory/api/` for membership and `packages/directory/adapters/` for providers
+* * Attach a registry to SQLite history
+  * `packages/registry/colocated-sqlite/`
 * * Compare recovery providers
   * `packages/worker/recovery/` has separate capability, PostgreSQL and SQLite packages
 * * Change a service entry point
@@ -166,7 +179,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
 * Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. Admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * `registry-api` and `registry` define registry operations and admission-facing logic. Build `hydra-lib-registry-rpc` for protobuf/gRPC with an injected registry, `hydra-lib-registry-sql` for the SQLite and PostgreSQL implementations, and `hydra-lib-registry-colocated` for the composition used by the attached gateway.
-* PostgreSQL registry, admission and discovery adapters use `HydraSql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
+* PostgreSQL registry, admission and discovery adapters import `HydraSql.Postgres` and use `Hydra.Sql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
 * Direct build ingress and evaluation materialization share `HydraQueue.NamedPlacement.Offer` for validating placement demand and encoding offers. Ingress decodes the full queue configuration through `HydraQueue.DurableQueue.Config` and uses the pinned ledger identities to verify a saved offer on replay. The scheduler composes that configuration with its planning and worker dispatch procedures.

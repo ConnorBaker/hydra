@@ -7,7 +7,7 @@ import HydraSql.Batch
 the writer and supplies trusted SQL. A failed client observation can leave
 the outcome of a submitted commit uncertain. -/
 
-namespace Hydra.Completion.Postgres
+namespace Hydra.Sql.Postgres
 
 /-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
 requests a read-only transaction. -/
@@ -41,5 +41,12 @@ public def commandTransaction (client : IO.Process.SpawnArgs) : Transaction := f
     "--command", "COMMIT"
   ]
   Sql.runConfigured { client with args } (rejectStderr := true)
+
+end Hydra.Sql.Postgres
+
+-- Compatibility for callers using the original completion namespace.
+namespace Hydra.Completion.Postgres
+
+export Hydra.Sql.Postgres (Transaction transactionOn commandTransaction)
 
 end Hydra.Completion.Postgres

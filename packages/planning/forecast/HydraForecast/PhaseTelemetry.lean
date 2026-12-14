@@ -43,7 +43,7 @@ private def ArchiveRow.profile (row : ArchiveRow) (citation : Citation) (acquire
   return ⟨citation, some row.resultRow, none, acquiredAtMs, points, some .running, none, .realization⟩
 
 private def literal (value : String) : String :=
-  s!"CAST(X'{Hydra.Completion.Sql.encodeBlob value.toUTF8}' AS TEXT)"
+  s!"CAST(X'{Hydra.Sql.encodeBlob value.toUTF8}' AS TEXT)"
 
 /-- Read a committed Tribuchet integration-branch profile by exact archive
 binder. The join rejects ambiguous records and requires the observed worker and
@@ -56,7 +56,7 @@ public def readTribuchet (sqlite database : System.FilePath) (citation : Citatio
     FROM result r JOIN profile p ON p.at_ms = r.at_ms AND p.id = r.build
     WHERE r.at_ms = {citation.recordedAtMs} AND r.build = {literal citation.build}
     LIMIT 2;"
-  let output ← Hydra.Completion.Sql.run sqlite
+  let output ← Hydra.Sql.run sqlite
     #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "-readonly", "-json",
       "--", database.toString, sql] (rejectStderr := true)
   if output.isEmpty then throw (IO.userError "no matching archived profile")

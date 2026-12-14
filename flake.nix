@@ -572,7 +572,7 @@
           hydra-build-ingress = {
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-build-ingress;
-            meta.description = "Submit configured local builds to a Hydra queue";
+            meta.description = "Serve a local gRPC endpoint for submitting and observing configured builds";
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {

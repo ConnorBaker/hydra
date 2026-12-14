@@ -19,4 +19,4 @@ path = "../../packages/store/core"
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-run"
-root         = "HydraMain"
+root         = "HydraRunMain"

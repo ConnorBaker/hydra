@@ -118,20 +118,20 @@ private structure Config where
   managedNix : Option ManagedNixConfig := none
   deriving FromJson
 
-private def usage := "usage: hydra-worker CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
-  "       hydra-worker --check-route FILE\n" ++
-  "       hydra-worker --serve-named-authority CONFIG HOST:PORT\n" ++
-  "       hydra-worker --init-managed-nix DIRECTORY\n" ++
-  "       hydra-worker --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
-  "       hydra-worker --resume-named CONFIG REGISTRY ORDER.json\n" ++
-  "       hydra-worker --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
-  "       hydra-worker --serve-named-receiver CONFIG ORDER.json\n" ++
-  "       hydra-worker --deliver-named CONFIG ORDER.json ACK.json\n" ++
-  "       hydra-worker --reconcile-named INVENTORY.json\n" ++
-  "       hydra-worker --check-named-delivery CONFIG ORDER.json ACK.json\n" ++
-  "       hydra-worker --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
-  "       hydra-worker --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE\n" ++
-  "       hydra-worker --recheck-received DIRECTORY RECEIPT.json SOURCE_REFERENCE SAVED.json"
+private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50070)\n" ++
+  s!"       {program} --check-route FILE\n" ++
+  s!"       {program} --serve-named-authority CONFIG HOST:PORT\n" ++
+  s!"       {program} --init-managed-nix DIRECTORY\n" ++
+  s!"       {program} --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
+  s!"       {program} --resume-named CONFIG REGISTRY ORDER.json\n" ++
+  s!"       {program} --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
+  s!"       {program} --serve-named-receiver CONFIG ORDER.json\n" ++
+  s!"       {program} --deliver-named CONFIG ORDER.json ACK.json\n" ++
+  s!"       {program} --reconcile-named INVENTORY.json\n" ++
+  s!"       {program} --check-named-delivery CONFIG ORDER.json ACK.json\n" ++
+  s!"       {program} --receive-named DIRECTORY CACHE RECEIPT.json SOURCE_REFERENCE\n" ++
+  s!"       {program} --observe-received DIRECTORY RECEIPT.json SOURCE_REFERENCE DEST_REFERENCE\n" ++
+  s!"       {program} --recheck-received DIRECTORY RECEIPT.json SOURCE_REFERENCE SAVED.json"
 
 private def absoluteTool (configured : Option String) (environment : String) : IO System.FilePath := do
   let some path ← (match configured with | some path => pure (some path) | none => IO.getEnv environment)
@@ -793,7 +793,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
     let server := withCheck server worker.ledgerIdentity authority
     serveWorker host port config.managedNix.isSome worker (withActivities server cache worker accepts authority)
 
-def main : List String → IO UInt32
+private def runCommand (usage : String) : List String → IO UInt32
   | ["--help"] | ["-h"] => IO.println usage *> pure 0
   | ["--check-route", file] => checkRoute file
   | "--check-route" :: _ => throw (IO.userError usage)
@@ -839,3 +839,9 @@ def main : List String → IO UInt32
     let some command := Agent.NixExecutionBoundary.buildHelper? args | throw (IO.userError usage)
     IO.print (toJson (← command)).compress
     return 0
+
+def main (args : List String) : IO UInt32 := do
+  let program := if (← IO.getEnv "HYDRA_CLI_NAME") == some "hydra-realization-worker" then
+      "hydra-realization-worker"
+    else "hydra-worker"
+  runCommand (usage program) args

@@ -11,7 +11,7 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "../../packages/registry/colocated"
+path = "../../packages/registry/colocated-sqlite"
 
 [[require]]
 name = "hydra-lib-registry-rpc"
