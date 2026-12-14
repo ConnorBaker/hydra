@@ -228,9 +228,9 @@ def forecast(record, command):
         "grid": {"originMs": cut, "slotUsec": width, "slots": slots, "clock": "elapsed", "series": series},
     }
 
-    def project(candidate):
+    def project(candidate, files=None):
         path = f"{state}/forecast.json"
-        write_config(path, config | {"offers": [candidate]})
+        write_config(path, config | {"offers": [candidate], "recordings": config["recordings"] if files is None else files})
         return json.loads(machine.succeed(shlex.join([settings["forecast"], path]), timeout=timeout))
 
     result = project(offer)
@@ -255,27 +255,55 @@ def forecast(record, command):
         cpu = (1000 * point["cpuUsec"] + duration - 1) // duration
         windows.append((left, left + duration, cpu, point["memoryBytes"]))
         left += duration
+    # The longest of 24 intervals spans at least four slot widths.
+    index = max(range(len(points)), key=lambda i: points[i]["runningUsec"])
     expected = {}
+    affected = {}
     for slot in range(first + 1, first + 100):
-        overlap = [(cpu, memory) for a, b, cpu, memory in windows if a < (slot + 1) * width and b > slot * width]
-        expected["cpuMilli", slot] = max(cpu for cpu, _ in overlap)
+        overlap = [i for i, (a, b, _, _) in enumerate(windows) if a < (slot + 1) * width and b > slot * width]
+        expected["cpuMilli", slot] = max(windows[i][2] for i in overlap)
+        if index in overlap:
+            affected["cpuMilli", slot] = max(0 if i == index else windows[i][2] for i in overlap)
         if slot != gap:
-            expected["memoryBytes", slot] = max(memory for _, memory in overlap)
-    placement, = result["offers"]
-    assert placement["request"] == offer["request"] and placement["alternative"] == offer["alternative"], placement
-    assert placement["machine"] == worker and placement["kind"] == "evaluation", placement
-    actual = {}
-    for resource, value in zip(result["resources"], placement["charges"], strict=True):
-        assert resource["name"].startswith("phase:"), resource
-        destination, (metric, slot) = json.loads(resource["name"].removeprefix("phase:"))
-        assert resource["limit"] == {"cpuMilli": 2000, "memoryBytes": 2**31}[metric], resource
-        assert destination == worker and resource["held"] == 0 and (metric, slot) not in actual
-        actual[metric, slot] = value
+            expected["memoryBytes", slot] = max(windows[i][3] for i in overlap)
+
+    def charges(result):
+        placement, = result["offers"]
+        assert placement["request"] == offer["request"] and placement["alternative"] == offer["alternative"], placement
+        assert placement["machine"] == worker and placement["kind"] == "evaluation", placement
+        actual = {}
+        for resource, value in zip(result["resources"], placement["charges"], strict=True):
+            assert resource["name"].startswith("phase:"), resource
+            destination, (metric, slot) = json.loads(resource["name"].removeprefix("phase:"))
+            assert resource["limit"] == {"cpuMilli": 2000, "memoryBytes": 2**31}[metric], resource
+            assert destination == worker and resource["held"] == 0 and (metric, slot) not in actual
+            actual[metric, slot] = value
+        return actual
+
+    actual = charges(result)
     assert actual == expected, (actual, expected)
     assert any(value > 0 for (metric, _), value in actual.items() if metric == "cpuMilli")
     missing = f'phase:["{worker}",["memoryBytes",{gap}]]'
     assert any(issue["reason"] == "held load is unavailable" and issue["dimension"] == missing
                for issue in result["issues"]), result["issues"]
+
+    # Change only a scratch copy, leaving its citation and execution intact.
+    scratch = f"{state}/forecast-copy.json"
+
+    def replace_cpu(value):
+        changed = points.copy()
+        changed[index] = points[index] | {"cpuUsec": value}
+        write_config(scratch, record | {"profile": profile | {"points": changed}})
+
+    replace_cpu(None)
+    rejected = project(offer, [*config["recordings"], scratch])
+    assert not rejected["resources"] and not rejected["offers"] and not rejected["observed"], rejected
+    assert any(issue["reason"] == "recording citation ambiguous" for issue in rejected["issues"])
+    incomplete = charges(project(offer, [scratch]))
+    replace_cpu(0)
+    zero = charges(project(offer, [scratch]))
+    assert incomplete == {k: v for k, v in expected.items() if k not in affected}
+    assert zero == expected | affected and 0 in affected.values()
 
     for mismatch, change in [
         ("execution", {"execution": profile["execution"] | {"occurrence": command + "-other"}}),

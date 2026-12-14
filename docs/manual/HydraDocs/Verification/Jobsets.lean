@@ -214,9 +214,15 @@ The same VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on
   * Check execution identity and add both offsets, grid origin to post-spawn marker and marker to first reading. That reading lies one microsecond inside a slot.
 * * Exclude both partial edges and omit one interior memory baseline.
   * 99 full CPU slots each take the largest overlapping rounded-up interval average. Memory covers 98 slots. CPU remains available at the gap.
+* * Omit the longest interval’s CPU increment in a separate copy with the same citation and execution.
+  * Listing both files makes {bpref "recording-selection"}[selection] ambiguous. With the copy alone, exactly the overlapping CPU slots disappear. Memory charges stay unchanged.
+* * Replace the missing increment with zero in the same copy.
+  * Fully contained slots now carry zero CPU. Boundary slots still include the rates of other overlapping intervals.
 * * Change historical occurrence, workload key or reference event independently.
   * No usable forecast. Projection leaves the recording unchanged.
 :::
+
+The citation identifies an occurrence under the history owner’s conventions. It does not authenticate the file’s contents. The test changes the copy between reads and leaves the producer’s file untouched.
 
 The projection assumes hypothetical limits and zero held loads outside the memory gap. It exercises neither automatic history selection nor a later grant. {bpref "managed-evaluation-phase-attachment"}[General attribution] and {bpref "recording-forecast-correspondence"}[future demand correspondence] remain open. Samples establish neither producer restart continuity nor physical release.
 
