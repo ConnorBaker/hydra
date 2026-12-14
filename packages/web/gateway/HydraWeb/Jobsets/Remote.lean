@@ -20,7 +20,7 @@ import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
-import HydraAdmission.SharedRealization
+import HydraAdmissionSQLite.SharedRealization
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry

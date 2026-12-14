@@ -1,7 +1,6 @@
 module
 
-public import HydraWorkerRecoverySQLite.Recovery
-import HydraCompletionSQLite.Reserved
+public import HydraCompletionApi.LaunchRecovery
 
 /-! Guard gateway-issued synchronous realization calls with one durable
 unit-slot pool. A grant can be replayed. Only a fresh claim of its exact
@@ -100,19 +99,5 @@ public def Pool.terminalDispatch (pool : Pool Decision Read) (key : Key) (descri
   let some (.recorded (.granted granted)) ← pool.store.lookupGrantReceipt key 0 (firstRequest descriptor)
     | return none
   return if winning == granted then some (firstDispatch descriptor granted) else none
-
-/-- Reopen the same local SQLite ledger, quota, and exact launch journal.
-Every executor for this configured gateway scope must use this pool. -/
-public def openSQLite (sqlite database : System.FilePath) (name : String) (slots : UInt64) : IO Pool := do
-  let store ← ReservedSQLite.openStore sqlite database name slots
-  return ⟨store, ← Hydra.Agent.Recovery.openSQLite sqlite database⟩
-
-/-- Open the evidenced reservation authority and its own durable launch
-journal. The exact guarded decision names the artifact evidence accepted by
-the caller. Physical settlement still requires a known end to that call. -/
-public def openEvidenceSQLite (sqlite database : System.FilePath) (name : String) (slots : UInt64) :
-    IO (Pool (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)) := do
-  let store ← ReservedSQLite.openEvidenceStore sqlite database name slots
-  return ⟨store, ← Hydra.Agent.Recovery.openEvidenceSQLite sqlite database⟩
 
 end Hydra.Controller.SharedRealization

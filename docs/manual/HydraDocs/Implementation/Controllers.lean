@@ -42,7 +42,7 @@ import HydraAdmission.Recoverable
 import HydraDelivery.RetainedPublication
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraAdmission.SharedRealization
+import HydraAdmissionSQLite.SharedRealization
 import HydraRegistry.StandingEvaluation
 import HydraJobsetApi.ActivityObservation
 import HydraJobsetApi.Service

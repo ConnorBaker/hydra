@@ -264,6 +264,8 @@ def check_component_imports(graph, roots, libraries):
         ),
         "HydraAuthority.ProposalRetirement.Ledger": sql,
         "HydraAdmission.RetiringAdmission": sql,
+        "HydraAdmission.SharedRealization": (*sql, "hydra-lib-worker-recovery-sqlite"),
+        "hydra-lib-admission-sqlite": ("hydra-lib-sql-postgres", "hydra-lib-completion-postgres"),
         "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite"),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
@@ -387,6 +389,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-admission": (
             "hydra-lib-admission-postgres", "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
+            "hydra-lib-admission-sqlite", "hydra-lib-worker-recovery-sqlite",
             "hydra-lib-sql-postgres", *registry_storage,
         ),
         "hydra-lib-directory-api": (

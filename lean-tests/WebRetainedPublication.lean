@@ -4,7 +4,7 @@ import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLocal.Http
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraAdmission.SharedRealization
+import HydraAdmissionSQLite.SharedRealization
 import HydraCompletionSQLite.Store
 
 open Lean Hydra.Completion Hydra.Controller Hydra.Store Hydra.Web.Jobsets

@@ -164,7 +164,7 @@ public import HydraRegistryLaws.ReportMaterializationRefinement
 public import HydraAdmission.ReservationGrantTrace
 public import HydraDelivery.RetainedPublication
 public import HydraAdmission.RetiringAdmission
-public import HydraAdmission.SharedRealization
+public import HydraAdmissionSQLite.SharedRealization
 public import HydraEvaluationShards.ShardAuthority.IetsCoverage
 public import HydraEvaluationShards.ShardAuthority.IetsRun
 public import HydraEvaluationShards.ShardAuthority.Materialize

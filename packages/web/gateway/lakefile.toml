@@ -17,6 +17,10 @@ name = "hydra-lib-admission-rpc"
 path = "../../admission/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-admission-sqlite"
+path = "../../admission/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-completion-postgres"
 path = "../../completion/implementations/postgres"
 

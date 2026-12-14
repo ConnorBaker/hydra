@@ -53,10 +53,6 @@ path = "../../registry/realization-api"
 name = "hydra-lib-sql"
 path = "../../sql/core"
 
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../../worker/implementations/recovery/sqlite"
-
 [[lean_lib]]
 globs = [ "HydraAdmission.+" ]
 name  = "HydraAdmission"

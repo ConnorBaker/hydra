@@ -56,6 +56,10 @@ name = "hydra-lib-admission-rpc-laws"
 path = "packages/admission/implementations/grpc-laws"
 
 [[require]]
+name = "hydra-lib-admission-sqlite"
+path = "packages/admission/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "packages/execution/authority"
 
