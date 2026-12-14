@@ -220,7 +220,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   echo "Checking separate invocation ranges on a shared journal"
   mkdir "$TMPDIR/invocation-ranges"
   check_lean --run ${./InvocationRanges.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
-    "$TMPDIR/invocation-ranges" ${leanLibrary}/bin/hydra-trigger-registry
+    "$TMPDIR/invocation-ranges" ${leanLibrary}/bin/hydra-trigger-registry \
+    ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.coreutils}/bin/true
   check_lean --run ${./DurableEvaluator.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/durable-evaluator.sqlite3"
   mkdir "$TMPDIR/sqlite-trigger-registry"
   check_lean --run ${./JobsetRegistryGrpc.lean} exercise sqlite ${pkgs.sqlite.bin}/bin/sqlite3 \

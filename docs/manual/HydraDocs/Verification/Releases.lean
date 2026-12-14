@@ -27,6 +27,8 @@ On x86-64 Linux, run `nix run .#hydra-nixpkgs-release`. Submit the earlier and l
 
 Use `--full` with a separate state directory to remove the discovery filter and keep the same seven build selections. The bounded runs verify the scheduled deployment. The unfiltered matrix covers full evaluation with instantiation disabled.
 
+During a full-mode run of the earlier revision, `coreutils.x86_64-linux.out` succeeded and its realization grant was released. A subsequent read of that evaluator attempt still found an open journal with 44,409 reports. The evaluator later sealed with 83,739 reports matching the archived unfiltered Iets run by segmented name and report projection.
+
 # Traverse the unfiltered release
 
 The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` and import from derivation disabled. The x86-64 Linux package systems argument retains upstream bootstrap and cross jobs.

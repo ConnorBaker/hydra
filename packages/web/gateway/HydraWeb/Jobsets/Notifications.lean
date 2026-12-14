@@ -3,6 +3,7 @@ module
 public import HydraWeb.Jobsets.Durable
 public import HydraCompletionSQLite.Store
 public import HydraNotificationsSQLite.BuildDecisions
+import HydraAdmission.SweepWake
 import HydraNotifications.Notifications.BuildDecisions
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -22,7 +23,17 @@ open Hydra.Controller.Notifications.SQLite.BuildDecisions (outbox readSource)
 
 public abbrev Journal := Hydra.Controller.Notifications.SQLite.BuildDecisions.Journal
 public abbrev Route := Hydra.Controller.Notifications.SQLite.BuildDecisions.Route
-public abbrev Config := Hydra.Controller.Notifications.SQLite.BuildDecisions.Config
+
+/-- Scheduling is local to this gateway. Only the sender and subscriber
+identities enter the durable binding. -/
+public structure Config extends Hydra.Controller.Notifications.SQLite.BuildDecisions.Config where
+  /-- A changed source file during a pass may shorten the next wait. -/
+  wakeOnChange : Bool := false
+
+public instance : FromJson Config where
+  fromJson? json := do
+    let fields ← json.getObj?
+    return ⟨← fromJson? json, ← fromJson? (fields.getD "wakeOnChange" (toJson false))⟩
 
 private def decode [FromJson α] (bytes : ByteArray) : IO α := do
   let some text := String.fromUTF8? bytes | throw (IO.userError "invalid retained jobset bytes")
@@ -93,11 +104,14 @@ private def deliver (sqlite : System.FilePath) (journal : Journal) (history : St
     | .ok refusal => report s!"request {event.request} for {route.name}: {repr refusal}"
     | .error e => report s!"request {event.request} for {route.name}: {e}"
 
-private def poll (label : String) (pass : IO Unit) : BaseIO (Task Unit) :=
+private def Config.poll (config : Config) (label : String) (source : System.FilePath)
+    (pass : IO Unit) : BaseIO (Task Unit) :=
   BaseIO.asTask (prio := .dedicated) do
+    let gate ← if config.wakeOnChange then SweepWake.file source else pure SweepWake.disabled
     while !(← IO.checkCanceled) do
+      gate.arm
       if let .error e ← pass.toBaseIO then report s!"{label}: {e}"
-      IO.sleep 2000
+      gate.wait (IO.sleep 2000)
 
 /-- Each inbox reconciles independently of projection, producer recovery and
 the other inboxes. Acknowledgement means a verified durable admission only.
@@ -106,9 +120,9 @@ the registry and journals against replacement, copies and rollback. -/
 public def Config.withPolling (config : Config) (sqlite database : System.FilePath)
     (scopes : Array Scope) (use : IO α) : IO α := do
   let history ← config.bind sqlite database
-  let projection ← poll "projection" (scan config sqlite database scopes history)
+  let projection ← config.poll "projection" database (scan config sqlite database scopes history)
   let deliveries ← config.subscribers.mapM fun route =>
-    poll route.name (deliver sqlite config.sender history route)
+    config.poll route.name config.sender.database (deliver sqlite config.sender history route)
   try use finally
     IO.cancel projection
     for task in deliveries do IO.cancel task

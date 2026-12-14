@@ -507,4 +507,8 @@ nix run .#hydra-web -- --provision-notifications /var/lib/hydra/team-inbox.sqlit
 
 Store the printed identities in `remote.notifications`. Give `sender` its `database` and `identity`. Each entry in `subscribers` has `name`, `generation` and `inbox` with its own `database` and `identity`. Use absolute paths. The registry binds the roster and journal identities on first startup. Preserve them through restart and keep separate protected histories. Each configured subscriber can receive retained decisions from the configured scopes.
 
+Set `remote.notifications.wakeOnChange` to `true` to let a file change during a pass skip one two-second wait. Projection watches the registry file. Each subscriber watches the sender file independently, so even its own acknowledgement may trigger another pass. The default is `false`. Changing this setting preserves the journal binding.
+
+Modification times can miss changes. A change during sleep does not interrupt that sleep. The {bpref "registration-wake-bound"}[wake policy] always waits after an immediate repeat. Every pass still reads the authoritative inventory.
+
 An inbox acknowledgement records admission. Sending an email, calling a webhook, or publishing an output requires an independent recipient or delivery adapter.

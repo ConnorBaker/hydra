@@ -1,6 +1,7 @@
 import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.ShardAllocation
+import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraWorkerRpcLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -72,6 +73,7 @@ import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
+import HydraWebLaws.Jobsets.NativeAttribution.Caller
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -574,7 +576,7 @@ With a nonblank token, registration requires a routed hit or a miss, producer re
 :::
 
 :::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "web-native-trigger-registration, durable-journal-invocation-allocation, scoped-jobset-registration") (tags := "open-obligation")
-*Open obligation.* Separate registration and admission services must preserve immutable policy observation before registration and recover scoped registrations across interruption and replacement. Specify policy initialization and change authority with active triggers and coordinate invocation allocation across reachable journals. Attached SQLite shares one database.
+*Open obligation.* The {bpref "direct-evaluation-grant-recovery"}[direct route] assumes a common policy and a faithful lookup after replacement. Specify who initializes or changes admission policy with active triggers. Ensure each independent registration service observes that policy before accepting work and preserves its writer history across interruptions. Attached SQLite shares one database.
 :::
 
 ## Identifying a run across independent registries
@@ -623,7 +625,13 @@ The checked chunk number fits the journal key and preserves the existing epoch-z
 With the original registration protected and the promoted lookup faithful to its serving view, a retry recovers the original receipt. Two writable copies of one registry can still issue the same next key to different scopes. Exclusive allocator history and launch correspondence require separate evidence.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery") (tags := "open-obligation")
+:::theorem "direct-evaluation-grant-recovery" (parent := "jobset-web-implementation") (uses := "reserved-registration-history, web-shard-allocation-recovery, shared-gateway-evaluation") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.Pool.forRun, Hydra.Web.Jobsets.EvaluationAdmission.Producer.grant, Hydra.Web.Jobsets.EvaluationAdmission.forRun_exact, Hydra.Web.Jobsets.EvaluationAdmission.same_grant, Hydra.Web.Jobsets.EvaluationAdmission.recover_request")
+Successful preparation of a direct evaluator grant uses the registered attempt, authority, profile, binding and operation. Under a common range assignment and comparable histories per owner, equal grant keys identify the owner, encoded scope, trigger, stored run and full grant request.
+
+Protect the registration and read it faithfully after promotion. Retrying the same scoped submission returns the original receipt. Successful preparation from that receipt reproduces the same request even if the pool handle or endpoint changes. Grant issuance, worker launch and continuity of the admission ledger and evaluator journal need separate evidence.
+:::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, direct-evaluation-grant-recovery") (tags := "open-obligation")
 *Open obligation.* Distinguish all accepted triggers reaching one journal. Bind admission, launch and retries to the original allocator, key and authority. Serialize shared allocation. Recover lost replies by allocator and trigger identity.
 
 Fixed writers share a sequence across jobsets. Separate registries need separate journals or disjoint ranges enforced on every route through failover. Key order across ranges need not reflect commit order.
@@ -877,6 +885,12 @@ Fix a point in one decision history. On the worker side, trace an interpreted co
 A different descriptor can have the same claimant and assignment. A successful resolution and a decodable receipt alone cannot identify the winning dispatch. The result requires both projections. It establishes neither physical launch nor continued retention.
 :::
 
+:::theorem "native-caller-commit" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-reuse-replay, native-trigger-retained-read, native-worker-advertised-commit") (lean := "Hydra.Web.Jobsets.NativeAttribution.caller_commit")
+On a direct dynamic gateway, assume the registry serves the protected history for the trigger’s exact scope. A registered trigger and a historical reply for its invocation then identify the original run receipt. At a build position advertising a publication and path, the reader uses the corresponding attempt-filtered inventory row. If that inventory reflects a registration history containing the same attempt, segmented name and output, the row carries the registered intent and key.
+
+For a committed worker call on that key, the two completion projections and receipt round trip tie the gateway’s grant lookup, successful bytes and receiving capture to the worker’s exact dispatch. The artifact and path agree even when another job produces identical bytes. Request order, configured selection coverage and physical launch require separate correspondence.
+:::
+
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
 The PostgreSQL adapter reserves a separate pool for decisions carrying exact success receipts. Each operation checks the ledger identity and authority binding in the transaction. Routed calls also check the writer epoch. A fixed endpoint requires exclusive writable history. The publication journal binds one destination policy and links a retained reference only to the exact successful grant.
 
@@ -979,10 +993,12 @@ The SQLite adapter scopes an immutable binding and the first acknowledgement to 
 The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
-:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery, notification-projection-cut") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
+:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery, notification-projection-cut, registration-wake-bound") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.wakeOnChange, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
 The gateway projects terminal assigned build decisions from retained registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The SQLite adapter pins the roster and journal. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
 
 Each SQLite projection read checks publisher history in the same database transaction as its query. `BuildNotifications.py` substitutes a different history for one completion query and verifies that neither inbox accepts the foreign decision. Returning to the original source recovers the legitimate decision. These separate reads require immutable registrations and terminal decisions. Copies that retain the publisher identity require deployment fencing.
+
+The fixture switches from periodic polling to file hints on the same sender. After inbox admission the sender write fails. A replacement encounters the unavailable inbox and retries when the file returns, without a new decision. The exact sender receipt survives subsequent restarts in both modes. The subscriber admits the decision once.
 
 The fixture also interrupts one subscriber’s sender insert. The other subscriber finishes, leaving an empty pending inventory. After replacement a new projection pass recovers the missing subscriber from the retained decision. Each inbox admits the decision once.
 :::

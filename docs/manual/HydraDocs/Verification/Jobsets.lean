@@ -17,6 +17,8 @@ set_option verso.blueprint.project "HydraDocs"
   * Required observation
 * * `InvocationRanges.lean` registers the same local trigger near the signed 64-bit limit at two `hydra-trigger-registry` listeners with separate SQLite files.
   * One evaluator journal accepts two fresh bindings. After inclusive exhaustion, restart and assignment reordering, exact retry retains its receipt. Changed input conflicts and new triggers remain exhausted.
+* * `InvocationRanges.lean` also registers distinct project and jobset scopes under two owners. Both use one fixed admission pool and one protected evaluator running an empty producer.
+  * Check each {bpref "direct-evaluation-grant-recovery"}[grant request] against its attempt, source and operation. Restart the listeners, disable gateway resolution and observe both original terminals. A writable allocator copy can reuse the first terminal for another scope with identical launch parameters. Changing the operation fails both the grant check and Start.
 * * SQLite ownership and reader access
   * Reject overlap, duplicate owners and changed peer ranges. Exactly one racing owner binds the database. The scheduler can read but cannot allocate.
 * * `PostgresInvocationRanges.lean` tests SQLite and PostgreSQL separately.

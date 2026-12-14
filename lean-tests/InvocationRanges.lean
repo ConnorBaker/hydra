@@ -1,3 +1,5 @@
+import HydraWeb.Jobsets.EvaluationAdmission
+import HydraEvaluation.IetsJournal.Reader
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluationSQLite.Journal
@@ -35,7 +37,7 @@ private def port : IO UInt16 := do
     socket.close
 
 private def withRegistry (sqlite directory service : System.FilePath) (owner : String)
-    (manifest : Array InvocationRange) (check : JobsetRunRegistry.Grpc.ByteRegistry → IO Unit) : IO Unit := do
+    (manifest : Array InvocationRange) (check : JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α := do
   let config := directory / s!"{owner}.json"
   let database := directory / s!"{owner}.sqlite"
   let settings := Json.mkObj [("authority", toJson owner), ("backend", toJson "sqlite"),
@@ -95,11 +97,123 @@ private def checkPin (sqlite directory : System.FilePath) : IO Unit := do
   let .accepted _ ← unpartitioned.ensure scope key input input | throw (IO.userError "legacy registration failed")
   refused (SQLiteJobsetRunRegistry.openWithRange sqlite legacy first) "silently migrated an existing registration"
 
+open Hydra.Web.Jobsets Hydra.Evaluator
+
+private def profile : Profiles.Profile := { key := "shared", source := "/jobs.nix" }
+
+private def register (registry : JobsetRunRegistry.Grpc.ByteRegistry) (name : Scope)
+    (producer : ProducerBinding) : IO DurableReceipt := do
+  let job : Jobset := {
+    project := name.1, name := name.2, source := profile.source,
+    selections := #[⟨["job"], "out"⟩] }
+  let service ← openDurable #[job] registry fun _ => pure producer
+  let .accepted run false ← service.register name "build" false
+    | throw (IO.userError "expected a fresh scoped registration")
+  require (run.scope == name && run.binding.producer == producer) "registration changed the chosen producer"
+  return run
+
+private def poolFor (sqlite directory : System.FilePath) (authority : String) : IO EvaluationAdmission.Pool := do
+  -- The local policy check reads a registration table. Leave it empty.
+  -- Only the two independent listeners allocate these runs.
+  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite (directory / "admission.sqlite")
+  let openPool := fun slots => EvaluationAdmission.openSQLite sqlite (directory / "admission.sqlite")
+    (some (⟨"shared", slots⟩, #[authority]))
+  let some pool ← openPool 1 | throw (IO.userError "expected a reserved pool")
+  refused (openPool 2) "admission policy changed under an existing allocator"
+  return pool
+
+-- Keep a single policy and one protected evaluator across both registry restarts.
+-- Copy the east allocator before its first registration to test the continuity premise.
+private def checkLaunch (sqlite directory service : System.FilePath) (exe : String)
+    (id : JournalAuthority.Id) (ep : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
+  let pool ← poolFor sqlite directory id.val
+  let plan : Array InvocationRange := #[⟨"east", 101, 110⟩, ⟨"west", 201, 210⟩]
+  let serve := withRegistry sqlite directory service
+  let producer := fun token => ({
+    profile := profile.key, journalSource := profile.binding exe,
+    authority := some id.val, operation := some ⟨Array.replicate 32 token⟩ } : ProducerBinding)
+  let fresh ← serve "east" plan fun east => serve "west" plan.reverse fun west => do
+    discard <| IO.Process.run {
+      cmd := sqlite.toString, cwd := some directory,
+      args := #["east.sqlite", "VACUUM INTO 'copy.sqlite';"] }
+    let a ← register east ("app", "first") (producer 1)
+    let b ← register west ("tools", "second") (producer 2)
+    require (a.attempt == ⟨101, 0⟩ && b.attempt == ⟨201, 0⟩ && a.triggerId == b.triggerId)
+      "scoped triggers did not reach independent owner ranges"
+    for run in [a, b] do
+      let reserved ← pool.forRun id.val ep run
+      let .ok (.admission .admitted) ← reserved.openJournal
+        | throw (IO.userError "reserved evaluator did not admit a fresh attempt")
+      reserved.checkOpen
+      for poll in [:100] do
+        if ← reserved.observeTerminal then break
+        if poll == 99 then throw (IO.userError "missing terminal observation for the reserved slot")
+        IO.sleep 25
+      let .ok observed ← Hydra.Evaluator.Grpc.readPageAtAuthority ep id run.attempt 0 1
+        | throw (IO.userError "missing qualified page")
+      let .page page := observed.value | throw (IO.userError "missing registered attempt")
+      require (page.attempt == run.attempt && page.source == run.binding.producer.reportSource &&
+        page.terminal == some ⟨0, IetsJournal.encodeTerminal .completed⟩)
+        "launch changed the operation, profile, attempt or terminal outcome"
+    return [("east", a), ("west", b)]
+  let reopened ← poolFor sqlite directory id.val
+  for (owner, run) in fresh do
+    withRegistry sqlite directory service owner plan fun registry => do
+      let restored ← openDurable #[] registry fun _ => throw (IO.userError "replay resolved a new producer")
+      let .accepted prior true ← restored.register run.scope run.triggerId false
+        | throw (IO.userError "replacement registry did not replay the trigger")
+      require (prior == run) "replay changed the scoped receipt"
+      let .conflict ← restored.register run.scope run.triggerId true
+        | throw (IO.userError "changed force replayed the receipt")
+      let replay ← reopened.forRun id.val ep prior
+      let .ok .observed ← replay.openJournal
+        | throw (IO.userError "terminal replay attempted another Start")
+      refused (reopened.forRun "different" ep prior) "wrong authority recovered the same producer"
+  -- An independently writable copy can assign the same launch parameters
+  -- to a different scope. A matching grant and terminal alone cannot tell.
+  let copy ← SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "copy.sqlite")
+    (← IO.ofExcept (Allocation.reserve "east" plan))
+  let other ← register copy ("fork", "third") (producer 1)
+  require (other.attempt == ⟨101, 0⟩) "fork control did not repeat the first attempt"
+  let .ok .observed ← (← reopened.forRun id.val ep other).openJournal
+    | throw (IO.userError "fork control did not alias the original terminal")
+  let drift := ByteArray.mk (Array.replicate 32 3)
+  let request : Profiles.Request := ⟨other.attempt, profile.key⟩
+  let changed ← reopened.producer id.val ep request (profile.binding exe) drift
+  refused changed.checkOpen "a different operation recovered the original grant"
+  let .error (.status status) ← Hydra.Evaluator.Grpc.Start.startAtAuthorityOn ep id request
+      (profile.binding exe) drift | throw (IO.userError "Start accepted a different operation")
+  require (status.code == .failedPrecondition) "unexpected Start refusal for changed operation"
+
+private def checkEvaluator (sqlite directory service evaluator : System.FilePath) (exe : String) : IO Unit := do
+  IO.FS.createDirAll directory
+  let db := directory / "journal.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let config := directory / "evaluator.json"
+  IO.FS.writeFile config (Json.mkObj [("journal", toJson db), ("sqlite", toJson sqlite),
+    ("iets", toJson exe), ("profiles", toJson #[profile]), ("prelaunchAuthority", toJson id.val)]).compress
+  let listener ← port
+  let ep : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", listener, 5000⟩
+  let child ← IO.Process.spawn { cmd := evaluator.toString, args := #[config.toString, s!"127.0.0.1:{listener}"] }
+  try
+    for _ in [:100] do
+      if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
+      if (← Hydra.Evaluator.Grpc.readPageAtAuthority ep id ⟨101, 0⟩ 0 1).isOk then
+        return ← checkLaunch sqlite directory service exe id ep
+      IO.sleep 40
+    throw (IO.userError "protected evaluator listener was unavailable")
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
 def main (args : List String) : IO Unit := do
-  let [sqlite, directory, service] := args | throw (IO.userError "expected SQLITE DIRECTORY TRIGGER_REGISTRY")
+  let [sqlite, directory, service, evaluator, exe] := args
+    | throw (IO.userError "expected SQLITE DIRECTORY TRIGGER_REGISTRY EVALUATOR EMPTY_PRODUCER")
   IO.FS.createDirAll directory
   let directory ← IO.FS.realPath directory
   checkManifest
+  checkEvaluator sqlite (directory / "launch") service evaluator exe
+  IO.println "scoped grants, protected evaluator replay and copied writer alias checked"
   checkPin sqlite directory
   let journal ← Hydra.Evaluator.SQLiteJournal.openJournal sqlite (directory / "shared.sqlite")
   let serve := withRegistry sqlite directory service

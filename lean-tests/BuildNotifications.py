@@ -182,13 +182,23 @@ fi
         with closing(sqlite3.connect(sender)) as db:
             db.execute("""CREATE TRIGGER cut BEFORE UPDATE OF receipt ON hydra_notifications
                           BEGIN SELECT RAISE(ABORT, 'sender interrupted'); END""")
+        config["remote"]["notifications"]["wakeOnChange"] = True
         _, interrupted = start("interrupted")
         wait_for(lambda: journal(left) == [entry(a)], "left inbox deposit")
+        wait_for(lambda: "sender interrupted" in (work / "interrupted.log").read_text(),
+                 "sender write refused")
         stop(interrupted)
         assert sent() == [first, second]
         with closing(sqlite3.connect(sender)) as db:
             db.execute("DROP TRIGGER cut")
+        # The subscriber file returns without a new sender write. The regular
+        # poll must recover the original occurrence without a new decision.
+        left.rename(offline)
         _, replacement = start("replacement")
+        wait_for(lambda: "notifications: A:" in (work / "replacement.log").read_text(),
+                 "unavailable subscriber")
+        assert sent() == [first, second] and not left.exists()
+        offline.rename(left)
         wait_for(lambda: receipts() == 2, "recovered sender receipt")
         stop(replacement)
         assert sent() == [entry(a, True), second]
@@ -202,6 +212,7 @@ fi
         # read crosses to a different publisher, between two reads of ours.
         foreign = work / "foreign.sqlite"
         remote = config["remote"]
+        remote["notifications"]["wakeOnChange"] = False
         alternate = remote["registry"] | {"database": str(foreign), "executable": sqlite}
         _, other = start("foreign", settings=config | {"remote": remote | {"registry": alternate}})
         stop(other)
@@ -267,6 +278,7 @@ exec {shlex.quote(sqlite)} "$@"
         with closing(sqlite3.connect(sender)) as db:
             db.execute("DROP TRIGGER missing")
 
+        remote["notifications"]["wakeOnChange"] = True
         _, restored = start("restored")
         wait_for(lambda: receipts() == 4, "real decision after source recovery")
         stop(restored)
