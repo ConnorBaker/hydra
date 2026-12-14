@@ -18,6 +18,7 @@ import HydraRegistrySQLite.JobsetRunRegistry
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.NamedRetention
 import HydraDelivery.RetainedPublication
+import HydraDelivery.RetainedPublication.Nix
 import HydraExecutionLaws.JobPublication.Retained
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica

@@ -2,6 +2,7 @@ module
 
 public import HydraWebLocal.Jobsets
 public import HydraDelivery.PublicationDispatch
+public import HydraDelivery.RetainedPublication.Nix
 public import HydraAdmission.SharedRealization
 public import HydraCompletionSQLite.Evidence
 import HydraDelivery.ManagedPublication

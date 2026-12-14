@@ -2,7 +2,7 @@ module
 
 public import HydraNixExecution.NativeResult
 public import HydraCompletionApi.ReservedEvidence
-public import HydraDelivery.RetainedPublication
+public import HydraDelivery.RetainedPublication.Nix
 public import HydraWorker.WorkerDispatch
 import HydraStore.ArtifactTransfer
 

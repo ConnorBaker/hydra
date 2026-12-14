@@ -164,6 +164,7 @@ public import HydraQueueLaws.ReportMaterialization.Streaming.Replay
 public import HydraRegistryLaws.ReportMaterializationRefinement
 public import HydraAdmission.ReservationGrantTrace
 public import HydraDelivery.RetainedPublication
+public import HydraDelivery.RetainedPublication.Nix
 public import HydraAdmission.RetiringAdmission
 public import HydraAdmissionSQLite.SharedRealization
 public import HydraEvaluationShards.ShardAuthority.IetsCoverage

@@ -1,6 +1,6 @@
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Evidence
-import HydraDelivery.RetainedPublication
+import HydraDelivery.RetainedPublication.Nix
 import HydraAdmissionSQLite.SharedRealization
 import HydraExecutionLaws.ReservedEvidence
 

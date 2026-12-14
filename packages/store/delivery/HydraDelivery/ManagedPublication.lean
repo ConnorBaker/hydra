@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionApi.ManagedRetention
-public import HydraDelivery.RetainedPublication
+public import HydraDelivery.RetainedPublication.Nix
 
 /-!
 A managed publication records its immutable reference before any pin can be
