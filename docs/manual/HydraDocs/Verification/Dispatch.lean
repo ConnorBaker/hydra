@@ -191,6 +191,8 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * No binding.
 * * Settled
   * Root only `dev`. Collection preserves it and its prerequisite, removes unrelated control. Reopened execution boundary and registry recover exact reference.
+* * Manually registered provisional link beside a durable pin
+  * A different target or noncanonical reference leaves the link in place. The exact retry removes it and preserves the pin.
 * * Missing provisional link
   * Retry requires active binding. Wrong key or released binding blocks cleanup callback.
 :::

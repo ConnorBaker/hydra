@@ -25,6 +25,10 @@ name = "hydra-lib-nix"
 path = "../../nix/implementations/cli"
 
 [[require]]
+name = "hydra-lib-nix-execution"
+path = "../../nix/implementations/execution"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../../protocol/sessions"
 

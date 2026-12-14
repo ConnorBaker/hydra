@@ -13,7 +13,7 @@ import HydraStore.ArtifactTransfer
 import HydraStoreLaws.PublicationRecovery
 
 /-! A protected, synthetic joined report in a real named SQLite history.
-Use two private local Nix stores. Only the production adapter installs roots. -/
+Use two private local Nix stores. The fixture supplies a provisional link. The production adapter installs durable roots. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
 
@@ -191,9 +191,9 @@ def main (args : List String) : IO Unit := do
   refuses (NamedRetention.retain ledger execution foreign call) "does not match the named selection"
   refuses (retain call (some ByteArray.empty)) "retention reference does not match"
   -- A reserved occurrence directory and unrooted build bytes cannot justify
-  -- a missing provisional root. No synthetic GC roots are installed here.
+  -- a missing provisional root. Start without a link.
   let directory := dir / "boundary"
-  discard <| NixExecutionBoundary.OutputRoot.reserve directory (boundary.identity binding)
+  let provisional ← NixExecutionBoundary.OutputRoot.reserve directory (boundary.identity binding)
   let handover := fun ref => NamedRetention.retain ledger execution registry call ref (some directory)
   refuses (handover none) "missing provisional root before retention"
   require ((← registry.directory.readDir).all (·.fileName == ".lock")) "rejection left a binding"
@@ -201,6 +201,20 @@ def main (args : List String) : IO Unit := do
   require (first.observation.roots.map (·.path) == #[output] && first.original.size == 2)
     "expected only dev as the root of a two-path closure"
   let bytes := first.handle.reference
+  -- Simulate interruption with both roots present. A wrong target or
+  -- noncanonical reference must leave the provisional link untouched.
+  let link := provisional.toString ++ "-dev"
+  let register := fun path => run storeCmd uri #["--realise", "--add-root", link, "--indirect", "--", path]
+  let present := NixExecutionBoundary.OutputRoot.present directory (boundary.identity binding) "dev"
+  discard <| register other
+  refuses (handover (some bytes)) "registration mismatch"
+  require (← present other client) "wrong target was removed"
+  IO.FS.removeFile link
+  discard <| register output
+  refuses (handover (some (bytes ++ " ".toUTF8))) "retention reference does not match"
+  require (← present output client) "wrong reference removed the provisional root"
+  require ((← handover (some bytes)).handle.reference == bytes && !(← present output client))
+    "handover failed to preserve the binding and retire the provisional root"
   discard <| run storeCmd uri #["--gc"]
   let missing ← run storeCmd uri #["--check-validity", "--print-invalid", "--", output, dependency, other]
   require (missing.trimAscii.toString == other) "GC must collect only the unselected control"

@@ -30,6 +30,7 @@ import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraStoreLaws.NamedReceipt.Guard
 import HydraStoreLaws.NamedReceipt.Receiver
 import HydraStoreLaws.NamedReceipt.Recovery
+import HydraStoreLaws.NamedRetention
 import HydraStore.NamedReceipt.Report
 import HydraNix.Nix
 import HydraStore.PublicationEvidence
@@ -272,9 +273,13 @@ By default, GC may run before retention. Local retention leaves charges, web sta
 :::definition "named-output-handover" (parent := "retained-publication-implementation") (uses := "named-worker-retention, managed-local-nix-execution") (lean := "Hydra.Agent.NixExecutionBoundary.OutputRoot.reserve, Hydra.Agent.NixExecutionBoundary.OutputRoot.check, Hydra.Agent.NixExecutionBoundary.OutputRoot.present, Hydra.Agent.NixExecutionBoundary.OutputRoot.release, Hydra.Store.Retention.Registry.withRetained, Hydra.Store.Retention.Registry.observeReference, Hydra.Controller.NamedRetention.retain")
 Set `managedNix.retentionDirectory` to the absolute registry path. After admission and derivation inspection, the executor reserves a fresh directory per occurrence under the execution boundary. Success requires Nix to register the selected `--out-link` for the learned path. Recovery must match the recorded protection mode.
 
-`--retain-named` verifies the closure and installs or recovers the configured registry root. Under the release lock it rechecks binding and active roots before unlinking the provisional root. Interruption can leave both. An absent provisional link requires an exact active binding. A manifest alone is insufficient.
-
 Protection starts at provisional registration. Keep one controlled registry history and store per boundary. Preserve ledger, boundary, directories and exclusive links. Nix must honor roots. Uncertain builds may leave links. A later first NAR check cannot detect earlier replacement. Storage loss remains possible.
+:::
+
+:::theorem "named-output-handover-calls" (parent := "retained-publication-implementation") (uses := "named-output-handover, nix-publication-capture, retention-lock-calls") (lean := "Hydra.Controller.NamedRetention.retain_handover")
+A successful protected `--retain-named` call captures the selected output and checks its provisional root. If the root is present, the worker installs or resumes retention. Under the registry lock it checks the binding and registered roots, verifies the ledger and requests release for that occurrence, output name and path. Concurrent removal can make release a no-op.
+
+If the provisional link is absent, the worker must observe an active binding that matches the captured root and any supplied reference. A manifest alone is insufficient. Both paths verify the ledger again before returning. Interruption can leave both roots in place.
 :::
 
 :::definition "named-receipt-recovery" (parent := "retained-publication-implementation") (uses := "named-worker-retention, nix-retention-registry, nix-publication-capture") (lean := "Hydra.Store.PublicationEvidence.checkAdvertisement, Hydra.Store.NamedReceipt.encode, Hydra.Store.NamedReceipt.decode, Hydra.Store.NamedReceipt.Claim.key, Hydra.Store.NamedReceipt.Claim.destination, Hydra.Store.NamedReceipt.receive, Hydra.Store.NamedReceipt.observe")
