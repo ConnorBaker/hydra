@@ -29,9 +29,9 @@ import HydraForecast.PhaseTelemetry.Advice
 import HydraPlacementLaws.Planning.Measured.Trace
 import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
-import HydraQueue.Planning.WorkerLocality
+import HydraQueueNix.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Alignment
-import HydraQueue.Planning.WorkerLocality.Grouped
+import HydraQueueNix.Planning.WorkerLocality.Grouped
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace

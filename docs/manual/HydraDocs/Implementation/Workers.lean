@@ -56,7 +56,7 @@ import HydraAdmission.AdmissionReport
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Pins
-import HydraQueue.DurableQueue.RealizationEligibility
+import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service

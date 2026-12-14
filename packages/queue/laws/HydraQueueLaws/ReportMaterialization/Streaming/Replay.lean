@@ -21,7 +21,7 @@ open Hydra.Controller.NamedEvaluationMaterialization (Rule Item)
 open Hydra.Controller.PositiveDiscovery (check)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
-open Hydra.Evaluator.Grpc.ReportRanges.History (Snapshot Applied)
+open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
 open Hydra.Controller.ReportMaterialization.Runtime (history history_keeps)
 
 variable {Id Input Provenance Evidence : Type}

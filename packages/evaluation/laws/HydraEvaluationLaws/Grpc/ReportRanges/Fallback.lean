@@ -154,6 +154,7 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     exact EST.bind_ok.mpr ⟨_, _, returned, by rw [(JournalAuthority.Wire.checked_value eq).2]; rfl⟩
 
 open ReportRanges.History
+open Remote.PageHistory (Snapshot Applied)
 
 /-- The first unavailable response on a qualified suffix leaves exactly
 one read at the same offset, including when the second call fails. -/

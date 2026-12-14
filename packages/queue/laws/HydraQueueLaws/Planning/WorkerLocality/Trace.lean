@@ -1,10 +1,10 @@
 module
 
 public import HydraPlacementLaws.Planning.Binding
-public import HydraQueue.Planning.WorkerLocality
+public import HydraQueueNix.Planning.WorkerLocality
 public import HydraPlacementLaws.Locality.Coverage
 import all HydraPlanning.Planning
-import all HydraQueue.Planning.WorkerLocality
+import all HydraQueueNix.Planning.WorkerLocality
 import all HydraForecast.Locality
 import all HydraForecast.PhaseAdvice
 import HydraFoundation.EST

@@ -87,7 +87,8 @@ private theorem open_poll
   rfl
 
 open Hydra.Evaluator.Grpc.ReportRanges
-open Hydra.Evaluator.Grpc.ReportRanges.History (Snapshot Applied Delivered Reads protected_pull)
+open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
+open Hydra.Evaluator.Grpc.ReportRanges.History (Delivered Reads protected_pull)
 
 variable {start : Hydra.AuthorityPromotion.State ByteArray} {journal : Snapshot → Prop}
   {rows : List ByteArray} {authority : Option String}

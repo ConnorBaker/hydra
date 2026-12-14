@@ -48,7 +48,7 @@ path = "../../nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../queue/durable"
+path = "../../queue/core"
 
 [[require]]
 name = "hydra-lib-queue-sqlite"

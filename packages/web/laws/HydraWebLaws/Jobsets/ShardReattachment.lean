@@ -226,7 +226,6 @@ theorem distinct_histories (s : Token) :
 section History
 
 open Remote.PageHistory
-open Grpc.ReportRanges.History (Snapshot)
 variable {state : Hydra.AuthorityPromotion.State Entry} {opening : Profiles.Opening}
 
 /-- A successful relocated probe returns a page from an extension of the

@@ -125,9 +125,9 @@ public import HydraPlanning.Planning.LocalityFile
 public import HydraPlanning.Planning.RecordingFile
 public import HydraPlanning.Planning.Scope
 public import HydraPlanningSystemd.SystemdBaseline
-public import HydraQueue.Planning.WorkerLocality
+public import HydraQueueNix.Planning.WorkerLocality
 public import HydraQueueLaws.Planning.WorkerLocality.Alignment
-public import HydraQueue.Planning.WorkerLocality.Grouped
+public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace

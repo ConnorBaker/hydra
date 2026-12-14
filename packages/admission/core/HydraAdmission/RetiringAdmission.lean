@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionSQLite.Reserved.Retirement
+public import HydraAuthority.ProposalRetirement.Ledger
 public import HydraAdmission.LiveAdmission
 public import HydraAuthority.PreparedPlacement
 import Std.Data.HashMap.Basic
@@ -12,7 +12,7 @@ from the pending view and excludes its operation from fresh offers. -/
 namespace Hydra.Controller.RetiringAdmission
 
 open Hydra.Completion (Key ReservedStore)
-open Hydra.Completion.ReservedSQLite.Retirement (Call Ledger)
+open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.PreparedPlacement (Policy)
 open Hydra.Scheduler (Snapshot)

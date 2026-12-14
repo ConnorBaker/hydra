@@ -14,16 +14,16 @@ name = "hydra-lib-admission"
 path = "../../admission/core"
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../execution/authority"
+
+[[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
 [[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
-
-[[require]]
-name = "hydra-lib-forecast"
-path = "../../planning/forecast"
 
 [[require]]
 name = "hydra-lib-foundation"
@@ -34,20 +34,8 @@ name = "hydra-lib-ingestion"
 path = "../../evaluation/ingestion"
 
 [[require]]
-name = "hydra-lib-nix"
-path = "../../nix/implementations/cli"
-
-[[require]]
-name = "hydra-lib-nix-execution"
-path = "../../nix/implementations/execution"
-
-[[require]]
 name = "hydra-lib-nix-report-api"
 path = "../../nix/report-api"
-
-[[require]]
-name = "hydra-lib-planning"
-path = "../../planning/measurement"
 
 [[require]]
 name = "hydra-lib-registry-realization-api"

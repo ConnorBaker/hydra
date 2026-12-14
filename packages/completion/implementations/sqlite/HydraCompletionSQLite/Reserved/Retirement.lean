@@ -1,7 +1,6 @@
 module
 
-public import HydraCompletionApi.Reserved
-public import HydraAuthority.ProposalRetirement
+public import HydraAuthority.ProposalRetirement.Ledger
 import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
@@ -14,24 +13,7 @@ An insertion guard also covers previously opened stock grant callers. -/
 namespace Hydra.Completion.ReservedSQLite.Retirement
 
 open Hydra.Completion.SQLiteHistory (absoluteDatabasePath keyCondition queryPinned)
-open Hydra.ProposalRetirement (Submission)
-
-/-- The full first-grant operation in this reserved SQLite ledger. -/
-public abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
-
-/-- A completion scope with explicit observations of proposal retirement.
-Authorization of new placements and fresh retirements remains with the
-trusted calling protocol. -/
-public structure Ledger where
-  /-- The ordinary scoped port supplies dispatch, completion, and settlement. -/
-  pool : ReservedStore
-  /-- Read the exact past comparison or retirement without changing either. -/
-  observe : Call → IO (Option Hydra.ProposalRetirement.Observation)
-  /-- Return the exact past decision, or retire if currently permitted.
-  A timeout or other I/O failure can leave this effect uncertain. -/
-  retire : (call : Call) → (permitted : Bool) → IO Hydra.ProposalRetirement.Retirement
-  /-- Recheck the fence and capacity as part of the guarded grant transaction. -/
-  submit : Call → IO Submission
+open Hydra.ProposalRetirement (Call Ledger Submission)
 
 private def tablePrefix := defaultTablePrefix
 

@@ -54,7 +54,11 @@ path = "../../../planning/measurement"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../durable"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../nix"
 
 [[require]]
 name = "hydra-lib-registry-sqlite"

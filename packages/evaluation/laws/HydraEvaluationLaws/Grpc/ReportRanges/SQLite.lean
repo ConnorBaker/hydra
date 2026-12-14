@@ -21,6 +21,7 @@ namespace Hydra.Evaluator.SQLiteJournal
 
 open Hydra.AuthorityPromotion (State)
 open Grpc.ReportRanges Grpc.ReportRanges.History
+open Remote.PageHistory (Snapshot Applied)
 
 /-- The journal's hexadecimal field decoder yields these bytes. -/
 public def Blob (encoded : String) (bytes : ByteArray) : Prop :=

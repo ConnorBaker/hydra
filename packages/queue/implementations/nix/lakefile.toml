@@ -1,0 +1,54 @@
+defaultTargets = [ "HydraQueueNix" ]
+name           = "hydra-lib-queue-nix"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../../admission/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../completion/api"
+
+[[require]]
+name = "hydra-lib-forecast"
+path = "../../../planning/forecast"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-nix"
+path = "../../../nix/implementations/cli"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-nix-report-api"
+path = "../../../nix/report-api"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../../planning/measurement"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../worker/core"
+
+[[lean_lib]]
+globs = [ "HydraQueueNix.+" ]
+name  = "HydraQueueNix"

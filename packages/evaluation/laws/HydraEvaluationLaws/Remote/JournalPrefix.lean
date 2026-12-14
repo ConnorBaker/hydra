@@ -14,7 +14,6 @@ exposes. This need not be the same snapshot from one call to the next. -/
 
 namespace Hydra.Evaluator.Remote.PageHistory
 
-open Grpc.ReportRanges.History (Snapshot)
 open Journal
 open Hydra.AuthorityPromotion (State)
 open Hydra.Protocol

@@ -13,7 +13,7 @@ import HydraPlacementHighs.Highs
 import Std.Sync.Mutex
 
 open Hydra.Completion Hydra.Controller
-open Hydra.Completion.ReservedSQLite.Retirement (Call)
+open Hydra.ProposalRetirement (Call)
 open Hydra.Scheduler.Envelope (Limits)
 open Lean (Json toJson)
 open Std.Async Std.Net

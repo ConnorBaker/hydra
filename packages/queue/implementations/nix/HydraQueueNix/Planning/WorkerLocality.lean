@@ -1,7 +1,8 @@
 module
 
 public import HydraQueue.Planning.WorkerLocality.Config
-public import HydraQueue.DurableQueue.RealizationEligibility
+public import HydraQueue.Planning.WorkerLocality.Observation
+public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraPlanning.Planning
 public import HydraForecast.Locality
 public import HydraCompletionApi.Reserved
@@ -19,11 +20,6 @@ open Hydra.Scheduler Hydra.Completion
 open Hydra.Controller.DurableQueue.RealizationEligibility
 open Hydra.Controller.NamedRealizationConsumer (Route)
 open Hydra.GrantProposal (Call)
-
-/-- Observe the worker behind this claimant, scope and exact grant input.
-The adapter correlates each reply with a fresh call and enforces the
-absolute monotonic deadline in milliseconds. Unknown is never a hit. -/
-public abbrev Observe := Route → String → Call UInt64 UInt64 String → Nat → IO (Option Nat)
 
 /-- Every worker route must pin a trusted observation scope. -/
 public def Config.validate (config : Config) (policy : Policy) : Except String Unit := do

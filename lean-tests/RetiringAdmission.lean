@@ -1,8 +1,9 @@
 import HydraAdmission.RetiringAdmission
+import HydraCompletionSQLite.Reserved.Retirement
 import HydraAdmission.SQLiteGrantProposalJournal
 
 open Hydra.Completion
-open Hydra.Completion.ReservedSQLite.Retirement (Call Ledger)
+open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Controller
 open Hydra.Controller.GrantProposalJournal (Journal)
 open Hydra.PreparedPlacement (Policy)
@@ -98,6 +99,28 @@ private def grantWins (sqlite directory : System.FilePath) : IO Unit := do
   expect (decide (recorded = old) && (← ledger.pool.held) == #[(old.key, 0)])
     "recovery changed the original hold or its exact request"
 
+-- The same operation can be both retired and granted across independent
+-- histories. A substitute must keep even a delayed submit on the fenced pool.
+private def independentHistories (first second : Ledger) : IO Unit := do
+  first.pool.reserve old.key
+  second.pool.reserve old.key
+  let mixed := { first with submit := second.submit }
+  let delayed := mixed.submit old
+  let .observed .retired ← mixed.retire old true
+    | throw (IO.userError "the first history did not retire the prepared operation")
+  let .retired ← first.submit old
+    | throw (IO.userError "a late submit crossed the original fence")
+  let .grant (.grant (.recorded (.granted assignment))) ← delayed
+    | throw (IO.userError "the independent history unexpectedly shared the fence")
+  expect (decide ((← mixed.observe old) = some .retired) && (← mixed.pool.held).isEmpty &&
+      (← second.pool.held) == #[(old.key, assignment)])
+    "the two histories failed to retain their independent decisions"
+
 def main : List String → IO Unit
-  | [sqlite, directory] => retirementWins sqlite directory *> grantWins sqlite directory
+  | [sqlite, directory] => do
+    retirementWins sqlite directory
+    grantWins sqlite directory
+    let openPool := fun file => ReservedSQLite.Retirement.openStore sqlite
+      (System.FilePath.mk directory / file) "fixture" 1
+    independentHistories (← openPool "first.sqlite") (← openPool "second.sqlite")
   | _ => throw (IO.userError "expected pinned SQLite and a scratch directory")

@@ -1,8 +1,8 @@
 module
 
-public import HydraQueue.Planning.WorkerLocality
+public import HydraQueueNix.Planning.WorkerLocality
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-import all HydraQueue.DurableQueue.RealizationEligibility
+import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Preparation
 import all HydraNixExecution.LaunchScope
 import all Init.System.IO

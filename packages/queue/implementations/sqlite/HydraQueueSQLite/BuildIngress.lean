@@ -8,7 +8,7 @@ import HydraQueue.DurableQueue.RequestRange
 import HydraQueueSQLite.DurableQueue.Pins
 import all HydraQueueSQLite.DurableQueue.Pins.Core
 import HydraQueueSQLite.DurableQueue.Identity
-import HydraQueue.NamedPlacement.Offer
+import HydraQueueNix.NamedPlacement.Offer
 import HydraRegistryStorage.RealizationRegistration
 import all HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved

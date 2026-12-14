@@ -162,7 +162,11 @@ path = "../planning/implementations/systemd"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../queue/durable"
+path = "../queue/core"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-sqlite"

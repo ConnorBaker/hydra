@@ -1,9 +1,9 @@
 module
 
-public import HydraQueue.Planning.WorkerLocality.Grouped
+public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraQueueLaws.Planning.WorkerLocality.Trace
-import all HydraQueue.Planning.WorkerLocality
-import all HydraQueue.Planning.WorkerLocality.Grouped
+import all HydraQueueNix.Planning.WorkerLocality
+import all HydraQueueNix.Planning.WorkerLocality.Grouped
 import all HydraQueueLaws.Planning.WorkerLocality.Trace
 import HydraFoundation.EST
 import all Init.System.IO

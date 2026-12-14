@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc.Footprint.Group
-import HydraQueue.Planning.WorkerLocality
+import HydraQueue.Planning.WorkerLocality.Observation
 
 namespace Hydra.Controller.Planning.WorkerLocality.Grpc
 

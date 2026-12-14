@@ -19,7 +19,7 @@ path = "../../../foundation"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../durable"
+path = "../../core"
 
 [[require]]
 name = "hydra-lib-transport"

@@ -6,7 +6,7 @@ import HydraCompletionApi.ReservedGrant
 import Mathlib.Data.List.Perm.Basic
 
 open Hydra.Completion
-open Hydra.Completion.ReservedSQLite.Retirement (Call Ledger)
+open Hydra.ProposalRetirement (Call Ledger)
 open Hydra.Controller
 open Hydra
 

@@ -1,9 +1,9 @@
 module
 
 public import HydraQueue.DurableQueue.RealizationEnrollment
-public import HydraQueue.DurableQueue.RealizationEligibility
+public import HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope
-import all HydraQueue.DurableQueue.RealizationEligibility
+import all HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST

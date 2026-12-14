@@ -2,7 +2,7 @@ module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
-public import HydraQueue.NamedPlacement.Offer
+public import HydraQueueNix.NamedPlacement.Offer
 import HydraCompletionSql.Codec
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueSQLite.DurableQueue.Identity

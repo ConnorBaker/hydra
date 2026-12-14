@@ -100,6 +100,8 @@ public theorem pull_session
 
 namespace History
 
+open Remote.PageHistory (Snapshot Applied)
+
 /-- With delivery and applied storage evidence, the same exchanges
 implement the one-ordinal page of the first snapshot for a consumer
 without a prior terminal marker. -/

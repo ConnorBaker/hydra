@@ -2,6 +2,7 @@ module
 
 public import HydraEvaluationRpc.Grpc.ReportRanges.Reader
 public import HydraEvaluationLaws.Grpc.ReportRanges.Seal
+public import HydraEvaluationLaws.Remote.Snapshot
 import all HydraEvaluationRpc.Grpc.ReportRanges
 import all HydraEvaluationLaws.Grpc.ReportRanges.History
 import all HydraEvaluationApi.Journal
@@ -16,24 +17,7 @@ namespace Hydra.Evaluator.Grpc.ReportRanges.History
 
 open Hydra.AuthorityPromotion (State)
 open Journal (ReadResult ReportChunks Terminal)
-
-/-- One observation of an attempt. Its outcome, when present, seals all rows. -/
-public structure Snapshot where
-  /-- The retained input binding. -/
-  source : ByteArray
-  /-- Retained reports in ordinal order. -/
-  rows : List ByteArray
-  /-- The committed outcome in this observation, absent while open. -/
-  outcome : Option ByteArray
-
-/-- The seal count is the length of this snapshot, independent of page size. -/
-@[expose] public def Snapshot.terminal (snap : Snapshot) : Option (Terminal ByteArray) :=
-  snap.outcome.map fun outcome => ⟨snap.rows.length, outcome⟩
-
-/-- The source and reports are applied at an eligible epoch above this cut. -/
-@[expose] public def Applied (start : State ByteArray) (snap : Snapshot) : Prop :=
-  ∃ finish epoch, Relation.ReflTransGen State.Step start finish ∧
-    finish.CanServe epoch (snap.source :: snap.rows)
+open Remote.PageHistory (Snapshot Applied)
 
 variable {ε : Type}
 

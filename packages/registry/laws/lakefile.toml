@@ -47,7 +47,7 @@ path = "../../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../queue/durable"
+path = "../../queue/core"
 
 [[require]]
 name = "hydra-lib-registry"

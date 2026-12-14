@@ -1,7 +1,7 @@
 module
 
-public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
 public import HydraEvaluationLaws.Remote.Replay
+public import HydraEvaluationLaws.Remote.Snapshot
 public import HydraAuthority.AuthorityPromotion
 import all HydraAuthority.AuthorityPromotion
 import all HydraEvaluation.Remote
@@ -13,7 +13,6 @@ between the actual page and a snapshot of the requested journal. -/
 
 namespace Hydra.Evaluator.Remote.PageHistory
 
-open Grpc.ReportRanges.History (Snapshot)
 open Journal (Attempt Terminal ReportAt)
 open Hydra.AuthorityPromotion (State)
 
@@ -94,8 +93,8 @@ public theorem served_iff (exact : state.protectedLog = log attempt prior) :
 Protecting the terminal observation rules out that same reply. -/
 public theorem missing_seal {bytes : State ByteArray}
     (covered : Covered state attempt prior) (done : prior.outcome.isSome)
-    (applied : Grpc.ReportRanges.History.Applied bytes prior) :
-    Grpc.ReportRanges.History.Applied bytes {prior with outcome := none} ∧
+    (applied : Applied bytes prior) :
+    Applied bytes {prior with outcome := none} ∧
     ¬ Served state attempt {prior with outcome := none} := by
   refine ⟨applied, fun served => ?_⟩
   have eq := congrArg Snapshot.outcome ((monotone covered served).sealed done)

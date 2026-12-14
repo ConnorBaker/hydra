@@ -139,7 +139,7 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
 * * Define a client contract
   * The `api/` leaf in `packages/jobset/`, `evaluation/`, `placement/`, `completion/` or `store/`
 * * Trace an admission decision
-  * `packages/admission/core/` for proposals, `packages/queue/durable/` for queue mechanics and `packages/queue/implementations/sqlite/` for the stored queue
+  * `packages/admission/core/` for proposals, `packages/queue/core/` for queue mechanics, `packages/queue/implementations/nix/` for Nix eligibility and locality, and `packages/queue/implementations/sqlite/` for the stored queue
 * * Trace a shared protocol
   * `packages/protocol/sessions/` for role interactions and `packages/protocol/implementations/grpc/` for the shared transport
 * * Follow a planner call
@@ -187,7 +187,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * PostgreSQL registry, admission and discovery adapters import `HydraSqlPostgres.Transaction` and use a fixed client configuration for each transaction. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns request number ranges, eligibility, consumption and projections for named work. `queue/implementations/sqlite` owns the stored cursor, queue and worker-facing selection reads. Workers read the pinned registration and current placement through this adapter. The scheduler separately owns the planning configuration and reconciliation loop.
-* Direct build ingress and evaluation materialization share `HydraQueue.NamedPlacement.Offer` for validating demand and encoding offers. On Observe, ingress decodes stored placements through `HydraQueue.DurableQueue.Capacity.Placements` and checks the winning assignment against its grant receipt in the pinned ledger. A Submit retry checks the frozen registration. The scheduler composes the queue configuration with its planning and dispatch procedures.
+* Direct build ingress and evaluation materialization share `HydraQueueNix.NamedPlacement.Offer` for validating demand and encoding offers. On Observe, ingress decodes stored placements through `HydraQueue.DurableQueue.Capacity.Placements` and checks the winning assignment against its grant receipt in the pinned ledger. A Submit retry checks the frozen registration. The scheduler composes the queue configuration with its planning and dispatch procedures.
 * `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
 * The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.

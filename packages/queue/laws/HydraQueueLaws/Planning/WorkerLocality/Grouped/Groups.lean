@@ -1,7 +1,7 @@
 module
 
-public import HydraQueue.Planning.WorkerLocality.Grouped
-import all HydraQueue.Planning.WorkerLocality.Grouped
+public import HydraQueueNix.Planning.WorkerLocality.Grouped
+import all HydraQueueNix.Planning.WorkerLocality.Grouped
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST

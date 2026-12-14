@@ -222,6 +222,12 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
     )
     registry_adapters = (*registry_implementations, *sql, "hydra-lib-transport")
+    # RemoteEvaluationWork reads the evaluator journal through the Iets
+    # report decoder. Queue mechanics need no other Nix CLI module.
+    nix_cli = tuple(
+        row["module"] for path, row in graph.items()
+        if path.startswith(f"{libraries['hydra-lib-nix']}/") and row["module"] != "HydraNix.Iets.Report"
+    )
     boundaries = {
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
         "hydra-lib-worker-laws": ("hydra-lib-worker-filesystem",),
@@ -256,6 +262,8 @@ def check_component_imports(graph, roots, libraries):
             "HydraCompletionSql.Codec", "HydraCompletionSQLite.History",
             "HydraCompletionPostgres.Gate", "HydraCompletionPostgres.Store", *completion_laws,
         ),
+        "HydraAuthority.ProposalRetirement.Ledger": sql,
+        "HydraAdmission.RetiringAdmission": sql,
         "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite"),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
@@ -265,7 +273,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation", "hydra-lib-evaluation-rpc",
         ),
         "HydraRegistry.RealizationHandoff": ("hydra-lib-ingestion",),
-        "HydraQueue.NamedPlacement.Offer": sql,
+        "HydraQueueNix.NamedPlacement.Offer": sql,
         "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
         "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
         "HydraDirectory.ExecutorDirectory.Named": (
@@ -292,6 +300,10 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.NamedReceipt": realization_adapters,
         "Hydra": ("hydra-lib-queue-rpc",),
         "hydra-lib-queue": (
+            "hydra-lib-queue-nix", "hydra-lib-nix-execution", *nix_cli,
+            "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
+        ),
+        "hydra-lib-queue-nix": (
             "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
         ),
         "hydra-lib-queue-sqlite": (
@@ -300,7 +312,10 @@ def check_component_imports(graph, roots, libraries):
         ),
         "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
-        "hydra-lib-queue-rpc": ("hydra-lib-queue-sqlite", "hydra-lib-queue-laws", *sql),
+        "hydra-lib-queue-rpc": (
+            "hydra-lib-queue-nix", "hydra-lib-queue-sqlite", "hydra-lib-queue-laws", *sql,
+            "hydra-lib-nix", "hydra-lib-nix-execution", "hydra-lib-nix-report-api",
+        ),
         "HydraQueueRpc.BuildIngress*": ("HydraQueueRpc.Planning.WorkerLocality", "hydra-lib-worker-rpc"),
         "HydraQueueRpc.Planning.WorkerLocality": ("HydraQueueRpc.BuildIngress*",),
         "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
@@ -311,7 +326,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-placement", "hydra-lib-placement-api", "hydra-lib-forecast",
             "HydraQueue.NamedEvaluationMaterialization*", "HydraQueueSQLite.NamedEvaluationMaterialization*",
             "HydraQueue.NamedRealizationConsumer",
-            "HydraQueue.Planning.WorkerLocality",
+            "HydraQueueNix.Planning.WorkerLocality",
             "HydraQueue.ReportMaterialization*",
             "HydraWorker.WorkerDispatch*",
             "hydra-lib-evaluation",
@@ -333,6 +348,7 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-web-gateway": (*evaluator_service, "hydra-lib-worker-server"),
         "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
+        "HydraEvaluationLaws.Remote.*": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "HydraEvaluation.Profiles.LaunchBinding": evaluator_launch,
         "HydraEvaluation.DerivationPublication.Repair": evaluator_launch,
         "HydraWeb.Jobsets.IetsDurableEvaluator": evaluator_launch,

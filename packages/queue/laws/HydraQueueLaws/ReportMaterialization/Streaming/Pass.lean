@@ -30,7 +30,8 @@ open Hydra.Controller.NamedEvaluationMaterialization.OpenPrefix (advance)
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt ReportAt)
 open Hydra.Controller.ReportMaterialization.Runtime
-open Hydra.Evaluator.Grpc.ReportRanges.History (Snapshot protected_pull Applied)
+open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
+open Hydra.Evaluator.Grpc.ReportRanges.History (protected_pull)
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => Journal.Reader ByteArray ByteArray ByteArray

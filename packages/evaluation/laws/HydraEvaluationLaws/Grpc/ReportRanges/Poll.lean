@@ -13,6 +13,8 @@ range loop and the page reader must agree on the returned value. -/
 
 namespace Hydra.Evaluator.Grpc.ReportRanges.History
 
+open Remote.PageHistory (Snapshot Applied)
+
 variable {reader : Journal.Reader ByteArray ByteArray ByteArray}
   {cursor : Remote.Cursor ByteArray ByteArray ByteArray} {limit : Nat}
   {before after : World} {report : ByteArray}

@@ -253,11 +253,15 @@ path = "packages/planning/implementations/systemd"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "packages/queue/durable"
+path = "packages/queue/core"
 
 [[require]]
 name = "hydra-lib-queue-laws"
 path = "packages/queue/laws"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "packages/queue/implementations/nix"
 
 [[require]]
 name = "hydra-lib-queue-rpc"

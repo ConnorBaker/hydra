@@ -3,12 +3,12 @@ module
 public import HydraAdmission.LiveAdmission
 public import HydraQueueSQLite.DurableQueue.Config
 public import HydraQueue.DurableQueue.RequestRange
-public import HydraQueue.DurableQueue.RealizationEligibility
+public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueueSQLite.DurableQueue.Capacity
 public import HydraQueueSQLite.NamedRealizationConsumer
 public import HydraQueueSQLite.DurableQueue.Cursor
-public import HydraQueue.Planning.WorkerLocality.Grouped
+public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraForecast.ForecastGuard
 public import HydraForecast.PhaseAdvice
 import HydraPlanning.Planning.RecordingFile
@@ -18,6 +18,7 @@ import HydraMetering.PhaseProfile
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraAdmission.AdmissionReport

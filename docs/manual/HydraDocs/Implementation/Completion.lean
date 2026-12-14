@@ -181,8 +181,8 @@ Two pending histories lack dispatch. One rejected a grant before reservation. Re
 
 ## Prepared placement retirement
 
-:::definition "sqlite-prepared-placement-retirement" (parent := "sql-backend") (uses := "sql-unit-reserved-grants, prepared-placement-policy-change") (lean := "Hydra.Completion.ReservedSQLite.Retirement.openStore, Hydra.Completion.ReservedSQLite.Retirement.Ledger.retire, Hydra.Completion.ReservedSQLite.Retirement.Ledger.observe, Hydra.Completion.ReservedSQLite.Retirement.Ledger.submit")
-The optional SQLite port serializes retirement and comparison at one key. A trusted caller may retire an uncompared operation with current permission. Existing comparisons retain their original result. Replies distinguish retirement from rejection. An insertion guard blocks late ordinary grants after retirement.
+:::definition "sqlite-prepared-placement-retirement" (parent := "sql-backend") (uses := "sql-unit-reserved-grants, prepared-placement-policy-change") (lean := "Hydra.Completion.ReservedSQLite.Retirement.openStore, Hydra.ProposalRetirement.Ledger.retire, Hydra.ProposalRetirement.Ledger.observe, Hydra.ProposalRetirement.Ledger.submit")
+The retirement interface requires one protected history for the pool, including previously opened grant writers. Its SQLite implementation serializes retirement and comparison at one key. A trusted caller may retire an uncompared operation with current permission. Existing comparisons retain their original result. Replies distinguish retirement from rejection. An insertion guard blocks late ordinary grants after retirement.
 
 A one-slot process test recovers either winner after reply loss. Retirement permits a separately keyed alternative. A winning grant retains dispatch and allocation. Dynamic enrollment and caller-side retirement history remain open.
 :::

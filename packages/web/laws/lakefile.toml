@@ -65,7 +65,7 @@ path = "../../placement/engine"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../queue/durable"
+path = "../../queue/core"
 
 [[require]]
 name = "hydra-lib-registry-api"

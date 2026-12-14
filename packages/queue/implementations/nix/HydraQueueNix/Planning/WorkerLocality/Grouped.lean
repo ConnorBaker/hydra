@@ -1,8 +1,8 @@
 module
 
-public import HydraQueue.Planning.WorkerLocality
+public import HydraQueueNix.Planning.WorkerLocality
 public import HydraForecast.Locality.Grouped
-import all HydraQueue.Planning.WorkerLocality
+import all HydraQueueNix.Planning.WorkerLocality
 
 /-! Veto an additive placement change unless the missing inputs for the
 same two plans also decrease when counted once per receiving store. -/
