@@ -1,4 +1,5 @@
 import HydraEvaluationShards.ParallelEvaluation.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationLaws.Grpc.Start.Observation
 import HydraEvaluationLaws.Remote.Poll
 

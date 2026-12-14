@@ -1,6 +1,6 @@
 module
 
-public import HydraDirectory.ExecutorDirectory
+public import HydraDirectoryApi.ExecutorDirectory
 public import HydraAdmission.LiveAdmission
 import HydraQueue.DurableQueue.RequestRange
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
@@ -89,4 +89,21 @@ public theorem guard_some_iff (read : IO (Snapshot Route)) (id : Identity)
   rw [run]
   cases read s <;> simp [Snapshot.routes_iff, and_assoc]
 
+namespace Admission
+
+/-- A fixed endpoint may serve successive worker instances. Check
+instance-specific permission separately at launch. -/
+public def approves (fixed : Std.HashMap Role Address) (role : Role) (entry : Entry Address) : Bool :=
+  decide (fixed[role]? = some entry.route)
+
+/-- Each successful route check refers to the same destination in the
+configured consumer roster and the active directory entry. -/
+public theorem approved_iff (snapshot : Snapshot Address) (id : Identity)
+    (fixed : Std.HashMap Role Address) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
+    snapshot.routes id (approves fixed) call = true ↔
+      snapshot.identity = id ∧ ∃ role entry, Role.ofCall call = some role ∧
+        snapshot.lookup role = some entry ∧ entry.draining = false ∧ fixed[role]? = some entry.route := by
+  simp only [Snapshot.routes_iff, approves, decide_eq_true_eq]
+
+end Admission
 end Hydra.Controller.ExecutorDirectory

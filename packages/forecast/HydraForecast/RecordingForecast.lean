@@ -1,6 +1,6 @@
 module
 
-public import HydraForecast.PhaseTelemetry
+public import HydraForecast.PhaseTelemetry.Projection
 public import HydraMetering.PhaseRecording
 import HydraPlacement.CommonDimensions
 import HydraMetering.PhaseAlignment

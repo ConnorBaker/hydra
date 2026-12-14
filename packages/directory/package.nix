@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Executor registration, routing and Kubernetes discovery";
+  meta.description = "Named queue routing, PostgreSQL executor registration and Kubernetes discovery";
 }

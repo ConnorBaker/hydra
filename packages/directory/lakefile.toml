@@ -5,17 +5,16 @@ name           = "hydra-lib-directory"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/leanprover-community/mathlib4.git"
-name = "mathlib"
-rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
-
-[[require]]
 name = "hydra-lib-admission"
 path = "../admission"
 
 [[require]]
 name = "hydra-lib-completion"
 path = "../completion"
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "../directory-api"
 
 [[require]]
 name = "hydra-lib-elasticity"
@@ -38,16 +37,8 @@ name = "hydra-lib-registry"
 path = "../registry"
 
 [[require]]
-name = "hydra-lib-sessions"
-path = "../sessions"
-
-[[require]]
 name = "hydra-lib-worker"
 path = "../worker"
-
-[[require]]
-name = "hydra-lib-worker-recovery"
-path = "../worker-recovery"
 
 [[lean_lib]]
 globs = [ "HydraDirectory.+" ]

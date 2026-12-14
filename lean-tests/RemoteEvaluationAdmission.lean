@@ -2,7 +2,7 @@ import HydraCompletion.ReservedSQLite
 import HydraCompletion.ResourceReservedSQLite
 import HydraQueue.DurableQueue
 import HydraAdmission.PreparedGrant
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistry.SQLiteJobsetRunRegistry

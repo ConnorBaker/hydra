@@ -184,4 +184,69 @@ public theorem served_claim {route submitted : Route} {observe : IO (String × O
       · cases rest
     · cases rest
 
+variable {route submitted : Route} {observe : IO (String × Option String)}
+  {ledger : ReservedStore} {direct : Agent.Recovery.DirectJournal} {handle : DispatchHandle}
+
+private theorem checked_attempt {journal : Agent.Recovery.Journal UInt64 UInt64 String}
+    {allowUnused : Bool}
+    (checked : checkAttempt journal handle allowUnused s = .ok () t) :
+    ∃ p, journal.read handle.key handle.dispatch s = .ok p t ∧
+      (p = .claimed ∨ p = .retiredClaimed ∨ allowUnused = true ∧ p = .retiredUnused) := by
+  unfold checkAttempt at checked
+  obtain ⟨p, u, read, rest⟩ := EST.bind_ok.mp checked
+  cases p <;> cases allowUnused <;> cases rest <;> exact ⟨_, read, by simp⟩
+
+/-- Even a stale decision receipt requires a claim for this full dispatch.
+The ledger sees the original decision and assignment immediately after the read. -/
+public theorem served_resolve {decision : Outcome} {result : Authorized.ResolveResult}
+    (delivered : Delivered (serve route observe ledger direct) s t
+      (submitted, .resolve handle decision) (.resolve result)) :
+    submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
+    ∃ u v p, observe s = .ok (route.history, some route.scope) u ∧
+      direct.journal.read handle.key handle.dispatch u = .ok p v ∧
+      (p = .claimed ∨ p = .retiredClaimed) ∧
+      ledger.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v =
+        .ok result t := by
+  have ok := (exchange_iff.mp delivered).1
+  simp only [serve, Command.handle?] at ok
+  obtain ⟨observed, u, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> [skip; cases rest]
+  rename_i guard
+  simp only [Bool.and_eq_true, beq_iff_eq] at guard
+  obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
+  split at rest <;> [skip; cases rest]
+  rename_i claimant
+  obtain ⟨⟨⟩, v, checked, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨p, permission, allowed⟩ := checked_attempt checked
+  obtain ⟨_, _, resolved, finished⟩ := EST.bind_ok.mp rest
+  cases finished
+  exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
+    by simpa using allowed, resolved⟩
+
+/-- A release can also follow unused retirement. For a used permission,
+whole-attempt quiescence remains the caller's responsibility. -/
+public theorem served_release {result : Bool}
+    (delivered : Delivered (serve route observe ledger direct) s t
+      (submitted, .release handle) (.release result)) :
+    submitted = route ∧ direct.scope = route.scope ∧ handle.dispatch.claimant = route.claimant ∧
+    ∃ u v p, observe s = .ok (route.history, some route.scope) u ∧
+      direct.journal.read handle.key handle.dispatch u = .ok p v ∧
+      (p = .claimed ∨ p = .retiredClaimed ∨ p = .retiredUnused) ∧
+      ledger.release handle.key handle.dispatch.assignment v = .ok result t := by
+  have ok := (exchange_iff.mp delivered).1
+  simp only [serve, Command.handle?] at ok
+  obtain ⟨observed, u, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> [skip; cases rest]
+  rename_i guard
+  simp only [Bool.and_eq_true, beq_iff_eq] at guard
+  obtain ⟨⟨⟨⟨⟨⟨matched, scope⟩, _⟩, _⟩, _⟩, _⟩, observed⟩ := guard
+  split at rest <;> [skip; cases rest]
+  rename_i claimant
+  obtain ⟨⟨⟩, v, checked, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨p, permission, allowed⟩ := checked_attempt checked
+  obtain ⟨_, _, released, finished⟩ := EST.bind_ok.mp rest
+  cases finished
+  exact ⟨matched, scope, eq_of_beq claimant, u, v, p, observed ▸ read, permission,
+    by simpa using allowed, released⟩
+
 end Hydra.Protocol.NamedAuthority

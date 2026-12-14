@@ -1,11 +1,11 @@
 module
 
-public import HydraDirectory.ExecutorDirectory.Admission
+public import HydraDirectory.ExecutorDirectory.Named
 public import HydraDirectory.ExecutorDirectory.Kubernetes
-public import HydraDirectory.Protocol.ExecutorRegistration
+public import HydraDirectoryApi.Protocol.ExecutorRegistration
 import all HydraDirectory.ExecutorDirectory.Kubernetes
 import all HydraDirectory.ExecutorDirectory.Named
-import all HydraDirectory.Protocol.ExecutorRegistration
+import all HydraDirectoryApi.Protocol.ExecutorRegistration
 import all Init.System.IO
 import all Init.System.ST
 

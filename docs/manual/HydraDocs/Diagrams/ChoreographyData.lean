@@ -6,7 +6,7 @@ import HydraEvaluation.Prelaunch
 public import HydraExecutionLaws.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
-import HydraDirectory.Protocol.ExecutorRegistration
+import HydraDirectoryApi.Protocol.ExecutorRegistration
 import HydraWebLaws.Protocol.JobsetGateway
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import HydraRegistryLaws.Protocol.JobsetRegistryRead

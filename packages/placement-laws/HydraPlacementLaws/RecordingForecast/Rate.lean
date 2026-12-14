@@ -5,7 +5,7 @@ public import HydraMetering.PhaseAlignment
 public import HydraMetering.PhaseAccounting
 import all HydraMetering.PhaseAccounting
 import all HydraForecast.RecordingForecast
-import all HydraForecast.PhaseTelemetry
+import all HydraForecast.PhaseTelemetry.Projection
 import all HydraMetering.PhaseAlignment
 
 /-! What does an advisory CPU slot say about the measured work? A positive

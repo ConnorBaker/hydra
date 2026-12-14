@@ -33,6 +33,10 @@ name = "hydra-lib-directory"
 path = "../directory"
 
 [[require]]
+name = "hydra-lib-directory-api"
+path = "../directory-api"
+
+[[require]]
 name = "hydra-lib-elasticity"
 path = "../elasticity"
 

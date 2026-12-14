@@ -10,7 +10,7 @@ import HydraElasticity.WarmPool.Command
 import HydraQueue.NamedEvaluationConsumer.SQLite
 import HydraQueue.NamedRealizationConsumer.SQLite
 import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraTransport.Grpc
 
 open Hydra.Controller.DurableQueue (OpenRemotePlanner)

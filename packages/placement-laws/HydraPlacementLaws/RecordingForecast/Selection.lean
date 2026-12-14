@@ -4,7 +4,7 @@ public import HydraForecast.RecordingForecast
 import all HydraMetering.PhaseRecording
 import all HydraMetering.PhaseProfile
 import all HydraForecast.RecordingForecast
-import all HydraForecast.PhaseTelemetry
+import all HydraForecast.PhaseTelemetry.Projection
 import HydraPlacement.CommonDimensions
 
 /-! Correspondence between a decoded history and advisory placement charges.

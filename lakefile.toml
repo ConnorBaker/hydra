@@ -44,6 +44,10 @@ name = "hydra-lib-admission"
 path = "packages/admission"
 
 [[require]]
+name = "hydra-lib-admission-rpc"
+path = "packages/admission-rpc"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "packages/authority"
 
@@ -66,6 +70,10 @@ path = "packages/direct"
 [[require]]
 name = "hydra-lib-directory"
 path = "packages/directory"
+
+[[require]]
+name = "hydra-lib-directory-api"
+path = "packages/directory-api"
 
 [[require]]
 name = "hydra-lib-elasticity"

@@ -1,5 +1,5 @@
 import HydraQueue.NamedEvaluationConsumer
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluation.SQLiteJournal
 import HydraEvaluation.DerivationPublication.Repair
 

@@ -1,6 +1,6 @@
 module
 
-public import HydraDirectory.ExecutorDirectory
+public import HydraDirectoryApi.ExecutorDirectory
 public import HydraSessions.AuthorityCall.Projection
 import all HydraSessions.AuthorityCall
 import all Init.System.ST

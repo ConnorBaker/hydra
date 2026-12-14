@@ -1,5 +1,5 @@
 import HydraCompletion.ResourceReservedSQLite
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 
 /-! Seed an ordinary headless grant. Recheck attributed reports against the

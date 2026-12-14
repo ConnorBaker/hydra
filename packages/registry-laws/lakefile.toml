@@ -19,6 +19,10 @@ name = "hydra-lib-admission"
 path = "../admission"
 
 [[require]]
+name = "hydra-lib-admission-rpc"
+path = "../admission-rpc"
+
+[[require]]
 name = "hydra-lib-authority"
 path = "../authority"
 

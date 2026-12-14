@@ -1,9 +1,9 @@
 module
 
-public import HydraDirectory.ExecutorDirectory.Observation
+public import HydraDirectoryApi.ExecutorDirectory.Observation
+public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorkerRecovery.WorkerInstance
 public import Mathlib.Logic.Relation
-public import HydraQueue.NamedRealizationConsumer
 public import Std.Data.HashMap.Lemmas
 import Std.Sync.Mutex
 
@@ -15,8 +15,16 @@ namespace Hydra.Controller.ExecutorDirectory
 
 open Hydra.Agent (WorkerInstance)
 
-/-- Reuse the worker consumer's history and activation pin. -/
-public abbrev Identity := NamedRealizationConsumer.Identity
+/-- Pin each directory to one reservation history and worker activation. -/
+public abbrev Identity := Hydra.Agent.ReservationIdentity
+
+/-- The configured destination of an evaluator or realization call. -/
+public structure Address where
+  /-- Exact host name or address accepted by the caller’s transport. -/
+  host : String
+  /-- Service port in the range 1 through 65535. -/
+  port : Nat
+  deriving DecidableEq
 
 /-- One provider can register both roles. The journal label belongs to
 the evaluation descriptor. Neither role implies an independent budget. -/

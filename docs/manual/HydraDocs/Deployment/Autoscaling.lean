@@ -459,7 +459,7 @@ Meter the allocation’s unit. Use `nix-daemon.service` only if its cgroup tree 
 {"worker":"hydra-worker-a","unit":"nix-daemon.service","intervalMs":1000}
 ```
 
-Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux. The package accepts an absolute `systemctl` field or `HYDRA_TELEMETRY_SYSTEMCTL`. Configure a positive 32-bit millisecond wait. Compute rates over actual elapsed time.
+Run `nix run .#hydra-phase-collect -- --baseline /etc/hydra/primary.json` on Linux. The Nix app supplies the pinned `systemctl`. An absolute `systemctl` field takes precedence. A caller of the unwrapped executable can supply `HYDRA_TELEMETRY_SYSTEMCTL`. Configure a positive 32-bit millisecond wait. Compute rates over actual elapsed time.
 
 For one-shot {ref "recording-forecast-deployment"}[placement forecasts], append `--allow-memory-only` after the configuration path. If either CPU counter is missing, the collector requires a final charged-memory reading. CPU remains unknown. A measured decrease still fails. Omit the flag for pressure samples. The listener and relay require measured CPU.
 

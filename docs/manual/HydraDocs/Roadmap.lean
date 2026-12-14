@@ -56,6 +56,8 @@ htmlSplit := .never
   * The reference planner takes the first fitting offers. {bpref "highs-snapshot-advice"}[HiGHS] seeks the largest feasible count within its numeric limits.
 * * Admission
   * {bpref "phase-forecast-feed"}[Forecasts] can change placement within hard limits. A {bpref "scheduler-admission-reporting"}[grant] reserves capacity. Launch still requires current permission.
+* * {ref "executor-directory-interface"}[Executor membership]
+  * The registration contract has its own Lean package. Deployments choose memory, fixed rosters or {bpref "postgres-executor-directory"}[shared PostgreSQL] with optional {bpref "kubernetes-refresh-admission"}[Kubernetes refresh].
 * * {ref "warm-worker-deployment"}[Kubernetes standby]
   * Grants or measured pressure can activate {ref "warm-worker-checks"}[configured workers]. After interruption the {bpref "warm-pool-correspondence"}[gate must agree with the serving worker and provider actions].
 :::

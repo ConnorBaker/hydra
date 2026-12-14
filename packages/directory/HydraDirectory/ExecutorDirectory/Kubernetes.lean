@@ -1,7 +1,8 @@
 module
 
-public import HydraDirectory.ExecutorDirectory
+public import HydraDirectoryApi.ExecutorDirectory
 public import HydraElasticity.WarmPool.Kubernetes.Readiness
+import HydraWorker.ReservationScope.Core
 import all Init.System.IO
 import all Init.System.ST
 

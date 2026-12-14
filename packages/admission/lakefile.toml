@@ -26,10 +26,6 @@ name = "hydra-lib-evaluation"
 path = "../evaluation"
 
 [[require]]
-name = "hydra-lib-evaluation-rpc"
-path = "../evaluation-rpc"
-
-[[require]]
 name = "hydra-lib-foundation"
 path = "../foundation"
 

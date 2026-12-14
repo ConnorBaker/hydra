@@ -7,7 +7,7 @@ import all HydraMetering.PhaseRecording
 import all HydraMetering.PhaseProfile
 import all HydraMetering.PhaseAccounting
 import all HydraMetering.PhaseAlignment
-import all HydraForecast.PhaseTelemetry
+import all HydraForecast.PhaseTelemetry.Projection
 
 namespace Hydra.Scheduler.RecordingForecast
 

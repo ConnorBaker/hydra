@@ -1,8 +1,8 @@
 module
 
-public import HydraDirectory.ExecutorDirectory
+public import HydraDirectoryApi.ExecutorDirectory
 public import HydraCompletion.Postgres
-import all HydraDirectory.ExecutorDirectory
+import all HydraDirectoryApi.ExecutorDirectory
 import HydraWorker.ReservationScope.Core
 import HydraFoundation.Hex
 import HydraRegistry.RegistrationSql
@@ -13,14 +13,6 @@ Applications must use one protected history and retain all revisions across
 writer changes and recovery. The directory has no grant or launch authority. -/
 
 namespace Hydra.Controller.ExecutorDirectory
-
-/-- The configured destination of an evaluator or realization call. -/
-public structure Address where
-  /-- Exact host name or address accepted by the caller’s transport. -/
-  host : String
-  /-- Service port in the range 1 through 65535. -/
-  port : Nat
-  deriving DecidableEq
 
 namespace Postgres
 

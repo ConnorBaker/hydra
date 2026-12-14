@@ -225,6 +225,8 @@ An edit confined to one program should leave unrelated programs’ derivations u
 
 Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. Rust workspace packages have separate Nix builds.
 
+Build the membership contract and admitted evaluation adapter independently with `nix build --no-link .#hydra-lib-directory-api .#hydra-lib-admission-rpc`. The membership library uses the reservation identity and session vocabulary. Its closure excludes the queue, SQL adapters and worker RPC. The `hydra-lib-admission` library can use a supplied evaluation endpoint without importing the evaluator RPC adapter.
+
 Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build -L --no-link .#hydra-direct-gateway-unwrapped`. If your Lean code relied on transitive imports, add the modules it needs explicitly.
 
 :::table +header

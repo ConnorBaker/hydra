@@ -1,4 +1,5 @@
 import HydraEvaluationShards.ParallelEvaluation.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
 import HydraNix.Iets
 import HydraEvaluation.SQLiteJournal

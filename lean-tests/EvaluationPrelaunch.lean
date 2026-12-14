@@ -1,6 +1,6 @@
 import HydraEvaluation.JournalAuthority.Wire
 import HydraCompletion.ResourceReservedSQLite
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluation.Prelaunch
 import HydraEvaluation.SQLiteJournal

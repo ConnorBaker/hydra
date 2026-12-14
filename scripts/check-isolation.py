@@ -172,10 +172,25 @@ def check_component_imports(graph):
         "packages/directory/HydraDirectory/ExecutorDirectory/Named.lean": (
             "packages/queue/HydraQueue/DurableQueue.lean", "packages/sql/",
         ),
+        "packages/directory/HydraDirectory/ExecutorDirectory/Kubernetes.lean": (
+            "packages/directory/HydraDirectory/ExecutorDirectory/Postgres.lean",
+            "packages/queue/", "packages/sql/",
+        ),
         "packages/notifications/HydraNotifications/Notifications/BuildDecisions.lean": (
             "packages/notifications-sqlite/", "packages/sql/", "packages/web/",
         ),
+        "packages/completion/HydraCompletion/PromotionRoute/Store.lean": ("packages/sql/",),
+        "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean": ("packages/sql/",),
+        "packages/forecast/HydraForecast/HeldLoad.lean": ("packages/sql/",),
     }
+    component_roots = {
+        "packages/admission/": ("packages/admission-rpc/", "packages/evaluation-rpc/"),
+        "packages/directory-api/": (
+            "packages/directory/", "packages/queue/", "packages/sql/", "packages/worker-rpc/",
+        ),
+    }
+    for root, providers in component_roots.items():
+        boundaries.update((file, providers) for file in graph if file.startswith(root))
     for root, providers in boundaries.items():
         imports = sorted(path for path in closure(graph, [root]) if path.startswith(providers))
         if imports:

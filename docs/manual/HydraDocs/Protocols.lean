@@ -34,7 +34,7 @@ import HydraSessions.DiscoveryProjection
 import HydraEvaluationLaws.Protocol.EvaluationPages
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraRegistryLaws.Protocol.EvaluationRecovery
-import HydraDirectory.Protocol.ExecutorRegistration
+import HydraDirectoryApi.Protocol.ExecutorRegistration
 import HydraWorkerLaws.Protocol.EvaluationSettlement
 import HydraEvaluationLaws.Protocol.EvaluationShard
 import HydraEvaluationLaws.Protocol.EvaluationStart
@@ -51,6 +51,7 @@ import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Registration
 import HydraWorkerLaws.Protocol.NamedAuthority
+import HydraPlacementLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraStoreLaws.Protocol.NamedDelivery
@@ -1009,8 +1010,12 @@ Both roles can terminate on the projection of any such finite service path from 
 
 The {bpref "native-placement-upload"}[upload client] checks the combined plan against the original snapshot. A matching position alone cannot establish which plan supplied a page.
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input") (tags := "open-obligation")
-*Open obligation.* The {bpref "unary-placement-client"}[unary caller] classifies returned outcomes at the transport boundary. Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Match upload failures and cuts to caller events.
+:::theorem "placement-upload-caller-interruption" (parent := "placement-protocol") (uses := "placement-upload-client, placement-caller-session") (lean := "Hydra.Scheduler.Grpc.Upload.Read.Interrupted, Hydra.Scheduler.Grpc.Upload.Read.Stopped, Hydra.Scheduler.Grpc.Upload.Read.readPlan_interrupted, Hydra.Scheduler.Grpc.Upload.Client.AppendStopped, Hydra.Scheduler.Grpc.Upload.Client.ExchangeStopped, Hydra.Scheduler.Grpc.Upload.Client.Interruption, Hydra.Scheduler.Grpc.Upload.Client.run_interrupted, Hydra.Scheduler.Grpc.Upload.Client.planBefore_interrupted")
+For a returned transport or status failure there is a failed Begin, Append, Finish or Read in the caller trace. After a checked Begin, the client preserves the accepted prefix and attempts Release. A returned Release error leaves the original cause intact. The outer placement caller projects the request followed by its cut or rejection.
+:::
+
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption") (tags := "open-obligation")
+*Open obligation.* Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Account for malformed replies, local size refusals after a partial upload and thrown IO exceptions. The caller’s Release attempt supplies no receipt.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie each successful {bpref "placement-upload-begin"}[Begin reply] to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
 
@@ -1312,6 +1317,16 @@ The journal returns a claim outcome exactly when that exchange delivers it for t
 :::theorem "named-authority-served-claim" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Protocol.NamedAuthority.served_claim")
 An answered claim matches the capacity service route, direct journal scope and dispatch claimant. The service observed the expected history and scope. In the resulting IO state the direct journal returned the outcome for that dispatch through ordinary claim or `claimAt` with the submitted instance.
 :::
+
+:::theorem "named-authority-served-completion" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Protocol.NamedAuthority.served_resolve")
+A completion reply from `serve` requires matching route, scope and claimant, followed by a journal read for the full dispatch. That read must observe a live or retired claim. The ledger then receives the submitted decision for the same key, claimant and assignment.
+:::
+
+:::theorem "named-authority-served-release" (parent := "worker-control-protocol") (uses := "named-authority-exchange") (lean := "Hydra.Protocol.NamedAuthority.served_release")
+A release reply from `serve` performs the same checks, also allowing an unused retirement. The ledger receives the key and assignment immediately after the journal observation. Whole-attempt quiescence and release replay law require separate evidence.
+:::
+
+A fake ledger reported fresh release twice for one dispatch. The service completed both typed exchanges. The ledger must implement the replay law.
 
 :::theorem "named-instance-claim" (parent := "worker-control-protocol") (uses := "named-authority-served-claim, named-worker-claim-source, worker-cache-start") (lean := "Hydra.Protocol.NamedAuthority.start_claim, Hydra.Protocol.NamedAuthority.blind_claim")
 Opening a direct worker fixes its claim source. Installing a launch check preserves it. Start returning `started` implies delivery of `acquired` for that source, route and dispatch at the handoff’s claim boundaries, including the instance for bound workers.

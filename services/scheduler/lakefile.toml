@@ -5,8 +5,8 @@ name           = "hydra-scheduler"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-admission"
-path = "../../packages/admission"
+name = "hydra-lib-admission-rpc"
+path = "../../packages/admission-rpc"
 
 [[require]]
 name = "hydra-lib-directory"

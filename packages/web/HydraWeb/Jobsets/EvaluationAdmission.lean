@@ -3,7 +3,7 @@ import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedPostgres
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.JournalAuthority
 import HydraWeb.Jobsets.Durable

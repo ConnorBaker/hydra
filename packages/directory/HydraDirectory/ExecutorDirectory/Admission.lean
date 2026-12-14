@@ -61,20 +61,6 @@ public def roster (json : Json) : Except String (Std.HashMap Role Address) := do
   if fixed.isEmpty then throw "executorDirectory requires evaluators or realizationWorkers"
   return fixed
 
-/-- A fixed endpoint may serve successive worker instances. Check
-instance-specific permission separately at launch. -/
-public def approves (fixed : Std.HashMap Role Address) (role : Role) (entry : Entry Address) : Bool :=
-  decide (fixed[role]? = some entry.route)
-
-/-- Each successful route check refers to the same destination in the
-configured consumer roster and the active directory entry. -/
-public theorem approved_iff (snapshot : Snapshot Address) (id : Identity)
-    (fixed : Std.HashMap Role Address) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
-    snapshot.routes id (approves fixed) call = true ↔
-      snapshot.identity = id ∧ ∃ role entry, Role.ofCall call = some role ∧
-        snapshot.lookup role = some entry ∧ entry.draining = false ∧ fixed[role]? = some entry.route := by
-  simp only [Snapshot.routes_iff, approves, decide_eq_true_eq]
-
 /-- Open only an initialized named queue and its separately provisioned
 directory. Read current registrations afresh for every route check. -/
 public def openDirectory (json : Json) (config : DurableQueue.Config) : IO DurableQueue.PinnedRoutes := do

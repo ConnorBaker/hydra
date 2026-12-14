@@ -341,4 +341,211 @@ theorem delivered {produces : Placement.Service.Producer}
   obtain ⟨_, _, produced, id, codec, matched, empty⟩ := source token extent startRead submitted
   exact (Delivery.delivered read produced id codec matched empty).2
 
+variable {err : PlanError}
+
+private theorem ack_interrupted {method : String} {bytes : ByteArray}
+    (remote : Read.Interrupted err)
+    (failed : ack call method bytes before = .ok (.error err) after) :
+    call method bytes before = .ok (.error err) after := by
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp failed
+  cases result with
+  | error => cases step; exact received
+  | ok payload =>
+    change EST.Out.ok (decodeAck payload) middle = EST.Out.ok (.error err) after at step
+    simp only [decodeAck] at step
+    cases remote <;> unfold Except.mapError at step <;> split at step <;> cases step
+
+private theorem check_not_interrupted {wire : UploadAck} {offset total : Nat}
+    (remote : Read.Interrupted err)
+    (failed : check wire token snapshot offset total = .error err) : False := by
+  unfold check Except.mapError at failed
+  cases remote <;> split at failed <;> cases failed
+
+private theorem append_interrupted {packed : ByteArray}
+    (remote : Read.Interrupted err)
+    (failed : appendPage call token snapshot start next packed before = .ok (.error err) after) :
+    call "Append" (UploadInputPage.encode ⟨token, toString start, packed⟩) before =
+      .ok (.error err) after := by
+  obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp failed
+  cases result with
+  | error => cases step; exact ack_interrupted remote received
+  | ok wire =>
+    change EST.Out.ok (check wire token snapshot next snapshot.requests.size) middle =
+      EST.Out.ok (.error err) after at step
+    exact (check_not_interrupted remote (EST.Out.ok.inj step).1).elim
+
+/-- A prefix of the unsent input ending with a failed nonempty page. -/
+inductive AppendStopped (call : Call) (token : String) (snapshot : Snapshot) (err : PlanError) :
+    Nat → List Snapshot.Request → World → World → Prop where
+  /-- Appending the next nonempty page returned the error. -/
+  | failed {offset before after rows tail}
+      (positive : 0 < rows.length)
+      (failed : call "Append"
+        (UploadInputPage.encode ⟨token, toString offset, encode snapshot rows⟩) before =
+        .ok (.error err) after) :
+      AppendStopped call token snapshot err offset (rows ++ tail) before after
+  /-- The client checked a page acknowledgement before a later error. -/
+  | next {offset before mid after rows tail}
+      (positive : 0 < rows.length)
+      (accepted : Acknowledged call "Append"
+        (UploadInputPage.encode ⟨token, toString offset, encode snapshot rows⟩) before
+        ⟨token, snapshot.id, toString (offset + rows.length), toString snapshot.requests.size⟩ mid)
+      (rest : AppendStopped call token snapshot err (offset + rows.length) tail mid after) :
+      AppendStopped call token snapshot err offset (rows ++ tail) before after
+
+private theorem send_interrupted {rows : List Snapshot.Request} {fuel envelope : Nat}
+    (remote : Read.Interrupted err)
+    (cursor : next = start + rows.length) (remaining : next + fuel = snapshot.requests.size)
+    (failed : send call limits token snapshot start next envelope (encode snapshot rows) fuel before =
+      .ok (.error err) after) :
+    AppendStopped call token snapshot err start (rows ++ snapshot.requests.toList.drop next)
+      before after := by
+  induction fuel generalizing rows before start next envelope with
+  | zero =>
+    rw [send] at failed
+    split at failed
+    · exact .failed (by omega) (append_interrupted remote failed)
+    · cases failed
+  | succ fuel ih =>
+    have lt : next < snapshot.requests.size := by omega
+    have remaining' : (next + 1) + fuel = snapshot.requests.size := by omega
+    have suffix := List.drop_eq_getElem_cons
+      (show next < snapshot.requests.toList.length by simpa using lt)
+    rw [suffix, Array.getElem_toList]
+    rw [send, dite_eq_left lt] at failed
+    dsimp only at failed
+    split at failed
+    · have rest := ih (rows := rows ++ [snapshot.requests[next]])
+        (start := start) (by simp [cursor, Nat.add_assoc]) remaining' (by simpa [encode] using failed)
+      simpa using rest
+    · split at failed
+      · obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp failed
+        cases result with
+        | error => cases step; exact .failed (by omega) (append_interrupted remote received)
+        | ok u =>
+          cases u
+          dsimp only at step
+          split at step
+          · have rest := ih (rows := [snapshot.requests[next]])
+              (start := next) rfl remaining' (by simpa [encode] using step)
+            subst next
+            exact .next (by omega) (append_ok received) rest
+          · cases step; cases remote
+      · cases failed; cases remote
+
+/-- The failing call after a checked Begin. Finish requires acknowledgment
+of all requests. Read also requires a checked result count. -/
+inductive ExchangeStopped (call : Call) (token : String) (snapshot : Snapshot)
+    (err : PlanError) (before after : World) : Prop where
+  /-- The client stopped while sending the requests. -/
+  | append (failed : AppendStopped call token snapshot err 0 snapshot.requests.toList before after)
+  /-- The Finish call failed after the full acknowledged input. -/
+  | finish {pages sealed}
+      (sent : Appends call token snapshot 0 before pages sealed)
+      (assembled : Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
+        (Placement.Upload.position pages) = some snapshot)
+      (failed : call "Finish" (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩)
+        sealed = .ok (.error err) after)
+  /-- Finish supplied an accepted result count before the Read failure. -/
+  | read {pages sealed startRead extent}
+      (sent : Appends call token snapshot 0 before pages sealed)
+      (assembled : Placement.Upload.assemble ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩
+        (Placement.Upload.position pages) = some snapshot)
+      (closed : Acknowledged call "Finish"
+        (UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sealed
+        ⟨token, snapshot.id, toString 0, toString extent⟩ startRead)
+      (bound : extent ≤ snapshot.requests.size)
+      (failed : Read.Stopped call token snapshot extent err #[] startRead after)
+
+private theorem finish_not_interrupted {wire : UploadAck} (remote : Read.Interrupted err)
+    (failed : finishExtent wire token snapshot = .error err) : False := by
+  unfold finishExtent at failed
+  cases parsed : wire.total.toNat? with
+  | none => simp [parsed] at failed; cases failed; cases remote
+  | some n =>
+    by_cases le : n ≤ snapshot.requests.size
+    · cases h : check wire token snapshot 0 n with
+      | error => simp [parsed, le, h] at failed; subst err; exact check_not_interrupted remote h
+      | ok => simp [parsed, le, h] at failed
+    · simp [parsed, le] at failed; cases failed; cases remote
+
+private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.Interrupted err)
+    (failed : exchange call limits opened before = .ok (.error err) after) :
+    ExchangeStopped call opened.wire.upload_id snapshot err before after := by
+  unfold exchange at failed
+  obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp failed
+  cases sent with
+  | error =>
+    cases step
+    exact .append (send_interrupted (rows := []) (start := 0) (next := 0)
+      (fuel := snapshot.requests.size) (envelope := overhead opened.wire.upload_id 0)
+      remote rfl (by simp) sentOk)
+  | ok u =>
+    cases u
+    obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
+    obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
+    cases closed with
+    | error => cases step; exact .finish calls assembled (ack_interrupted remote closeOk)
+    | ok wire =>
+      cases finish : finishExtent wire opened.wire.upload_id snapshot with
+      | error =>
+        simp only [finish] at step
+        cases step
+        exact (finish_not_interrupted remote finish).elim
+      | ok extent =>
+        simp only [finish] at step
+        obtain ⟨bound, echoed⟩ := finish_ok finish
+        exact .read calls assembled (by rw [← echoed]; exact ack_ok closeOk) bound
+          (Read.readPlan_interrupted remote step)
+
+/-- A failure at Begin stops there. After a checked Begin, the same
+handle reaches cleanup even if the exchange was interrupted. -/
+inductive Interruption (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot)
+    (err : PlanError) (before after : World) : Prop where
+  /-- Begin returned the error before the client obtained a checked handle. -/
+  | beginCall (failed : endpoint deadline "Begin" (header snapshot).encode before =
+      .ok (.error err) after)
+  /-- After a checked Begin the client attempted cleanup for the same handle. -/
+  | opened {opened : Opened snapshot} {mid last}
+      (received : Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before
+        opened.wire mid)
+      (body : ExchangeStopped (endpoint deadline) opened.wire.upload_id snapshot err mid last)
+      (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after)
+
+/-- An ordinary transport or status error comes from the call that
+interrupted submission or reading. Release cannot supply this error. -/
+theorem run_interrupted (remote : Read.Interrupted err)
+    (failed : run endpoint deadline snapshot limits before = .ok (.error err) after) :
+    snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
+      Interruption endpoint deadline snapshot err before after := by
+  cases run_return failed with
+  | invalid => cases remote
+  | failed valid failure => exact ⟨valid, .beginCall (ack_interrupted remote failure)⟩
+  | rejected valid received bad =>
+    unfold acceptBegin at bad
+    split at bad
+    · split at bad
+      · cases bad; exact (check_not_interrupted remote (by assumption)).elim
+      · cases bad
+    · cases bad; cases remote
+  | @attempted opened mid last _ _ valid received body cleanup =>
+    exact ⟨valid, .opened (opened := opened) received (exchange_interrupted remote body) cleanup⟩
+
+/-- The native caller observes a cut or a rejected request. Preserve the
+unary call evidence without inferring delivery or remote state. -/
+theorem planBefore_interrupted {host : String} {address : Std.Net.SocketAddressV4}
+    (remote : Read.Interrupted err)
+    (failed : planBefore host address deadline snapshot limits before = .ok (.error err) after) :
+    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
+    Interruption peer deadline snapshot err before after ∧
+      match err with
+      | .transport _ => (Placement.caller snapshot).MTr .ready [.request snapshot, .cut] .cut
+      | .status _ => (Placement.caller snapshot).MTr .ready
+          [.request snapshot, .failed .rejected] (.failed .rejected)
+      | _ => False := by
+  refine ⟨(run_interrupted remote failed).2, ?_⟩
+  cases remote with
+  | transport => exact .stepL RequestReply.request_step (.stepL ⟨.transportCut, rfl⟩ .refl)
+  | status => exact .stepL RequestReply.request_step (.stepL ⟨.refused, rfl⟩ .refl)
+
 end Hydra.Scheduler.Grpc.Upload.Client

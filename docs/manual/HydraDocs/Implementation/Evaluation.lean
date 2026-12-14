@@ -20,7 +20,7 @@ import HydraRegistry.PostgresRealizationRegistration
 import HydraRegistry.RealizationHandoff
 import HydraAdmission.RemoteEvaluationWork
 import HydraAdmission.RemoteEvaluationWork.Descriptor
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
@@ -651,8 +651,8 @@ tag := "evaluation-dispatch-adapters"
 Remote evaluation admission
 :::
 
-:::definition "reserved-remote-evaluation" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-dispatch-work, durable-evaluation-operation-attribution, start-operation-correlation, evaluation-settlement-evidence") (lean := "Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.begin, Hydra.Controller.RemoteEvaluationWork.settle, Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc")
-One immutable attempt descriptor can span placement, grant and launch. Check original grant and current held dispatch before Start. Reassignment in flight or reply loss leaves the charge. Prefix reads proceed independently. Resolution and release require exact attributed marker and quiescence. A quiescent predecessor releases only its own hold. Stale outcomes leave current decisions unchanged. Empty journals cannot exclude delayed launch.
+:::definition "reserved-remote-evaluation" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-dispatch-work, durable-evaluation-operation-attribution, start-operation-correlation, evaluation-settlement-evidence") (lean := "Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.begin, Hydra.Controller.RemoteEvaluationWork.settle, Hydra.Controller.RemoteEvaluationWork.Endpoint")
+One immutable attempt descriptor can span placement, grant and launch. Check original grant and current held dispatch before Start. Reassignment can race the Start call and reply loss can hide it. The charge survives both. Prefix reads proceed independently. Resolution and release require the exact attributed marker and a policy-backed quiescence observation. A quiescent predecessor releases only its own hold. Stale outcomes leave current decisions unchanged. Empty journals cannot exclude delayed launch.
 :::
 
 :::definition "named-capacity-evaluator-dispatch" (parent := "evaluation-admission-implementation") (uses := "reserved-remote-evaluation, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.interpret, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.settle")
@@ -693,12 +693,12 @@ Required protection or a reserved authority name forces every checked route to c
 Start followed by a read on another identical journal can satisfy ordering. Composition requires matching indices. The adapter still owes authentic history and request correlation.
 :::
 
-:::definition "protected-evaluator-rpcs" (parent := "evaluation-admission-implementation") (uses := "authority-indexed-evaluator, evaluation-recovery-wrong-authority") (lean := "Hydra.Controller.RemoteEvaluationWork.Endpoint.grpcProtected, Hydra.Evaluator.Grpc.Start.startAtAuthorityOn, Hydra.Evaluator.Grpc.Endpoint.responseBefore, Hydra.Evaluator.Grpc.readerAtAuthority")
+:::definition "protected-evaluator-rpcs" (parent := "evaluation-admission-implementation") (uses := "authority-indexed-evaluator, evaluation-recovery-wrong-authority") (lean := "Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc, Hydra.Controller.RemoteEvaluationWork.Endpoint.grpcProtected, Hydra.Controller.RemoteEvaluationWork.Protected.grpc, Hydra.Evaluator.Grpc.Start.startAtAuthorityOn, Hydra.Evaluator.Grpc.Endpoint.responseBefore, Hydra.Evaluator.Grpc.readerAtAuthority")
 Protected Start, page and chunk requests carry expected identity even during historical gateway polling. Check identity before admission and on reply. Mid-report listener replacement requires the same authority.
 
 Qualified Start and Prelaunch use the {bpref "native-grpc-endpoints"}[bounded unary client]. Connection byte budget plus a final completion step permits more than 200 fragmented reads within deadline and byte limit. Ordinary Start retains its client.
 
-No unqualified fallback. Protected listeners refuse ordinary Start but permit ordinary reads. Trust wiring and codec for attribution. Indices cannot authenticate servers or detect journal copies.
+Ordinary routes refuse reserved identities even when reachable. Protected listeners refuse ordinary Start and permit ordinary reads. Trust wiring and codec for attribution. Indices cannot authenticate servers or detect journal copies.
 :::
 
 :::definition "prelaunch-grpc" (parent := "evaluation-admission-implementation") (uses := "prelaunch-request-identity, evaluation-prelaunch-session, protected-evaluator-rpcs") (lean := "Hydra.Evaluator.Grpc.Start.register, Hydra.Evaluator.Grpc.Start.handlerFor, Hydra.Evaluator.Grpc.Start.prelaunchOn, Hydra.Evaluator.Profiles.Service.profileBinding?, Hydra.Transport.Grpc.unaryBody")

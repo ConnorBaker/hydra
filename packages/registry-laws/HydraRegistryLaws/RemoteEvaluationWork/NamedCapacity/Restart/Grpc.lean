@@ -1,4 +1,4 @@
-import HydraAdmission.RemoteEvaluationWork.Grpc
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraEvaluationLaws.Grpc.Start.Observation
 

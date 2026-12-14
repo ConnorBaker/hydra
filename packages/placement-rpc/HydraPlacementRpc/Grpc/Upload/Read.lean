@@ -149,4 +149,70 @@ theorem caller_trace (ok : readPlan call token snapshot extent before = .ok (.ok
   obtain ⟨_, _, reconstructed⟩ := readPlan_trace ok
   exact Response.caller_trace reconstructed
 
+/-- Errors that can only originate from a unary invocation. -/
+inductive Interrupted : PlanError → Prop where
+  /-- The call returned a transport error. -/
+  | transport (cause : IO.Error) : Interrupted (.transport cause)
+  /-- The call returned a status error. -/
+  | status (status : _root_.Grpc.Status) : Interrupted (.status status)
+
+/-- One failed Read and the pages accepted before it. -/
+inductive Stopped (call : Call) (token : String) (snapshot : Snapshot) (extent : Nat)
+    (err : PlanError) : Response.Rows → World → World → Prop where
+  /-- The Read at the current cursor returned the error. -/
+  | failed {selected : Response.Rows} {before after}
+      (pending : selected.size ≠ extent)
+      (failed : call "Read" (UploadPosition.encode ⟨token, toString selected.size⟩) before =
+        .ok (.error err) after) :
+      Stopped call token snapshot extent err selected before after
+  /-- The client accepted the page and the remaining reads later failed. -/
+  | next {selected : Response.Rows} {before middle after payload range bytes next}
+      (received : call "Read" (UploadPosition.encode ⟨token, toString selected.size⟩) before =
+        .ok (.ok payload) middle)
+      (decoded : decode payload = .ok (range, bytes))
+      (accepted : Response.push token snapshot extent selected range
+        (fun _ => Grpc.decodeSelectionBatch snapshot bytes) = .ok next)
+      (rest : Stopped call token snapshot extent err next middle after) :
+      Stopped call token snapshot extent err selected before after
+
+variable {err : PlanError}
+
+private theorem done_not_interrupted (remote : Interrupted err)
+    (failed : done snapshot extent selected before = .ok (.error err) after) : False := by
+  change EST.Out.ok ((Response.complete snapshot extent selected).mapError PlanError.invalidReply)
+    before = EST.Out.ok (.error err) after at failed
+  cases remote <;> cases h : Response.complete snapshot extent selected <;>
+    simp [h, Except.mapError] at failed
+
+private theorem loop_interrupted {fuel : Nat} (remote : Interrupted err)
+    (failed : loop call token snapshot extent selected fuel before = .ok (.error err) after) :
+    Stopped call token snapshot extent err selected before after := by
+  induction fuel generalizing selected before with
+  | zero => exact (done_not_interrupted remote failed).elim
+  | succ fuel ih =>
+    rw [loop] at failed
+    split at failed
+    · exact (done_not_interrupted remote failed).elim
+    · obtain ⟨result, middle, received, step⟩ := bind_ok failed
+      cases result with
+      | error => cases step; exact .failed (by assumption) received
+      | ok payload =>
+        cases decoded : decode payload with
+        | error => simp only [decoded] at step; cases step; cases remote
+        | ok pair =>
+          obtain ⟨range, bytes⟩ := pair
+          cases pushed : Response.push token snapshot extent selected range
+              (fun _ => Grpc.decodeSelectionBatch snapshot bytes) with
+          | error => simp only [decoded, pushed] at step; cases step; cases remote
+          | ok next =>
+            simp only [decoded, pushed] at step
+            exact .next received decoded pushed (ih step)
+
+/-- Neither decoding a page nor validating the final plan can fabricate a
+transport cut or status returned by the unary adapter. -/
+theorem readPlan_interrupted (remote : Interrupted err)
+    (failed : readPlan call token snapshot extent before = .ok (.error err) after) :
+    Stopped call token snapshot extent err #[] before after :=
+  loop_interrupted (selected := #[]) (fuel := extent) remote failed
+
 end Hydra.Scheduler.Grpc.Upload.Read

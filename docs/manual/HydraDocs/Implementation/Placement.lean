@@ -6,7 +6,7 @@ import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraNixExecution.RealizationTelemetry
 import HydraQueue.DurableQueue
-import HydraDirectory.ExecutorDirectory
+import HydraDirectoryApi.ExecutorDirectory
 import HydraDirectory.ExecutorDirectory.Admission
 import HydraDirectory.ExecutorDirectory.Command
 import HydraElasticityLaws.ExecutorDirectory.Drain
@@ -14,7 +14,7 @@ import HydraDirectory.ExecutorDirectory.Kubernetes
 import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 import HydraDirectory.ExecutorDirectory.Kubernetes.Command
 import HydraDirectory.ExecutorDirectory.Named
-import HydraDirectory.ExecutorDirectory.Observation
+import HydraDirectoryApi.ExecutorDirectory.Observation
 import HydraDirectory.ExecutorDirectory.Postgres
 import HydraDirect.JobsetDispatch
 import HydraAdmission.LiveAdmission
@@ -258,21 +258,11 @@ The guard reads routes again before authorization, including on pending retry. I
 
 In `lean-tests/LiveAdmission.lean` the evaluator’s route disappears during planning. Replanning finds a builder whose route then disappears too. Neither call is prepared. In a separate case a grant with a lost reply stays charged through receipt recovery even with its evaluator offline.
 
-:::theorem "executor-directory" (parent := "placement-implementation") (lean := "Hydra.Controller.ExecutorDirectory.Identity, Hydra.Controller.ExecutorDirectory.Role, Hydra.Controller.ExecutorDirectory.Entry, Hydra.Controller.ExecutorDirectory.Change, Hydra.Controller.ExecutorDirectory.Change.next, Hydra.Controller.ExecutorDirectory.Snapshot, Hydra.Controller.ExecutorDirectory.Snapshot.empty, Hydra.Controller.ExecutorDirectory.Snapshot.lookup, Hydra.Controller.ExecutorDirectory.Snapshot.revision, Hydra.Controller.ExecutorDirectory.Snapshot.apply, Hydra.Controller.ExecutorDirectory.Snapshot.apply_some_iff, Hydra.Controller.ExecutorDirectory.Snapshot.apply_stale, Hydra.Controller.ExecutorDirectory.Snapshot.revision_apply, Hydra.Controller.ExecutorDirectory.Snapshot.lookup_apply, Hydra.Controller.ExecutorDirectory.Snapshot.update, Hydra.Controller.ExecutorDirectory.Provider, Hydra.Controller.ExecutorDirectory.Provider.localMemory")
-A caller can register a node as an evaluator, a builder or both. The directory keeps a route and an asserted worker lifetime per role. Evaluation also names the journal authority. Within one reservation history and activation, a matching revision permits registration. Draining or withdrawing requires an existing entry. A successful change advances that role’s revision and preserves other roles. Withdrawal retains the advanced revision, so an old comparison fails even after the same address returns.
-
-The local provider serializes trusted updates in one process. Restarting from an empty directory loses that protection. Shared writers must preserve revisions and agree on changes for each role. Authentication and fresh worker identities remain provider obligations.
+:::definition "memory-executor-directory" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation") (lean := "Hydra.Controller.ExecutorDirectory.Provider.localMemory")
+The in-process provider serializes trusted updates. Restart with an empty directory only under a fresh history so old comparison tokens cannot match.
 :::
 
-:::theorem "executor-directory-observation" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Observation, Hydra.Controller.ExecutorDirectory.Observation.Advances, Hydra.Controller.ExecutorDirectory.Observation.Advances.trans, Hydra.Controller.ExecutorDirectory.Observation.routes, Hydra.Controller.ExecutorDirectory.Observation.routes_iff, Hydra.Controller.ExecutorDirectory.Observation.routes_eq, Hydra.Controller.ExecutorDirectory.Snapshot.observation, Hydra.Controller.ExecutorDirectory.Snapshot.advances, Hydra.Controller.ExecutorDirectory.Snapshot.routes_eq")
-A deployment chooses how to identify a directory history, resolve a call to a role and approve an entry. A route passes exactly when the resolved role in the requested history has an approved entry. Admission can also take a route predicate directly.
-
-Across accepted changes in one history, each role keeps its revision and entire entry or advances its revision. This includes absent entries. With fixed resolution and approval, the same revision preserves that role’s routing decision. Registering another role at the same address leaves this check unchanged.
-:::
-
-In `lean-tests/ExecutorDirectory.lean`, a second provider reuses the history identifier and revision with a different worker at the same address. The address still passes the roster, while a policy requiring the original worker rejects it. The reset provider then accepts an old drain. Providers must preserve the history behind each comparison.
-
-:::definition "postgres-executor-directory" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Address, Hydra.Controller.ExecutorDirectory.Postgres.provision, Hydra.Controller.ExecutorDirectory.Postgres.openWith, Hydra.Controller.ExecutorDirectory.Postgres.openProvider")
+:::definition "postgres-executor-directory" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Postgres.provision, Hydra.Controller.ExecutorDirectory.Postgres.openWith, Hydra.Controller.ExecutorDirectory.Postgres.openProvider")
 Provision one PostgreSQL directory for a named reservation history and activation. Controllers open the existing directory. A mismatched identity is refused locally. Each database read or change locks the matching identity through commit. A registration at revision zero competes to insert the role. Later changes compare the stored revision. Withdrawal removes the address and keeps the row.
 
 In `lean-tests/ExecutorDirectoryPostgres.lean` two controllers compete to register one worker, then to drain or withdraw it. A fresh process recovers the other role’s withdrawal after a lost reply. Provisioning the same identity leaves both revisions intact.
@@ -280,7 +270,7 @@ In `lean-tests/ExecutorDirectoryPostgres.lean` two controllers compete to regist
 All controllers must use one protected writer history. Recovery must preserve the identity and all committed revisions, including withdrawals. Restoring an older copy under the same identity could make a stale registration succeed.
 :::
 
-:::theorem "named-executor-routes" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation, routed-placement-offers") (lean := "Hydra.Controller.ExecutorDirectory.Role.ofCall, Hydra.Controller.ExecutorDirectory.Snapshot.routes, Hydra.Controller.ExecutorDirectory.Snapshot.routes_iff, Hydra.Controller.ExecutorDirectory.observe, Hydra.Controller.ExecutorDirectory.guard_some_iff")
+:::theorem "named-executor-routes" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation, routed-placement-offers") (lean := "Hydra.Controller.ExecutorDirectory.Role.ofCall, Hydra.Controller.ExecutorDirectory.Snapshot.routes, Hydra.Controller.ExecutorDirectory.Snapshot.routes_iff, Hydra.Controller.ExecutorDirectory.Snapshot.routes_eq, Hydra.Controller.ExecutorDirectory.observe, Hydra.Controller.ExecutorDirectory.guard_some_iff")
 The optional Lean admission reader uses a fixed snapshot or a provider read. A successful recheck needs the configured history and activation, an active route for the claimant and decoded role, approval of that entry and the original authorization. Callers pin the actual ledger and check route compatibility, including one configured claimant per evaluator journal. A reader that sees a drain keeps the address for recovery and withholds the route from new offers and pending retries. A grant can race the last read. Draining leaves prior grants intact, so work already admitted can still start.
 :::
 
@@ -601,6 +591,8 @@ Without expiry only the optional identity check applies. Grid extent cannot boun
 
 :::definition "phase-forecast-feed" (parent := "forecast-implementation") (uses := "phase-advice-preserves-hard-plan, conservative-phase-envelope, phase-measurement-source, evaluation-phase-source, phase-forecast-guard") (lean := "Hydra.Scheduler.ForecastGuard.fields, Hydra.Usage.PhaseProfile.Kind.fromObject, Hydra.Scheduler.PhaseTelemetry.Measurement, Hydra.Scheduler.PhaseTelemetry.Offer, Hydra.Scheduler.PhaseTelemetry.readTribuchet, Hydra.Scheduler.PhaseTelemetry.project, Hydra.Scheduler.PhaseTelemetry.generate, Hydra.Scheduler.PhaseTelemetry.Report.forecast")
 For bare profiles without offsets, each offer needs a unique kind and citation match on incarnation, worker, work key and recording time. Otherwise it lacks charges. The adapter records acquisition time. Collectors may compact with `phase-profile` before reporting. Reference events enable {bpref "aligned-recording-forecast"}[aligned projection].
+
+`PhaseTelemetry.generate` acquires profiles from native files or an archive. `PhaseTelemetry.project` consumes acquired profiles. Recording coverage checks the resulting grid against retained dimensions. Projection and coverage need no database.
 
 Both profile and offer require `"kind":"evaluation"` for evaluation. Missing kind defaults to realization. Null and unknown kinds fail decoding. Archives contain realizations only.
 

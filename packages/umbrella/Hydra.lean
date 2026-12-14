@@ -58,14 +58,14 @@ public import HydraQueueLaws.DurableQueue.EligibilityCheck
 public import HydraQueue.DurableQueue.Pins
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraRegistry.EvaluationWork
-public import HydraDirectory.ExecutorDirectory
+public import HydraDirectoryApi.ExecutorDirectory
 public import HydraDirectory.ExecutorDirectory.Admission
 public import HydraDirectory.ExecutorDirectory.Command
 public import HydraElasticityLaws.ExecutorDirectory.Drain
 public import HydraDirectory.ExecutorDirectory.Kubernetes
 public import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 public import HydraDirectory.ExecutorDirectory.Named
-public import HydraDirectory.ExecutorDirectory.Observation
+public import HydraDirectoryApi.ExecutorDirectory.Observation
 public import HydraDirectory.ExecutorDirectory.Postgres
 public import HydraAdmission.GrantProposalJournal
 public import HydraRegistryLaws.GrantRecoveryTrace
@@ -253,7 +253,7 @@ public import HydraEvaluationLaws.Protocol.EvaluationShard
 public import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 public import HydraEvaluationLaws.Protocol.EvaluationSweeps
 public import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
-public import HydraDirectory.Protocol.ExecutorRegistration
+public import HydraDirectoryApi.Protocol.ExecutorRegistration
 public import HydraWebLaws.Protocol.JobsetGateway
 public import HydraWebLaws.Protocol.JobsetGateway.Handler
 public import HydraWebLaws.Protocol.JobsetGateway.Service

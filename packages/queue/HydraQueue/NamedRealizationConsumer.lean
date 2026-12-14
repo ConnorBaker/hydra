@@ -4,6 +4,7 @@ public import HydraWorker.WorkerDispatch
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraWorker.ReservationScope.Core
 public import HydraWorkerRecovery.Recovery.Core
+public import HydraWorkerRecovery.ReservationIdentity
 import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! Drive original named realization grants through the worker that owns
@@ -17,11 +18,7 @@ open Hydra.Agent
 
 /-- The durable reservation origin and the separate worker routing token
 observed together. A physical address may change without changing either. -/
-public structure Identity where
-  domain : String
-  history : String
-  scope : String
-  deriving DecidableEq
+public abbrev Identity := ReservationIdentity
 
 /-- The origin retained by an already opened reservation or launch handle. -/
 public def origin (lineage : Option LedgerLineage) : Option (String × String) :=

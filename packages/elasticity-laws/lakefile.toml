@@ -13,6 +13,10 @@ name = "hydra-lib-directory"
 path = "../directory"
 
 [[require]]
+name = "hydra-lib-directory-api"
+path = "../directory-api"
+
+[[require]]
 name = "hydra-lib-elasticity"
 path = "../elasticity"
 
@@ -27,6 +31,10 @@ path = "../planning"
 [[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../worker"
 
 [[require]]
 name = "hydra-lib-worker-laws"
