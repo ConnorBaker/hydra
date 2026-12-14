@@ -102,7 +102,8 @@ def selection(work, grant, run, intent, evaluator, profile, sealed):
     producer = json.loads(run["binding"])["producer"]
     source = bytes(producer["journalSource"])
     assert json.loads(source) == profile
-    assert producer["authority"] == "journal" and len(producer["operation"]) == 32
+    assert producer["authority"] == "journal" and producer["profile"] == "evaluation"
+    assert len(producer["operation"]) == 32
     assert evaluator["request"] == str(run["invocation"]) == str(intent["invocation"])
     assert grant["request"] == str(intent["request_id"])
     assert intent["attempt"] == 0 and intent["ordinal"] == "0"
@@ -146,7 +147,15 @@ def check_launch(ledger, authority, grant, settled):
     joined, = authority.glob("*.quiescence")
     assert decision.stem == joined.stem == occurrence
     record = json.loads(joined.read_bytes())
-    assert record["scope"] == scope and record["result"] and record["admission"] == decision.read_text()
+    assert record["version"] == 2 and record["scope"] == scope and record["admission"] == decision.read_text()
+    transcript = json.loads(record["result"])
+    descriptor = json.loads(grant["descriptor"].removeprefix("hydra-realization:1:"))
+    assert transcript["derivation"] and transcript["report"]
+    assert transcript["work"] == {
+        "originStore": descriptor["originStore"], "targetStore": descriptor["targetStore"],
+        "storeDir": descriptor["storeDir"], "derivationPath": descriptor["derivationPath"],
+        "output": descriptor["outputName"], "expectedPath": descriptor["outputPath"],
+    }
     assert json.loads(record["admission"]) == grant | {"assignment": "0", "decision": "admitted-bound-join"}
     return record
 
@@ -343,8 +352,11 @@ def run(settings, backend, cleanup):
     assert closure(receiver) == original
     # Browser nonce, history epoch, evaluator operation and physical boundary
     # are independently minted. The dispatch, exact receipt and NARs must agree.
-    json_file(work / "observation.json", dict(profile=profile, grant=grant, receipt=receipt,
-              publication=[visible, hidden], closure=original, selection=binding["selections"]))
+    json_file(work / "observation.json", {
+        "invocation": invocation, "evaluationRequest": evaluator_grant["request"], "profile": profile,
+        "workerGrant": grant, "receipt": receipt, "publication": [visible, hidden],
+        "closure": original, "selection": binding["selections"],
+    })
 
 
 if __name__ == "__main__":
