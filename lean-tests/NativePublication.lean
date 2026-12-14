@@ -4,13 +4,13 @@ import HydraDelivery.NativePublication.Postgres
 import HydraCompletionSql.Codec
 import HydraCompletionSQLite.History
 import HydraDelivery.NativePublication.SQLite
-import HydraNix.Realization
+import HydraNixExecution.LaunchDescriptor
+import HydraPlanning.Planning
 
 open Lean Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Store
 open Hydra.Controller.NativePublication
 
 private def key : Key := ⟨40, 2⟩
-private def derivation := "/nix/store/fixture.drv"
 
 private def require (actual : Bool) (message : String) : IO Unit := do
   unless actual do throw (IO.userError message)
@@ -64,10 +64,24 @@ private def settings (directory : System.FilePath) (available := true) : Config 
   ⟨if available then source directory else s!"local?root={directory / "missing"}",
     "receiver", s!"local?root={directory / "receiver"}", directory / "roots", 81⟩
 
+-- Instantiate the same built-in derivation in each private source store.
+-- The manifest is the output's only other closure member.
+private def instantiate (nix directory : System.FilePath) : IO Unit := do
+  let expression := r#"let job = derivation {
+    name = "native-root"; system = "builtin"; builder = "builtin:buildenv";
+    derivations = []; manifest = builtins.toFile "native-leaf" "child";
+    allowSubstitutes = false; __contentAddressed = true;
+  }; in job.drvPath"#
+  let drv ← IO.Process.run {
+    cmd := nix.toString
+    args := #["--store", source directory, "eval", "--raw", "--expr", expression]}
+  IO.FS.writeFile (directory / "derivation") drv
+
 private def proposal (directory : System.FilePath) :
     IO (Hydra.GrantProposal.Call UInt64 UInt64 String) := do
+  let derivation ← IO.FS.readFile (directory / "derivation")
   let launch : LaunchDescriptor.Expected :=
-    ⟨"fixture", derivation, "out", none, some "/nix/store", some "evaluator", some (source directory)⟩
+    ⟨"fixture", derivation, "out", none, some "/nix/store", some (source directory), some (source directory)⟩
   return ⟨key, 7, ⟨9, none, ← IO.ofExcept (LaunchDescriptor.encode launch)⟩⟩
 
 private def ledger (sqlite directory : System.FilePath) :
@@ -90,30 +104,54 @@ private def openFixture (sqlite nix nixStore directory : System.FilePath) (avail
 
 private def seedWith (store : ReservedEvidenceStore UInt64 UInt64 String ByteArray)
     (nix nixStore directory : System.FilePath) (beforeResolve : IO Unit) : IO Unit := do
-  let root ← IO.Process.run {
-    cmd := nix.toString
-    args := #["--store", source directory, "eval", "--raw", "--expr",
-      "let leaf = builtins.toFile \"native-leaf\" \"child\"; in builtins.toFile \"native-root\" \"reference ${leaf}\""] }
-  let document : Hydra.Evaluator.DerivationJson.Document :=
-    ⟨#[("fixture.drv", ⟨"fixture-system", #[("out", .deferred)], #[], #[]⟩)]⟩
-  let report := (toJson #[Json.mkObj [
-    ("drvPath", toJson derivation), ("outputs", Json.mkObj [("out", toJson root)])]]).compress
-  let bundle ← IO.ofExcept (Realization.observeBuild ⟨nixStore, source directory⟩ "/nix/store"
-    document derivation report)
-  let call ← proposal directory
-  store.reserve key
-  let .grant (.recorded (.granted assignment)) ← store.grant key call.operation call.request
+  let expected ← proposal directory
+  let blocked := { expected with operation := 6, request.claimant := 8 }
+  let offers ← IO.ofExcept <| Planning.Offers.capture "native" #[⟨"slot", 1, (← store.held).size⟩]
+    #[⟨expected.key, .realization, #[⟨⟨"large", "other", #[2]⟩, blocked, rfl⟩,
+      ⟨⟨"one", "fixture", #[1]⟩, expected, rfl⟩]⟩]
+  let .ok #[call] ← Planning.candidates offers (fun snapshot => pure snapshot.plan)
+    | throw (IO.userError "expected one feasible proposal")
+  require (call == expected) "planning changed the selected grant"
+  store.reserve call.key
+  let .grant (.recorded (.granted assignment)) ← store.grant call.key call.operation call.request
     | throw (IO.userError "the native grant was refused")
   let (_, early) ← readCompleted store call
   require early.isNone "a pending grant became completed"
   let handle : NativeResult.Dispatch :=
-    ⟨key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩
-  let some receipt ← NativeResult.capture nix handle ⟨derivation, "out", root⟩ bundle
-    | throw (IO.userError "Nix did not supply the exact native receipt")
-  IO.FS.writeBinFile (directory / "original-receipt") receipt.encode
-  beforeResolve
+    ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩
+  let drv ← IO.FS.readFile (directory / "derivation")
+  let paths ← IO.Process.run {
+    cmd := nix.toString
+    args := #["--store", source directory, "path-info", "--all"] }
+  let cold := paths.trimAscii.toString.splitOn "\n"
+  require (cold.length == 2 && cold.contains drv && cold.any (·.endsWith "-native-leaf"))
+    "source store must contain only the derivation and manifest before start"
+  let client : Nix.Client := ⟨nixStore, source directory⟩
+  let job : ExecutionAuthority.NixSelection := ⟨client, client, "/nix/store", ⟨drv, #[("out", none)]⟩, "out"⟩
+  let worker ← ExecutionAuthority.openNix store nix (fun descriptor => do
+    let some selected := LaunchDescriptor.resolve (fun p => if p == "fixture" then some job else none) descriptor
+      | throw (IO.userError "dispatch does not match the selected derivation")
+    return selected) (fun _ => pure false)
+  let .bound ← worker.bind handle | throw (IO.userError "binding failed")
+  let .started ← worker.start handle | throw (IO.userError "worker did not start")
+  let .existing ← worker.start handle | throw (IO.userError "duplicate start did not reuse the launch")
+  for _ in [:1500] do
+    if let some ⟨_, some _⟩ ← worker.observe handle then break
+    IO.sleep 10
+  let some ⟨_, some reply⟩ ← worker.observe handle | throw (IO.userError "timed out waiting for worker")
+  discard <| IO.ofExcept reply
   let uncertain := (do
-    let .committed ← store.resolve key call.request.claimant assignment (.succeeded receipt.encode)
+    let .proposed (.succeeded _) (.ok .committed) ← worker.complete handle (fun reply => do
+      let bundle ← IO.ofExcept reply
+      let some evidence := NativeResult.evidenceOf bundle
+        | throw (IO.userError "expected one realized output")
+      require (evidence.derivationPath == drv && evidence.outputName == "out" &&
+        !cold.contains evidence.outputPath) "wrong realized output"
+      let some receipt ← NativeResult.capture nix handle evidence bundle
+        | throw (IO.userError "Nix did not supply the exact native receipt")
+      IO.FS.writeBinFile (directory / "original-receipt") receipt.encode
+      beforeResolve
+      return some (.succeeded receipt.encode))
       | throw (IO.userError "native completion refused")
     throw (IO.userError "native success reply lost") : IO Unit)
   let .error (.userError "native success reply lost") ← uncertain.toBaseIO
@@ -150,6 +188,7 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
   require (error.toString.contains "interrupted publication") "publication failed before commit"
   discard <| sql "DROP TRIGGER interrupt;"
   require (← (·.isNone) <$> observe journal destination completed) "an uncommitted preparation was exposed"
+  IO.FS.rename (directory / "source") (directory / "offline")
 
 private def commit (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   -- Recovery must use the retained preparation, even with no source.
@@ -160,6 +199,22 @@ private def commit (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   let .error (.userError "publication reply lost after commit") ← lost.toBaseIO
     | throw (IO.userError "cold preparation recovery did not reach the guarded publication commit")
 
+-- Compare the application-visible assignment and retained closure. Each
+-- receipt has already been checked locally against its own store selector.
+private def recordResult (directory : System.FilePath) (completed : Completed)
+    (table : PublicationEvidence.Table) : IO Unit := do
+  let h := completed.handle
+  let result := completed.receipt.result
+  require (result.targetStore == source directory && table.size == 2 &&
+    table[result.path]?.any (fun row => row.references.size == 1 &&
+      row.references.all (·.endsWith "-native-leaf"))) "unexpected source or retained manifest"
+  let record := Json.mkObj [
+    ("request", toJson h.key.request), ("generation", toJson h.key.generation),
+    ("operation", toJson h.dispatch.operation), ("claimant", toJson h.dispatch.claimant),
+    ("assignment", toJson h.dispatch.assignment), ("derivation", toJson result.derivationPath),
+    ("output", toJson result.outputName), ("path", toJson result.path), ("closure", toJson table.toList)]
+  IO.FS.writeFile (directory / "comparison.json") record.compress
+
 private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory false
   let some current ← observe journal destination completed
@@ -167,6 +222,7 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   let root := completed.receipt.result.artifact
   require (current.retained.observation.roots == #[root] && current.retained.observation.table.toList.length == 2)
     "publication did not confirm the exact root and its dependency"
+  recordResult directory completed current.retained.observation.table
   let sql := fun command => SQLiteHistory.query sqlite (directory / "ledger.sqlite") command
   discard <| sql "CREATE TABLE saved AS SELECT retention_reference FROM hydra_native_publications;
     UPDATE hydra_native_publications SET retention_reference = CAST(X'20' || retention_reference AS BLOB);"
@@ -211,8 +267,8 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   -- that link on the host can report absence even when Nix installed it.
   require (!((← config.rootDirectory.readDir).any (·.fileName == link.fileName)))
     "historical publication replay reinstalled the lost root"
-  -- This fixture issued no physical launch. It can settle the first grant
-  -- independently of both historical success and current retention.
+  -- The private store runs the built-in builder locally and synchronously.
+  -- Its successful return joined the build before the terminal write.
   let store ← ledger sqlite directory
   let next : Key := ⟨key.request + 1, key.generation⟩
   let call ← proposal directory
@@ -312,6 +368,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     let some current ← observe journal destination completed | throw (IO.userError "lost live publication")
     require (current.retained.observation.roots == #[completed.receipt.result.artifact] &&
       current.retained.observation.table.toList.length == 2) "wrong retained closure"
+    recordResult directory completed current.retained.observation.table
     let some link := (← (directory / "roots").readDir).find? (·.fileName.endsWith ".root-0")
       | throw (IO.userError "missing publication root")
     IO.FS.removeFile link.path
@@ -357,6 +414,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
 def main : List String → IO Unit
   | [mode, client, nix, nixStore, directory] => do
     let directory ← IO.FS.realPath directory
+    if mode == "seed" || mode == "pg-seed" then instantiate nix directory
     match mode with
     | "seed" => seed client nix nixStore directory
     | "prepare" => prepare client nix nixStore directory

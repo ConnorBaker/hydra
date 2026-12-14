@@ -313,8 +313,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     echo "Checking PostgreSQL evidenced completion and native publication"
     "$pg_bin/createdb" native_publication
     mkdir "$TMPDIR/native-publication-pg"
+    native_nix_config=$'experimental-features = nix-command ca-derivations\nplugin-files =\nsubstitute = false\nmax-jobs = 1\nbuilders =\nbuild-users-group =\nsandbox = false\nuse-cgroups = false\nrequire-drop-supplementary-groups = false\n'
     check_pg_publication() {
-      PGDATABASE=native_publication NIX_CONFIG=$'experimental-features = nix-command\nplugin-files =\nsubstitute = false\n' \
+      PGDATABASE=native_publication NIX_CONFIG="$native_nix_config" \
         check_lean --run ${./NativePublication.lean} "$1" "$pg_bin/psql" \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication-pg"
     }
@@ -615,9 +616,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"
     mkdir "$TMPDIR/native-publication"
     for mode in seed prepare commit verify; do
-      NIX_CONFIG="$retention_nix_config" check_lean --run ${./NativePublication.lean} "$mode" \
+      NIX_CONFIG="$native_nix_config" check_lean --run ${./NativePublication.lean} "$mode" \
         ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
     done
+    cmp "$TMPDIR/native-publication-pg/comparison.json" "$TMPDIR/native-publication/comparison.json"
     mkdir "$TMPDIR/reserved-evidence"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./ReservedEvidence.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/reserved-evidence"

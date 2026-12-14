@@ -235,7 +235,11 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Original reference, fresh tag.
 :::
 
-`NativePublication.lean` tests {bpref "native-retained-publication"}[historical publication] using a supplied report and unsigned two-path `builtins.toFile` closure in a private store. No worker launches. A lost completion reply yields the original receipt on recovery.
+For {bpref "native-retained-publication"}[historical publication], `NativePublication.lean` runs the same placement and worker code against SQLite and PostgreSQL. With one free slot, first fit skips a two-slot offer and selects the one-slot call. A direct in-process worker binds the exact dispatch. Repeated start reports the existing launch. Nix builds a content-addressed environment in a private store, resolving the output path at realization. The fixture discards the completion reply and checks the recovered receipt byte for byte within each authority.
+
+After an interrupted publication and removal of the source store from its original path, compare the request, generation, operation, claimant, assignment, derivation, output name and path. Both receivers must retain the same two paths, NAR hashes, sizes and references. The local store selectors differ. This comparison covers one realization across two authorities. It does not exercise a managed worker restart or the full scheduled jobset.
+
+The SQLite fixture adds these checks.
 
 * Reject a pending ledger copy and a different ledger with identical terminal bytes before creating receiver store or roots.
 * Abort publication commit by SQLite trigger after retention. A fresh process commits without the source and discards its reply. The next verifies destination root and dependency.
