@@ -440,11 +440,12 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         setup_standby(ledger)
         route_cluster = query(ledger, OLD, "SELECT system_identifier FROM pg_control_system()")
         services = root / "services.conf"
-        sockets = {"old": root / f"{OLD}-socket", "next": root / f"{NEW}-socket",
-                   "route": root / "route-socket"}
-        sockets["route"].symlink_to(ledger_root / f"{OLD}-socket")
+        sockets = {"old": root / f"{OLD}-socket", "next": root / f"{NEW}-socket"}
+        route_hosts = ",".join(str(ledger_root / f"{name}-socket") for name in (OLD, NEW))
         services.write_text("".join(f"[{name}]\nhost={path}\ndbname=postgres\nport=5432\nuser=postgres\n"
-                                    for name, path in sockets.items()))
+                                    for name, path in sockets.items()) +
+                            f"[route]\nhost={route_hosts}\ntarget_session_attrs=read-write\n"
+                            "dbname=postgres\nport=5432\nuser=postgres\n")
         scope = "independent-route-authority"
         external = {"service": "route", "serviceFile": str(services), "database": "postgres",
                     "systemId": int(route_cluster), "dataSystemId": int(cluster)}
@@ -488,38 +489,58 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         pg(data, "pg_ctl", "-D", root / OLD, "-w", "-t", "15", "-m", "fast", "stop")
         assert sql(data, OLD, "SELECT 1", check=False).returncode != 0
         assert query(ledger, OLD, "SELECT 1") == "1"
+        sql(ledger, NEW, "SELECT pg_wal_replay_pause()")
+        wait_for("paused route standby", lambda: query(ledger, NEW,
+            "SELECT pg_get_wal_replay_pause_state()") == "paused")
         drive("publish")
-        # No other route writers run here. Protect the published transaction
-        # through this cut, then keep the former route primary stopped. Neither
-        # exclusion nor the last committed prefix follows from a system ID.
+        # Only this fixture writes the route and controls both postmasters.
+        # Quiesce at the published prefix, then wait for positive shutdown.
+        # libpq's host selection supplies neither exclusion nor durability.
         receipt_sql = "SELECT convert_from(receipt, 'UTF8') FROM hydra_promotion_route.operations"
         original = query(ledger, OLD, receipt_sql)
         cutoff = query(ledger, OLD, "SELECT pg_current_wal_flush_lsn()")
-        wait_for("route publication replay", lambda: query(ledger, NEW,
-            f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t")
+        wait_for("route publication in standby WAL", lambda: query(ledger, NEW,
+            f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}'::pg_lsn") == "t")
         pg(ledger, "pg_ctl", "-D", ledger_root / OLD, "-w", "-t", "15", "-m", "immediate", "stop")
         assert sql(ledger, OLD, "SELECT 1", check=False).returncode != 0
-        assert promote_cli("promote", check=False).returncode != 0
 
-        # Keep the libpq service unchanged. A live unrelated writer at that
-        # address and a replayed but unpromoted standby must both fail closed.
-        sockets["route"].unlink()
-        sockets["route"].symlink_to(sockets["next"])
-        wrong = promote_cli("promote", check=False)
-        assert wrong.returncode != 0 and "unexpected PostgreSQL system identifier" in wrong.stderr
-        sockets["route"].unlink()
-        sockets["route"].symlink_to(ledger_root / f"{NEW}-socket")
+        # The pinned direct standby can take over only after applying the cut.
+        promote_route = f"""
+            SELECT CASE WHEN pg_is_in_recovery()
+                AND (SELECT system_identifier FROM pg_control_system()) = {route_cluster}
+                AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
+                AND current_setting('recovery_target_timeline') = 'current'
+                AND pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn
+              THEN pg_promote(true, 10) ELSE false END
+        """
+        assert query(ledger, NEW, promote_route) == "f"
+        assert query(ledger, NEW, "SELECT pg_is_in_recovery()") == "t"
+        sql(ledger, NEW, "SELECT pg_wal_replay_resume()")
+        wait_for("route publication replay", lambda: query(ledger, NEW,
+            f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t")
         standby = promote_cli("promote", check=False)
-        assert standby.returncode != 0 and "cannot set transaction read-write mode during recovery" in standby.stderr
+        assert standby.returncode != 0 and "session is read-only" in standby.stderr
 
-        assert query(ledger, NEW, "SELECT pg_promote(true, 10)") == "t"
+        assert query(ledger, NEW, promote_route) == "t"
         assert query(ledger, NEW, receipt_sql) == original
+
         drive("before-release")
         assert (root / "published-receipt").read_text() == original
         published = json.loads(original)
         assert json.loads(promote_cli("promote").stdout) == published
         assert json.loads(promote_cli("promote").stdout) == published
         drive("recover")
+
+        # Inject a different writable cluster at the retired address. Even
+        # with a valid successor available the identity mismatch must surface.
+        injected = ledger_root / f"{OLD}-socket" / ".s.PGSQL.5432"
+        injected.symlink_to(sockets["next"] / injected.name)
+        try:
+            wrong = promote_cli("promote", check=False)
+            assert wrong.returncode != 0 and "unexpected PostgreSQL system identifier" in wrong.stderr
+        finally:
+            injected.unlink()
+
         pg(data, "pg_ctl", "-D", root / OLD, "-w", "-t", "15", "-l", root / f"{OLD}.log", "start")
         drive("stale")
     except BaseException:

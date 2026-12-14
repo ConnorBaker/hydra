@@ -212,6 +212,17 @@ For an independent PostgreSQL authority replace outer `database` with `postgres`
 
 Set the same `routeAuthority` in the plan. Run `nix run .#hydra-postgres-promote -- provision PLAN_JSON` then `nix run .#hydra-postgres-promote -- promote PLAN_JSON`. Use a separate route cluster for availability during data outages. Grant route readers and data applications access to cluster identifiers. Physical replication preserves them. Ensure durable route acknowledgements and fence old writers independently.
 
+To let clients select the current route primary without changing their service file, configure both route endpoints in the `ci-routes` libpq service.
+
+```
+[ci-routes]
+host=routes-primary.internal,routes-standby.internal
+dbname=hydra_routes
+target_session_attrs=read-write
+```
+
+Keep the former route primary excluded and establish replay through the protected cutoff before promotion. The service selects a writable connection. It relies on the deployment to designate that endpoint and preserve its history.
+
 Match plan scope and writer names. Services select named instances with application credentials. Grant data roles table access, `hydra_authority_gate` schema access and `admit` execution. The promoter needs route migration and writes plus data administration.
 
 * Require a fresh routed registry and pool, managed durable launches and shared reservations. Pool bindings reject fixed connections and changed scopes or external authorities. Migrate local pools explicitly.

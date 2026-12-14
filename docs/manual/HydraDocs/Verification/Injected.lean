@@ -112,15 +112,15 @@ Route controls include long scope and operation identities, a receipt transactio
 Four private PostgreSQL processes test the promotion CLI with the external provider used by gateway and worker. Reject a route service aliased to the data cluster, wrong cluster or database identity, conflicting provider options and a launch pool bound to another authority.
 
 1. Fence the writer and take its endpoint down. A fresh client sees the pending route.
-2. Publish from the candidate's applied cutoff and discard the reply. Wait for the independent route standby to replay that publication. Stop the route primary and leave it down.
-3. Keep the route service name and rebind its endpoint. The unrelated data writer and the unpromoted route standby both refuse recovery. After promoting the route standby, fresh CLI calls recover the exact first receipt and release the staged data writer. Another process decodes the prepared executor descriptor and recovers its exact consumed launch.
+2. Pause replay on the independent route standby. Publish from the data candidate's applied cutoff and discard the reply. Wait for the route standby to receive the publication WAL, then stop the route primary and leave it down. The promotion guard refuses while replay remains behind the cutoff.
+3. Resume replay and verify the cutoff before promoting the route standby. The unchanged libpq service selects the new writable route endpoint. Fresh CLI calls recover the exact first receipt, release the staged data writer and recover its exact consumed launch. A writable cluster with the same database name at the retired endpoint fails the system identity check.
 4. Restart the former data writer. Independent SQL sees its stale snapshot. The adapter's epoch gate refuses it.
 
 The four-guest `postgres-external-route-gateway` run passed with pinned Lake binaries in a Nix wrapper. Separate guests hosted the route authority and each data writer. Two gateways and a managed worker shared the fourth.
 
 * Crash the old data guest after exact close and cutoff apply. While down, gateways recover the original trigger and the worker finishes the original build. On restart, the stale claim remains inaccessible through the closed epoch.
 * The extended check discards the first successful promotion CLI reply and compares retry with the independent route receipt. Before trigger replay and again after both gateways answer, the successor must preserve the single registration, selection, winning grant and held occurrence. Both gateways must display the selected result. Only the successor may settle that occurrence. This checks result visibility without testing retained artifact publication.
-* This VM keeps the route authority online. The standalone fixture above tests route switchover with a verified replay cutoff and a stopped former primary. Automated failover, ingress redundancy and pre-close writer loss require separate tests.
+* This VM keeps the route authority online. The standalone fixture tests automatic connection selection after fenced route promotion. It uses a verified replay cutoff and a stopped former primary. Automated fencing and promotion, ingress redundancy and pre-close writer loss require separate tests.
 
 On a private PostgreSQL primary and standby, the {bpref "promotion-coordinator-guard"}[Lean coordinator] waits for replay through the fenced final watermark, recovers lost activation and route installation replies and rejects stale application reads and writes after primary restart. The fixture controls physical replication and fences one application role with persistent access rules.
 
