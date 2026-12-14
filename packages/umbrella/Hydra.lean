@@ -187,8 +187,6 @@ public import HydraElasticity.WarmPool.Verified
 public import HydraWorker.WorkerDispatch
 public import HydraWorkerLaws.WorkerDispatch.Interval
 public import HydraQueue.WorkerDispatch.Projected
-public import HydraQueueLaws.WorkerDispatch.GrpcObservation
-public import HydraWebLaws.Jobsets.NamedResult
 public import HydraExecutionLaws.Denotation
 public import HydraEvaluationApi.Backend
 public import HydraEvaluationApi.Capture
