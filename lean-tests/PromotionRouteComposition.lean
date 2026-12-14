@@ -63,6 +63,11 @@ def main (args : List String) : IO Unit := do
   match phase with
   | "prepare" =>
     require ((← readRoute) = .active old request.watermark) "the promotion CLI did not provision the route"
+    let .postgres service identity _ := target.provider | throw (IO.userError "expected a PostgreSQL provider")
+    let sameCluster := Routing.Provider.postgres service identity identity.systemId
+    requireError "independent of the data writer" (sameCluster.observe scope)
+    requireError "absolute SQLite" ((Routing.Provider.sqlite "relative/client" "route.db").observe scope)
+    require ((← target.provider.observe scope) = .active old request.watermark) "direct provider lost the route"
     requireError "independent of the data writer" ({ provider with systemId }.resolve psql)
     let wrongDatabase ← { provider with database := "other-database" }.resolve psql
     requireError "unexpected PostgreSQL route authority database" wrongDatabase.openStore

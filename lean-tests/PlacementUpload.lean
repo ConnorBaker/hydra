@@ -85,6 +85,100 @@ private def invokeUpload (server : _root_.Grpc.Server) (name : String) (input : 
   let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
   handler #[input]
 
+-- Decide the two session observations on the actual returned plan.
+open Hydra.Protocol.Placement in
+private def acceptedOutsideFirstFit (s : Snapshot) (p : Snapshot.Plan) :
+    Decidable ((caller s).MTr .ready [.request s, .response p] (.accepted p) ∧
+      ¬ Service.Delivered Service.firstFit s p) :=
+  decidable_of_iff (s.validate p = .ok () ∧ s.plan ≠ .ok p) (by
+    rw [Service.firstFit_iff]
+    exact and_congr ⟨response_trace, fun trace => (accepted_trace trace).2⟩ Iff.rfl)
+
+-- Two forecasts for the same hard batch have identical Begin bytes.
+-- Only their Append pages distinguish the predicted demands.
+private inductive Replay where | current | conflict | substitute | blocked deriving BEq
+
+open Hydra.Scheduler Hydra.Scheduler.Grpc in
+private def checkForecastReplay : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[1]⟩
+  let hard : Snapshot := ⟨"job", #[⟨"slots", 1, 0⟩], #[⟨"work", .evaluation, #[a, b]⟩]⟩
+  let incumbent ← IO.ofExcept hard.plan
+  let prepare := fun (x y : Nat) => do
+    let comparison ← IO.ofExcept (PhaseAdvice.prepare hard incumbent
+      ⟨hard.id, #[⟨"cpu", 1, 0⟩], fun _ offer => some #[if offer == a then x else y]⟩)
+    let some projected := comparison.projection | throw (IO.userError "missing comparison")
+    return (comparison, projected)
+  let (_, prior) ← prepare 2 1
+  let old ← IO.ofExcept prior.plan
+  for mode in [Replay.current, .conflict, .substitute, .blocked] do
+    let (comparison, current) ← prepare 1 (if mode == .blocked then 2 else 0)
+    let fresh ← IO.ofExcept current.plan
+    expect ((Upload.Client.header prior).encode == (Upload.Client.header current).encode &&
+      old.selected.map (·.alternative.machine) == #["B"] &&
+      fresh.selected.map (·.alternative.machine) == #["A"]) "missing competing forecasts"
+    let submitted := if mode == .current then current else prior
+    let solved ← IO.mkRef (#[] : Array Snapshot)
+    let planner : Upload.Server.Planner := fun s => do
+      solved.modify (·.push s)
+      firstFitPlanner s
+    let server ← Upload.register _root_.Grpc.Server.empty { active := 1, retainedBytes := 65536 }
+      .default planner
+    let invoke := invokeUpload server
+    let calls ← IO.mkRef (#[] : Array String)
+    let peer : Upload.Read.Call := fun method bytes => do
+      calls.modify (·.push method)
+      if method == "Append" && mode != .current then
+        let page ← IO.ofExcept (UploadInputPage.decode bytes)
+        let earlier := { page with requests := encodeRequestBatch prior.resources prior.requests }
+        let (accepted, ok) ← invoke method earlier.encode
+        let (_, refused) ← invoke method bytes
+        let (again, replayed) ← invoke method earlier.encode
+        expect (ok.code == .ok && refused.code == .failedPrecondition &&
+          replayed.code == .ok && again == accepted) "conflict changed the earlier input"
+        if mode == .conflict then return .error (.status refused)
+        -- Inject a stale acknowledgement. All subsequent replies are genuine.
+        return .ok accepted
+      let (payload, status) ← invoke method bytes
+      expect (status.code == .ok) s!"unexpected {method} failure"
+      if method == "Finish" then
+        let (again, replayed) ← invoke method bytes
+        expect (replayed.code == .ok && again == payload) "Finish replay changed the count"
+      if method == "Read" then
+        let (range, batch) ← IO.ofExcept (Upload.Read.decode payload)
+        let request ← IO.ofExcept (UploadPosition.decode bytes)
+        IO.ofExcept (Upload.Response.checkAck range request.upload_id submitted.id 0 1)
+        let rows ← IO.ofExcept (decodeSelectionBatch submitted batch)
+        expect (rows == (if mode == .current then fresh else old).selected)
+          "retained reply differs from first fit on the accepted input"
+      if method == "Release" then
+        let token := (← IO.ofExcept (UploadId.decode bytes)).upload_id
+        let (_, absent) ← invoke "Read" (UploadPosition.encode ⟨token, "0"⟩)
+        expect (absent.code == .notFound) "released answer remained readable"
+      return .ok payload
+    let answer ← Upload.Client.run (fun _ => peer) 1000 current .default
+    if mode == .conflict then
+      let .error (.status rejected) := answer | throw (IO.userError "conflict was hidden")
+      expect (rejected.code == .failedPrecondition && (← solved.get).isEmpty &&
+        (← calls.get) == #["Begin", "Append", "Release"]) "rejected replay reached the planner"
+      continue
+    expect ((← solved.get) == #[submitted] &&
+      (← calls.get) == #["Begin", "Append", "Finish", "Read", "Release"])
+      "wrong solver input, solve count or caller trace"
+    if mode == .blocked then
+      let .error (.invalidReply _) := answer | throw (IO.userError "accepted an infeasible B")
+    else
+      let .ok plan := answer | throw (IO.userError "expected feasible advice")
+      let result := PhaseAdvice.finishObserved comparison (some plan)
+      if mode == .current then
+        expect (plan == fresh && result == (incumbent, .preserved)) "changed matching input"
+      else
+        let changed : Snapshot.Plan := ⟨hard.id, #[⟨"work", .evaluation, b⟩]⟩
+        expect (PhaseAdvice.finishObserved comparison (some old) == (incumbent, .declined) &&
+          @decide _ (acceptedOutsideFirstFit current plan) &&
+          plan.selected == #[⟨"work", .evaluation, { b with charges := #[1, 0] }⟩] &&
+          result == (changed, .changed)) "local validity incorrectly identified the solved input"
+
 -- Keep one real Read reply in flight while another call releases the handle.
 -- A read at the exact end succeeds but cannot extend the client's selection prefix.
 open Hydra.Scheduler.Grpc in
@@ -502,6 +596,7 @@ private def checkFinishBudget : IO Unit := do
 
 def main : IO Unit := do
   checkUnaryReply
+  checkForecastReplay
   checkUploadError
   checkDelayedRead
   checkBeginBudget

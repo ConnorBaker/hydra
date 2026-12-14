@@ -120,6 +120,17 @@ structure Framed (data input : ByteArray) (s a : World) : Prop where
 
 variable {data input : ByteArray} {s : World} {id : Identity}
 
+private theorem Framed.dispatch (scope : Scope) (service : Service) (stream : UInt32)
+    (headers : Array Hpack.HeaderField) (frame : Framed data input s a) :
+    streamHandler scope service stream headers data true false =
+      (Grpc.Server.handlerFor (register scope service) : H2.StreamHandler) stream headers data true false := by
+  obtain ⟨n, headerSize, length⟩ := frame.length
+  unfold streamHandler limitUnaryRequest
+  simp only [headerSize, Option.any_some, length, decide_eq_false (Nat.not_lt.mpr frame.bounded),
+    decide_eq_false (Nat.not_lt.mpr (Nat.add_le_add_right frame.bounded 5)), Bool.false_or,
+    Bool.false_eq_true, ite_false,
+    frame.flag, beq_self_eq_true, Bool.and_true, frame.size, ite_true]
+
 private theorem served {method route : String} (stream : UInt32)
     (frame : Framed data input s a)
     (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) =
@@ -128,14 +139,10 @@ private theorem served {method route : String} (stream : UInt32)
     streamHandler scope service stream (requestHeaders method) data true false s =
       .ok (successResponse payload) b := by
   obtain ⟨h, found, ok⟩ := ran
-  obtain ⟨n, headerSize, length⟩ := frame.length
+  rw [frame.dispatch]
   have fits : data.size ≤ maxRequestBytes + 5 := frame.size ▸ Nat.add_le_add_right frame.bounded 5
   have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
-  unfold streamHandler limitUnaryRequest
-  simp only [headerSize, Option.any_some, length, decide_eq_false (Nat.not_lt.mpr frame.bounded),
-    decide_eq_false (Nat.not_lt.mpr (Nat.add_le_add_right frame.bounded 5)), Bool.false_or, Bool.false_eq_true, ite_false,
-    frame.flag, beq_self_eq_true, Bool.and_true, frame.size, ite_true]
   exact dispatch stream cap frame.decoded ok path found
 
 /-- The Submit invocation determines the callback response, including a

@@ -1,6 +1,8 @@
 module
 
 public import HydraStore.Retention
+public import HydraStoreLaws.NamedReceipt.Recovery
+import all HydraStore.NamedReceipt.Handoff
 import all HydraStore.Retention
 import all HydraStore.PublicationEvidence
 import HydraFoundation.EST
@@ -52,8 +54,8 @@ private theorem exact_binding {handle : Handle} {binding : Binding}
 
 /-- A cooperating lock encloses the immutable binding check, absence of
 a release marker, observation of all registered roots and the handoff. -/
-public def Guarded (registry : Registry) (key : String) (retained : Retained)
-    (handoff : IO Unit) (s t : World) : Prop :=
+public def GuardedBy (registry : Registry) (key : String) (retained : Retained)
+    (handoff : World → World → Prop) (s t : World) : Prop :=
   ∃ lock start u v w x y z a binding,
     registry.checkHandle retained.handle s = .ok () start ∧
     IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
@@ -64,7 +66,12 @@ public def Guarded (registry : Registry) (key : String) (retained : Retained)
     binding.roots x = .ok retained.observation.roots y ∧
     sameMetadata binding.table retained.original = true ∧
     rootsRegistered registry binding y = .ok true z ∧
-    handoff z = .ok () a ∧ lock.unlock a = .ok () t
+    handoff z a ∧ lock.unlock a = .ok () t
+
+/-- Specialize the protected interval to a successful handoff call. -/
+public def Guarded (registry : Registry) (key : String) (retained : Retained)
+    (handoff : IO Unit) (s t : World) : Prop :=
+  GuardedBy registry key retained (fun z a => handoff z = .ok () a) s t
 
 /-- A successful handoff takes place after checking the current binding.
 Continued protection after unlock and physical exclusion are separate premises. -/
@@ -141,3 +148,49 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
         identity, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
 
 end Hydra.Store.Retention
+
+namespace Hydra.Store.NamedReceipt.Handoff
+
+open Retention
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- A replacement with the authenticated claim and saved report can recheck
+the exact receiving reference and hold that binding through source release.
+This traces successful local calls, including release replay. It presumes
+independent registries and leaves issuer authority, exclusion, physical
+retention and durability to the deployment. -/
+public theorem recheck_release {claim : Claim} {registry : Registry}
+    {authority : ReleaseAuthority} {json : Lean.Json} {missing : IO.Error}
+    {s t : World}
+    (ok : (do
+      let result ← recheck claim registry json
+      registry.withRetained claim.key result.retained do
+        unless ← authority.release claim.source do throw missing : IO Unit) s = .ok () t) :
+    ∃ (saved : Saved claim registry json) (result : Confirmed claim) (u : World),
+      checkSaved claim registry json = .ok saved ∧
+      recheck claim registry json s = .ok result u ∧
+      (answer result).reference = saved.ack.reference ∧
+      (∃ a b, PublicationEvidence.capture registry.nix registry.client
+        ⟨registry.destination, (answer result).tag, registry.storeDir⟩ #[claim.root]
+        (some result.retained.original) a = .ok result.retained.observation b) ∧
+      GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) u t := by
+  obtain ⟨result, u, current, held⟩ := EST.bind_ok.mp ok
+  obtain ⟨saved, checked, _, _, pinned⟩ := recheck_returns current
+  refine ⟨saved, result, u, checked, current, pinned, ?_, ?_⟩
+  · unfold recheck at current
+    rw [checked] at current
+    obtain ⟨_, _, _, _, _, seen, tag⟩ := observe_active current
+    rw [tag, ← result.roots]
+    exact (active_capture seen).2
+  · obtain ⟨_, lock, start, a, b, c, d, e, f, g, binding,
+      valid, opened, enter, read, identity, active, roots, table, live, ran, leave⟩ :=
+        Registry.withRetained_guarded held
+    refine ⟨lock, start, a, b, c, d, e, f, g, binding,
+      valid, opened, enter, read, identity, active, roots, table, live, ?_, leave⟩
+    obtain ⟨released, _, call, done⟩ := EST.bind_ok.mp ran
+    cases released
+    · cases done
+    · cases done
+      exact ReleaseAuthority.release_recorded call
+
+end Hydra.Store.NamedReceipt.Handoff

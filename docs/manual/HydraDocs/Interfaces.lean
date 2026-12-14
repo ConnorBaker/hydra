@@ -24,6 +24,7 @@ import HydraRegistry.StandingEvaluation
 import HydraWorker.WorkerDispatch
 import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
+import HydraExecutionLaws.BackendSubstitution.Ports
 import HydraExecutionLaws.CompletionContext
 import HydraExecutionLaws.InvocationHistory
 import HydraAuthority.InvocationNamespace
@@ -778,6 +779,14 @@ Under finite backend trace inclusion, one specification trace explains the publi
 Covered promotion preserves finite read-client traces in the protected terminal scope. One read can distinguish a changed in-scope outcome.
 :::
 
+:::theorem "two-port-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution") (lean := "Hydra.BackendSubstitution.ports, Hydra.BackendSubstitution.observes_ports_iff, Hydra.BackendSubstitution.Portwise, Hydra.BackendSubstitution.portwise_sound_iff, Hydra.BackendSubstitution.refines_ports_iff, Hydra.BackendSubstitution.portwise_independent, Hydra.BackendSubstitution.ports_substitution, Hydra.BackendSubstitution.completionPorts, Hydra.BackendSubstitution.read_before_commit")
+For two independent ports, a finite interleaving reaches a given pair of states iff each port can follow its own projection to its corresponding state. Private steps stay local. If each replacement admits only traces of its original port, the same inclusion holds for a fixed synchronized client and public projection. To apply this theorem during live replacement, check the inclusions at the handoff states.
+
+Checking the ports separately suffices for every candidate language iff the specification admits every ordering whose two projections each have a legal explanation from the same starting state. An independent specification satisfies this condition even for a coupled implementation.
+
+A shared completion history can impose an order. Start pending with one port committing success and the other reading success. A read before the only commit passes both separate checks on every prefix. Even matching both projections to the same legal run loses the order between them.
+:::
+
 :::definition "backend-language" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.contract")
 Fix a client, its initial state, a public projection and a set of permitted public traces. A backend trace belongs to the contract when every client trace that can synchronize with one of its prefixes has a permitted public projection.
 :::
@@ -836,6 +845,6 @@ A client reads once and exposes only the reply. Generation 0 of request 7 is pen
 Consolidating a retry and reordering an unrelated reservation can shorten the journal while preserving all scoped reads. Prefix extension fails. Conversely, preserving a terminal entry while dropping a rejected first receipt changes one query answer.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::

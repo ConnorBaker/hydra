@@ -14,6 +14,7 @@ import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
+import HydraEvaluationLaws.Grpc.ReportRanges.Fallback
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraRegistryLaws.PositiveDiscovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
@@ -415,8 +416,8 @@ Assume each SQLite query row decodes to one permitted applied snapshot’s sourc
 
 SQLite transactions, joins and BLOB slicing remain trusted. Joining only on ordinal can cross attempts.
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads, protected-range-poll") (tags := "open-obligation")
-*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Tie fallback selection to the {bpref "protected-range-poll"}[page reader’s result].
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback") (tags := "open-obligation")
+*Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Relate the successful fallback’s fragments to the serving handler and its storage observations.
 :::
 
 :::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
@@ -443,7 +444,15 @@ Assume a successful protected pull and a page reader returning that value. An op
 Success appends exactly the protected report and advances one ordinal, even for empty bytes. The updated rows form a prefix of the protected rows exactly when the prior rows did.
 :::
 
-In `EvaluatorReportChunks.lean` a conflicting seal at byte zero rejects the page. A seal seen only later stays hidden from the poller. The cursor can still expose the prior outcome when it reaches that count. Authenticate outcomes across reads. The value link leaves fallback selection and transport attribution open.
+In `EvaluatorReportChunks.lean` a conflicting seal at byte zero rejects the page. A seal seen only later stays hidden from the poller. The cursor can still expose the prior outcome when it reaches that count. Authenticate outcomes across reads.
+
+:::theorem "native-evaluation-range-fallback" (parent := "journal-evaluator-implementation") (uses := "protected-range-poll, runtime-page-delivery") (lean := "Hydra.Evaluator.Grpc.Fallback.linked, Hydra.Evaluator.Grpc.Fallback.protected_fallback")
+Start with a valid page limit. Suppose each ordinary call returns `RESOURCE_EXHAUSTED` as the client halves that limit down to one. When the subsequent range pull succeeds on the same endpoint, deadline, authority mode, attempt and ordinal, the actual reader returns that reconstruction. This holds with or without a qualified authority.
+
+For an active cursor, require the fragments to come from the handler and its applied snapshots and the protected prefix to contain the requested report. The poll accepts exactly the compatible page and appends one record at that ordinal.
+:::
+
+A fixture producer emitted valid diagnostic JSON padded with trailing spaces. An attributed Start admitted the attempt and SQLite sealed its single 16,777,267-byte report. The qualified reader returned `RESOURCE_EXHAUSTED` at the 16 MiB reconstruction limit. The deployment must ensure each admitted report can cross the configured transport.
 
 :::theorem "protected-journal-prefixes" (parent := "journal-evaluator-implementation") (uses := "protected-shard-page-history, resumed-report-prefix") (lean := "Hydra.Evaluator.Remote.PageHistory.Writes, Hydra.Evaluator.Remote.PageHistory.Writes.prefix, Hydra.Evaluator.Remote.PageHistory.Writes.origin, Hydra.Evaluator.Remote.PageHistory.CoveredPage, Hydra.Evaluator.Remote.PageHistory.CoveredMarker, Hydra.Evaluator.Remote.PageHistory.Reads, Hydra.Evaluator.Remote.PageHistory.Reads.replay, Hydra.Evaluator.Remote.PageHistory.Reads.positions, Hydra.Evaluator.Remote.PageHistory.prefixes, Hydra.Evaluator.Remote.PageHistory.consumer_ahead")
 Compare a fresh writer and a reader starting at ordinal zero for the same attempt and source. Require one protected cut covering the binding, acknowledged appends and seals, and bytes and markers exposed by successful polls. At any later served snapshot, the acknowledged and received rows are both prefixes of that snapshot. When both sides observe completion, the ordered bytes and outcome agree.

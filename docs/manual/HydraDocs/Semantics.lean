@@ -1152,8 +1152,10 @@ Renewing one tick on every restart permits perpetual suspension even at zero lag
 *Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a {bpref "scoped-worker-recovery-sweep"}[recovery inventory] matching unsettled holds and pending rights across failures.
 :::
 
-:::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-taskless-claim-order, nix-joined-failure-record")
+:::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-taskless-claim-order, nix-joined-failure-record, managed-nix-decision-fence")
 The worker adapter ties recovered positive and failure records to a dispatch. For a taskless positive proposal, a protected permission history places the fresh Start claim before the recovery read. The deployment must justify that history, show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
+
+The {bpref "managed-nix-decision-fence"}[protected decision] blocks delayed entry on routes that preserve its occupancy.
 :::
 
 ## Authority and capacity in one history

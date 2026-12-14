@@ -32,6 +32,7 @@ import HydraNixExecution.NixExecutionBoundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerLaws.NixExecutionBoundary.Retirement
+import HydraWorkerLaws.ExecutionAuthority.ReportCut
 import HydraWorkerLaws.NixExecutionBoundary.Joined
 import HydraWorkerLaws.NixExecutionBoundary.Positive
 import HydraWorkerRecoverySQLite.Recovery
@@ -575,6 +576,12 @@ Ordinary and managed ledger constructors install execution authority for every h
 
 Classifiers may decide on local errors. Authorities can refuse superseded assignments. Receipts imply neither execution success nor settlement.
 
+:::theorem "worker-report-authority-cut" (parent := "worker-control-implementation") (uses := "worker-guarded-completion, recoverable-completion-store") (lean := "Hydra.Agent.ExecutionAuthority.Worker.Report.after_dispatch, Hydra.Agent.ExecutionAuthority.Worker.Report.stale_iff_replaced, Hydra.Agent.ExecutionAuthority.Worker.Report.after_hidden_commit, Hydra.Agent.ExecutionAuthority.Worker.Report.of_served, Hydra.Agent.ExecutionAuthority.Worker.Report.split_history")
+Start from the exact pending dispatch in one recoverable-grant history. Its ordinary report is stale exactly when a higher assignment has taken over, even if the successor has resolved. For the existing assignment, reporting commits a pending decision or compares with the terminal outcome. An earlier commitment without a delivered reply leaves only replay or conflict for that dispatch.
+
+The serving result uses an exact typed invocation and an interpretation of its observed ledger call in the chosen authority state. Independent histories can both issue assignment zero to different claimants. Matching numbers or terminal bytes cannot identify the history.
+:::
+
 :::theorem "worker-native-completion" (parent := "worker-control-implementation") (uses := "worker-guarded-completion, native-evidenced-result") (lean := "Hydra.Agent.Grpc.Completion.read_encode, Hydra.Agent.Grpc.Completion.capture_echo, Hydra.Agent.Grpc.Completion.Fresh, Hydra.Agent.Grpc.Completion.Source, Hydra.Agent.Grpc.Completion.fresh_proposal, Hydra.Agent.Grpc.InterpretedCompletion, Hydra.Agent.Grpc.interpreted_completion")
 Evidenced native `committed` and `alreadyCommitted` replies bind the exact handle receipt to submitted evidence.
 
@@ -727,6 +734,12 @@ For managed pending-to-quiescent `confirmQuiescence` with fresh evidence, the jo
 After any prevention attempt the adapter rereads the decision. Success requires prevention or admission with successful join verification for this grant. Legacy admissions may carry bare join markers. Neither outcome requires a build result.
 
 Relate journal and directory aliases to one physical history. If confirmation covers closed admission and fenced empty observations on every route, including delegation and delayed starts, no later cut has live work or launch rights. Release remains separate.
+:::
+
+:::theorem "managed-nix-decision-fence" (parent := "worker-control-implementation") (uses := "managed-nix-retirement, managed-nix-result-recovery") (lean := "Hydra.Agent.NixExecutionBoundary.ObservedAt, Hydra.Agent.NixExecutionBoundary.DecisionFence, Hydra.Agent.NixExecutionBoundary.Linked.hardLink, Hydra.Agent.NixExecutionBoundary.Refused.outcome, Hydra.Agent.NixExecutionBoundary.Observed.fences, Hydra.Agent.NixExecutionBoundary.Observed.fences_retry")
+Place a positive retirement read and a delayed handoff in one protected history. The read sees the decision occupying its name for the full dispatch. Require the delayed target to remain occupied, including across aliases, and a successful hard link to require an absent target.
+
+Admission needs a hard link to publish its decision. The delayed attempt reaches refusal or error before entering the action. Another binding is covered when it resolves to a protected target. Earlier and delegated work still require drain evidence.
 :::
 
 ### CPU arbitration and managed builder routes

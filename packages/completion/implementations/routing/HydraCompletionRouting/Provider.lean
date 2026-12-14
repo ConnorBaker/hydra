@@ -21,7 +21,8 @@ public inductive Provider where
   | postgres (service : Hydra.Sql.Postgres.Service) (identity : PromotionRoute.Postgres.Identity) (dataSystemId : Nat)
   deriving FromJson, ToJson
 
-/-- Check the serialized reference without selecting a data writer. -/
+/-- Check the configured paths and identifiers without connecting. The
+deployment must preserve one authoritative route history across reads. -/
 public def Provider.validate : Provider → IO Unit
   | .sqlite executable database =>
     unless executable.isAbsolute && database.isAbsolute do
@@ -31,9 +32,10 @@ public def Provider.validate : Provider → IO Unit
     unless identity.valid && 0 < dataSystemId && dataSystemId < UInt64.size && identity.systemId != dataSystemId do
       throw (IO.userError "route authority requires an identified PostgreSQL cluster independent of the data writer")
 
-/-- Observe an existing route through a validated provider. This read
-does not provision the ledger or choose a data writer. -/
+/-- Validate the reference and observe an existing route without
+provisioning the ledger or choosing a data writer. -/
 public def Provider.observe (provider : Provider) (scope : String) : IO PromotionRoute.View := do
+  provider.validate
   match provider with
   | .sqlite executable database => PromotionRoute.SQLite.observe executable database scope
   | .postgres service identity _ => PromotionRoute.Postgres.observeNamed service.transaction identity scope

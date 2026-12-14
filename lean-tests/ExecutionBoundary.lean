@@ -87,17 +87,26 @@ private def Fixture.controller (fixture : Fixture) : IO Unit := do
   require (decide ((← worker.start handle) = .started)) "controller failed to acquire its launch"
   fixture.waitFor "controller-return"
 
--- Compare two names for one decision directory with independent copies of its
--- metadata. Only the latter violates the single-history assumption.
-private def Fixture.delayedHandoff (fixture : Fixture) (copyMetadata : Bool) : IO Unit := do
-  let scenario := if copyMetadata then "copied-metadata" else "same-directory"
+-- A shared decision name protects both aliases. Copying metadata or
+-- removing the decision breaks that protection despite a matching ledger.
+private inductive HandoffCase where
+  | shared
+  | copied
+  | moved
+  deriving BEq
+
+private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) : IO Unit := do
+  let scenario := match cut with
+    | .shared => "same-directory"
+    | .copied => "copied-metadata"
+    | .moved => "moved-decision"
   let check := fun condition (message : String) => require condition s!"{scenario}: {message}"
   let base := fixture.root / scenario
   let sqlite := fixture.sqlite
   IO.FS.createDir base
   let ledger := base / "store.sqlite"
   let original := base / "original"
-  let other := if copyMetadata then base / "copy" else base / "." / "original"
+  let other := if cut == .copied then base / "copy" else base / "." / "original"
   let store ← ReservedSQLite.openStore sqlite ledger "held" 3
   let journal ← openSQLite sqlite ledger
   let some managed := journal.managed | throw (IO.userError "no managed journal")
@@ -116,9 +125,10 @@ private def Fixture.delayedHandoff (fixture : Fixture) (copyMetadata : Bool) : I
   let primary ← make original
   let first ← openManagedWorker store journal primary
   boundary.pinLedger journal.lineage
-  check ((← boundary.ledger).isSome) "no ledger pin"
+  let origin ← boundary.ledger
+  check origin.isSome "no ledger pin"
   check (decide ((← first.bind handle) = .bound)) "expected first bind"
-  if copyMetadata then
+  if cut == .copied then
     IO.FS.createDir other
     for file in ["boundary.json", "ledger.json"] do
       IO.FS.writeBinFile (other / file) (← IO.FS.readBinFile (original / file))
@@ -134,16 +144,33 @@ private def Fixture.delayedHandoff (fixture : Fixture) (copyMetadata : Bool) : I
   let some prior ← managed.read key handle.dispatch | throw (IO.userError "no record")
   check (prior.quiescence == some "prevented-before-launch") "expected permanent prevention before launch"
   check ((← store.held).contains (handle.key, handle.dispatch.assignment)) "confirmation released the hold"
+  if cut == .moved then
+    let aliasGrant := {grant with dispatch.descriptor := "other work"}
+    check ((← boundary.run aliasGrant (pure ())).isNone) "same slot, changed descriptor entered"
+    check ((← boundary.retire aliasGrant).isNone) "wrong descriptor borrowed evidence"
+    let otherOccurrence := {grant with key.generation := grant.key.generation + 1}
+    check ((← boundary.run otherOccurrence (pure ())).isSome) "different occurrence was prevented"
+    -- Controlled violation of permanence in the private test directory.
+    let file := original / (grant.occurrence ++ ".decision")
+    IO.FS.rename file (base / "moved-aside")
+    let third ← openManagedWorker store journal (← make original)
+    check (decide ((← third.bind handle) = .bound)) "replacement bind"
+    check ((← third.confirmQuiescence handle) == some .quiescent) "replacement did not use stale receipt"
+    check ((← first.confirmQuiescence handle) == some .quiescent) "old cache did not remain quiescent"
+  let boundary ← Boundary.reopen original
+  boundary.requireLedger origin
+  check (boundary.identity grant == identity) "reopened occurrence changed"
   -- Resume directly at handoff, modeling an executor delayed after approval.
   let entered ← IO.mkRef false
   let accepted ← boundary.runRetaining grant (do
     entered.set true
     return (true, none))
   let fired ← entered.get
-  check (fired == copyMetadata && accepted.isSome == copyMetadata)
-    "only the copied directory should let delayed work enter the original"
+  let violated := cut != .shared
+  check (fired == violated && accepted.isSome == violated)
+    "unexpected handoff after the retirement observation"
   let some later ← primary.quiesce identity handle | throw (IO.userError "missing retirement evidence in the original directory")
-  check (later.evidence == if copyMetadata then "whole-action-joined" else "prevented-before-launch")
+  check (later.evidence == if violated then "whole-action-joined" else "prevented-before-launch")
     "original boundary reported the wrong retirement decision"
   let some earlier ← managed.read key handle.dispatch | throw (IO.userError "lost claim")
   check (earlier.quiescence == prior.quiescence) "journal lost its original prevention receipt"
@@ -339,8 +366,9 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     "the competing handoff did not retain its winning decision"
   IO.println "Recovered and settled a consumed permit after an independent executor joined its work"
 
-  fixture.delayedHandoff (copyMetadata := false)
-  fixture.delayedHandoff (copyMetadata := true)
+  fixture.delayedHandoff .shared
+  fixture.delayedHandoff .copied
+  fixture.delayedHandoff .moved
 
 def main : List String → IO Unit
   | [mode, lean, file, sqlite, root] =>

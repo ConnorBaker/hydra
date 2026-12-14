@@ -538,6 +538,8 @@ With {bpref "placement-upload-input"}[matched inputs], this gives the exact coun
 
 Opposite request orders can yield identical acknowledgements. An earlier acknowledgement can mask conflicting replay and the wrong input. Retained outcomes require provenance. A lost `Begin` can consume capacity outside a successful session.
 
+In `lean-tests/PlacementUpload.lean`, two phase forecasts have identical `Begin` bytes and different offer charges. The handler rejects a conflicting `Append`. Forwarding that rejection ends the upload without a solve. The fixture then tests what happens if an earlier success receipt masks the rejection. Repeating `Finish` returns the same count after one solve of the earlier input. Its `Read` selects B, and the caller recovers B’s current charges. When B fits, the caller accepts it even though {bpref "snapshot-placement-service"}[first fit] on the current input selects A. When B exceeds the current limit, the caller rejects it. The fixture injects the receipt substitution directly.
+
 # Measuring and forecasting worker load
 %%%
 tag := "forecast-adapters"

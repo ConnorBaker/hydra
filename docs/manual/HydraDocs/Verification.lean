@@ -260,7 +260,7 @@ An all-container HAProxy run also exercised the application exchange and listene
 tag := "verification-focused"
 %%%
 
-An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-scheduler-unwrapped`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime.production` package collects all production executables.
+An edit confined to one program should leave unrelated programs’ derivations unchanged. Build the scheduler with `nix build -L --no-link .#hydra-scheduler-unwrapped`. The scheduler app also supplies the SQLite executable. The `hydra-lean-runtime` package collects the production executables available on the target platform.
 
 Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. Rust workspace packages have separate Nix builds.
 

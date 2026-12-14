@@ -18,6 +18,7 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
+import HydraQueueLaws.BuildIngress.Default
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueLaws.BuildIngress.Served
@@ -426,7 +427,13 @@ What does the listener return for a particular service call? Take a completed re
 A byte-identical query can return absence before registration and a pending build afterwards. Both replies echo the query. The callback result fixes what the server returned for one invocation. It cannot tell the caller which attempt supplied a received reply.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-default-gzip" (parent := "build-ingress-exchanges") (uses := "build-ingress-served, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Native.default_start, Hydra.Controller.BuildIngress.Native.submit_default, Hydra.Controller.BuildIngress.Native.observe_default, Hydra.Transport.Grpc.Gzip.encoded, Hydra.Transport.Grpc.Gzip.decoded, Hydra.Transport.Grpc.Gzip.received")
+What changes with the pinned client’s defaults? For h2c with no extra metadata, `startUnaryAsync` constructs an uncompressed request advertising four response encodings. The listener selects gzip. Keep the same framing, parsing and scoped invocation assumptions. Suppose the compressor produces fewer than 2³² bytes and the caller’s bounded decompressor restores the original payload.
+
+For the listener’s exact headers, body and trailers delivered without a reset, Hydra’s `unaryResult` reads one message with OK status. The Submit checker recovers the invoked result. The Observe checker recovers the encoded local observation when its payload fits the caller’s limit below 2⁶⁴ bytes. The server and caller have separate IO states. These steps assume the codec round trip and response pairing. They establish neither delivery nor durable registration.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
 :::
 
@@ -466,7 +473,7 @@ For a fixed source and marker, equal observations by position yield equal projec
 
 The receiver must retain the first marker and enforce its bound. The adapter must establish provenance, stable positions, bound correctness and coverage.
 
-:::theorem "report-delivery-refinement" (parent := "discovery-delivery") (uses := "ordered-report-observations, accepted-report-preservation") (lean := "Hydra.Evaluator.ReportDelivery.State.initial_project, Hydra.Evaluator.ReportDelivery.State.step_refines, Hydra.Evaluator.ReportDelivery.State.run_refines, Hydra.Evaluator.ReportDelivery.State.report_replay")
+:::theorem "report-delivery-refinement" (parent := "discovery-delivery") (uses := "ordered-report-observations, accepted-report-preservation") (lean := "Hydra.Evaluator.ReportDelivery.State.initial_project, Hydra.Evaluator.ReportDelivery.State.step_refines, Hydra.Evaluator.ReportDelivery.State.run_refines, Hydra.Evaluator.ReportDelivery.State.report_replay, Hydra.Evaluator.ReportDelivery.State.marker_replay, Hydra.Evaluator.ReportDelivery.State.run_retains_marker, Hydra.Evaluator.ReportDelivery.State.offer_then_seal")
 For one invocation, the empty receiver denotes the initial prefix. After any finite delivery history, projection equals the fold of visible offers and seals. A late report may offer and seal in one step. Exact replay emits nothing and leaves the receiver unchanged. The first marker persists.
 :::
 
@@ -1183,7 +1190,7 @@ Assume one history explains the observed dispatch, the worker’s guarded succes
 Two histories can reuse generation, claimant and assignment for different work. The guard can then succeed for the wrong dispatch even when the bytes agree. The adapter must justify the common history and the evidence policy.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, guarded-outcome-refinement, assignment-grant-recovery") (tags := "open-obligation")
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut") (tags := "open-obligation")
 *Open obligation.* Correlate each authenticated call, identity and receipt with one request and result history across cuts, retries, conflicts and replacement. Show recovery of the durable grant and terminal answer under the persistence, notification and transport assumptions. Prove eventual dispatch and response separately for live services and retrying participants.
 :::
 

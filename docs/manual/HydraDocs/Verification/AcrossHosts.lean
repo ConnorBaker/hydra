@@ -319,6 +319,8 @@ tag := "scheduled-niks3-checks"
 
 The opt-in `scheduled-jobset-comparison-niks3` fixture repeats gated spare-capacity runs for both providers. After worker retention and collection each controller starts niks3 with local PostgreSQL, disposable RustFS storage and guest-generated credentials.
 
+For each provider, one reconciliation pass confirms a listed sibling delivery while an omitted order remains pending. A later pass skips the saved sibling report. Expanding the inventory recovers the original order exactly once after its acknowledgement becomes writable. A wrong assignment remains unresolved. The pass reports the status of the supplied inventory. Complete discovery requires separate evidence.
+
 After the newer run completes and the evaluator stops, issue the first retained `dev` of the first `demo/main` run. `--issue-named` takes the original trigger, invocation, segmented name, worker report and reference, local registry and ledger configuration, pinned history, scope and receiver.
 
 * Both `["early.job"]` and `["early", "job"]` have positive reports. Swapping names while retaining the receipt must create neither order nor issuance record at a fresh path.

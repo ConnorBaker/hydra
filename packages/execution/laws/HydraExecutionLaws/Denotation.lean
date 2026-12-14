@@ -8,6 +8,7 @@ public import HydraAuthority.AuthorityPromotion
 public import HydraStoreApi.Availability
 public import HydraExecutionLaws.BackendContract
 public import HydraExecutionLaws.BackendSubstitution
+public import HydraExecutionLaws.BackendSubstitution.Ports
 public import HydraCompletionApi.Capacity
 public import HydraExecutionLaws.CausalAdmission
 public import HydraExecutionLaws.CausalAdmission.Recovery

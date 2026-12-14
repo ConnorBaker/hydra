@@ -731,7 +731,11 @@ A copied terminal record with or without result gives neither result nor quiesce
   * Prevention blocks callback.
 * * Separate copies of `boundary.json` and `ledger.json`
   * Callback enters, sets flag and joins in original directory despite journal prevention.
+* * Decision moved aside in the same directory
+  * Original and replacement workers confirm quiescence. The delayed callback enters despite the matching ledger and execution identity.
 :::
+
+With the decision in place, a changed work descriptor under the same occurrence cannot enter or borrow retirement evidence. A different generation can enter its own slot. The {bpref "managed-nix-decision-fence"}[fence] requires protection of the actual decision name.
 
 `managed-nix-worker` passed on one Linux guest with a warm native worker built using pinned Lean. {bpref "managed-local-nix-execution"}[Local realization] rejects daemon-selected profile.
 

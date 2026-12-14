@@ -134,6 +134,16 @@ public theorem deliver_retains_marker (state : State Name Job Diagnostic Termina
     (retained : state.marker = some marker) : (state.deliver event).marker = some marker := by
   cases event <;> simp [deliver, retained]
 
+/-- Every suffix of deliveries preserves the first retained marker. -/
+public theorem run_retains_marker (state : State Name Job Diagnostic Terminal)
+    (events : List (Event Name Job Diagnostic Terminal)) (marker : EndMarker Name Terminal)
+    (retained : state.marker = some marker) : (state.run events).marker = some marker := by
+  induction events generalizing state with
+  | nil => exact retained
+  | cons event later ih =>
+    change ((state.deliver event).run later).marker = some marker
+    exact ih (state.deliver event) (state.deliver_retains_marker event marker retained)
+
 private theorem deliver_eq_of_ready (state : State Name Job Diagnostic Terminal)
     (event : Event Name Job Diagnostic Terminal) (marker : EndMarker Name Terminal)
     (ready : state.ready = some marker) : state.deliver event = state := by
@@ -301,6 +311,56 @@ public theorem report_replay (state : State Name Job Diagnostic Terminal)
   have observed := (state.reports.report_eq_some_iff name answer).mpr ⟨position, recorded⟩
   refine ⟨unchanged, ?_⟩
   cases enabled : state.ready <;> simp [actions, offerActions, unchanged, enabled, observed]
+
+/-- Once the first marker has arrived, receiving a marker again has
+no effect, including while the inbox still has gaps. -/
+public theorem marker_replay (state : State Name Job Diagnostic Terminal)
+    (first later : EndMarker Name Terminal) (retained : state.marker = some first) :
+    state.deliver (.ended later) = state ∧ state.actions (.ended later) = [] := by
+  have same : state.deliver (.ended later) = state := by
+    cases state
+    simp_all [deliver]
+  refine ⟨same, ?_⟩
+  cases enabled : state.ready <;> simp [actions, offerActions, same, enabled]
+
+/-- A single missing report arriving after a one-row marker exposes
+the offer before the seal, for any answer and declared scope. -/
+public theorem offer_then_seal (name : Name) (answer : Except Diagnostic Job)
+    (outcome : Terminal) (scope : Option (Set Name)) :
+    let marker : EndMarker Name Terminal := ⟨1, outcome, scope⟩
+    let awaiting := (initial : State Name Job Diagnostic Terminal).deliver (.ended marker)
+    awaiting.actions (.report 0 name answer) = [.offer name answer, .seal outcome scope] := by
+  classical
+  let marker : EndMarker Name Terminal := ⟨1, outcome, scope⟩
+  let awaiting : State Name Job Diagnostic Terminal := ⟨Reports.empty, some marker⟩
+  let filled := (Reports.empty : Reports Name Job Diagnostic).receive (some 1) 0 name answer
+  have inserted : filled.positions[0]? = some (name, answer) :=
+    Reports.receive_fresh Reports.empty _ _ _ _ rfl (by simp [Reports.empty]) (by simp [Reports.empty])
+  have complete : filled.Complete 1 := by
+    apply (filled.complete_iff 1).mpr
+    rintro (_ | n)
+    · simp [inserted]
+    · have other := (Reports.empty : Reports Name Job Diagnostic).receive_other
+        (some 1) 0 (n + 1) name answer (by omega)
+      rw [show filled.positions[n + 1]? = _ from other]
+      simp [Reports.empty]
+  have pending : awaiting.ready = none := by
+    have gap : ¬ (Reports.empty : Reports Name Job Diagnostic).Complete 1 := by
+      intro done
+      have zero := ((Reports.empty.complete_iff 1).mp done 0).mpr (by decide)
+      simp [Reports.empty] at zero
+    simp [ready, awaiting, marker, gap]
+  have sealed : (awaiting.deliver (.report 0 name answer)).ready = some marker :=
+    (ready_some_iff _ _).mpr ⟨rfl, complete⟩
+  have missing : awaiting.reports.report name = none := by
+    rw [Option.eq_none_iff_forall_ne_some]
+    intro a seen
+    obtain ⟨_, recorded⟩ := (Reports.report_eq_some_iff _ _ _).mp seen
+    simp [awaiting, Reports.empty] at recorded
+  have recorded : (awaiting.deliver (.report 0 name answer)).reports.positions[0]? =
+      some (name, answer) := inserted
+  change awaiting.actions (.report 0 name answer) = _
+  simp [actions, offerActions, pending, sealed, recorded, missing, marker]
 
 /-- A missing report remains unknown while delivery has yet to enable a seal. -/
 public theorem lookup_unknown_of_pending (state : State Name Job Diagnostic Terminal)

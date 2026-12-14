@@ -46,15 +46,6 @@ private theorem run_retains_report (state : State Name Job Diagnostic Terminal)
       · rw [state.reports.receive_other _ next position name answer same]
         exact observed
 
-private theorem run_retains_marker (state : State Name Job Diagnostic Terminal)
-    (events : List (Event Name Job Diagnostic Terminal)) (marker : EndMarker Name Terminal)
-    (retained : state.marker = some marker) : (state.run events).marker = some marker := by
-  induction events generalizing state with
-  | nil => exact retained
-  | cons event later ih =>
-    change ((state.deliver event).run later).marker = some marker
-    exact ih (state.deliver event) (state.deliver_retains_marker event marker retained)
-
 /-- A covered promotion preserves each acknowledged accepted report at its
 original position and name. A retry of the exact report emits no visible action. -/
 public theorem acknowledged_report_survives [DecidableEq Invocation] (invocation : Invocation)
@@ -93,7 +84,7 @@ public theorem acknowledged_marker_survives [DecidableEq Invocation] (invocation
     (replay invocation checkpoint served).marker = some marker := by
   obtain ⟨suffix, rfl⟩ := protects.trans (promotion.trans serving)
   rw [replay_append]
-  exact run_retains_marker _ _ marker retained
+  exact State.run_retains_marker _ _ marker retained
 
 private theorem run_eq_of_complete (state : State Name Job Diagnostic Terminal)
     (events : List (Event Name Job Diagnostic Terminal)) (marker : EndMarker Name Terminal)
