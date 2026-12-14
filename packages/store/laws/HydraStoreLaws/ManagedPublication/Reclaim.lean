@@ -4,6 +4,8 @@ public import HydraDelivery.ManagedPublication
 import all HydraCompletionApi.ManagedRetention
 import all HydraDelivery.ManagedPublication
 import HydraFoundation.EST
+import all HydraStoreLaws.NamedReceipt.Guard
+import all HydraStore.Retention
 import all Init.System.IO
 import all Init.System.ST
 
@@ -124,5 +126,114 @@ public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor
     exact ⟨u, handle, retired, checked⟩
   · rintro ⟨u, handle, retired, checked⟩
     exact ⟨u, retired, nix_release_iff.mpr ⟨handle, checked⟩⟩
+
+
+open Store.Retention
+
+private theorem marker {registry : Registry} {handle : Handle}
+    (ok : registry.checkHandle handle s = .ok () t) :
+    registry.tombstone handle.key = System.FilePath.mk handle.directory / (handle.key ++ ".released") := by
+  unfold Registry.checkHandle at ok
+  obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i checked
+  rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
+  rw [checked.2]
+  rfl
+
+private theorem probe {p : System.FilePath} {value : Option IO.FS.Metadata}
+    (ok : absentOr p.symlinkMetadata s = .ok value t) :
+    match value with
+    | some data => p.symlinkMetadata s = .ok data t
+    | none => ∃ name code detail, p.symlinkMetadata s = .error (.noFileOrDirectory name code detail) t := by
+  unfold absentOr at ok
+  obtain ⟨_, _, act, tail⟩ := Hydra.EST.bind_ok.mp ok
+  conv at act => lhs; whnf; pattern ((p.symlinkMetadata >>= _) s); whnf
+  cases h : p.symlinkMetadata s <;> rw [h] at act
+  · cases act; cases tail; rfl
+  · rename_i error _
+    cases error <;> cases act
+    cases tail
+    exact ⟨_, _, _, rfl⟩
+
+private theorem marker_read {registry : Registry} {key : String} {present : Bool}
+    (ok : released registry key s = .ok present t) :
+    if present then ∃ data, (registry.tombstone key).symlinkMetadata s = .ok data t
+    else ∃ name code detail, (registry.tombstone key).symlinkMetadata s =
+      .error (.noFileOrDirectory name code detail) t := by
+  unfold released at ok
+  obtain ⟨seen, _, read, done⟩ := Hydra.EST.bind_ok.mp ok
+  cases seen <;> cases done
+  · exact probe read
+  · exact ⟨_, probe read⟩
+
+/-- The filesystem calls that witness a previously recorded marker or
+publication of the marker by same-directory rename. -/
+public def MarkerCall (path : System.FilePath) : Prop :=
+  (∃ s t data, path.symlinkMetadata s = .ok data t) ∨
+    (∃ s t, IO.FS.rename (System.FilePath.mk (path.toString ++ ".new")) path s = .ok () t)
+
+private theorem marked {handle : Handle} (ok : release.release handle s = .ok true t) :
+    MarkerCall (System.FilePath.mk handle.directory / (handle.key ++ ".released")) := by
+  obtain ⟨_, _, _, _, _, _, _, _, checked, _, _, _, _, recorded, _, _⟩ :=
+    ReleaseAuthority.release_recorded ok
+  rw [← marker checked]
+  rcases recorded with seen | ⟨_, _, written⟩
+  · exact .inl ⟨_, _, marker_read seen⟩
+  · unfold writeRecord at written
+    obtain ⟨_, _, _, renamed⟩ := Hydra.EST.bind_ok.mp written
+    exact .inr ⟨_, _, renamed⟩
+
+private theorem resumed {registry : Registry} {tag : String} {current : Retained} {handle : Handle}
+    (decoded : Handle.decodeReference reference = .ok handle)
+    (ok : registry.resumeReference reference tag none s = .ok (.retained current) t) :
+    ∃ a b name code detail,
+      (System.FilePath.mk handle.directory / (handle.key ++ ".released")).symlinkMetadata a =
+        .error (.noFileOrDirectory name code detail) b := by
+  unfold Registry.resumeReference at ok
+  obtain ⟨_, _, decode, ok⟩ := Hydra.EST.bind_ok.mp ok
+  unfold IO.ofExcept at decode
+  rw [decoded] at decode
+  cases decode
+  obtain ⟨_, _, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+  rw [← marker checked]
+  obtain ⟨_, _, _, _, _, _, body, _⟩ := lock_ok ok
+  obtain ⟨prior, _, _, body⟩ := Hydra.EST.bind_ok.mp body
+  cases prior
+  · cases body
+  obtain ⟨ended, _, seen, body⟩ := Hydra.EST.bind_ok.mp body
+  cases ended
+  · exact ⟨_, _, marker_read seen⟩
+  · cases body
+
+/-- Compare managed reclamation and retention of exactly the same bytes.
+A positive retry requires a missing-file reply for the very marker pathname
+that release observed or renamed. The calls can use reopened registries.
+The deployment orders the calls and preserves the marker across recovery,
+including during the supplied observation action. -/
+public theorem nix_reclaim_retain {authority : Authority UInt64 Claimant Descriptor ByteArray}
+    {registry : Registry} {retryNamespace : UInt64} {observation : IO String}
+    {key : Completion.Key} {dispatch : Completion.GrantRecovery.Dispatch UInt64 Claimant Descriptor}
+    {u v : Token}
+    (ready : reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t)
+    (retry : (nixPreparation registry retryNamespace observation).retain key dispatch reference u =
+      .ok true v) :
+    ∃ handle, Handle.decodeReference reference = .ok handle ∧ handle.reference = reference ∧
+      handle.key = RetainedPublication.nixKey namespaceId owner.key owner.operation ∧
+      handle.key = RetainedPublication.nixKey retryNamespace key dispatch.operation ∧
+      let path := System.FilePath.mk handle.directory / (handle.key ++ ".released")
+      MarkerCall path ∧ ∃ a b name code detail,
+        path.symlinkMetadata a = .error (.noFileOrDirectory name code detail) b := by
+  obtain ⟨_, handle, _, decoded, canonical, original, done⟩ := nix_reclaim_iff.mp ready
+  unfold nixPreparation at retry
+  obtain ⟨checked, _, _, retry⟩ := Hydra.EST.bind_ok.mp retry
+  obtain ⟨_, _, _, retry⟩ := Hydra.EST.bind_ok.mp retry
+  obtain ⟨reply, _, seen, retry⟩ := Hydra.EST.bind_ok.mp retry
+  cases reply <;> cases retry
+  obtain ⟨same, exactRef, key⟩ := checked.property
+  rw [exactRef] at seen
+  have eq := Except.ok.inj (same.symm.trans decoded)
+  exact ⟨handle, decoded, canonical, original, eq ▸ key, marked done, resumed decoded seen⟩
 
 end Hydra.Controller.ManagedPublication

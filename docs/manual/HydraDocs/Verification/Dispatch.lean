@@ -739,6 +739,8 @@ A copied terminal record with or without result gives neither result nor quiesce
 
 With the decision in place, a changed work descriptor under the same occurrence cannot enter or borrow retirement evidence. A different generation can enter its own slot. The {bpref "managed-nix-decision-fence"}[fence] requires protection of the actual decision name.
 
+The fixture also claims then cancels a current assignment. A controlled delayed callback enters before the decision fence records retirement. Recovery reports it busy and keeps the charge. Late completion conflicts. Joining the callback enables settlement of the exact hold. The fixture exercises a controlled callback and SQLite admission state.
+
 `managed-nix-worker` passed on one Linux guest with a warm native worker built using pinned Lean. {bpref "managed-local-nix-execution"}[Local realization] rejects daemon-selected profile.
 
 * Gate sandbox builder by FIFO. Record retirement and kill supervisor after detached executor starts build service. Replacement blocks duplicate Start and keeps charge. Descendant closes inherited pipes but remains in cgroup after Nix exits with output.

@@ -1,6 +1,10 @@
 module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
+public import HydraQueueLaws.NamedEvaluationMaterialization.Prior
+public import HydraRegistryLaws.ReportMaterialization.History
+import all HydraRegistryLaws.ReportMaterialization.Interrupted
+import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import HydraFoundation.EST
 import all HydraQueue.NamedEvaluationMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.Visit
@@ -113,10 +117,12 @@ public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x 
       ∀ r ∈ first ++ [row], demand limits rules grant work [] r ≠ [] →
         (r.report.1.name ∈ seen.toList.map (·.report.1.name) ↔
           r.report.1.name ∈ prior.toList.map (·.report.1.name))) :
-    ∃ earlier, ∃ item : Pending, ∃ bytes key u v w z,
+    ∃ earlier, ∃ item : Pending, ∃ bytes key u v w z seen,
+      earlier ++ [item] <+: due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList ∧
       item.ordinal = n ∧ item.evidence = .ok bytes ∧
       Confirmed registry grant work.attempt s earlier u ∧
       registry.ensure (rekey grant item bytes) u = .error cause t ∧
+      journal.prior grant page.reports x = .ok seen v ∧
       Confirmed other grant work.attempt v earlier w ∧
       other.ensure (rekey grant item bytes) w = .ok (.registered key) z := by
   obtain ⟨first, row, later, earlier, item, rest, u, split, index, atItem, order, confirmed, failure⟩ :=
@@ -131,7 +137,90 @@ public theorem Interrupted.retry {journal : SQLite.Journal} {other : Writer} {x 
   · rw [built] at rejected
     contradiction
   · cases built.symm.trans ok
-    exact ⟨earlier, item, bytes, key, u, v, w, z, atItem, built, confirmed, lost, before, receipt⟩
+    refine ⟨earlier, item, bytes, key, u, v, w, z, seen, ?_, atItem, built, confirmed, lost, observed, before, receipt⟩
+    rw [split, show first ++ row :: later = (first ++ [row]) ++ later by simp, due_append, order]
+    simp
+
+local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
+local notation "Row" => Journal.ReportAt (Iets.Report × String)
+
+private theorem represented {view : Token → Model → Prop} {initial : Model} {items : List Pending}
+    (calls : Confirmed registry grant work.attempt s items t)
+    (start : view s initial) (sound : Runtime.Reflects view registry (fun _ _ => pure ())) :
+    ∃ final, view t final ∧ Runtime.Keeps initial final := by
+  induction calls with
+  | nil => exact ⟨initial, start, fun _ _ known => known⟩
+  | push _ _ _ receipt ih =>
+    obtain ⟨before, here, prior⟩ := ih
+    obtain ⟨after, done, kept, _⟩ := sound _ _ _ before _ _ here receipt rfl
+    exact ⟨after, done, fun i k h => kept i k (prior i k h)⟩
+
+/-- Replay a registration interrupted after a hidden positive transition.
+Both prior queries answer against the same replayed rows. The registry
+history links the lost call to the return of the retry's prior query.
+That premise is additional evidence, never inferred from an IO exception.
+The retry may read a different suffix after the interrupted row. -/
+public theorem Interrupted.recovered {sqlite ledger : System.FilePath}
+    {old journal : SQLite.Journal} {other : Writer} {a x y : Token}
+    {pos : SQLite.Position} {page : Batch} {prefixRows : List Row}
+    {view nextView : Token → Model → Prop} {initial : Model} {known : Hydra.Completion.Key}
+    (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
+    (opened : Opened sqlite ledger old)
+    (lookup : Lookup sqlite ledger grant prefixRows pos.next rows a)
+    (read : old.prior grant rows a = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < pos.next)
+    (failed : Interrupted registry limits rules grant work prior rows s t n cause)
+    (reopened : Opened sqlite ledger journal)
+    (again : Lookup sqlite ledger grant prefixRows pos.next page.reports x)
+    (done : Appended journal other limits rules grant work pos page x y)
+    (through : ∀ first row later, rows.toList = first ++ row :: later → row.ordinal = n →
+      first ++ [row] <+: page.reports.toList)
+    (start : view s initial)
+    (sound : Runtime.Reflects view registry (fun _ _ => pure ()))
+    (resumed : Runtime.Reflects nextView other (fun _ _ => pure ()))
+    (commit : ∀ earlier (item : Pending) bytes u seen v before,
+      earlier ++ [item] <+: due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList →
+      item.ordinal = n → item.evidence = .ok bytes →
+      Confirmed registry grant work.attempt s earlier u → view u before →
+      registry.ensure (rekey grant item bytes) u = .error cause t →
+      journal.prior grant page.reports x = .ok seen v →
+      ∃ calls upper next later,
+        (Runtime.history before calls).ensure upper (rekey grant item bytes) = (.registered known, next) ∧
+        nextView v (Runtime.history next later)) :
+    Replay sqlite ledger other limits rules grant work (prefixRows ++ page.reports.toList)
+      ⟨pos.next + page.reports.size, page.terminal⟩ ∧
+    ∃ earlier, ∃ item : Pending, ∃ bytes u v w z,
+      earlier ++ [item] <+: due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList ∧
+      item.ordinal = n ∧ item.evidence = .ok bytes ∧
+      Confirmed registry grant work.attempt s earlier u ∧
+      registry.ensure (rekey grant item bytes) u = .error cause t ∧
+      Confirmed other grant work.attempt v earlier w ∧
+      other.ensure (rekey grant item bytes) w = .ok (.registered known) z := by
+  refine ⟨.append history reopened again done, ?_⟩
+  have agree : ∀ seen u, journal.prior grant page.reports x = .ok seen u →
+      (∀ row ∈ seen, row.ordinal < pos.next) →
+      ∀ first row later, rows.toList = first ++ row :: later → row.ordinal = n →
+      ∀ r ∈ first ++ [row], demand limits rules grant work [] r ≠ [] →
+        (r.report.1.name ∈ seen.toList.map (·.report.1.name) ↔
+          r.report.1.name ∈ prior.toList.map (·.report.1.name)) := by
+    intro seen u readAgain bound first row later split number r mem _
+    have asked := (through first row later split number).subset mem
+    have original : r ∈ rows.toList := by
+      rw [split]
+      exact (show first ++ [row] <+: first ++ row :: later from ⟨later, by simp⟩).subset mem
+    exact (again.agrees reopened readAgain bound r asked).trans (lookup.agrees opened read bounds r original).symm
+  obtain ⟨earlier, item, bytes, key, u, v, w, z, seen, dueNow, number, built, previous, lost, priorRead,
+    repeated, success⟩ := failed.retry done through agree
+  obtain ⟨before, valid, _⟩ := represented previous start sound
+  obtain ⟨calls, upper, next, later, hidden, linked⟩ :=
+    commit earlier item bytes u seen v before dueNow number built previous valid lost priorRead
+  have saved := (Runtime.hidden_receipt calls hidden later).2
+  obtain ⟨state, present, kept⟩ := represented repeated linked resumed
+  obtain ⟨final, _, more, found⟩ := resumed w z z state _ _ present success rfl
+  have same := more _ _ (kept _ _ saved)
+  unfold Hydra.Protocol.ReportMaterialization.recorded at same found
+  cases same.symm.trans found
+  exact ⟨earlier, item, bytes, u, v, w, z, dueNow, number, built, previous, lost, repeated, success⟩
 
 private theorem restored_at {pos : SQLite.Position}
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :

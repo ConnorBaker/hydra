@@ -262,8 +262,8 @@ The setting applies to range reconstruction. Ordinary page limits and evaluation
 
 To include only one client, run `nix run .#hydra-trigger-registry-sqlite` or `nix run .#hydra-trigger-registry-postgres` with the same arguments. Both packages use the same listener. An absolute `executable` in the configuration takes precedence over the packaged client. For an omitted client, the listener also accepts `HYDRA_TRIGGER_REGISTRY_SQLITE` or `HYDRA_TRIGGER_REGISTRY_PSQL`.
 
-* `"backend": "sqlite"` and absolute `database` for colocated listeners.
-* `"backend": "postgres"` and `postgres` with `service` and absolute `serviceFile` for one fixed writer across hosts.
+* `"backend": "sqlite"` and absolute `database` for a standalone or gateway-attached listener.
+* `"backend": "postgres"` and `postgres` with `service` and absolute `serviceFile` for standalone listeners sharing one writer across hosts.
 
 Listener changes require identical authority, scope, trigger and durable history. Fence writer changes and verify committed history. The standalone client shares one deadline across DNS resolution, connection and RPC. Numeric addresses also work. Only failed connections permit the next resolved address. Retry uncertain operations unchanged against the original history.
 
@@ -277,7 +277,8 @@ For {bpref "web-native-trigger-registration"}[gateway registration], set `"coloc
 ```
 
 * Local `host` defaults to `127.0.0.1`, also selected by `localhost`. Each listener’s positive `timeoutMs` defaults to 1000. Retry unchanged at another attached listener. Without one, triggers and recovery reads remain unavailable.
-* Share the protected `remote.registry.database`, filesystem namespace and one writable history. Preserve its committed prefix through recovery. The gateway rejects PostgreSQL or a different listener file. A {bpref "separate-trigger-registry-authority"}[separate persistence service] remains open.
+* Share the network loopback namespace, canonical `remote.registry.database` path and one writable history. Preserve its committed prefix through recovery. This setup replaces the jobset-run calls alone. Realization registration, admission and completion retain their configured state access. Another listener can recover a process failure when the shared file remains available.
+* For direct PostgreSQL access from the gateway, set `remote.registry.backend` to `"postgres"` and omit `remote.triggerRegistry`. The gateway-to-listener route backed by an independent history remains a {bpref "separate-trigger-registry-authority"}[separate obligation].
 
 ## Assigning invocation ranges
 

@@ -39,6 +39,7 @@ let
       "hydra-postgres-routed-worker-gateway"
     else
       "hydra-postgres-native-worker-gateway";
+  replicateRoute = externalRoute && evidenced;
   state = "/run/${name}";
   database = "hydra_gateway_fixture";
   replicator = "hydra_gateway_replication";
@@ -70,7 +71,8 @@ let
     }
     ${lib.optionalString externalRoute ''
       [${database}_route]
-      host=routes
+      host=${if replicateRoute then "routesreplica,routes" else "routes"}
+      ${lib.optionalString replicateRoute "target_session_attrs=read-write"}
       dbname=${database}
       user=postgres
     ''}
@@ -155,6 +157,19 @@ let
       '';
     };
   };
+  writerNode = {
+    imports = [ postgresNode ];
+    services.postgresql = provisionDatabase // {
+      initialScript = pkgs.writeText "hydra-gateway-replication.sql" ''
+        CREATE ROLE ${replicator} WITH REPLICATION LOGIN;
+      '';
+    };
+  };
+  standbyNode = {
+    imports = [ postgresNode ];
+    services.postgresql.settings.recovery_target_timeline = "current";
+    systemd.targets.postgresql.wantedBy = lib.mkForce [ ];
+  };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   inherit name;
@@ -210,25 +225,21 @@ in
     peer.boot.kernel.sysctl."vm.overcommit_memory" = 1;
   }
   // lib.optionalAttrs routed {
-    primary = {
-      imports = [ postgresNode ];
-      services.postgresql = provisionDatabase // {
-        initialScript = pkgs.writeText "hydra-gateway-replication.sql" ''
-          CREATE ROLE ${replicator} WITH REPLICATION LOGIN;
-        '';
-      };
-    };
-    replica = {
-      imports = [ postgresNode ];
-      services.postgresql.settings.recovery_target_timeline = "current";
-      systemd.targets.postgresql.wantedBy = lib.mkForce [ ];
-    };
+    primary = writerNode;
+    replica = standbyNode;
   }
   // lib.optionalAttrs externalRoute {
-    routes = {
-      imports = [ postgresNode ];
-      services.postgresql = provisionDatabase;
-    };
+    routes =
+      if replicateRoute then
+        writerNode
+      else
+        {
+          imports = [ postgresNode ];
+          services.postgresql = provisionDatabase;
+        };
+  }
+  // lib.optionalAttrs replicateRoute {
+    routesreplica = standbyNode;
   };
 
   testScript =
@@ -244,32 +255,36 @@ in
           start_all()
           timeout = timedelta(seconds=45)
           pg = "${postgres}/bin"
-          replica_data = "${nodes.replica.services.postgresql.dataDir}"
           as_postgres = ["${pkgs.util-linux}/bin/runuser", "-u", "postgres", "--"]
-          primary.wait_for_unit("postgresql-setup.service")
-          replica.wait_until_succeeds(f"{pg}/pg_isready --host=primary --timeout=2", timeout=timeout)
-          replica.succeed(shlex.join([
-              "${pkgs.coreutils}/bin/install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0700", replica_data,
-          ]))
-          replica.succeed(shlex.join([
-              *as_postgres, f"{pg}/pg_basebackup", "--pgdata", replica_data, "--wal-method=stream",
-              "--checkpoint=fast", "--write-recovery-conf", "--no-password", "--dbname",
-              "host=primary user=${replicator} application_name=gateway_standby connect_timeout=5",
-          ]), timeout=timeout)
-          replica.succeed("systemctl start postgresql.target", timeout=timeout)
-          replica.wait_for_unit("postgresql-setup.service", timeout=timeout)
-
-          def sql(statement):
+          def sql(statement, database="postgres"):
               return shlex.join([
                   *as_postgres, f"{pg}/psql", "--no-psqlrc", "--quiet", "--tuples-only",
-                  "--no-align", "--set=ON_ERROR_STOP=1", "--dbname=postgres", "--command", statement,
+                  "--no-align", "--set=ON_ERROR_STOP=1", f"--dbname={database}", "--command", statement,
               ])
 
-          primary.succeed(sql("ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (gateway_standby)'"), timeout=timeout)
-          assert primary.succeed(sql("SELECT pg_reload_conf()"), timeout=timeout).strip() == "t"
-          sync = sql("SELECT EXISTS (SELECT 1 FROM pg_stat_replication "
-                     "WHERE application_name = 'gateway_standby' AND state = 'streaming' AND sync_state = 'sync')")
-          primary.wait_until_succeeds(f'test "$({sync})" = t', timeout=timeout)
+          def replicate(primary, replica, host, data):
+              primary.wait_for_unit("postgresql-setup.service")
+              replica.wait_until_succeeds(f"{pg}/pg_isready --host={host} --timeout=2", timeout=timeout)
+              replica.succeed(shlex.join([
+                  "${pkgs.coreutils}/bin/install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0700", data,
+              ]))
+              replica.succeed(shlex.join([
+                  *as_postgres, f"{pg}/pg_basebackup", "--pgdata", data, "--wal-method=stream",
+                  "--checkpoint=fast", "--write-recovery-conf", "--no-password", "--dbname",
+                  f"host={host} user=${replicator} application_name=gateway_standby connect_timeout=5",
+              ]), timeout=timeout)
+              replica.succeed("systemctl start postgresql.target", timeout=timeout)
+              replica.wait_for_unit("postgresql-setup.service", timeout=timeout)
+              primary.succeed(sql("ALTER SYSTEM SET synchronous_standby_names = 'FIRST 1 (gateway_standby)'"), timeout=timeout)
+              assert primary.succeed(sql("SELECT pg_reload_conf()"), timeout=timeout).strip() == "t"
+              sync = sql("SELECT EXISTS (SELECT 1 FROM pg_stat_replication "
+                         "WHERE application_name = 'gateway_standby' AND state = 'streaming' AND sync_state = 'sync')")
+              primary.wait_until_succeeds(f'test "$({sync})" = t', timeout=timeout)
+
+          replicate(primary, replica, "primary", "${nodes.replica.services.postgresql.dataDir}")
+          ${lib.optionalString replicateRoute ''
+            replicate(routes, routesreplica, "routes", "${nodes.routesreplica.services.postgresql.dataDir}")
+          ''}
         ''
       else
         ''
@@ -329,7 +344,44 @@ in
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
           machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
           primary.crash()
+          ${lib.optionalString replicateRoute ''
+            # Stop replay at the pending reservation before allowing publication.
+            def route_sql(statement):
+                return sql(statement, "${database}")
+
+            def await_route(statement):
+                routesreplica.wait_until_succeeds(f'test "$({route_sql(statement)})" = t', timeout=timeout)
+
+            await_route("SELECT (SELECT receipt IS NULL FROM hydra_promotion_route.operations)")
+            routesreplica.succeed(route_sql("SELECT pg_wal_replay_pause()"))
+            await_route("SELECT pg_get_wal_replay_pause_state() = 'paused'")
+          ''}
           machine.succeed("touch ${state}/crash-old-writer-done")
+          ${lib.optionalString replicateRoute ''
+            machine.wait_until_succeeds("test -f ${state}/crash-old-route-ready", timeout=timeout)
+            identity = routes.succeed(route_sql("SELECT system_identifier FROM pg_control_system()")).strip()
+            cutoff = routes.succeed(route_sql("SELECT pg_current_wal_flush_lsn()")).strip()
+            await_route(f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}' AND pg_last_wal_replay_lsn() < '{cutoff}'")
+            routes.crash()
+            # Quiescent route ledger, pinned direct standby and known old-host
+            # shutdown. A libpq host list alone cannot establish exclusion.
+            promote = route_sql(f"""
+                SELECT CASE WHEN pg_is_in_recovery()
+                    AND (SELECT system_identifier FROM pg_control_system()) = {identity}
+                    AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
+                    AND current_setting('recovery_target_timeline') = 'current'
+                    AND pg_last_wal_replay_lsn() >= '{cutoff}'
+                  THEN pg_promote(true, 30) ELSE false END
+            """)
+            assert routesreplica.succeed(promote, timeout=timeout).strip() == "f"
+            routesreplica.succeed(route_sql("SELECT pg_wal_replay_resume()"))
+            await_route(f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}' AND pg_is_in_recovery()")
+            machine.succeed("touch ${state}/crash-old-route-done")
+            machine.wait_until_succeeds("test -f ${state}/promote-route-ready", timeout=timeout)
+            assert routesreplica.succeed(promote, timeout=timeout).strip() == "t"
+            await_route("SELECT NOT pg_is_in_recovery()")
+            machine.succeed("touch ${state}/promote-route-done")
+          ''}
           # Finish and verify settlement on the promoted writer before the old host returns.
           machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))
           primary.start()

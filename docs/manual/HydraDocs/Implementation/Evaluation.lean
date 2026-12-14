@@ -865,7 +865,7 @@ If the first row reports a job, the registry returns a key under the parent requ
 :::
 
 :::theorem "named-replayed-start-delivery" (parent := "evaluation-admission-implementation") (uses := "managed-start-grpc-pairing, named-report-visit, runtime-page-delivery, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.replayed_visit, Hydra.Controller.NamedEvaluationMaterialization.Visit.Confirmed.discovered")
-Assume a managed handler’s successful entry survives for the exact descriptor. Pair a successful protected Begin with the current managed handler. Require a stable winning assignment for the recorded grant, resolution to the same protected route, a matching selection and a normally returned visit.
+Assume a managed handler’s successful entry survives for the exact descriptor. Pair a successful protected Begin with the current managed handler. Require agreement on the original grant assignment, resolution to the same protected route, a matching selection and a normally returned visit. Continued authority at poll time requires its own evidence.
 
 Begin reports an existing attempt. The visit checks enrollment and confirms the same grant and assignment. Its poll may find the attempt unknown. A returned page matches the requested ordinal, attempt and attributed binding of both handler entries. An empty unmarked page leaves the visit idle.
 
@@ -887,6 +887,14 @@ Retry under the same grant, work descriptor, rules and limits. Keep the fresh ro
 :::
 
 An invalid output path can fail before the registry sees that selection. A lost reply can hide a committed key. Key continuity requires a surviving registry history.
+
+:::theorem "named-report-hidden-key" (parent := "evaluation-admission-implementation") (uses := "named-report-interruption, named-sqlite-replay, ordered-runtime-hidden-receipt, named-replayed-start-delivery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Interrupted.recovered")
+Fix the grant, work descriptor, policy and limits. Assume both SQLite prior queries recover the same replayed prefix at the interrupted row, allowing concurrent appends as specified. The retry matches the fresh rows through that row and can return an append with a different suffix.
+
+Require successful registry replies to preserve bindings in one history across interruption and retry. If that history records the exact interrupted intent with a known key, the retry confirms that key, ordinal and evidence after the same preceding requests. The returned append extends the replay by its actual rows and marker.
+:::
+
+In the native scheduler fixture a registration committed despite reply loss. A cursor write stopped before commit left the next ordinal at one. Losing the cursor reply after commit advanced it to two. Both retries preserved the same key and evidence. A hidden commit needs a separate storage observation.
 
 :::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
 The optional sweep scans unfinished initial grants even after release. The {bpref "finite-report-sweep"}[bound on visits] assumes a finite set of possible keys per round and counts successful advances. Each round fixes the highest request ID among initial evaluation grants. Saving that bound with the last visited grant prevents higher IDs from extending the round across restarts. An empty suffix starts a new round, including late grants behind the cursor.

@@ -955,6 +955,14 @@ Each SQLite projection read checks publisher history in the same database transa
 The fixture also interrupts one subscriber’s sender insert. The other subscriber finishes, leaving an empty pending inventory. After replacement a new projection pass recovers the missing subscriber from the retained decision. Each inbox admits the decision once.
 :::
 
+:::theorem "build-decision-acknowledgement" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection, notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.SQLite.BuildDecisions.Route.opened, Hydra.Controller.Notifications.BuildDecisions.acknowledgement_iff, Hydra.Controller.Notifications.BuildDecisions.acknowledged")
+Opening the SQLite receiver resumes the configured inbox. The receiver uses the supplied publisher history, the configured subscriber name and generation, and the `build-decisions-v1` inbox scope.
+
+For any hints, a returned sweep’s `acknowledgement` result identifies an inventoried occurrence with matching publisher, subscriber and destination. The sender saw its exact binding pending. The inbox recorded or replayed the occurrence and then confirmed its binding by lookup. Only then did the sender receive that occurrence as a proposed receipt. The sender can still refuse it. A separate `alreadyAcknowledged` result can come from the sender’s lookup alone.
+
+`NotificationInbox.lean` deliberately removes an admission before the confirming read. The sender stays pending and a replacement recovers the decision. Preserving both histories, justifying each database operation and establishing effects after admission remain adapter obligations.
+:::
+
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")
 An accepted replay returns the original key exactly when the immutable build agrees.
 :::

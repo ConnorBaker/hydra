@@ -250,6 +250,10 @@ A declined retirement passes through unchanged. Reclamation returns `ready` for 
 
 Physical collection and other consumers’ safety remain separate obligations.
 
+:::theorem "managed-release-retry" (parent := "retained-publication-implementation") (uses := "managed-release-acknowledgment, retention-lock-calls") (lean := "Hydra.Controller.ManagedPublication.MarkerCall, Hydra.Controller.ManagedPublication.nix_reclaim_retain")
+Successful acknowledgement of reclamation and successful reinstall with the same reference bytes imply a successful marker operation and a missing-file observation at that exact release marker pathname. To exclude later reinstallation, order the observations across recovery and protect that pathname on the same filesystem, including through the receiving callback. Holder coordination and physical collection need separate evidence.
+:::
+
 ## Handing a named result to another store
 %%%
 tag := "named-result-handoff"

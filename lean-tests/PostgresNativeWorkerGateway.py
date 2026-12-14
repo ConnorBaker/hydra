@@ -409,7 +409,14 @@ class RoutedPostgres:
             SELECT 1;
             COMMIT"""), env=self.env, capture_output=True, text=True, timeout=15)
 
-    def promote(self, peer_port, peer, during_pending=None):
+    def publication(self):
+        return json.loads(checked(sql_command(self.psql, f"{SERVICE}_route", """
+            SELECT json_build_array(
+                (SELECT row_to_json(r) FROM hydra_promotion_route.routes r),
+                (SELECT row_to_json(o) FROM hydra_promotion_route.operations o))
+        """), env=self.env))
+
+    def promote(self, peer_port, peer, during_pending=None, during_route_loss=None):
         initial = self.old_admission()
         assert initial.returncode == 0 and initial.stdout.strip() == "1", initial
         self.admin("replica", "SELECT pg_wal_replay_pause()")
@@ -450,9 +457,15 @@ class RoutedPostgres:
             # Lose the first successful CLI reply. Read the committed receipt
             # independently before a fresh process retries the same operation.
             subprocess.run(self.cli("promote"), env=self.env, check=True, stdout=subprocess.DEVNULL, timeout=35)
-            published = json.loads(checked(sql_command(self.psql, f"{SERVICE}_route", """
-                SELECT convert_from((SELECT receipt FROM hydra_promotion_route.operations), 'UTF8')
-            """), env=self.env))
+            publication = self.publication()
+            published = json.loads(bytes.fromhex(publication[1]["receipt"][2:]))
+            if during_route_loss:
+                self.host_cut("crash-old-route")
+                refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
+                assert refused.returncode != 0 and "session is read-only" in refused.stderr, refused
+                during_route_loss()
+                self.host_cut("promote-route")
+                assert self.publication() == publication, "route failover changed the published history"
         result = checked(self.cli("promote"), env=self.env)
         receipt = json.loads(result)
         assert receipt["request"] == self.request, receipt
@@ -799,7 +812,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not (boundary / f"{occurrence}.decision").exists(), "an unpublished route admitted work"
                 assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
 
-            routed.promote(second_port, peer_gateway, during_pending if detached else None)
+            def during_route_loss():
+                assert execution_snapshot(lambda sql: routed.admin("replica", sql)) == held
+                assert locate_build(occurrence) == (pid, marker)
+                assert not Path(output).exists()
+
+            routed.promote(second_port, peer_gateway, during_pending if detached else None,
+                           during_route_loss if external and EVIDENCED else None)
             if EVIDENCED or routed.external:
                 assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"

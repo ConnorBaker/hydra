@@ -278,6 +278,41 @@ private def buildDecisions (sqlite dir : String) : IO Unit := do
     require ((← wrong.deliver row) == none) "foreign build decision replay was accepted"
     require (!(← wrong.verify row row)) "foreign build decision receipt was accepted"
 
+  -- Lose the inbox row after the successful insert. The receiver must
+  -- confirm the admission independently before offering the sender a receipt.
+  let src := dir ++ "/decision-sender"
+  let sender ← SQLite.provision sqlite src
+  let outbox := SQLite.BuildDecisions.outbox sender event.history route
+  let fresh : BuildDecisions.Row :=
+    Subscribers.occurrence {event with request := 4} route.subscriber row.binding.payload
+  let inconsistent := {fresh with binding := {fresh.binding with destination := changed.subscriber}}
+  require ((← receiver.deliver inconsistent) == none) "accepted inconsistent destination"
+  require ((← db sqlite path "SELECT count(*) FROM hydra_notifications;") == "1")
+    "a mismatched route reached the inbox"
+  require ((← outbox.record fresh) == .recorded) "missing decision before verification cut"
+  discard <| db sqlite path "
+    CREATE TRIGGER lose AFTER INSERT ON hydra_notifications
+      BEGIN DELETE FROM hydra_notifications WHERE scope = NEW.scope AND id = NEW.id; END;"
+  let .ok [(id, .ok .rejectedReceipt)] ← reconcile outbox receiver []
+    | throw (IO.userError "accepted a decision without a confirming read")
+  require (id == fresh.id && (← outbox.pending) == [fresh]) "lost the unconfirmed decision"
+  discard <| db sqlite path "DROP TRIGGER lose;"
+
+  let resumed := SQLite.BuildDecisions.outbox (← SQLite.resume sqlite src sender.identity) event.history route
+  let replacement ← route.receiver sqlite event.history
+  let .ok [(id, .ok (.acknowledgement .recorded))] ← reconcile resumed replacement []
+    | throw (IO.userError "did not recover the unconfirmed decision")
+  require (id == fresh.id && (← resumed.lookup id) == some ⟨fresh.binding, some fresh⟩ &&
+    (← replacement.verify fresh fresh)) "recovered the wrong decision or receipt"
+
+  -- A concurrent acknowledgement can make an inventory stale. The sender
+  -- short-circuits before the receiver, even with a mismatched route.
+  let stale := {resumed with pending := pure [fresh]}
+  let foreign ← route.receiver sqlite "other"
+  let .ok [(_, .ok .alreadyAcknowledged)] ← reconcile stale foreign []
+    | throw (IO.userError "prior receipt was treated as a new acknowledgement")
+  require (!(← foreign.verify fresh fresh)) "the foreign receiver accepted the later decision"
+
 -- Vary only scheduling. Lose replies at the same durable effects by key,
 -- regardless of which call runs first. Compare at completed sweep boundaries.
 private def compareHints (sqlite dir : String) : IO Unit := do

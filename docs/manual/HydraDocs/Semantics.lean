@@ -594,7 +594,7 @@ One-time publication pairs one allowed realization of all selected names, includ
 :::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment")
 The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The link to the authorized grant and the coherence of an observation across calls require further evidence.
 
-The native publisher’s fresh acceptance records the reference from its capture. Historical replay checks the recorded binding. A receiver can release the root between the fresh capture and the reply, so availability at a later use needs its own evidence.
+On the capture path, the native publication journal accepts the exact reference from the observation. Durable recording requires its own adapter evidence. Historical replay checks the recorded binding. A receiver can release the root between capture and reply, so availability at a later use needs its own evidence.
 :::
 
 ## Retention through use
@@ -626,7 +626,7 @@ Each live reason protects its destination roots and transitive dependencies. Las
 A prior disjointness check suffices if live reasons only shrink before the effect and bindings stay fixed. A new hold on another root can restore protection through a dependency invisible in the root set.
 :::
 
-:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-release-acknowledgment") (tags := "open-obligation")
+:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-release-acknowledgment, managed-release-retry") (tags := "open-obligation")
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
@@ -891,7 +891,13 @@ Fix policy terms and allow any subset of the active subscribers to survive. To p
 If acknowledgments must name occurrences already known to the original journal, initial inclusion of original pending occurrences and inclusion of recovered receipts in the original receipts characterize preservation of pending inclusion.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-work-recovery, shared-work-recovery-suffixes") (tags := "open-obligation")
+:::theorem "shared-work-stop-window" (parent := "standing-policies") (uses := "shared-work-recovery, standing-execution-races") (lean := "Hydra.StandingObligation.stop_iff_no_live, Hydra.StandingObligation.stop_through_iff, Hydra.StandingObligation.withdrawal_window")
+A check finds no live reason for one execution. Fix the policy, require permission to interrupt at the effect and allow only subsets of the active generations and pending occurrences seen at the check. The check remains valid for every effect through a deadline exactly when no pending occurrence of an active generation supporting the work has a nonempty window that opens after the check and by the deadline.
+
+At time zero an owner withdraws. The remaining subscriber’s recorded window opens at time one. With the same journal, retiring the pending start at zero loses it even if the survivor is recognized at one. Stopping an active run at zero retains its charge.
+:::
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

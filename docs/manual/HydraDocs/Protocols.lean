@@ -18,6 +18,8 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
+import HydraQueueLaws.BuildIngress.Acknowledgment
+import HydraQueueLaws.BuildIngress.Binding
 import HydraQueueLaws.BuildIngress.Default
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
@@ -433,8 +435,25 @@ What changes with the pinned client’s defaults? For h2c with no extra metadata
 For the listener’s exact headers, body and trailers delivered without a reset, Hydra’s `unaryResult` reads one message with OK status. The Submit checker recovers the invoked result. The Observe checker recovers the encoded local observation when its payload fits the caller’s limit below 2⁶⁴ bytes. The server and caller have separate IO states. These steps assume the codec round trip and response pairing. They establish neither delivery nor durable registration.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, selection-registration-interface") (tags := "open-obligation")
-*Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
+:::theorem "build-ingress-binding" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Session.SubmittedBy, Hydra.Controller.BuildIngress.Session.ObservedBy, Hydra.Controller.BuildIngress.Session.submit_origin, Hydra.Controller.BuildIngress.Session.observe_origin, Hydra.Controller.BuildIngress.Native.submit_binding, Hydra.Controller.BuildIngress.Native.observe_binding")
+Pair an accepted registration reply with its invocation on the configured SQLite service. Which build and placement evidence explains it?
+
+* An initial lookup can replay an exact build. Its saved target need no longer appear in the current approval list.
+* After a miss, the requested build must match a configured target. A successful `ensure` may allocate a key or return a prior registration.
+* After a conflict, only a second lookup of the same build can return a registered receipt. The winning placement evidence can differ from the attempted evidence.
+* A registered Observe starts with the checked lookup and agrees with any expected key. The decision and grant come from a later read.
+
+The evidence bytes are witnesses from these operations. The receipt alone does not supply the saved placements.
+:::
+
+:::theorem "build-ingress-confirmation" (parent := "build-ingress-exchanges") (uses := "build-ingress-binding, ordered-runtime-inventory") (lean := "Hydra.Controller.BuildIngress.Session.directIntent, Hydra.Controller.BuildIngress.Session.direct_origin, Hydra.Controller.BuildIngress.Session.Confirmation, Hydra.Controller.BuildIngress.Session.confirmation, Hydra.Controller.BuildIngress.Session.same_binding")
+The direct origin includes authority, history, worker scope and caller token. A separate `Inventory.confirm` can check this origin, the exact evidence and the full key against an ordered inventory. If it succeeds, both inventories reconstruct under the realization range, the earlier rows remain a prefix and a reference history can end in an exact replay. In one protected history the identity fixes the evidence and key.
+
+This diagnostic is conditional. A copy of the registry can confirm the same row. Neither the physical writer nor continuity across a replacement follows from the check.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, selection-registration-interface") (tags := "open-obligation")
+*Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
 :::
 
 # Discovery and early dispatch

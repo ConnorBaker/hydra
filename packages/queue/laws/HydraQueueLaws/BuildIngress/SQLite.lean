@@ -24,17 +24,26 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {scope : Scope} {service : Service} {a b u v : World} {config : Lean.Json}
 
-private theorem opened (configured : SQLite.openService config u = .ok (scope, service) v) :
-    ∃ db : SQLite.Backend, service.observe = SQLite.observe db := by
+private def Configured (config : Lean.Json) (scope : Scope) (service : Service)
+    (db : SQLite.Backend) (targets : Array (Build × ByteArray)) : Prop :=
+  db.scope = scope ∧ service = ⟨SQLite.submit db targets, SQLite.observe db⟩ ∧
+    (config.getObjValAs? (Array Lean.Json) "targets" >>= (·.mapM (SQLite.readTarget db.limits))) =
+      .ok targets
+
+private theorem selected (configured : SQLite.openService config u = .ok (scope, service) v) :
+    ∃ db targets, Configured config scope service db targets := by
   unfold SQLite.openService at configured
   obtain ⟨queue, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
   dsimp only at configured
   cases h : queue.resourceLimits <;> rw [h] at configured
   · cases configured
+  rename_i limits
   obtain ⟨sqlite, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
   cases sqlite
   · cases configured
-  repeat obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
+  iterate 3 obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
+  obtain ⟨targets, _, parsed, configured⟩ := Hydra.EST.bind_ok.mp configured
+  obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
   split at configured
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp configured; cases thrown
   obtain ⟨_, _, _, configured⟩ := Hydra.EST.bind_ok.mp configured
@@ -44,7 +53,15 @@ private theorem opened (configured : SQLite.openService config u = .ok (scope, s
   split at configured
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp configured; cases thrown
   cases configured
-  exact ⟨_, rfl⟩
+  refine ⟨_, targets, rfl, rfl, ?_⟩
+  cases eq : config.getObjValAs? (Array Lean.Json) "targets" >>=
+      (·.mapM (SQLite.readTarget limits)) <;> rw [eq] at parsed <;> cases parsed
+  rfl
+
+private theorem opened (configured : SQLite.openService config u = .ok (scope, service) v) :
+    ∃ db : SQLite.Backend, service.observe = SQLite.observe db := by
+  obtain ⟨db, _, _, rfl, _⟩ := selected configured
+  exact ⟨db, rfl⟩
 
 /-- A local realization with a canonically represented SHA-256 manifest. -/
 public def LocalBuild (build : Build) : Prop :=
@@ -66,9 +83,16 @@ private theorem local_target {target : SQLite.Target} {limits bytes}
     simp only [Bool.and_eq_true, beq_iff_eq, Option.isNone_iff_eq_none] at valid
     exact ⟨valid.2, digest, parsed, valid.1.1.1.1, valid.1.1.1.2⟩
 
-private theorem local_lookup {db : SQLite.Backend} {id : Identity} {build : Build} {key json}
+private def Stored (db : SQLite.Backend) (build : Build) (json : Lean.Json)
+    (bytes : ByteArray) : Prop :=
+  ∃ target : SQLite.Target, target.build = build ∧
+    json.getObjValAs? SQLite.Target "directBuild" = .ok target ∧
+    SQLite.evidence db.limits target = .ok bytes ∧
+    ∃ text, String.fromUTF8? bytes = some text ∧ Lean.Json.parse text = .ok json
+
+private theorem stored_lookup {db : SQLite.Backend} {id : Identity} {build : Build} {key json}
     (read : SQLite.lookup db id a = .ok (some (build, key, json)) b) :
-    LocalBuild build := by
+    ∃ bytes, Stored db build json bytes := by
   delta SQLite.lookup at read
   split at read
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
@@ -91,23 +115,37 @@ private theorem local_lookup {db : SQLite.Backend} {id : Identity} {build : Buil
     change (if intent.ordinal == 0 && key.request ≥ DurableQueue.firstRealization then _ else _)
   split at read
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
-  generalize String.fromUTF8? intent.evidence = text at read
+  generalize utf : String.fromUTF8? intent.evidence = text at read
   cases text
   · cases read
-  obtain ⟨_, _, _, read⟩ := Hydra.EST.bind_ok.mp read
-  obtain ⟨target, _, _, read⟩ := Hydra.EST.bind_ok.mp read
+  rename_i text
+  obtain ⟨_, _, jsonRead, read⟩ := Hydra.EST.bind_ok.mp read
+  obtain ⟨target, _, parsed, read⟩ := Hydra.EST.bind_ok.mp read
   obtain ⟨bytes, _, evidence, read⟩ := Hydra.EST.bind_ok.mp read
   split at read
   case isFalse => obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp read; cases thrown
   cases read
-  apply local_target (target := target) (limits := db.limits) (bytes := bytes)
-  cases eq : SQLite.evidence db.limits target <;> rw [eq] at evidence <;> cases evidence
-  rfl
+  have same : bytes = intent.evidence := eq_of_beq (by assumption)
+  refine ⟨intent.evidence, target, rfl, ?_, ?_, _, utf, ?_⟩
+  · cases eq : json.getObjValAs? SQLite.Target "directBuild" <;> rw [eq] at parsed <;> cases parsed
+    rfl
+  · rw [← same]
+    cases eq : SQLite.evidence db.limits target <;> rw [eq] at evidence <;> cases evidence
+    rfl
+
+  · cases eq : Lean.Json.parse text <;> rw [eq] at jsonRead <;> cases jsonRead
+    rfl
+
+private theorem local_lookup {db : SQLite.Backend} {id : Identity} {build : Build} {key json}
+    (read : SQLite.lookup db id a = .ok (some (build, key, json)) b) :
+    LocalBuild build := by
+  obtain ⟨_, target, rfl, _, ok, _⟩ := stored_lookup read
+  exact local_target ok
 
 private theorem checked_read {db : SQLite.Backend} {q : Query} {result : Observation}
     (read : SQLite.observe db q.id q.expected a = .ok result b) :
     observed q (q, result) ∧ (match result with
-      | .registered _ build _ _ => LocalBuild build
+      | .registered key build _ _ => ∃ json mid, SQLite.lookup db q.id a = .ok (some (build, key, json)) mid
       | _ => True) := by
   unfold SQLite.observe at read
   obtain ⟨binding, _, lookup, more⟩ := Hydra.EST.bind_ok.mp read
@@ -133,11 +171,11 @@ private theorem checked_read {db : SQLite.Backend} {q : Query} {result : Observa
     obtain ⟨page, _, _, more⟩ := Hydra.EST.bind_ok.mp more
     rcases page with _ | ⟨⟨_, entry, _ | grant, reads⟩, _ | _⟩ <;> try cases more
     cases grant with
-    | none => cases more; exact ⟨⟨rfl, agrees⟩, local_lookup lookup⟩
+    | none => cases more; exact ⟨⟨rfl, agrees⟩, ⟨_, _, lookup⟩⟩
     | some g =>
       dsimp only at more
       split at more
-      · cases more; exact ⟨⟨rfl, agrees⟩, local_lookup lookup⟩
+      · cases more; exact ⟨⟨rfl, agrees⟩, ⟨_, _, lookup⟩⟩
       · obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp more; cases thrown
 
 /-- The configured SQLite read supplies the expected-key check for the
@@ -161,6 +199,7 @@ public theorem registered_local {id : Identity} {expected : Option Completion.Ke
   obtain ⟨db, same⟩ := opened configured
   have read := called.2
   rw [same] at read
-  exact (checked_read (q := ⟨id, expected⟩) read).2
+  obtain ⟨_, _, lookup⟩ := (checked_read (q := ⟨id, expected⟩) read).2
+  exact local_lookup lookup
 
 end Hydra.Controller.BuildIngress.Session

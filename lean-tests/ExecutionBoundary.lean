@@ -176,6 +176,58 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) : IO 
   check (earlier.quiescence == prior.quiescence) "journal lost its original prevention receipt"
   IO.println s!"{scenario}: delayed handoff entered = {fired}"
 
+-- The detached SQLite reader can still find a consumed permission after
+-- cancellation. Only the file decision arbitrates an already delayed action.
+private def Fixture.cancelledHandoff (fixture : Fixture) : IO Unit := do
+  let ledger := fixture.root / "cancelled.sqlite"
+  let store ← ReservedSQLite.openStore fixture.sqlite ledger "held" 1
+  let journal ← openSQLite fixture.sqlite ledger
+  let some managed := journal.managed | throw (IO.userError "missing managed journal")
+  let boundary ← Boundary.openNew (fixture.root / "cancelled")
+  let key : Key := ⟨1, 0⟩
+  store.reserve key
+  let .grant (.recorded (.granted assignment)) ← store.grant key 1 ⟨7, none, "action"⟩
+    | throw (IO.userError "missing grant before cancellation")
+  let h : Handle UInt64 UInt64 String := ⟨key, ⟨1, 7, assignment, "action"⟩⟩
+  let grant : Binding := ⟨key, h.dispatch⟩
+  let identity := boundary.identity grant
+  boundary.pinLedger journal.lineage
+  let origin ← boundary.ledger
+  let .acquired ← managed.claim key h.dispatch identity
+    | throw (IO.userError "missing claim before cancellation")
+  let .stale ← store.resolve key 7 (assignment + 1) .cancelled
+    | throw (IO.userError "wrong assignment cancelled the work")
+  require ((← store.dispatch key) == some h.dispatch) "stale cancellation lost the dispatch"
+  let .committed ← store.resolve key 7 assignment .cancelled
+    | throw (IO.userError "cancellation did not commit")
+  require (← store.dispatch key).isNone "cancellation left a pending dispatch"
+  let lookup := NixExecutionBoundary.LaunchLedger.sqlite fixture.sqlite ledger
+  let some claim ← lookup.readClaim h origin | throw (IO.userError "lost launch after cancellation")
+  require (claim.identity == identity && claim.quiescence.isNone) "cancellation changed the execution"
+  let adapter : ManagedExecution UInt64 UInt64 String String :=
+    boundary.managed fun _ => throw (IO.userError "unexpected new start")
+  let worker ← openManagedWorker store journal { adapter with recoverResult := some fun id handle =>
+    if id = identity && handle = h then boundary.recoverResult grant else pure none }
+  let some () ← boundary.runRetaining grant (do
+    let #[(found, .ok .busy)] ← worker.recoverUnsettled
+      | throw (IO.userError "recovery released a cancelled, unjoined action")
+    require (found == h && (← store.held) == #[(key, assignment)]) "lost cancelled hold"
+    require (← boundary.observesUnjoinedAdmission grant) "lost unjoined admission"
+    let some busy ← managed.read key h.dispatch | throw (IO.userError "missing busy claim")
+    require (busy.identity == identity && busy.quiescence.isNone) "premature quiescence receipt"
+    return ((), some "late result"))
+    | throw (IO.userError "delayed action was already fenced")
+  let .proposed .succeeded (.ok .conflict) ← worker.complete h fun reply =>
+      pure (if reply.toOption == some "late result" then some .succeeded else none)
+    | throw (IO.userError "late report did not conflict with cancellation")
+  let #[(found, .ok (.settled true))] ← worker.recoverUnsettled
+    | throw (IO.userError "joined cancelled attempt kept its hold")
+  require (found == h && (← store.held).isEmpty) "wrong cancelled settlement"
+  let some saved ← managed.read key h.dispatch | throw (IO.userError "missing retirement")
+  require (saved.identity == identity && saved.quiescence == some "whole-action-joined")
+    "missing exact join on cancelled occurrence"
+  let .terminal .cancelled ← store.read key | throw (IO.userError "late success replaced cancellation")
+
 private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   let store ← fixture.store
   let journal ← fixture.journal
@@ -369,6 +421,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   fixture.delayedHandoff .shared
   fixture.delayedHandoff .copied
   fixture.delayedHandoff .moved
+  fixture.cancelledHandoff
 
 def main : List String → IO Unit
   | [mode, lean, file, sqlite, root] =>

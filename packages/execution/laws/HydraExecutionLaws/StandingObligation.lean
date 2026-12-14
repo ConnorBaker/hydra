@@ -550,4 +550,87 @@ public theorem pending_after_known_replay_iff {E : Type*} (original recovered : 
 
 end Replay
 
+/-- With permission to interrupt, the same absence of live reasons
+blocks a pending start and puts an active execution into stopping. -/
+public theorem stop_iff_no_live :
+    (reconcile True (owing policy journal now) active work .pending = .quiescent ∧
+      reconcile True (owing policy journal now) active work .active = .stopping) ↔
+    liveReasons policy journal now active work = ∅ := by
+  have stop : reconcile True (owing policy journal now) active work .pending = .quiescent ↔
+      liveReasons policy journal now active work = ∅ := by
+    simpa [Delivery.Journal.acknowledge] using (retire_after_ack_iff (policy := policy) (journal := journal)
+      (now := now) (active := active) (work := work) ∅)
+  rw [← stop]
+  unfold reconcile
+  split <;> simp [Phase.advance]
+
+/-- A successful check remains valid at every effect through the horizon
+exactly when no pending reason for this work can first become live in
+that interval. Further withdrawals and receipts are allowed. No new
+pending occurrences or subscribers may appear. The effect must still
+have permission to interrupt, and stopping still holds its charge. -/
+public theorem stop_through_iff {horizon : Nat}
+    (checked : liveReasons policy journal now active work = ∅) :
+    (∀ effect, now ≤ effect → effect ≤ horizon → ∀ survivors ⊆ active,
+      ∀ later : Delivery.Journal (Key × Occurrence),
+        later.recover.pending ⊆ journal.recover.pending →
+        reconcile True (owing policy later effect) survivors work .pending = .quiescent ∧
+        reconcile True (owing policy later effect) survivors work .active = .stopping) ↔
+    ∀ event ∈ journal.recover.pending, event.1 ∈ active → (event, work) ∈ policy.supports →
+      policy.opens event ≤ horizon → policy.opens event < policy.expires event →
+      policy.opens event ≤ now := by
+  constructor
+  · intro safe event pending live supported bound nonempty
+    by_contra late
+    have empty := stop_iff_no_live.mp
+      (safe (policy.opens event) (Nat.le_of_not_ge late) bound active Set.Subset.rfl journal Set.Subset.rfl)
+    have due : event ∈ liveReasons policy journal (policy.opens event) active work :=
+      ⟨live, pending, Nat.le_refl _, nonempty, supported⟩
+    rw [empty] at due
+    exact due
+  · intro noOpening effect le bound survivors activeSub later pendingSub
+    apply stop_iff_no_live.mpr
+    apply Set.eq_empty_iff_forall_notMem.mpr
+    rintro event ⟨remains, pending, opened, expires, supported⟩
+    have early := noOpening event (pendingSub pending) (activeSub remains) supported
+      (opened.trans bound) (Nat.lt_of_le_of_lt opened expires)
+    have due : event ∈ liveReasons policy journal now active work :=
+      ⟨activeSub remains, pendingSub pending, early, Nat.lt_of_le_of_lt le expires, supported⟩
+    rw [checked] at due
+    exact due
+
+/-- After one owner withdraws, the survivor's already recorded window
+can open between checking and stopping. The journal, the surviving
+subscriber and the terms are unchanged. A stale pending revocation
+destroys the start even if a later check recognizes the survivor. -/
+public theorem withdrawal_window (owner other : Key) (different : other ≠ owner) :
+    let request : Request Unit Unit Nat := ⟨owner, (), (), none, none⟩
+    let survivors := request.withdraw owner () {owner, other}
+    let terms : Policy Unit Unit :=
+      ⟨fun event => if event.1 = owner then 0 else 1, fun _ => 2, Set.univ⟩
+    let log : Delivery.Journal (Key × Unit) :=
+      ⟨{(owner, ()), (other, ())}, ∅, Set.empty_subset _⟩
+    let check := fun t => reconcile True (owing terms log t) survivors ()
+    request.authorizesWithdrawal owner () ∧
+      reconcile True (owing terms log 0) {owner, other} () .active = .active ∧
+      (check 1 (check 0 .pending)).start = (.unavailable, .quiescent) ∧
+      (check 1 .pending).start = (.started, .active) ∧
+      check 0 .active = .stopping ∧ (check 0 .active).holds ∧ check 1 .active = .active := by
+  intro request survivors terms log check
+  have remaining : survivors = {other} := by
+    ext k
+    simp [survivors, Request.withdraw, Request.authorizesWithdrawal, request]
+    grind
+  have earlier : () ∈ (owing terms log 0).image {owner, other} :=
+    ⟨owner, by simp, (), ⟨by simp [log], by simp [log]⟩, by simp [terms], by simp [terms], trivial⟩
+  have live : () ∈ (owing terms log 1).image survivors :=
+    ⟨other, by simp [remaining], (), ⟨by simp [log], by simp [log]⟩,
+      by simp [terms, different], Nat.lt_succ_self _, trivial⟩
+  have absent : () ∉ (owing terms log 0).image survivors := by
+    rintro ⟨k, active, _, _, late, _⟩
+    have eq : k = other := by simpa [remaining] using active
+    simp [terms, eq, different] at late
+  refine ⟨⟨rfl, rfl⟩, ?_⟩
+  simp [check, reconcile, earlier, absent, live, Phase.advance, Phase.start, Phase.holds]
+
 end Hydra.StandingObligation

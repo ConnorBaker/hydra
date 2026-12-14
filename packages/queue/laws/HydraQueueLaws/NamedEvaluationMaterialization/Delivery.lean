@@ -157,6 +157,7 @@ public theorem replayed_visit
         page.source = Profiles.journalBinding work.profileBinding.toUTF8 (some work.operation) ∧
         ((page.reports.isEmpty = true ∧ page.terminal = none ∧ v = t) ∨
           ((page.reports.isEmpty && page.terminal.isNone) = false ∧
+          Appended journal registry limits rules grant work pos page v t ∧
           ∃ prior c d, journal.prior grant page.reports v = .ok prior c ∧
             (∀ row ∈ prior, row.ordinal < pos.next) ∧
             Confirmed registry grant work.attempt c
@@ -199,9 +200,11 @@ public theorem replayed_visit
   · rw [samePage]; exact valid.sameStart
   · rw [binding]; exact (recorded earlier).1
   · rw [binding]; exact kept
-  rcases delivered with idle | ⟨changed, prior, c, items, d, previous, bounds, classified, receipts, append⟩
+  rcases delivered with idle | ⟨changed, appended⟩
   · exact .inl idle
+  refine .inr ⟨changed, appended, ?_⟩
+  obtain ⟨prior, c, items, d, previous, bounds, classified, receipts, append⟩ := appended
   rw [classified.exact] at receipts
-  exact .inr ⟨changed, prior, c, d, previous, bounds, receipts, append⟩
+  exact ⟨prior, c, d, previous, bounds, receipts, append⟩
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

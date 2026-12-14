@@ -437,21 +437,37 @@ def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
                                        text=True, timeout=5).strip()
 
     # Drop the first committed registration reply before Lean can confirm
-    # the receipt or advance the durable prefix.
+    # the receipt or advance the durable prefix. Interrupt the next two
+    # page appends on opposite sides of the SQLite commit.
     wrapper = work / "lose-receipt"
     wrapper.write_text(f"""#!{sys.executable}
 import os, subprocess, sys
 from pathlib import Path
 sqlite = {sqlite!r}
 args = [sqlite, *sys.argv[1:]]
-if args[-1] != {str(registrations)!r}:
+databases = ({str(registrations)!r}, {str(ledger)!r})
+if args[-1] in databases:
+    batch = sys.stdin.buffer.read()
+    sql = batch
+elif args[-2] in databases:
+    batch = b""
+    sql = args[-1].encode()
+else:
     os.execv(sqlite, args)
-batch = sys.stdin.buffer.read()
+lost = Path({str(work / "lost")!r})
+before = Path({str(work / "before-append")!r})
+after = Path({str(work / "after-append")!r})
+append = lost.exists() and b"INSERT INTO hydra_queue_report_rows" in sql
+if append and not before.exists():
+    before.touch()
+    sys.exit("cursor write not sent")
 answer = subprocess.run(args, input=batch, stdout=subprocess.PIPE, check=True)
-cut = Path({str(work / "lost")!r})
-if b"INSERT INTO hydra_realization_intents" in batch and not cut.exists():
-    cut.touch()
+if b"INSERT INTO hydra_realization_intents" in sql and not lost.exists():
+    lost.touch()
     sys.exit("lost registration reply")
+if append and not after.exists():
+    after.touch()
+    sys.exit("lost cursor reply")
 sys.stdout.buffer.write(answer.stdout)
 """)
     wrapper.chmod(0o700)
@@ -480,15 +496,19 @@ sys.stdout.buffer.write(answer.stdout)
     settings["sqlite"] = str(wrapper)
     config.write_text(json.dumps(settings))
     once("execute-evaluations", "lost registration reply")
-    settings["sqlite"] = sqlite
-    config.write_text(json.dumps(settings))
     assert sql(ledger, frontier) == "1", "advanced despite a lost registration reply"
     first = sql(registrations, rows)
     keys = "SELECT request_id FROM hydra_realization_intents ORDER BY request_id;"
     first_key = sql(registrations, keys)
-    once("execute-evaluations")
-    assert sql(ledger, frontier) == "2", "fresh consumer missed the selected second report"
+    assert first and first_key, "registration did not commit before reply loss"
+    once("execute-evaluations", "cursor write not sent")
+    assert sql(ledger, frontier) == "1", "advanced without submitting the cursor write"
     assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
+    once("execute-evaluations", "lost cursor reply")
+    assert sql(ledger, frontier) == "2", "lost cursor reply erased the committed advance"
+    assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
+    settings["sqlite"] = sqlite
+    config.write_text(json.dumps(settings))
     evidence = json.loads(first)
     citation = evidence["headlessReport"]
     assert (citation["authority"], citation["invocation"], citation["attempt"], citation["ordinal"]) == (

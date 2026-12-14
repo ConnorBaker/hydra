@@ -3,6 +3,7 @@ module
 public import HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsSQLite.SQLite
 import HydraSqlSQLite.Client
+import all Init.System.ST
 
 /-! Persist the publisher namespace and ordered subscriber roster in
 the source registry. Sender and inbox journals have separate histories. -/
@@ -102,5 +103,19 @@ public def Route.receiver (route : Route) (sqlite : System.FilePath) (history : 
     IO (Receiver (Event × Subscriber) Subscriber Payload Row) := do
   let inbox ← route.inbox.resume sqlite
   return Notifications.BuildDecisions.receiver history route.subscriber (inbox.publisher scope)
+
+/-- Opening the deployed receiver first resumes the pinned inbox. The guard
+uses this route's subscriber and the publisher supplied by the caller. -/
+public theorem Route.opened {route : Route} {sqlite : System.FilePath} {history : String}
+    {s t : ST.Internal.Void IO.RealWorld} {handler : Receiver (Event × Subscriber) Subscriber Payload Row} :
+    route.receiver sqlite history s = .ok handler t ↔
+      ∃ inbox, route.inbox.resume sqlite s = .ok inbox t ∧
+        handler = Notifications.BuildDecisions.receiver history ⟨route.name, route.generation⟩
+          (inbox.publisher "build-decisions-v1") := by
+  change EST.bind (route.inbox.resume sqlite) (fun inbox state =>
+    EST.Out.ok (Notifications.BuildDecisions.receiver history route.subscriber
+      (inbox.publisher "build-decisions-v1")) state) s = .ok handler t ↔ _
+  unfold EST.bind Route.subscriber
+  cases route.inbox.resume sqlite s <;> simp [eq_comm, and_comm]
 
 end Hydra.Controller.Notifications.SQLite.BuildDecisions

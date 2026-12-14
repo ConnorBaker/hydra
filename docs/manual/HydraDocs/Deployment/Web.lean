@@ -469,7 +469,7 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
 * * `hydra.scheduler.v1.SnapshotUpload`
   * Enable `--upload-bytes` on `hydra-scheduler` for the {bpref "native-placement-upload"}[paged client] `Hydra.Scheduler.Grpc.Upload.planBefore`. `Begin`, `Append`, `Finish`, `Read`, then best-effort `Release`.
 * * `hydra.registry.v1.JobsetRunRegistry`
-  * `triggerRegistry.listeners` connects to colocated `hydra-trigger-registry` processes sharing SQLite. {bpref "native-trigger-registry"}[`Register`, `Lookup`, `Latest`, `Page` and `Inventory`]. Admission reads SQLite directly.
+  * `remote.triggerRegistry.listeners` connects to colocated `hydra-trigger-registry` processes sharing SQLite. {bpref "native-trigger-registry"}[`Register`, `Lookup`, `Latest`, `Page` and `Inventory`]. Admission reads SQLite directly. Standalone listeners can also serve a PostgreSQL registry.
 * * `hydra.adhoc.v1.BuildIngress`
   * {ref "local-build-ingress-deployment"}[`hydra-build-ingress`] accepts configured local builds and observes their retained registration, decision, and grant from a named queue.
 * * `hydra.evaluator.v1.JobsetEvaluation`

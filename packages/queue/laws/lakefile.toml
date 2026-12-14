@@ -88,6 +88,10 @@ name = "hydra-lib-registry-laws"
 path = "../../registry/laws"
 
 [[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../../registry/implementations/storage/sqlite"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../../protocol/sessions"
 
