@@ -1,13 +1,15 @@
 module
 
 public import HydraPlacementLaws.Visits
+public import HydraPlacementSession.Protocol.Placement.Service
 public import Mathlib.Order.Filter.Finite
 import all HydraPlacementLaws.Visits
 import all HydraPlacement.Snapshot
 
-/-! First-fit selection under contention. Count committed visits to a
+/-! Selection under contention. Count committed visits to a
 persistent row. The capacity test allows the target to fit alone, without
-reserving the maximum charge of every preceding alternative. -/
+reserving the maximum charge of every preceding alternative. A separate
+capacity argument excludes some offers from every maximum-count reply. -/
 
 namespace Hydra.Scheduler.Visits
 
@@ -160,6 +162,57 @@ public theorem recurring_of_turnover
   exact (gone plan ok _ picked rfl).elim
 
 namespace Contention
+open Hydra.Protocol.Placement.Service
+
+/-- When every offer spends a positive amount of one shared resource,
+an offer needing all remaining capacity must run alone. -/
+public theorem alone_of_exhausts {s : Snapshot} {p : Plan}
+    (i : Fin s.resources.size)
+    (positive : ∀ r ∈ s.requests.toList, ∀ a ∈ r.alternatives.toList, 0 < cost s i a)
+    (accepted : s.validate p = .ok ())
+    (pick : Selection) (chosen : pick ∈ p.selected.toList)
+    (full : s.resources[i.val].limit ≤ s.resources[i.val].held + cost s i pick.alternative) :
+    p.selected = #[pick] := by
+  let charge := fun x : Selection => cost s i x.alternative
+  have bound := s.validate_capacity p accepted i
+  change s.resources[i.val].held + (p.selected.toList.map charge).sum ≤ s.resources[i.val].limit at bound
+  have pos (x) (hx : x ∈ p.selected.toList) : 0 < charge x := by
+    obtain ⟨r, listed, _, _, offered⟩ := (s.validate_selections p accepted).2.2 x hx
+    exact positive r listed _ offered
+  obtain ⟨before, after, eq⟩ := List.append_of_mem chosen
+  rw [eq] at pos bound
+  simp only [List.map_append, List.sum_append, List.map_cons, List.sum_cons] at bound
+  change s.resources[i.val].limit ≤ s.resources[i.val].held + charge pick at full
+  apply Array.toList_inj.mp
+  rw [eq]
+  cases before with
+  | cons x xs =>
+    have := pos x (by simp)
+    simp only [List.map_cons, List.sum_cons] at bound
+    omega
+  | nil =>
+    cases after with
+    | cons x xs =>
+      have := pos x (by simp)
+      simp only [List.map_cons, List.sum_cons] at bound
+      omega
+    | nil => rfl
+
+/-- A feasible pair rules out every maximum-count reply selecting an
+offer that exhausts a shared resource, even at the head of the batch. -/
+public theorem maximum_excludes_full {s : Snapshot} {p pair : Plan}
+    (i : Fin s.resources.size)
+    (positive : ∀ r ∈ s.requests.toList, ∀ a ∈ r.alternatives.toList, 0 < cost s i a)
+    (fits : s.validate pair = .ok ()) (two : 2 ≤ pair.selected.size)
+    (delivered : Delivered maximumCardinality s p)
+    (pick : Selection) (chosen : pick ∈ p.selected.toList) :
+    s.resources[i.val].held + cost s i pick.alternative < s.resources[i.val].limit := by
+  by_contra! full
+  have valid := (s.validate_iff p).mpr ((exchange_iff ..).mp delivered).2
+  apply excludes_maximumCardinality fits _ delivered
+  rw [alone_of_exhausts i positive valid pick chosen full]
+  exact two
+
 
 /-- Give the only free unit to the first of two unit requests. -/
 @[expose] public def pair (kind : Kind) (first : String) : Snapshot :=

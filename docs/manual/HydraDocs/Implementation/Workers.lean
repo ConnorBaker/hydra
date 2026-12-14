@@ -296,6 +296,12 @@ Keep the cursor steps and submission rule. Suppose the target fits against exist
 In valid two-request snapshots with one free unit, a first request taking that unit can starve the second on every visit. The first ID can stay fixed or change to a fresh ID each turn. The latter uses only the snapshot contract. A fixed journal prefix may exclude it. Selection alone gives no grant.
 :::
 
+:::theorem "maximum-count-contention" (parent := "queue-admission-implementation") (uses := "maximum-cardinality-advice, snapshot-placement-validation") (lean := "Hydra.Scheduler.Visits.Contention.alone_of_exhausts, Hydra.Scheduler.Visits.Contention.maximum_excludes_full")
+Suppose every offer charges a positive amount of one shared resource. A validated plan selecting an offer that uses all remaining capacity must select it alone. If two requests fit together, every maximum-count reply excludes that offer. A request with only such offers is omitted at every visit satisfying these conditions, even when listed first.
+
+`lean-tests/SchedulerHighs.lean` repeats three observations with three CPU units and six memory units free. The first request needs all of both. Two fresh requests together use the same amounts. First fit selects the first request each time. HiGHS returns the feasible pair each time. The fixture supplies the same available capacity at each observation. It checks selection only. The {bpref "scheduler-progress"}[progress obligation] still needs a policy for service under sustained competition.
+:::
+
 :::theorem "missed-page-budget" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.batch, Hydra.Scheduler.Visits.Checked, Hydra.Scheduler.Visits.misaligned")
 Even turns visit the target with the unit held. Odd turns visit an empty row with the unit free. Visits and capacity recur but first fit always selects nothing. The example assumes empty-plan validation on both snapshots, checked executably for both work classes.
 :::

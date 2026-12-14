@@ -11,12 +11,29 @@ private def require (condition : Bool) (message : String) : IO Unit :=
 private def request (id : String) (kind : Snapshot.Kind) (charge : Array Nat) : Snapshot.Request :=
   ⟨id, kind, #[⟨"candidate", "worker-A", charge⟩]⟩
 
-private def exampleSnapshot : Snapshot :=
-  ⟨"two fit", #[⟨"cpu", 4, 1⟩, ⟨"memory", 8, 2⟩], #[
+private def batch (id evalId buildId : String) : Snapshot :=
+  ⟨id, #[⟨"cpu", 4, 1⟩, ⟨"memory", 8, 2⟩], #[
     request "large" .realization #[3, 6],
-    request "evaluate" .evaluation #[1, 3],
-    request "realize" .realization #[2, 3]
+    request evalId .evaluation #[1, 3],
+    request buildId .realization #[2, 3]
   ]⟩
+
+private def exampleSnapshot := batch "two fit" "evaluate" "realize"
+
+-- Each observation restores the same residual budget and offers fresh
+-- competitors. No grant, completion or release is inferred between calls.
+private def checkContention (config : Highs.Config) : IO Unit := do
+  for round in [:3] do
+    let evalId := s!"evaluate-{round}"
+    let buildId := s!"realize-{round}"
+    let snapshot := batch s!"round-{round}" evalId buildId
+    let first ← IO.ofExcept snapshot.plan
+    require ((snapshot.validate first).isOk && first.selected.map (·.requestId) == #["large"])
+      "first fit missed the leading request"
+    let .ok (.candidate plan _) ← Highs.solve config snapshot
+      | throw (IO.userError "missing candidate under repeated contention")
+    require ((snapshot.validate plan.val).isOk && plan.val.selected.map (·.requestId) == #[evalId, buildId])
+      "expected both fresh competitors to fit together"
 
 private def solution (values : String) (objective : Nat := 2) : String :=
   s!"Model status\nOptimal\n\n# Primal solution values\nFeasible\nObjective {objective}\n# Columns 3\n{values}\n# Rows 5\n"
@@ -185,6 +202,7 @@ def main : List String → IO Unit
   | [solver, timeout] => do
     let snapshot := exampleSnapshot
     let config : Highs.Config := ⟨solver, timeout, 1500⟩
+    checkContention config
     checkPhases config
     checkHistory config
     checkGap config
