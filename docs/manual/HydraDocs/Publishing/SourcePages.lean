@@ -78,6 +78,7 @@ private def writeSources (doc : Verso.Doc.Part Manual)
   HydraDocs.Publishing.Exchanges.check manifest
   let workspace ← IO.FS.realPath "."
   let packages := (workspace / "packages").components
+  let srcPath ← getSrcSearchPath
   let external := (workspace / ".lake" / "packages").components
   let mut sources : Sources := {}
   let mut pages : Std.HashMap Name (System.FilePath × Nat) := {}
@@ -111,20 +112,22 @@ private def writeSources (doc : Verso.Doc.Part Manual)
       unless href == s!"{page}#L{range.pos.line}" do
         throw <| IO.userError s!"Source link disagrees with range for {declaration.canonical}"
       let source ← IO.FS.realPath sourcePath
-      if moduleName.getRoot.toString.startsWith "Hydra" then
-        -- Local Lake libraries place each module directly under its package.
-        let expected := System.FilePath.mk (moduleLabel.replace "." "/" ++ ".lean")
-        unless packages.isPrefixOf source.components &&
-            source.components.drop (packages.length + 1) == expected.components do
-          throw <| IO.userError s!"Source path {source} disagrees with module {moduleName}"
-      else unless source.extension == some "lean" && external.isPrefixOf source.components do
-        throw <| IO.userError s!"Source for {declaration.canonical} is outside the Lean source roots"
       let lineCount ← match pages.get? moduleName with
         | some (previous, count) =>
           unless previous == source do
             throw <| IO.userError s!"Conflicting source files for module {moduleName}"
           pure count
         | none =>
+          if moduleName.getRoot.toString.startsWith "Hydra" then
+            -- Lake supplies the package leaf, regardless of the grouping directories above it.
+            let some dir ← srcPath.findRootWithExt "lean" moduleName
+              | throw <| IO.userError s!"Missing source root for {moduleName}"
+            let root ← IO.FS.realPath dir
+            unless packages.isPrefixOf root.components && (← (root / "lakefile.toml").pathExists) &&
+                source == modToFilePath root moduleName "lean" do
+              throw <| IO.userError s!"Source path {source} disagrees with module {moduleName}"
+          else unless source.extension == some "lean" && external.isPrefixOf source.components do
+            throw <| IO.userError s!"Source for {declaration.canonical} is outside the Lean source roots"
           let lines := ((← IO.FS.readFile source).splitOn "\n").toArray
           let output := site / page
           if let some parent := output.parent then
