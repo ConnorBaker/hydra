@@ -18,6 +18,8 @@ hydra-server - serve the Hydra web application with Starman
 
 =head1 SYNOPSIS
 
+Serve the Hydra web application with Starman.
+
     hydra-server [options]
 
     -? --help                 Show this help
