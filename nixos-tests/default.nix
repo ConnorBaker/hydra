@@ -455,6 +455,18 @@ in
     }
   );
 
+  postgres-external-evidenced-worker-gateway = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      routed = true;
+      externalRoute = true;
+      evidenced = true;
+    }
+  );
+
   postgres-external-route-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {

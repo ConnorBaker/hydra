@@ -319,6 +319,8 @@
           postgres-native-worker-gateway = hydraJobs.nixosTests.postgres-native-worker-gateway.${system};
           postgres-evidenced-worker-gateway =
             hydraJobs.nixosTests.postgres-evidenced-worker-gateway.${system};
+          postgres-external-evidenced-worker-gateway =
+            hydraJobs.nixosTests.postgres-external-evidenced-worker-gateway.${system};
           postgres-external-route-gateway = hydraJobs.nixosTests.postgres-external-route-gateway.${system};
           postgres-routed-worker-first-read =
             hydraJobs.nixosTests.postgres-routed-worker-first-read.${system};

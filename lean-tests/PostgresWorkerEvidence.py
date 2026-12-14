@@ -2,7 +2,9 @@
 
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
+from contextlib import closing
 
 import grpc
 import control_pb2 as wire
@@ -94,6 +96,45 @@ def await_join(boundary, occurrence, payload, output, until):
     dependency = Path(output).read_text().splitlines()[-1]
     assert dependency.startswith("/nix/store/") and Path(dependency).read_text() == "dependency bytes"
     return dependency
+
+
+def evaluation_snapshot(query, held, work):
+    # Follow the producer retained by this trigger to its own grant and
+    # cited journal row. The realization key belongs to a different pool.
+    run, intent = held[:2]
+    producer = json.loads(bytes.fromhex(run["binding"][2:]))["producer"]
+    assert producer["authority"] == "fixed-writer-evaluator" and producer["profile"] == "source"
+    profile = bytes(producer["journalSource"])
+    decision, grant, slot = json.loads(query("""
+        SELECT json_build_array(
+          (SELECT row_to_json(r) FROM hydra_reserved_evaluation.recoverable_requests r),
+          (SELECT row_to_json(g) FROM hydra_reserved_evaluation.recoverable_grants g),
+          (SELECT row_to_json(s) FROM hydra_reserved_evaluation.slot_grants s))
+    """))
+    assert decision["state"] == "succeeded"
+    assert decision["request_id"] == grant["request_id"] == slot["request_id"] == run["invocation"]
+    assert decision["generation"] == grant["generation"] == slot["generation"] == intent["attempt"]
+    assert decision["winning_operation"] == grant["operation"] == slot["operation"] == 0
+    assert grant["claimant"] == 0 and grant["expected"] is None
+    assert grant["assignment"] == 0 and not slot["held"]
+    assert json.loads(bytes.fromhex(grant["descriptor"][2:])) == {
+        "invocation": str(run["invocation"]), "attempt": str(intent["attempt"]),
+        "authority": producer["authority"], "profile": producer["profile"],
+        "operation": producer["operation"], "profileBinding": profile.decode(),
+    }
+    with closing(sqlite3.connect((work / "reports.sqlite").as_uri() + "?mode=ro", uri=True)) as journal:
+        (source, report, outcome), = journal.execute(
+            "SELECT source, report, outcome FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number) "
+            "WHERE invocation = ? AND number = ? AND ordinal = ?",
+            (str(run["invocation"]), str(intent["attempt"]), str(intent["ordinal"])))
+    assert source == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + profile
+    assert json.loads(outcome) == "completed"
+    job = json.loads(report)
+    assert job["attrPath"] == json.loads(bytes.fromhex(intent["name"][2:]))
+    assert json.loads(bytes.fromhex(intent["evidence"][2:])) == {
+        "derivationPath": job["drvPath"], "outputs": [["out", job["outputs"]["out"]]],
+    }
+    return decision, grant, slot, source, report, outcome
 
 
 def publication(query):

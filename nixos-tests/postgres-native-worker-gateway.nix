@@ -11,7 +11,7 @@
   externalRoute ? false,
 }:
 
-assert !evidenced || (!headless && !beforeDetachedRead && !externalRoute);
+assert !evidenced || (!headless && !beforeDetachedRead);
 assert !planned || headless;
 assert !headless || !routed;
 assert !beforeDetachedRead || routed;
@@ -21,7 +21,9 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   name =
-    if evidenced && routed then
+    if evidenced && externalRoute then
+      "hydra-postgres-external-evidenced-worker-gateway"
+    else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
     else if evidenced then
       "hydra-postgres-evidenced-worker-gateway"
@@ -328,7 +330,7 @@ in
           machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
           primary.crash()
           machine.succeed("touch ${state}/crash-old-writer-done")
-          # Both jobsets must finish on the promoted writer before the old host returns.
+          # Finish and verify settlement on the promoted writer before the old host returns.
           machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))
           primary.start()
           primary.wait_for_unit("postgresql.service")

@@ -512,7 +512,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     if EVIDENCED:
         import PostgresWorkerEvidence as evidence
 
-        assert not headless and cut is None
+        assert not headless and not detached
         signing_key, public = work / "worker.key", work / "worker.pub"
         checked([nix_store, "--store", "local", "--generate-binary-cache-key", "fixture-worker-1",
                  signing_key, public], env=environment)
@@ -768,7 +768,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 held = execution_snapshot(query)
                 occurrence = check_held(held, invocation, profiles[0])
                 assert locate_build(occurrence) == (pid, marker)
-                if external:
+                if external and EVIDENCED:
+                    evaluation = evidence.evaluation_snapshot(query, held, work)
+                elif external:
                     original_claim = query(claim_query)
             if EVIDENCED:
                 handoff = evidence.check_dispatch(query, worker_port, worker, environment, systemctl,
@@ -803,6 +805,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
             if evaluation_quota:
                 assert query(evaluation_query) == f"{invocation}:false"
+            if external and EVIDENCED:
+                assert evidence.evaluation_snapshot(query, held, work) == evaluation
         replay = http(second_port, trigger=True)
         assert replay["durable"] and replay["replayed"] and str(replay["runId"]) == invocation, replay
 
@@ -873,7 +877,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             del ordinary["remote"]["realizationWorker"]
             expect_mode_conflict("ordinary-mode", ordinary, "ordinary")
 
-        if external:
+        if external and compete:
             grants = [f"{invocation}:false", f"{next_run}:false"]
             until(lambda: sorted(query(evaluation_query).splitlines()) == sorted(grants),
                   "both promoted evaluation grants to settle")
@@ -1014,12 +1018,23 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             # The second command can reuse the cached output.
             assert len(log_entries(dispatch_log)) == 2 and log_entries(producer_log) == ["launched"] * 2
             assert local.poll() is None and managed_worker.poll() is None
-        if external:
+        if external and compete:
             completed = settled_execution(held), settled_execution(competing)
             assert capacity.paired_executions(query, LAUNCH_SCHEMA, held) == completed
         if routed:
             routed.assert_old_writer_untouched()
-            if external:
+            if external and EVIDENCED:
+                # The former primary can answer SQL again. A replay alone could
+                # succeed on its stale copy, which still lacks the publication.
+                for port in (first_port, second_port):
+                    assert http(port, trigger=True) == replay
+                    assert success(port) == recovered
+                assert evidence.publication(query) == publication
+                assert evidence.releases(query) == [held[4]]
+                assert evidence.evaluation_snapshot(query, held, work) == evaluation
+                evidence.check_settlement(held, completed, publication, output, work, receiver,
+                                          nix, nix_store, environment, checked)
+            elif external:
                 # The old writer is reachable again but never saw the second jobset.
                 assert http(second_port, trigger=True) == replay
                 assert http(first_port, True, other_trigger, route=other_route) == repeated
@@ -1028,6 +1043,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                     return routed.admin("primary", sql)
 
                 assert execution_snapshot(old_query) == held
+                if external and EVIDENCED:
+                    assert evidence.evaluation_snapshot(old_query, held, work) == evaluation
                 if EVIDENCED:
                     assert not evidence.releases(old_query) and not evidence.publication(old_query)
                     assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
