@@ -67,6 +67,7 @@ import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
+import HydraQueueLaws.NamedRealizationConsumer.Replay
 import HydraQueueLaws.NamedRealizationConsumer.Selected
 import HydraPlanning.Planning
 import HydraElasticityRpc.Planning.Baseline.Grpc
@@ -370,6 +371,16 @@ Provision the launch journal and reservation identity before admission. First ac
 
 {bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
 
+:::
+
+:::theorem "named-recovered-proposal" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.NamedRealizationConsumer.Replay.matchesOutput, Hydra.Controller.NamedRealizationConsumer.Replay.scripted, Hydra.Controller.NamedRealizationConsumer.Replay.active_proposes")
+A scripted worker returns an active snapshot with a matching derivation, output name and pinned output path. For any supplied grant, the dispatch client using the named consumer’s comparison proposes that recovered output without issuing a new start. The worker replies with an abstention. This checks the client branch only. The script supplies no evidence of grant authority or of a committed result.
+:::
+
+:::theorem "named-output-start-boundary" (parent := "queue-admission-implementation") (uses := "named-recovered-proposal, request-freshness-distinction") (lean := "Hydra.Controller.NamedRealizationConsumer.Replay.start_not_determined")
+The named comparison permits reuse. Consider a request that also requires input and execution start at or after time 2. Fix matching work and output evidence and input observed at 2. Starting at 2 passes. Starting at 1 or lacking start evidence fails. No classifier of just the expected work and output evidence can match both decisions.
+
+To {bpref "request-policy-refinement"}[support such a policy] on replay, establish the original execution bound independently or withhold success. A planner’s choice supplies no start evidence.
 :::
 
 :::definition "named-sqlite-unused-settlement" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, unused-retirement-history, held-release-effect") (lean := "Hydra.Agent.Recovery.settleUnusedNamedSQLite")

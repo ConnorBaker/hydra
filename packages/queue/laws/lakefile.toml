@@ -120,6 +120,10 @@ name = "hydra-lib-transport"
 path = "../../protocol/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-worker"
+path = "../../worker/core"
+
+[[require]]
 name = "hydra-lib-worker-laws"
 path = "../../worker/laws"
 
