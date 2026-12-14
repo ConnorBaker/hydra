@@ -331,4 +331,60 @@ public theorem invented_suffix :
     have count := fabricated.bounds.2.length_le
     simp [next, old, finish, events] at count
 
+/-- With only the reservation protected, even a successor with a complete
+explanation from the same calls and the same terminal assignment cannot
+identify the former winning operation. Neither grant nor resolution was
+acknowledged. The former terminal entry was never exposed as protected. -/
+public theorem unprotected_winner_ambiguous :
+    let key : Key := ⟨0, 0⟩
+    let request : Request Unit Unit := ⟨(), none, ()⟩
+    ∃ (calls : List (Invocation (Journal.Command Bool Unit Unit) Journal.Reply))
+      (next : Journal Bool Unit Unit) (second : AuthorityPromotion.State (Journal.Command Bool Unit Unit)),
+      (calls.filter (·.reply.isSome)).map Invocation.call = [.reserve key] ∧
+      second.CanServe 2 next ∧ Explains completion .empty calls next ∧
+      Winner next.recover key false request 0 .succeeded ∧
+      ∀ op : Bool, ∃ old : Journal Bool Unit Unit,
+        Explains completion .empty calls old ∧
+        Winner old.recover key op request 0 .succeeded ∧
+        old.recover.records (key, !op) = some ⟨request, .rejected⟩ ∧
+        ∃ first : AuthorityPromotion.State (Journal.Command Bool Unit Unit),
+          first.writer.observation = old ∧ first.protectedLog = [.reserve key] ∧
+          first.writer.epoch = 1 ∧ first.Step second := by
+  intro key request
+  let reserve : Invocation (Journal.Command Bool Unit Unit) Journal.Reply :=
+    ⟨0, .reserve key, some (1, .reserved)⟩
+  let grant := fun op : Bool =>
+    (⟨if op then 3 else 2, .grant key op request, none⟩ :
+      Invocation (Journal.Command Bool Unit Unit) Journal.Reply)
+  let finish : Invocation (Journal.Command Bool Unit Unit) Journal.Reply :=
+    ⟨4, .resolve key () 0 .succeeded, none⟩
+  let order := fun op : Bool => [reserve, grant op, grant (!op), finish]
+  let calls := order false
+  let journal : Bool → Journal Bool Unit Unit := fun op => (order op).map Invocation.call
+  have explains (op : Bool) : Explains completion .empty calls (journal op) := by
+    refine ⟨order op, ⟨?_, ?_, ⟨fun _ => true, ?_⟩, ?_⟩, ?_, rfl⟩
+    · simp [calls, order, reserve, grant, finish]
+    · simp [calls, order, reserve, grant, finish]
+    · simp only [calls, order, Bool.not_false, Bool.or_true, List.filter_cons, ↓reduceIte,
+        List.filter_nil]
+      cases op
+      · exact List.Perm.refl _
+      · exact .cons reserve (.swap _ _ _)
+    · simp [order, reserve, grant, finish]
+    · simp [order, reserve, grant, finish, Agrees]
+      rfl
+  have wins (op : Bool) : Winner (journal op).recover key op request 0 .succeeded := by
+    cases op <;> exact ⟨rfl, rfl, rfl⟩
+  let second : AuthorityPromotion.State _ :=
+    ⟨⟨2, journal false⟩, [.reserve key], ⟨[.grant key false request, .grant key true request,
+      .resolve key () 0 .succeeded], rfl⟩⟩
+  refine ⟨calls, journal false, second, rfl, ⟨rfl, second.covers, List.prefix_rfl⟩,
+    explains false, wins false, ?_⟩
+  intro op
+  let first : AuthorityPromotion.State _ :=
+    ⟨⟨1, journal op⟩, [.reserve key], ⟨[.grant key op request, .grant key (!op) request,
+      .resolve key () 0 .succeeded], rfl⟩⟩
+  exact ⟨journal op, explains op, wins op, by cases op <;> rfl, first, rfl, rfl, rfl,
+    .promote first second.writer ⟨Nat.lt_succ_self 1, second.covers⟩⟩
+
 end Hydra.Controller.DecisionRecovery

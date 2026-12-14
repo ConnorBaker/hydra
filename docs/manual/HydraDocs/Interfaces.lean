@@ -606,10 +606,12 @@ For basic completion, linearizability implies durability. Even after a lost comm
 A reservation is confirmed, success commits without a reply, then an authoritative read reports success. Protect only the reservation. A promoted replica can return pending to a later read. The original calls admit a legal order. The combined history loses an exposed decision and admits none.
 :::
 
-:::theorem "protected-decision-recovery" (parent := "completion-contracts") (uses := "protected-authority-promotion-history, invoked-grant-receipt, recoverable-generation-runner") (lean := "Hydra.Controller.DecisionRecovery.origin, Hydra.Controller.DecisionRecovery.attributed, Hydra.Controller.DecisionRecovery.survives, Hydra.Controller.DecisionRecovery.replay, Hydra.Controller.DecisionRecovery.Returned, Hydra.Controller.DecisionRecovery.recovery, Hydra.Controller.DecisionRecovery.invented_suffix")
+:::theorem "protected-decision-recovery" (parent := "completion-contracts") (uses := "protected-authority-promotion-history, invoked-grant-receipt, recoverable-generation-runner") (lean := "Hydra.Controller.DecisionRecovery.origin, Hydra.Controller.DecisionRecovery.attributed, Hydra.Controller.DecisionRecovery.survives, Hydra.Controller.DecisionRecovery.replay, Hydra.Controller.DecisionRecovery.Returned, Hydra.Controller.DecisionRecovery.recovery, Hydra.Controller.DecisionRecovery.invented_suffix, Hydra.Controller.DecisionRecovery.unprotected_winner_ambiguous")
 An explained protected journal from empty with a terminal read contains a successful grant and a matching guarded proposal among the supplied calls. The proposal received a first-commit receipt or went unanswered. Identical retries can obscure which call committed.
 
 At serving cuts extending that prefix, successfully interpreted reads preserve the outcome. Retrying under the same claimant and assignment confirms it or conflicts on a changed outcome. A fresh classified controller attempt ends after a successful poll with no dispatch. An empty dispatch answer alone cannot establish a decision.
+
+If only the reservation is protected, two overlapping grant requests to the same claimant can go unanswered. Either operation can win assignment zero. The same calls explain both orders and the same successor journal. Even knowing the former assignment and successful outcome leaves the original winning operation ambiguous. The former decision was never protected for exposure.
 
 The provider justifies calls, protection, fencing and port interpretations. Poll effects, outstanding work and availability remain open. Prefix preservation permits a successor to invent another generation’s decision unless the suffix has its own explanation.
 :::
