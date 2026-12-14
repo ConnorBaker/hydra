@@ -430,7 +430,7 @@ tag := "external-realization-ingress"
 The trusted {ref "headless-admission-deployment"}[headless route] provides {ref "local-build-ingress-deployment"}[local gRPC submission] for approved inputs. A wider ingress would authorize each caller and account for separate delivery obligations when requests share execution.
 
 * `Submit` binds a scoped token in one protected history. Persist token and request before sending. The local service requires a configured immutable build and a pre-provisioned closure. A delivery destination belongs to a separate policy and effect.
-* `Observe` reads without allocation. Supplying an expected key constrains a registered reply. To {bpref "build-ingress-receipt-recovery"}[recover the saved receipt], check the scoped identity and the full submitted build as well. The caller can also {ref "build-ingress-protocol"}[repeat `Submit` exactly]. Absence describes one read. Pending confirmation can hide registration.
+* `Observe` reads without allocation. Supplying an expected key constrains a registered reply. To {bpref "build-ingress-receipt-recovery"}[recover the receipt for the saved submission], check the scoped identity and the full submitted build as well. The caller can also {ref "build-ingress-protocol"}[repeat `Submit` exactly]. Absence describes one read. Pending confirmation can hide registration.
 
 The {bpref "selection-registration-interface"}[registry] binds request, alternatives and demands under a fresh origin disjoint from evaluator invocations. Resume that binding after interruption. Return a receipt after key commitment. Work may start before acknowledgement. Exact retries recover the receipt even at capacity. Changed requests conflict under one token.
 
