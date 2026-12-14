@@ -564,6 +564,16 @@ in
     }
   );
 
+  paired-native-publication = forEachSystem (
+    system:
+    import ./paired-native-publication.nix {
+      inherit system nixpkgs;
+      webServer = webServerFor system;
+      iets = ietsFor system;
+      leanPrograms = leanProgramsFor system;
+    }
+  );
+
   evaluation-shards = forEachSystem (
     system:
     import ./evaluation-shards.nix {
