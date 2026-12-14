@@ -5,6 +5,7 @@ public import HydraPlacementLaws.RecordingForecast.Selection
 public import HydraMetering.ProfileCharge
 public import Mathlib.Algebra.Order.BigOperators.Group.Finset
 import Mathlib.Algebra.BigOperators.Ring.Finset
+import all HydraForecast.PhaseTelemetry.Metric
 import all HydraMetering.PhaseAccounting
 import all HydraMetering.PhaseAlignment
 import all HydraMetering.PhaseRecording

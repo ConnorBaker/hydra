@@ -5,7 +5,7 @@ public import HydraPlacementLaws.RecordingForecast.Rate
 public import HydraWorker.Protocol.WorkerControl
 public import Mathlib.Order.Interval.Finset.Nat
 import all HydraMetering.PhaseSampler
-import all HydraForecast.PhaseTelemetry.Projection
+import all HydraForecast.PhaseTelemetry.Metric
 import all HydraPlacementLaws.RecordingForecast.Rate
 import all HydraMetering.PhaseAlignment
 import all HydraWorker.Protocol.WorkerControl
