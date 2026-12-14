@@ -24,7 +24,7 @@ jobs:
       run: |
         mkdir -p .lake/tmp
         export TMPDIR="$PWD/.lake/tmp"
-        site=$(nix build -L --no-link --print-out-paths .#hydra-design-manual)
+        site=$(nix build -L --no-link --print-out-paths .#hydra-design-manual-pages)
         if [[ $(<"$site/index.html") != *"href=\"$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/commit/$GITHUB_SHA\""* ]]; then
           echo "The Blueprint does not link to the workflow commit." >&2
           exit 1

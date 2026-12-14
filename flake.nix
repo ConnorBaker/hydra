@@ -386,6 +386,10 @@
         // pkgs.lib.mapAttrs' (name: drv: pkgs.lib.nameValuePair "${name}-unwrapped" drv) programs
         // {
           default = hydraComponents.hydra-tests;
+          hydra-design-manual-pages = import ./docs/manual/pages.nix {
+            inherit pkgs;
+            manual = packages.${system}.hydra-design-manual;
+          };
           hydra-design-manual = import ./docs/manual/package.nix {
             inherit pkgs leanRuntime;
             inherit (lean) leanToolchain workspace prepareDependencies;
