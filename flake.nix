@@ -318,6 +318,8 @@
           postgres-headless-reconciliation = hydraJobs.nixosTests.postgres-headless-reconciliation.${system};
           postgres-planned-reconciliation = hydraJobs.nixosTests.postgres-planned-reconciliation.${system};
           postgres-native-worker-gateway = hydraJobs.nixosTests.postgres-native-worker-gateway.${system};
+          postgres-planned-evidenced-worker-gateway =
+            hydraJobs.nixosTests.postgres-planned-evidenced-worker-gateway.${system};
           postgres-evidenced-worker-gateway =
             hydraJobs.nixosTests.postgres-evidenced-worker-gateway.${system};
           postgres-external-evidenced-worker-gateway =

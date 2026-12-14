@@ -11,7 +11,7 @@
   externalRoute ? false,
 }:
 
-assert !evidenced || (!headless && !beforeDetachedRead);
+assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
 assert !headless || !routed;
 assert !beforeDetachedRead || routed;
@@ -20,8 +20,12 @@ let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
+  # Dynamic preparation and receiving roots use this guest's local store.
+  peerController = headless && !evidenced;
   name =
-    if evidenced && externalRoute then
+    if planned && evidenced then
+      "hydra-postgres-planned-evidenced-worker-gateway"
+    else if evidenced && externalRoute then
       "hydra-postgres-external-evidenced-worker-gateway"
     else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
@@ -63,7 +67,7 @@ let
       else
         ''
           [${database}]
-          host=${if headless then "machine" else "/run/postgresql"}
+          host=${if peerController then "machine" else "/run/postgresql"}
           dbname=${database}
           user=${database}
         ''
@@ -77,7 +81,7 @@ let
     ''}
   '';
   driver =
-    if headless || (routed && !evidenced && !externalRoute) then
+    if peerController || (routed && !evidenced && !externalRoute) then
       ../lean-tests/PostgresNativeWorkerGateway.py
     else
       let
@@ -112,23 +116,7 @@ let
       cp ${../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto} control.proto
       python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" control.proto
     '';
-  plannerOracle =
-    let
-      runtime = pkgs.python3.withPackages (python: [
-        python.grpcio
-        python.protobuf
-      ]);
-      generator = pkgs.python3.withPackages (python: [ python.grpcio-tools ]);
-      fixture = pkgs.runCommand "hydra-planner-gate" { nativeBuildInputs = [ generator ]; } ''
-        mkdir -p "$out"
-        cp ${../packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto} scheduler.proto
-        python -m grpc_tools.protoc --proto_path=. --python_out="$out" --grpc_python_out="$out" scheduler.proto
-        cp ${./planner-gate.py} "$out/gate.py"
-      '';
-    in
-    pkgs.writeShellScript "hydra-planner-gate" ''
-      exec ${runtime}/bin/python3 ${fixture}/gate.py "$@"
-    '';
+  plannerOracle = import ./planner-gate.nix { inherit pkgs; };
   provisionDatabase = {
     ensureDatabases = [ database ];
     ensureUsers = [
@@ -193,22 +181,22 @@ in
         substitute = false;
       };
       networking.firewall.allowedTCPPorts =
-        lib.optionals headless [
+        lib.optionals peerController [
           5432
           20060
           20070
         ]
-        ++ lib.optional planned 20081;
+        ++ lib.optional (planned && peerController) 20081;
       services.postgresql = lib.mkIf (!routed) (
         provisionDatabase
         // {
           enable = true;
-          enableTCPIP = headless;
+          enableTCPIP = peerController;
           package = postgres;
           authentication = lib.mkForce ''
             local ${database} ${database} trust
             local all all peer
-            ${lib.optionalString headless "host ${database} ${database} samenet trust"}
+            ${lib.optionalString peerController "host ${database} ${database} samenet trust"}
           '';
         }
       );
@@ -218,7 +206,7 @@ in
       };
     };
   }
-  // lib.optionalAttrs headless {
+  // lib.optionalAttrs peerController {
     peer.virtualisation.memorySize = 1024;
     # Lean reserves a 1 GiB virtual stack for a worker thread at startup.
     peer.boot.kernel.sysctl."vm.overcommit_memory" = 1;
@@ -287,7 +275,8 @@ in
       machine.wait_for_unit("nix-daemon.socket")
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
-          ${lib.optionalString headless ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
+          ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
+          ${lib.optionalString (planned && evidenced) ''"HYDRA_FIXTURE_HEADLESS_HOST=127.0.0.1",''}
           ${lib.optionalString planned ''
             "HYDRA_FIXTURE_SCHEDULER=${pkgs.lib.getExe leanPrograms.hydra-scheduler}",
             "HYDRA_FIXTURE_ORACLE=${plannerOracle}",
@@ -306,7 +295,7 @@ in
       ])
     ''
     + (
-      if headless then
+      if peerController then
         ''
           peer.start()
           peer.wait_for_unit("multi-user.target")

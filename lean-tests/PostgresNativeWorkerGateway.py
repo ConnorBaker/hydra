@@ -607,7 +607,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     if EVIDENCED:
         import PostgresWorkerEvidence as evidence
 
-        assert not headless and not detached
+        assert (not headless or scheduler) and not detached
         signing_key, public = work / "worker.key", work / "worker.pub"
         checked([nix_store, "--store", "local", "--generate-binary-cache-key", "fixture-worker-1",
                  signing_key, public], env=environment)
@@ -763,14 +763,14 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def gateway_at(port, label):
             return start(gateway, gateway_config, port, port, label)
 
-        bind = "0.0.0.0" if headless else "127.0.0.1"
+        bind = "0.0.0.0" if headless and not EVIDENCED else "127.0.0.1"
         start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
         if EVIDENCED:
             evidence.check_inactive(worker_port)
         if scheduler:
-            start(scheduler, None, "127.0.0.1:20080", 20080, "planner")
-            start(os.environ["HYDRA_FIXTURE_ORACLE"], work, "0.0.0.0:20081", 20081, "planner-gate")
+            planner_process = start(scheduler, None, "127.0.0.1:20080", 20080, "planner")
+            planner_gate = start(os.environ["HYDRA_FIXTURE_ORACLE"], work, f"{bind}:20081", 20081, "planner-gate")
         first = gateway_at(first_port, "gateway-first")
         peer_gateway = gateway_at(second_port, "gateway-peer")
         assert query("SELECT mode FROM hydra_web_gateway.completion_mode") == "native-worker"
@@ -863,7 +863,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 held = execution_snapshot(query)
                 occurrence = check_held(held, invocation, profiles[0])
                 assert locate_build(occurrence) == (pid, marker)
-                if external and EVIDENCED:
+                if EVIDENCED and (external or scheduler):
                     evaluation = evidence.evaluation_snapshot(query, held, work)
                 elif external:
                     original_claim = query(claim_query)
@@ -1009,7 +1009,14 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert query(winner) == original
             assert query(f"SELECT state FROM {LAUNCH_SCHEMA}.recoverable_requests") == "pending"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
-            (work / "start-peer").touch()
+            if EVIDENCED:
+                # The receiver and dynamic preflight refer to this host's
+                # store. Reopen the controller here without planner access.
+                stop(planner_gate)
+                stop(planner_process)
+                local = controller("controller-after-worker-loss")
+            else:
+                (work / "start-peer").touch()
 
         if compete:
             claimed = f"""SELECT convert_from(occurrence, 'UTF8') FROM {LAUNCH_SCHEMA}.launches
@@ -1080,7 +1087,48 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert evidence.releases(query) == [held[4]]
             for suffix in ("decision", "quiescence"):
                 assert list(boundary.glob(f"*.{suffix}")) == [boundary / f"{occurrence}.{suffix}"]
-        if headless:
+        if EVIDENCED and scheduler:
+            assert local.poll() is None and query(SETTLED_PROPOSAL) == prepared
+            assert query("SELECT count(*) FROM hydra_grant_proposals.calls") == "1"
+            assert query("SELECT convert_from(name, 'UTF8') FROM hydra_grant_proposals.scopes") == (
+                "native-realization/" + POOL)
+            key = f"{held[3]['request_id']}/{held[3]['generation']}"
+            assert log_entries(work / "submitted") == log_entries(work / "selected") == [key]
+            assert {line.split()[0] for line in log_entries(work / "empty-plans")} == {key}
+            assert evidence.evaluation_snapshot(query, held, work) == evaluation
+            run = json.loads(bytes.fromhex(held[0]["binding"][2:]))
+            epoch = run["producer"]["historyEpoch"]
+            route = f"{ROUTE}/runs/{epoch}/{invocation}"
+
+            def historical(port):
+                detail = http(port, route=route)
+                assert detail["epoch"] == epoch and str(detail["run"]["id"]) == invocation
+                build, = detail["run"]["builds"]
+                assert build["selection"] == {"name": ["job"], "output": "out"}
+                assert build["derivationPath"] == profiles[0]["derivationPath"]
+                assert build["status"] == "succeeded" and build["worker"] == "managed"
+                assert build["publication"]["destination"] == "verified-receiver"
+                return build
+
+            reference = json.loads(bytes.fromhex(publication["retention_reference"][2:]))
+            assert reference["destination"] == "verified-receiver"
+            assert reference["directory"] == str(work / "publication-roots")
+            assert reference["key"] == f"native-publication-81-{held[3]['request_id']}-0-0"
+            manifest = work / "publication-roots" / (reference["key"] + ".json")
+            retained = json.loads(manifest.read_bytes())
+            assert retained["identity"] == reference["identity"] and retained["rootPaths"] == [output]
+            current = historical(first_port)
+            assert current["publication"]["retained"] and current["outputPath"] == output
+            stop(local)
+            manifest.with_suffix(".root-0").unlink()
+            for port in (first_port, second_port):
+                assert http(port, trigger=True) == replay
+                missing = historical(port)
+                assert not missing["publication"]["retained"] and missing.get("outputPath") is None
+            assert (work / "receiver" / output.lstrip("/")).read_text() == expected_content
+            assert execution_snapshot(query) == completed and evidence.publication(query) == publication
+            assert evidence.releases(query) == [held[4]]
+        elif headless:
             local = controller("controller-reopened")
             next_run = contend(psql, query_env, query, first_port)
             if scheduler:
