@@ -106,10 +106,15 @@ private theorem dispatch {method route : String} {h : Grpc.Stream.ClientStreamHa
 /-- One uncompressed frame with its exact length prefix and the pinned
 deframer's successful singleton result. This records the state at dispatch. -/
 structure Framed (data input : ByteArray) (s a : World) : Prop where
+  /-- The request payload fits the ingress limit. -/
   bounded : input.size ≤ maxRequestBytes
+  /-- The frame contains exactly the five-byte prefix and this payload. -/
   size : data.size = input.size + 5
+  /-- The big-endian length names the full payload. -/
   length : ∃ n, Bytes.BE.readU32 (Bytes.Slice.ofByteArray data) 1 = some n ∧ n.toNat = input.size
+  /-- The request has the uncompressed flag. -/
   flag : (Bytes.Slice.ofByteArray data).get! 0 = 0
+  /-- The pinned decoder reads exactly one message and reaches the invocation state. -/
   decoded : Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray data) true .identity
     Grpc.Message.defaultMaxMsgSize s = .ok (.ok #[input]) a
 
