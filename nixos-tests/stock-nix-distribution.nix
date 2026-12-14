@@ -126,7 +126,16 @@ in
         cachePort
       ]
       ++ lib.optional (delivery != null) relayPort;
-      systemd.services.hydra-stock-cache = cacheService;
+      systemd.services.hydra-stock-cache =
+        if delivery == null then
+          cacheService
+        else
+          {
+            serviceConfig = {
+              Type = "exec";
+              ExecStart = "${lib.getExe pkgs.python3} ${./stock-nix-delivery.py} cache ${state} ${toString cachePort}";
+            };
+          };
       systemd.services.hydra-stock-worker = {
         after = [ "nix-daemon.socket" ];
         serviceConfig = {
@@ -317,7 +326,9 @@ in
         receipt = json.loads(worker.succeed(transfer("publish"), timeout=timeout))
         protected_file(controller, "delivery.json", receipt | {"key": public_key, "cache": cache})
 
-        for phase in ("untrusted", "cut", "retry"):
+        # Lose the suffix first at the worker and then inside the controller.
+        phases = ("untrusted", "source", "cut", "retry")
+        for phase in phases:
             unit = f"direct-{phase}"
             worker.succeed(f"systemd-run --unit={unit} --property=RuntimeMaxSec=120 " +
                            transfer("push", phase, "${toString relayPort}"))
@@ -328,8 +339,13 @@ in
             finally:
                 print(worker.succeed(f"journalctl -u {unit} --no-pager"))
 
-        for phase in ("untrusted", "cut", "retry"):
+        for phase in phases:
+            if phase == "source":
+                worker.succeed(f"touch {state}/interrupt")
             print(controller.succeed(transfer("http", phase), timeout=timeout))
+            if phase == "source":
+                sent = worker.succeed(f"rm {state}/interrupt && cat {state}/sent")
+                assert sent.splitlines() == [f"{receipt['archive']} {receipt['size'] // 2}"], sent
             worker.succeed(transfer("held"))
 
     with subtest("both independent receipts remain usable without the worker"):
