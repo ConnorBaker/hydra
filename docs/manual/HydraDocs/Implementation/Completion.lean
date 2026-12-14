@@ -1,4 +1,6 @@
 import HydraCompletion.Postgres
+import HydraCompletion.RecoverableRows
+import HydraCompletionApi.GrantRecovery.Assignment
 import HydraCompletion.PromotionRoute.SQLite
 import HydraCompletion.PromotionRoute.Spec
 import HydraCompletion.ReservedPostgres
@@ -91,7 +93,13 @@ SQLite commits writer, watermark and receipt together. The decoder checks pendin
 *Proof plan.* Interpret the committed comparisons as steps of the checked route history. Recover an unobserved install by its exact retained receipt. The history theorem then preserves prior receipts and the protected watermark.
 :::
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract") (tags := "open-obligation")
+:::theorem "recoverable-resolution-rows" (parent := "sql-backend") (uses := "recoverable-completion-store") (lean := "Hydra.Completion.GrantRecovery.State.assigned_iff, Hydra.Completion.GrantRecovery.resolve_project, Hydra.Completion.GrantRecovery.resolve_orders_agree, Hydra.Completion.GrantRecovery.postgres_resolve_refines, Hydra.Completion.GrantRecovery.sqlite_resolve_refines, Hydra.Completion.GrantRecovery.stale_even_for_same_worker, Hydra.Completion.GrantRecovery.mismatched_assignment")
+Interpret ordinary recoverable resolution on exact decoded rows from a reachable authority history. The winning operation and immutable grant determine its assignment. A guarded update followed by classification and a lock followed by classification yield the same receipt and projected successor. Both refine the abstract decision operation under a stable transaction view, successful writes and equivalent field comparisons.
+
+A superseded grant for the same worker is stale even after the winning request commits. A projected store with an inconsistent assignment can disagree with the abstract guard. Reachability rules that case out. Actual SQL execution, encoding and durability remain obligations of the adapters.
+:::
+
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, persistence-contract, recoverable-resolution-rows") (tags := "open-obligation")
 *Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
 :::
 

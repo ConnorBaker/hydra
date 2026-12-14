@@ -15,8 +15,20 @@ name = "mathlib"
 rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../execution/authority"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../completion/api"
+
+[[require]]
 name = "hydra-lib-direct"
 path = "../../jobset/direct"
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../evaluation/api"
 
 [[require]]
 name = "hydra-lib-evaluation-laws"
@@ -69,6 +81,10 @@ path = "../gateway"
 [[require]]
 name = "hydra-lib-web-local"
 path = "../local"
+
+[[require]]
+name = "hydra-lib-worker-laws"
+path = "../../worker/laws"
 
 [[require]]
 name = "hydra-lib-worker-server"

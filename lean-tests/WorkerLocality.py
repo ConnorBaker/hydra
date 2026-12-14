@@ -1,6 +1,7 @@
-"""Compare newly registered input NAR bytes after real named worker dispatch."""
+"""Compare input NAR registrations with HTTP response bodies for named worker dispatch."""
 
 from contextlib import ExitStack, closing
+from io import StringIO
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
+import threading
 
 
 def tool(*args):
@@ -43,7 +45,7 @@ def check_grants(ledger, offers):
         return [row[:3] for row in rows]
 
 
-def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory, lean, probe):
+def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory, lean, probe, server_script, cache_script):
     native = runpy.run_path(helpers)
     work = Path(directory)
     work.mkdir()
@@ -106,7 +108,37 @@ os.execv({nix!r}, [{nix!r}, *args])
         path.chmod(0o700)
         return str(path)
 
+    # Worker-specific endpoints distinguish their requests even on one host.
+    cache = work / "cache"
+    tool(nix, "copy", "--from", origin, "--to", f"{cache.as_uri()}?secret-key={key}", "--", drv)
+    archives = {}
+    metadata = set()
+    for path, (size, _) in inputs.items():
+        info = cache / (Path(path).name[:32] + ".narinfo")
+        metadata.add(info.name)
+        fields = dict(line.split(": ", 1) for line in info.read_text().splitlines())
+        assert fields["Sig"].startswith("hydra-derivation-replica-fixture:")
+        assert fields["StorePath"] == path and int(fields["NarSize"]) == size
+        assert fields["URL"].startswith("nar/") and int(fields["FileSize"]) > 0
+        archives[path] = (fields["URL"], int(fields["FileSize"]))
+    assert len({url for url, _ in archives.values()}) == len(inputs)
+    Cache = runpy.run_path(server_script)["Cache"]
+    snapshot = runpy.run_path(cache_script, init_globals={"json": json})["cache_snapshot"]
+
+    def read_cache(server):
+        def read():
+            with server.lock:
+                rows = snapshot(server.log.getvalue())
+            # wait_for retries falsey results. An empty log is a completed observation.
+            return None if rows is None else (rows,)
+
+        rows, = native["wait_for"](read, "pending cache requests")
+        for row in rows:
+            assert row["method"] in ("GET", "HEAD") and row["status"] == 200, row
+        return rows
+
     def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
+        http = name.startswith("http-")
         pair = seed is not None
         batch = jobs if pair else [paths]
         root = work / name
@@ -139,8 +171,11 @@ os.execv({nix!r}, [{nix!r}, *args])
         for i, target in enumerate(targets):
             label = ("first", "second")[i]
             route = {"host": "127.0.0.1", "port": 1 + i, "claimant": str(19 + i)}
-            stores = {"originStore": origin, "targetStore": target, "storeDir": "/nix/store"}
+            stores = {"originStore": target if http else origin, "targetStore": target, "storeDir": "/nix/store"}
             scope = {"key": "builder", "systems": [system], **stores}
+            if http:
+                # Eligibility sees the publisher locally. Only workers contact the cache.
+                scope["metadataStore"] = origin
             queue["realizationWorkers"].append(route)
             queue["realizationEligibility"]["workers"].append({
                 **route, "footprintScope": label, "launchScopes": [scope],
@@ -165,18 +200,12 @@ os.execv({nix!r}, [{nix!r}, *args])
                 assert not result.stdout and not ledger.exists(), result
             del queue["workerLocality"]
         run()  # Initialize the ledger before workers open its protected history.
-        for route, policy in zip(queue["realizationWorkers"], queue["realizationEligibility"]["workers"]):
-            port = route["port"] = policy["port"] = native["allocate_port"]()
-            worker_nix = instrument(root, policy["footprintScope"]) if pair else nix
-            settings = root / f"worker-{port}.json"
-            settings.write_text(json.dumps({
-                "nix": worker_nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
-                "footprintScope": policy["footprintScope"],
-                "ledger": {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
-                           "resourceLimits": limits, "pool": "build", "durableLaunches": True,
-                           "trustDirectSuccess": True, "claimant": route["claimant"]},
-            }))
-            process = subprocess.Popen([worker, settings, f"127.0.0.1:{port}"])
+
+        def serve(settings, *options):
+            port = native["allocate_port"]()
+            path = root / f"listener-{port}.json"
+            path.write_text(json.dumps(settings))
+            process = subprocess.Popen([worker, *options, path, f"127.0.0.1:{port}"], env=env)
             stack.callback(native["stop"], process)
 
             def ready():
@@ -185,6 +214,34 @@ os.execv({nix!r}, [{nix!r}, *args])
                     return True
 
             native["wait_for"](ready, "worker listener")
+            return port
+
+        servers = []
+        env = None
+        if http:
+            pins = json.loads(tool(scheduler, "named-pins", config))
+            env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", XDG_CACHE_HOME=str(root / "cache-home"))
+        for route, policy in zip(queue["realizationWorkers"], queue["realizationEligibility"]["workers"], strict=True):
+            worker_nix = instrument(root, policy["footprintScope"]) if pair else nix
+            settings = {"nix": worker_nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
+                        "footprintScope": policy["footprintScope"]}
+            capacity = {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
+                        "resourceLimits": limits, "pool": "build", "durableLaunches": True, "claimant": route["claimant"]}
+            if http:
+                server = stack.enter_context(Cache(("127.0.0.1", 0), cache, StringIO()))
+                threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+                stack.callback(server.shutdown)
+                servers.append(server)
+                scope, = policy["launchScopes"]
+                launch = dict(scope, derivationCache=f"http://127.0.0.1:{server.server_port}")
+                del launch["metadataStore"]
+                settings["launchScopes"] = [launch]
+                listener = serve(dict(pins, ledger=capacity), "--serve-named-authority")
+                settings["namedAuthority"] = dict(pins, claimant=route["claimant"], host="127.0.0.1",
+                                                  port=listener, trustDirectSuccess=True)
+            else:
+                settings["ledger"] = dict(capacity, trustDirectSuccess=True)
+            route["port"] = policy["port"] = serve(settings)
 
         if name == "inline":
             observe_group(queue["realizationWorkers"][0]["port"], targets[0], before[0])
@@ -200,6 +257,7 @@ os.execv({nix!r}, [{nix!r}, *args])
             queue["workerLocality"]["accounting"] = accounting
         if name == "scope-mismatch":
             queue["realizationEligibility"]["workers"][1]["footprintScope"] = "wrong-store"
+        assert all(not read_cache(server) for server in servers)
         events = [json.loads(line) for line in run().splitlines()]
         plan, = [event for event in events if event["event"] == "planning" and event["readyRequests"]]
         assert plan["mode"] == ("forecastConfigured" if advice else "inline"), plan
@@ -225,10 +283,23 @@ os.execv({nix!r}, [{nix!r}, *args])
             assert calls == expected_calls, calls
             return
 
+        if http:
+            receipt, = [event for event in events if event["event"] == "admission" and event["status"] == "grantReceipt"]
+            assert plan["authority"] == name and plan["status"] == "proposed" and plan["readyRequests"] == 1
+            assert receipt["stage"] == "submission" and receipt["source"] == "authority" and receipt["assignment"] == "0"
+            assert all(receipt[k] == plan[k] for k in ("authority", "session", "pool", "sweep"))
+            assert all(receipt[k] == selected[k] for k in ("request", "generation", "operation"))
+            probes = [read_cache(server) for server in servers]
+            for rows in probes:
+                assert bool(rows) == bool(advice), rows
+                if advice:
+                    assert all(row["url"] in metadata or row["url"] == "nix-cache-info" for row in rows), rows
+                    assert {r["url"] for r in rows if r["method"] == "GET"} >= metadata, rows
+
         # Move the cached builder after the grant. The first worker now lacks
         # only the derivation, while the selected second worker lacks every input.
         at_dispatch = before
-        if name == "moved-builder":
+        if name in ("moved-builder", "http-moved-builder"):
             tool(nix, "copy", "--from", origin, "--to", targets[0], "--", builder)
             tool(nix_store, "--store", targets[1], "--delete", "--", builder)
             at_dispatch = [{path: inputs[path] for path in (payload, builder)}, {}]
@@ -239,12 +310,17 @@ os.execv({nix!r}, [{nix!r}, *args])
         assert check_grants(ledger, winners) == [("pending", 1, None)]
         assert [inventory(nix, target) for target in targets] == at_dispatch
 
+        if http:
+            assert [read_cache(server) for server in servers] == probes
+
         def completed():
             run("execute-realizations")
             return check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")]
 
         native["wait_for"](completed, "named settlement")
+        responses = [read_cache(server) for server in servers]
         assert completed()
+        assert [read_cache(server) for server in servers] == responses
         after = [inventory(nix, target) for target in targets]
         assert after[1 - expected] == at_dispatch[1 - expected]
         received = after[expected]
@@ -254,6 +330,29 @@ os.execv({nix!r}, [{nix!r}, *args])
         assert (root / offer["worker"] / output.lstrip("/")).read_bytes() == b"same job"
         delta = inputs.keys() - at_dispatch[expected].keys()
         size = sum(received[path][0] for path in delta)
+        if http:
+            # Count complete response bodies. NAR sizes above are uncompressed inventory deltas.
+            assert responses[1 - expected] == probes[1 - expected]
+            prior = probes[expected]
+            assert responses[expected][:len(prior)] == prior
+            execution = responses[expected][len(prior):]
+            expected_archives = {archives[path] for path in delta}
+            allowed = metadata | {"nix-cache-info"} | {url for url, _ in expected_archives}
+            assert all(row["url"] in allowed for row in execution), execution
+            bodies = [(row["url"], row["bytes"]) for row in execution
+                      if row["method"] == "GET" and row["url"].startswith("nar/")]
+            # Check unique archive coverage, but count all responses including repeats.
+            assert set(bodies) == expected_archives, bodies
+            print(json.dumps({
+                "trial": name, "worker": offer["worker"], "assignment": receipt["assignment"],
+                "request": receipt["request"], "generation": receipt["generation"], "operation": receipt["operation"],
+                "inputNarBytes": size,
+                "planningMetadataResponses": [len(rows) for rows in probes],
+                "planningMetadataBodyBytes": [sum(r["bytes"] for r in rows) for rows in probes],
+                "executionArchiveGets": len(bodies),
+                "executionArchiveBodyBytes": sum(count for _, count in bodies),
+                "executionMetadataBodyBytes": sum(r["bytes"] for r in execution if not r["url"].startswith("nar/")),
+            }))
         print(f"{name}: {offer['worker']}, {len(delta)} new input paths, {size} uncompressed NAR bytes")
         return size
 
@@ -269,6 +368,11 @@ os.execv({nix!r}, [{nix!r}, *args])
     with ExitStack() as stack:
         moved = trial(stack, "moved-builder", 1, "changed")
     assert inputs[drv][0] < warm < moved == warm + inputs[builder][0]
+
+    for name, winner, expected_size in [("http-inline", 0, cold), ("http-locality", 1, warm),
+                                         ("http-moved-builder", 1, moved)]:
+        with ExitStack() as stack:
+            assert trial(stack, name, winner, "changed" if winner else None) == expected_size
 
     # The same jobs lack either one common input or equal-size private inputs.
     jobs = []

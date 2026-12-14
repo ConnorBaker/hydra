@@ -587,7 +587,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
         ${leanLibrary}/bin/hydra-scheduler ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
         ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.stdenv.hostPlatform.system} \
         ${pkgs.pkgsStatic.bashNonInteractive}/bin/bash "$replica_dir/key" "$TMPDIR/worker-locality" \
-        ${leanLibrary}/bin/hydra-lean ${./WorkerFootprint.lean}
+        ${leanLibrary}/bin/hydra-lean ${./WorkerFootprint.lean} \
+        ${../nixos-tests/kubernetes-warm-http.py} ${../nixos-tests/kubernetes-warm-cache.py}
     )
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./RetainedPublication.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/retained-publication"

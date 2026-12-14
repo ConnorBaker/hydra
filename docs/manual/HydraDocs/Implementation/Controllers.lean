@@ -62,6 +62,7 @@ import HydraWeb.Jobsets.Gateway
 import HydraWebLaws.Jobsets.GatewayObservation
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
+import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -795,6 +796,12 @@ Publication of a historical native success requires the pinned completion ledger
 Recovery resumes prepared roots. Replay after commit reply loss checks durable reference, destination policy and artifact without source contact or root repair. Current checks require canonical reference, registered retention and agreement with worker path, NAR hash and size. Missing indirect roots hide the published path despite remaining bytes. Success persists. Settlement remains separate.
 
 The worker receipt identifies the root by path, NAR hash and size. `copyArtifact` verifies the source closure and checks the receiving closure against it. Use distinct authority namespaces per root directory and bind destination policy before dispatch. Preserve dependencies since realization, selector meanings and protected roots. A point check cannot guarantee future retention.
+:::
+
+:::theorem "protected-native-result-attribution" (parent := "jobset-web-implementation") (uses := "native-retained-publication, invoked-registration-history, successful-dispatch-history") (lean := "Hydra.Agent.Grpc.Completion.read_unique, Hydra.Agent.Grpc.Completion.result_is_not_a_receipt, Hydra.Web.Jobsets.NativeAttribution.Seen.output, Hydra.Web.Jobsets.NativeAttribution.Seen.retained, Hydra.Web.Jobsets.NativeAttribution.recovered, Hydra.Web.Jobsets.NativeAttribution.identifies, Hydra.Web.Jobsets.NativeAttribution.fork_reuses_key")
+Fix the evaluator’s first operation and use compatible protected extensions for the registry, evaluator grants, realization grants and result history. Start with a realization registry whose allocated requests lie below its cursor and whose keys each identify one origin. Given the checked local observations, the same scope, trigger, segmented name and output identify the original run, both grant requests and assignments, selected report ordinal and evidence, full worker dispatch and encoded terminal reference. Conversely, one exact encoded reference identifies the run and dispatch within that shared history. Equal results can occur under distinct references.
+
+The observations persist under the stated history extensions. Unrelated histories may reuse the same numeric key. The adapter must still connect reports to the originating evaluation, justify both physical launches and establish current receiving retention.
 :::
 
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")

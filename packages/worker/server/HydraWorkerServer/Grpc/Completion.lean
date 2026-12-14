@@ -48,6 +48,50 @@ public theorem read_encode {bytes : ByteArray} {receipt : NativeResult.Receipt h
     · cases accepted
   · cases accepted
 
+/-- Two successful decodings of one terminal reference identify the entire
+dispatch and result, including the generation and original assignment. -/
+public theorem read_unique {one two : NativeResult.Dispatch} {bytes : ByteArray}
+    {x : NativeResult.Receipt one} {y : NativeResult.Receipt two}
+    (first : NativeResult.read one bytes = some x) (second : NativeResult.read two bytes = some y) :
+    one = two ∧ x.result = y.result := by
+  unfold NativeResult.read at first second
+  simp only [Option.bind_eq_bind, Option.bind_eq_some_iff] at first second
+  obtain ⟨text, utf, encoded, decoded, accepted⟩ := first
+  obtain ⟨text', utf', encoded', decoded', accepted'⟩ := second
+  cases Option.some.inj (utf.symm.trans utf')
+  cases Option.some.inj (decoded.symm.trans decoded')
+  split at accepted <;> try contradiction
+  rename_i checks
+  split at accepted' <;> try contradiction
+  rename_i checks'
+  simp only [Bool.and_eq_true, beq_iff_eq] at checks checks'
+  have binding := checks.1.2.symm.trans checks'.1.2
+  constructor
+  · unfold NativeResult.Binding.ofHandle at binding
+    rcases one with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩
+    rcases two with ⟨⟨_, _⟩, ⟨_, _, _, _⟩⟩
+    cases binding
+    rfl
+  · split at accepted <;> try contradiction
+    split at accepted' <;> try contradiction
+    cases accepted
+    cases accepted'
+    rfl
+
+/-- Reusing only the observed artifact, or even all the result fields, can
+satisfy the descriptor check for another request. The original terminal
+reference fails the mandatory decoder check at that other key. -/
+public theorem result_is_not_a_receipt {handle : NativeResult.Dispatch} {bytes : ByteArray}
+    {receipt : NativeResult.Receipt handle} {other : Key}
+    (checked : NativeResult.read handle bytes = some receipt) (different : handle.key ≠ other) :
+    let changed := { handle with key := other }
+    NativeResult.accepts changed receipt.result = true ∧ NativeResult.read changed bytes = none := by
+  intro changed
+  refine ⟨receipt.accepted, ?_⟩
+  cases read : NativeResult.read changed bytes with
+  | none => rfl
+  | some second => exact (different (congrArg (·.key) (read_unique checked read).1)).elim
+
 private theorem captured_path {client : Store.Nix.Client} {scope : Store.PublicationEvidence.Scope}
     {path : String} {root : Store.PublicationEvidence.Artifact}
     {capture : Store.PublicationEvidence.Receipt}
