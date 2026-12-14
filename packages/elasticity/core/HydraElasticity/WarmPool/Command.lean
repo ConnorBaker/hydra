@@ -10,7 +10,7 @@ import Std.Data.HashMap.Basic
 import Std.Sync.Mutex
 import Std.Time
 import HydraWorker.ReservationScope.Core
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 
 /-! The opt-in scheduler command for a single trusted warm pool operator. -/
 

@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletion.PromotionRoute.Postgres
-public import HydraSql.Postgres.Service
+public import HydraSqlPostgres.Service
 import HydraCompletion.PromotionRoute.SQLite
 
 /-! Shared route ledger configuration for the promoter and routed workers.

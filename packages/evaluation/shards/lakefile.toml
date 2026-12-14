@@ -39,7 +39,11 @@ path = "../../registry/core"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store-api"

@@ -14,7 +14,7 @@ import HydraDelivery.NamedDelivery.Issue
 import HydraStoreLaws.NamedDelivery.Issue.Delivery
 import HydraDelivery.NamedDelivery.SQLite.Registration
 import HydraQueue.DurableQueue.SQLiteSelection
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.NamedRetention
 import HydraDelivery.RetainedPublication

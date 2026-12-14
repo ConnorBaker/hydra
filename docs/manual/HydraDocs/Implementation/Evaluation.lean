@@ -16,7 +16,7 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
 import HydraRegistryLaws.PositiveDiscovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
-import HydraRegistrySql.PostgresRealizationRegistration
+import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistry.RealizationHandoff
 import HydraAdmission.RemoteEvaluationWork
 import HydraAdmission.RemoteEvaluationWork.Descriptor
@@ -31,7 +31,7 @@ import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.ReportMaterialization
 import HydraQueue.ReportMaterialization.Core
 import HydraQueueLaws.ReportMaterialization.Streaming
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationShards.ShardAuthority.IetsCoverage
 import HydraEvaluationShards.ShardAuthority.IetsRun
 import HydraEvaluationShards.ShardAuthority.JournalBinding

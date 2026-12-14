@@ -1,4 +1,4 @@
-import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
+import HydraWebLaws.Jobsets.SQLiteLoopback
 import HydraWebLaws.Jobsets.GatewayObservation
 
 /-! Native registry client calls behind one successful gateway trigger.

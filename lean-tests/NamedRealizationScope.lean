@@ -1,6 +1,6 @@
 import HydraQueue.NamedRealizationConsumer.SQLite
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! Two reservation histories grant the identical proposal. Neither a

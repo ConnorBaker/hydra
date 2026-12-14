@@ -1,9 +1,9 @@
 module
 
 public import HydraCompletionApi.ManagedRetention
-import HydraSql.SQLiteEvidence.History
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteEvidence.History
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 
 /-!
 The reference lifetime and guarded completion share one SQLite history.

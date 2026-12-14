@@ -73,7 +73,7 @@ path = "../../registry/api"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "../../registry/colocated-sqlite"
+path = "../../registry/implementations/sqlite-loopback"
 
 [[require]]
 name = "hydra-lib-registry-laws"

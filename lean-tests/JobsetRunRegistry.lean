@@ -1,5 +1,5 @@
 import HydraRegistry.JobsetRunRegistry
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.SQLiteJournal
 

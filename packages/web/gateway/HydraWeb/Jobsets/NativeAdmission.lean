@@ -1,6 +1,6 @@
 import HydraAdmission.LiveAdmission
 import HydraAdmission.PostgresGrantProposalJournal
-import HydraRegistrySql.RegistrationSql
+import HydraRegistryStorage.RealizationRegistration
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.NativeWorker

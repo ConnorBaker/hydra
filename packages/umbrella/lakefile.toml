@@ -21,6 +21,10 @@ name = "hydra-lib-completion-api"
 path = "../completion/api"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../store/delivery"
 
@@ -137,16 +141,16 @@ name = "hydra-lib-registry-laws"
 path = "../registry/laws"
 
 [[require]]
-name = "hydra-lib-registry-sql"
-path = "../registry/sql"
+name = "hydra-lib-registry-postgres"
+path = "../registry/implementations/storage/postgres"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../registry/implementations/storage/sqlite"
 
 [[require]]
 name = "hydra-lib-sessions"
 path = "../protocol/sessions"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../sql"
 
 [[require]]
 name = "hydra-lib-store"

@@ -22,6 +22,10 @@ name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../../completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
 
@@ -43,7 +47,11 @@ path = "../../registry/api"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"

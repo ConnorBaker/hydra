@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletion.PromotionRoute.Store
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import Lean.Data.Json
 
 /-! SQLite and PostgreSQL encode committed route observations in the same

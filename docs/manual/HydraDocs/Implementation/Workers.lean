@@ -47,8 +47,8 @@ import HydraWorkerRecovery.WorkerInstance
 import HydraCompletionApi.Reserved
 import HydraCompletion.Postgres.Launch
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 import HydraAdmission.AdmissionLoop
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue
@@ -75,8 +75,8 @@ import HydraElasticityLaws.Planning.Baseline.Relay.Pressure
 import HydraElasticityLaws.Planning.Baseline.Relay.Publication
 import HydraPlanning.Planning.SystemdBaseline
 import HydraAdmission.RetiringAdmission
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmission.SweepWake
 import HydraElasticity.WarmPool
 import HydraElasticity.WarmPool.Command

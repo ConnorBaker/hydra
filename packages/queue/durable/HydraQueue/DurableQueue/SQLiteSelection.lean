@@ -6,11 +6,12 @@ import all HydraQueue.DurableQueue
 import all HydraQueue.DurableQueue.Pins
 import all HydraQueue.NamedEvaluationMaterialization
 import all HydraQueue.NamedEvaluationMaterialization.SQLite
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
+import HydraSqlSQLite.Client
 
 /-! Read one scheduled selection from an already provisioned, pinned named
 queue. The reads rely on protected paths and immutable registrations, first

@@ -1,7 +1,7 @@
 module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
-public import HydraSql.SQLite
+public import HydraSqlSQLite.Client
 public import HydraSql.Batch
 import HydraFoundation.EST
 import all HydraQueue.NamedEvaluationMaterialization.SQLite

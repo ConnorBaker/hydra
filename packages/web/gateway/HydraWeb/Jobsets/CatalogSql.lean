@@ -2,8 +2,8 @@ module
 
 public import HydraWeb.Jobsets.Durable
 import all HydraWeb.Jobsets.Durable
-public import HydraSql.Sql
-import HydraRegistrySql.JobsetRunRegistrySql
+public import HydraCompletionSql.Codec
+import HydraRegistryStorage.JobsetRunRegistry
 
 /-! Decode a retained registration in its selected scope. Both SQL registries
 return the original submission and extended launch binding. -/

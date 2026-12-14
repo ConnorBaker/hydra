@@ -1,5 +1,5 @@
 import Std.Async.TCP
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraEvaluation.DerivationPublication.Repair
 import HydraEvaluation.JournalAuthority.SQLite
 import HydraEvaluation.SQLiteJournal

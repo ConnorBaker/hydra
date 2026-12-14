@@ -1,7 +1,10 @@
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.ReadDetail
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistryStorage.RealizationRegistration
+import HydraRegistrySQLite.RealizationRegistration
+import HydraSql.Batch
+import HydraSqlSQLite.Client
 import HydraCompletion.ResourceReservedSQLite
 
 /-! Read a page of configured registrations and their intents, then consult
@@ -23,6 +26,80 @@ private def Enrollment.key (e : Enrollment) : Key :=
 
 private def invalid := IO.userError "inconsistent SQLite catalog observation"
 
+-- Use configured scope bytes to select the page before joining intents.
+-- Read one extra invocation to decide whether to issue a continuation.
+private def pageQuery (scopes : Array ByteArray) (before : Option Nat) (limit : Nat) : String :=
+  let values := scopes.mapIdx fun i scope =>
+    s!"({i}, X'{RegistrationSql.encodeHex scope}')"
+  let configured := if values.isEmpty then "SELECT 0, NULL WHERE 0"
+    else "VALUES " ++ String.intercalate "," values.toList
+  let upper := before.elim "" fun n => s!"WHERE invocation < {n}"
+  s!"WITH configured(idx, scope) AS ({configured}), page AS (
+    SELECT idx, invocation, trigger, submission, binding FROM configured
+    CROSS JOIN hydra_jobset_runs INDEXED BY hydra_jobset_runs_scope_order USING (scope)
+    {upper} ORDER BY invocation DESC LIMIT {limit + 1})"
+
+private def runRows := "
+    SELECT idx || '|' || lower(hex(trigger)) || ':' || invocation || ':' ||
+      lower(hex(submission)) || ':' || lower(hex(binding))
+      FROM page ORDER BY invocation DESC;"
+
+private def decodePage (limit : Nat) (rows : List String)
+    (decode : Nat → String → IO α) : IO (Array α × Bool) := do
+  let runs ← (rows.take limit).toArray.mapM fun row => do
+    let [idx, encoded] := row.splitOn "|" | throw invalid
+    let some i := idx.toNat? | throw invalid
+    decode i encoded
+  return (runs, rows.length > limit)
+
+/-- Read configured registrations in descending invocation order, retaining
+the scope index for each receipt decoder. The caller bounds the page size. -/
+private def registryPage (sqlite database : System.FilePath) (scopes : Array ByteArray)
+    (before : Option Nat) (limit : Nat) (decode : Nat → String → IO α) :
+    IO (Array α × Bool) := do
+  let page := pageQuery scopes before limit
+  let text ← Hydra.Sql.readOnlySQLite sqlite database s!"
+    BEGIN;
+    SELECT NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation);
+    {page}
+    {runRows}
+    COMMIT;"
+  let "1" :: rows := text.splitOn "\n" | throw invalid
+  decodePage limit rows decode
+
+/-- Read the configured page and its original intents in one snapshot.
+Check the ledger pin before decoding any registration. The caller bounds the
+page size and compares the returned binding at the separate ledger read. -/
+def scheduledPage (sqlite database : System.FilePath) (identity : String)
+    (scopes : Array ByteArray) (before : Option Nat) (limit : Nat)
+    (decode : Nat → String → IO α) :
+    IO (Array α × Bool × Array (SelectedIntent × Hydra.Completion.Key) × String) := do
+  unless identity.utf8ByteSize == 64 && (Hydra.Sql.decodeBlob identity).isSome do
+    throw invalid
+  let page := pageQuery scopes before limit
+  let text ← Hydra.Sql.SQLite.query sqlite database s!"
+    BEGIN;
+    SELECT COALESCE((SELECT lower(hex(evaluation)) || ':' || lower(hex(realization))
+      FROM hydra_queue_registration_identity WHERE singleton = 1
+      AND NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation)
+      AND EXISTS (SELECT 1 FROM hydra_queue_ledger_pin WHERE singleton = 1 AND identity = X'{identity}')), 'missing');
+    {page}
+    {runRows}
+    SELECT '-';
+    {page}
+    {SQLiteRealizationRegistration.selectionColumns}
+      FROM (SELECT CAST(invocation AS TEXT) AS wanted FROM page ORDER BY page.invocation DESC LIMIT {limit})
+      CROSS JOIN hydra_realization_intents ON invocation = wanted
+        AND attempt_number = '0' ORDER BY request_id;
+    COMMIT;"
+  let binding :: rows := text.splitOn "\n" | throw invalid
+  if binding == "missing" then throw invalid
+  let (runs, rest) := rows.span (· != "-")
+  let "-" :: intentRows := rest | throw invalid
+  let intents ← SQLiteRealizationRegistration.decodeSelections (String.intercalate "\n" intentRows)
+  let (entries, more) ← decodePage limit runs decode
+  return (entries, more, intents, binding)
+
 private def registration (scopes : Array Scope) (idx : Nat) (row : String) :
     IO (DurableReceipt × ByteArray) := do
   let some scope := scopes[idx]? | throw invalid
@@ -31,7 +108,7 @@ private def registration (scopes : Array Scope) (idx : Nat) (row : String) :
 private def enrollments (sqlite database : System.FilePath) (config : NamedQueue.Config)
     (identity : String) (scopes : Array Scope) (before : Option Nat) (limit : Nat) :
     IO (Array Enrollment × Bool × String) := do
-  let (runs, more, intents, binding) ← SQLiteRealizationRegistration.scheduledPage sqlite database
+  let (runs, more, intents, binding) ← scheduledPage sqlite database
     identity (scopes.map fun s => (toJson s).compress.toUTF8) before limit (registration scopes)
   let entries ← runs.mapM fun (run, raw) => do
     let roster ← IO.ofExcept (NamedQueue.decodeOffers config raw run.attempt)
@@ -126,7 +203,7 @@ def readRegistry (sqlite database : System.FilePath) (targets : Array Jobset)
   unless q.valid && q.limit ≤ maxHistoryPageSize do throw invalid
   if q.before.any (fun c => c.scope != token || c.id > 9223372036854775807) then return .expired
   let scopes := targets.map fun job => (job.project, job.name)
-  let (rows, more) ← SQLiteRealizationRegistration.registryPage sqlite database
+  let (rows, more) ← registryPage sqlite database
     (scopes.map fun s => (toJson s).compress.toUTF8) (q.before.map (·.id)) q.limit (registration scopes)
   let runs := rows.map fun (run, _) =>
     { project := run.scope.1, name := run.scope.2, handle := DurableService.handle run,

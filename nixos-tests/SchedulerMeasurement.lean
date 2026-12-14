@@ -1,5 +1,5 @@
 import HydraAdmission.RemoteEvaluationWork
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
 
 /-! Register the same two complete evaluator offers in each fresh registry.
 Only the scheduler can grant a placement. -/

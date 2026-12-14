@@ -8,12 +8,13 @@ import HydraQueue.DurableQueue.RequestRange
 import all HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedPlacement.Offer
-import HydraRegistrySql.RegistrationSql
-import all HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistryStorage.RealizationRegistration
+import all HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 import HydraNix.Nix.Path
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
+import HydraSqlSQLite.Client
 
 /-! Use the scheduler's append-only registration allocator. Invocation zero
 is reserved for direct enrollments, outside the positive evaluator interval.

@@ -4,11 +4,11 @@ public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueue.NamedEvaluationMaterialization
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.DurableQueue.SQLiteIdentity
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
 import HydraEvaluation.JournalAuthority
 import HydraEvaluation.SQLiteJournal
 import Lean.Data.Json

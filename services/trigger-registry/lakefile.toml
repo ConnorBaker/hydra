@@ -11,19 +11,23 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "../../packages/registry/colocated-sqlite"
+path = "../../packages/registry/implementations/sqlite-loopback"
+
+[[require]]
+name = "hydra-lib-registry-postgres"
+path = "../../packages/registry/implementations/storage/postgres"
 
 [[require]]
 name = "hydra-lib-registry-rpc"
-path = "../../packages/registry/grpc"
+path = "../../packages/registry/implementations/grpc"
 
 [[require]]
-name = "hydra-lib-registry-sql"
-path = "../../packages/registry/sql"
+name = "hydra-lib-registry-sqlite"
+path = "../../packages/registry/implementations/storage/sqlite"
 
 [[require]]
-name = "hydra-lib-sql"
-path = "../../packages/sql"
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

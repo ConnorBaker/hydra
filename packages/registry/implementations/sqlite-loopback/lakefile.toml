@@ -1,0 +1,17 @@
+defaultTargets = [ "HydraRegistryColocated" ]
+name           = "hydra-lib-registry-colocated"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../storage/sqlite"
+
+[[lean_lib]]
+globs = [ "HydraRegistryColocated.+" ]
+name  = "HydraRegistryColocated"

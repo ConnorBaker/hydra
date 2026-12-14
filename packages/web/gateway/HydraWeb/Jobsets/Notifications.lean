@@ -4,8 +4,8 @@ public import HydraWeb.Jobsets.Durable
 public import HydraCompletion.SQLite
 public import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.BuildDecisions
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 
 /-! Historical build decisions for ordinary SQLite jobsets. The terminal
 completion, its selected intent and its original registration are retained

@@ -3,13 +3,13 @@ module
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueue.NamedPlacement.Offer
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraQueue.ReportMaterialization
-import HydraRegistrySql.SQLiteRealizationRegistration
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
 
 /-! Materialize selected positive answers in a headless evaluation stream.
 The report cursor and its durable receipts are independent of physical

@@ -9,7 +9,7 @@ import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.NamedResult

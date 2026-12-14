@@ -5,6 +5,10 @@ name           = "hydra-lib-nix-execution"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../../completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-jobset-api"
 path = "../../jobset/api"
 
@@ -19,10 +23,6 @@ path = "../../metering"
 [[require]]
 name = "hydra-lib-nix"
 path = "../adapter"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../../sql"
 
 [[require]]
 name = "hydra-lib-store"

@@ -5,8 +5,8 @@ import HydraAdmission.PreparedGrant
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork

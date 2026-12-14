@@ -1,9 +1,9 @@
 module
 
-public import HydraSql.Postgres
+public import HydraSqlPostgres.Transaction
 public import HydraCompletion.PromotionRoute.Store
 import HydraCompletion.PromotionRoute.SqlObservation
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import Lean.Data.Json
 
 /-! A promotion route authority reachable independently of the data writer.

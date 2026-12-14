@@ -13,7 +13,7 @@ import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraStore.DerivationFootprint
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Grpc

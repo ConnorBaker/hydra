@@ -5,7 +5,7 @@ public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.ReplayCheckpoint
 public import HydraStoreApi.Evaluation
 public import HydraEvaluation.Remote
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 
 /-!
 # Parent evaluation closure

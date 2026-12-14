@@ -2,8 +2,8 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRpc.Grpc
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.SQLite
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Endpoint
 import HydraWeb.Jobsets.NativeWorker
 

@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.Reserved
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 import Lean.Data.Json
 
 /-! A retained scan position for remote placement advice. Its revision

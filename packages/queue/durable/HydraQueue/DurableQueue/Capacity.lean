@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAdmission.LiveAdmission
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 
 /-! A dedicated queue retains either its unit or its named reservation
 authority. Its immutable registration evidence supplies the named demands.

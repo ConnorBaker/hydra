@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletion.Promotion
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 
 /-!
 # PostgreSQL authority gate

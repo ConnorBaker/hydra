@@ -1,7 +1,7 @@
 import HydraAdmission.LiveAdmission
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ReservedSQLite
 
 open Hydra.Completion

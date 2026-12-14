@@ -1,9 +1,9 @@
 import Grpc
 import HydraNix.Direct
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraCompletion.SQLite
 import HydraQueue.ReportMaterialization
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.SQLiteJournal

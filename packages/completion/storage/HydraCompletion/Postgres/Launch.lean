@@ -5,7 +5,7 @@ public import HydraCompletion.Postgres
 public import HydraCompletion.PromotionRoute.Postgres
 import all HydraCompletion.Postgres
 import all HydraCompletion.ReservedPostgres
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 
 /-!
 # PostgreSQL launch permissions

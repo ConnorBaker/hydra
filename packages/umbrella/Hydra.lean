@@ -48,7 +48,7 @@ public import HydraCompletion.ReservedSQLite.Retirement
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraCompletion.ResourceReservedSQLite
 public import HydraCompletion.SQLite
-public import HydraSql.SQLiteEvidence
+public import HydraCompletionSql.SQLiteEvidence
 public import HydraCompletion.SQLiteManagedRetention
 public import HydraDirect.Controller
 public import HydraAdmission.AdmissionLoop
@@ -130,8 +130,8 @@ public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 public import HydraQueueLaws.Planning.WorkerLocality.Trace
 public import HydraRegistryLaws.PositiveDiscovery
 public import HydraAdmission.PostgresGrantProposalJournal
-public import HydraRegistrySql.PostgresJobsetRunRegistry
-public import HydraRegistrySql.PostgresRealizationRegistration
+public import HydraRegistryPostgres.JobsetRunRegistry
+public import HydraRegistryPostgres.RealizationRegistration
 public import HydraAdmission.PreparedGrant
 public import HydraDelivery.PublicationDispatch
 public import HydraRegistry.RealizationHandoff
@@ -170,8 +170,8 @@ public import HydraEvaluationShards.ShardAuthority.Sealing
 public import HydraEvaluationShards.ShardAuthority.SQLite
 public import HydraEvaluationLaws.ShardAuthority.SQLite.ReportRefinement
 public import HydraAdmission.SQLiteGrantProposalJournal
-public import HydraRegistrySql.SQLiteJobsetRunRegistry
-public import HydraRegistrySql.SQLiteRealizationRegistration
+public import HydraRegistrySQLite.JobsetRunRegistry
+public import HydraRegistrySQLite.RealizationRegistration
 public import HydraRegistry.StandingEvaluation
 public import HydraElasticity.WarmPool.Command
 public import HydraElasticity.WarmPool.Fleet

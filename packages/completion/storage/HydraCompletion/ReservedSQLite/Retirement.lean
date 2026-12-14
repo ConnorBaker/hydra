@@ -3,8 +3,8 @@ module
 public import HydraCompletionApi.Reserved
 public import HydraAuthority.ProposalRetirement
 import all HydraCompletion.ReservedSQLite
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 
 /-! Exact proposal retirement in one SQLite unit-slot authority.
 An optional adapter adds a retained fence at an unused operation identity.

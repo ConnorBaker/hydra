@@ -1,5 +1,5 @@
 import Batteries.Data.Except
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraForecast.PhaseTelemetry
 import HydraForecast.PhaseTelemetry.Advice
 import HydraQueue.DurableQueue

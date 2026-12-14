@@ -8,7 +8,7 @@ import HydraWorker.ReservationScope.Core
 import HydraCompletionApi.Execution
 import HydraCompletionApi.Reserved
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteEvidence
+import HydraCompletionSql.SQLiteEvidence
 import HydraDirect.Controller
 import HydraQueue.DurableQueue
 import HydraQueue.DurableQueue.Capacity
@@ -33,14 +33,14 @@ import HydraNotificationsSQLite.SQLite
 import HydraNotificationsSQLite.BuildDecisions
 import HydraQueue.BuildIngress
 import HydraWeb.Jobsets.Notifications
-import HydraRegistrySql.PostgresJobsetRunRegistry
+import HydraRegistryPostgres.JobsetRunRegistry
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
 import HydraRegistryLaws.Reconcile
 import HydraAdmission.Recoverable
 import HydraDelivery.RetainedPublication
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmission.SharedRealization
 import HydraRegistry.StandingEvaluation
 import HydraJobsetApi.ActivityObservation

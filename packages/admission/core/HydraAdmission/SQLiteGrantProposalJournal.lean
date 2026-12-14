@@ -1,8 +1,8 @@
 module
 
 public import HydraAdmission.GrantProposalJournal
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 import HydraSql.Identifier
 import Lean.Data.Json
 

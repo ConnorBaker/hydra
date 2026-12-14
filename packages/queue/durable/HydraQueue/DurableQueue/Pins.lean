@@ -4,7 +4,8 @@ public import HydraQueue.DurableQueue.Config
 public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorker.ReservationScope.Core
 import all HydraCompletion.ResourceReservedSQLite
-import HydraSql.Sql
+import HydraCompletionSql.Codec
+import HydraSqlSQLite.Client
 import HydraWorkerRecoverySQLite.ReservationScope
 import Lean.Data.Json
 

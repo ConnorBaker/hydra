@@ -60,6 +60,10 @@ name = "hydra-lib-completion-api"
 path = "packages/completion/api"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "packages/completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "packages/store/delivery"
 
@@ -201,19 +205,27 @@ path = "packages/registry/api"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "packages/registry/colocated-sqlite"
+path = "packages/registry/implementations/sqlite-loopback"
 
 [[require]]
 name = "hydra-lib-registry-laws"
 path = "packages/registry/laws"
 
 [[require]]
-name = "hydra-lib-registry-rpc"
-path = "packages/registry/grpc"
+name = "hydra-lib-registry-postgres"
+path = "packages/registry/implementations/storage/postgres"
 
 [[require]]
-name = "hydra-lib-registry-sql"
-path = "packages/registry/sql"
+name = "hydra-lib-registry-rpc"
+path = "packages/registry/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "packages/registry/implementations/storage/sqlite"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "packages/registry/implementations/storage/common"
 
 [[require]]
 name = "hydra-lib-sessions"
@@ -221,7 +233,15 @@ path = "packages/protocol/sessions"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "packages/sql"
+path = "packages/sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "packages/sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"

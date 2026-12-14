@@ -1,6 +1,6 @@
 module
 
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraSql.Batch
 import HydraWorkerRecoverySQLite.ReservationScope
 

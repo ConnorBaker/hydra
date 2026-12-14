@@ -1,7 +1,7 @@
 module
 
 public import Lean.Data.Json
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraSql.Batch
 import Init.Data.Array.QSort
 import Init.Data.List.Sort

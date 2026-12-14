@@ -3,8 +3,8 @@ module
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 public import HydraCompletion.Postgres.Gate
-public import HydraSql.Postgres
-import HydraSql.Sql
+public import HydraSqlPostgres.Transaction
+import HydraCompletionSql.Codec
 
 /-! A PostgreSQL completion store using a fresh `psql` connection per operation.
 Connections inherit libpq's environment and service settings. The configured

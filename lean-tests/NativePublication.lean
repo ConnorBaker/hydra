@@ -1,8 +1,8 @@
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedPostgres
 import HydraDelivery.NativePublication.Postgres
-import HydraSql.Sql
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.Codec
+import HydraCompletionSql.SQLiteHistory
 import HydraDelivery.NativePublication.SQLite
 import HydraNix.Realization
 

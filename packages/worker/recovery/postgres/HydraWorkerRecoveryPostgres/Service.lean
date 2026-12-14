@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletion.Postgres.Launch
-public import HydraSql.Postgres.Service
+public import HydraSqlPostgres.Service
 
 /-! Bind the PostgreSQL launch journal to a worker's configured libpq service. -/
 

@@ -2,7 +2,7 @@ module
 
 public import HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsSQLite.SQLite
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 
 /-! Persist the publisher namespace and ordered subscriber roster in
 the source registry. Sender and inbox journals have separate histories. -/

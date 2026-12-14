@@ -19,11 +19,11 @@ import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraAdmission.SharedRealization
-import HydraRegistrySql.PostgresJobsetRunRegistry
-import HydraRegistrySql.PostgresRealizationRegistration
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
-import HydraSql.Postgres
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
+import HydraSqlPostgres.Transaction
 import HydraCompletion.Postgres
 import HydraCompletion.SQLite
 import HydraEvaluationRpc.Grpc.Endpoint

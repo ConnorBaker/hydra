@@ -1,6 +1,6 @@
 import HydraRegistry.RealizationHandoff
-import HydraRegistrySql.PostgresRealizationRegistration
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistryPostgres.RealizationRegistration
+import HydraRegistrySQLite.RealizationRegistration
 
 /- Exercise the same report handoff against independent registration histories.
 The two SQL adapters take inclusive bounds. The model takes an exclusive upper

@@ -68,7 +68,7 @@ path = "../api"
 
 [[require]]
 name = "hydra-lib-registry-rpc"
-path = "../grpc"
+path = "../implementations/grpc"
 
 [[require]]
 name = "hydra-lib-sessions"

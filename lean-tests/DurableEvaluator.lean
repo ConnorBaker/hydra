@@ -1,5 +1,5 @@
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluation.Prelaunch
 import HydraEvaluation.SQLiteJournal
 import HydraWeb.Jobsets.IetsDurableEvaluator

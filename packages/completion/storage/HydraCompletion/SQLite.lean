@@ -2,8 +2,8 @@ module
 
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
-import HydraSql.Sql
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.Codec
+import HydraCompletionSql.SQLiteHistory
 
 /-! A completion store backed by a local SQLite database. Each command opens a
 fresh connection. SQLite serializes writes, and a resolve classifies the result

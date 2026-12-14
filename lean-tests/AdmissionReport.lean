@@ -1,10 +1,10 @@
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 
 open Hydra.Completion Hydra.Controller
 open Lean (Json toJson)

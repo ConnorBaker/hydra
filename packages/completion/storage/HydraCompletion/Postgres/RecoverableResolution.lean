@@ -3,9 +3,9 @@ module
 public import HydraCompletion.Postgres
 public import HydraCompletion.RecoverableRows
 import all HydraCompletion.Postgres
-import all HydraSql.Postgres
+import all HydraSqlPostgres.Transaction
 import all HydraSql.Batch
-import all HydraSql.Sql
+import all HydraCompletionSql.Codec
 import all Init.System.IO
 import all Init.System.ST
 

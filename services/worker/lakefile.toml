@@ -14,16 +14,16 @@ name = "hydra-lib-completion"
 path = "../../packages/completion/storage"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../../packages/completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../../packages/store/delivery"
 
 [[require]]
 name = "hydra-lib-nix-execution"
 path = "../../packages/nix/execution"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../../packages/sql"
 
 [[require]]
 name = "hydra-lib-store"

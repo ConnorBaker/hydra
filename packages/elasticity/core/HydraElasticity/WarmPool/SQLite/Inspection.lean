@@ -4,7 +4,7 @@ public import HydraElasticity.WarmPool
 public import HydraCompletionApi.Reserved
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraWorker.ReservationScope.Core
-import HydraSql.Sql
+import HydraSqlSQLite.Client
 
 /-! Observe existing warm gates and demand without obtaining a scaler epoch. -/
 

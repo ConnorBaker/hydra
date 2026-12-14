@@ -2,7 +2,7 @@ module
 
 public import HydraStore.DerivationReplica
 import all HydraStore.DerivationReplica
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraSql.Batch
 import Lean.Data.Json.Parser
 

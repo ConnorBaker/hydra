@@ -17,6 +17,10 @@ name = "hydra-lib-completion"
 path = "../../completion/storage"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../../completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../../store/delivery"
 
@@ -74,15 +78,31 @@ path = "../../registry/api"
 
 [[require]]
 name = "hydra-lib-registry-colocated"
-path = "../../registry/colocated-sqlite"
+path = "../../registry/implementations/sqlite-loopback"
 
 [[require]]
-name = "hydra-lib-registry-sql"
-path = "../../registry/sql"
+name = "hydra-lib-registry-postgres"
+path = "../../registry/implementations/storage/postgres"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../../registry/implementations/storage/sqlite"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "../../registry/implementations/storage/common"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-sqlite"
+path = "../../sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"

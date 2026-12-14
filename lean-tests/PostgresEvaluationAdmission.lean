@@ -1,6 +1,6 @@
 import HydraCompletion.ReservedPostgres
-import HydraRegistrySql.PostgresJobsetRunRegistry
-import HydraRegistrySql.PostgresRealizationRegistration
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.PostgresMode
 

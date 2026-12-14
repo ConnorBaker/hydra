@@ -18,7 +18,7 @@ path = "../../placement/api"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
 
 [[lean_lib]]
 globs = [ "HydraForecast.+" ]

@@ -1,6 +1,6 @@
 import HydraAdmission.PostgresGrantProposalJournal
-import HydraRegistrySql.PostgresJobsetRunRegistry
-import HydraRegistrySql.PostgresRealizationRegistration
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.NativeAdmission
 
 open Hydra.Agent Hydra.Controller Hydra.Completion Hydra.Web.Jobsets

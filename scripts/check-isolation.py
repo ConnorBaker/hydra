@@ -166,9 +166,12 @@ def module_path(graph, name):
 
 
 def check_component_imports(graph, roots, libraries):
+    sql = (
+        "hydra-lib-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-sql",
+    )
     worker_providers = (
         "hydra-lib-worker-server", "hydra-lib-nix-execution", "hydra-lib-store",
-        "hydra-lib-worker-recovery-sqlite", "hydra-lib-sql",
+        "hydra-lib-worker-recovery-sqlite", *sql,
     )
     realization_adapters = (
         "HydraNix.Realization",
@@ -187,7 +190,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraNix.Iets", "HydraNix.IetsContext",
     )
     named_sweep_providers = (
-        "hydra-lib-completion", "hydra-lib-sql", "hydra-lib-transport",
+        "hydra-lib-completion", *sql, "hydra-lib-transport",
         "hydra-lib-evaluation-rpc",
         "HydraEvaluation.JournalAuthority.SQLite",
         "HydraEvaluation.PostgresJournal",
@@ -195,10 +198,25 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-nix-execution", "hydra-lib-worker-recovery-postgres",
         "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
     ) + realization_adapters + evaluator_server
+    registry_storage = (
+        "hydra-lib-registry-storage", "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
+    )
+    registry_peers = (
+        "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
+        "hydra-lib-completion", "hydra-lib-completion-sql",
+    )
     boundaries = {
-        "HydraSql.Postgres*": (
-            "HydraSql.Sql", "hydra-lib-completion", "hydra-lib-completion-api",
+        "hydra-lib-sql": (
+            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-sql",
+            "hydra-lib-completion", "hydra-lib-completion-api",
         ),
+        "hydra-lib-sql-postgres": (
+            "hydra-lib-sql-sqlite", "hydra-lib-completion-sql", "hydra-lib-completion", "hydra-lib-completion-api",
+        ),
+        "hydra-lib-sql-sqlite": (
+            "hydra-lib-sql-postgres", "hydra-lib-completion-sql", "hydra-lib-completion", "hydra-lib-completion-api",
+        ),
+        "HydraCompletionSql.Codec": ("hydra-lib-sql-postgres", "hydra-lib-sql-sqlite"),
         "HydraAdmission.PostgresGrantProposalJournal": ("hydra-lib-completion",),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
@@ -211,30 +229,30 @@ def check_component_imports(graph, roots, libraries):
         "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
         "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
         "HydraDirectory.ExecutorDirectory.Named": (
-            "HydraQueue.DurableQueue", "hydra-lib-sql",
+            "HydraQueue.DurableQueue", *sql,
         ),
         "HydraDirectory.ExecutorDirectory.Kubernetes": (
             "HydraDirectory.ExecutorDirectory.Postgres",
-            "hydra-lib-queue", "hydra-lib-sql",
+            "hydra-lib-queue", *sql,
         ),
         "HydraDirectory.ExecutorDirectory.Postgres": (
-            "hydra-lib-registry-sql", "hydra-lib-completion",
+            *registry_storage, "hydra-lib-completion",
         ),
         "HydraQueue.DurableQueue.RealizationEnrollment": (
-            "hydra-lib-registry-sql",
+            *registry_storage,
         ),
         "HydraNotifications.Notifications.BuildDecisions": (
-            "hydra-lib-notifications-sqlite", "hydra-lib-sql", "hydra-lib-web",
+            "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),
-        "HydraCompletion.PromotionRoute.Store": ("hydra-lib-sql",),
-        "HydraForecast.RecordingForecast.Coverage": ("hydra-lib-sql",),
-        "HydraForecast.HeldLoad": ("hydra-lib-sql",),
+        "HydraCompletion.PromotionRoute.Store": sql,
+        "HydraForecast.RecordingForecast.Coverage": sql,
+        "HydraForecast.HeldLoad": sql,
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
         "Hydra": ("hydra-lib-queue-rpc",),
-        "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-sql"),
-        "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-sql"),
-        "hydra-lib-queue-rpc": ("HydraQueue.BuildIngress.SQLite", "hydra-lib-queue-laws", "hydra-lib-sql"),
+        "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
+        "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
+        "hydra-lib-queue-rpc": ("HydraQueue.BuildIngress.SQLite", "hydra-lib-queue-laws", *sql),
         "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
         "hydra-build-ingress": (
             "HydraQueueRpc.BuildIngress.Receive", "hydra-lib-queue-laws",
@@ -255,7 +273,9 @@ def check_component_imports(graph, roots, libraries):
             "HydraCompletion.ReservedPostgres",
         ),
         "hydra-scheduler": evaluator_server,
-        "hydra-trigger-registry": ("hydra-lib-completion",),
+        "hydra-trigger-registry": (
+            "hydra-lib-completion", "hydra-lib-completion-sql", "HydraRegistry.SelectedIntent",
+        ),
         "hydra-web-gateway": (
             "HydraEvaluationRpc.Grpc", "HydraEvaluationRpc.Grpc.Start",
             "hydra-lib-worker-server",
@@ -267,7 +287,7 @@ def check_component_imports(graph, roots, libraries):
             "HydraPlacement.Model",
             "HydraPlacement.Placement*",
             "HydraPlacement.Snapshot",
-            "hydra-lib-completion", "HydraSql.Sql",
+            "hydra-lib-completion", "hydra-lib-completion-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
             "HydraForecast.PhaseTelemetry.Advice",
         ),
         "hydra-phase-collect": (
@@ -277,22 +297,29 @@ def check_component_imports(graph, roots, libraries):
             "HydraForecast.RecordingForecast",
         ),
         "hydra-lib-admission": (
-            "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", "hydra-lib-registry-sql",
+            "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_storage,
         ),
         "hydra-lib-directory-api": (
-            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-sql", "hydra-lib-worker-rpc",
+            "hydra-lib-directory", "hydra-lib-queue", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "hydra-lib-registry": (
-            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-registry-sql",
-            "hydra-lib-completion", "hydra-lib-sql", "hydra-lib-transport",
+            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
+            "hydra-lib-completion", *sql, "hydra-lib-transport",
         ),
         "hydra-lib-registry-rpc": (
-            "hydra-lib-registry", "hydra-lib-registry-colocated", "hydra-lib-registry-sql",
-            "hydra-lib-sql",
+            "hydra-lib-registry", "hydra-lib-registry-colocated", *registry_storage,
+            *sql,
         ),
-        "hydra-lib-registry-sql": (
-            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport", "hydra-lib-completion",
+        "hydra-lib-registry-storage": (
+            *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+        ),
+        "hydra-lib-registry-sqlite": (
+            *registry_peers, "hydra-lib-registry-postgres", "hydra-lib-sql-postgres",
+        ),
+        "hydra-lib-registry-postgres": (
+            *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
         ),
         "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport"),
     }
@@ -616,7 +643,8 @@ def check(base):
     )
     states = json.loads(result)
     # Ask the evaluation store, which may differ from the build store.
-    store = subprocess.check_output(["nix", "config", "show", "eval-store"], text=True).strip()
+    config = json.loads(subprocess.check_output(["nix", "config", "show", "--json"]))
+    store = config.get("eval-store", {}).get("value")
     opts = ["--store", store] if store else []
     for case, state in states.items():
         if state.pop("profiles") != {"programs": sorted(programs), "verifiers": sorted(verifiers)}:

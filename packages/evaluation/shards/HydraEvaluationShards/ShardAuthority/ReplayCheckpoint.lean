@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.SQLite
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 
 /-! Durably verify bounded portions of a settled producer's journal. The
 reader serves immutable pages from the provisioned authority. The ledger

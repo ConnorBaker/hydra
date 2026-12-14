@@ -19,14 +19,14 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.RetiringAdmission
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteJobsetRunRegistry
-import HydraRegistrySql.SQLiteRealizationRegistration
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import Lean.Data.Json
 import Std.Time
 

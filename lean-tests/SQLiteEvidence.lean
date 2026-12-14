@@ -1,5 +1,5 @@
 import HydraCompletion.SQLite
-import HydraSql.SQLiteEvidence
+import HydraCompletionSql.SQLiteEvidence
 import HydraAdmission.Recoverable
 
 open Hydra.Completion

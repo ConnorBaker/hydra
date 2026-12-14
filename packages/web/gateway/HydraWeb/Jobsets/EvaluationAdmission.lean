@@ -1,8 +1,8 @@
 import HydraCompletion.Postgres
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedPostgres
-import HydraSql.SQLite
-import HydraSql.Sql
+import HydraSqlSQLite.Client
+import HydraCompletionSql.Codec
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.JournalAuthority

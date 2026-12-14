@@ -1,6 +1,6 @@
 import Grpc
 import HydraCompletion.SQLite
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraEvaluation.Capture
 import HydraEvaluationRpc.Grpc
 import HydraNix.Iets

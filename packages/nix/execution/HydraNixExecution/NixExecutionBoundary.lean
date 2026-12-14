@@ -8,7 +8,7 @@ public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerRecoveryPostgres.SQLiteRoute
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoverySQLite.Recovery
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result

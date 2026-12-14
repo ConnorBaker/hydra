@@ -3,8 +3,8 @@ module
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAuthority.GrantProposal
 import all HydraCompletion.ReservedSQLite
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 import Std.Data.HashSet.Basic
 
 /-! One local SQLite authority for a finite vector of named limits.

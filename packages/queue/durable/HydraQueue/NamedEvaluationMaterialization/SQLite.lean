@@ -4,8 +4,8 @@ public import HydraCompletion.ResourceReservedSQLite
 public import HydraEvaluation.IetsJournal.Reader
 public import HydraQueue.DurableQueue.SQLiteCursor
 import all HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 
 /-! The report observer keeps its own checkpoint over retained grant history.
 It can finish reading an attempt after its physical capacity was released. -/

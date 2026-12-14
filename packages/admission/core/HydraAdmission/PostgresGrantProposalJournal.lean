@@ -1,8 +1,8 @@
 module
 
 public import HydraAdmission.GrantProposalJournal
-public import HydraSql.Postgres
-import HydraSql.Sql
+public import HydraSqlPostgres.Transaction
+import HydraCompletionSql.Codec
 import HydraSql.Identifier
 
 /-! Exact preparation and receipt recovery for callers sharing one PostgreSQL

@@ -30,7 +30,11 @@ path = "../../queue/durable"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-worker"

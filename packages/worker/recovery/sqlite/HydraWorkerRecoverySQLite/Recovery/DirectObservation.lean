@@ -4,8 +4,8 @@ public import HydraWorker.Control
 public import HydraCompletionApi.Reserved
 import all HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.ReservationScope.Core
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSql.Codec
 
 /-! Optional SQLite storage for a direct worker's result and activity trace.
 The caller checks the encoding against the handle and evidence. The journal

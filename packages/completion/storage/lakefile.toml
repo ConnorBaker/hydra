@@ -18,8 +18,16 @@ name = "hydra-lib-completion-api"
 path = "../api"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../implementations/sql"
+
+[[require]]
 name = "hydra-lib-sql"
-path = "../../sql"
+path = "../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../sql/implementations/postgres"
 
 [[lean_lib]]
 globs = [ "HydraCompletion.+" ]

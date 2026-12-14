@@ -9,8 +9,8 @@ name = "hydra-lib-completion"
 path = "../../../completion/storage"
 
 [[require]]
-name = "hydra-lib-sql"
-path = "../../../sql"
+name = "hydra-lib-sql-postgres"
+path = "../../../sql/implementations/postgres"
 
 [[lean_lib]]
 globs = [ "HydraWorkerRecoveryPostgres.+" ]

@@ -1,6 +1,7 @@
 import HydraCompletion.SQLite
 import HydraWeb.Jobsets.NamedCatalog
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.Recovery
 
 open Hydra.Controller Hydra.Web.Jobsets Hydra.Evaluator.Journal
@@ -27,7 +28,7 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
     ledger, pool := "fixture", resourceLimits := #[⟨"cpu", 4⟩]
     evaluation := .single ⟨"evaluator", 17, 7, #[⟨"cpu", 1⟩]⟩ }
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
-  discard <| SQLiteRealizationRegistration.openRegistration sqlite source
+  let intents ← SQLiteRealizationRegistration.openRegistration sqlite source
     DurableQueue.firstRealization DurableQueue.lastRealization
   discard <| SQLite.openGuardedStore sqlite source
   let (gateway, lineage, identity) ← NamedQueue.openSQLiteWithIdentity sqlite source config
@@ -51,12 +52,12 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
     | throw (IO.userError "missing catalog cursor")
   unless head.name == waiting.2 && head.evaluation.status.isNone do
     throw (IO.userError "registration alone supplied a status")
-  discard <| register durable busy "new"
+  let newest ← register durable busy "new"
   -- With two matching rows, a missing pin must not let the first row
   -- stand in for the registration binding or expose the second row.
   let other := (if identity.startsWith "0" then "1" else "0") ++ (identity.drop 1).toString
   let calls ← IO.mkRef 0
-  let page := fun pin => SQLiteRealizationRegistration.scheduledPage sqlite source pin
+  let page := fun pin => NamedCatalog.scheduledPage sqlite source pin
     #[(Lean.toJson busy).compress.toUTF8] none 2 (fun _ _ => calls.modify (· + 1))
   let .error _ ← (page other).toBaseIO | throw (IO.userError "read another ledger’s registrations")
   unless (← calls.get) == 0 do throw (IO.userError "decoded a registration before checking its pin")
@@ -87,6 +88,22 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
     | throw (IO.userError "successor decision missing")
   let .error _ ← (read ⟨some next, 1⟩).toBaseIO
     | throw (IO.userError "attributed a successor decision to the original enrollment")
+  -- The lookahead row determines continuation only. Registering an intent
+  -- from the decoder cannot change the snapshot that supplied this page.
+  let evidence := "job evidence".toUTF8
+  let select := fun (attempt : Attempt) => intents.ensure ⟨⟨attempt, ["job"], "out"⟩, 0, evidence⟩
+  let .registered _ ← select first.attempt | throw (IO.userError "missing lookahead intent")
+  let .registered _ ← select { newest.attempt with number := 1 }
+    | throw (IO.userError "missing later attempt")
+  let headPage := NamedCatalog.scheduledPage sqlite source identity
+    #[(Lean.toJson busy).compress.toUTF8] none 1 fun _ _ => select newest.attempt
+  let (#[.registered newestKey], true, #[], _) ← headPage
+    | throw (IO.userError "observed a later intent or one outside the page")
+  let (#[.registered sameKey], true, #[(intent, observed)], _) ← headPage
+    | throw (IO.userError "missing selected intent on the next read")
+  unless sameKey == newestKey && observed == newestKey && intent.origin.attempt == newest.attempt &&
+      intent.evidence == evidence do
+    throw (IO.userError "catalog changed the selected registration")
   IO.println "Named catalog preserved the earlier attempt and rejected a successor decision."
 
 private def waitUntil (condition : BaseIO Bool) (timeout : Nat) : BaseIO Bool := do

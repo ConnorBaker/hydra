@@ -1,6 +1,6 @@
 module
 
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 import HydraWorkerRecovery.WorkerInstance
 
 /-! SQLite predicates shared by the launch journal and replica controller.

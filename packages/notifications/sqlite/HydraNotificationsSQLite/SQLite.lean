@@ -2,8 +2,8 @@ module
 
 public import HydraNotifications.Notifications
 public import Lean.Data.Json
-public import HydraSql.Sql
-import HydraSql.SQLiteHistory
+public import HydraCompletionSql.Codec
+import HydraCompletionSql.SQLiteHistory
 
 /-! SQLite notification journals. The primary key selects one immutable
 binding in a logical scope. A non-null receipt records the first acceptance

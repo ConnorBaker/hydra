@@ -6,7 +6,7 @@ public import HydraCompletionApi.ReservedEvidence
 import all HydraCompletion.Postgres
 import all HydraCompletion.Postgres.Launch
 import all HydraCompletion.ReservedPostgres
-import HydraSql.Sql
+import HydraCompletionSql.Codec
 
 /-! A separate PostgreSQL reservation pool for evidence-bearing decisions.
 Standalone pools rely on caller-supplied settlement. Managed pools

@@ -2,7 +2,7 @@ import HydraQueue.DurableQueue
 import HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySQLite.JobsetRunRegistry
 import HydraCompletion.ReservedSQLite
 import Lean.Data.Json
 

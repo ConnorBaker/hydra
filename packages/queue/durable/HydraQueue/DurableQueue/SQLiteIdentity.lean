@@ -1,7 +1,7 @@
 module
 
 import HydraWorkerRecoverySQLite.ReservationScope
-import HydraSql.SQLite
+import HydraSqlSQLite.Client
 import HydraSql.Batch
 
 /-! Each enrollment role belongs to one retained SQLite registration history.

@@ -2,7 +2,7 @@ module
 
 public import Init.System.IO
 public import HydraCompletionApi.Reserved
-import HydraSql.SQLiteHistory
+import HydraCompletionSql.SQLiteHistory
 public import HydraWorker.ReservationScope.Core
 
 /-! SQLite storage of a worker authority’s retained route identity. -/
