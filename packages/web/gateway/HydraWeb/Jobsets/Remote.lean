@@ -77,6 +77,8 @@ instance : FromJson RemoteRegistry where
         throw "remote.registry.postgres and remote.registry.postgresRoute require a PostgreSQL registry"
       return .sqlite (← json.getObjValAs? System.FilePath "database") executable
     | "postgres" =>
+      if (fields.get? "database").any (· != .null) then
+        throw "remote.registry.database requires a SQLite registry"
       let target ← (fields.get? "postgres").mapM (fromJson? (α := Option Hydra.Agent.RecoveryPostgres.Target))
       let route ← (fields.get? "postgresRoute").mapM
         (fromJson? (α := Option Hydra.Agent.RecoveryPostgres.Routing.Config))

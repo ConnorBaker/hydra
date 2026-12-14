@@ -200,6 +200,11 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         unsupported["remote"]["registry"] = {"backend": "postgres"}
         refused(unsupported, "postgres", "requires the gateway's colocated SQLite registry")
 
+        mixed = deepcopy(config)
+        del mixed["remote"]["triggerRegistry"]
+        mixed["remote"]["registry"]["backend"] = "postgres"
+        refused(mixed, "mixed-registry", "remote.registry.database requires a SQLite registry")
+
         listener("secondary-reopened", secondary)
         wrong_policy = deepcopy(config)
         wrong_policy["remote"]["evaluationAdmission"]["slots"] = 2

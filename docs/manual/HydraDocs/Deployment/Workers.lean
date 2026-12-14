@@ -135,6 +135,8 @@ Before claiming, the worker observes the cached derivation, copies its closure, 
 
 ## Connect the worker ledger and recover held work
 
+Omitting `ledger.backend` selects SQLite. Use `ledger.database` only for SQLite. Fixed and routed PostgreSQL targets require `ledger.backend = "postgres"`.
+
 :::table +header
 * * Ledger
   * Connection

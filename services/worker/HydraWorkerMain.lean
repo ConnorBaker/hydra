@@ -273,6 +273,8 @@ private def openLedger (config : LedgerConfig) (managed : Bool) :
     throw (IO.userError "ledger.postgresRoute requires durable managed PostgreSQL without ledger.postgres")
   match config.backend.getD "sqlite" with
   | "sqlite" =>
+    if config.postgres.isSome then
+      throw (IO.userError "ledger.postgres requires ledger.backend postgres")
     let executable ← absoluteTool config.executable "HYDRA_WORKER_SQLITE"
     let some path := config.database | throw (IO.userError "SQLite requires a ledger database path")
     let database := System.FilePath.mk path
@@ -295,6 +297,8 @@ private def openLedger (config : LedgerConfig) (managed : Bool) :
       throw (IO.userError "the ledger requires durable worker launch tracking")
     return (store, none, some authority)
   | "postgres" =>
+    if config.database.isSome then
+      throw (IO.userError "ledger.database requires a SQLite worker ledger")
     let executable ← absoluteTool config.executable "HYDRA_WORKER_PSQL"
     if durableLaunches then
       unless managed do
