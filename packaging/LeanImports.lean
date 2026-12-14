@@ -293,7 +293,8 @@ private def check (root : FilePath) (ws : Workspace) (files : Sources) : IO Unit
     build := build.push ("@/" ++ target.name.toString false)
   for (_, pkg) in ws.packages do
     build := build.push ("@" ++ pkg.name.toString false)
-  lake root build
+  -- Lake's compiler children inherit the source roots needed by Blueprint.
+  lake root (#["env", "lake"] ++ build)
   checkVisibility root ws
   let built := (← targets ws).roots.values
   for (path, name, _) in files do
