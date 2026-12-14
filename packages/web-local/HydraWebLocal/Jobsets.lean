@@ -392,7 +392,7 @@ private def LocalService.run (service : LocalService) (project name epoch : Stri
     IO (Option RunDetail) := do
   unless epoch == service.epoch do return none
   let some entry ← service.snapshot project name | return none
-  return (entry.lookup id).map fun run => ⟨project, name, epoch, entry.jobset.selections, run⟩
+  return (entry.lookup id).map fun run => ⟨project, name, epoch, entry.jobset.selections, run, none⟩
 
 private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
   service.state.atomically do

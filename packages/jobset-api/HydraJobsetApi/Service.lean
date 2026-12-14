@@ -498,7 +498,21 @@ public structure RunDetail where
   selections : Array Selection
   /-- The observed invocation, including its original source. -/
   run : Run
-  deriving ToJson
+  /-- The explicit parent in this run's durable restart request, in the same jobset. -/
+  parent : Option RunHandle := none
+
+/-- An earlier invocation and a distinct public epoch are both required.
+The provider is responsible for the retained relationship. -/
+public def RunDetail.validParent (detail : RunDetail) : Bool :=
+  detail.parent.all fun parent =>
+    0 < parent.id && parent.id < detail.run.id &&
+      parent.epoch.any fun epoch => !epoch.trimAscii.isEmpty && epoch != detail.epoch
+
+/-- Preserve the original response shape for runs without a restart parent. -/
+public instance : ToJson RunDetail := ⟨fun d => Json.mkObj ([
+  ("project", toJson d.project), ("name", toJson d.name), ("epoch", toJson d.epoch),
+  ("selections", toJson d.selections), ("run", toJson d.run)] ++
+  d.parent.toList.map fun parent => ("parent", toJson parent))⟩
 
 /-- A zero-based activity position and the subject the caller observed there. -/
 public structure LogStep where

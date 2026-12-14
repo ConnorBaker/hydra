@@ -55,7 +55,7 @@ public abbrev Reply : Command → Type
   | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
   | .jobPage p n job cursor limit => { r : JobResult // jobPageMatches p n job cursor limit r }
   | .run p n epoch id => Option ({ d : RunDetail // d.project = p ∧ d.name = n ∧
-      d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true } × Bool)
+      d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true ∧ d.validParent } × Bool)
   | .trigger _ _ _ _ => TriggerResult
   | .restart .. => RestartResult
 
@@ -91,7 +91,8 @@ public def checkedRun (enabled : Bool) (p n epoch : String) (id : Nat) (answer :
   | none => .observed none
   | some detail =>
     if h : detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧
-        detail.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true then .observed (some (⟨detail, h⟩, enabled))
+        detail.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true ∧ detail.validParent then
+      .observed (some (⟨detail, h⟩, enabled))
     else .unavailable
 
 /-- A durable registration or replay requires an explicit occurrence identity.

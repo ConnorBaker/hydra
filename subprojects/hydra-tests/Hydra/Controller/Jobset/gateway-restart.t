@@ -24,6 +24,7 @@ my $jobset = {%$scope, enabled => $yes, source => 'src', selections => [],
               latest => {%$run, id => 7}, epoch => '123'};
 my $receipt = {accepted => $yes, durable => $yes, replayed => $no, epoch => '456', runId => 9};
 my @writes;
+my $parent;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
     my ($self, $method, $path, $body) = @_;
@@ -34,6 +35,7 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
     my $reply = $path =~ m{/runs/(\d+)/(\d+)\z}
         ? {%$scope, epoch => "$1", selections => [], run => {%$run, id => 0 + $2}}
         : {jobset => $jobset};
+    $reply->{parent} = $parent if $parent && $reply->{run} && $reply->{run}{id} == 9;
     return HTTP::Response->new(200, '', [], encode_json($reply));
 };
 
@@ -60,16 +62,27 @@ for my $fields ([restart => '123-7'], [restartId => $token], [@$form, triggerId 
 }
 is_deeply(\@writes, [], 'no fallback to ordinary evaluation');
 for my $replayed ($no, $yes) {
+    # A peer without the optional parent field can still confirm the POST.
+    $parent = {epoch => '123', id => 7} if $replayed;
     $receipt->{replayed} = $replayed;
     my $response = request(POST $url, Referer => $url, Content => $form);
     is($response->code, 303, 'redirect to the registered run');
     is($response->header('Location'), "$url/run/456/9", 'new run has its own epoch');
     is_deeply(shift @writes, ['/api/v1/jobsets/Version%25201/ci/restart',
         {force => $no, triggerId => $token, epoch => '123', runId => 7}], 'exact parent and stable request');
-    my $page = request(GET "$url/run/456/9", Cookie => $response->header('Set-Cookie'));
+    my $cookie = $response->header('Set-Cookie');
+    my $page = request(GET "$url/run/456/9", Cookie => $cookie);
     like($page->decoded_content, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'original remains linked');
     like($page->decoded_content, qr/already registered as run 9/, 'replay identified') if $replayed;
+    if ($parent) {
+        for my $visit (GET("$url/run/456/9", Cookie => $cookie), GET("$url/run/456/9")) {
+            my $html = request($visit)->decoded_content;
+            like($html, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'durable link on refresh and direct visit');
+            unlike($html, qr/registered as run 9/, 'registration confirmation is transient');
+        }
+    }
 }
+unlike(request(GET "$url/run/123/7")->decoded_content, qr/Restart of/, 'ordinary run has no parent');
 $receipt = {code => 'trigger_conflict'};
 is(request(POST $url, Referer => $url, Content => $form)->code, 409, 'no alternative');
 is(scalar @writes, 1, 'no retries after refusal');

@@ -269,6 +269,12 @@ sub _gatewayRun {
     $self->_gatewayView($c, $detail->{epoch}, $detail->{run});
     $c->stash->{gatewaySelections} = $detail->{selections};
     $c->stash->{gatewayLogsEnabled} = $detail->{logsEnabled};
+    if (my $parent = $detail->{parent}) {
+        $c->stash->{gatewayParent} = {
+            id => $parent->{id},
+            url => $self->gatewayJobsetUrl($c, @$name, 'run', @$parent{qw(epoch id)}),
+        };
+    }
     return $detail->{run};
 }
 
@@ -277,8 +283,11 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     my ($self, $c, $epoch, $id) = @_;
     my $run = $self->_gatewayRun($c, $epoch, $id);
     my $restart = $c->flash->{gatewayRestart};
-    $c->stash->{gatewayRestart} = $restart
-        if $restart && $restart->{target} eq $c->stash->{gatewayRunUrl};
+    my $parent = $c->stash->{gatewayParent};
+    if ($restart && $restart->{target} eq $c->stash->{gatewayRunUrl}
+        && (!$parent || $parent->{url} eq $restart->{url})) {
+        $c->stash->{gatewayRestart} = $restart;
+    }
     $c->stash->{template} = 'jobset-gateway-run.tt';
     $self->status_ok($c, entity => $run);
 }

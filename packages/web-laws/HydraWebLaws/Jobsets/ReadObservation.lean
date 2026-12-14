@@ -89,7 +89,7 @@ public theorem history_iff {jobs p n epoch id detail} :
         rows[0]? = some receipt ∧ receipt.attempt.invocation.toNat = id ∧
         receipt.binding.producer.historyEpoch = some epoch ∧
         reader receipt u = .ok shown t ∧
-        detail = ⟨p, n, epoch, receipt.binding.selections, shown.val⟩ := by
+        detail = ⟨p, n, epoch, receipt.binding.selections, shown.val, restartParent receipt⟩ := by
   unfold readHistory
   constructor
   · intro ok

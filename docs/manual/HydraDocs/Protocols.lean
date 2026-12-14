@@ -268,6 +268,7 @@ The gateway checks command and reply correlation. Durable replay requires the re
 * *Run* looks up one invocation by project, jobset, epoch and run number. A later invocation can change the latest detail without changing this key.
 * *Log* requests optional diagnostics for one run, segmented job name and output. A step also specifies its position and expected subject. A missing log and an empty log are distinct.
 * *Trigger* supplies a name, force flag and optional occurrence identity. Local acceptance starts or reuses an active run. Durable acceptance reports registration and replay status. Other results distinguish unknown or disabled jobsets, missing or conflicting identities and exhaustion.
+* *Restart* supplies a scoped parent run handle, force flag and an occurrence identity. A checked durable reply carries a greater run number and a different epoch. Replay returns the same child handle. Scheduling and the parent’s retained obligations are separate from this exchange.
 :::
 
 {session_fsm Hydra.Protocol.JobsetGateway.Phase Hydra.Protocol.JobsetGateway.Message "Each gateway command starts a separate caller session. Operations and Steps can observe different runs."}
@@ -284,10 +285,10 @@ For a command and observation satisfying the supplied relation, the projected CS
 
 The result type permits a durable replay for an anonymous trigger. The {bpref "jobset-gateway-endpoint"}[handler] checks the decoded command before returning a result.
 
-:::theorem "jobset-gateway-checked-reply" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.ServiceReply, Hydra.Protocol.JobsetGateway.checkReply, Hydra.Protocol.JobsetGateway.checkedRead, Hydra.Protocol.JobsetGateway.checkedRead_observed_iff, Hydra.Protocol.JobsetGateway.checkedHistory, Hydra.Protocol.JobsetGateway.checkedRun, Hydra.Protocol.JobsetGateway.checkedTrigger, Hydra.Protocol.JobsetGateway.checkedTrigger_registered_iff, Hydra.Protocol.JobsetGateway.admissible, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Protocol.JobsetGateway.cut_excludes_checked_reply")
+:::theorem "jobset-gateway-checked-reply" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.ServiceReply, Hydra.Protocol.JobsetGateway.checkReply, Hydra.Protocol.JobsetGateway.checkedRead, Hydra.Protocol.JobsetGateway.checkedRead_observed_iff, Hydra.Protocol.JobsetGateway.checkedHistory, Hydra.Protocol.JobsetGateway.checkedRun, Hydra.Protocol.JobsetGateway.checkedTrigger, Hydra.Protocol.JobsetGateway.checkedTrigger_registered_iff, Hydra.Protocol.JobsetGateway.checkedRestart, Hydra.Protocol.JobsetGateway.admissible, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Protocol.JobsetGateway.cut_excludes_checked_reply")
 A present detail or history passes exactly when the project and jobset match. A present run must also match the requested nonblank epoch and run number. Present details and runs carry the responding service’s log capability. The checker preserves a registered run and replay flag iff the trigger identity is nonempty after trimming ASCII whitespace. Mismatch yields unavailability. Explicit absence stays absent.
 
-For every decoded command and service answer the projected endpoints can complete this checked exchange. A cut precludes later receipt in that local session.
+For a restart the checker also requires a valid parent and a distinct greater child handle. For every decoded command and service answer the projected endpoints can complete the checked exchange. A cut precludes later receipt in that local session.
 :::
 
 :::theorem "jobset-gateway-substitution" (parent := "jobset-gateway-protocol") (uses := "jobset-service-interface, jobset-gateway-checked-reply, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.invoke, Hydra.Protocol.JobsetGateway.handle, Hydra.Protocol.JobsetGateway.handle_outcome, Hydra.Protocol.JobsetGateway.callerTraces, Hydra.Protocol.JobsetGateway.callerTraces_subset_iff, Hydra.Protocol.JobsetGateway.replies, Hydra.Protocol.JobsetGateway.replies_eq")

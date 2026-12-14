@@ -34,7 +34,8 @@
             <input type="hidden" name="restart" [% HTML.attributes(value => gatewayJobset.epoch _ '-' _ run.id) %]>
             <input type="hidden" name="restartId" [% HTML.attributes(value => gatewayRestartId) %]>
             <button type="submit" class="btn btn-outline-secondary">Request restart as a new run</button>
-            <small class="form-text text-muted">Hydra evaluates the source again and leaves this run intact.</small>
+            <small class="form-text text-muted">A different protected evaluator must be eligible to evaluate the source again.
+              This run keeps its reservations, so the new run may need extra capacity.</small>
           </form>
         [% END %]
         [% INCLUDE "jobset-gateway-results.tt" %]

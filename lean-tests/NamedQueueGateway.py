@@ -415,9 +415,16 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             def conflict(body, path="restart"):
                 assert exchange(web, path, body, 409)["code"] == "trigger_conflict"
 
+            def detail(history_epoch, invocation):
+                page = exchange(web, f"runs/{history_epoch}/{invocation}", None, 200)
+                assert (page["project"], page["name"], page["epoch"]) == ("demo", "native", history_epoch)
+                assert page["run"]["id"] == invocation and page["run"]["source"] == str(source)
+                return page
+
             def prior():
-                run = exchange(web, f"runs/{epoch}/1", None, 200)["run"]
-                assert run["id"] == 1 and run["source"] == str(source), run
+                page = detail(epoch, 1)
+                assert "parent" not in page
+                run = page["run"]
                 assert run["evaluation"]["status"] == "pending", run
                 assert "wrong evaluator authority" in run["evaluation"]["message"], run
                 check_result(run, False)
@@ -438,11 +445,17 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert response == created | {"runId": 2, "epoch": response["epoch"]}
             stop(cold)
             start(gateway, config, web, "reopened")
+            # A fresh reader follows the latest run before any command replay.
+            latest_job = request(web)["jobset"]
+            child_epoch = latest_job["epoch"]
+            assert latest_job["latest"]["id"] == 2
+            parent = {"epoch": epoch, "id": 1}
+            assert detail(child_epoch, 2)["parent"] == parent
+            assert prior() == previous
             assert exchange(web, "restart", command, 202) == response | {"replayed": True}
             conflict(command | {"force": True})
             conflict(command | {"epoch": response["epoch"], "runId": 2})
             conflict({"triggerId": "retry", "force": False}, "trigger")
-            assert request(web)["jobset"]["latest"]["id"] == 2
             first_row, second_row = sorted(registrations_snapshot())
             assert [first_row] == retained and second_row[:3] == (2, scope, b"retry")
             assert json.loads(second_row[3]) == {"epoch": epoch, "runId": 1, "force": False}
@@ -450,7 +463,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             for key in ("source", "arguments", "selections"):
                 assert fresh_launch[key] == launch[key]
             fresh_producer = fresh_launch["producer"]
-            assert response["epoch"] == fresh_producer["historyEpoch"] != epoch
+            assert child_epoch == response["epoch"] == fresh_producer["historyEpoch"] != epoch
             assert fresh_producer["authority"] == successor
             assert fresh_producer["journalSource"] == launch["producer"]["journalSource"]
             assert fresh_producer["operation"] != launch["producer"]["operation"]
@@ -489,7 +502,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert result["id"] == 2 and result["source"] == str(source)
             assert result["evaluation"]["status"] == "succeeded" and output.read_text() == "realized"
             check_result(result, True, trace=True, invocation=2)
-            assert exchange(web, f"runs/{response['epoch']}/2", None, 200)["run"] == result
+            child = detail(child_epoch, 2)
+            assert child["parent"] == parent and child["run"] == result
             assert prior() == previous
             final = snapshot()
             assert all(original[key] <= final[key] for key in original)
@@ -512,6 +526,13 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert snapshot() == final
             assert rows(new_journal, sealed) == [("2", "0", binding, "2", b'"completed"')]
             assert request(web)["jobset"]["latest"] == result
+
+            # The preceding run is a sibling, so linking to the last row would be wrong.
+            sibling = exchange(web, "restart", command | {"triggerId": "another-retry"}, 202)
+            assert sibling["runId"] == 3 and not sibling["replayed"]
+            assert detail(sibling["epoch"], 3)["parent"] == parent
+            assert detail(child_epoch, 2) == child
+            assert prior() == previous
 
         if restart:
             return restart_after_loss()

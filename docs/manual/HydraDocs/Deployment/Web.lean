@@ -80,6 +80,8 @@ Choose *Run history* or *Browse across runs* for {bpref "jobset-catalog-exchange
 
 Scheduled jobsets offer {bpref "scheduled-linked-restart"}[*Request restart as a new run*]. Use it with another protected evaluator already configured for the queue and its materialization policy. The gateway checks the selected run, excludes its journal and registers a new invocation. It keeps the old run, admitted work and capacity charges. Sufficient remaining capacity is required for the new run to start. Preserve the source contents and evaluation environment to reproduce the original revision.
 
+The new run links to the original from its retained request, including after a refresh. Upgrade the gateway and catalog readers sharing the registry before accepting linked restarts. Older readers expect a Boolean trigger request and cannot read the new registration format.
+
 In direct runs, *Running* means the gateway observed a start and still awaits a result. Scheduled work can be assigned while pending. Assignment alone cannot establish that execution began. A registry alone reports no progress.
 
 Classic browser bookmarks `/queue`, `/evals` and `/all` open *Queue*, *Latest evaluations* and *Latest builds*. Builds can be unfinished. `/project/P/all` and `/jobset/P/J/all` keep their scope. `/jobset/P/J/evals` opens evaluation history. Use these links without query parameters for HTML only.

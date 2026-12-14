@@ -180,6 +180,15 @@ rejects('invalid jobset path component', $list, 200, {jobsets => [{%{$rows->[0]}
     rejects('invalid jobset log flag', $read, 200, {jobset => {%$detail, logsEnabled => 'false'}});
     is(reply($get_run, 200, {%$saved, logsEnabled => $no})->{logsEnabled}, $no, 'run logs disabled');
     rejects('invalid run log flag', $get_run, 200, {%$saved, logsEnabled => 1});
+    my $get_child = sub { $gateway->read_run('p', 'j', '17', '9') };
+    my $child = {%$saved, run => {%$run, id => 9}};
+    my $parent = {epoch => '11', id => 8};
+    is_deeply(reply($get_child, 200, {%$child, parent => $parent})->{parent}, $parent, 'restart parent');
+    for my $bad (undef, {%$parent, epoch => undef}, {%$parent, epoch => '17'}, {%$parent, epoch => 11},
+                 {%$parent, id => 0}, {%$parent, id => '8'}, {%$parent, id => 9}, {%$parent, id => 10},
+                 {%$parent, project => 'other'}) {
+        rejects('invalid restart parent', $get_child, 200, {%$child, parent => $bad});
+    }
     my $observed = reply($list_runs, 200, $history);
     is_deeply($observed, $history, "history with a legacy record");
     is(encode_json([map { $_->{id} } @{$observed->{runs}}]), "[0,2,10]", "history IDs remain numbers");

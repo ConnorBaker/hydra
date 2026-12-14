@@ -567,6 +567,12 @@ sub read_run {
     my $builds = _check_run($detail->{run});
     my $observed = $detail->{run}->{id};
     die "Jobset gateway returned a different run\n" unless $observed eq $id;
+    if (exists $detail->{parent}) {
+        my $parent = $detail->{parent};
+        die "Jobset gateway returned an invalid restart parent\n"
+            unless _handle($parent, 1) && defined $parent->{epoch} && $parent->{epoch} ne $epoch
+            && $parent->{id} > 0 && compare_ids($parent->{id}, $id) < 0;
+    }
     # A historical reply carries the selections at submission. The ordinary
     # jobset page can instead show current settings beside an older run.
     die "Jobset gateway returned an unselected build\n" if grep { !$selected->{$_} } keys %$builds;

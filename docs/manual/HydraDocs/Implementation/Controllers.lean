@@ -429,6 +429,8 @@ For jobset history the {ref "check-browser-replay"}[Perl client] expects strictl
 
 A successful `POST /api/v1/jobsets/{project}/{name}/trigger` returns 202 and `runId`. Local `reused: true` means this trigger joined an active run. With `durable: true`, `replayed: true` means the service previously registered this submission.
 
+`POST /api/v1/jobsets/{project}/{name}/restart` takes a `triggerId`, `force`, parent `epoch` and parent `runId`. Its durable 202 reply includes the child `runId` and `epoch`. `restartEnabled` on the jobset detail advertises command support. The gateway checks the parent, matching inputs and alternate placement when it registers the child. Exact child detail includes `parent` with the stored `epoch` and `id`.
+
 :::theorem "gateway-protected-trigger" (parent := "jobset-web-implementation") (uses := "http-gateway-dispatch, invoked-registration-history") (lean := "Hydra.Web.Jobsets.DurableService.conflict_of_lookup, Hydra.Web.Http.ReadRecovery.Serves, Hydra.Web.Http.ReadRecovery.protected_trigger")
 A registry can commit before its response is lost. Unavailability alone leaves commitment unknown.
 

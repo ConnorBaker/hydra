@@ -128,6 +128,8 @@ When available, `resources` covers the whole pool, including charges outside the
 `history` lists retained run numbers for the project and jobset. A handle with an epoch supports an exact `run` request using both fields. The reply includes the original selections. A missing epoch leaves the number visible without a stable link. Retention depends on the provider. A failed read cannot establish absence.
 
 The caller authorizes `trigger` for the project, jobset, force flag and optional trigger identity. An I/O error can hide a committed trigger. The {bpref "jobset-gateway-session"}[gateway] distinguishes reuse of an active run from replay of a durable registration. Only the latter requires recovery by trigger identity.
+
+An optional `restart` command adds an exact parent run handle to a scoped submission. A durable response identifies the new run, its epoch and whether the request was already committed. The new run’s detail can carry the retained parent handle. Registration preserves the parent’s reports and charges.
 :::
 
 :::definition "jobset-work-catalog" (parent := "evaluation-contracts") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.CatalogQuery, Hydra.Jobset.CatalogCursor, Hydra.Jobset.Catalog, Hydra.Jobset.CatalogRun, Hydra.Jobset.CatalogBuild, Hydra.Jobset.Work, Hydra.Jobset.WorkKey, Hydra.Jobset.Catalog.valid")

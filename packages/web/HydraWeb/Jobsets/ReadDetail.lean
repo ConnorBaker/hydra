@@ -31,6 +31,11 @@ public def history (service : DurableService) (jobsets : Array Jobset)
     (⟨r.binding.producer.historyEpoch, r.attempt.invocation.toNat⟩ : Hydra.Jobset.RunHandle)
   return some ⟨project, name, handles.qsort (·.id < ·.id)⟩
 
+/-- Only the registered request identifies a restart parent. No adjacent
+history row or current jobset configuration can supply this link. -/
+public def restartParent (receipt : DurableReceipt) : Option Hydra.Jobset.RunHandle :=
+  receipt.restart.map fun request => ⟨some request.epoch, request.runId⟩
+
 /-- Seek the requested invocation at its strict predecessor. A gap, a stale
 link or a registration with no public epoch must never select the next row.
 Observe only the matching receipt, using its original selection. -/
@@ -44,7 +49,7 @@ public def readHistory (service : DurableService) (jobsets : Array Jobset)
   unless receipt.attempt.invocation.toNat == id && receipt.binding.producer.historyEpoch == some epoch do
     return none
   let shown ← readRun receipt
-  return some ⟨project, name, epoch, receipt.binding.selections, shown.val⟩
+  return some ⟨project, name, epoch, receipt.binding.selections, shown.val, restartParent receipt⟩
 
 open Hydra.Jobset
 
