@@ -389,6 +389,8 @@
           hydra-design-manual = import ./docs/manual/package.nix {
             inherit pkgs leanRuntime;
             inherit (lean) leanToolchain workspace prepareDependencies;
+            projectRepository = "https://github.com/ConnorBaker/hydra";
+            projectRevision = self.rev or null;
           };
           hydra-evaluator-comparison = import ./examples/evaluator-comparison {
             inherit pkgs;
@@ -621,10 +623,13 @@
                 fi
               done
               blueprint=.lake/packages/VersoBlueprint
-              patch=${./packaging/patches/verso-blueprint-local-graph.patch}
-              if ! git -C "$blueprint" apply --reverse --check "$patch" 2>/dev/null; then
-                git -C "$blueprint" apply "$patch"
-              fi
+              for patch in \
+                ${./packaging/patches/verso-blueprint-local-graph.patch} \
+                ${./packaging/patches/verso-blueprint-build-metadata.patch}; do
+                if ! git -C "$blueprint" apply --reverse --check "$patch" 2>/dev/null; then
+                  git -C "$blueprint" apply "$patch"
+                fi
+              done
             '';
           };
         in

@@ -36,6 +36,26 @@ function attribute(text) {
     entities[key] ?? String.fromCodePoint(Number(key.slice(1).replace(/^x/, "0x"))));
 }
 
+function checkBuildMetadata(html, source) {
+  const { projectRepository, projectRevision, blueprint, mathlib } = JSON.parse(source);
+  const metadata = html.match(/<div class="bp_build_metadata"[^>]*>([\s\S]*?)<\/div>/)?.[1];
+  if (!metadata) throw Error("Missing Blueprint build metadata");
+  const commits = Array.from(
+    metadata.matchAll(/<a class="bp_build_metadata_commit_link" href="([^"]+)"/g),
+    match => attribute(match[1]),
+  );
+  const pins = projectRevision
+    ? [{ repository: projectRepository, revision: projectRevision }, blueprint, mathlib]
+    : [blueprint, mathlib];
+  const expected = pins.map(({ repository, revision }) => repository.replace(/\.git$/, "") + "/commit/" + revision);
+  if (!require("node:util").isDeepStrictEqual(commits, expected)) {
+    throw Error("Blueprint commit links differ from the packaged source pins");
+  }
+  if (!projectRevision && !metadata.includes('<code class="bp_build_metadata_commit">unversioned</code>')) {
+    throw Error("Expected an unversioned project label for a build without a revision");
+  }
+}
+
 // Index emitted files, never read a filesystem path supplied by an href.
 // Source listings provide line targets. Walk links only on manual reader pages.
 for (const file of fs.readdirSync(directory, { recursive: true })) {
@@ -48,6 +68,9 @@ for (const file of fs.readdirSync(directory, { recursive: true })) {
   const html = source
     .replace(/<!--[\s\S]*?-->|<(script|style)\b[^>]*>[\s\S]*?<\/\1>/gi, "");
   const name = file.split(path.sep).join("/");
+  if (name === "index.html" && process.env.HYDRA_MANUAL_PROVENANCE) {
+    checkBuildMetadata(html, process.env.HYDRA_MANUAL_PROVENANCE);
+  }
   const ids = new Map();
   for (const match of html.matchAll(/<[a-z][^>]*?\sid="([^"]+)"/gi)) {
     const id = attribute(match[1]);

@@ -4,11 +4,26 @@
   leanRuntime,
   workspace,
   prepareDependencies,
+  projectRepository,
+  projectRevision ? null,
 }:
 
 let
   inherit (pkgs) lib;
   root = ../../.;
+  manifest = builtins.fromJSON (builtins.readFile ../../lake-manifest.json);
+  pin =
+    name:
+    let
+      package = lib.findFirst (pkg: pkg.name == name && pkg.type == "git") (
+        throw "Hydra manual requires a Git pin for ${name}"
+      ) manifest.packages;
+    in
+    {
+      repository = package.url;
+      revision = package.rev;
+      requested = package.inputRev;
+    };
   # Blueprint reads the imported modules again to publish their source pages.
   imports = workspace.selectImports workspace.graph [ "HydraDocsMain.lean" ];
   inherit (workspace) libraries;
@@ -114,6 +129,11 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
   pname = "hydra-design-manual";
   version = leanToolchain.version;
   src = source;
+  HYDRA_MANUAL_PROVENANCE = builtins.toJSON {
+    inherit projectRepository projectRevision;
+    blueprint = pin "VersoBlueprint";
+    mathlib = pin "mathlib";
+  };
   HYDRA_GRAPH_ASSETS = import ./graph-assets.nix { inherit pkgs; };
   dontConfigure = true;
   passthru.lean = leanRuntime.lean;
@@ -145,6 +165,8 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
     cp -R ${tools}/.lake .
     chmod -R u+w .lake
     ${setupManual}
+    ${pkgs.patch}/bin/patch --batch --forward --fuzz=0 -d .lake/packages/VersoBlueprint -p1 \
+      < ${../../packaging/patches/verso-blueprint-build-metadata.patch}
     export LEAN_SRC_PATH=${lib.escapeShellArg (lib.concatMapStringsSep ":" (pkg: pkg.path) libraries)}
     lake exe vbp build
     lake exe vbp check --site _out/site/html-multi

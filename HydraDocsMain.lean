@@ -1,4 +1,5 @@
 import HydraDocs
+import HydraDocs.Publishing.Metadata
 import VersoBlueprint.PreviewManifest
 import VersoManual
 
@@ -63,6 +64,7 @@ private def publishFind : Informal.PreviewManifest.BlueprintExtraStep := fun pre
 set_option maxHeartbeats 500000 in
 def main (args : List String) : IO UInt32 := do
   let assets ← graphAssets
+  let buildMetadata? ← HydraDocs.Publishing.Metadata.packaged?
   -- Read on each render so CSS edits take effect without recompiling Lean.
   let style ← IO.FS.readFile "docs/manual/HydraDocs/Publishing/Manual.css"
   Informal.PreviewManifest.blueprintMainWithPreviewData
@@ -73,3 +75,4 @@ def main (args : List String) : IO UInt32 := do
       extraFilesHtml := [(assets, "graph-libs")]
     })
     (extraSteps := [HydraDocs.Publishing.SourcePages.publish, publishFind])
+    (buildMetadata? := buildMetadata?)

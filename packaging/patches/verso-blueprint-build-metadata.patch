@@ -1,0 +1,40 @@
+--- a/src/VersoBlueprint/PreviewManifest.lean
++++ b/src/VersoBlueprint/PreviewManifest.lean
+@@ -2774,14 +2774,17 @@
+     (config : RenderConfig := {})
+     (extraSteps : List BlueprintExtraStep := [])
+     (pdfOptions : PdfOptions := {})
+-    (previewConfig? : Option Informal.ExternalMarkupRender.Config := none) : IO UInt32 :=
++    (previewConfig? : Option Informal.ExternalMarkupRender.Config := none)
++    (buildMetadata? : Option BuildMetadata := none) : IO UInt32 :=
+   ReaderT.run go extensionImpls
+ where
+   go : ReaderT ExtensionImpls IO UInt32 := do
+     let extensionImpls ← read
+     let cfg ← parseRenderConfigOptions (withBuildMetadataAssets config) options
+     let cfg := if pdfOptions.enabled then { cfg with emitTeX := true } else cfg
+-    let buildMetadata ← readBuildMetadata
++    let buildMetadata ← match buildMetadata? with
++      | some metadata => pure metadata
++      | none => readBuildMetadata
+     let extraSteps := emitBuildMetadata buildMetadata :: extraSteps
+ 
+     let action : ReaderT ExtensionImpls (BuildLogT IO) Unit := do
+@@ -2816,7 +2819,8 @@
+     (extensionImpls : ExtensionImpls)
+     (config : RenderConfig := {})
+     (extraSteps : List BlueprintExtraStep := [])
+-    (model : RenderModel := by exact blueprint_render_model%) : IO UInt32 := do
++    (model : RenderModel := by exact blueprint_render_model%)
++    (buildMetadata? : Option BuildMetadata := none) : IO UInt32 := do
+   let extensionImpls := model.withExtensions extensionImpls
+   let config := withBlueprintAssets config
+   let (dumped?, options, externalMarkupConfig) ← handleCliFlags text options extensionImpls config
+@@ -2830,6 +2834,6 @@
+         return 2
+   blueprintMainCore text (extensionImpls := extensionImpls) (options := options) (config := config)
+     (extraSteps := extraSteps) (pdfOptions := pdfOptions)
+-    (previewConfig? := some externalMarkupConfig)
++    (previewConfig? := some externalMarkupConfig) (buildMetadata? := buildMetadata?)
+ 
+ end Informal.PreviewManifest
