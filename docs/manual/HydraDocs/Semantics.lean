@@ -1153,7 +1153,7 @@ Renewing one tick on every restart permits perpetual suspension even at zero lag
 :::
 
 :::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-taskless-claim-order, nix-joined-failure-record")
-The worker adapter ties recovered positive and failure records to a dispatch. With a protected permission history, the claim precedes the recovery read. The deployment must justify that history, show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
+The worker adapter ties recovered positive and failure records to a dispatch. For a taskless positive proposal, a protected permission history places the fresh Start claim before the recovery read. The deployment must justify that history, show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
 :::
 
 ## Authority and capacity in one history
@@ -1297,7 +1297,7 @@ If arbitrarily late service windows cover those revisits and an acceptable repor
 :::
 
 :::theorem "held-decision-persistence" (parent := "planning-and-progress") (uses := "held-page-dispatch-decision, recoverable-completion-store, concurrent-grant-history") (lean := "Hydra.CausalAdmission.live_binding, Hydra.CausalAdmission.Held.Ordered, Hydra.CausalAdmission.Held.Recorded, Hydra.CausalAdmission.Held.Ordered.persistent, Hydra.CausalAdmission.Held.Recorded.replay, Hydra.CausalAdmission.Held.stable_decision, Hydra.CausalAdmission.Held.rollback")
-After the watched grant reaches a terminal decision, require each successive sampled completion state to extend the previous one by valid grant and resolution steps. Every later sample preserves the terminal decision, original grant record and last operation. A grant retry returns the original receipt. A decision retry reports the committed result. Pending dispatch stays absent.
+After the watched grant at assignment zero reaches a terminal decision, require each successive sampled completion state to extend the previous one by valid grant and resolution steps. Every later sample preserves the terminal decision, original grant record and last operation. Retrying the same grant returns its receipt. Retrying resolution with the same outcome returns `alreadyCommitted`. Pending dispatch stays absent.
 
 With the same reports and service windows, a rollback to the pending state can let every other visit commit the same grant again. The deployment must justify the protected history between samples. Physical settlement remains a separate operation.
 :::
