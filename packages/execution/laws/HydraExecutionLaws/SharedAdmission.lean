@@ -1,0 +1,189 @@
+module
+
+public import HydraAuthority.SharedAdmission
+public import HydraExecutionLaws.StandingObligation
+public import HydraExecutionLaws.CausalAdmission
+import all HydraAuthority.SharedAdmission
+import all HydraAuthority.WorkerExecution
+import all HydraCompletionApi.Delivery
+import all HydraExecutionLaws.StandingObligation
+import all HydraExecutionLaws.CausalAdmission
+import all HydraExecutionLaws.GrantAuthorization
+import all HydraCompletionApi.ReservedGrant
+
+/-! Check the finite roster against a standing-obligation cut, then use
+the existing charged authority to admit one execution on behalf of its
+remaining subscribers. -/
+
+namespace Hydra.SharedAdmission.Ledger
+
+open Completion StandingObligation GrantProposal WorkerExecution
+
+variable {P O I W D : Type} (ledger : Ledger P O I W D)
+
+/-- Registration checks every field of the prepared call. -/
+public theorem registered [DecidableEq I] [DecidableEq W] [DecidableEq D]
+    {call : Call I W D} {entries : List (Subscriber P O × Call I W D)}
+    (ok : register call entries = some ledger) :
+    ledger.execution = call ∧ ledger.members = entries.map Prod.fst ∧
+    ledger.withdrawn = [] ∧ ∀ pair ∈ entries, pair.2 = call := by
+  simp only [register] at ok
+  split at ok
+  · rename_i h
+    cases ok
+    exact ⟨rfl, rfl, rfl, by simpa using h.2.2.2.2⟩
+  · contradiction
+
+variable [DecidableEq O] (receipts : List (Key × O))
+
+/-- At a cut where all and only the recorded, open occurrences supporting
+this execution are registered, filter out the withdrawn generations and
+the exact accepted receipts. The complete cut is an adapter obligation. -/
+public theorem reasons_iff {Work : Type} (policy : Policy O Work)
+    (journal : Delivery.Journal (Key × O)) (now : Nat) (work : Work)
+    (complete : ∀ r, r ∈ ledger.members.map (fun s => (s.key, s.occurrence)) ↔
+      r ∈ journal.occurred ∧ policy.opens r ≤ now ∧ now < policy.expires r ∧
+        (r, work) ∈ policy.supports)
+    (paid : ∀ r, r ∈ receipts ↔ r ∈ journal.acknowledged) (r : Key × O) :
+    r ∈ ledger.reasons receipts ↔
+      r ∈ liveReasons policy journal now {k | k ∉ ledger.withdrawn} work := by
+  simp only [reasons, List.mem_filter, decide_eq_true_eq, complete, paid, liveReasons,
+    Set.mem_ofPred_eq, Delivery.Journal.recover, Delivery.Journal.pending, Set.mem_sdiff]
+  tauto
+
+/-- Under that correspondence, pending revocation requires both
+permission and absence of any live reason at the effect. -/
+public theorem revoke_iff {Work : Type} {policy : Policy O Work}
+    {journal : Delivery.Journal (Key × O)} {now : Nat} {work : Work}
+    (exactCut : ∀ r, r ∈ ledger.reasons receipts ↔
+      r ∈ liveReasons policy journal now {k | k ∉ ledger.withdrawn} work)
+    (interrupt : Bool) :
+    (ledger.check receipts interrupt).2 = .quiescent ↔
+      interrupt = true ∧ liveReasons policy journal now {k | k ∉ ledger.withdrawn} work = ∅ := by
+  have empty : ledger.reasons receipts = [] ↔
+      liveReasons policy journal now {k | k ∉ ledger.withdrawn} work = ∅ := by
+    rw [List.eq_nil_iff_forall_not_mem, Set.eq_empty_iff_forall_notMem]
+    simp only [exactCut]
+  unfold check
+  split <;> cases interrupt <;> simp_all [Phase.advance]
+
+/-- One authenticated withdrawal removes exactly that generation's
+reasons, even on replay. A surviving occurrence keeps the original call. -/
+public theorem withdraw_iff [DecidableEq P] (s : Subscriber P O) (member : s ∈ ledger.members)
+    (r : Key × O) :
+    r ∈ (ledger.withdraw s.key s.owner).reasons receipts ↔
+      r ∈ ledger.reasons receipts ∧ r.1 ≠ s.key := by
+  have own : (ledger.members.any fun m => decide (m.key = s.key ∧ m.owner = s.owner)) = true :=
+    List.any_eq_true.mpr ⟨s, member, by simp⟩
+  unfold withdraw
+  split
+  · simp [reasons, and_assoc, and_comm]
+  · rename_i gone
+    simp only [reasons, List.mem_filter, decide_eq_true_eq]
+    exact ⟨fun h => ⟨h, fun eq => gone ⟨eq ▸ h.2.1, own⟩⟩, And.left⟩
+
+omit [DecidableEq O] in
+/-- Without a matching authenticated owner and generation the ledger
+stays unchanged. -/
+public theorem refused [DecidableEq P] (key : Key) (owner : P)
+    (unknown : ∀ s ∈ ledger.members, ¬ (s.key = key ∧ s.owner = owner)) :
+    ledger.withdraw key owner = ledger := by
+  unfold withdraw
+  split
+  · rename_i h
+    obtain ⟨s, member, ok⟩ := List.any_eq_true.mp h.2
+    exact (unknown s member (of_decide_eq_true ok)).elim
+  · rfl
+
+open CausalAdmission
+
+variable {R : Type} [Fintype R]
+  (group : Ledger P O Nat Nat (ReservedGrant.Placement Attempt Work Work))
+
+/-- One authority comparison. A candidate from an earlier check cannot
+bypass the current demand check or change the bound execution. -/
+@[expose] public def compareGrant (s : Scope R) (c : Candidate) :
+    Option (ReservedGrant.Result × Scope R) :=
+  if (group.check receipts false).1 = some c.call then some (submit s c) else none
+
+/-- A stale offer cannot enter admission after withdrawal of the last
+reason, nor can it substitute another call. -/
+public theorem suppressed (s : Scope R) (c : Candidate)
+    (stale : group.reasons receipts = [] ∨ group.execution ≠ c.call) :
+    group.compareGrant receipts s c = none := by
+  unfold compareGrant check
+  split <;> simp_all
+
+/-- A live sibling after withdrawal keeps a pending launch and the
+original grant. Losing that grant reply and submitting again returns the
+same receipt with exactly the same state, including all competing holds. -/
+public theorem survivor [DecidableEq P]
+    {s : Scope R} {c : Candidate} (bound : group.execution = c.call)
+    (a : Subscriber P O) (member : a ∈ group.members) (b : Key × O)
+    (other : b.1 ≠ a.key) (live : b ∈ group.reasons receipts) (ready : Ready s c) :
+    let remaining := group.withdraw a.key a.owner
+    let granted := (submit s c).2
+    b ∈ remaining.reasons receipts ∧ remaining.check receipts true = (some c.call, .pending) ∧
+      remaining.compareGrant receipts s c = some (.grant (.recorded (.granted 0)), granted) ∧
+      granted.reservation.held = insert (c.key, 0) s.reservation.held ∧
+      remaining.compareGrant receipts granted c = some (.grant (.recorded (.granted 0)), granted) := by
+  intro remaining granted
+  have kept := (group.withdraw_iff receipts a member b).mpr ⟨live, other⟩
+  have same : remaining.execution = c.call := by
+    unfold remaining withdraw
+    split <;> exact bound
+  have retry (flag : Bool) : remaining.check receipts flag = (some c.call, .pending) := by
+    rw [check, ite_eq_right (List.ne_nil_of_mem kept), same]
+  obtain ⟨ok, installed, held, _⟩ := admit ready
+  refine ⟨kept, retry true, ?_, held, ?_⟩
+  · simp only [compareGrant, retry, ↓reduceIte, Option.some.injEq]
+    exact Prod.ext ok rfl
+  · simp only [compareGrant, retry, ↓reduceIte, Option.some.injEq]
+    exact granted.replay Context.limit Context.charge authorize eligible c.key c.operation
+      c.call.request (.granted 0) installed.1
+
+/-- Two subscribers. The first owner's withdrawal and delayed receipt
+spare the second, even with equal occurrence tokens. Lose the grant reply
+and retry. After the second withdrawal a stale submission would still fit
+the original scope, but the admission check suppresses it. -/
+public theorem two_generations [DecidableEq P] {s : Scope R} {c : Candidate}
+    (a b : Subscriber P O) (other : b.key ≠ a.key)
+    (opened : register c.call [(a, c.call), (b, c.call)] = some group)
+    (ready : Ready s c) :
+    let ack := [(a.key, a.occurrence)]
+    let granted := (submit s c).2
+    let remaining := group.withdraw a.key a.owner
+    let final := remaining.withdraw b.key b.owner
+    (b.key, b.occurrence) ∈ remaining.reasons ack ∧
+      remaining.check ack true = (some c.call, .pending) ∧
+      remaining.compareGrant ack s c = some (.grant (.recorded (.granted 0)), granted) ∧
+      granted.reservation.held = insert (c.key, 0) s.reservation.held ∧
+      remaining.compareGrant ack granted c = some (.grant (.recorded (.granted 0)), granted) ∧
+      final.check ack true = (none, .quiescent) ∧ final.check ack false = (none, .pending) ∧
+      (submit s c).1 = .grant (.recorded (.granted 0)) ∧ final.compareGrant ack s c = none := by
+  intro ack granted remaining final
+  obtain ⟨bound, members, active, _⟩ := group.registered opened
+  have ma : a ∈ group.members := by simp [members]
+  have mb : b ∈ remaining.members := by
+    unfold remaining withdraw
+    split <;> simp [members]
+  have hb : (b.key, b.occurrence) ∈ group.reasons ack := by
+    simp [reasons, members, active, ack, other]
+  obtain ⟨kept, pending, ok, held, replay⟩ :=
+    survivor ack group bound a ma _ other hb ready
+  have empty : final.reasons ack = [] := by
+    apply List.eq_nil_iff_forall_not_mem.mpr
+    intro r h
+    obtain ⟨prev, neB⟩ := (remaining.withdraw_iff ack b mb r).mp h
+    obtain ⟨old, neA⟩ := (group.withdraw_iff ack a ma r).mp prev
+    simp [reasons, members] at old
+    rcases old.1 with rfl | rfl
+    · exact neA rfl
+    · exact neB rfl
+  refine ⟨kept, pending, ok, held, replay, ?_, ?_, (admit ready).1, final.suppressed ack s c (.inl empty)⟩
+  · rw [check, ite_eq_left empty]
+    rfl
+  · rw [check, ite_eq_left empty]
+    rfl
+
+end Hydra.SharedAdmission.Ledger

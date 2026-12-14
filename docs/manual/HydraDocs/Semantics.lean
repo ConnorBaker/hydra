@@ -25,6 +25,7 @@ import HydraAuthority.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
 import HydraExecutionLaws.SuccessfulDispatch
 import HydraIngestion.ReportReordering
+import HydraExecutionLaws.SharedAdmission
 import HydraExecutionLaws.StandingObligation
 import HydraMetering.UsageHistory
 import HydraMetering.UsageRefresh
@@ -913,7 +914,17 @@ A check finds no live reason for one execution. Fix the policy, require permissi
 At time zero an owner withdraws. The remaining subscriber’s recorded window opens at time one. With the same journal, retiring the pending start at zero loses it even if the survivor is recognized at one. Stopping an active run at zero retains its charge.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
+:::theorem "closed-shared-admission" (parent := "standing-policies") (uses := "shared-work-recovery, standing-execution-races, causal-admission-safety") (lean := "Hydra.SharedAdmission.Subscriber, Hydra.SharedAdmission.Ledger, Hydra.SharedAdmission.Ledger.register, Hydra.SharedAdmission.Ledger.registered, Hydra.SharedAdmission.Ledger.withdraw, Hydra.SharedAdmission.Ledger.withdraw_iff, Hydra.SharedAdmission.Ledger.refused, Hydra.SharedAdmission.Ledger.reasons, Hydra.SharedAdmission.Ledger.reasons_iff, Hydra.SharedAdmission.Ledger.check, Hydra.SharedAdmission.Ledger.revoke_iff, Hydra.SharedAdmission.Ledger.compareGrant, Hydra.SharedAdmission.Ledger.suppressed, Hydra.SharedAdmission.Ledger.survivor, Hydra.SharedAdmission.Ledger.two_generations")
+Register one closed group before submission. Each subscriber generation has one owner and one occurrence. Every entry must identify the same initial grant call for a separate execution generation. The adapter authenticates owners and establishes that the execution meets each subscriber’s terms.
+
+At the effect, require the roster to contain exactly the recorded occurrences supporting that execution in open windows. Recover all accepted receipts and withdrawals. The ledger then computes the live reasons. Withdrawing one generation removes only its reasons. Pending revocation requires permission and no live reason.
+
+For two such generations, withdraw the first and acknowledge its occurrence. Even with equal occurrence tokens, the second keeps the pending launch. Given readiness, guarded admission adds the execution’s assignment-zero hold to the prior holdings. Retrying after a lost reply returns the same receipt and leaves the whole authority unchanged. Withdraw the second generation and the guard suppresses submission. On the original ready scope a stale call without the guard would still grant.
+:::
+
+This comparison uses one authority view. A deployment must preserve a single registration across retries and recheck demand atomically with admission and pending revocation. The {bpref "headless-named-realization-consumer"}[named consumer] currently handles separate grants for independent keys. It has no shared subscriber ledger.
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-admission, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

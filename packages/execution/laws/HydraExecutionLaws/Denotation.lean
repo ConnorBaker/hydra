@@ -85,6 +85,7 @@ public import HydraExecutionLaws.ShardAssembly
 public import HydraExecutionLaws.ShardAuthority
 public import HydraExecutionLaws.ShardReportAuthority
 public import HydraExecutionLaws.ShardReportIdentity
+public import HydraExecutionLaws.SharedAdmission
 public import HydraAuthority.StandingDemand
 public import HydraExecutionLaws.StandingObligation
 public import HydraExecutionLaws.StandingPolicy
