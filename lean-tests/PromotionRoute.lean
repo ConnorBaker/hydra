@@ -1,3 +1,4 @@
+import HydraCompletionSql.PromotionJson
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
@@ -24,6 +25,25 @@ private def evidence (request : Request) (offset : Nat) : Receipt :=
 
 private def require (condition : Prop) [Decidable condition] (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
+
+-- Exact compact bytes emitted by the original promotion coordinator. The
+-- gate and ledgers compare request bytes and recover the first receipt.
+private def legacyEncoding : IO Unit := do
+  let request :=
+    r#"{"candidate":{"epoch":18446744073709551616,"writer":"middle.example"},"# ++
+    r#""expected":{"epoch":18446744073709551615,"writer":"old.example"},"# ++
+    r#""operation":"promote:one","scope":"live:customer's\nstream","# ++
+    r#""watermark":{"lineage":"test:lineage","offset":100}}"#
+  let receipt :=
+    r#"{"activated":{"applied":{"lineage":"test:lineage","offset":122},"request":"# ++ request ++
+    r#","role":"writer"},"fence":{"request":"# ++ request ++
+    r#","watermark":{"lineage":"test:lineage","offset":120}},"# ++
+    r#""replayed":{"applied":{"lineage":"test:lineage","offset":121},"request":"# ++ request ++
+    r#","role":"standby"},"request":"# ++ request ++ "}"
+  let restored : Receipt ← IO.ofExcept (Lean.Json.parse receipt >>= Lean.fromJson?)
+  require (restored = evidence first 120) "could not recover the original promotion receipt"
+  require ((Lean.toJson first).compress = request) "changed the persisted promotion request"
+  require ((Lean.toJson restored).compress = receipt) "changed the persisted promotion receipt"
 
 private def checked (receipt : Receipt) : IO VerifiedPromotion :=
   match verify receipt with
@@ -205,6 +225,7 @@ private def recover (store other : Store) : IO Unit := do
   IO.println "Promotion routes matched the Lean model across generated histories."
 
 def main (args : List String) : IO Unit := do
+  legacyEncoding
   let [phase, backend, executable, database] := args
     | throw (IO.userError "expected seed|publish|recover sqlite|postgres CLIENT DATABASE")
   let openStore : IO Store := match backend with

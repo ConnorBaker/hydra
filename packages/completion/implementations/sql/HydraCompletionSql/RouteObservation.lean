@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Route
+import HydraCompletionSql.PromotionJson
 import HydraSql.Batch
 import Lean.Data.Json
 

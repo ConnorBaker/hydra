@@ -1,3 +1,4 @@
+import HydraCompletionSql.PromotionJson
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraCompletionSQLite.PromotionRoute
 import Lean.Data.Json

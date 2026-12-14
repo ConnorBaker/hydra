@@ -2,6 +2,7 @@ module
 
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionPromotion.Route
+import HydraCompletionSql.PromotionJson
 import HydraCompletionSql.RouteObservation
 import HydraSql.Batch
 import Lean.Data.Json

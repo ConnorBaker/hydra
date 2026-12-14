@@ -1,7 +1,6 @@
 module
 
 public import HydraAuthority.AuthorityPromotion
-public import Lean.Data.Json.FromToJson.Basic
 import all HydraAuthority.AuthorityPromotion
 
 /-!
@@ -22,8 +21,6 @@ lost. The coordinator never selects a different candidate on that operation.
 
 namespace Hydra.Completion.Promotion
 
-open Lean (FromJson ToJson)
-
 /-- A position on one verified journal history. Comparisons require a common
 lineage, as equal positions on divergent histories convey different evidence. -/
 public structure Position where
@@ -31,7 +28,7 @@ public structure Position where
   lineage : String
   /-- The applied position in that history. -/
   offset : Nat
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- This position is at least the required one on the same verified lineage. -/
 @[expose] public def Position.Covers (position required : Position) : Prop :=
@@ -51,7 +48,7 @@ public structure Route where
   writer : String
   /-- The epoch used to distinguish writer incarnations. -/
   epoch : Nat
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- The immutable request stored under one promotion operation. -/
 public structure Request where
@@ -65,7 +62,7 @@ public structure Request where
   candidate : Route
   /-- The protected position at reservation. The fence may report more. -/
   watermark : Position
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- Reject malformed identities and require a newer writer incarnation. The
 candidate may use the same endpoint when the provider can fence by incarnation. -/
@@ -88,7 +85,7 @@ public structure Fence where
   request : Request
   /-- The final protected position observed at the fencing boundary. -/
   watermark : Position
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- The role observed at the authenticated candidate. -/
 public inductive Role where
@@ -97,7 +94,7 @@ public inductive Role where
   /-- The candidate is writable in the storage engine for this exact
   operation. Admission of ordinary calls requires a published route. -/
   | writer
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- An applied prefix observed on the exact candidate. -/
 public structure Observation where
@@ -107,7 +104,7 @@ public structure Observation where
   role : Role
   /-- An applied position, measured on the verified history of the request. -/
   applied : Position
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- Evidence required in one durable route installation receipt. -/
 public structure Receipt where
@@ -119,7 +116,7 @@ public structure Receipt where
   replayed : Observation
   /-- The applied prefix observed while confirming the writer role. -/
   activated : Observation
-  deriving DecidableEq, Repr, FromJson, ToJson
+  deriving DecidableEq, Repr
 
 /-- The checked data required before attempting candidate activation. -/
 public structure Ready where

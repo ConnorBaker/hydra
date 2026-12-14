@@ -1,5 +1,6 @@
 import HydraCompletionPostgres.Promotion
 import HydraCompletionRouting.Provider
+import HydraCompletionSql.PromotionJson
 
 open Lean (FromJson Json fromJson? toJson)
 open Hydra.Completion.Promotion (Request run)

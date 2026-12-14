@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Route
+import HydraCompletionSql.PromotionJson
 import HydraCompletionSql.RouteObservation
 import HydraSqlSQLite.Client
 import HydraSql.Batch

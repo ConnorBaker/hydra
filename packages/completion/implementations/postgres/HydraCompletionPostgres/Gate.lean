@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Coordinator
+import HydraCompletionSql.PromotionJson
 import HydraSql.Batch
 
 /-!
