@@ -319,7 +319,7 @@ An unreachable writer requires {bpref "partition-promotion-cut"}[independent fen
 
 ## Backend substitution
 
-The {bpref "finite-backend-substitution"}[finite result] covers a modeled client. Compare deployed alternatives under identical failures including lost replies after effects. Replace notification hints with authoritative reads and receipts fixed. Require progress even without hints.
+The {bpref "finite-backend-substitution"}[finite result] covers a modeled client. The {ref "check-notification-providers"}[notification journal fixture] exercises both sender and inbox substitutions under lost replies and restart. It reconciles without hints and accepts fresh work. Deployed alternatives must keep authoritative reads and receipts fixed when changing hints, and require progress without them.
 
 The native admission controller takes a proposal journal through its interface. A paired adapter fixture checks a lost grant reply, recovery of the original grant, and a changed dispatch descriptor on both backends. The {ref "check-native-publication-providers"}[paired browser fixture] exercises planned admission through receiving-store publication with evidenced completion. Test writer replacement separately and admit a fresh run through the original ingress after recovery.
 

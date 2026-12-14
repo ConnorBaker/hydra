@@ -157,6 +157,15 @@ A second pair lets the first sender acknowledgement commit, loses its reply and 
 
 Capability checks reject incomplete generated selections and preserve checked selection across failed destination observation. Publication proof fixtures reject incompatible provenance and mixed destination snapshots.
 
+## Compare durable notification stores
+%%%
+tag := "check-notification-providers"
+%%%
+
+`NotificationProviders.lean` pairs a SQLite sender with a PostgreSQL inbox and a PostgreSQL sender with a SQLite inbox. In each pairing the fixture simulates reply loss after one inbox admission and a different sender acknowledgement. After an immediate PostgreSQL restart, reopen both journals by identity and retry only the sender's remaining occurrence. Check both sender receipts and the inbox's original consumer receipt. Reject a changed destination, payload, receipt or PostgreSQL history identity. Admit a fresh occurrence to the inbox with no hints.
+
+The check uses independently retained histories. Distinct histories can have different receipts, and a copy can preserve an identity while rolling back its contents. The deployment must fence stale copies and preserve the observed prefix.
+
 # Verify inputs and resume a gated evaluation
 
 * Verified transfer. Pinned Nix copies a signed closure into an empty store. Another destination has the same selected path and root NAR but different dependency bytes. Copy may preserve those bytes. Checking exact origin identities rejects that closure.
