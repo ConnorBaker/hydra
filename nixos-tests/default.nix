@@ -75,6 +75,7 @@ let
       paired ? false,
       highs ? false,
       producerRecovery ? false,
+      compareWake ? false,
       niks3 ? null,
       live ? false,
     }:
@@ -88,6 +89,7 @@ let
         paired
         highs
         producerRecovery
+        compareWake
         niks3
         live
         ;
@@ -122,6 +124,20 @@ let
       iets = ietsFor system;
       nix-eval-jobs = nixEvalJobsFor system;
     };
+
+  stockNixDistribution =
+    compareDelivery:
+    forEachSystem (
+      system:
+      import ./stock-nix-distribution.nix {
+        inherit system nixpkgs;
+        web = webFor system;
+        localHydra = localHydraFor system;
+        evaluator = evaluatorWorkerFor system;
+        worker = realizationWorkerFor system;
+        delivery = if compareDelivery then (leanRuntimeFor system).interpreter else null;
+      }
+    );
 
   nativeIngressRecovery =
     nspawn:
@@ -176,16 +192,8 @@ in
     }
   );
 
-  stock-nix-distribution = forEachSystem (
-    system:
-    import ./stock-nix-distribution.nix {
-      inherit system nixpkgs;
-      web = webFor system;
-      localHydra = localHydraFor system;
-      evaluator = evaluatorWorkerFor system;
-      worker = realizationWorkerFor system;
-    }
-  );
+  stock-nix-distribution = stockNixDistribution false;
+  stock-nix-delivery = stockNixDistribution true;
 
   native-ingress-recovery = nativeIngressRecovery false;
   native-ingress-recovery-container = nativeIngressRecovery true;
@@ -245,6 +253,11 @@ in
   scheduled-jobset-comparison-live.x86_64-linux = scheduledJobset {
     paired = true;
     live = true;
+  };
+  scheduled-jobset-comparison-wake.x86_64-linux = scheduledJobset {
+    paired = true;
+    live = true;
+    compareWake = true;
   };
   scheduled-jobset-comparison-shared-slot.x86_64-linux = scheduledJobset {
     paired = true;

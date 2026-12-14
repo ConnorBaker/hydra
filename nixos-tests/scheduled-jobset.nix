@@ -16,6 +16,7 @@
   paired ? false,
   highs ? false,
   producerRecovery ? false,
+  compareWake ? false,
   live ? false,
   nix-eval-jobs ? null,
   niks3 ? null,
@@ -28,6 +29,7 @@ assert niks3 == null || (paired && !live);
 assert !producerRecovery || (paired && !sharedSlot && !live && !highs && niks3 == null);
 assert !highs || (paired && !sharedSlot && !live && niks3 == null);
 assert !live || (paired && !sharedSlot);
+assert !compareWake || live;
 assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -238,7 +240,8 @@ in
     + lib.optionalString highs "-highs"
     + lib.optionalString producerRecovery "-producer-recovery"
     + lib.optionalString (niks3 != null) "-niks3"
-    + lib.optionalString live "-live"
+    + lib.optionalString (live && !compareWake) "-live"
+    + lib.optionalString compareWake "-wake"
     + lib.optionalString sharedSlot "-shared-slot";
   nodes = {
     inherit controller producer;
@@ -335,6 +338,7 @@ in
             ''
               producer_recovery = ${if producerRecovery then "True" else "False"}
               compare_planners = ${if highs then "True" else "False"}
+              compare_wake = ${if compareWake then "True" else "False"}
               live = ${if live then "True" else "False"}
               staging = PairedInput(inputcache, inputreplica)
               snapshots = staging.snapshots

@@ -8,7 +8,7 @@ def check_replay(machine, post, url, invocation):
     return page
 
 
-def submit_and_restart(machine, producer, post, url, detail, invocation, token):
+def submit_and_restart(machine, producer, post, url, detail, invocation, token, *, replay=True):
     if invocation == 1:
         records = "SELECT invocation,CAST(trigger AS TEXT),hex(scope),hex(submission),hex(binding) FROM hydra_jobset_runs"
         send = r"""
@@ -62,9 +62,15 @@ with socket.create_server(("127.0.0.1", 0)) as listener:
         current = machine.succeed(instance).strip()
         assert previous and current and previous != current
         machine.wait_until_succeeds(detail, timeout=timeout)
-        assert json.loads(machine.succeed(detail))["latest"]["id"] == invocation
+        latest = json.loads(machine.succeed(detail))["latest"]
+        assert latest["id"] == invocation
         assert read(machine, registry, records) == original
-        check_replay(machine, post, url, invocation)
+        if replay:
+            check_replay(machine, post, url, invocation)
+        else:
+            assert latest["status"] == "pending" and not latest["builds"], latest
+            assert read(machine, ledger, "SELECT count(*) FROM hydra_resource_reserved_grants") == "0"
+            machine.succeed(f"test ! -s {state}/builds")
         assert read(machine, registry, records) == original and not launches(producer)
     else:
         for _ in range(2):
@@ -93,6 +99,34 @@ def replay_snapshot(machine, producer):
     }
 
 
+def run_url(machine, url, run):
+    binding = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
+                   f"WHERE invocation={run['id']}")
+    return f"{url}/run/{json.loads(binding)['producer']['historyEpoch']}/{run['id']}"
+
+
+def check_run_links(machine, url, original, fresh):
+    first = run_url(machine, url, original)
+    latest = run_url(machine, url, fresh)
+    curl = [tools["curl"], "-sS", "--max-time", "10", "-H", "Accept: application/json"]
+    for link, expected in ((first, original), (latest, fresh)):
+        # A historical lookup may start a fresh accounting check even with both worker replies.
+        command = shlex.join(curl + ["-f", link])
+        deadline = time.monotonic() + timeout.total_seconds()
+        while True:
+            page = machine.succeed(command)
+            observed = json.loads(page)
+            assert observed["id"] == expected["id"], observed
+            if observed["status"] != "pending" and page.count(worker_message) == len(selections):
+                break
+            assert time.monotonic() < deadline, observed
+            time.sleep(0.2)
+        assert observed == expected, observed
+    # The newer epoch cannot select the original run, even though both runs exist.
+    crossed = latest.rsplit("/", 1)[0] + f"/{original['id']}"
+    assert machine.succeed(shlex.join(curl + ["-o", "/dev/null", "-w", "%{http_code}", crossed])) == "404"
+
+
 def replay_original(machine, producer, first, second):
     post, url, detail, original, before = first
     fresh_post, fresh_url, fresh_detail, fresh, after = second
@@ -110,6 +144,8 @@ def replay_original(machine, producer, first, second):
         machine.succeed(scheduler(command), timeout=timeout)
     observed = json.loads(result_page(machine, detail))
     assert observed["latest"] == fresh and observed["source"] == fresh["source"]
+    if compare_wake:
+        check_run_links(machine, url, original, fresh)
     assert replay_snapshot(machine, producer) == after
 
 

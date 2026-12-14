@@ -62,6 +62,7 @@ def prepare(machine, producer, provider, address):
         } for rev in revisions for selection in selections]},
         "realizationWorkers": workers,
         **({"interval": interval} if live else {}),
+        **({"wakeOnRegistrationChange": machine is alternatecontroller} if compare_wake else {}),
     })
     configure_worker(machine, f"http://{address}:{tools['cachePort']}", tools["buildNix"], protect_output=True)
     return config | {"prelaunchAuthority": authority}, route
@@ -501,7 +502,7 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     ])
     start = None
     if live:
-        start = submit_live(machine, producer, post, url, revision, invocation)
+        start = submit_live(machine, producer, post, url, revision, invocation, detail, field[1])
     else:
         submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
     enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
@@ -555,6 +556,8 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     page = result_page(machine, shlex.join(curl + ["-H", "Accept: text/html"]))
     assert f"<h3>Run {invocation}</h3>" in page
     check_html(page, facts, realized, result_route)
+    if compare_wake:
+        assert f'href="{run_url(machine, url, final)}"' in page, page
     stored = replay_snapshot(machine, producer)
     assert machine.succeed(post) == f"303 {url}"
     for command in ("reconcile", "execute-evaluations", "execute-realizations"):
@@ -589,6 +592,8 @@ def finish_receiver(machine, destination, client, deliveries, provider):
 
 
 alternate_case = "iets-highs" if compare_planners else "nix-eval-jobs"
+if compare_wake:
+    alternate_case = "iets-wake"
 results = {}
 pending_delivery = None
 for host, remote, destination, name, address, client in (
@@ -596,7 +601,7 @@ for host, remote, destination, name, address, client in (
     (alternatecontroller, alternateproducer, alternatereceiver, alternate_case,
      tools["alternateProducer"], tools["alternateController"]),
 ):
-    provider = "iets" if compare_planners else name
+    provider = "iets" if compare_planners or compare_wake else name
     with subtest(f"Provision separate {name} evaluator and controller stores"):
         settings = prepare(host, remote, provider, address)
     first = None

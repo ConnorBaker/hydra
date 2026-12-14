@@ -7,19 +7,25 @@ drivers = ("reconcile", "execute-evaluations", "execute-realizations")
 interval = 50  # milliseconds between completed sweeps
 
 
-def submit_live(machine, producer, post, url, revision, invocation):
+def submit_live(machine, producer, post, url, revision, invocation, detail, token):
     # The replica is online before submission. No wrapper waits for the driver.
     staging.cold(machine, revision)
     staging.after_grant(producer, revision)
     inventory(machine, f"{state}/before")
+    cut = compare_wake and invocation == 1
     if invocation == 1:
+        # Bootstrap the empty ledger. Only the continuous drivers may recover the pending run.
         machine.succeed(scheduler("reconcile"), timeout=timeout)
+        if cut:
+            start = time.monotonic_ns()
+            submit_and_restart(machine, producer, post, url, detail, invocation, token, replay=False)
         for driver in drivers:
             machine.succeed(shlex.join(["systemd-run", "--unit", f"live-{driver}", tools["scheduler"],
                                         driver, f"{state}/queue.json"]))
             machine.wait_for_unit(f"live-{driver}.service", timeout=timeout)
-    start = time.monotonic_ns()
-    assert machine.succeed(post) == f"303 {url}"
+    if not cut:
+        start = time.monotonic_ns()
+        assert machine.succeed(post) == f"303 {url}"
     return start
 
 

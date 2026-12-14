@@ -5,19 +5,21 @@
   localHydra,
   evaluator,
   worker,
+  delivery ? null,
 }:
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
-  name = "hydra-stock-nix-distribution";
+  name = if delivery == null then "hydra-stock-nix-distribution" else "hydra-stock-nix-delivery";
   state = "/var/lib/${name}";
   database = "hydra_stock_distribution";
   cacheKeyName = "hydra-stock-distribution-fixture";
   evaluatorPort = 25060;
   workerPort = 25070;
   cachePort = 25080;
+  relayPort = 25081;
   pgService = pkgs.writeText "hydra-stock-distribution.pg_service.conf" ''
     [${database}]
     host=controller
@@ -122,7 +124,8 @@ in
       networking.firewall.allowedTCPPorts = [
         workerPort
         cachePort
-      ];
+      ]
+      ++ lib.optional (delivery != null) relayPort;
       systemd.services.hydra-stock-cache = cacheService;
       systemd.services.hydra-stock-worker = {
         after = [ "nix-daemon.socket" ];
@@ -300,5 +303,37 @@ in
         controller.succeed(shlex.join(copy + ["--option", "extra-trusted-public-keys", public_key]))
         assert store_invalid(controller, output) == set()
         assert controller.succeed(shlex.join(["cat", output])) == "stock HTTP cache dependency\n"
+  ''
+  + lib.optionalString (delivery != null) ''
+    # These tools belong only to the test. Neither application closure nor
+    # the worker's production listeners gain a direct daemon transport.
+    def transfer(*args):
+        return shlex.join([
+            "${lib.getExe pkgs.python3}", "${./stock-nix-delivery.py}", state, nix, nix_store,
+            "${delivery}/bin/hydra-lean", "${../lean-tests/NamedDelivery.lean}", output, *args,
+        ])
+
+    with subtest("the same worker output is held across both interrupted deliveries"):
+        receipt = json.loads(worker.succeed(transfer("publish"), timeout=timeout))
+        protected_file(controller, "delivery.json", receipt | {"key": public_key, "cache": cache})
+
+        for phase in ("untrusted", "cut", "retry"):
+            unit = f"direct-{phase}"
+            worker.succeed(f"systemd-run --unit={unit} --property=RuntimeMaxSec=120 " +
+                           transfer("push", phase, "${toString relayPort}"))
+            try:
+                worker.wait_until_succeeds(f"test -f {state}/{phase}.ready", timeout=timeout)
+                print(controller.succeed(transfer("direct", phase, "${toString relayPort}"), timeout=timeout))
+                worker.wait_until_succeeds(f"test -f {state}/{phase}.done", timeout=timeout)
+            finally:
+                print(worker.succeed(f"journalctl -u {unit} --no-pager"))
+
+        for phase in ("untrusted", "cut", "retry"):
+            print(controller.succeed(transfer("http", phase), timeout=timeout))
+            worker.succeed(transfer("held"))
+
+    with subtest("both independent receipts remain usable without the worker"):
+        worker.shutdown()
+        print(controller.succeed(transfer("offline"), timeout=timedelta(seconds=240)))
   '';
 }

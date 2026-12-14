@@ -286,6 +286,7 @@
           jobset-gateway = hydraJobs.nixosTests.jobset-gateway.${system};
           local-hydra = hydraJobs.nixosTests.local-hydra.${system};
           stock-nix-distribution = hydraJobs.nixosTests.stock-nix-distribution.${system};
+          stock-nix-delivery = hydraJobs.nixosTests.stock-nix-delivery.${system};
           envoy-ingress-recovery = hydraJobs.nixosTests.envoy-ingress-recovery.${system};
           helm-chart = packages.${system}.hydra-helm-examples;
           kubernetes-ingress-recovery = hydraJobs.nixosTests.kubernetes-ingress-recovery.${system};
@@ -347,6 +348,7 @@
             hydraJobs.nixosTests.scheduled-jobset-comparison-highs.${system};
           scheduled-jobset-comparison-producer-recovery =
             hydraJobs.nixosTests.scheduled-jobset-comparison-producer-recovery.${system};
+          scheduled-jobset-comparison-wake = hydraJobs.nixosTests.scheduled-jobset-comparison-wake.${system};
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
           import ./packaging/lean/checks.nix {
