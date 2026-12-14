@@ -74,6 +74,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWebLaws.Jobsets.NativeAttribution.Caller
+import HydraWebLaws.Jobsets.NativeAttribution.Recovery
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -895,6 +896,14 @@ A different descriptor can have the same claimant and assignment. A successful r
 On a direct dynamic gateway, assume the registry serves the protected history for the trigger’s exact scope. A registered trigger and a historical reply for its invocation then identify the original run receipt. At a build position advertising a publication and path, the reader uses the corresponding attempt-filtered inventory row. If that inventory reflects a registration history containing the same attempt, segmented name and output, the row carries the registered intent and key.
 
 For a committed worker call on that key, the two completion projections and receipt round trip tie the gateway’s grant lookup, successful bytes and receiving capture to the worker’s exact dispatch. The artifact and path agree even when another job produces identical bytes. Request order, configured selection coverage and physical launch require separate correspondence.
+:::
+
+:::theorem "native-caller-replay" (parent := "jobset-web-implementation") (uses := "native-caller-commit, recovered-evidenced-session, worker-native-completion") (lean := "Hydra.Web.Jobsets.NativeAttribution.RetryProjection, Hydra.Web.Jobsets.NativeAttribution.recovered_completion, Hydra.Web.Jobsets.NativeAttribution.ReplayDisplay, Hydra.Web.Jobsets.NativeAttribution.advertised_replay, Hydra.Web.Jobsets.NativeAttribution.caller_replay, Hydra.Web.Jobsets.NativeAttribution.stale_replay")
+Keep the registration and indexed build conditions of {bpref "native-caller-commit"}[the caller’s historical read]. Fix a protected completed session for the exact dispatch. Place the retry’s initial read and the gateway’s terminal read at or after that decision. Neither read has to precede the other.
+
+A positive retry then returns `alreadyCommitted` using the stored receipt alone. The handler checks its encoding and the echoed evidence. The gateway’s advertised path, successful bytes, original grant lookup and captured root agree with that receipt. The argument requires no live worker observation or new launch. A retry that read pending before a concurrent commit falls outside this case.
+
+*Counterexample.* If the decision authority accepts arbitrary bytes, a successor assignment can commit the previous assignment’s receipt. The original handle still gets `alreadyCommitted` from the terminal reader even though its guard would return `stale`. This example does not establish gateway publication. The winning assignment changed.
 :::
 
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
