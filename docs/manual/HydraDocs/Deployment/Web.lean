@@ -395,7 +395,7 @@ tag := "two-host-deployment"
 
 The walk-through in `examples/two-hosts/README.md` uses two Linux hosts on a trusted private network. On each machine, run `nix build .#hydra-init-two-hosts --out-link _out/two-host-tools`. The initializer writes each role’s configuration once. Keep both state directories for restart.
 
-Use `examples/nixos-fleet/README.md` to manage these roles with NixOS and systemd. The `nixos-fleet` check provisions two VMs, submits remote work, restarts the services with the original identities, then replays the first trigger and submits fresh work. One SQLite writer coordinates this example. Output stays in the worker store subject to garbage collection.
+Use `examples/nixos-fleet/README.md` to manage these roles with NixOS and systemd. The `nixos-fleet` check provisions two VMs, submits remote work, restarts the services with the original identities, then replays the first trigger and submits fresh work. One controller hosts the scheduling ledger. The worker keeps its evaluation journal and outputs locally. Garbage collection can remove the outputs.
 
 :::table +header
 * * Order
