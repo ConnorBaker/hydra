@@ -1,6 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.Publication
+public import HydraWeb.Jobsets.PublicationPaths
 import HydraDelivery.PublicationDispatch
 
 /-! Joint publication reads for the reserved SQLite gateway. The trigger
@@ -19,33 +20,6 @@ public def directStatus (history : Hydra.Completion.Observation) (active : Bool)
   | .terminal .succeeded => .succeeded
   | .terminal _ => .failed
   | _ => if active then .running else .pending
-
-namespace PublicationReads
-
-/-- Check each displayed realization path for this job against the same
-terminal bundle. A missing path or a reported path alone cannot pass. -/
-public def matchesBundle (name : List String) (job : Iets.Job)
-    (terminal : String → Option String) (builds : Array Build) : Bool :=
-  (builds.toList.filter (·.selection.name == name)).all fun b =>
-    b.derivationPath == job.drvPath &&
-    b.outputPath == terminal b.selection.output &&
-    b.outputPath.any (OutputPath.agrees job.outputs b.selection.output)
-
-/-- Each row uses the cited derivation and a single declaration of its
-output. A known literal path must agree with the realized path. -/
-public theorem matchesBundle_iff (name : List String) (job : Iets.Job)
-    (terminal : String → Option String) (builds : Array Build) :
-    matchesBundle name job terminal builds = true ↔
-      ∀ b ∈ builds.toList.filter (·.selection.name == name),
-        b.derivationPath = job.drvPath ∧ b.outputPath = terminal b.selection.output ∧
-        ∃ path expected, b.outputPath = some path ∧
-          (job.outputs.filter (·.1 == b.selection.output)).toList.map Prod.snd = [expected] ∧
-          ∀ literal ∈ expected, literal = path := by
-  rw [matchesBundle, List.all_eq_true]
-  refine forall_congr' fun b => forall_congr' fun _ => ?_
-  cases b.outputPath <;> simp [OutputPath.agrees_iff, and_assoc]
-
-end PublicationReads
 
 namespace Publication
 

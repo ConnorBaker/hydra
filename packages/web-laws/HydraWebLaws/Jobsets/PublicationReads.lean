@@ -1,12 +1,12 @@
 module
 
 public import HydraWeb.Jobsets.Verdict
-public import HydraWeb.Jobsets.SelectedPublication
+public import HydraWeb.Jobsets.PublicationPaths
 public import HydraNixReportApi.Report
 public import HydraExecutionLaws.JobPublication.Reads
 public import HydraStoreLaws.PublicationRefinement.Joint
 import all HydraWeb.Jobsets.Verdict
-import all HydraWeb.Jobsets.SelectedPublication
+import all HydraWeb.Jobsets.PublicationPaths
 
 /-! A separate evidence check for one job in a successful durable display.
 Use the original registration, a single terminal Nix bundle, and a joint
