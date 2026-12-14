@@ -303,6 +303,7 @@ htmlSplit := .never
 
 An unreachable writer requires {bpref "partition-promotion-cut"}[independent fencing and a recoverable protected prefix]. Mutable names also require a {bpref "destination-publication-authority"}[destination fence].
 
+* *Route authority test.* The standalone PostgreSQL fixture stops the route primary after its standby has replayed the published route. Promotion and an endpoint change preserve the service name and recover the exact receipt. Exclusive admission and verification of the final prefix are deployment obligations.
 * Keep a cached client and remote execution active during promotion. Reject new authorizations under the closed epoch. Account for delayed replies to earlier authorizations.
 * Lose each authority, worker, source store and route separately before combining failures. Recover outstanding operations and serve fresh work through stable ingress without manual rerouting.
 
