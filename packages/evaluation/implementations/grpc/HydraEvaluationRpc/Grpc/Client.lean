@@ -1,6 +1,6 @@
 import HydraTransport.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint
-import HydraEvaluationRpc.Grpc.ReportRanges.Reader
+import HydraEvaluation.ReportRanges.Reader
 import HydraEvaluationApi.Journal
 import HydraEvaluation.JournalAuthority.Wire
 import HydraEvaluationRpc.Grpc.Generated

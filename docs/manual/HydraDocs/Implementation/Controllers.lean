@@ -1,7 +1,7 @@
 import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.ShardAllocation
-import HydraWorkerLaws.NamedObservation.Replay
+import HydraWorkerRpcLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core

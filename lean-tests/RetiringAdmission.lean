@@ -1,6 +1,6 @@
 import HydraAdmission.RetiringAdmission
 import HydraCompletionSQLite.Reserved.Retirement
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 
 open Hydra.Completion
 open Hydra.ProposalRetirement (Call Ledger)

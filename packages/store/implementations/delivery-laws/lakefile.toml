@@ -1,0 +1,37 @@
+defaultTargets = [ "HydraDeliveryLaws" ]
+name           = "hydra-lib-delivery-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../../completion/api"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../delivery"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../protocol/sessions"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-store-laws"
+path = "../../laws"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryLaws.+" ]
+name  = "HydraDeliveryLaws"

@@ -13,7 +13,7 @@ import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraAdmission.Recoverable
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraAuthority.CompletionJournal
 import VersoBlueprint

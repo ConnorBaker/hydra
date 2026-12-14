@@ -1,0 +1,38 @@
+defaultTargets = [ "HydraEvaluationRpcLaws" ]
+name           = "hydra-lib-evaluation-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover-community/batteries"
+name = "batteries"
+rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
+
+[[require]]
+name = "hydra-lib-admission-rpc"
+path = "../../../admission/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-authority"
+path = "../../../execution/authority"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-evaluation-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shard-grpc"
+path = "../shard-grpc"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationRpcLaws.+" ]
+name  = "HydraEvaluationRpcLaws"

@@ -234,7 +234,7 @@ private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit
   checkSplice journal.reader false
   checkSplice journal.reader true
 
-open Grpc.ReportRanges in
+open ReportRanges in
 private def checkProgress : IO Unit := do
   let r : Request := ⟨some "bound", attempt, 1, 2⟩
   let start := Session.start r

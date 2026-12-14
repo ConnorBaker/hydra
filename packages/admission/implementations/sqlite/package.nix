@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "SQLite reservation and launch journals for shared realization";
+  meta.description = "SQLite grant proposals and shared realization journals";
 }

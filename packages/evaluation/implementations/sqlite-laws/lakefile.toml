@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraEvaluationSQLiteLaws" ]
+name           = "hydra-lib-evaluation-sqlite-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../runtime"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite"
+path = "../sqlite"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationSQLiteLaws.+" ]
+name  = "HydraEvaluationSQLiteLaws"

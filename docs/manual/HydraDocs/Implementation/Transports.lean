@@ -1,4 +1,4 @@
-import HydraWorkerLaws.Grpc.Routes
+import HydraWorkerRpcLaws.Grpc.Routes
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraPlacementRpc.Grpc
 import HydraTransport.Grpc.Reply

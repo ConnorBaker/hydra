@@ -10,16 +10,6 @@ name = "batteries"
 rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
 
 [[require]]
-git  = "https://github.com/leanprover/cslib.git"
-name = "cslib"
-rev  = "9e39574834fb71045320561c54dd2408e95edda8"
-
-[[require]]
-git  = "https://github.com/leanprover-community/mathlib4.git"
-name = "mathlib"
-rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
-
-[[require]]
 name = "hydra-lib-admission"
 path = "../../admission/core"
 
@@ -30,6 +20,10 @@ path = "../../execution/authority"
 [[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
+
+[[require]]
+name = "hydra-lib-delivery-laws"
+path = "../../store/implementations/delivery-laws"
 
 [[require]]
 name = "hydra-lib-direct"
@@ -54,6 +48,10 @@ path = "../../foundation"
 [[require]]
 name = "hydra-lib-jobset-api"
 path = "../../jobset/api"
+
+[[require]]
+name = "hydra-lib-jobset-laws"
+path = "../../jobset/laws"
 
 [[require]]
 name = "hydra-lib-nix-report-api"

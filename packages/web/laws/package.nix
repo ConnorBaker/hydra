@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Gateway protocol, HTTP observation and recovery laws";
+  meta.description = "Gateway conformance, HTTP observation and recovery laws";
 }

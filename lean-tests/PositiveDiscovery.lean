@@ -1,6 +1,6 @@
 import HydraAuthority.RealizationRegistration
 import HydraQueueSQLite.NamedEvaluationMaterialization
-import HydraEvaluationRpc.Grpc.ReportRanges.Reader
+import HydraEvaluation.ReportRanges.Reader
 import HydraRegistryLaws.PositiveDiscovery
 
 open Hydra.Controller.PositiveDiscovery
@@ -44,7 +44,7 @@ private def require (condition : Bool) (message : String) : IO Unit :=
 private def document (root outputBasename : String) : IO DerivationJson.Document :=
   IO.ofExcept ((DerivationJson.parse (graph root outputBasename)).mapError (IO.userError ∘ reprStr))
 
-open Hydra.Evaluator.Grpc.ReportRanges (Request Fragment pull)
+open Hydra.Evaluator.ReportRanges (Request Fragment pull)
 open Hydra.Controller.NamedEvaluationMaterialization (Rule selectedOutputs)
 open Hydra.Controller.ReportMaterialization.Core (notify)
 

@@ -229,8 +229,27 @@ def check_component_imports(graph, roots, libraries):
         if path.startswith(f"{libraries['hydra-lib-nix']}/") and row["module"] != "HydraNix.Iets.Report"
     )
     boundaries = {
+        "hydra-lib-jobset-laws": (
+            "hydra-lib-direct", "hydra-lib-web", "hydra-lib-web-local", "hydra-lib-web-laws",
+            "hydra-lib-transport",
+        ),
+        "HydraEvaluation.ReportRanges*": (
+            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,
+        ),
+        "HydraEvaluationLaws.ReportRanges*": (
+            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,
+        ),
+        "hydra-lib-evaluation-rpc-laws": ("hydra-lib-evaluation-sqlite", "hydra-lib-sql-sqlite"),
+        "hydra-lib-evaluation-sqlite-laws": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
-        "hydra-lib-worker-laws": ("hydra-lib-worker-filesystem",),
+        "hydra-lib-store-laws": ("hydra-lib-delivery", "hydra-lib-delivery-laws", "hydra-lib-nix-execution"),
+        "hydra-lib-delivery": ("hydra-lib-store-laws", "hydra-lib-delivery-laws"),
+        "hydra-lib-worker-laws": (
+            "hydra-lib-worker-filesystem", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
+            "hydra-lib-worker-rpc-laws", "hydra-lib-transport",
+        ),
+        "hydra-lib-worker-rpc": ("hydra-lib-worker-rpc-laws",),
+        "hydra-lib-worker-server": ("hydra-lib-worker-rpc-laws",),
         "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
         "hydra-lib-sql": (
             "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
@@ -390,7 +409,7 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-admission": (
             "hydra-lib-admission-postgres", "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
             "hydra-lib-admission-sqlite", "hydra-lib-worker-recovery-sqlite",
-            "hydra-lib-sql-postgres", *registry_storage,
+            *sql, *registry_storage,
         ),
         "hydra-lib-directory-api": (
             "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql, "hydra-lib-worker-rpc",
@@ -579,7 +598,7 @@ def check_direct(state, graph, root, opts):
         "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
         "HydraEvaluationApi.Remote", "HydraEvaluationApi.Capture",
         "HydraPlacementRpc.Grpc", "HydraPlacementHighs.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
-        "HydraStore.PublicationEvidence", "HydraWebLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
+        "HydraStore.PublicationEvidence", "HydraJobsetLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
         "HydraStoreApi.Availability", "HydraPlacement.Placement", "HydraPlacement.Snapshot",
     }
     unknown = forbidden.difference(row["module"] for row in graph.values())

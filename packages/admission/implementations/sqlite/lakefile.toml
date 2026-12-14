@@ -13,8 +13,16 @@ name = "hydra-lib-completion-api"
 path = "../../../completion/api"
 
 [[require]]
+name = "hydra-lib-completion-sql"
+path = "../../../completion/implementations/sql"
+
+[[require]]
 name = "hydra-lib-completion-sqlite"
 path = "../../../completion/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"

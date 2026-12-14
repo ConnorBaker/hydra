@@ -100,6 +100,10 @@ name = "hydra-lib-delivery"
 path = "packages/store/delivery"
 
 [[require]]
+name = "hydra-lib-delivery-laws"
+path = "packages/store/implementations/delivery-laws"
+
+[[require]]
 name = "hydra-lib-direct"
 path = "packages/jobset/direct"
 
@@ -152,6 +156,10 @@ name = "hydra-lib-evaluation-rpc"
 path = "packages/evaluation/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-evaluation-rpc-laws"
+path = "packages/evaluation/implementations/grpc-laws"
+
+[[require]]
 name = "hydra-lib-evaluation-shard-grpc"
 path = "packages/evaluation/implementations/shard-grpc"
 
@@ -162,6 +170,10 @@ path = "packages/evaluation/shards"
 [[require]]
 name = "hydra-lib-evaluation-sqlite"
 path = "packages/evaluation/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite-laws"
+path = "packages/evaluation/implementations/sqlite-laws"
 
 [[require]]
 name = "hydra-lib-execution-laws"
@@ -182,6 +194,10 @@ path = "packages/evaluation/ingestion"
 [[require]]
 name = "hydra-lib-jobset-api"
 path = "packages/jobset/api"
+
+[[require]]
+name = "hydra-lib-jobset-laws"
+path = "packages/jobset/laws"
 
 [[require]]
 name = "hydra-lib-managed-build"
@@ -398,6 +414,10 @@ path = "packages/worker/implementations/recovery/sqlite"
 [[require]]
 name = "hydra-lib-worker-rpc"
 path = "packages/worker/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-rpc-laws"
+path = "packages/worker/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-worker-server"

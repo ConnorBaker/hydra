@@ -182,6 +182,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The gRPC adapters for admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * `packages/evaluation/implementations/sqlite/` owns SQLite journal storage, launch decisions and publication repair. The gateway's retained Iets reader imports the input artifact and launch binding types. It can reconstruct a past run without importing the evaluator's launch procedure. Direct local jobsets can still launch Iets through their separate controller.
 * `packages/registry/core` owns allocation and the recovery sweep. In `implementations/storage/`, `common` owns the registry row formats. The `sqlite` and `postgres` leaves own schema, queries and transactions. Shared row decoding can reject malformed provider output.
+* `packages/jobset/laws` proves the gateway caller traces and handler outcomes using only the jobset API among Hydra libraries. `packages/web/laws` applies these results to HTTP and checks gateway compositions.
 * `packages/registry/implementations/sqlite-loopback` owns the attached route for listeners that share a canonical path and one writable SQLite history. Supporting proofs live in `registry/laws` for the registry behavior, `registry/implementations/storage/laws` for SQL inventory reads, `registry/implementations/grpc-laws` for gRPC calls and `web/laws` for the gateway composition and loopback route.
 * `packages/sql/core/` supplies shared batch execution, byte encoding and bounded identifiers. It depends on foundation. The SQLite and PostgreSQL clients live under `packages/sql/implementations/`. Under `packages/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `completion/promotion`. The route model and decoded resolution laws live in `completion/laws`. The `postgres-laws` package connects the PostgreSQL client to those laws.
 * PostgreSQL registry, admission and discovery adapters import `HydraSqlPostgres.Transaction` and use a fixed client configuration for each transaction. Routed completion resolves the writer and holds the promotion gate through the transaction.
@@ -191,7 +192,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
 * The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
-* `admission/implementations/postgres` owns the PostgreSQL proposal journal. `admission/core` owns the proposal types, admission decision and SQLite-backed admission procedures.
+* `admission/core` owns admission decisions and the grant proposal journal interface. Under `admission/implementations/`, `postgres` and `sqlite` implement that journal. The SQLite package also opens shared realization pools.
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
 
@@ -280,7 +281,7 @@ Build the {bpref "direct-jobset-profile"}[direct gateway] alone with `nix build 
 * * `HydraPlacementApi.Snapshot.Basic` for indexed planning and validation
   * `HydraPlacement.Snapshot` for the reference model and the {bpref "snapshot-planner-equivalence"}[planner] and {bpref "snapshot-validation-equivalence"}[validator] proofs
 * * `HydraJobsetApi.Protocol.JobsetGateway.Core` for checked replies
-  * `HydraWebLaws.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
+  * `HydraJobsetLaws.Protocol.JobsetGateway.Handler` for {bpref "jobset-gateway-substitution"}[caller trace proofs]
 :::
 
 The direct pool defaults to `planFast` and checks proposals with `validateFast`. In proofs relating them to the reference operations, rewrite with `Snapshot.plan_eq_fast` and `Snapshot.validate_eq_fast` where `rfl` no longer suffices.

@@ -1,0 +1,258 @@
+import Batteries.Lean.LawfulMonad
+import Batteries.Tactic.OpenPrivate
+import Init.Internal.Order.While
+import HydraFoundation.EST
+import HydraEvaluationRpc.Grpc.Client
+import HydraEvaluationLaws.ReportRanges.Poll
+
+/-! The native page reader retries the same offset at smaller limits.
+A chain of observed resource refusals down to one report selects the range
+pull. Its successful result feeds the actual reader at the original
+limit. The two IO observations share the deadline and intermediate state.
+Handler attribution and durable storage still require independent evidence. -/
+
+namespace Hydra.Evaluator.Grpc.Fallback
+
+open ReportRanges (World Returns)
+open PageWire
+open private readPageWith readChunk callRead readRanges readOrThrow
+  PageWire.validateLimit PageWire.encodeRequest from HydraEvaluationRpc.Grpc.Client
+open private JournalAuthority.Reader.mk JournalAuthority.Box.get_wrap from HydraEvaluation.JournalAuthority
+
+variable {endpoint : Endpoint} {deadline start limit : Nat} {attempt : Journal.Attempt}
+    {authority : Option JournalAuthority.Id} {s t u v : World}
+
+/-- An observed RESOURCE_EXHAUSTED status for one page request. -/
+def Refused (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Journal.Attempt) (start limit : Nat) (s t : World) : Prop :=
+  ∃ status : _root_.Grpc.Status, status.code == .resourceExhausted ∧
+    Returns (callRead endpoint deadline .page authority (PageWire.encodeRequest attempt start limit))
+      s (.error (.status status)) t
+
+/-- Page requests halve the limit until a single report is refused. -/
+inductive Exhausted (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Journal.Attempt) (start : Nat) : Nat → World → World → Prop where
+  | one {s t : World} (last : Refused endpoint deadline authority attempt start 1 s t) :
+    Exhausted endpoint deadline authority attempt start 1 s t
+  | halve {n : Nat} {s t u : World} (many : 1 < n)
+      (refused : Refused endpoint deadline authority attempt start n s t)
+      (next : Exhausted endpoint deadline authority attempt start (n / 2) t u) :
+    Exhausted endpoint deadline authority attempt start n s u
+
+private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (ForInStep β)}
+    (init : Nat → β) (done : β)
+    (trace : Exhausted endpoint deadline authority attempt start limit s u)
+    (step : ∀ n a b, 1 < n → Refused endpoint deadline authority attempt start n a b →
+      body () (init n) a = .ok (.yield (init (n / 2))) b)
+    (last : ∀ a, Refused endpoint deadline authority attempt start 1 a u →
+      body () (init 1) a = .ok (.done done) v) :
+    Lean.Loop.forIn (m := IO) l (init limit) body s = .ok done v := by
+  induction trace with
+  | one refused =>
+    rw [Lean.Loop.forIn_eq_of_monadTail]
+    exact EST.bind_ok.mpr ⟨_, _, last _ refused, rfl⟩
+  | halve many refused _ ih =>
+    rw [Lean.Loop.forIn_eq_of_monadTail]
+    exact EST.bind_ok.mpr ⟨_, _, step _ _ _ many refused, ih last⟩
+
+variable {reconstructionBytes : Nat} {result : BytesResult} {echo : Option String}
+
+private theorem ioBind {α β : Type} {op : IO α} {k : α → IO β} {a : α} {b : β}
+    (ok : Returns op s a t) (next : Returns (k a) t b u) : (op >>= k) s = .ok b u :=
+  EST.bind_ok.mpr ⟨_, _, ok, next⟩
+
+private theorem recovered (valid : PageWire.validateLimit limit = .ok ())
+    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (trace : Exhausted endpoint deadline authority attempt start limit t u)
+    (pull : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes)
+      u (.ok (echo, result)) v) :
+    Returns (readPageWith endpoint attempt start limit authority reconstructionBytes) s (.ok (echo, result)) v := by
+  unfold Returns readPageWith
+  rw [valid]
+  refine EST.bind_ok.mpr ⟨_, _, budget, ?_⟩
+  refine EST.bind_ok.mpr ⟨_, _, loop (fun n => (none, n)) (some (Except.ok (echo, result)), 1)
+    trace ?_ ?_, rfl⟩
+  · rintro n a b many ⟨status, eq, read⟩
+    refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+    simp only [eq, many, ↓reduceIte]
+    rfl
+  · rintro a ⟨status, eq, read⟩
+    refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+    simp only [eq, ↓reduceIte, lt_self_iff_false]
+    exact ioBind pull rfl
+
+/-- The range client runs on the original route, deadline and byte budget. -/
+def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
+    (attempt : Journal.Attempt) (start : Nat)
+    (read : Nat → IO (Except ReadError ReportRanges.Fragment))
+    (reconstructionBytes : Nat := maxReportBytes) : Prop :=
+  read = fun offset => readChunk endpoint deadline attempt start offset authority reconstructionBytes
+
+/-- The same route, attempt and ordinal, with a full chunk requested. -/
+def request (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt)
+    (start : Nat) : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
+
+/-- Maximum number of range positions per reconstruction, excluding retries. -/
+def fuel (reconstructionBytes : Nat := maxReportBytes) : Nat := rangeFuel reconstructionBytes
+
+/-- The actual reader for the selected authority mode. -/
+def selected (endpoint : Endpoint) (authority : Option JournalAuthority.Id)
+    (reconstructionBytes : Nat := maxReportBytes) : Journal.Reader ByteArray ByteArray ByteArray :=
+  match authority with
+  | none => Grpc.reader endpoint reconstructionBytes
+  | some id => (readerAtAuthority endpoint id reconstructionBytes).reader
+
+variable {read : Nat → IO (Except ReadError ReportRanges.Fragment)}
+
+/-- The actual page reader returns the reconstructed result. For a
+qualified route, acceptance of the echo follows from the pull itself. -/
+theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (trace : Exhausted endpoint deadline authority attempt start limit t u)
+    (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)
+    (pull : Returns (ReportRanges.pull (request authority attempt start) (fuel reconstructionBytes)
+      (retryRange authority read) ReadError.invalidReply)
+      u (.ok (echo, result)) v) :
+    (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
+  obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
+  rw [identity] at pull
+  unfold UsesClient at client
+  subst read
+  have validLimit : PageWire.validateLimit limit = .ok () := by
+    unfold PageWire.validateLimit
+    simp [valid.1, valid.2]
+    rfl
+  have ok := recovered (reconstructionBytes := reconstructionBytes) validLimit budget trace
+    (echo := (request authority attempt start).authority)
+    (v := v) (result := result) pull
+  cases authority with
+  | none =>
+    change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v
+    unfold readOrThrow
+    refine EST.bind_ok.mpr ⟨.ok result, v, ?_, rfl⟩
+    unfold readPage
+    exact EST.bind_ok.mpr ⟨_, _, ok, rfl⟩
+  | some id =>
+    dsimp only [selected, readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
+      JournalAuthority.Reader.mk]
+    rw [JournalAuthority.Box.get_wrap]
+    have checked : ∃ receipt, JournalAuthority.Wire.checked id id.val result = .ok receipt := by
+      simp [JournalAuthority.Wire.checked]
+      exact ⟨_, rfl⟩
+    obtain ⟨receipt, eq⟩ := checked
+    have accepted : readPageAtAuthority endpoint id attempt start limit reconstructionBytes s =
+        .ok (.ok receipt) v := by
+      unfold readPageAtAuthority
+      refine EST.bind_ok.mpr ⟨_, _, ok, ?_⟩
+      dsimp only [request, Option.map]
+      rw [eq]
+      rfl
+    have returned : readOrThrow (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s =
+        .ok receipt v := by
+      unfold readOrThrow
+      exact EST.bind_ok.mpr ⟨_, _, accepted, rfl⟩
+    exact EST.bind_ok.mpr ⟨_, _, returned, by rw [(JournalAuthority.Wire.checked_value eq).2]; rfl⟩
+
+open ReportRanges.History
+open Remote.PageHistory (Snapshot Applied)
+
+/-- The first unavailable response on a qualified suffix leaves exactly
+one read at the same offset, including when the second call fails. -/
+theorem retry_unavailable {id : JournalAuthority.Id} {offset : Nat}
+    {status : _root_.Grpc.Status} (suffix : 0 < offset)
+    (unavailable : status.code == .unavailable)
+    (first : Returns (read offset) s (.error (.status status)) t) :
+    retryRange (some id) read offset s = read offset t := by
+  unfold retryRange
+  refine (EST.bind_of_ok _ first).trans ?_
+  simp [suffix, unavailable]
+
+/-- Return the original observation unchanged on a legacy read, at byte
+zero, or after any result other than an unavailable status. -/
+theorem retry_other {offset : Nat} {reply : Except ReadError ReportRanges.Fragment}
+    (first : Returns (read offset) s reply t)
+    (stop : authority = none ∨ offset = 0 ∨
+      ∀ status : _root_.Grpc.Status, reply = .error (.status status) → (status.code == .unavailable) = false) :
+    Returns (retryRange authority read offset) s reply t := by
+  unfold Returns retryRange
+  refine (EST.bind_of_ok _ first).trans ?_
+  cases reply with
+  | ok => rfl
+  | error error =>
+    cases error with
+    | status status =>
+      rcases stop with rfl | rfl | other
+      · rfl
+      · simp; rfl
+      · simp [other status rfl]; rfl
+    | _ => rfl
+
+/-- Every successful range used a successful read at that exact offset.
+The only possible preceding observation is one unavailable status on a
+qualified suffix, followed immediately by that same read action. -/
+theorem retry_success {offset : Nat} {f : ReportRanges.Fragment}
+    (ok : Returns (retryRange authority read offset) s (.ok f) u) :
+    Returns (read offset) s (.ok f) u ∨
+      ∃ status : _root_.Grpc.Status, authority.isSome ∧ 0 < offset ∧
+        status.code == .unavailable ∧ ∃ t, Returns (read offset) s (.error (.status status)) t ∧
+          Returns (read offset) t (.ok f) u := by
+  unfold Returns retryRange at ok
+  obtain ⟨first, t, call, rest⟩ := EST.bind_ok.mp ok
+  cases first with
+  | ok fragment =>
+    obtain ⟨same, rfl⟩ := EST.Out.ok.inj rest
+    cases same
+    exact .inl call
+  | error error =>
+    cases error with
+    | status status =>
+      dsimp only at rest
+      split at rest
+      · rename_i guard
+        simp only [Bool.and_eq_true, decide_eq_true_eq] at guard
+        exact .inr ⟨status, guard.1.1, guard.1.2, guard.2, t, call, rest⟩
+      · cases (EST.Out.ok.inj rest).1
+    | _ => cases (EST.Out.ok.inj rest).1
+
+/-- Delivery of each decoded success suffices even after a retry. -/
+theorem retry_delivered {r : ReportRanges.Request}
+    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat}
+    (wire : Delivered r read handler metadata) :
+    Delivered r (retryRange authority read) handler metadata := by
+  intro offset before fragment after ok
+  rcases retry_success ok with first | ⟨_, _, _, _, t, _, second⟩
+  · exact wire offset before fragment after first
+  · exact wire offset t fragment after second
+
+/-- With delivery and storage evidence for the actual chunk calls, an
+active poll accepts precisely the compatible page. Its one fresh row is
+the protected report, regardless of the original page limit. -/
+theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray}
+    {cut : Hydra.AuthorityPromotion.State ByteArray} {source report : ByteArray} {rows : List ByteArray}
+    {handler : Journal.ReportChunks ByteArray ByteArray} {metadata : Nat} {journal : Snapshot → Prop}
+    (active : cursor.outcome = none)
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (trace : Exhausted endpoint deadline authority cursor.attempt cursor.next limit t u)
+    (client : UsesClient endpoint deadline authority cursor.attempt cursor.next read reconstructionBytes)
+    (pull : Returns (ReportRanges.pull (request authority cursor.attempt cursor.next) (fuel reconstructionBytes)
+      (retryRange authority read) ReadError.invalidReply) u (.ok (echo, result)) v)
+    (covered : source :: rows <+: cut.protectedLog)
+    (stored : rows[cursor.next]? = some report)
+    (wire : Delivered (request authority cursor.attempt cursor.next) read handler metadata)
+    (storage : Reads (request authority cursor.attempt cursor.next) handler metadata cut journal) :
+    ∃ snap, journal snap ∧ Applied cut snap ∧ snap.source = source ∧ rows <+: snap.rows ∧
+      ((∃ p, Remote.poll (selected endpoint authority reconstructionBytes) cursor limit s = .ok (.ok p) v) ↔
+        Compatible cursor limit (request authority cursor.attempt cursor.next) snap) ∧
+      ∀ p, Remote.poll (selected endpoint authority reconstructionBytes) cursor limit s = .ok (.ok p) v →
+        p.reports = #[⟨cursor.next, report⟩] ∧ p.cursor.received = cursor.received.push report ∧
+        p.cursor.next = cursor.next + 1 ∧ p.cursor.terminal = cursor.terminal.or snap.terminal := by
+  obtain ⟨_, snap, auth, applied, binding, prefixRows, _, _, iff, advance⟩ :=
+    protected_poll (cursor := cursor) covered stored (retry_delivered wire) storage pull
+      (linked valid budget trace client pull) active
+  refine ⟨snap, auth, applied, binding, prefixRows, iff, ?_⟩
+  intro p ok
+  obtain ⟨fresh, pushed, next, terminal, _⟩ := advance p ok
+  exact ⟨fresh, pushed, next, terminal⟩
+
+end Hydra.Evaluator.Grpc.Fallback

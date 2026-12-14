@@ -1,4 +1,4 @@
-import HydraWebLaws.Protocol.JobsetGateway.Handler
+import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import HydraWebLocal.Http
 import HydraWebLaws.Jobsets.GatewayObservation
 import HydraFoundation.EST

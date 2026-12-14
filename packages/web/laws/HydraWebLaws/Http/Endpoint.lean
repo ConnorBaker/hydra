@@ -1,4 +1,4 @@
-import HydraWebLaws.Protocol.JobsetGateway.Service
+import HydraJobsetLaws.Protocol.JobsetGateway.Service
 import HydraWebLaws.Http.Observation
 
 /-! Logical service results at the two projected gateway endpoints. -/

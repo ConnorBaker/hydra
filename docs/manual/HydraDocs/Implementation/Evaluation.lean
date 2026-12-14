@@ -13,8 +13,8 @@ import HydraQueueLaws.NamedEvaluationMaterialization.Prior
 import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraEvaluationShards.ParallelEvaluation
-import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
-import HydraEvaluationLaws.Grpc.ReportRanges.Fallback
+import HydraEvaluationRpcLaws.ParallelEvaluation.Observation
+import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraRegistryLaws.PositiveDiscovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
@@ -52,18 +52,18 @@ import HydraEvaluation.DerivationPublication.Repair
 import HydraEvaluationSQLite.DerivationPublication.Repair
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Endpoint
-import HydraEvaluationRpc.Grpc.ReportRanges
-import HydraEvaluationLaws.Grpc.ReportRanges.Conversation
-import HydraEvaluationLaws.Grpc.ReportRanges.History
-import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
-import HydraEvaluationLaws.Grpc.ReportRanges.Poll
-import HydraEvaluationRpc.Grpc.ReportRanges.Reader
-import HydraEvaluationLaws.Grpc.ReportRanges.Refinement
-import HydraEvaluationLaws.Grpc.ReportRanges.SQLite
-import HydraEvaluationLaws.Grpc.ReportRanges.Seal
-import HydraEvaluationLaws.Grpc.ReportRanges.Session
+import HydraEvaluation.ReportRanges
+import HydraEvaluationLaws.ReportRanges.Conversation
+import HydraEvaluationLaws.ReportRanges.History
+import HydraEvaluationLaws.ReportRanges.JournalPull
+import HydraEvaluationLaws.ReportRanges.Poll
+import HydraEvaluation.ReportRanges.Reader
+import HydraEvaluationLaws.ReportRanges.Refinement
+import HydraEvaluationSQLiteLaws.ReportRanges
+import HydraEvaluationLaws.ReportRanges.Seal
+import HydraEvaluationLaws.ReportRanges.Session
 import HydraEvaluationRpc.Grpc.Start
-import HydraEvaluationLaws.Grpc.Start.Observation
+import HydraEvaluationRpcLaws.Start.Observation
 import HydraNix.Iets
 import HydraNix.IetsContext
 import HydraEvaluation.IetsInventory
@@ -366,7 +366,7 @@ Ranges share the page deadline without cursor advance or producer calls. Only co
 Exact successive slices preserve the retained prefix and recover the report at full length. Lengths and offsets alone cannot establish provenance.
 :::
 
-:::theorem "retained-report-chunk-reader" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-report-chunks, retained-report-chunk-reconstruction, remote-evaluation-page-session") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Session.start, Hydra.Evaluator.Grpc.ReportRanges.Session.accept, Hydra.Evaluator.Grpc.ReportRanges.Session.finish, Hydra.Evaluator.Grpc.ReportRanges.Trace, Hydra.Evaluator.Grpc.ReportRanges.Supplies, Hydra.Evaluator.Grpc.ReportRanges.Session.checked, Hydra.Evaluator.Grpc.ReportRanges.Trace.position, Hydra.Evaluator.Grpc.ReportRanges.Trace.prefix, Hydra.Evaluator.Grpc.ReportRanges.Trace.first_snapshot, Hydra.Evaluator.Grpc.ReportRanges.Trace.exact_page, Hydra.Evaluator.Grpc.ReportRanges.Trace.accepts, Hydra.Evaluator.Grpc.ReportRanges.splice_counterexample")
+:::theorem "retained-report-chunk-reader" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-report-chunks, retained-report-chunk-reconstruction, remote-evaluation-page-session") (lean := "Hydra.Evaluator.ReportRanges.Session.start, Hydra.Evaluator.ReportRanges.Session.accept, Hydra.Evaluator.ReportRanges.Session.finish, Hydra.Evaluator.ReportRanges.Trace, Hydra.Evaluator.ReportRanges.Supplies, Hydra.Evaluator.ReportRanges.Session.checked, Hydra.Evaluator.ReportRanges.Trace.position, Hydra.Evaluator.ReportRanges.Trace.prefix, Hydra.Evaluator.ReportRanges.Trace.first_snapshot, Hydra.Evaluator.ReportRanges.Trace.exact_page, Hydra.Evaluator.ReportRanges.Trace.accepts, Hydra.Evaluator.ReportRanges.splice_counterexample")
 Starting at zero, acceptance checks authority option, attempt, ordinal and next offset. With matching source, size and slices of one retained report, each prefix agrees and completion returns that report with the first range’s source and terminal observation. Returned counts exceed the ordinal.
 
 A prior seal requires an ordinal below its count and agreement with any returned seal. The resulting one-report page advances the cursor by one.
@@ -374,7 +374,7 @@ A prior seal requires an ordinal below its count and agreement with any returned
 
 Identical metadata can admit `[0, 1]` spliced from `[0, 0]` and `[1, 1]`.
 
-:::theorem "retained-report-chunk-calls" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-reader, ordered-range-session") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Projected, Hydra.Evaluator.Grpc.ReportRanges.Trace.ranges, Hydra.Evaluator.Grpc.ReportRanges.Trace.projected, Hydra.Evaluator.Grpc.ReportRanges.pull_session, Hydra.Evaluator.Grpc.ReportRanges.projected_splice, Hydra.Evaluator.Grpc.ReportRanges.pull, Hydra.Evaluator.Grpc.ReportRanges.Returns, Hydra.Evaluator.Grpc.ReportRanges.Calls, Hydra.Evaluator.Grpc.ReportRanges.Calls.trace, Hydra.Evaluator.Grpc.ReportRanges.pull_trace")
+:::theorem "retained-report-chunk-calls" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-reader, ordered-range-session") (lean := "Hydra.Evaluator.ReportRanges.Projected, Hydra.Evaluator.ReportRanges.Trace.ranges, Hydra.Evaluator.ReportRanges.Trace.projected, Hydra.Evaluator.ReportRanges.pull_session, Hydra.Evaluator.ReportRanges.projected_splice, Hydra.Evaluator.ReportRanges.pull, Hydra.Evaluator.ReportRanges.Returns, Hydra.Evaluator.ReportRanges.Calls, Hydra.Evaluator.ReportRanges.Calls.trace, Hydra.Evaluator.ReportRanges.pull_trace")
 Successful bounded pull yields accepted ranges within budget, threading reader IO state and consecutive offsets. The {bpref "ordered-range-session"}[caller] accepts their order. Bytes concatenate to the payload. First reply fixes source and terminal observation.
 
 This projection admits the splice above. Stopping rule, common history, wire decoding and peer identity require separate evidence.
@@ -382,25 +382,25 @@ This projection admits the splice above. Stopping rule, common history, wire dec
 
 ## When do separate reads describe one history?
 
-:::theorem "retained-report-conversation" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, projected-range-session") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Trace.complete, Hydra.Evaluator.Grpc.ReportRanges.History.Answered, Hydra.Evaluator.Grpc.ReportRanges.History.conversation, Hydra.Evaluator.Grpc.ReportRanges.History.pull_conversation, Hydra.Evaluator.Grpc.ReportRanges.premature")
+:::theorem "retained-report-conversation" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, projected-range-session") (lean := "Hydra.Evaluator.ReportRanges.Trace.complete, Hydra.Evaluator.ReportRanges.History.Answered, Hydra.Evaluator.ReportRanges.History.conversation, Hydra.Evaluator.ReportRanges.History.pull_conversation, Hydra.Evaluator.ReportRanges.premature")
 Completion requires ≥1 reply, all declaring the assembled length. Match each decoded success to a handler return at the requested offset and limits. Successful bounded pull then yields a complete conversation accepted by both projections. Independent handler IO states leave server order and byte provenance open.
 
 A single byte of a two-byte report can satisfy one projected range exchange and the one-report page check. The reader refuses completion.
 :::
 
-:::theorem "retained-report-protected-history" (parent := "journal-evaluator-implementation") (uses := "protected-authority-promotion-history, retained-report-chunk-reader") (lean := "Hydra.Evaluator.Grpc.ReportRanges.History.readChunk, Hydra.Evaluator.Grpc.ReportRanges.History.Served, Hydra.Evaluator.Grpc.ReportRanges.History.served_supplies, Hydra.Evaluator.Grpc.ReportRanges.History.protected_page, Hydra.Evaluator.Grpc.ReportRanges.History.unjustified_seal")
+:::theorem "retained-report-protected-history" (parent := "journal-evaluator-implementation") (uses := "protected-authority-promotion-history, retained-report-chunk-reader") (lean := "Hydra.Evaluator.ReportRanges.History.readChunk, Hydra.Evaluator.ReportRanges.History.Served, Hydra.Evaluator.ReportRanges.History.served_supplies, Hydra.Evaluator.ReportRanges.History.protected_page, Hydra.Evaluator.ReportRanges.History.unjustified_seal")
 Protect the attempt’s source and ordinal prefix through the requested report. If each accepted slice matches some reachable applied snapshot, even across epochs, completion recovers the protected source and report.
 :::
 
 This projection omits terminal metadata. At ordinal zero, any positive count and outcome can pass. Count one can hide a second protected report.
 
-:::theorem "retained-report-seal" (parent := "journal-evaluator-implementation") (uses := "retained-report-protected-history") (lean := "Hydra.Evaluator.Grpc.ReportRanges.Trace.observed_seal, Hydra.Evaluator.Grpc.ReportRanges.Trace.returned_seal, Hydra.Evaluator.Grpc.ReportRanges.History.SealedRange, Hydra.Evaluator.Grpc.ReportRanges.History.sealed_page")
+:::theorem "retained-report-seal" (parent := "journal-evaluator-implementation") (uses := "retained-report-protected-history") (lean := "Hydra.Evaluator.ReportRanges.Trace.observed_seal, Hydra.Evaluator.ReportRanges.Trace.returned_seal, Hydra.Evaluator.ReportRanges.History.SealedRange, Hydra.Evaluator.ReportRanges.History.sealed_page")
 Within one pull, all seals on accepted ranges have the same count and outcome, even across unmarked ranges. A returned seal occurred on every accepted range. Under protected history, let any range agree with a reachable applied snapshot bearing the supplied seal. Its count equals that snapshot’s full report count.
 
 That list extends the protected prefix. The page contains the requested report and agrees with the seal if marked. Initially open pulls stay unmarked. A reader holding the seal can accept either page at the requested ordinal.
 :::
 
-:::theorem "protected-journal-pull" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, retained-report-seal") (lean := "Hydra.Evaluator.Remote.PageHistory.Snapshot, Hydra.Evaluator.Remote.PageHistory.Snapshot.terminal, Hydra.Evaluator.Remote.PageHistory.Applied, Hydra.Evaluator.Grpc.ReportRanges.History.Delivered, Hydra.Evaluator.Grpc.ReportRanges.History.Reads, Hydra.Evaluator.Grpc.ReportRanges.History.observed_ranges, Hydra.Evaluator.Grpc.ReportRanges.History.observed_seal, Hydra.Evaluator.Grpc.ReportRanges.History.protected_pull, Hydra.Evaluator.Grpc.ReportRanges.History.protected_session")
+:::theorem "protected-journal-pull" (parent := "journal-evaluator-implementation") (uses := "retained-report-chunk-calls, retained-report-seal") (lean := "Hydra.Evaluator.Remote.PageHistory.Snapshot, Hydra.Evaluator.Remote.PageHistory.Snapshot.terminal, Hydra.Evaluator.Remote.PageHistory.Applied, Hydra.Evaluator.ReportRanges.History.Delivered, Hydra.Evaluator.ReportRanges.History.Reads, Hydra.Evaluator.ReportRanges.History.observed_ranges, Hydra.Evaluator.ReportRanges.History.observed_seal, Hydra.Evaluator.ReportRanges.History.protected_pull, Hydra.Evaluator.ReportRanges.History.protected_session")
 Protect source and rows through the requested ordinal. Match decoded chunks to journal handler successes at the requested positions and limits. Each success must use one permitted applied snapshot for both metadata and bytes.
 
 Successful pull checks the authority echo and returns exactly the protected report. A byte-zero witness explains the whole page including seal status. Later snapshots may differ. For a sealed page every range witnesses the same count and outcome covering its snapshot.
@@ -444,7 +444,7 @@ At completion, equality with the full list additionally requires its length to m
 
 The caller must establish one history and the provenance and interpretation of its rows. Actual callback and dispatch effects remain open.
 
-:::theorem "protected-range-poll" (parent := "journal-evaluator-implementation") (uses := "protected-journal-pull, runtime-page-delivery, resumed-report-prefix") (lean := "Hydra.Evaluator.Grpc.ReportRanges.History.Compatible, Hydra.Evaluator.Grpc.ReportRanges.History.protected_poll")
+:::theorem "protected-range-poll" (parent := "journal-evaluator-implementation") (uses := "protected-journal-pull, runtime-page-delivery, resumed-report-prefix") (lean := "Hydra.Evaluator.ReportRanges.History.Compatible, Hydra.Evaluator.ReportRanges.History.protected_poll")
 Assume a successful protected pull and a page reader returning that value. An open report cursor accepts exactly when the report limit is positive, attempt, source and ordinal agree, any two visible seals match and any retained or returned count permits the next row.
 
 Success appends exactly the protected report and advances one ordinal, even for empty bytes. The updated rows form a prefix of the protected rows exactly when the prior rows did.

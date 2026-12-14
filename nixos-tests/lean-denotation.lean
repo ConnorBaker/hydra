@@ -9,7 +9,7 @@ meta import HydraCompletionSQLite.Reserved
 meta import HydraAdmission.AdmissionLoop
 meta import HydraRegistry.EvaluationWork
 meta import HydraAdmission.Recoverable
-meta import HydraAdmission.SQLiteGrantProposalJournal
+meta import HydraAdmissionSQLite.GrantProposalJournal
 meta import HydraEvaluation.IetsJournal
 meta import HydraEvaluationSQLite.Journal
 

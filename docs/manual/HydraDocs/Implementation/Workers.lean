@@ -1,7 +1,7 @@
 import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
-import HydraWorkerLaws.Grpc.Activities.Exchange
-import HydraWorkerLaws.WorkerDispatch.Grpc.Refusal
+import HydraWorkerRpcLaws.Grpc.Activities.Exchange
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -107,9 +107,9 @@ import HydraWorker.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
 import HydraStore.DerivationReplica
-import HydraWorkerLaws.WorkerDispatch.Grpc.Reply
-import HydraWorkerLaws.Grpc.Revoke
-import HydraWorkerLaws.Grpc.Routes
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Reply
+import HydraWorkerRpcLaws.Grpc.Revoke
+import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
 import HydraWeb.Jobsets.NamedResult

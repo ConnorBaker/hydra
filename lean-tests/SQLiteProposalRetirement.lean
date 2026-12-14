@@ -1,6 +1,6 @@
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraAdmission.ReservationGrantTrace
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAuthority.ProposalRetirement
 import HydraCompletionApi.ReservedGrant
 import Mathlib.Data.List.Perm.Basic

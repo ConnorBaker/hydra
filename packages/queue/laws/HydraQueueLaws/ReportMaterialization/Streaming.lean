@@ -2,7 +2,7 @@ module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.Runtime
 public import HydraRegistryLaws.ReportMaterialization.History
-public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
+public import HydraEvaluationLaws.ReportRanges.JournalPull
 public import HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.EST
 import all HydraRegistryLaws.ReportMaterialization.Runtime
@@ -86,9 +86,9 @@ private theorem open_poll
   simp
   rfl
 
-open Hydra.Evaluator.Grpc.ReportRanges
+open Hydra.Evaluator.ReportRanges
 open Hydra.Evaluator.Remote.PageHistory (Snapshot Applied)
-open Hydra.Evaluator.Grpc.ReportRanges.History (Delivered Reads protected_pull)
+open Hydra.Evaluator.ReportRanges.History (Delivered Reads protected_pull)
 
 variable {start : Hydra.AuthorityPromotion.State ByteArray} {journal : Snapshot → Prop}
   {rows : List ByteArray} {authority : Option String}

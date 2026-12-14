@@ -2,7 +2,7 @@ import Batteries.Tactic.OpenPrivate
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerServer.Grpc
 import HydraWebLaws.Jobsets.NativeAttribution.Display
-import HydraStoreLaws.NativePublication
+import HydraDeliveryLaws.NativePublication
 
 /-! Compare the native completion handler and a dynamic gateway read.
 Each adapter projects its own call into a decision history. A shared cut

@@ -7,7 +7,7 @@ public import HydraExecutionLaws.Protocol.CompletionRecovery
 public import HydraSessions.Discovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraDirectoryApi.Protocol.ExecutorRegistration
-import HydraWebLaws.Protocol.JobsetGateway
+import HydraJobsetLaws.Protocol.JobsetGateway
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraSessions.JointObservation

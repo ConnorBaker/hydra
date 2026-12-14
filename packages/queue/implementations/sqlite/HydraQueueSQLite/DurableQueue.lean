@@ -25,7 +25,7 @@ import HydraAdmission.AdmissionReport
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraAdmission.RetiringAdmission
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import Lean.Data.Json

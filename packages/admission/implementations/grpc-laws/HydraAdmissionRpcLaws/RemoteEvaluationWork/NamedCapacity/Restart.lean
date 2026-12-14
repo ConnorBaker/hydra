@@ -1,6 +1,6 @@
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
-import HydraEvaluationLaws.Grpc.Start.Observation
+import HydraEvaluationRpcLaws.Start.Observation
 
 /-! Discharge the service application in the managed restart exchange
 from the native StartAtAuthority payloads. Transport delivery must match

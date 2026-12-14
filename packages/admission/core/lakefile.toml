@@ -18,14 +18,6 @@ name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../../completion/implementations/sql"
-
-[[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
 
@@ -48,10 +40,6 @@ path = "../../registry/api"
 [[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../../registry/realization-api"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../../sql/core"
 
 [[lean_lib]]
 globs = [ "HydraAdmission.+" ]

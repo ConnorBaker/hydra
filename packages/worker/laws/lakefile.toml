@@ -5,19 +5,9 @@ name           = "hydra-lib-worker-laws"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/leanprover-community/batteries"
-name = "batteries"
-rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
-
-[[require]]
 git  = "https://github.com/leanprover/cslib.git"
 name = "cslib"
 rev  = "9e39574834fb71045320561c54dd2408e95edda8"
-
-[[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-authority"
@@ -48,20 +38,8 @@ name = "hydra-lib-store-laws"
 path = "../../store/laws"
 
 [[require]]
-name = "hydra-lib-transport"
-path = "../../protocol/implementations/grpc"
-
-[[require]]
 name = "hydra-lib-worker"
 path = "../core"
-
-[[require]]
-name = "hydra-lib-worker-rpc"
-path = "../implementations/grpc"
-
-[[require]]
-name = "hydra-lib-worker-server"
-path = "../implementations/server"
 
 [[lean_lib]]
 globs = [ "HydraWorkerLaws.+" ]

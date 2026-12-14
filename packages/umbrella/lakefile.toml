@@ -45,6 +45,10 @@ name = "hydra-lib-delivery"
 path = "../store/delivery"
 
 [[require]]
+name = "hydra-lib-delivery-laws"
+path = "../store/implementations/delivery-laws"
+
+[[require]]
 name = "hydra-lib-direct"
 path = "../jobset/direct"
 
@@ -89,16 +93,16 @@ name = "hydra-lib-evaluation-postgres"
 path = "../evaluation/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-evaluation-rpc"
-path = "../evaluation/implementations/grpc"
-
-[[require]]
 name = "hydra-lib-evaluation-shards"
 path = "../evaluation/shards"
 
 [[require]]
 name = "hydra-lib-evaluation-sqlite"
 path = "../evaluation/implementations/sqlite"
+
+[[require]]
+name = "hydra-lib-evaluation-sqlite-laws"
+path = "../evaluation/implementations/sqlite-laws"
 
 [[require]]
 name = "hydra-lib-execution-laws"
@@ -115,6 +119,10 @@ path = "../evaluation/ingestion"
 [[require]]
 name = "hydra-lib-jobset-api"
 path = "../jobset/api"
+
+[[require]]
+name = "hydra-lib-jobset-laws"
+path = "../jobset/laws"
 
 [[require]]
 name = "hydra-lib-metering"

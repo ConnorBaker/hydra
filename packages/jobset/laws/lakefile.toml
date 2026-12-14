@@ -1,0 +1,23 @@
+defaultTargets = [ "HydraJobsetLaws" ]
+name           = "hydra-lib-jobset-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
+git  = "https://github.com/leanprover-community/mathlib4.git"
+name = "mathlib"
+rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
+
+[[require]]
+name = "hydra-lib-jobset-api"
+path = "../api"
+
+[[lean_lib]]
+globs = [ "HydraJobsetLaws.+" ]
+name  = "HydraJobsetLaws"

@@ -5,11 +5,6 @@ name           = "hydra-lib-evaluation-laws"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/leanprover-community/batteries"
-name = "batteries"
-rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
-
-[[require]]
 git  = "https://github.com/leanprover/cslib.git"
 name = "cslib"
 rev  = "9e39574834fb71045320561c54dd2408e95edda8"
@@ -18,10 +13,6 @@ rev  = "9e39574834fb71045320561c54dd2408e95edda8"
 git  = "https://github.com/leanprover-community/mathlib4.git"
 name = "mathlib"
 rev  = "31ce06eaadf4a200c0e1407c5f10953cf606b8f8"
-
-[[require]]
-name = "hydra-lib-admission-rpc"
-path = "../../admission/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-authority"
@@ -36,20 +27,8 @@ name = "hydra-lib-evaluation-api"
 path = "../api"
 
 [[require]]
-name = "hydra-lib-evaluation-rpc"
-path = "../implementations/grpc"
-
-[[require]]
-name = "hydra-lib-evaluation-shard-grpc"
-path = "../implementations/shard-grpc"
-
-[[require]]
 name = "hydra-lib-evaluation-shards"
 path = "../shards"
-
-[[require]]
-name = "hydra-lib-evaluation-sqlite"
-path = "../implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-execution-laws"

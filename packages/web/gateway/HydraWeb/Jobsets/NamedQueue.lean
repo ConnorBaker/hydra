@@ -8,7 +8,7 @@ import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistrySQLite.RealizationRegistration
 import HydraWeb.Jobsets.Durable

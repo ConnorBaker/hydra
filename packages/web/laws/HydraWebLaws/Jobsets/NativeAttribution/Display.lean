@@ -1,6 +1,6 @@
 import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution
-import HydraStoreLaws.NativePublication
+import HydraDeliveryLaws.NativePublication
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraWeb.Jobsets.Remote
 import HydraFoundation.EST

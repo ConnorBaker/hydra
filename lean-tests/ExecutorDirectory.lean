@@ -3,7 +3,7 @@ import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraQueueSQLite.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraWorker.LaunchDescriptor.Core
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved

@@ -2,7 +2,7 @@ import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraWebLaws.Jobsets.NativeAttribution.Display
-import HydraStoreLaws.NativePublication
+import HydraDeliveryLaws.NativePublication
 import HydraWeb.Jobsets.Remote
 
 /-! Connect a checked historical build to its native grant and current

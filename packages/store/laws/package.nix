@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Delivery confirmation, publication and replica recovery laws";
+  meta.description = "Nix capture, transfer, retention and replica recovery laws";
 }

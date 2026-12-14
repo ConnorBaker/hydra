@@ -2,7 +2,7 @@ import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import HydraWorkerLaws.ExecutionAuthority.Report
-import HydraWorkerLaws.Grpc.RouteCheck
+import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import HydraNotifications.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
@@ -48,9 +48,9 @@ import HydraEvaluationLaws.Protocol.EvaluationStart
 import HydraEvaluationLaws.Protocol.EvaluationSweeps
 import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
 import HydraSessions.JointObservation
-import HydraWebLaws.Protocol.JobsetGateway
-import HydraWebLaws.Protocol.JobsetGateway.Handler
-import HydraWebLaws.Protocol.JobsetGateway.Service
+import HydraJobsetLaws.Protocol.JobsetGateway
+import HydraJobsetLaws.Protocol.JobsetGateway.Handler
+import HydraJobsetLaws.Protocol.JobsetGateway.Service
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
@@ -62,7 +62,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-import HydraStoreLaws.Protocol.NamedDelivery
+import HydraDeliveryLaws.Protocol.NamedDelivery
 import HydraEvaluationLaws.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
 import HydraPlacementLaws.Protocol.Placement.Scope

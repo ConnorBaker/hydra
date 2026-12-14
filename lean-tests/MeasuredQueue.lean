@@ -9,7 +9,7 @@ import HydraEvaluationSQLite.Journal
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraQueueSQLite.DurableQueue
 import HydraPlanning.Planning.Measured
-import HydraAdmission.SQLiteGrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved
