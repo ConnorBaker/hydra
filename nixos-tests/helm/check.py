@@ -10,12 +10,12 @@ from tempfile import TemporaryDirectory
 import yaml
 
 
-def resources_from(result):
+def resources_from(result, namespace):
     resources = {}
     for resource in yaml.safe_load_all(result):
         kind, meta = resource["kind"], resource["metadata"]
         key = kind, meta["name"]
-        assert meta["namespace"] == "hydra" and key not in resources, key
+        assert meta["namespace"] == namespace and key not in resources, (namespace, key, meta["namespace"])
         resources[key] = resource
     return resources
 
@@ -55,7 +55,8 @@ def check_backend(resources, values, *, builders_only=False):
         assert port["port"] == container["readinessProbe"]["grpc"]["port"] == evaluator["port"]
         assert container["ports"] == [{"name": port["targetPort"], "containerPort": port["port"]}]
         assert container["image"] == evaluator["image"]
-        assert container["command"][0] == evaluator["executable"]
+        assert container["command"] == [evaluator["executable"], "/etc/hydra/evaluator.json",
+                                        f"0.0.0.0:{evaluator['port']}"]
         paths = {v["name"]: v["hostPath"]["path"] for v in spec["volumes"]}
         mounts = {v["name"]: v for v in container["volumeMounts"]}
         assert paths["journal"] == mounts["journal"]["mountPath"] == evaluator["state"]
@@ -186,7 +187,7 @@ def reject(package, values, reason):
     assert result.returncode > 0 and reason in result.stderr, (reason, result.stderr)
 
 
-def check(chart, directory):
+def check(chart, directory, fixture):
     backend, web, fleet = (chart / "examples" / name for name in ("backend.yaml", "web.yaml", "workers.yaml"))
     for profile in (backend, web, fleet):
         subprocess.run(["helm", "lint", "--strict", chart, "-f", profile], check=True)
@@ -194,13 +195,18 @@ def check(chart, directory):
     package, = Path(directory).glob("hydra-*.tgz")
     examples = {}
 
-    def render(role, values, *flags, example=None):
-        result = subprocess.check_output(
-            ["helm", "template", f"hydra-{role}", package, "--namespace", "hydra", "-f", values, *flags]
-        )
+    def render(role, values, *flags, namespace="hydra", example=None):
+        def template(source):
+            return subprocess.check_output([
+                "helm", "template", f"hydra-{role}", source, "--namespace", namespace, "-f", values, *flags,
+            ])
+
+        result = template(package)
+        if fixture:
+            assert template(fixture) == result, ("K3s fixture differs from package", role, namespace, flags)
         if example:
             examples[example] = result
-        return resources_from(result)
+        return resources_from(result, namespace)
 
     values = yaml.safe_load(backend.read_text())
     frontend = yaml.safe_load(web.read_text())["web"]
@@ -222,15 +228,45 @@ def check(chart, directory):
     reject(package, {"builders": [first | {"port": 65536}]}, "port")
     reject(package, {"web": frontend | {"password": "forbidden"}}, "password")
     a, b = frontend["lanes"]
-    # An override replaces the complete route for just one jobset.
-    peer = {"authority": "peer-evaluator", "host": "10.43.0.20", "port": 50061}
-    split = frontend | {"lanes": [a, b | {"evaluatorRoute": peer}]}
+    # In the builder-loss VM either lane can use a second evaluator. Its
+    # Service has the same name in another namespace. Stand in for its
+    # assigned ClusterIP, and also vary the port to catch partial overrides.
     test_web = Path(directory) / "split.json"
-    test_web.write_text(json.dumps({"web": split}))
-    check_web(render("web", test_web), split, concurrent=False)
+    assert values["evaluator"]["hostname"] != "kube4"
+    for port in (values["evaluator"]["port"], 50061):
+        evaluator = values["evaluator"] | {"hostname": "kube4", "port": port}
+        resources = render("peer", backend, "--set-json", "builders=[]", "--set-string", "evaluator.hostname=kube4",
+                           "--set", f"evaluator.port={port}", namespace="hydra-peer")
+        service_port, = resources["Service", "hydra-evaluator"]["spec"]["ports"]
+        check_backend(resources, {"builders": [], "evaluator": evaluator})
+        peer = {"authority": "peer-evaluator", "host": "10.43.0.20", "port": service_port["port"]}
+        assert peer["host"] != frontend["evaluator"]["host"]
+        assert peer["authority"] != frontend["evaluator"]["authority"]
+        for index in range(2):
+            lanes = frontend["lanes"].copy()
+            lanes[index] = lanes[index] | {"evaluatorRoute": peer}
+            split = frontend | {"lanes": lanes}
+            test_web.write_text(json.dumps({"web": split}))
+            check_web(render("web", test_web), split, concurrent=False)
     for field in peer:
         partial = {k: v for k, v in peer.items() if k != field}
         reject(package, {"web": frontend | {"lanes": [a, b | {"evaluatorRoute": partial}]}}, field)
+    # The gateway uses Lean's trimAscii. It leaves form feed and vertical
+    # tab intact. Check the default and per-lane routes independently.
+    for authority in ("", " \t\r\n"):
+        invalid = frontend["evaluator"] | {"authority": authority}
+        reject(package, {"web": frontend | {"evaluator": invalid}}, "authority")
+        invalid_lane = b | {"evaluatorRoute": peer | {"authority": authority}}
+        reject(package, {"web": frontend | {"lanes": [a, invalid_lane]}}, "authority")
+    controls = frontend | {
+        "evaluator": frontend["evaluator"] | {"authority": "\f"},
+        "lanes": [a, b | {"evaluatorRoute": peer | {"authority": "\v"}}],
+    }
+    test_web.write_text(json.dumps({"web": controls}))
+    check_web(render("web", test_web), controls, concurrent=False)
+    for field, value in (("host", "10.43.0.256"), ("port", 65536)):
+        invalid = b | {"evaluatorRoute": peer | {field: value}}
+        reject(package, {"web": frontend | {"lanes": [a, invalid]}}, field)
     lanes = [a, b | {"database": a["database"]}]
     reject(package, {"web": frontend | {"lanes": lanes}}, "Duplicate web lane database")
     hosts = frontend["hosts"] | {"replacement": frontend["hosts"]["primary"]}
@@ -316,12 +352,13 @@ def check(chart, directory):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("chart", type=Path)
+parser.add_argument("--fixture", type=Path, help="compare packaged renders with the K3s chart")
 parser.add_argument("output", nargs="?", type=Path, help="new directory for the checked example manifests")
 args = parser.parse_args()
 if not __debug__:
     parser.error("chart checks require enabled assertions")
 with TemporaryDirectory() as directory:
-    examples = check(args.chart, directory)
+    examples = check(args.chart, directory, args.fixture)
 if args.output:
     args.output.mkdir()
     for name, manifest in examples.items():

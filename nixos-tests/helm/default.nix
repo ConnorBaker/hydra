@@ -17,10 +17,6 @@ runCommand "hydra-helm-chart"
   }
   ''
     export HOME="$TMPDIR"
-    python3 ${./check.py} ${chart} "$out"
     test ! -e ${fixture}/README.md
-    for role in backend web workers; do
-      helm template "hydra-$role" ${fixture} --namespace hydra -f "${chart}/examples/$role.yaml" \
-        | diff "$out/$role.yaml" -
-    done
+    python3 ${./check.py} ${chart} "$out" --fixture ${fixture}
   ''

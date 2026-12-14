@@ -43,6 +43,28 @@ helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" --set we
 helm template hydra-workers "$chart" -n hydra -f "$chart/examples/workers.yaml"
 ```
 
+### Render two evaluators and two builders
+
+Keep the backend release above. Add a second evaluator in its own namespace.
+Clear the builder list so only the first release advertises the two workers.
+In the web release, send the second jobset to the peer and leave the first on
+the default evaluator. From the checkout root run these additional renders.
+
+```sh
+chart=deploy/helm/hydra
+helm template hydra-peer "$chart" -n hydra-peer -f "$chart/examples/backend.yaml" \
+  --set-json 'builders=[]' --set-string evaluator.hostname=kube4
+helm template hydra-web "$chart" -n hydra -f "$chart/examples/web.yaml" \
+  --set-string 'web.lanes[1].evaluatorRoute.host=10.43.0.20,web.lanes[1].evaluatorRoute.authority=peer-evaluator' \
+  --set 'web.lanes[1].evaluatorRoute.port=50060'
+```
+
+Check that `hydra-peer` contains only a Deployment and a Service, both named
+`hydra-evaluator`. In the `hydra-web` ConfigMap compare `remote.evaluator`
+in `first.json` and `second.json`. They should point to `10.43.0.10` and
+`10.43.0.20` respectively. Each keeps its own realization worker and database.
+These addresses are placeholders.
+
 ## Prepare the browser and backend releases
 
 The [browser test](../../../nixos-tests/kubernetes-hydra.py) supplies the dependencies below outside Helm.
@@ -90,6 +112,26 @@ A rolling update can overlap Pods.
 The tests cover fresh installs and recovery on the original journal disk.
 Upgrades, fencing competing producers and recovery after losing that disk remain open.
 
+### Add an independent evaluator for one jobset
+
+Skip this step to share the first evaluator. Otherwise prepare a second
+host with its own journal and the selected profile. To keep both evaluators
+available during a builder outage, put them on hosts separate from both
+builders. The [builder-loss test](../../../nixos-tests/kubernetes-hydra.py)
+uses `kube4` and `kube2` for evaluation and `kube1` and `kube3` for builds.
+Adjust the example node assignments before installing either release.
+
+For a first evaluator on `kube2`, install the peer on `kube4` with the
+customized backend values. Use a separate values file if the peer needs a
+different image, port or journal path.
+
+```sh
+helm install hydra-peer deploy/helm/hydra -n hydra-peer --create-namespace -f backend.yaml \
+  --set-json 'builders=[]' --set-string evaluator.hostname=kube4
+kubectl -n hydra-peer rollout status deployment/hydra-evaluator
+kubectl -n hydra-peer get service hydra-evaluator
+```
+
 ### Connect the gateways
 
 Save a customized [web.yaml](examples/web.yaml) in the checkout root.
@@ -98,7 +140,7 @@ Match ports, identities, evaluator arguments and realization profiles to the bac
 Each lane binds one jobset hostname to a database, pool and worker.
 Set the Gateway, listener, writer Service and Secret names.
 
-By default all lanes use `web.evaluator`. For an independent evaluator, install an evaluator-only release in a second namespace on another prepared host with its own journal.
+By default all lanes use `web.evaluator`. For [split evaluation](#add-an-independent-evaluator-for-one-jobset), edit just the selected lane in `web.yaml`.
 Set the lane’s `evaluatorRoute` to the complete route, for example `{authority: peer-evaluator, host: 10.43.0.20, port: 50060}`.
 Use its actual Service IP and a distinct authority. The lane’s `evaluator` still selects its profile.
 Preserve the association with that journal on retries. This selects a producer per jobset and provides no automatic failover between journals.
@@ -359,14 +401,22 @@ Run one at a time and allow room for images and the host in addition to guest me
 
 | Test | What to check | Guest memory |
 | --- | --- | --- |
-| `kubernetes-hydra` | Browser submission and writer failure with both releases | 16 GiB |
-| `kubernetes-hydra-builder-loss` | Two evaluator hosts, two builder hosts and a PostgreSQL quorum. Lose the builder hosting a standby. | 16 GiB |
-| `kubernetes-concurrent-gateways` | Both web replicas serve the same routes | 16 GiB |
+| [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
+| [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |
+| [`kubernetes-hydra-evaluator-loss`](../../../nixos-tests/kubernetes-hydra-evaluator-loss.py) | Reboot the evaluator on its retained disk. The sealed evaluation survives and the open one stays pending. | 16 GiB |
+| [`kubernetes-hydra-builder-loss`](../../../nixos-tests/kubernetes-hydra-builder-loss.py) | Two evaluators and two builders. A fresh submission completes evaluation while its build waits for the original uncertain grant. | 16 GiB |
+| `kubernetes-concurrent-gateways` | Both web replicas serve one jobset. Recover the receipt after losing the answering gateway. | 16 GiB |
+| [`kubernetes-concurrent-gateways-writer-loss`](../../../nixos-tests/kubernetes-concurrent-gateways.py) | Lose the answering gateway and the database writer. Replay through the same ingress and build a second jobset on independent capacity. | 16 GiB |
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
 | [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | A local PostgreSQL directory, automatic Pod replacement observation and explicit re-enrollment after drain | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | `kubernetes-warm-jobset` | Two host evaluators instantiate the same derivation. A grant wakes the second worker. Helm deploys only the workers. | 10 GiB |
 | [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |
+
+The concurrent gateway tests share one evaluator. The warm tests use Helm
+only for worker Pods and their Services and configuration. Their scheduler,
+authority listeners and any evaluators run outside those Deployments.
+The fixed web lanes do not automatically send work to the warm pool.
 
 Choose a test from the table and set `scenario` to its name.
 
