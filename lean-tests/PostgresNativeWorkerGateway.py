@@ -388,9 +388,9 @@ class RoutedPostgres:
         if external:
             self.admin("primary", f"GRANT EXECUTE ON FUNCTION pg_catalog.pg_control_system() TO {SERVICE}")
 
-    def cli(self, operation):
+    def cli(self, operation, plan=None):
         local = [] if self.external else [self.database]
-        return [self.promotion, self.psql, self.sqlite, operation, *local, self.plan]
+        return [self.promotion, self.psql, self.sqlite, operation, *local, plan or self.plan]
 
     def host_cut(self, event):
         (self.work / f"{event}-ready").touch()
@@ -409,20 +409,59 @@ class RoutedPostgres:
             SELECT 1;
             COMMIT"""), env=self.env, capture_output=True, text=True, timeout=15)
 
-    def publication(self):
+    def route_history(self):
         return json.loads(checked(sql_command(self.psql, f"{SERVICE}_route", """
             SELECT json_build_array(
                 (SELECT row_to_json(r) FROM hydra_promotion_route.routes r),
                 (SELECT row_to_json(o) FROM hydra_promotion_route.operations o))
         """), env=self.env))
 
+    def failover_route(self, history, during_route_loss):
+        self.host_cut("crash-old-route")
+        refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
+        assert refused.returncode != 0 and "session is read-only" in refused.stderr, refused
+        during_route_loss()
+        self.host_cut("promote-route")
+        assert self.route_history() == history, "route failover changed the committed history"
+
+    def recover_reservation(self, during_route_loss):
+        pending = self.route_history()
+        route, operation = pending
+        assert route["pending_operation"] == operation["id"] and route["id"] == operation["route_id"]
+        assert operation["receipt"] is None
+        assert bytes.fromhex(route["scope"][2:]).decode() == self.request["scope"]
+        assert bytes.fromhex(operation["operation"][2:]).decode() == self.request["operation"]
+        assert json.loads(bytes.fromhex(operation["request"][2:])) == self.request
+        assert json.loads(bytes.fromhex(route["current_route"][2:])) == self.request["expected"]
+        assert json.loads(bytes.fromhex(route["protected_position"][2:])) == self.request["watermark"]
+        self.failover_route(pending, during_route_loss)
+
+        # Same key with changed contents conflicts. A distinct operation
+        # still cannot reserve this predecessor. The exact retry must pass
+        # reservation but cannot publish before the data standby catches up.
+        plan = json.loads(self.plan.read_text())
+        for name, request, denial in [
+            ("changed", self.request | {"candidate": {"writer": "other", "epoch": 1}}, "Result.conflict"),
+            ("rival", self.request | {"operation": "rival"}, "Stage.reservation"),
+            ("retry", self.request, "Stage.replay"),
+        ]:
+            config = json_file(self.work / f"{name}.json", plan | {"request": request})
+            refused = subprocess.run(self.cli("promote", config), env=self.env,
+                                     capture_output=True, text=True, timeout=35)
+            assert refused.returncode != 0 and denial in refused.stderr, refused
+            assert self.route_history() == pending
+        return pending
+
     def promote(self, peer_port, peer, during_pending=None, during_route_loss=None):
+        reserved = None
         initial = self.old_admission()
         assert initial.returncode == 0 and initial.stdout.strip() == "1", initial
         self.admin("replica", "SELECT pg_wal_replay_pause()")
         try:
             until(lambda: self.admin("replica", "SELECT pg_get_wal_replay_pause_state()") == "paused",
                   "standby replay to pause")
+            if self.external and not EVIDENCED:
+                self.host_cut("pause-route")
             refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
             assert refused.returncode != 0 and "Stage.replay" in refused.stderr, refused
             cutoff = self.admin("primary", f"SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = '{SCOPE}'")
@@ -430,6 +469,9 @@ class RoutedPostgres:
                   "the final protected PostgreSQL WAL to arrive")
             assert self.admin("replica", f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'") == "t"
             assert self.admin("replica", "SELECT pg_is_in_recovery()") == "t"
+            if self.external and not EVIDENCED:
+                reserved = self.recover_reservation(during_route_loss)
+                assert self.admin("replica", f"SELECT pg_last_wal_replay_lsn() < '{cutoff}' AND pg_is_in_recovery()") == "t"
             stale = self.old_admission()
             assert stale.returncode != 0 and "closed or stale" in stale.stderr, stale
             try:
@@ -457,21 +499,27 @@ class RoutedPostgres:
             # Lose the first successful CLI reply. Read the committed receipt
             # independently before a fresh process retries the same operation.
             subprocess.run(self.cli("promote"), env=self.env, check=True, stdout=subprocess.DEVNULL, timeout=35)
-            publication = self.publication()
+            publication = self.route_history()
             published = json.loads(bytes.fromhex(publication[1]["receipt"][2:]))
-            if during_route_loss:
-                self.host_cut("crash-old-route")
-                refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
-                assert refused.returncode != 0 and "session is read-only" in refused.stderr, refused
-                during_route_loss()
-                self.host_cut("promote-route")
-                assert self.publication() == publication, "route failover changed the published history"
+            if reserved is None:
+                self.failover_route(publication, during_route_loss)
+            else:
+                route, operation = publication
+                assert operation == reserved[1] | {"receipt": operation["receipt"]}
+                assert route == reserved[0] | {
+                    "pending_operation": None, "current_route": route["current_route"],
+                    "protected_position": route["protected_position"],
+                }
+                assert json.loads(bytes.fromhex(route["current_route"][2:])) == self.request["candidate"]
+                assert json.loads(bytes.fromhex(route["protected_position"][2:])) == published["fence"]["watermark"]
         result = checked(self.cli("promote"), env=self.env)
         receipt = json.loads(result)
         assert receipt["request"] == self.request, receipt
         if self.external:
             assert receipt == published, "promotion replay changed the published receipt"
         assert checked(self.cli("promote"), env=self.env) == result
+        if self.external:
+            assert self.route_history() == publication, "promotion replay changed the committed history"
         assert self.admin("replica", "SELECT pg_is_in_recovery()") == "f"
         self.service = f"{SERVICE}_replica"
 
@@ -813,12 +861,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
 
             def during_route_loss():
-                assert execution_snapshot(lambda sql: routed.admin("replica", sql)) == held
+                writer = "replica" if EVIDENCED else "primary"
+                assert execution_snapshot(lambda sql: routed.admin(writer, sql)) == held
                 assert locate_build(occurrence) == (pid, marker)
                 assert not Path(output).exists()
 
             routed.promote(second_port, peer_gateway, during_pending if detached else None,
-                           during_route_loss if external and EVIDENCED else None)
+                           during_route_loss if external else None)
             if EVIDENCED or routed.external:
                 assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"

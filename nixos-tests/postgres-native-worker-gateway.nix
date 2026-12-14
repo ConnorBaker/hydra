@@ -39,7 +39,6 @@ let
       "hydra-postgres-routed-worker-gateway"
     else
       "hydra-postgres-native-worker-gateway";
-  replicateRoute = externalRoute && evidenced;
   state = "/run/${name}";
   database = "hydra_gateway_fixture";
   replicator = "hydra_gateway_replication";
@@ -71,8 +70,8 @@ let
     }
     ${lib.optionalString externalRoute ''
       [${database}_route]
-      host=${if replicateRoute then "routesreplica,routes" else "routes"}
-      ${lib.optionalString replicateRoute "target_session_attrs=read-write"}
+      host=routesreplica,routes
+      target_session_attrs=read-write
       dbname=${database}
       user=postgres
     ''}
@@ -229,16 +228,7 @@ in
     replica = standbyNode;
   }
   // lib.optionalAttrs externalRoute {
-    routes =
-      if replicateRoute then
-        writerNode
-      else
-        {
-          imports = [ postgresNode ];
-          services.postgresql = provisionDatabase;
-        };
-  }
-  // lib.optionalAttrs replicateRoute {
+    routes = writerNode;
     routesreplica = standbyNode;
   };
 
@@ -282,7 +272,7 @@ in
               primary.wait_until_succeeds(f'test "$({sync})" = t', timeout=timeout)
 
           replicate(primary, replica, "primary", "${nodes.replica.services.postgresql.dataDir}")
-          ${lib.optionalString replicateRoute ''
+          ${lib.optionalString externalRoute ''
             replicate(routes, routesreplica, "routes", "${nodes.routesreplica.services.postgresql.dataDir}")
           ''}
         ''
@@ -342,45 +332,58 @@ in
           routes.wait_for_unit("postgresql-setup.service")
           unit = "hydra-external-route-case.service"
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
-          machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
-          primary.crash()
-          ${lib.optionalString replicateRoute ''
-            # Stop replay at the pending reservation before allowing publication.
-            def route_sql(statement):
-                return sql(statement, "${database}")
+          def route_sql(statement):
+              return sql(statement, "${database}")
 
-            def await_route(statement):
-                routesreplica.wait_until_succeeds(f'test "$({route_sql(statement)})" = t', timeout=timeout)
+          def await_route(statement):
+              routesreplica.wait_until_succeeds(f'test "$({route_sql(statement)})" = t', timeout=timeout)
 
-            await_route("SELECT (SELECT receipt IS NULL FROM hydra_promotion_route.operations)")
-            routesreplica.succeed(route_sql("SELECT pg_wal_replay_pause()"))
-            await_route("SELECT pg_get_wal_replay_pause_state() = 'paused'")
-          ''}
-          machine.succeed("touch ${state}/crash-old-writer-done")
-          ${lib.optionalString replicateRoute ''
-            machine.wait_until_succeeds("test -f ${state}/crash-old-route-ready", timeout=timeout)
-            identity = routes.succeed(route_sql("SELECT system_identifier FROM pg_control_system()")).strip()
-            cutoff = routes.succeed(route_sql("SELECT pg_current_wal_flush_lsn()")).strip()
-            await_route(f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}' AND pg_last_wal_replay_lsn() < '{cutoff}'")
-            routes.crash()
-            # Quiescent route ledger, pinned direct standby and known old-host
-            # shutdown. A libpq host list alone cannot establish exclusion.
-            promote = route_sql(f"""
-                SELECT CASE WHEN pg_is_in_recovery()
-                    AND (SELECT system_identifier FROM pg_control_system()) = {identity}
-                    AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
-                    AND current_setting('recovery_target_timeline') = 'current'
-                    AND pg_last_wal_replay_lsn() >= '{cutoff}'
-                  THEN pg_promote(true, 30) ELSE false END
-            """)
-            assert routesreplica.succeed(promote, timeout=timeout).strip() == "f"
-            routesreplica.succeed(route_sql("SELECT pg_wal_replay_resume()"))
-            await_route(f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}' AND pg_is_in_recovery()")
-            machine.succeed("touch ${state}/crash-old-route-done")
-            machine.wait_until_succeeds("test -f ${state}/promote-route-ready", timeout=timeout)
-            assert routesreplica.succeed(promote, timeout=timeout).strip() == "t"
-            await_route("SELECT NOT pg_is_in_recovery()")
-            machine.succeed("touch ${state}/promote-route-done")
+          # Lose the route authority at complementary cuts. With evidence the
+          # data writer is already down. Without it data replay stays paused.
+          ${
+            if evidenced then
+              ''
+                machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
+                primary.crash()
+                await_route("SELECT (SELECT receipt IS NULL FROM hydra_promotion_route.operations)")
+              ''
+            else
+              ''
+                machine.wait_until_succeeds("test -f ${state}/pause-route-ready", timeout=timedelta(seconds=100))
+                await_route("SELECT (SELECT pending_operation IS NULL FROM hydra_promotion_route.routes) "
+                            "AND NOT EXISTS (SELECT FROM hydra_promotion_route.operations)")
+              ''
+          }
+          routesreplica.succeed(route_sql("SELECT pg_wal_replay_pause()"))
+          await_route("SELECT pg_get_wal_replay_pause_state() = 'paused'")
+          machine.succeed("touch ${state}/${if evidenced then "crash-old-writer" else "pause-route"}-done")
+          machine.wait_until_succeeds("test -f ${state}/crash-old-route-ready", timeout=timeout)
+          identity = routes.succeed(route_sql("SELECT system_identifier FROM pg_control_system()")).strip()
+          cutoff = routes.succeed(route_sql("SELECT pg_current_wal_flush_lsn()")).strip()
+          await_route(f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}' AND pg_last_wal_replay_lsn() < '{cutoff}'")
+          routes.crash()
+          # Quiescent route ledger, pinned direct standby and known old-host
+          # shutdown. A libpq host list alone cannot establish exclusion.
+          promote = route_sql(f"""
+              SELECT CASE WHEN pg_is_in_recovery()
+                  AND (SELECT system_identifier FROM pg_control_system()) = {identity}
+                  AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
+                  AND current_setting('recovery_target_timeline') = 'current'
+                  AND pg_last_wal_replay_lsn() >= '{cutoff}'
+                THEN pg_promote(true, 30) ELSE false END
+          """)
+          assert routesreplica.succeed(promote, timeout=timeout).strip() == "f"
+          routesreplica.succeed(route_sql("SELECT pg_wal_replay_resume()"))
+          await_route(f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}' AND pg_is_in_recovery()")
+          machine.succeed("touch ${state}/crash-old-route-done")
+          machine.wait_until_succeeds("test -f ${state}/promote-route-ready", timeout=timeout)
+          assert routesreplica.succeed(promote, timeout=timeout).strip() == "t"
+          await_route("SELECT NOT pg_is_in_recovery()")
+          machine.succeed("touch ${state}/promote-route-done")
+          ${lib.optionalString (!evidenced) ''
+            machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
+            primary.crash()
+            machine.succeed("touch ${state}/crash-old-writer-done")
           ''}
           # Finish and verify settlement on the promoted writer before the old host returns.
           machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))
