@@ -329,7 +329,52 @@ private def separateLedgers (sqlite db : System.FilePath) : IO Unit := do
     "evidenced release cleared the matching ordinary hold"
   IO.println "Separated launch authorities for status-only and evidence-retaining SQLite pools"
 
+-- Bind before a different caller claims. Restoring a snapshot with the
+-- same grant and ledger name defeats the single protected history premise.
+-- The external claimant performs no physical work in this fixture.
+private def pendingRevoke (sqlite directory : System.FilePath) (rollback : Bool) : IO Unit := do
+  let db := directory / "store"
+  let snapshot := directory / "snapshot"
+  let store ← ReservedSQLite.openStore sqlite db "revoke" 1
+  let journal ← openSQLite sqlite db
+  let some managed := journal.managed | throw (IO.userError "expected managed journal")
+  let h ← grant store oldKey 1
+  let worker ← openManagedWorker store journal { boundary (fun _ => pure none) with
+    execute := fun _ _ => pure () }
+  let .bound ← worker.bind h | throw (IO.userError "binding unavailable")
+  let some pin := worker.ledgerIdentity | throw (IO.userError "no ledger pin")
+  let escaped := snapshot.toString.replace "'" "''"
+  discard <| IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString,
+      s!"VACUUM INTO '{escaped}';"] }
+  let .acquired ← managed.claim h.key h.dispatch (identity h)
+    | throw (IO.userError "missing external claim")
+  let some .pending ← worker.revoke h | throw (IO.userError "expected deferred revoke")
+  let .retiredClaimed ← journal.read h.key h.dispatch | throw (IO.userError "not retired")
+  if rollback then IO.FS.rename snapshot db
+  let reopened ← ReservedSQLite.openStore sqlite db "revoke" 1
+  require (reopened.lineage.map (·.identity) == some pin && (← load reopened) == h &&
+    (← reopened.held) == #[(h.key, h.dispatch.assignment)]) "changed ledger pin, dispatch or charge"
+  let before := if rollback then Permission.unrecorded else .retiredClaimed
+  require (decide ((← journal.read h.key h.dispatch) = before)) "unexpected permission before retry"
+  let some pre ← worker.observe h | throw (IO.userError "missing entry")
+  require (pre.phase == .pending && pre.reply.isNone) "pending cache changed"
+  let result ← worker.start h
+  let some post ← worker.observe h | throw (IO.userError "missing observation")
+  let after := if rollback then Permission.claimed else .retiredClaimed
+  require (decide ((← journal.read h.key h.dispatch) = after)) "unexpected permission after retry"
+  if rollback then
+    let .started := result | throw (IO.userError "expected fresh start after rollback")
+    require (post.phase == .active) "expected active"
+  else
+    let .unavailable := result | throw (IO.userError "expected refusal")
+    require (post.phase == .pending && post.reply.isNone) "expected pending"
+
 def main : List String → IO Unit
+  | ["pending-revoke", sqlite] => do
+    for rollback in [false, true] do
+      IO.FS.withTempDir fun dir => pendingRevoke sqlite dir rollback
   | ["seed", sqlite, database] => seed sqlite database
   | ["claim", sqlite, database] => claim sqlite database
   | ["confirm", sqlite, database] => confirm sqlite database

@@ -258,6 +258,12 @@ With fixed reports, repartition preserves known answers iff new scopes cover all
 Distributed evaluator correspondence
 :::
 
+:::theorem "checked-shard-citation" (parent := "distributed-evaluator-correspondence") (uses := "shard-report-realization-materialization, iets-journal-route-binding") (lean := "Hydra.Controller.ShardAuthority.Refinement.ReportChecked, Hydra.Controller.ShardAuthority.Refinement.checked_citation")
+A successful configured report check reads one row at the cited ordinal from the assigned route. The page matches the attempt and source binding. The chunk owns the segmented name, the row gives the normalized fact and any visible terminal count exceeds the ordinal. The submitted report need only agree on the projected name and fact. A historical cursor for that attempt and source retaining the exact observed row supplies a bound view and citation. Authentic storage and retention remain assumptions.
+
+The authority compares the live assignment separately at the write. Receipt replay can skip the check. In the replacement fixture a required name moves from ordinal zero to one while its registration keeps the first citation. A job outside the manifest remains visible only from an earlier producer.
+:::
+
 :::theorem "shard-positive-refinement" (parent := "distributed-evaluator-correspondence") (uses := "iets-finite-request-observations, shard-parent-seal-observations, shard-report-realization-materialization") (lean := "Hydra.Controller.ShardAuthority.Refinement.common, Hydra.Controller.ShardAuthority.Refinement.consistent, Hydra.Controller.ShardAuthority.Refinement.independent_is_insufficient, Hydra.Controller.ShardAuthority.Refinement.open_refinement, Hydra.Controller.ShardAuthority.Refinement.recovered, Hydra.Controller.ShardAuthority.Refinement.completed, Hydra.Controller.ShardAuthority.Refinement.missing, Hydra.Controller.ShardAuthority.Refinement.replacement")
 Fix an Iets input and partition. For finitely many validated journal prefixes, match workers to assignments and cursor bindings, and positives to owning chunks. Suppose each normalized positive set fits a permitted answer. If the permitted family is nonempty and any pair extends to a permitted answer preserving both sets of positives, one answer explains their union. Equal duplicates are harmless. Conflicts violate the assumptions. Without directedness even disjoint positives may fit only separately.
 

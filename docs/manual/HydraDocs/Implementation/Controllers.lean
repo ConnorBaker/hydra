@@ -66,6 +66,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.NativeAttribution.Display
+import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
@@ -462,6 +463,12 @@ At an independently covered latest read of a configured jobset, successful detai
 Providers must justify issued commands, common history, applied prefix and writer fencing. Healthy routing alone gives no such guarantees. Availability, delivery and execution progress remain open.
 :::
 
+:::theorem "gateway-protected-history" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, jobset-history-lookup, jobset-gateway-run-lookup") (lean := "Hydra.Web.Jobsets.NativeAttribution.protected_page, Hydra.Web.Jobsets.NativeAttribution.trigger_history")
+A checked trigger returns an invocation number and a replay flag. Protect the registration behind that reply. Suppose the replacement gateway’s registry page reflects a serving snapshot of that history in the same encoded scope. Asking for one row after the invocation number minus one finds the protected row even across gaps. A present historical answer for that invocation passes the same registration receipt used for reconciliation to the run reader and checks the requested epoch against its binding.
+
+A faulty page can change only the source and still pass the handle checks, even when a trigger retry recovers the original source. The handler proof leaves delivery, inventory coverage, worker receipts and destination retention open.
+:::
+
 :::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, durable-jobset-evaluator-adapter, grpc-evaluation-start") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.Recovery.schedule, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open")
 Local coordinators scan bounded pages at startup and periodically, rotating scopes and fixing each cut at its initial latest invocation. Acceptance, known submission or an unserviceable binding advances the cursor. Concurrency limits reserve recovery capacity. Replacement rebuilds cached reconciliation identities from registration and report histories.
 
@@ -845,7 +852,7 @@ The recorded-reference path checks the historical binding. The capture path witn
 :::theorem "native-history-inventory" (parent := "jobset-web-implementation") (uses := "jobset-history-lookup, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.history, Hydra.Web.Jobsets.NativeAttribution.Seen.read_item")
 With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to `readUnreserved` at the corresponding build position. Both traversals preserve order and duplicates, even while accounting is pending.
 
-A faulty inventory can pair a same-attempt row with another run’s key and display that run’s path. Require each observed row’s ordinal, evidence and key to match the protected registry binding for its attempt, segmented job name and output. A matching build then uses the original intent and key, even when different jobs have identical evidence. The caller must still establish inventory completeness and agreement with the trigger history.
+A faulty inventory can pair a same-attempt row with another run’s key and display that run’s path. Require each observed row’s ordinal, evidence and key to match the protected registry binding for its attempt, segmented job name and output. A matching build then uses the original intent and key, even when different jobs have identical evidence. The caller must still establish inventory completeness and show that the registry page reflects the protected trigger history.
 :::
 
 :::theorem "sql-realization-inventory-reflection" (parent := "jobset-web-implementation") (uses := "native-history-inventory") (lean := "Hydra.Controller.RealizationInventory.postgres_read, Hydra.Controller.RealizationInventory.sqlite_read, Hydra.Controller.RealizationInventory.Registered.retained, Hydra.Controller.RealizationInventory.reflected, Hydra.Controller.RealizationInventory.Reflects.later")
@@ -977,6 +984,12 @@ An accepted replay returns the original key exactly when the immutable build agr
 :::
 
 The local gRPC service checks the protected queue scope and targets, then records the registration. Placement, admission, execution, and publication each require their own authority. The observer correlates decision and charge with the winning assignment.
+
+:::theorem "notification-retry-observations" (parent := "recoverable-dispatch-implementation") (uses := "notification-inventory-reconciliation, notification-inbox-replay") (lean := "Hydra.Controller.Notifications.replay_tests_iff, Hydra.Controller.Notifications.same_journal_different_retry")
+For a fixed occurrence identity, two model states have the same entry exactly when they agree on two families of yes-or-no questions. Would recording this destination and payload replay? Would acknowledging that binding with this receipt replay? Quantify over every binding and receipt, starting each proposal independently from the compared state. No lookup or resulting state is part of the test.
+
+Equal occurrence and acknowledgement sets can hide different first receipts. The {ref "check-notification-inbox"}[SQLite fixture] loses the admission reply, then compares two inboxes through the generic receiver interface. Both have empty pending inventories at the consumer and confirm the same admission to the publisher. Retrying the consumer’s first receipt replays in the original and conflicts in the substitute, with either absent or repeated hints. The fixture explicitly selects a different history. Resuming the original pinned identity would reject that substitution.
+:::
 
 :::theorem "notification-hint-journal-refinement" (parent := "recoverable-dispatch-implementation") (uses := "notification-reconciliation-runner, independent-notification-orders") (lean := "Hydra.Controller.Notifications.verified_batch_perm, Hydra.Controller.Notifications.hint_order_preserves_journal, Hydra.Controller.Notifications.conflicting_receipts_are_order_sensitive")
 For unique inventory keys and fixed receipt evidence per row, reference journal bindings and receipts are invariant under ordering and missing, duplicate or stale hints. With conflicting receipts, order matters because the first accepted receipt persists.

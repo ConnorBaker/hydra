@@ -482,6 +482,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   for mode in seed-cold recover-cold retry-cold; do
     check_lean --run ${./ManagedWorkerRecovery.lean} "$mode" ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-cold.sqlite3"
   done
+  check_lean --run ${./ManagedWorkerRecovery.lean} pending-revoke ${pkgs.sqlite.bin}/bin/sqlite3
   check_lean --run ${./ManagedWorkerRecovery.lean} paged ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/worker-paged.sqlite3"
   check_lean --run ${./ManagedWorkerRecovery.lean} namespaces ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/worker-pools.sqlite3"

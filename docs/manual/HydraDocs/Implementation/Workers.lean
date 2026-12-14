@@ -6,6 +6,7 @@ import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
 import HydraWorker.ExecutionAuthority.Core
+import HydraWorkerLaws.ExecutionAuthority.Deferred
 import HydraWorkerLaws.ExecutionAuthority.Launch
 import HydraWorker.ExecutionAuthority.Observation
 import HydraWorkerLaws.ExecutionAuthority.Origin
@@ -107,6 +108,7 @@ import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
 import HydraStore.DerivationReplica
 import HydraWorkerLaws.WorkerDispatch.Grpc.Reply
+import HydraWorkerLaws.Grpc.Revoke
 import HydraWorkerLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
@@ -625,6 +627,12 @@ Pending to quiescent via ConfirmQuiescence requires the configured execution ide
 
 Journal and boundary must preserve the occurrence. Even stored evidence must cover all physical work before release.
 
+:::theorem "worker-deferred-revoke-order" (parent := "worker-control-implementation") (uses := "worker-retirement-observation, worker-shared-start, worker-cache-traces, worker-pending-retirement, worker-grpc-observation") (lean := "Hydra.Agent.Grpc.InterpretedCommand.revoke, Hydra.Agent.ExecutionAuthority.Caches.Shared.ReflectsRetirement, Hydra.Agent.ExecutionAuthority.Caches.StaleReply, Hydra.Agent.ExecutionAuthority.Caches.Shared.after_pending_revoke")
+A pending Revoke on a pinned managed worker reports a prior claim. Suppose the shared permission history reflects that claim immediately before the journal retirement. Every fresh Start reflected for the same ledger and dispatch acquired permission earlier. Execution and replies can still follow Revoke.
+
+Consider a continuous sequence on the same cache starting in the pending phase at or after that cut. Successful Bind calls can only rebind the pending entry, a Start result on that entry can only be unavailable and positive observations report pending. Restoring a snapshot taken before the claim permits a fresh Start even with the same ledger identity. Delivery, endpoint alignment and physical quiescence remain separate obligations.
+:::
+
 :::theorem "worker-advance-commit" (parent := "worker-control-implementation") (uses := "worker-advance-observation, worker-result-origin, worker-native-completion, worker-control-exchange") (lean := "Hydra.Agent.Grpc.InterpretedCommand, Hydra.Agent.Grpc.InterpretedCommand.bind, Hydra.Agent.Grpc.InterpretedCommand.start, Hydra.Agent.Grpc.InterpretedCommand.observation, Hydra.Controller.WorkerDispatch.GrpcHistory.Accepted, Hydra.Controller.WorkerDispatch.GrpcHistory.advance_accepted, Hydra.Controller.WorkerDispatch.GrpcHistory.Calls, Hydra.Controller.WorkerDispatch.GrpcHistory.Served, Hydra.Controller.WorkerDispatch.GrpcHistory.Continuous, Hydra.Controller.WorkerDispatch.GrpcHistory.Committed, Hydra.Controller.WorkerDispatch.GrpcHistory.advance_committed, Hydra.Controller.WorkerDispatch.GrpcHistory.advance_projection")
 Advance returning a snapshot, `started` and `committed` binds one handle, observes pending, starts, observes a result and submits policy-approved evidence from that result for completion.
 
@@ -635,7 +643,7 @@ With pinned ledger identity the projection covers Observe, Start, Observe and Co
 
 Separate interpreter IO boundaries imply neither worker order nor persistence. Completion read and guard need a common history.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 

@@ -1,6 +1,12 @@
 module
 
 public import HydraEvaluationShards.ShardAuthority.IetsRun
+import all HydraEvaluationApi.Journal
+import all HydraEvaluationShards.ShardAuthority.IetsRun
+import all HydraEvaluationShards.ShardAuthority.Materialize
+import all HydraEvaluationShards.ParallelEvaluation
+import HydraFoundation.EST
+import all Init.System.ST
 import all HydraEvaluationShards.ShardAuthority.Sealing
 import all HydraEvaluationShards.ShardAuthority.IetsCoverage
 public import HydraExecutionLaws.DistributedEvaluation
@@ -67,6 +73,121 @@ public def JournalView.Sound (view : JournalView c) (allowed : Semantics) : Prop
 public def JournalView.Cites (view : JournalView c) (report : SQLite.Report) : Prop :=
   report.parent = c.parent ∧ report.shard = view.scope.id ∧
     report.assignment = view.assignment ∧ view.Emits report.ordinal report.name report.fact
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The controller's configured one-row verifier returned true before the
+SQLite transaction. The writer compares the assignment separately. A receipt
+replay can bypass this call altogether. -/
+public def ReportChecked (config : Config E) (scope : SQLite.Obligation) (report : SQLite.Report)
+    (s t : Token) : Prop :=
+  Materialize.checkReport config.reader scope report s = .ok true t
+
+variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : Token}
+
+private theorem route_fields {route : IetsRun.Route c.geometry}
+    (found : c.route scope r.assignment = .ok route) :
+    c.chunkFor scope = some route.chunk ∧
+    JournalBinding.Identity.parse r.assignment.worker = .ok route.identity ∧
+    route.worker.authority = route.identity.authority ∧
+    route.worker.attempt = route.identity.producerAttempt ∧
+    route.worker.originStore = route.identity.originStore ∧
+    route.origin = ParallelEvaluation.attributionFor c.input route.chunk route.worker.attempt
+      route.worker.profile route.worker.authority route.worker.originStore := by
+  simp only [IetsRun.Config.route, bind, Except.bind] at found
+  repeat split at found <;> try contradiction
+  cases found
+  exact ⟨by assumption, by assumption, rfl, rfl, rfl, rfl⟩
+
+private theorem attempt_eq {x y : Journal.Attempt} (h : (x == y) = true) : x = y := by
+  cases x; cases y
+  rename_i xi xn yi yn
+  change (xi == yi && xn == yn) = true at h
+  simp_all
+
+/-- A successful fresh check reads the assigned producer at the cited ordinal.
+The observed row, including its original JSONL text, justifies a citation in
+any historical prefix retaining that row under the checked binding. Authentic
+storage and the existence of such a prefix remain provider obligations.
+The submitted event needs to agree on the projected fact only. -/
+public theorem checked_citation (ok : ReportChecked c scope r s t) :
+    ∃ (chunk : Fin c.geometry.count) (worker : IetsRun.Worker) (row : ParallelEvaluation.Row),
+      let origin := ParallelEvaluation.attributionFor c.input chunk worker.attempt
+        worker.profile worker.authority worker.originStore
+      r.parent = c.parent ∧ scope.id = r.shard ∧ c.chunkFor scope = some chunk ∧
+      row.report?.bind (Materialize.positiveProjection ∘ Prod.fst) = some (r.name, r.fact) ∧
+      c.geometry.owner r.name = chunk ∧ Materialize.workerIdentity origin = r.assignment.worker ∧
+      (∃ identity calls u page,
+        JournalBinding.Identity.parse r.assignment.worker = .ok identity ∧
+        worker.authority = identity.authority ∧ worker.attempt = identity.producerAttempt ∧
+        worker.originStore = identity.originStore ∧
+        c.connect identity s = .ok (some calls) u ∧
+        (ParallelEvaluation.readerFor c.input chunk origin calls.reader).readPage worker.attempt r.ordinal 1 u =
+          .ok (.page page) t ∧
+        page.attempt = worker.attempt ∧ page.source = origin.binding ∧ page.start = r.ordinal ∧
+        page.reports = #[⟨r.ordinal, row⟩] ∧
+        ∀ terminal ∈ page.terminal, r.ordinal < terminal.reportCount) ∧
+      ∀ cursor : ParallelEvaluation.Cursor,
+        cursor.attempt = worker.attempt →
+        cursor.source = origin.binding →
+        cursor.received[r.ordinal]? = some row →
+        let view : JournalView c := ⟨scope, chunk, worker, r.assignment, cursor⟩
+        view.Bound ∧ view.Cites r := by
+  unfold ReportChecked Materialize.checkReport at ok
+  obtain ⟨j, u, resolved, read⟩ := EST.bind_ok.mp ok
+  rcases j with _ | journal
+  · cases read
+  clear ok
+  dsimp only at read
+  unfold IetsRun.Config.reader at resolved
+  split at resolved <;> try cases resolved
+  rename_i parent
+  generalize routeEq : c.route scope r.assignment = result at resolved
+  rcases result with _ | route
+  · cases resolved
+  dsimp only at resolved
+  obtain ⟨cs, v, connect, found⟩ := EST.bind_ok.mp resolved
+  rcases cs with _ | calls
+  · cases found
+  cases found
+  split at read <;> try cases read
+  obtain ⟨reply, v, received, checked⟩ := EST.bind_ok.mp read
+  rcases reply with _ | _ | _ | page
+  · cases checked
+  · cases checked
+  · cases checked
+  dsimp only at checked
+  split at checked <;> try cases checked
+  split at checked <;> try cases checked
+  generalize rows : page.reports = arr at checked
+  rcases arr with ⟨_ | ⟨row, _ | ⟨y, ys⟩⟩⟩
+  · cases checked
+  · change EST.Out.ok (row.ordinal == r.ordinal &&
+        row.report.report?.bind (Materialize.positiveProjection ∘ Prod.fst) == some (r.name, r.fact)) v =
+        (EST.Out.ok true t : EST.Out IO.Error IO.RealWorld Bool) at checked
+    rename_i checks header limit
+    obtain ⟨observed, rfl⟩ := EST.Out.ok.inj checked
+    simp only [Bool.and_eq_true_iff, beq_iff_eq, Materialize.ReportReader.matches] at checks observed header
+    obtain ⟨partition, parsed, authority, number, store, origin⟩ := route_fields routeEq
+    simp only [and_assoc] at checks
+    obtain ⟨shard, invocation, _, _, _, _, assigned, _, owner⟩ := checks
+    rw [origin] at assigned
+    refine ⟨route.chunk, route.worker, row.report, parent, shard, partition,
+      observed.2, owner, assigned, ?_, ?_⟩
+    · dsimp only at received
+      rw [origin] at received
+      refine ⟨_, _, _, _, parsed, authority, number, store, connect, received, ?_, ?_, header.2, ?_, ?_⟩
+      · rw [attempt_eq header.1.1, origin]
+        rfl
+      · rw [header.1.2, origin]
+      · rw [rows, ← observed.1]
+      · intro terminal member
+        rw [Option.mem_def.mp member] at limit
+        simpa using limit
+    · intro cursor attempt source rowAt
+      exact ⟨⟨parent ▸ invocation, partition, assigned.symm, attempt, source⟩,
+        parent, shard.symm, rfl, row.report, rowAt, observed.2⟩
+  · cases checked
 
 /-- Positive facts observed across reads, independent of order, multiplicity
 and the availability of terminal markers. -/

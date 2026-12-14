@@ -193,7 +193,12 @@ private def replace (sqlite directory : System.FilePath) : IO Unit := do
   require ((← admitted.get) && !streamed.allSuccessfulSeals) "did not read the live replacement"
   require ((← service.authority.reports service.config.parent.id) == some #[citation])
     "fenced delayed report reached the canonical inventory"
-  require ((← second.seal origin.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
+  -- This extra positive is outside the requested manifest. It remains historical
+  -- even when the next producer completes without reporting that name.
+  let extra := r#"{"attrPath":["extra"],"drvPath":"extra.drv","outputs":{"out":null}}"#
+  require ((← second.append origin.attempt 1 extra.toUTF8) == .appended) "extra report missing"
+  let .ok _ ← service.stream poll | throw (IO.userError "extra report did not stream")
+  require ((← second.seal origin.attempt ⟨2, IetsJournal.encodeTerminal .completed⟩) == .sealed)
     "fixture did not finish the replacement producer"
   require (← pool.release (keyFor origin.attempt) nextSlot) "finished producer did not settle its slot"
 
@@ -212,8 +217,12 @@ private def reopen (sqlite directory : System.FilePath) : IO Unit := do
     "returning to the same worker reused an earlier producer"
   let pool ← quota sqlite directory
   let slot ← reserveProducer pool origin.attempt
-  newPrefix first origin
-  require ((← first.seal origin.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
+  -- A physical ordinal belongs to one producer. Renew with different ordering.
+  let other := r#"{"attrPath":["other"],"drvPath":"other.drv","outputs":{"out":null}}"#
+  require ((← first.begin origin.attempt origin.binding) == .created) "reused a producer attempt"
+  require ((← first.append origin.attempt 0 other.toUTF8) == .appended) "missing renewed prefix"
+  require ((← first.append origin.attempt 1 positive.toUTF8) == .appended) "missing shifted job"
+  require ((← first.seal origin.attempt ⟨2, IetsJournal.encodeTerminal .completed⟩) == .sealed)
     "did not seal the exact renewed journal"
   let .ok streamed ← service.stream poll | throw (IO.userError "renewed producer did not stream")
   require streamed.allSuccessfulSeals "renewed producer remained unsealed"
@@ -228,6 +237,24 @@ private def reopen (sqlite directory : System.FilePath) : IO Unit := do
   let (offline, _, _) ← openController sqlite directory (online := false)
   let .replayed (.assigned initial) ← Replacement.claim offline "initial" shard.id 0 original
     | throw (IO.userError "historical claim depended on an available evaluator")
+  let manifest ← IO.ofExcept (IetsCoverage.Manifest.named #[["stable"]])
+  let some history ← offline.seals.observe offline.config.parent.id
+    | throw (IO.userError "missing committed history")
+  let .present extra := history.lookup manifest.member ["extra"]
+    | throw (IO.userError "lost the unrequested historical job")
+  require (extra.assignment == previous && extra.ordinal == 1 &&
+      !manifest.member history.frontier.parent certificate.evidence extra.name &&
+      !history.physical.any (fun r => r.assignment == latest && r.name == extra.name))
+    "attributed an old-only job to the final producer"
+  let .present stable := history.lookup manifest.member ["stable"]
+    | throw (IO.userError "missing required job")
+  require (stable.assignment == initial && stable.ordinal == 0 &&
+      history.physical.any (fun r => r.assignment == latest && r.ordinal == 1 &&
+        r.name == stable.name && r.fact == stable.fact))
+    "confused the first citation with the renewed producer's ordinal"
+  let #[(intent, _)] ← offline.realizations.observe | throw (IO.userError "missing original intent")
+  require ((← IO.ofExcept (Materialize.SelectedIntent.report? intent)) == stable)
+    "realization registration no longer cites the original job"
   let old ← event (← originFor offline original 0) 0 positive
   let .ok (.accepted result) ← materialize offline initial old
     | throw (IO.userError "exact historical positive required the old evaluator")

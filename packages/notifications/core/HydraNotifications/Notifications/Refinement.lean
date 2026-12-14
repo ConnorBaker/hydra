@@ -76,4 +76,73 @@ public theorem conflicting_receipts_are_order_sensitive :
       (second.acknowledge occurrence false).2 () = some ⟨occurrence.binding, some true⟩ := by
   exact ⟨rfl, rfl⟩
 
+omit [DecidableEq Receipt] in
+/-- The replay bit of a record tests only the binding, whether pending
+or already acknowledged. -/
+private theorem record_replayed (state : State Id Destination Payload Receipt)
+    (row : Occurrence Id Destination Payload) :
+    (state.record row).1 = .replayed ↔ ∃ prior, state row.id = some ⟨row.binding, prior⟩ := by
+  cases found : state row.id with
+  | none => simp [State.record, found]
+  | some entry =>
+    obtain ⟨binding, prior⟩ := entry
+    simp [State.record, found]
+
+/-- The replay bit of an acknowledgement also tests the exact receipt. -/
+private theorem acknowledgement_replayed (state : State Id Destination Payload Receipt)
+    (row : Occurrence Id Destination Payload) (receipt : Receipt) :
+    (state.acknowledge row receipt).1 = .replayed ↔
+      state row.id = some ⟨row.binding, some receipt⟩ := by
+  cases found : state row.id with
+  | none => simp [State.acknowledge, found]
+  | some entry =>
+    obtain ⟨binding, prior⟩ := entry
+    by_cases same : binding = row.binding
+    · cases prior <;> simp [State.acknowledge, found, same]
+    · simp [State.acknowledge, found, same]
+
+/-- At one identity the two replay tests characterize the whole retained
+entry. Each proposal starts independently from the compared state. No
+lookup, inventory, post-state or failed write outcome is observed. -/
+public theorem replay_tests_iff (left right : State Id Destination Payload Receipt) (id : Id) :
+    (∀ binding, let row := (⟨id, binding⟩ : Occurrence Id Destination Payload)
+      ((left.record row).1 = .replayed ↔ (right.record row).1 = .replayed) ∧
+      ∀ receipt, (left.acknowledge row receipt).1 = .replayed ↔
+        (right.acknowledge row receipt).1 = .replayed) ↔ left id = right id := by
+  simp only [record_replayed, acknowledgement_replayed]
+  constructor
+  · intro agree
+    cases l : left id with
+    | none =>
+      cases r : right id with
+      | none => rfl
+      | some e =>
+        obtain ⟨b, p⟩ := e
+        obtain ⟨_, bad⟩ := (agree b).1.mpr ⟨p, r⟩
+        cases l.symm.trans bad
+    | some e =>
+      obtain ⟨b, p⟩ := e
+      obtain ⟨q, found⟩ := (agree b).1.mp ⟨p, l⟩
+      cases p with
+      | some receipt => exact ((agree b).2 receipt |>.mp l).symm
+      | none =>
+        cases q with
+        | none => exact found.symm
+        | some receipt => cases l.symm.trans ((agree b).2 receipt |>.mpr found)
+  · intro same
+    simp [same]
+
+/-- Two acknowledged entries have the same occurrence and acknowledgement
+sets. A consumer retry of its original receipt still distinguishes them. -/
+public theorem same_journal_different_retry :
+    let row : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
+    let pending : State Unit Unit Unit Bool := fun _ => some ⟨row.binding, none⟩
+    let left := (pending.acknowledge row false).2
+    let right := (pending.acknowledge row true).2
+    left.journal = right.journal ∧
+    left.record row = (.replayed, left) ∧ right.record row = (.replayed, right) ∧
+    left.acknowledge row false = (.replayed, left) ∧ right.acknowledge row false = (.conflict, right) := by
+  refine ⟨?_, rfl, rfl, rfl, rfl⟩
+  simp only [State.journal_acknowledge]
+
 end Hydra.Controller.Notifications

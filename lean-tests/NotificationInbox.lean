@@ -313,6 +313,53 @@ private def buildDecisions (sqlite dir : String) : IO Unit := do
     | throw (IO.userError "prior receipt was treated as a new acknowledgement")
   require (!(← foreign.verify fresh fresh)) "the foreign receiver accepted the later decision"
 
+-- Substitute a different history explicitly at the generic inbox port.
+-- SQLite.resume would reject it under the original identity. Both histories
+-- confirm the same admission, but a consumer retry distinguishes them.
+private def consumerRetry (sqlite dir : String) : IO Unit := do
+  let row : Row := Subscribers.occurrence 8 17 42
+  let run := fun (label : String) (substitute : Bool) (hints : List (Nat × Nat)) => do
+    let src := dir ++ "/" ++ label ++ "-sender"
+    let dst := dir ++ "/" ++ label ++ "-recipient"
+    let sender ← openDB sqlite src
+    let history ← SQLite.provision sqlite dst
+    let original : Store (Nat × Nat) Nat Nat String := history.store "consumer"
+    let cut := {original with record := fun occurrence => do
+      let .recorded ← original.record occurrence | throw (IO.userError "unexpected prior admission")
+      throw (IO.userError "lost admission reply")}
+    require ((← sender.record row) == .recorded) "missing publisher record"
+    let .ok [(_, .error cause)] ← reconcile sender (Inbox.receiver cut) []
+      | throw (IO.userError "expected an interrupted admission")
+    require (cause.toString == "lost admission reply" && (← sender.pending) == [row] &&
+      (← original.pending) == [row]) "wrong cut between admission and publisher acknowledgement"
+    require ((← original.acknowledge row "first") == .recorded) "missing consumer receipt"
+    let replacement : Store (Nat × Nat) Nat Nat String ← if substitute then do
+        let other : Store (Nat × Nat) Nat Nat String :=
+          (← SQLite.provision sqlite (dst ++ "-substitute")).store "consumer"
+        require ((← other.record row) == .recorded && (← other.acknowledge row "second") == .recorded)
+          "failed to construct the competing consumer history"
+        pure other
+      else
+        pure ((← SQLite.resume sqlite dst history.identity).store "consumer")
+    require ((← original.pending).isEmpty && (← replacement.pending).isEmpty)
+      "different consumer pending inventories"
+    let expected := if substitute then "second" else "first"
+    require ((← replacement.lookup row.id) == some ⟨row.binding, some expected⟩)
+      "unexpected consumer receipt before publisher retry"
+    let retry ← openDB sqlite src
+    let .ok [(id, .ok (.acknowledgement .recorded))] ← reconcile retry (Inbox.receiver replacement) hints
+      | throw (IO.userError "publisher could not recover admission")
+    require (id == row.id && (← retry.lookup id) == some ⟨row.binding, some row⟩ &&
+      (← retry.pending).isEmpty) "different publisher receipt after recovery"
+    let reply ← replacement.acknowledge row "first"
+    require ((← replacement.lookup id) == some ⟨row.binding, some expected⟩)
+      "consumer retry changed the retained receipt"
+    return reply
+  for (label, hints) in [("poll", []), ("hint", [row.id, row.id])] do
+    require ((← run (label ++ "-same") false hints) == .replayed) "lost the original receipt"
+    require ((← run (label ++ "-other") true hints) == .conflict) "missed the changed receipt"
+
+
 -- Vary only scheduling. Lose replies at the same durable effects by key,
 -- regardless of which call runs first. Compare at completed sweep boundaries.
 private def compareHints (sqlite dir : String) : IO Unit := do
@@ -379,6 +426,7 @@ def main (args : List String) : IO Unit := do
   IO.FS.withTempDir fun root => do
     buildDecisions sqlite root.toString
     compareHints sqlite root.toString
+    consumerRetry sqlite root.toString
     replacements sqlite root.toString
     provisioning sqlite root.toString
     history sqlite root.toString
