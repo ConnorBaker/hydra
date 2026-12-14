@@ -467,6 +467,8 @@ def check_component_imports(graph, roots, libraries):
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
         ),
         "hydra-lib-elasticity": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
+        "hydra-lib-elasticity-laws": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
+        "hydra-lib-placement-session": ("hydra-lib-forecast", "hydra-lib-placement-rpc", "hydra-lib-transport"),
         "hydra-lib-forecast": ("hydra-lib-forecast-profiles", *sql),
         "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport", "hydra-lib-metering-linux"),
     }

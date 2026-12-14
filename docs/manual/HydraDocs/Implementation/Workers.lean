@@ -70,7 +70,7 @@ import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 import HydraQueueLaws.NamedRealizationConsumer.Selected
 import HydraPlanning.Planning
 import HydraElasticityRpc.Planning.Baseline.Grpc
-import HydraElasticityLaws.Planning.Baseline.Grpc.Exchange
+import HydraElasticityRpcLaws.Planning.Baseline.Grpc.Exchange
 import HydraPlanning.Planning.Baseline.Json
 import HydraPlanning.Planning.Baseline.Producer
 import HydraElasticityRpc.Planning.Baseline.Relay

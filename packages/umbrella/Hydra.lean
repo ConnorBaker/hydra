@@ -281,6 +281,7 @@ public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 public import HydraEvaluationLaws.Protocol.PagedReportDelivery
 public import HydraPlacementSession.Protocol.Placement
+public import HydraPlacementLaws.Protocol.Placement.Advice
 public import HydraPlacementLaws.Protocol.Placement.Scope
 public import HydraPlacementSession.Protocol.Placement.Service
 public import HydraPlacementSession.Protocol.PlacementUpload

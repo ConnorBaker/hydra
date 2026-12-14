@@ -132,6 +132,10 @@ name = "hydra-lib-elasticity-rpc"
 path = "packages/elasticity/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-elasticity-rpc-laws"
+path = "packages/elasticity/implementations/grpc-laws"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "packages/evaluation/runtime"
 

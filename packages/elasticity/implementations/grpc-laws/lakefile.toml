@@ -1,0 +1,25 @@
+defaultTargets = [ "HydraElasticityRpcLaws" ]
+name           = "hydra-lib-elasticity-rpc-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-elasticity"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-elasticity-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-elasticity-rpc"
+path = "../grpc"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../../protocol/sessions"
+
+[[lean_lib]]
+globs = [ "HydraElasticityRpcLaws.+" ]
+name  = "HydraElasticityRpcLaws"

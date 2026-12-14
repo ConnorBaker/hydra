@@ -5,10 +5,6 @@ name           = "hydra-lib-placement-session"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-forecast"
-path = "../../planning/forecast"
-
-[[require]]
 name = "hydra-lib-placement"
 path = "../engine"
 
