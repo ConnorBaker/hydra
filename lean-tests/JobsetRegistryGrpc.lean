@@ -17,6 +17,8 @@ private def otherScope := "other scope".toUTF8
 private def authority := "joint-trigger-history"
 private def trigger := ByteArray.mk #[200, 10, 0, 255]
 private def cutTrigger := ByteArray.mk #[0, 2]
+private def freshTrigger := ByteArray.mk #[0, 3]
+private def freshSubmission := "next revision".toUTF8
 private def submission := ByteArray.mk #[128, 0]
 private def binding := ByteArray.mk #[0, 255, 38, 58]
 private def candidate := "different source resolution".toUTF8
@@ -130,7 +132,12 @@ private def endpointProbe (port : UInt16) (executable config directory : System.
     stop listener
   IO.println "Native registry resolved localhost and reached a numeric IPv6 listener"
 
-private def race (first second : RPC) : IO Unit := do
+private abbrev Receipt := Run ByteArray ByteArray
+
+private def sameRun (a b : Receipt) : Bool :=
+  a.attempt == b.attempt && a.request == b.request && a.binding == b.binding
+
+private def race (first second : RPC) : IO Receipt := do
   let left ← IO.asTask (prio := .dedicated) (first.ensure scope trigger submission binding)
   let right ← IO.asTask (prio := .dedicated) (second.ensure scope trigger submission binding)
   let a ← IO.ofExcept (← IO.wait left)
@@ -138,8 +145,32 @@ private def race (first second : RPC) : IO Unit := do
   let (accepted, replayed) ← match a, b with
     | .accepted a, .replayed b | .replayed b, .accepted a => pure (a, b)
     | _, _ => throw (IO.userError "two physical replicas did not accept only one scoped trigger")
-  require (accepted.attempt == replayed.attempt && replayed.binding == binding && replayed.request == submission)
+  require (sameRun accepted replayed && accepted.binding == binding && accepted.request == submission)
     "cross-process exact replay changed the run"
+  return accepted
+
+private def checkLatest (client : RPC) (fresh : Receipt) : IO Unit := do
+  let some (last, latest) ← client.latest scope | throw (IO.userError "scope lost its latest run")
+  require (last == freshTrigger && sameRun latest fresh) "fresh revision lost latest position"
+
+private def checkHistory (client : RPC) (first original fresh : Receipt) : IO Unit := do
+  let expected := #[(trigger, first), (cutTrigger, original), (freshTrigger, fresh)]
+  let inventory ← client.inventory scope
+  require (inventory.size == expected.size) "wrong scoped inventory size"
+  let mut cursor := (0 : UInt64)
+  for (key, run) in expected do
+    require (inventory.any fun (k, r) => k == key && sameRun r run) "missing receipt in inventory"
+    let #[(k, r)] ← client.page scope cursor 1
+      | throw (IO.userError "expected one entry per recovery page")
+    require (k == key && sameRun r run && cursor < r.attempt.invocation)
+      "recovery page changed the receipt or invocation order"
+    cursor := r.attempt.invocation
+  let #[(last, tailRun)] ← client.page scope original.attempt.invocation 900
+    | throw (IO.userError "exclusive recovery page crossed the scope or skipped the fresh receipt")
+  require (last == freshTrigger && sameRun tailRun fresh) "large page changed the new revision"
+  require ((← client.page scope cursor 1).isEmpty && (← client.page scope 0 0).isEmpty)
+    "tail page or zero limit returned a run"
+  checkLatest client fresh
 
 private def exercise (backend : String) (tool locator executable interpreter fixture directory : System.FilePath) :
     IO Unit := do
@@ -166,7 +197,7 @@ private def exercise (backend : String) (tool locator executable interpreter fix
       waitFor "opening the first listener" ((·.isNone) <$> first.lookup scope trigger)
       waitFor "opening the second listener" ((·.isNone) <$> second.lookup scope trigger)
       endpointProbe secondPort executable config directory
-      race first second
+      let initial ← race first second
       -- Both addresses are live. Resending after losing the first reply
       -- would silently turn the failed observation into an exact replay.
       let answers ← IO.mkRef #[localhost firstPort, localhost secondPort]
@@ -185,32 +216,28 @@ private def exercise (backend : String) (tool locator executable interpreter fix
       -- fall through to the survivor without sending the request twice.
       let some visible ← client.lookup scope cutTrigger
         | throw (IO.userError "refused connection did not fall through to the second address")
-      require (visible.attempt == durable.attempt) "address fallback changed the committed receipt"
+      require (sameRun visible durable && durable.request == submission && durable.binding == binding)
+        "address fallback changed the committed receipt"
       answers.set #[]
       require ((← (client.lookup scope cutTrigger).toBaseIO) matches .error _)
         "empty resolution reused an earlier address or supplied an observation"
       answers.set #[localhost secondPort]
+      -- Advance this scope before retrying. The new resolution is the fresh
+      -- trigger's binding and must not replace the original receipt.
+      let .accepted fresh ← client.ensure scope freshTrigger freshSubmission candidate
+        | throw (IO.userError "surviving listener did not admit a new revision")
+      require (fresh.request == freshSubmission && fresh.binding == candidate &&
+        durable.attempt.invocation < fresh.attempt.invocation) "wrong fresh receipt"
+      checkLatest client fresh
       let .replayed recovered ← client.ensure scope cutTrigger submission candidate
         | throw (IO.userError "retry through the surviving listener did not recover the original")
-      require (recovered.attempt == durable.attempt && recovered.binding == binding)
-        "retry changed the committed binding"
+      require (sameRun recovered durable) "retry changed the original receipt"
       let .conflict ← client.ensure scope cutTrigger candidate binding
         | throw (IO.userError "changed submission recovered the earlier receipt")
       let .accepted elsewhere ← client.ensure otherScope cutTrigger submission candidate
         | throw (IO.userError "an unrelated scope shared the trigger")
       require (elsewhere.attempt != recovered.attempt) "different scopes shared the durable invocation"
-      let #[(firstTrigger, firstRun)] ← client.page scope 0 1
-        | throw (IO.userError "expected one entry on the first page")
-      require (firstTrigger == trigger) "first page lost exact trigger bytes"
-      let #[(secondTrigger, secondRun)] ← client.page scope firstRun.attempt.invocation 900
-        | throw (IO.userError "exclusive recovery page crossed the scope or skipped the committed receipt")
-      require (secondTrigger == cutTrigger && secondRun.attempt == recovered.attempt)
-        "recovery page did not retain the original invocation"
-      require ((← client.page scope secondRun.attempt.invocation 1).isEmpty &&
-        (← client.page scope 0 0).isEmpty && (← client.inventory scope).size == 2)
-        "tail page, zero limit or inventory changed the observation"
-      let some (last, latest) ← client.latest scope | throw (IO.userError "scope lost its latest run")
-      require (last == cutTrigger && latest.attempt == recovered.attempt) "latest crossed the scope"
+      checkHistory client initial durable fresh
       let wrong := JobsetRunRegistry.Grpc.client "wrong authority".toUTF8 (pure ⟨"127.0.0.1", secondPort, 5000⟩)
       require ((← (wrong.lookup scope trigger).toBaseIO) matches .error _)
         "registry served an observation under another logical authority"

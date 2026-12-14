@@ -273,7 +273,7 @@ The reserved SQLite {bpref "reserved-selection-publication"}[selection check] al
 * * Listener failure
   * Required observation
 * * Two {bpref "native-trigger-registry"}[native listeners] race a binary trigger against shared SQLite, then one PostgreSQL writer. Kill one after another commit before reply.
-  * One commit per trigger. The survivor replays on a fresh connection, refuses changed submissions and scopes pages, latest and inventory. Reject foreign authority, oversized request and extra unary frame. Registry stays reachable.
+  * The survivor accepts a fresh trigger in the same scope before retry. Replay returns the original request, binding and attempt. The fresh run remains latest. Check exact receipts in ordered one-entry pages and unordered inventory. Reject changed submissions, foreign authority, oversized request and extra unary frame.
 * * {bpref "web-native-trigger-registration"}[HTTP gateway] registers through two listeners with evaluator unavailable. Remove one, then both.
   * The second replays the receipt. With both down fresh registration fails.
 * * Restore one and replace the gateway.
