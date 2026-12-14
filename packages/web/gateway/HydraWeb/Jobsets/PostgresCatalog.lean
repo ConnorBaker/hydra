@@ -1,3 +1,4 @@
+import HydraRegistryStorage.RealizationRegistration
 import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.NativeAdmission

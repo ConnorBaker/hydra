@@ -93,6 +93,10 @@ name = "hydra-lib-registry-postgres"
 path = "../../registry/implementations/storage/postgres"
 
 [[require]]
+name = "hydra-lib-registry-realization-api"
+path = "../../registry/realization-api"
+
+[[require]]
 name = "hydra-lib-registry-sqlite"
 path = "../../registry/implementations/storage/sqlite"
 

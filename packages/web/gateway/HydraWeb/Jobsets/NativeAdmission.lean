@@ -1,6 +1,7 @@
 import HydraAdmission.LiveAdmission
 import HydraAdmission.PostgresGrantProposalJournal
-import HydraRegistryStorage.RealizationRegistration
+import HydraFoundation.Hex
+import HydraRegistryRealizationApi.RealizationRegistration
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.NativeWorker
@@ -11,7 +12,7 @@ worker launch use separate authorities. -/
 namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller
-open Hydra.Controller.RegistrationSql (SelectedIntent)
+open Hydra.Controller.RealizationHandoff (SelectedIntent)
 
 structure WorkEvidence where
   derivationPath : String
@@ -138,7 +139,7 @@ def Controller.run (controller : Controller) (durable : DurableService) (scopes 
     (available : DurableReceipt → Bool := fun _ => true) : IO Unit := do
   let selected ← selections durable scopes available
   let work ← LiveAdmission.realizations intents (placements controller.worker selected)
-  let id := RegistrationSql.encodeHex (← IO.getRandomBytes 16)
+  let id := Hydra.Hex.encode (← IO.getRandomBytes 16)
   discard <| LiveAdmission.run controller.journal controller.authority controller.pool controller.slots
     (pure ⟨id, work⟩) controller.planner (authorize work) (pure .stop) observe
 

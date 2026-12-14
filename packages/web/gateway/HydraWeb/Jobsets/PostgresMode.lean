@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionPostgres.Store
 public import HydraWorkerRecoveryPostgres.Routing
-import HydraRegistryStorage.RealizationRegistration
+import HydraFoundation.Hex
 
 /-! Persist the gateway's admission and completion policy in its PostgreSQL registration
 authority. Every gateway sharing the request allocator uses this binding
@@ -16,7 +16,7 @@ open Lean (Json toJson)
 /-- The same byte comparison guards provisioning and later catalog reads. -/
 public def bindingHex (workerRoute : Option ByteArray) (scope : Option String)
     (evaluationPolicy : Option ByteArray) : String :=
-  let encode := Hydra.Controller.RegistrationSql.encodeHex
+  let encode := Hydra.Hex.encode
   let binding := encode (workerRoute.getD .empty)
   let completionBinding := scope.elim binding fun name =>
     encode (Json.mkObj [
@@ -43,7 +43,7 @@ public structure Evidence where
   authority : Option String
 
 private def blob (value : String) : String :=
-  s!"decode('{Hydra.Controller.RegistrationSql.encodeHex value.toUTF8}', 'hex')"
+  s!"decode('{Hydra.Hex.encode value.toUTF8}', 'hex')"
 
 public def nullable (text : Option String) : String :=
   text.elim "NULL" fun s => s!"convert_from({blob s}, 'UTF8')"

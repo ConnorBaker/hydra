@@ -1,4 +1,5 @@
 import HydraAdmission.LiveAdmission
+import HydraFoundation.Hex
 import HydraWebLocal.Jobsets.OutputPath
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoveryPostgres.Service
@@ -281,7 +282,7 @@ def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
     route.map (·.scope), PostgresMode.authority route⟩
   let route := config.evidenceBinding tools policy.pool policy.slots policy.destination
   let binding := (Json.mkObj [
-    ("managedPostgres", toJson (RegistrationSql.encodeHex route)),
+    ("managedPostgres", toJson (Hydra.Hex.encode route)),
     ("domain", toJson lineage.domain), ("identity", toJson lineage.identity)
   ]).compress.toUTF8
   return ⟨managed, binding, policy, destination, config, tools, policy.transaction execute⟩
