@@ -43,7 +43,7 @@ public theorem Description.encode_eq_retainedFormat (description : Description) 
   rfl
 
 /-- The retained descriptor interprets to the exact supplied selection. -/
-public def Description.matches (expected : Description) (descriptor : String) : Prop :=
+@[expose] public def Description.matches (expected : Description) (descriptor : String) : Prop :=
   (Json.parse descriptor >>= fromJson?) = .ok expected
 
 public instance (expected : Description) (descriptor : String) : Decidable (expected.matches descriptor) :=
