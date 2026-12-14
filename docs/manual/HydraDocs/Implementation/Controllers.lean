@@ -21,6 +21,7 @@ import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
+import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
@@ -525,6 +526,12 @@ Increasing invocation IDs alone allow two entries for one trigger. Uniqueness st
 A successful native page read returns the rows decoded from the body consumed by that call, with distinct triggers and invocations and within the capped limit. For any proposed snapshot, the submitted query and attributed reply form a projected exchange exactly when that body decodes to the snapshot’s page for this query.
 
 The caller retains the original limit. Replacing it by the capped limit leaves the body observation unchanged at the same initial IO state. Two different cursors can also return identical empty pages.
+:::
+
+:::theorem "native-registry-lookup-invocation" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, grpc-method-lookup, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.AtCut, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.observation, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.retained, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.miss_omits_trigger")
+Pair the admitted Lookup invocation with the client receive and assume its successful reply decodes faithfully. The client returns the exact result of the provider lookup. If that lookup agrees with one applied serving cut, a miss means the trigger is absent there. A hit recovers the run from an issued registration, even if its caller never received a reply. A row protected before the modeled history steps remains visible at the later serving cut.
+
+Every miss for the same authority and scope encodes the same successful reply, regardless of trigger. A miss from before registration can therefore match a different trigger’s miss after registration. Establish peer authentication, request and reply pairing, the order of the serving cut and the physical history independently.
 :::
 
 :::theorem "native-registry-inventory-invocation" (parent := "jobset-web-implementation") (uses := "native-registry-distinct, grpc-method-lookup, jobset-registry-read-agreement") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.Exchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.Exchange.projected, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.latest_same_body, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.latest_omits_earlier")

@@ -2,6 +2,8 @@ module
 
 public import HydraCompletionLaws.PromotionRefinement
 public import HydraCompletionPromotion.Route
+import HydraFoundation.EST
+import all Init.System.ST
 import Mathlib.Logic.Function.Basic
 import Mathlib.Logic.Relation
 import all HydraCompletionPromotion.Coordinator
@@ -414,4 +416,93 @@ public theorem route_service_recovery
     (le'.trans_eq stale.2.symm)
   exact AuthorityHandoff.State.cached_route_fenced fenced history (eq ▸ stale)
 
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+private theorem replay_scope (initial : State) (log : List Command) :
+    (replay initial log).scope = initial.scope := by
+  induction log generalizing initial with
+  | nil => rfl
+  | cons cmd rest ih =>
+    cases cmd with
+    | begin request =>
+      refine (ih (initial.begin request).2).trans ?_
+      grind [State.begin]
+    | install promotion =>
+      refine (ih (initial.install promotion).2).trans ?_
+      grind [State.install, State.publish]
+
+private theorem run_completed {routes : Routes} {s t : Token} {promotion : VerifiedPromotion}
+    (observed : routes.begin promotion.ready.request s = .ok (.completed promotion.receipt) t)
+    (backend : Backend) :
+    Promotion.run routes backend promotion.ready.request s = .ok (.published promotion.receipt) t := by
+  simp only [Promotion.run, promotion.ready.valid, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+  refine (Hydra.EST.bind_of_ok _ observed).trans ?_
+  simp only [replayReceipt, verify_receipt, Option.isSome_some, and_true,
+    show promotion.receipt.request = promotion.ready.request from rfl,
+    ↓reduceIte]
+  rfl
+
+/-- The protected snapshot ends with the first installation of this request.
+Even after later commands and a change of route authority, an exact retry
+through the coordinator returns that first receipt. The provider supplies
+the answer of begin at a later log eligible for authorization. The output token is
+the one returned by begin, which need not be its input token. -/
+public theorem coordinator_retry_after_handoff
+    {before closed after : AuthorityHandoff.State Command}
+    {epoch laterEpoch : Nat} {log laterLog : List Command}
+    {initial : State} {promotion : VerifiedPromotion}
+    (pending : (replay initial log).pending = some promotion.ready.request)
+    (unpublished : (replay initial log).receipt promotion.ready.request.operation = none)
+    (exact : Matches promotion.ready.request (replay initial log).scope
+      (replay initial log).current (replay initial log).watermark)
+    (authorized : before.CanAuthorize epoch (log ++ [.install promotion]))
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize epoch _ authorized) closed)
+    (fenced : closed.admission = .fenced)
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog)
+    {routes : Routes} {s t : Token}
+    (observed : routes.begin promotion.ready.request s =
+      .ok ((replay initial laterLog).begin promotion.ready.request).1 t)
+    (backend : Backend) :
+    ¬ after.CanUse epoch ∧
+    (replay initial laterLog).begin promotion.ready.request =
+      (.completed promotion.receipt, replay initial laterLog) ∧
+    Promotion.run routes backend promotion.ready.request s = .ok (.published promotion.receipt) t := by
+  obtain ⟨excluded, preserved, _⟩ := route_service_recovery authorized drain fenced history later initial
+  have retained := (State.install_publishes pending unpublished exact).2.2
+  simp only [replay, List.foldl_append, List.foldl_cons, List.foldl_nil] at preserved
+  have scope := exact.1.trans ((replay_scope initial log).trans (replay_scope initial laterLog).symm)
+  have recovered := State.begin_replay scope (preserved.2.2 _ _ retained) rfl
+  rw [recovered] at observed
+  exact ⟨excluded, recovered, run_completed observed backend⟩
+
+/-- Two independent histories can expose the same active route and watermark
+for the same request yet retain different checked activation observations.
+A coordinator getting the exact begin result from each returns distinct
+receipts. Agreement on the route view cannot replace a protected history. -/
+public theorem same_route_different_retry :
+    ∃ (request : Request) (first other : VerifiedPromotion),
+      let initial := State.initial request.scope request.expected request.watermark
+      let installed := fun p => replay initial [.begin request, .install p]
+      let retry := fun p => Routes.mk (fun r => pure ((installed p).begin r).1)
+        (fun _ => pure .refused)
+      first.ready.request = request ∧ other.ready.request = request ∧
+      (installed first).view = .active request.candidate request.watermark ∧
+      (installed first).view = (installed other).view ∧
+      (installed first).receipt request.operation = some first.receipt ∧
+      (installed other).receipt request.operation = some other.receipt ∧
+      first.receipt ≠ other.receipt ∧
+      ∀ (backend : Backend) (s : Token),
+        Promotion.run (retry first) backend request s = .ok (.published first.receipt) s ∧
+        Promotion.run (retry other) backend request s = .ok (.published other.receipt) s := by
+  let request : Request := ⟨"retry", "scope", ⟨"old", 0⟩, ⟨"new", 1⟩, ⟨"L", 1⟩⟩
+  let ready : Ready := ⟨request, ⟨request, request.watermark⟩, ⟨request, .standby, request.watermark⟩,
+    rfl, rfl, ⟨rfl, le_rfl⟩, rfl, ⟨rfl, le_rfl⟩⟩
+  let promotion := fun (n : Nat) => VerifiedPromotion.mk ready ⟨request, .writer, ⟨"L", n + 1⟩⟩
+    rfl rfl ⟨rfl, by change 1 ≤ n + 1; omega⟩
+  refine ⟨request, promotion 0, promotion 1, rfl, rfl, rfl, rfl, rfl, rfl, ?_, fun _ _ => ⟨rfl, rfl⟩⟩
+  intro eq
+  have impossible : 1 = 2 := congrArg (fun r => r.activated.applied.offset) eq
+  contradiction
 end Hydra.Completion.PromotionRoute

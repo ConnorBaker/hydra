@@ -80,8 +80,12 @@ A coordinator can retry a reservation after the route service itself changes wri
 A stable service name can resolve to another endpoint. Providers must establish one protected route history and exclusive admission across endpoints, independently of fencing the data writer.
 :::
 
-:::theorem "promotion-route-ablations" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.State.watermark_matters, Hydra.Completion.PromotionRoute.State.receipt_history_matters, Hydra.Completion.PromotionRoute.State.reservation_matters")
-Equal writer and epoch can mask different watermarks and reservation decisions. Erasing receipts preserves the route but can turn a completed promotion’s retry into refusal after the predecessor advances. Losing just the pending request lets a rival reserve the same writer and watermark even with every receipt intact.
+:::theorem "coordinator-retry-after-handoff" (parent := "authority-promotion") (uses := "route-service-recovery, promotion-coordinator-guard") (lean := "Hydra.Completion.PromotionRoute.coordinator_retry_after_handoff")
+Protect a route log ending in the first installation of an exact pending request. Suppose the reply is lost and the old route service epoch closes. At a later snapshot eligible for authorization, the old epoch cannot admit a client. An exact retry leaves the modeled state unchanged. If the provider’s `begin` returns the answer from that snapshot, `Promotion.run` returns the first published receipt with the IO state returned by `begin`, for any promotion backend. The provider still has to establish that the observed answer belongs to this history.
+:::
+
+:::theorem "promotion-route-ablations" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.State.watermark_matters, Hydra.Completion.PromotionRoute.State.receipt_history_matters, Hydra.Completion.PromotionRoute.State.reservation_matters, Hydra.Completion.PromotionRoute.same_route_different_retry")
+Equal writer and epoch can mask different watermarks and reservation decisions. Erasing receipts preserves the route but can turn a completed promotion’s retry into refusal after the predecessor advances. Losing just the pending request lets a rival reserve the same writer and watermark even with every receipt intact. Two independent histories can install the same request with the same writer and watermark yet record different applied positions at activation. Retrying through the coordinator returns different checked receipts.
 :::
 
 :::definition "sqlite-promotion-route" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.SQLite.openStore, Hydra.Completion.PromotionRoute.pendingView_exact, Hydra.Completion.PromotionRoute.receiptView_exact")

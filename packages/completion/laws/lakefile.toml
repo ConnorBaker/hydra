@@ -21,6 +21,10 @@ path = "../api"
 name = "hydra-lib-completion-promotion"
 path = "../promotion"
 
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation"
+
 [[lean_lib]]
 globs = [ "HydraCompletionLaws.+" ]
 name  = "HydraCompletionLaws"
