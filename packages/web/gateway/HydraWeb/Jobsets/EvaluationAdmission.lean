@@ -152,31 +152,33 @@ def openPostgres (execute : Postgres.Transaction) (policy : PostgresPolicy) (ext
 /-- Choose Start and reads together from the retained identity. A malformed
 provisioned identity cannot select legacy calls. Web admission uses the
 original producer only and never requests its cancellation. -/
-def endpointFor (authority : String) (transport : Grpc.Endpoint) : IO (Endpoint Grpc.Start.Error) := do
+def endpointFor (authority : String) (transport : Grpc.Endpoint)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO (Endpoint Grpc.Start.Error) := do
   if authority.startsWith JournalAuthority.marker then
     let id ← IO.ofExcept (JournalAuthority.parse authority)
-    return Endpoint.grpcProtected id claimant transport
-  return Endpoint.grpc authority claimant transport
+    return Endpoint.grpcProtected id claimant transport reconstructionBytes
+  return Endpoint.grpc authority claimant transport reconstructionBytes
 
 /-- Construct the same grant independently of current gateway state. The
 caller supplies the original attempt, profile bytes, and retained operation. -/
 def Pool.producer (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (request : Profiles.Request)
-    (profileBinding operation : ByteArray) : IO Producer := do
+    (profileBinding operation : ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO Producer := do
   unless pool.authorities.contains authority do
     throw (IO.userError "The retained evaluator authority is outside the configured pool")
   let descriptor ← IO.ofExcept (Descriptor.create request.attempt authority request.profile profileBinding operation)
   let call : GrantCall :=
     ⟨⟨request.attempt.invocation, request.attempt.number⟩, 0, ⟨claimant, none, descriptor.encode⟩⟩
-  return ⟨pool.store, ← endpointFor authority transport, call⟩
+  return ⟨pool.store, ← endpointFor authority transport reconstructionBytes, call⟩
 
 /-- Interpret the single-evaluator route retained by a trigger. -/
-def Pool.forRun (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (run : DurableReceipt) : IO Producer := do
+def Pool.forRun (pool : Pool) (authority : String) (transport : Grpc.Endpoint) (run : DurableReceipt)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO Producer := do
   let retained := run.binding.producer
   unless retained.authority == some authority do
     throw (IO.userError "The retained run belongs to another evaluator journal authority")
   let some operation := retained.operation
     | throw (IO.userError "The retained evaluation has no exact operation token")
-  pool.producer authority transport ⟨run.attempt, retained.profile⟩ retained.journalSource operation
+  pool.producer authority transport ⟨run.attempt, retained.profile⟩ retained.journalSource operation reconstructionBytes
 
 /-- Match an already open invocation to its original grant before streaming. -/
 def Producer.checkOpen (producer : Producer) : IO Unit := do

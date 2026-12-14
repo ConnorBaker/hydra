@@ -74,7 +74,8 @@ public def Session.accept (s : Session r) (f : Fragment) : Option (Session r) :=
   if s.valid f then
     let c := f.chunk
     let first := s.header.getD ⟨c.source, c.size, c.terminal⟩
-    let buffer := if s.header.isNone then ByteArray.emptyWithCapacity c.size ++ s.bytes else s.bytes
+    -- Grow with received data. A peer can advertise a large total and then disappear.
+    let buffer := if s.header.isNone then ByteArray.emptyWithCapacity c.bytes.size ++ s.bytes else s.bytes
     some ⟨some first, buffer ++ c.bytes, s.observedSeal <|> c.terminal⟩
   else none
 

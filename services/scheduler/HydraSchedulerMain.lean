@@ -83,10 +83,11 @@ private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.
   unless (Hydra.Transport.Grpc.ipv4Address? route.host).isSome do
     throw "expected an IPv4 evaluator address"
   let transport : Hydra.Evaluator.Grpc.Endpoint := ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 5000⟩
+  let budget := route.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes
   if route.enablePrelaunch.getD false then
     let id ← Hydra.Evaluator.JournalAuthority.parse route.authority
-    return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpcProtected id route.claimant transport
-  return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc route.authority route.claimant transport
+    return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpcProtected id route.claimant transport budget
+  return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc route.authority route.claimant transport budget
 
 private def executeEvaluations (file : String) (once : Bool) : IO UInt32 := do
   Hydra.Controller.NamedEvaluationConsumer.runFile file Hydra.Controller.DurableQueue.lastEvaluation once

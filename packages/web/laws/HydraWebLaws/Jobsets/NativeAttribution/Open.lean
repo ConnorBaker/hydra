@@ -28,12 +28,12 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 open EvaluationAdmission
 variable {r : DurableReceipt} {x : Sample} {scope : Scope} {token authority : String}
-  {pool : Pool} {endpoint : Grpc.Endpoint} {p : Producer} {s t u v : Token}
+  {pool : Pool} {endpoint : Grpc.Endpoint} {reconstructionBytes : Nat} {p : Producer} {s t u v : Token}
 
 /-- An open-journal check requires the exact grant prepared from the
 decoded registration. A historical grant alone confers no launch permission. -/
 theorem checked_grant (decoded : DurableService.Decodes scope token x.run r)
-    (issued : pool.forRun authority endpoint r s = .ok p t)
+    (issued : pool.forRun authority endpoint r reconstructionBytes s = .ok p t)
     (checked : p.checkOpen u = .ok () v) :
     ∃ work : Descriptor, ∃ assignment,
       let call : RemoteEvaluationWork.GrantCall := ⟨x.attemptKey, 0, ⟨0, none, work.encode⟩⟩
@@ -231,7 +231,7 @@ theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {
     (seen : Seen allocation cut x) (valid : cut.intents.Valid)
     (address : x.address = (DurableService.scopeBytes scope, token.toUTF8))
     (decoded : DurableService.Decodes scope token x.run r)
-    (issued : pool.forRun authority endpoint r s = .ok p t)
+    (issued : pool.forRun authority endpoint r reconstructionBytes s = .ok p t)
     (checked : p.checkOpen u = .ok () v)
     (reflected : Reflected cut p u v registry item x.handle.key)
     (applied : Applied r prior reader limit registry note progress a b)

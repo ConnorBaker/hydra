@@ -55,13 +55,18 @@ private theorem loop {β : Type} {l : Lean.Loop} {body : Unit → β → IO (For
     rw [Lean.Loop.forIn_eq_of_monadTail]
     exact EST.bind_ok.mpr ⟨_, _, step _ _ _ many refused, ih last⟩
 
-variable {result : BytesResult} {echo : Option String}
+variable {reconstructionBytes : Nat} {result : BytesResult} {echo : Option String}
+
+private theorem ioBind {α β : Type} {op : IO α} {k : α → IO β} {a : α} {b : β}
+    (ok : Returns op s a t) (next : Returns (k a) t b u) : (op >>= k) s = .ok b u :=
+  EST.bind_ok.mpr ⟨_, _, ok, next⟩
 
 private theorem recovered (valid : PageWire.validateLimit limit = .ok ())
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
-    (pull : Returns (readRanges endpoint deadline attempt start authority) u (.ok (echo, result)) v) :
-    Returns (readPageWith endpoint attempt start limit authority) s (.ok (echo, result)) v := by
+    (pull : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes)
+      u (.ok (echo, result)) v) :
+    Returns (readPageWith endpoint attempt start limit authority reconstructionBytes) s (.ok (echo, result)) v := by
   unfold Returns readPageWith
   rw [valid]
   refine EST.bind_ok.mpr ⟨_, _, budget, ?_⟩
@@ -74,25 +79,28 @@ private theorem recovered (valid : PageWire.validateLimit limit = .ok ())
   · rintro a ⟨status, eq, read⟩
     refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
     simp only [eq, ↓reduceIte, lt_self_iff_false]
-    exact EST.bind_ok.mpr ⟨_, _, pull, rfl⟩
+    exact ioBind pull rfl
 
-/-- The range client runs on the original route and deadline. -/
+/-- The range client runs on the original route, deadline and byte budget. -/
 def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
     (attempt : Journal.Attempt) (start : Nat)
-    (read : Nat → IO (Except ReadError ReportRanges.Fragment)) : Prop :=
-  read = fun offset => readChunk endpoint deadline attempt start offset authority
+    (read : Nat → IO (Except ReadError ReportRanges.Fragment))
+    (reconstructionBytes : Nat := maxReportBytes) : Prop :=
+  read = fun offset => readChunk endpoint deadline attempt start offset authority reconstructionBytes
 
 /-- The same route, attempt and ordinal, with a full chunk requested. -/
 def request (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt)
     (start : Nat) : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
 
 /-- Maximum number of chunk requests per reconstruction. -/
-def fuel : Nat := (maxReportBytes + maxChunkBytes - 1) / maxChunkBytes
+def fuel (reconstructionBytes : Nat := maxReportBytes) : Nat := rangeFuel reconstructionBytes
 
 /-- The actual reader for the selected authority mode. -/
-def selected (endpoint : Endpoint) : Option JournalAuthority.Id → Journal.Reader ByteArray ByteArray ByteArray
-  | none => Grpc.reader endpoint
-  | some id => (readerAtAuthority endpoint id).reader
+def selected (endpoint : Endpoint) (authority : Option JournalAuthority.Id)
+    (reconstructionBytes : Nat := maxReportBytes) : Journal.Reader ByteArray ByteArray ByteArray :=
+  match authority with
+  | none => Grpc.reader endpoint reconstructionBytes
+  | some id => (readerAtAuthority endpoint id reconstructionBytes).reader
 
 variable {read : Nat → IO (Except ReadError ReportRanges.Fragment)}
 
@@ -101,10 +109,11 @@ qualified route, acceptance of the echo follows from the pull itself. -/
 theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
-    (client : UsesClient endpoint deadline authority attempt start read)
-    (pull : Returns (ReportRanges.pull (request authority attempt start) fuel read ReadError.invalidReply)
+    (client : UsesClient endpoint deadline authority attempt start read reconstructionBytes)
+    (pull : Returns (ReportRanges.pull (request authority attempt start) (fuel reconstructionBytes)
+      read ReadError.invalidReply)
       u (.ok (echo, result)) v) :
-    (selected endpoint authority).readPage attempt start limit s = .ok result v := by
+    (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
   obtain ⟨_, _, _, _, _, _, _, identity, _⟩ := ReportRanges.pull_trace pull
   rw [identity] at pull
   unfold UsesClient at client
@@ -113,11 +122,12 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     unfold PageWire.validateLimit
     simp [valid.1, valid.2]
     rfl
-  have ok := recovered validLimit budget trace (echo := (request authority attempt start).authority)
+  have ok := recovered (reconstructionBytes := reconstructionBytes) validLimit budget trace
+    (echo := (request authority attempt start).authority)
     (v := v) (result := result) pull
   cases authority with
   | none =>
-    change readOrThrow (readPage endpoint attempt start limit) s = .ok result v
+    change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v
     unfold readOrThrow
     refine EST.bind_ok.mpr ⟨.ok result, v, ?_, rfl⟩
     unfold readPage
@@ -130,13 +140,15 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
       simp [JournalAuthority.Wire.checked]
       exact ⟨_, rfl⟩
     obtain ⟨receipt, eq⟩ := checked
-    have accepted : readPageAtAuthority endpoint id attempt start limit s = .ok (.ok receipt) v := by
+    have accepted : readPageAtAuthority endpoint id attempt start limit reconstructionBytes s =
+        .ok (.ok receipt) v := by
       unfold readPageAtAuthority
       refine EST.bind_ok.mpr ⟨_, _, ok, ?_⟩
       dsimp only [request, Option.map]
       rw [eq]
       rfl
-    have returned : readOrThrow (readPageAtAuthority endpoint id attempt start limit) s = .ok receipt v := by
+    have returned : readOrThrow (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s =
+        .ok receipt v := by
       unfold readOrThrow
       exact EST.bind_ok.mpr ⟨_, _, accepted, rfl⟩
     exact EST.bind_ok.mpr ⟨_, _, returned, by rw [(JournalAuthority.Wire.checked_value eq).2]; rfl⟩
@@ -153,17 +165,17 @@ theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray
     (valid : 0 < limit ∧ limit ≤ maxPageReports)
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority cursor.attempt cursor.next limit t u)
-    (client : UsesClient endpoint deadline authority cursor.attempt cursor.next read)
-    (pull : Returns (ReportRanges.pull (request authority cursor.attempt cursor.next) fuel
+    (client : UsesClient endpoint deadline authority cursor.attempt cursor.next read reconstructionBytes)
+    (pull : Returns (ReportRanges.pull (request authority cursor.attempt cursor.next) (fuel reconstructionBytes)
       read ReadError.invalidReply) u (.ok (echo, result)) v)
     (covered : source :: rows <+: cut.protectedLog)
     (stored : rows[cursor.next]? = some report)
     (wire : Delivered (request authority cursor.attempt cursor.next) read handler metadata)
     (storage : Reads (request authority cursor.attempt cursor.next) handler metadata cut journal) :
     ∃ snap, journal snap ∧ Applied cut snap ∧ snap.source = source ∧ rows <+: snap.rows ∧
-      ((∃ p, Remote.poll (selected endpoint authority) cursor limit s = .ok (.ok p) v) ↔
+      ((∃ p, Remote.poll (selected endpoint authority reconstructionBytes) cursor limit s = .ok (.ok p) v) ↔
         Compatible cursor limit (request authority cursor.attempt cursor.next) snap) ∧
-      ∀ p, Remote.poll (selected endpoint authority) cursor limit s = .ok (.ok p) v →
+      ∀ p, Remote.poll (selected endpoint authority reconstructionBytes) cursor limit s = .ok (.ok p) v →
         p.reports = #[⟨cursor.next, report⟩] ∧ p.cursor.received = cursor.received.push report ∧
         p.cursor.next = cursor.next + 1 ∧ p.cursor.terminal = cursor.terminal.or snap.terminal := by
   obtain ⟨_, snap, auth, applied, binding, prefixRows, _, _, iff, advance⟩ :=

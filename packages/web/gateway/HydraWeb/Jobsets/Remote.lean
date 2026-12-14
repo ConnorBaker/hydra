@@ -93,6 +93,9 @@ structure RemoteConfig where
   profiles : Array RemoteProfile := #[]
   shards : Array ShardConfig.Policy := #[]
   shardReplayReports : Option Nat := none
+  /-- Byte budget for rebuilding one retained report from gRPC ranges.
+  This reader policy is independent of the registered producer and shard plan. -/
+  reportReconstructionBytes : Option Nat := none
   registry : RemoteRegistry
   notifications : Option BuildNotifications.Config := none
   triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none
@@ -121,6 +124,8 @@ instance : FromJson RemoteConfig where
       profiles := (← (fields.get? "profiles").mapM fromJson?).getD #[]
       shards := (← (fields.get? "shards").mapM fromJson?).getD #[]
       shardReplayReports := (← (fields.get? "shardReplayReports").mapM (fromJson? (α := Option Nat))).join
+      reportReconstructionBytes := (← (fields.get? "reportReconstructionBytes").mapM
+        (fromJson? (α := Option Nat))).join
       registry := ← json.getObjValAs? RemoteRegistry "registry"
       notifications := (← (fields.get? "notifications").mapM
         (fromJson? (α := Option BuildNotifications.Config))).join
@@ -134,6 +139,10 @@ instance : FromJson RemoteConfig where
       namedQueue := (← (fields.get? "namedQueue").mapM (fromJson? (α := Option NamedQueue.Config))).join
       realizationWorker := (← (fields.get? "realizationWorker").mapM
         (fromJson? (α := Option NativeWorker.Config))).join }
+
+/-- Apply the native reader default to all routes, including relocated shards. -/
+def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
+  remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
 /-- The separate controller requires a fixed PostgreSQL service and both
 reservation authorities. Common startup checks validate profile bindings,
@@ -628,9 +637,10 @@ private def RemoteService.coordinate (service : RemoteService) (run : DurableRec
   let live := (service.remote.shards.find? fun policy => (policy.project, policy.jobset) == run.scope).map (·.plan)
   let tasks ← Std.Mutex.new (#[] : Array (Task (Except IO.Error Bool)))
   let consumed ← (Sharded.coordinate sqlite database service.stores.intents run service.stores.evaluation
-    service.remote.shardReplayReports live fun intent key => do
-    let task ← IO.asTask (prio := .dedicated) (service.build run intent key)
-    tasks.atomically (modify (·.push task))).toBaseIO
+    service.remote.shardReplayReports live (reconstructionBytes := service.remote.reconstructionBytes)
+    fun intent key => do
+      let task ← IO.asTask (prio := .dedicated) (service.build run intent key)
+      tasks.atomically (modify (·.push task))).toBaseIO
   awaitBuilds (← tasks.atomically get) consumed
 
 private def RemoteService.reconcile (service : RemoteService) (run : DurableReceipt)
@@ -661,12 +671,12 @@ abbrev EvaluationRead := Except IO.Error
 grant recovery and report citation checks have both succeeded. -/
 def RemoteEvaluator.inspect (routes : Array RemoteEvaluator)
     (assignment : DurableReceipt → IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key))))
-    (run : DurableReceipt) :
+    (run : DurableReceipt) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
     IO (Option (NamedQueue.EvaluationGrant × Array (SelectedIntent × Key) × EvaluationRead)) := do
   let some (grant, rows) ← assignment run | return none
   let resolver := DurableEvaluator.Resolver.combine <| routes.map fun (route : RemoteEvaluator) =>
     IetsDurableEvaluator.observer route.authority route.endpoint grant.authority
-      (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
+      (fun job _ => WorkEvidence.encode job.drvPath job.outputs) reconstructionBytes
   let result ← (do
     let session ← resolver.open run
     return (session, ← session.observe)).toBaseIO
@@ -934,7 +944,7 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     | none => do pure (none, #[], ← service.evaluation receipt)
     | some scheduled => do
       let routes := service.remote.evaluator.toList.toArray ++ service.remote.retainedEvaluators
-      match ← RemoteEvaluator.inspect routes scheduled.evaluation receipt with
+      match ← RemoteEvaluator.inspect routes scheduled.evaluation receipt service.remote.reconstructionBytes with
       | none => pure (none, #[], ⟨.pending, some "Awaiting an evaluator grant"⟩, none)
       | some (winner, rows, result) => pure (some winner, rows, classifyEvaluation result)
   let sharded := receipt.binding.producer.shards.isSome
@@ -1107,7 +1117,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       pure (some gateway, { stores with catalog })
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
-      (fun job _ => WorkEvidence.encode job.drvPath job.outputs)
+      (fun job _ => WorkEvidence.encode job.drvPath job.outputs) remote.reconstructionBytes
   let resolvedPlans := plans
   let durable ← openDurable jobsets stores.triggers fun jobset => do
     let operation ← IO.getRandomBytes 32

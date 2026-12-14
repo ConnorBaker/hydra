@@ -27,6 +27,9 @@ public structure Route where
   /-- Optional absolute path to this authority's protected SQLite history.
   Read committed refusals locally when the scheduler has read-only access. -/
   prelaunchJournal : Option System.FilePath := none
+  /-- Reader budget for reconstructing one report from ranges. Independent of
+  the server's budget, the deadline and the retained attempt identity. -/
+  reportReconstructionBytes : Option Nat := none
   deriving FromJson
 
 end Hydra.Controller.NamedEvaluationConsumer

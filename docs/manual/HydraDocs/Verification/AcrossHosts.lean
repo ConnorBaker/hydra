@@ -319,8 +319,6 @@ tag := "scheduled-niks3-checks"
 
 The opt-in `scheduled-jobset-comparison-niks3` fixture repeats gated spare-capacity runs for both providers. After worker retention and collection each controller starts niks3 with local PostgreSQL, disposable RustFS storage and guest-generated credentials.
 
-For each provider, one reconciliation pass confirms a listed sibling delivery while an omitted order remains pending. A later pass skips the saved sibling report. Expanding the inventory recovers the original order exactly once after its acknowledgement becomes writable. A wrong assignment remains unresolved. The pass reports the status of the supplied inventory. Complete discovery requires separate evidence.
-
 After the newer run completes and the evaluator stops, issue the first retained `dev` of the first `demo/main` run. `--issue-named` takes the original trigger, invocation, segmented name, worker report and reference, local registry and ledger configuration, pinned history, scope and receiver.
 
 * Both `["early.job"]` and `["early", "job"]` have positive reports. Swapping names while retaining the receipt must create neither order nor issuance record at a fresh path.
@@ -358,11 +356,11 @@ During the overlap, two controllers, one evaluator, one receiver and the input r
 
 Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-checks"}[offline checks] cover the first receipt after controller shutdown.
 
-*Timer retries.* For each evaluator, change only the assignment in a copy of the original order. Keep the source, receipt and closure fixed. This entry must stay unresolved while the next entry confirms.
+*Timer retries.* With niks3 offline and the receiver restarted, keep the original sender pending and give `--reconcile-named` only a sibling order. The timer confirms the listed sibling. It skips the saved report on a later pass while the omitted order stays pending.
 
-With niks3 offline and the receiver restarted, restore the pending sender record. Block the local confirmation write and let the sender exit. Remove the sender’s exported order and input files. Keep its issuance record. A timer invokes `--reconcile-named` on a protected inventory. The first pass leaves both entries unresolved. Restore writable storage without issuing another command to the sender. Require a fresh tag, the same receiver reference, the original order and the full closure. Stop the receiver. A later pass must skip the saved confirmation and leave both records unchanged.
+Expand the inventory to include the original order and a copy with a wrong assignment. Keep the original confirmation write blocked. A checked pass skips the sibling and reports two unresolved orders. Restore writable storage. The timer saves the original order’s confirmation exactly once, with a fresh tag and the same receiving reference and closure. After the receiver stops, a later pass skips both saved confirmations and leaves the wrong assignment unresolved.
 
-This tests a local retry policy with surviving storage. The sender and receiver still rely on protected orders. A saved confirmation cannot establish current availability.
+The timer reports the supplied inventory. Discovery of all orders and current availability after a saved confirmation require separate evidence.
 
 ## Checking the delivery adapter in isolation
 

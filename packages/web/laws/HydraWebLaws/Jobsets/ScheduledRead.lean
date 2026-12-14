@@ -29,7 +29,7 @@ inductive Scan (store : ReservedStore) (key : Key) :
 
 variable {store : ReservedStore} {key : Key} {s t u : Token}
   {run : DurableReceipt} {cfg : NamedQueue.Config} {reg : Registry}
-  {roster : Array GrantOffer} {routes : Array RemoteEvaluator}
+  {roster : Array GrantOffer} {routes : Array RemoteEvaluator} {reconstructionBytes : Nat}
   {rows : DurableReceipt → String → UInt64 → Nat → IO Rows}
 
 private theorem step {α β : Type} {x : IO α} {a : α}
@@ -108,7 +108,7 @@ theorem winner_iff {result : Option SelectedGrant}
 answer uses the scan's final state even if a missed grant appeared meanwhile. -/
 theorem waiting_iff
     (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u) :
-    RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+    RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =
       .ok none t ↔
     ∃ answers, Scan store (attemptKey run) roster.toList u answers t ∧ Unassigned answers := by
   unfold RemoteEvaluator.inspect NamedQueue.readAssignment
@@ -204,27 +204,29 @@ private theorem unique {α : Type} {resolve : α → DurableEvaluator.Resolver B
 /-- The connection starts in the report callback’s final state. The pull
 uses the selected endpoint and retains the original attempt and source. -/
 def Served (session : DurableEvaluator.Session ByteArray) (routes : Array RemoteEvaluator) (authority : String) (run : DurableReceipt)
-    (marker : Journal.Terminal EvaluationOutcome) (s t : Token) : Prop :=
+    (marker : Journal.Terminal EvaluationOutcome) (s t : Token)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) : Prop :=
   ∃ route, routes.filter (fun r => r.authority == authority) = #[route] ∧
     ∃ id : JournalAuthority.Id, id.val = authority ∧
-    ∃ encode u, (IetsDurableEvaluator.observer route.authority route.endpoint authority encode).connect run s =
-      .ok session u ∧
+    ∃ encode u, (IetsDurableEvaluator.observer route.authority route.endpoint authority encode
+      reconstructionBytes).connect run s = .ok session u ∧
       session.observe u = .ok (.ok (.sealed marker)) t ∧
       ∃ provider, Pull (IetsDurableEvaluator.journal provider
-      (Grpc.readerAtAuthority route.endpoint id).reader) run.attempt
+      (Grpc.readerAtAuthority route.endpoint id reconstructionBytes).reader) run.attempt
       run.binding.producer.reportSource marker u t
 
 private theorem served {winner encode}
     (rosterRun : run.binding.producer.authority = none)
     (opened : (DurableEvaluator.Resolver.combine (routes.map fun route =>
-      IetsDurableEvaluator.observer route.authority route.endpoint winner encode)).open run s =
+      IetsDurableEvaluator.observer route.authority route.endpoint winner encode reconstructionBytes)).open run s =
         .ok session u)
     (observed : session.observe u = .ok (.ok (.sealed marker)) t) :
     session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
-      Served session routes winner run marker s t := by
+      Served session routes winner run marker s t reconstructionBytes := by
   obtain ⟨route, one, available, call⟩ := unique opened
   obtain ⟨shards, rfl, original | ⟨_, valid⟩, op⟩ :=
-    (IetsDurableEvaluator.observer_available ..).mp available
+    (IetsDurableEvaluator.observer_available route.authority route.endpoint winner encode run
+      reconstructionBytes).mp available
   · simp [rosterRun] at original
   obtain ⟨provider, route', v, ev, served, rfl, src, reader⟩ :=
     IetsDurableEvaluator.observer_connected call
@@ -256,13 +258,13 @@ then calls the report reader for that grant and pulls from its sole route. -/
 theorem sealed
     (rosterRun : run.binding.producer.authority = none)
     (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
-    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =
       .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
     ∃ answers v w, Scan store (attemptKey run) roster.toList u answers v ∧
       selectGrant answers = .ok (some (grant.authority, grant.operation, grant.assignment)) ∧
       rows run grant.authority grant.operation grant.assignment v = .ok found w ∧
       session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
-      Served session routes grant.authority run marker w t := by
+      Served session routes grant.authority run marker w t reconstructionBytes := by
   unfold RemoteEvaluator.inspect NamedQueue.readAssignment at ok
   obtain ⟨_, _, choice, seen⟩ := EST.bind_ok.mp ok
   obtain ⟨opt, _, picked, read⟩ := EST.bind_ok.mp choice
@@ -311,7 +313,7 @@ theorem attributed {token : ByteArray} {admitted : Ledger → Prop}
     (compatible : ∀ offer ∈ roster.toList, Compatible run.attempt run.binding.producer.profile
       run.binding.producer.journalSource token offer)
     (faithful : Faithful store (attemptKey run) admitted)
-    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run s =
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =
       .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
     ∃ request work, (grant.authority, grant.operation, request) ∈ roster.toList ∧
       (∃ before after, store.lookupGrantReceipt (attemptKey run) grant.operation request before =

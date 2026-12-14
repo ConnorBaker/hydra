@@ -1,3 +1,4 @@
+import HydraWeb.Jobsets.Remote
 import HydraEvaluationShardGrpc.Calls
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
@@ -321,8 +322,107 @@ private def checkShard : IO Unit := do
       | throw (IO.userError "invalid attributed shard fixture")
     require (result.allSuccessfulSeals && (← emitted.isResolved)) "missing early job or terminal marker"
 
+/-- A configured profile can seal a diagnostic larger than the default range
+budget. Recover the same retained row without a new Start or a new binding. -/
+private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe : String) : IO Unit := do
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let handle ← SQLiteJournal.openProtected sqlite db id
+  let profile : Profiles.Profile := { key := "probe", source := "/input.nix" }
+  let done ← IO.Promise.new (α := Option Profiles.CaptureResult)
+  let svc ← Profiles.openService handle.store exe #[profile]
+    (observeCapture := fun _ result => done.resolve (some result))
+  let token := ByteArray.mk (Array.replicate 32 77)
+  let .ok .admitted ← svc.start ⟨attempt, profile.key⟩ (some (profile.binding exe)) (some token)
+    | throw (IO.userError "diagnostic profile was refused")
+  let some (some (.ok (.sealed 1 (.ok ())))) ← IO.wait done.result?
+    | throw (IO.userError "diagnostic profile did not seal exactly one report")
+  let .chunk chunk ← handle.reportChunks attempt 0 0 1 Grpc.PageWire.maxMetadataBytes
+    | throw (IO.userError "missing diagnostic range")
+  require (chunk.source == Profiles.journalBinding (profile.binding exe) (some token) &&
+    chunk.size == 16777267) "unexpected diagnostic binding or size"
+  let ordinary := Grpc.registerBounded _root_.Grpc.Server.empty
+    (SQLiteJournal.readBounded sqlite db (some id)) (some id)
+  -- Raising only the reader budget cannot override the server policy.
+  withPeer (Grpc.registerChunks ordinary handle.reportChunks (some id)) fun ep => do
+    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 2 chunk.size
+      | throw (IO.userError "default server budget was bypassed")
+    require (rpc.code == .resourceExhausted) "expected a range refusal"
+  let offsets ← IO.mkRef (#[] : Array Nat)
+  let server := Grpc.registerChunks ordinary (fun a n off limit m => do
+    require (a == attempt && n == 0 && limit == Grpc.maxChunkBytes && m == Grpc.PageWire.maxMetadataBytes) "wrong key"
+    offsets.modify (·.push off)
+    handle.reportChunks a n off limit m) (some id) chunk.size
+  withPeer server fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 2
+      | throw (IO.userError "default reader budget was bypassed")
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 2 (chunk.size - 1)
+      | throw (IO.userError "one byte beyond the selected reader budget was accepted")
+    require ((← offsets.get) == #[0, 0]) "reader continued after learning the retained size"
+    offsets.set #[]
+    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep chunk.size
+    let .page p ← route.reader.reader.readPage attempt 0 2
+      | throw (IO.userError "failed to reassemble the report at the exact budget")
+    let #[row] := p.reports | throw (IO.userError "wrong number of reports")
+    let expected := "{\"attrPath\":[\"x\"],\"fatal\":false,\"error\":\"fixture\"}".toUTF8 ++
+      ByteArray.mk (Array.replicate 16777216 32) ++ "\n".toUTF8
+    require (p.attempt == attempt && p.start == 0 && p.source == chunk.source && p.terminal == chunk.terminal &&
+      p.terminal.map (·.reportCount) == some 1 && row.ordinal == 0 && row.report == expected) "wrong bytes, seal or key"
+    require ((← offsets.get) == (List.range 17).toArray.map (· * Grpc.maxChunkBytes)) "wrong offsets"
+    IO.println s!"Recovered a {row.report.size}-byte diagnostic over 17 authorized ranges"
+
+-- Force a range read even for this short report. Only the gateway's runtime
+-- budget changes across the two observations of one registered attempt.
+open Hydra.Web.Jobsets Lean in
+private def checkGatewayBudget : IO Unit := do
+  let id ← IO.ofExcept (JournalAuthority.parse ("hydra-journal-v1:" ++ String.ofList (List.replicate 64 'd')))
+  let profile : Profiles.Profile := { key := "budget", source := "/input.nix" }
+  let producer : ProducerBinding := {
+    profile := profile.key, journalSource := profile.binding "/iets"
+    operation := some ⟨Array.replicate 32 11⟩ }
+  let job : Jobset := ⟨"p", "j", true, profile.source, #[], #[⟨["job"], "out"⟩]⟩
+  let registry : Hydra.Controller.JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray := {
+    lookup := fun _ _ => pure none
+    ensure := fun _ _ submission binding => pure (.accepted ⟨submission, binding, attempt⟩)
+    latest := fun _ => pure none
+    inventory := fun _ => pure #[] }
+  let durable ← openDurable #[job] registry (fun _ => pure producer)
+  let .accepted run false ← durable.register ("p", "j") "read" false
+    | throw (IO.userError "expected one retained gateway attempt")
+  let row := r#"{"attrPath":["job"],"drvPath":"job.drv","outputs":{"out":null}}"#.toUTF8
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure none) (some id)
+  let reads ← IO.mkRef 0
+  let server := Grpc.registerChunks pages (fun key ordinal offset _ _ => do
+    require (key == attempt && ordinal == 0 && offset == 0) "gateway changed the retained report position"
+    reads.modify (· + 1)
+    return .chunk ⟨key, ordinal, offset, row.size, producer.reportSource,
+      some ⟨1, IetsJournal.encodeTerminal .completed⟩, row⟩) (some id)
+  withPeer server fun endpoint => do
+    let settings := Json.mkObj [
+      ("registry", Json.mkObj [("backend", toJson "sqlite"), ("database", toJson "/unused")]),
+      ("retainedEvaluators", Json.arr #[Json.mkObj [("authority", toJson id.val),
+        ("host", toJson endpoint.host), ("port", toJson endpoint.port.toNat)]])]
+    let defaultConfig : RemoteConfig ← IO.ofExcept (fromJson? settings)
+    require (defaultConfig.reconstructionBytes == Grpc.maxReportBytes) "changed the default gateway budget"
+    let observe := fun (budget : Nat) => do
+      let updated := settings.setObjVal! "reportReconstructionBytes" (toJson budget)
+      let config : RemoteConfig ← IO.ofExcept (fromJson? updated)
+      let grant : NamedQueue.EvaluationGrant := ⟨id.val, 3, 0⟩
+      let some (_, _, result) ← RemoteEvaluator.inspect config.retainedEvaluators
+          (fun _ => pure (some (grant, #[]))) run config.reconstructionBytes
+        | throw (IO.userError "missing scheduled gateway grant")
+      return result
+    let .error _ ← observe (row.size - 1) | throw (IO.userError "gateway ignored the reconstruction budget")
+    let .ok (session, .ok (.sealed ⟨1, .succeeded⟩)) ← observe row.size
+      | throw (IO.userError "gateway could not recover the retained seal at the exact budget")
+    require (session.receipt == run && session.source == producer.reportSource && (← reads.get) == 2)
+      "gateway changed the registered attempt or skipped a report read"
+
 def main (args : List String) : IO Unit := do
-  let [sqlite, database] := args | throw (IO.userError "expected pinned SQLite and an isolated database")
+  let [sqlite, database, producer] := args
+    | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
+  checkGatewayBudget
+  checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer
   checkSQLite sqlite ⟨database⟩
   checkFork sqlite
   checkProgress

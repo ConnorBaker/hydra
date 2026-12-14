@@ -310,7 +310,7 @@ Changing only the earlier capture’s store selector leaves the saved report unc
 Authenticate the earlier exchange and receiver. A local return cannot establish delivery. Tags can repeat and give no clock bound. Establish capture coherence for use at that observation and continuous protection for any promised interval.
 
 :::theorem "named-recheck-source-release" (parent := "retained-publication-implementation") (uses := "saved-receipt-recheck, named-receipt-active-retry, retention-lock-calls") (lean := "Hydra.Store.Retention.GuardedBy, Hydra.Store.NamedReceipt.Handoff.recheck_release")
-Recheck the saved acknowledgement against the supplied claim. Then guard the receiving reference while asking the source authority to release that claim’s source reference. Success gives one exact receiving reference, its verified capture, and a successful source release call within the receiving guard. The source may report a replay.
+Recheck the saved acknowledgement against the supplied claim. Then guard the receiving reference while asking the source authority to release that claim’s source reference. Success gives one exact receiving reference, its verified capture, and a successful source release call within the receiving guard. The successful release can be a replay.
 
 Authenticate the entire worker report. Combining a genuine source reference for A with B’s closure can confirm B and release A. The authentic A report rejects the mismatched acknowledgement. Replacement must preserve authority, and source release requires the consent of any other holders. Later use requires continuing receiver protection.
 :::

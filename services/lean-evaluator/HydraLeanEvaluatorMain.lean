@@ -27,6 +27,8 @@ private structure Config where
   reports on every serve invocation, independently of API availability. -/
   repairPublicationOnStartup : Option Bool := none
   prelaunchAuthority : Option String := none
+  /-- Total retained report bytes permitted by the range server. -/
+  reportReconstructionBytes : Option Nat := none
   deriving FromJson
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
@@ -136,6 +138,7 @@ private def serve (file bind : String) : IO Unit := do
   let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     (SQLiteJournal.readBounded sqlite config.journal identity) (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
+    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)
   let some sweep := startup | listen

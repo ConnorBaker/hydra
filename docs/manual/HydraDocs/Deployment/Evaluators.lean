@@ -250,6 +250,12 @@ Enable `"repairPublicationOnStartup": true` in `evaluator.json` with provisioned
 
 Stop at the initial maximum report row ID or inventory error. Failed exports leave later reports eligible. For interruption, failures or later appends, repair explicitly or restart the evaluator. Replaying Start skips the scan.
 
+## Read large retained reports
+
+Set `reportReconstructionBytes` on the evaluator and on the scheduler’s evaluator route to allow {bpref "grpc-evaluation-report-chunks"}[larger range reads]. In the gateway, set `remote.reportReconstructionBytes` for direct, scheduled and sharded evaluation reads. Each defaults to 16 MiB. All ranges share the original read deadline, which is 10 seconds for the gateway. The reader assembles a complete report in memory, so account for concurrent reads and repeated source and outcome metadata.
+
+The setting applies to range reconstruction. Ordinary page limits and evaluation admission are independent. After a size refusal, raise the relevant budget and retry the same retained position on the same journal.
+
 # Trigger registry listener
 
 `nix run .#hydra-trigger-registry -- ./registry.json 127.0.0.1:50080` serves the {bpref "native-trigger-registry"}[trigger registry] over trusted h2c. Supply IPv4 or bracketed IPv6 (`[::1]:50080`), stable `authority` and one backend. The app pins both database clients.

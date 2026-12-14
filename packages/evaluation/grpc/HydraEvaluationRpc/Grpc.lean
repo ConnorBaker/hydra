@@ -96,13 +96,15 @@ def register (base : _root_.Grpc.Server) (reader : Reader ByteArray ByteArray By
   registerBounded base (fun _ attempt start limit => some <$> reader.readPage attempt start limit) authority
 
 /-- Serve byte ranges of an already retained report. No producer start,
-authority change, or cursor advancement occurs through this method. -/
+authority change, or cursor advancement occurs through this method. The
+server bounds the total independently of the reader’s reconstruction budget. -/
 def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray ByteArray)
-    (authority : Option JournalAuthority.Id := none) : _root_.Grpc.Server :=
+    (authority : Option JournalAuthority.Id := none)
+    (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
   registerRead base .chunk authority fun request => do
     if request.size > maxRequestBytes then
       return (ByteArray.empty, .resourceExhausted "report chunk request is too large")
-    match decodeChunkRequest request with
+    match decodeChunkRequest request reconstructionBytes with
     | .error message => return (ByteArray.empty, .invalidArgument message)
     | .ok (attempt, ordinal, offset, limit) =>
       match ← (reader attempt ordinal offset limit maxMetadataBytes).toBaseIO with
@@ -112,9 +114,9 @@ def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray 
       | .ok .metadataTooLarge =>
         return (ByteArray.empty, .resourceExhausted "report source and terminal exceed their combined bound")
       | .ok (.chunk chunk) =>
-        if chunk.size > maxReportBytes then
+        if chunk.size > reconstructionBytes then
           return (ByteArray.empty, .resourceExhausted "retained report exceeds the reconstruction limit")
-        if let .error message := validateChunk attempt ordinal offset limit chunk then
+        if let .error message := validateChunk attempt ordinal offset limit chunk reconstructionBytes then
           return (ByteArray.empty, .internal message)
         let bytes := encodeChunk chunk
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "chunk reply is too large")

@@ -77,7 +77,8 @@ def openJournal (moved : Bool) (request : Profiles.Request) (expected source : B
 
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
-    (identity : JournalBinding.Identity) : IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
+    (reconstructionBytes : Nat) (identity : JournalBinding.Identity) :
+    IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
   let input := inputFor run plan
   let some index := geometry.chunks.find? (fun chunk => producerAttempt run geometry chunk == identity.producerAttempt)
     | return none
@@ -87,14 +88,14 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
   let some current := resolve live worker identity attempt origin.binding | return none
   let moved := current.host != worker.host || current.port != worker.port
   let endpoint : Grpc.Endpoint := ⟨current.host, current.port.toUInt16, 10000⟩
-  let route ← EvaluationAdmission.endpointFor worker.authority endpoint
+  let route ← EvaluationAdmission.endpointFor worker.authority endpoint reconstructionBytes
   let some expected := input.profileBindingFrom origin.binding | return none
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
   let calls := ParallelEvaluation.Calls.attributed route operation
   let openAt := openJournal moved request expected origin.binding calls.reader
   let some pool := pool | return some { calls with
     openJournal := openAt (pure ()) (calls.openJournal request expected) }
-  let reserved ← pool.producer worker.authority endpoint request expected operation
+  let reserved ← pool.producer worker.authority endpoint request expected operation reconstructionBytes
   let awaitingTerminal ← IO.mkRef false
   return some { calls with
     openJournal := fun supplied binding => do
@@ -121,7 +122,8 @@ private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Mani
 
 private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
-    (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none) :
+    (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) :
     IO (IetsRun.Service Grpc.Start.Error) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let some operation := run.binding.producer.operation
@@ -139,7 +141,7 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     geometry
     initialScopes := some (geometry.chunks.map (scope geometry))
     chunkFor := chunkFor geometry
-    connect := connect run plan live geometry operation pool
+    connect := connect run plan live geometry operation pool reconstructionBytes
     select := fun name job => run.selectedOutputs name (job.outputs.map Prod.fst)
     settle := checkSettlement geometry
     complete := manifest.complete
@@ -195,8 +197,9 @@ The sink observes each receipt as it commits. A moved listener must already
 serve the retained attempt before active processing can resume there. -/
 def coordinate (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool) (replayBudget : Option Nat)
-    (live : Option ShardConfig.Plan) (onIntent : IntentSink) : IO Unit := do
-  let service ← openRun sqlite database realizations run pool replayBudget live
+    (live : Option ShardConfig.Plan) (onIntent : IntentSink)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO Unit := do
+  let service ← openRun sqlite database realizations run pool replayBudget live reconstructionBytes
   let emitted ← Std.Mutex.new ({} : Std.HashSet (UInt64 × UInt64))
   let deliver : IntentSink := fun intent key => do
     let previous ← emitted.atomically (modifyGet fun seen => seen.containsThenInsert (key.request, key.generation))

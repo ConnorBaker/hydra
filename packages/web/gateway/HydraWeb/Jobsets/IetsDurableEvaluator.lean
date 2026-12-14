@@ -74,7 +74,7 @@ private def accepts (authority : String) (granted retained : Option String) : Bo
     | some original => original == authority
 
 private def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
-    (pool : Option EvaluationAdmission.Pool) (granted : Option String)
+    (pool : Option EvaluationAdmission.Pool) (granted : Option String) (reconstructionBytes : Nat)
     (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray where
   available := fun run =>
     let retained := run.binding.producer
@@ -91,8 +91,8 @@ private def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
         profile.evaluationArgs.push profile.source == run.binding.arguments do
       throw (IO.userError "The retained run does not match its original evaluator profile")
     let provider := if alternate.isSome then "nix-eval-jobs" else "Iets"
-    let route ← EvaluationAdmission.endpointFor authority endpoint
-    let reserved ← pool.mapM fun pool => pool.forRun authority endpoint run
+    let route ← EvaluationAdmission.endpointFor authority endpoint reconstructionBytes
+    let reserved ← pool.mapM fun pool => pool.forRun authority endpoint run reconstructionBytes
     let evaluator : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray := {
       source := retained.reportSource
       reader := journal provider route.reader
@@ -116,26 +116,30 @@ private def journalResolver (authority : String) (endpoint : Grpc.Endpoint)
 
 /-- Start and recover a directly registered evaluator. -/
 def resolver (authority : String) (endpoint : Grpc.Endpoint) (pool : Option EvaluationAdmission.Pool)
-    (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray :=
-  journalResolver authority endpoint pool none encodeWork
+    (encodeWork : Iets.Job → String → ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    DurableEvaluator.Resolver ByteArray :=
+  journalResolver authority endpoint pool none reconstructionBytes encodeWork
 
 /-- Observe the selected evaluator without changing the registered receipt
 or granting the browser a Start path. The caller supplies the exact grant. -/
 def observer (authority : String) (endpoint : Grpc.Endpoint) (winner : String)
-    (encodeWork : Iets.Job → String → ByteArray) : DurableEvaluator.Resolver ByteArray :=
-  journalResolver authority endpoint none (some winner) encodeWork
+    (encodeWork : Iets.Job → String → ByteArray) (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    DurableEvaluator.Resolver ByteArray :=
+  journalResolver authority endpoint none (some winner) reconstructionBytes encodeWork
 
 /-- A receipt with no registered authority cannot select a direct route. -/
 theorem no_default (authority endpoint pool encode) (run : DurableReceipt)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes)
     (pending : run.binding.producer.authority = none) :
-    (resolver authority endpoint pool encode).available run = false := by
+    (resolver authority endpoint pool encode reconstructionBytes).available run = false := by
   simp [resolver, journalResolver, accepts, pending]
 
 /-- The scheduled reader requires the winning authority. For a roster
 receipt the journal must be provisioned. An existing single-owner
 registration instead requires the exact original name. -/
-theorem observer_available (authority endpoint winner encode) (run : DurableReceipt) :
-    (observer authority endpoint winner encode).available run ↔
+theorem observer_available (authority endpoint winner encode) (run : DurableReceipt)
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    (observer authority endpoint winner encode reconstructionBytes).available run ↔
       run.binding.producer.shards = none ∧ winner = authority ∧
       (run.binding.producer.authority = some authority ∨
         (run.binding.producer.authority = none ∧ JournalAuthority.valid authority)) ∧
@@ -145,12 +149,12 @@ theorem observer_available (authority endpoint winner encode) (run : DurableRece
 
 /-- An opened observer exposes the retained receipt and a journal reader
 for the requested endpoint. The result says nothing about remote delivery. -/
-theorem observer_connected {authority endpoint winner encode}
+theorem observer_connected {authority endpoint winner encode reconstructionBytes}
     {run : DurableReceipt} {s t : ST.Internal.Void IO.RealWorld}
     {attached : DurableEvaluator.Session ByteArray}
-    (ok : (observer authority endpoint winner encode).connect run s = .ok attached t) :
+    (ok : (observer authority endpoint winner encode reconstructionBytes).connect run s = .ok attached t) :
     ∃ provider route v, ∃ ev : DurableEvaluator (Iets.Report × String) Iets.Job Iets.Diagnostic Iets.Job ByteArray,
-      EvaluationAdmission.endpointFor authority endpoint v = .ok route t ∧
+      EvaluationAdmission.endpointFor authority endpoint reconstructionBytes v = .ok route t ∧
       attached = DurableEvaluator.session run ev ∧ ev.source = run.binding.producer.reportSource ∧
       ev.reader = journal provider route.reader := by
   simp only [observer, journalResolver] at ok

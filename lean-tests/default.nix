@@ -9,6 +9,9 @@ let
   inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
+  largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
+    printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
+  '';
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
     input="$(${pkgs.coreutils}/bin/cat)"
     case "$input" in
@@ -109,8 +112,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     local file="''${source##*/}"
     echo "Checking ''${file#*-}"
     local duration=60s
-    # The SQLite-backed recovery poll alone has a 90-second deadline.
-    if [[ "''${file#*-}" == EvaluatorReportChunks.lean ]]; then duration=180s; fi
+    # Recovery and large-diagnostic reads have independent 90s and 120s deadlines.
+    if [[ "''${file#*-}" == EvaluatorReportChunks.lean ]]; then duration=300s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
@@ -135,7 +138,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   ${runWorkerRouteCheck}
   check_lean --run ${./PlacementUpload.lean}
   check_lean ${./PlacementBoundary.lean}
-  check_lean --run ${./EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3"
+  check_lean --run ${./EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3" ${largeDiagnostic}
   echo "Checking Start against an atomic seal of an unused attempt"
   check_lean ${./JournalAuthorityTypes.lean}
   mkdir "$TMPDIR/journal-authority"
