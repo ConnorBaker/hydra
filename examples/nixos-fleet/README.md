@@ -139,6 +139,5 @@ daemon and a restart with the same persisted identities.
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix build --no-link --impure --expr \
-  'import ./examples/nixos-fleet/test.nix { hydra = builtins.getFlake (toString ./.); }'
+nix build --no-link .#checks.x86_64-linux.nixos-fleet
 ```

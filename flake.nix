@@ -347,6 +347,7 @@
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
         })
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           scheduled-jobset-comparison-highs =
             hydraJobs.nixosTests.scheduled-jobset-comparison-highs.${system};
           scheduled-jobset-comparison-producer-recovery =
