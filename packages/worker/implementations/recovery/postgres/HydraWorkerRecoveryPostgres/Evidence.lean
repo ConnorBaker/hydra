@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres.Evidence
+public import HydraCompletionPostgres.Evidence
 public import HydraWorkerRecoveryPostgres.Service
 
 /-! Fixed-service and detached access to a managed evidence authority. -/

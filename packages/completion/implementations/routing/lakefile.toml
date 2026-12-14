@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraCompletionRouting" ]
+name           = "hydra-lib-completion-routing"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../sqlite"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraCompletionRouting.+" ]
+name  = "HydraCompletionRouting"

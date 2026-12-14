@@ -28,12 +28,12 @@ name = "hydra-lib-authority"
 path = "../../execution/authority"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../completion/storage"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
+
+[[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../completion/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-evaluation"

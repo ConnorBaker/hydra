@@ -1,4 +1,4 @@
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 

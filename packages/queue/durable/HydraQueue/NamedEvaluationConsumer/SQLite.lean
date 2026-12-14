@@ -3,7 +3,7 @@ module
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueue.NamedEvaluationMaterialization
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraAdmission.RemoteEvaluationWork.Quiescence

@@ -2,7 +2,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerLaws.SupervisedExecution
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary Hydra.Agent.Recovery
 open Hydra.Completion

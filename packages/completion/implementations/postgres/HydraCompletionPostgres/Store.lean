@@ -2,7 +2,7 @@ module
 
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
-public import HydraCompletion.Postgres.Gate
+public import HydraCompletionPostgres.Gate
 public import HydraSqlPostgres.Transaction
 import HydraCompletionSql.Codec
 

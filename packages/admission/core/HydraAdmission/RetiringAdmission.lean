@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.ReservedSQLite.Retirement
+public import HydraCompletionSQLite.Reserved.Retirement
 public import HydraAdmission.LiveAdmission
 public import HydraAuthority.PreparedPlacement
 import Std.Data.HashMap.Basic

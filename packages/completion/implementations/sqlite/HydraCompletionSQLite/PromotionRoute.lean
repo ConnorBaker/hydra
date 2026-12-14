@@ -1,9 +1,9 @@
 module
 
 public import HydraCompletionPromotion.Route
-import HydraCompletion.PromotionRoute.SqlObservation
-import HydraCompletionSQLite.History
-import HydraCompletionSql.Codec
+import HydraCompletionSql.RouteObservation
+import HydraSqlSQLite.Client
+import HydraSql.Batch
 import Lean.Data.Json
 
 /-!
@@ -21,7 +21,7 @@ namespace Hydra.Completion.PromotionRoute.SQLite
 
 open Lean (ToJson toJson)
 open Hydra.Completion.Promotion
-open Hydra.Completion.SQLiteHistory (initializeStore query)
+open Hydra.Sql.SQLite (initializeStore query)
 
 /-- Repeated provisioning observes the immutable initial binding. -/
 public abbrev Provision := PromotionRoute.Provision
@@ -56,7 +56,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS hydra_promotion_one_pending
 COMMIT;"
 
 private def blob (text : String) : String :=
-  s!"X'{Sql.encodeBlob text.toUTF8}'"
+  s!"X'{Hydra.Sql.encodeBlob text.toUTF8}'"
 
 private def jsonBlob [ToJson α] (value : α) : String :=
   blob (toJson value).compress

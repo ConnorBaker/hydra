@@ -2,7 +2,7 @@ import HydraWorkerRpc.NamedObservation
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 import HydraWorkerRecoverySQLite.ReservationScope
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraQueue.DurableQueue.RequestRange
 import HydraQueue.DurableQueue.Capacity
 import HydraQueue.DurableQueue.SQLiteIdentity

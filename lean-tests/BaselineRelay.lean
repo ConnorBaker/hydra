@@ -1,6 +1,6 @@
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorkerRecoverySQLite.Recovery
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraPlanning.Planning.Baseline.Producer
 import HydraElasticity.Planning.Baseline.Grpc
 import HydraElasticity.Planning.Baseline.Relay.File

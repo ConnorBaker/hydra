@@ -1,6 +1,6 @@
 import HydraQueue.DurableQueue
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraPlacementHighs.Highs
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler

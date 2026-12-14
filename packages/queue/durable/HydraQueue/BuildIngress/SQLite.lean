@@ -10,7 +10,7 @@ import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedPlacement.Offer
 import HydraRegistryStorage.RealizationRegistration
 import all HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraNix.Nix.Path
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec

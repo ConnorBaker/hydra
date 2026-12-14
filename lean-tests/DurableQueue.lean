@@ -4,9 +4,9 @@ import HydraPlanning.Planning
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ReservedSQLite.Retirement
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.Reserved.Retirement
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraPlacementRpc.Grpc
 import HydraPlacementHighs.Highs

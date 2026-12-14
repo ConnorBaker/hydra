@@ -1,10 +1,10 @@
 module
 
 public import HydraCompletionApi.LaunchRecovery
-public import HydraCompletion.Postgres
-public import HydraCompletion.PromotionRoute.Postgres
-import all HydraCompletion.Postgres
-import all HydraCompletion.ReservedPostgres
+public import HydraCompletionPostgres.Store
+public import HydraCompletionPostgres.PromotionRoute
+import all HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
 
 /-!

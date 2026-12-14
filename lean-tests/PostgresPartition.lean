@@ -1,5 +1,5 @@
 import HydraExecutionLaws.Promotion.PartitionFence
-import HydraCompletion.PromotionRoute.SQLite
+import HydraCompletionSQLite.PromotionRoute
 import Lean.Data.Json
 
 open Lean (FromJson fromJson? toJson Json)

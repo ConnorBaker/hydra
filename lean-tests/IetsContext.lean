@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluation.Profiles
 import HydraNix.IetsContext

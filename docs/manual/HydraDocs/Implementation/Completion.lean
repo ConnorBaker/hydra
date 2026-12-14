@@ -1,15 +1,15 @@
-import HydraCompletion.Postgres
-import HydraCompletion.RecoverableRows
-import HydraCompletion.Postgres.RecoverableResolution
+import HydraCompletionPostgres.Store
+import HydraCompletionLaws.RecoverableRows
+import HydraCompletionPostgres.RecoverableResolution
 import HydraCompletionApi.GrantRecovery.Assignment
-import HydraCompletion.PromotionRoute.SQLite
+import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
-import HydraCompletion.ReservedPostgres
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ReservedSQLite.Retirement
+import HydraCompletionPostgres.Reserved
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
-import HydraCompletion.ResourceReservedSQLite
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
 import HydraAdmission.PostgresGrantProposalJournal
 import HydraAdmission.Recoverable
@@ -57,6 +57,8 @@ tag := "sql-completion-adapter"
 %%%
 
 Both engines implement basic and recoverable {ref "completion-interfaces"}[stores] with separate schemas per mode. The {ref "check-grant-retry"}[replay checks] cover specific histories. Concurrent calls and failures remain part of {bpref "sql-completion-refinement"}[SQL refinement].
+
+Under `packages/completion/`, `api/` defines the contract, `promotion/` coordinates handoff, and `laws/` contains the history models. `implementations/sqlite/` and `implementations/postgres/` implement the contract independently. They share row decoding in `implementations/sql/`. Deployments that select a route ledger at runtime use `implementations/routing/`.
 
 :::group "sql-backend"
 SQL completion

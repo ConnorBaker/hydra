@@ -1,8 +1,8 @@
 module
 
-public import HydraCompletion.PromotionRoute.Postgres
+public import HydraCompletionPostgres.PromotionRoute
 public import HydraSqlPostgres.Service
-import HydraCompletion.PromotionRoute.SQLite
+import HydraCompletionSQLite.PromotionRoute
 
 /-! Shared route ledger configuration for the promoter and routed workers.
 Keep the public routing names used by existing clients. Selecting a data
@@ -30,6 +30,13 @@ public def Provider.validate : Provider → IO Unit
     service.validate
     unless identity.valid && 0 < dataSystemId && dataSystemId < UInt64.size && identity.systemId != dataSystemId do
       throw (IO.userError "route authority requires an identified PostgreSQL cluster independent of the data writer")
+
+/-- Observe an existing route through a validated provider. This read
+does not provision the ledger or choose a data writer. -/
+public def Provider.observe (provider : Provider) (scope : String) : IO PromotionRoute.View := do
+  match provider with
+  | .sqlite executable database => PromotionRoute.SQLite.observe executable database scope
+  | .postgres service identity _ => PromotionRoute.Postgres.observeNamed service.transaction identity scope
 
 /-- Open an exact route authority for provisioning or promotion. SQL checks
 identity at each authoritative operation on the external backend. -/

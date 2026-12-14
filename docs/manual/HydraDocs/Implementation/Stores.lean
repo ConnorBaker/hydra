@@ -1,7 +1,7 @@
 import HydraNixExecution.Agent
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
-import HydraCompletion.ResourceReservedSQLite
-import HydraCompletion.SQLiteManagedRetention
+import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSQLite.ManagedRetention
 import HydraDelivery.ManagedPublication
 import HydraStoreLaws.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery

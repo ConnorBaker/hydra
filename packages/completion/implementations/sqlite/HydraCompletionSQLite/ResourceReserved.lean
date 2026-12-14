@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAuthority.GrantProposal
-import all HydraCompletion.ReservedSQLite
+import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import Std.Data.HashSet.Basic

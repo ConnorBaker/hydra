@@ -5,10 +5,6 @@ name           = "hydra-lib-worker-recovery-sqlite"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../../../completion/storage"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../../../completion/api"
 

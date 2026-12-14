@@ -1,5 +1,5 @@
 import Grpc
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import Std.Sync.Mutex
 
 namespace HydraWorkerAdmissionTest

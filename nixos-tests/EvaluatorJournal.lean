@@ -1,5 +1,5 @@
 import Grpc
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Store
 import HydraCompletionSql.Codec
 import HydraEvaluation.Capture
 import HydraEvaluationRpc.Grpc

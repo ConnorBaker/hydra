@@ -5,12 +5,24 @@ name           = "hydra-lib-completion-sqlite"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../../execution/authority"
+
+[[require]]
 name = "hydra-lib-completion-api"
 path = "../../api"
 
 [[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../promotion"
+
+[[require]]
 name = "hydra-lib-completion-sql"
 path = "../sql"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
 
 [[require]]
 name = "hydra-lib-sql-sqlite"

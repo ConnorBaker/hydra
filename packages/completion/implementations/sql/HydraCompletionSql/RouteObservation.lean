@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Route
-import HydraCompletionSql.Codec
+import HydraSql.Batch
 import Lean.Data.Json
 
 /-! SQLite and PostgreSQL encode committed route observations in the same
@@ -17,7 +17,7 @@ private def invalid : IO.Error :=
   IO.userError "invalid SQL promotion route observation"
 
 private def readText (encoded : String) : IO String := do
-  let some bytes := Sql.decodeBlob encoded | throw invalid
+  let some bytes := Hydra.Sql.decodeBlob encoded | throw invalid
   let some value := String.fromUTF8? bytes | throw invalid
   return value
 

@@ -1,7 +1,7 @@
 import HydraNixExecution.NixExecutionBoundary
-import HydraCompletion.Postgres
-import HydraCompletion.Postgres.Promotion
-import HydraCompletion.PromotionRoute.SQLite
+import HydraCompletionPostgres.Store
+import HydraCompletionPostgres.Promotion
+import HydraCompletionSQLite.PromotionRoute
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.PostgresMode

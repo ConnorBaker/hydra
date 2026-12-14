@@ -14,6 +14,10 @@ name = "hydra-lib-authority"
 path = "../../execution/authority"
 
 [[require]]
+name = "hydra-lib-completion-api"
+path = "../api"
+
+[[require]]
 name = "hydra-lib-completion-promotion"
 path = "../promotion"
 

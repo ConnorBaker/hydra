@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedPostgres
+import HydraCompletionPostgres.Reserved
 import HydraAdmission.LiveAdmission
 import HydraAdmission.PostgresGrantProposalJournal
 

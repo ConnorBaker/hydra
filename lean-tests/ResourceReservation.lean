@@ -1,4 +1,4 @@
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraAuthority.GrantProposal
 import Std.Sync.Mutex
 

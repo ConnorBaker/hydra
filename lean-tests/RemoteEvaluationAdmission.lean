@@ -1,5 +1,5 @@
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.ResourceReserved
 import HydraQueue.DurableQueue
 import HydraAdmission.PreparedGrant
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc

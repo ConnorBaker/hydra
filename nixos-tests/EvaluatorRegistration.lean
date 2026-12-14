@@ -1,7 +1,7 @@
 import Grpc
 import HydraNix.Direct
 import HydraCompletionSql.Codec
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Store
 import HydraQueue.ReportMaterialization
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Client

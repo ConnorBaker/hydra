@@ -1,11 +1,11 @@
 module
 
-public import HydraCompletion.ResourceReservedSQLite
+public import HydraCompletionSQLite.ResourceReserved
 public import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import all HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import all HydraRegistryLaws.JobsetRunRegistry.Recovery
-import all HydraCompletion.ResourceReservedSQLite
-import all HydraCompletion.ReservedSQLite
+import all HydraCompletionSQLite.ResourceReserved
+import all HydraCompletionSQLite.Reserved
 import HydraFoundation.EST
 import all Init.System.ST
 import all Init.System.IO

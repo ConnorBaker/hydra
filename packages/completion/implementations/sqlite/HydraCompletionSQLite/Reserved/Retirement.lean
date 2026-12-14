@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionApi.Reserved
 public import HydraAuthority.ProposalRetirement
-import all HydraCompletion.ReservedSQLite
+import all HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 

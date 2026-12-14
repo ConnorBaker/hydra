@@ -5,8 +5,12 @@ name           = "hydra-postgres-promote"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../packages/completion/storage"
+name = "hydra-lib-completion-postgres"
+path = "../../packages/completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-routing"
+path = "../../packages/completion/implementations/routing"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

@@ -1,4 +1,4 @@
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
 import HydraAdmission.Recoverable
 

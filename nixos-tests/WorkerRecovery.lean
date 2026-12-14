@@ -1,6 +1,6 @@
 import HydraWorkerRpc.Grpc
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.ResourceReserved
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorker.LaunchDescriptor.Core
 import HydraTransport.Grpc.Connection

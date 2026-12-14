@@ -1,5 +1,5 @@
 import HydraWeb.Jobsets.Remote
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 
 /-! Sample the whole named pool from a gateway with no matching jobs. -/

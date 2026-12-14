@@ -4,7 +4,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraNixExecution.LaunchScope
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraDelivery.NativePublication.SQLite
 import HydraDelivery.NativePublication.Postgres
 import HydraWorkerRpc.WorkerDispatch.Grpc

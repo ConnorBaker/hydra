@@ -1,4 +1,4 @@
-import HydraCompletion.Postgres.Evidence
+import HydraCompletionPostgres.Evidence
 
 /-! An existing trigger can suppress an update or replace its proposed
 decision. Neither case should produce a committed reply. -/

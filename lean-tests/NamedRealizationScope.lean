@@ -1,5 +1,5 @@
 import HydraQueue.NamedRealizationConsumer.SQLite
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraWorker.LaunchDescriptor.NamedCapacity
 

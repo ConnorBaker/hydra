@@ -12,7 +12,7 @@ import HydraPlanning.Planning.Measured
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 
 /-! Exercise the inline planner through SQLite registration and charged
 settlement. Evaluation runs Iets without instantiation. With the four

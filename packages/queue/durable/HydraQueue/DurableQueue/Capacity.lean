@@ -2,7 +2,7 @@ module
 
 public import HydraQueue.DurableQueue.Capacity.Descriptor
 public import HydraAdmission.LiveAdmission
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 
 /-! A dedicated queue retains either its unit or its named reservation

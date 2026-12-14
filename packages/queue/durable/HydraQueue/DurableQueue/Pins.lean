@@ -3,7 +3,7 @@ module
 public import HydraQueue.DurableQueue.Config
 public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorker.ReservationScope.Core
-import all HydraCompletion.ResourceReservedSQLite
+import all HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSql.Codec
 import HydraSqlSQLite.Client
 import HydraWorkerRecoverySQLite.ReservationScope

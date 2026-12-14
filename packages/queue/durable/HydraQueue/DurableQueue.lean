@@ -17,8 +17,8 @@ import HydraAdmission.SweepWake
 import HydraMetering.PhaseProfile
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue.SQLiteIdentity

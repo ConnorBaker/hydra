@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedPostgres
+import HydraCompletionPostgres.Reserved
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraWeb.Jobsets.EvaluationAdmission

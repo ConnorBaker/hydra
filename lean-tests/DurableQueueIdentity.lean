@@ -3,7 +3,7 @@ import HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import Lean.Data.Json
 
 open Hydra.Completion Hydra.Controller

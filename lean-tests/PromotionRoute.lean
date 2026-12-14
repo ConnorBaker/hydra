@@ -1,5 +1,5 @@
-import HydraCompletion.PromotionRoute.SQLite
-import HydraCompletion.PromotionRoute.Postgres
+import HydraCompletionSQLite.PromotionRoute
+import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 
 open Hydra.Completion.Promotion

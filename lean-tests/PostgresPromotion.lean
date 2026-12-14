@@ -1,4 +1,4 @@
-import HydraCompletion.PromotionRoute.SQLite
+import HydraCompletionSQLite.PromotionRoute
 
 open Lean (FromJson Json fromJson? toJson)
 open Hydra.Completion.Promotion

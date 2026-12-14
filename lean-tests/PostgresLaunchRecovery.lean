@@ -1,7 +1,7 @@
-import HydraCompletion.Postgres.Evidence
+import HydraCompletionPostgres.Evidence
 import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerRecoveryPostgres.Service
-import HydraCompletion.ReservedPostgres
+import HydraCompletionPostgres.Reserved
 
 open Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery Hydra.Completion
 

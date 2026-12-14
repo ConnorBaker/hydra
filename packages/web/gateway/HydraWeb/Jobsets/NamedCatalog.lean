@@ -5,7 +5,7 @@ import HydraRegistryStorage.RealizationRegistration
 import HydraRegistrySQLite.RealizationRegistration
 import HydraSql.Batch
 import HydraSqlSQLite.Client
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 
 /-! Read a page of configured registrations and their intents, then consult
 the named ledger for just that page. These are two separate observations.

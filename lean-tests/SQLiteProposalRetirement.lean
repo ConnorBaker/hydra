@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedSQLite.Retirement
+import HydraCompletionSQLite.Reserved.Retirement
 import HydraAdmission.ReservationGrantTrace
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraAuthority.ProposalRetirement

@@ -1,7 +1,7 @@
 import HydraQueue.DurableQueue
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NixExecutionBoundary

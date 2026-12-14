@@ -24,8 +24,8 @@ import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraSqlPostgres.Transaction
-import HydraCompletion.Postgres
-import HydraCompletion.SQLite
+import HydraCompletionPostgres.Store
+import HydraCompletionSQLite.Store
 import HydraEvaluationRpc.Grpc.Endpoint
 
 /-! Compose the configured remote evaluator and the durable realization path.

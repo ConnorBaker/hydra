@@ -1,8 +1,8 @@
-import HydraCompletion.Postgres
-import HydraCompletion.Postgres.Promotion
+import HydraCompletionPostgres.Store
+import HydraCompletionPostgres.Promotion
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
-import HydraCompletion.PromotionRoute.Postgres
+import HydraCompletionPostgres.PromotionRoute
 import HydraDocs.Deployment.Web
 import HydraDocs.Deployment.Queue
 import HydraDocs.Deployment.Workers

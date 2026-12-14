@@ -1,4 +1,4 @@
-import HydraCompletion.Postgres.Launch
+import HydraCompletionPostgres.Launch
 
 open Hydra.Agent.RecoveryPostgres Hydra.Completion
 

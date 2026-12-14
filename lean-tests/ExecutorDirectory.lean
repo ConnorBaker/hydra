@@ -6,7 +6,7 @@ import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraWorker.LaunchDescriptor.Core
 import HydraWorkerRecoverySQLite.ReservationScope
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 
 open Hydra.Controller Hydra.Controller.ExecutorDirectory
 open Hydra.Completion Hydra.Agent

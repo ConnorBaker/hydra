@@ -1,7 +1,7 @@
 module
 
-import HydraCompletion.Postgres
-import HydraCompletion.SQLite
+import HydraCompletionPostgres.Store
+import HydraCompletionSQLite.Store
 import HydraEvaluationPostgres.Journal
 
 open Hydra.Completion

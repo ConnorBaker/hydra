@@ -5,7 +5,7 @@ public import HydraQueue.NamedRealizationConsumer.Route
 public import HydraWorkerRecoverySQLite.Recovery
 public import HydraWorkerRecoverySQLite.ReservationScope
 public import HydraCompletionApi.ResourceReservation.Json
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import all HydraWorkerRecoverySQLite.ReservationScope
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST

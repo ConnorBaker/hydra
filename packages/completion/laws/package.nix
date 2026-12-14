@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Promotion refinement and route history laws";
+  meta.description = "Completion promotion, route history and resolution laws";
 }

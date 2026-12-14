@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.Reserved
-public import HydraCompletion.Postgres
-import all HydraCompletion.Postgres
+public import HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Store
 import HydraSql.Identifier
 import HydraCompletionSql.Codec
 

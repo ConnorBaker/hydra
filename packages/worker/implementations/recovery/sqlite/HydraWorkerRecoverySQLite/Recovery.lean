@@ -3,7 +3,7 @@ module
 public import HydraWorkerRecovery.Recovery.Core
 import all HydraWorkerRecovery.Recovery.Core
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 

@@ -10,8 +10,8 @@ name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../packages/completion/storage"
+name = "hydra-lib-completion-postgres"
+path = "../../packages/completion/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-completion-sqlite"

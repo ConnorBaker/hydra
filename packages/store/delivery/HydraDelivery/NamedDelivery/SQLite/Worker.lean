@@ -2,7 +2,7 @@ module
 
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraDelivery.NamedRetention
-public import HydraCompletion.ResourceReservedSQLite
+public import HydraCompletionSQLite.ResourceReserved
 import HydraFoundation.EST
 import all Init.System.ST
 

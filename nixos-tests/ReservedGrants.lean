@@ -1,7 +1,7 @@
 module
 
-import HydraCompletion.ReservedPostgres
-import HydraCompletion.ReservedSQLite
+import HydraCompletionPostgres.Reserved
+import HydraCompletionSQLite.Reserved
 
 open Hydra.Completion
 open Hydra.ReservedGrant (Result)

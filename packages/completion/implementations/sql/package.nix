@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Completion row codecs";
+  meta.description = "Shared SQL completion codecs and route observations";
 }

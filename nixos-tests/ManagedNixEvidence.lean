@@ -1,7 +1,7 @@
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRpc.Grpc
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Reserved
+import HydraCompletionSQLite.Store
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc.Endpoint

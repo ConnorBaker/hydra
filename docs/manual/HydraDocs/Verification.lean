@@ -145,7 +145,7 @@ The registry follows this layout. Its SQLite and PostgreSQL storage packages sha
 * * Follow a planner call
   * `packages/placement/session/` for the exchange and `packages/placement/implementations/grpc/` for gRPC
 * * Choose completion storage
-  * `packages/completion/storage/` for SQLite, PostgreSQL, and promotion
+  * `packages/completion/implementations/` for SQLite, PostgreSQL and route selection
 * * Connect the executor directory
   * `packages/directory/api/` for membership, `packages/directory/implementations/memory/` for process-local state and `packages/directory/implementations/named/` for named queue routing
 * * Attach a registry to SQLite history
@@ -182,7 +182,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The gRPC adapters for admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * Under `packages/registry/`, `api` defines the jobset-run port and `core` owns allocation and admission-facing registry logic. In `implementations/storage/`, `common` shares SQL row codecs between the `sqlite` and `postgres` adapters for jobset runs and realization intents.
 * `implementations/grpc` serves the jobset-run port with an injected registry. `implementations/sqlite-loopback` connects that transport to the SQLite adapter so the gateway and local trigger listeners share one protected file and authority. The listeners provide process failover over that file. Registry proofs live in `registry/laws`. The loopback route and gateway registration proofs live in `web/laws`.
-* `packages/sql/core/` supplies shared batch execution, byte encoding and bounded identifiers. The SQLite and PostgreSQL clients live under `packages/sql/implementations/`. Under `packages/completion/implementations/`, `sql` shares row codecs between providers and `sqlite` owns the SQLite history and evidence operations.
+* `packages/sql/core/` supplies shared batch execution, byte encoding and bounded identifiers. The SQLite and PostgreSQL clients live under `packages/sql/implementations/`. Under `packages/completion/implementations/`, `sql` shares completion codecs and route observation decoding between `sqlite` and `postgres`. The promotion coordinator and route contract live in `completion/promotion`. The route model and decoded resolution laws live in `completion/laws`.
 * PostgreSQL registry, admission and discovery adapters import `HydraSqlPostgres.Transaction` and use a fixed client configuration for each transaction. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
@@ -193,7 +193,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
 
-`HydraCompletion.PromotionRoute.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
+`HydraCompletionRouting.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
 
 `worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
 

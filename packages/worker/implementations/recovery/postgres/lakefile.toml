@@ -5,8 +5,12 @@ name           = "hydra-lib-worker-recovery-postgres"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../../../completion/storage"
+name = "hydra-lib-completion-postgres"
+path = "../../../../completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-completion-routing"
+path = "../../../../completion/implementations/routing"
 
 [[require]]
 name = "hydra-lib-sql-postgres"

@@ -1,11 +1,11 @@
 module
 
-public import HydraCompletion.Postgres.Launch
-public import HydraCompletion.Postgres.Publication
+public import HydraCompletionPostgres.Launch
+public import HydraCompletionPostgres.Publication
 public import HydraCompletionApi.ReservedEvidence
-import all HydraCompletion.Postgres
-import all HydraCompletion.Postgres.Launch
-import all HydraCompletion.ReservedPostgres
+import all HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Launch
+import all HydraCompletionPostgres.Reserved
 import HydraCompletionSql.Codec
 
 /-! A separate PostgreSQL reservation pool for evidence-bearing decisions.

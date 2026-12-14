@@ -4,7 +4,7 @@ import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraPlacementRpc.Grpc
 
 open Hydra.Controller Hydra.Completion

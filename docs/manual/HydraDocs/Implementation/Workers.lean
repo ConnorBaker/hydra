@@ -45,8 +45,8 @@ import HydraWorker.ReservationScope.Core
 import HydraWorkerLaws.SupervisedExecution
 import HydraWorkerRecovery.WorkerInstance
 import HydraCompletionApi.Reserved
-import HydraCompletion.Postgres.Launch
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionPostgres.Launch
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraAdmission.AdmissionLoop
@@ -700,7 +700,7 @@ The fixed-service reader pins the original lineage, pool, quota and managed mode
 :::definition "postgres-routed-launch-authority" (parent := "worker-control-implementation") (uses := "postgres-routed-transaction, postgres-managed-worker-launches, promotion-route-authority") (lean := "Hydra.Agent.RecoveryPostgres.Routing.Provider.openStore, Hydra.Agent.RecoveryPostgres.Routing.ExternalConfig.resolve, Hydra.Agent.RecoveryPostgres.LaunchAuthority, Hydra.Agent.RecoveryPostgres.LaunchAuthority.routed, Hydra.Agent.RecoveryPostgres.LaunchAuthority.externalRoute, Hydra.Agent.RecoveryPostgres.openWith, Hydra.Agent.RecoveryPostgres.Routing.openPool, Hydra.Agent.NixExecutionBoundary.LaunchLedger.readClaim")
 Capacity, completion and launch share one opaque launch authority. Its routed constructors use the same scope for the retained pool binding and the writer gate checked in each transaction. Each external transaction also checks the configured data cluster identity. The caller supplies the locator for the configured route authority and its libpq client.
 
-The promoter and workers share the route ledger provider in `HydraCompletion.PromotionRoute.Provider`. Its public name retains `Hydra.Agent.RecoveryPostgres.Routing` for compatibility. Opening the route ledger leaves data writer selection and launch journal access to worker recovery.
+The promoter and workers share the route ledger provider in `HydraCompletionRouting.Provider`. Its public name retains `Hydra.Agent.RecoveryPostgres.Routing` for compatibility. Opening the route ledger leaves data writer selection and launch journal access to worker recovery.
 
 Detached executors resolve the serialized provider to local SQLite or shared named PostgreSQL and read the claim and pool without initialization.
 

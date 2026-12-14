@@ -5,7 +5,7 @@ import HydraAdmission.AdmissionLoop
 import HydraRegistry.EvaluationWork
 import HydraEvaluation.SQLiteJournal
 import Std.Sync.Mutex
-meta import HydraCompletion.ReservedSQLite
+meta import HydraCompletionSQLite.Reserved
 meta import HydraAdmission.AdmissionLoop
 meta import HydraRegistry.EvaluationWork
 meta import HydraAdmission.Recoverable

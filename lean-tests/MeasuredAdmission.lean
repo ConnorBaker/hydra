@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraPlanning.Planning.Measured
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler

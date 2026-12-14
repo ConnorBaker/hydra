@@ -1,4 +1,4 @@
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Store
 import HydraWeb.Jobsets.NamedCatalog
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration

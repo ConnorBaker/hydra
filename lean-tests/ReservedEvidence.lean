@@ -1,4 +1,4 @@
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Evidence
 import HydraDelivery.RetainedPublication
 import HydraAdmission.SharedRealization

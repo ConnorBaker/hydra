@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres.Gate
+public import HydraCompletionPostgres.Gate
 import Lean.Data.Json
 
 /-!

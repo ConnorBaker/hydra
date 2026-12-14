@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerRecoverySQLite.Recovery
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 
 /-! Guard gateway-issued synchronous realization calls with one durable
 unit-slot pool. A grant can be replayed. Only a fresh claim of its exact

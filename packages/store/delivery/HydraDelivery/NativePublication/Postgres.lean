@@ -1,9 +1,9 @@
 module
 
 public import HydraDelivery.NativePublication
-public import HydraCompletion.Postgres.Evidence
+public import HydraCompletionPostgres.Evidence
 import all HydraDelivery.NativePublication
-import all HydraCompletion.Postgres.Publication
+import all HydraCompletionPostgres.Publication
 
 /-! Bridge verified native publications to the pinned PostgreSQL pool.
 Only this trusted adapter issues checkpoint inputs for its journal. -/

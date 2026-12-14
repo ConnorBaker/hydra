@@ -1,7 +1,7 @@
 import HydraAdmission.SharedRealization
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
-import HydraCompletion.SQLite
+import HydraCompletionSQLite.Store
 import HydraWeb.Jobsets.SharedResult
 import HydraWeb.Jobsets.SQLiteMode
 

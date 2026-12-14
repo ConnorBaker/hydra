@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "SQLite completion history, lineage and evidence";
+  meta.description = "SQLite completion, reservations, managed retention and route storage";
 }

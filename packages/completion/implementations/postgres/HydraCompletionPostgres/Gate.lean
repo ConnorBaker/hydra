@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionPromotion.Coordinator
-import HydraCompletionSql.Codec
+import HydraSql.Batch
 
 /-!
 # PostgreSQL authority gate
@@ -39,7 +39,7 @@ public def Connection.batch (connection : Connection) (commands : Array String) 
   return output.stdout.trimAscii.toString
 
 private def textLiteral (value : String) : String :=
-  s!"pg_catalog.convert_from(pg_catalog.decode('{Sql.encodeBlob value.toUTF8}', 'hex'), 'UTF8')"
+  s!"pg_catalog.convert_from(pg_catalog.decode('{Hydra.Sql.encodeBlob value.toUTF8}', 'hex'), 'UTF8')"
 
 private def routePredicate (route : Route) : String :=
   s!"writer = {textLiteral route.writer} AND epoch = {route.epoch}"

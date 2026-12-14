@@ -1,8 +1,8 @@
 module
 
-public import HydraCompletion.Postgres
-public import HydraCompletion.RecoverableRows
-import all HydraCompletion.Postgres
+public import HydraCompletionPostgres.Store
+public import HydraCompletionLaws.RecoverableRows
+import all HydraCompletionPostgres.Store
 import all HydraSqlPostgres.Transaction
 import all HydraSql.Batch
 import all HydraCompletionSql.Codec

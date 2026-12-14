@@ -1,5 +1,5 @@
-import HydraCompletion.ReservedSQLite
-import HydraCompletion.ReservedPostgres
+import HydraCompletionSQLite.Reserved
+import HydraCompletionPostgres.Reserved
 import HydraDelivery.NativePublication.Postgres
 import HydraCompletionSql.Codec
 import HydraCompletionSQLite.History

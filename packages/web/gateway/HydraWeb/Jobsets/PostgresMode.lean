@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres
+public import HydraCompletionPostgres.Store
 public import HydraWorkerRecoveryPostgres.Routing
 import HydraRegistryStorage.RealizationRegistration
 

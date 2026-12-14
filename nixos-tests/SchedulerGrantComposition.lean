@@ -2,7 +2,7 @@ import HydraPlacementRpc.Grpc
 import HydraPlanning.Planning
 import HydraAdmission.PreparedGrant
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import Std.Sync.Mutex
 import HydraTransport.Grpc.Connection
 

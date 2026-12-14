@@ -2,7 +2,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraNixExecution.NixExecutionBoundary
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 
 /-! Exercise the real named journal, protected occurrence records and Nix

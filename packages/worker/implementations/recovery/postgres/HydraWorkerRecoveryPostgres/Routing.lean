@@ -1,8 +1,7 @@
 module
 
-public import HydraCompletion.PromotionRoute.Provider
+public import HydraCompletionRouting.Provider
 public import HydraWorkerRecoveryPostgres.Evidence
-import HydraCompletion.PromotionRoute.SQLite
 
 /-! Configured route providers select a fenced data writer before every
 application transaction. The serialized target lets a detached executor
@@ -15,11 +14,6 @@ open Hydra.Completion
 open Hydra.Completion.Promotion (Route)
 open Hydra.Completion.GrantRecovery (Dispatch)
 open Hydra.Agent.Recovery (ManagedPermission)
-
-private def Provider.observe (provider : Provider) (scope : String) : IO PromotionRoute.View := do
-  match provider with
-  | .sqlite executable database => PromotionRoute.SQLite.observe executable database scope
-  | .postgres service identity _ => PromotionRoute.Postgres.observeNamed service.transaction identity scope
 
 /-- One deployment binding from a route's writer identity to libpq. -/
 public structure Writer where

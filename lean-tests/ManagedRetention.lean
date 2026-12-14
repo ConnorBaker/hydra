@@ -1,4 +1,4 @@
-import HydraCompletion.SQLiteManagedRetention
+import HydraCompletionSQLite.ManagedRetention
 import HydraDelivery.ManagedPublication
 
 open Hydra.Completion

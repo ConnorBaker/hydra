@@ -13,7 +13,7 @@ import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraStore.DerivationFootprint
 import HydraWorker.LaunchDescriptor.NamedCapacity
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
@@ -27,8 +27,8 @@ import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.RouteConfig
-import HydraCompletion.ReservedPostgres
-import HydraCompletion.ReservedSQLite
+import HydraCompletionPostgres.Reserved
+import HydraCompletionSQLite.Reserved
 import HydraStore.DerivationReplica
 import HydraStore.NamedReceipt.Handoff
 import Grpc.Health

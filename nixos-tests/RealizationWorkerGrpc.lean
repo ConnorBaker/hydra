@@ -1,5 +1,5 @@
 import HydraWorkerRpc.Grpc
-import HydraCompletion.ReservedSQLite
+import HydraCompletionSQLite.Reserved
 import HydraTransport.Grpc.Connection
 
 open Hydra.Transport.Grpc (UnaryChannel)

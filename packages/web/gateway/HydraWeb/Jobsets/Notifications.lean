@@ -1,7 +1,7 @@
 module
 
 public import HydraWeb.Jobsets.Durable
-public import HydraCompletion.SQLite
+public import HydraCompletionSQLite.Store
 public import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.BuildDecisions
 import HydraRegistrySQLite.JobsetRunRegistry

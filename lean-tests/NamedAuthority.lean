@@ -2,7 +2,7 @@ import HydraWorker.NamedAuthority.Worker
 import HydraElasticity.WarmPool.SQLite
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
-import HydraCompletion.ResourceReservedSQLite
+import HydraCompletionSQLite.ResourceReserved
 
 /-! Test both orders of direct retirement and a conflicting managed claim
 in one real named ledger. Cut launch and release replies after commit. -/

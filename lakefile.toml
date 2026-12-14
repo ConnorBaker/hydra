@@ -52,10 +52,6 @@ name = "hydra-lib-authority"
 path = "packages/execution/authority"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "packages/completion/storage"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "packages/completion/api"
 
@@ -64,8 +60,16 @@ name = "hydra-lib-completion-laws"
 path = "packages/completion/laws"
 
 [[require]]
+name = "hydra-lib-completion-postgres"
+path = "packages/completion/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-completion-promotion"
 path = "packages/completion/promotion"
+
+[[require]]
+name = "hydra-lib-completion-routing"
+path = "packages/completion/implementations/routing"
 
 [[require]]
 name = "hydra-lib-completion-sql"
