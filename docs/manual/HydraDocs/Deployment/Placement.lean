@@ -43,7 +43,8 @@ Set client {bpref "scheduler-payload-envelopes"}[payload limits] in `remotePlann
 
 * *First call fails.* Fresh offers wait. `--once` fails. A continuous queue checks durable receipts and retries on later wakes.
 * *Comparison fails.* Keep the first validated plan. The comparison reuses the {bpref "remote-planning-windows"}[window] and remaining time. Additional resources and charges must fit the window too.
-* *Request exceeds the window.* Report it and leave it waiting. A valid plan, even empty, advances the {bpref "durable-window-cursor"}[cursor] once. Keep the ledger and evaluation scopes across restarts. Later scans reconsider ready work if a process exited between consideration and grant.
+* *Request exceeds the window.* Report it and leave it waiting. If no request fits, the scheduler skips the RPC. With {bpref "bounded-registration-pages"}[registration paging], oversized rows still count toward the considered prefix.
+* *Cursor updates.* Without paging, the first valid reply per sweep triggers one attempt to advance the {bpref "durable-window-cursor"}[cursor], even if the plan is empty. A concurrent update can win the revision check. Keep the ledger and evaluation scopes across restarts. Later scans reconsider ready work if a process exited between consideration and grant.
 
 ## Upload a snapshot from a separate client
 
