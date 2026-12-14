@@ -229,6 +229,7 @@ DECLARE
   current_state text;{evidence " current_reference bytea;"}
   current_winner numeric;
   winner {schemaName}.recoverable_grants%ROWTYPE;
+  applied boolean;
 BEGIN
   SELECT state, winning_operation{evidence ", success_reference"}
     INTO current_state, current_winner{evidence ", current_reference"}
@@ -257,7 +258,14 @@ BEGIN
 
   UPDATE {schemaName}.recoverable_requests
   SET state = proposed_state{evidence ", success_reference = proposed_reference"}
-  WHERE request_id = input_request AND generation = input_generation;
+  WHERE request_id = input_request AND generation = input_generation
+  RETURNING request_id = input_request AND generation = input_generation
+    AND state = proposed_state AND winning_operation = current_winner
+    {evidence "AND success_reference IS NOT DISTINCT FROM proposed_reference"}
+  INTO STRICT applied;
+  IF applied IS NOT TRUE THEN
+    RAISE EXCEPTION 'recoverable resolution returned a different decision';
+  END IF;
   RETURN 'committed';
 END;
 $resolve$;
@@ -422,8 +430,10 @@ private def resolveRecoverable (scope : RecoverableNamespace) (execute : Transac
 
 /-- Open a separate receipt history on the configured PostgreSQL writer. Trusted
 controllers use the database role and bind the claimant before calling it.
-Every successful response follows commit. The writer retains grant receipts
-for this store's lifetime, and its pending dispatch query takes a known key.
+Every successful response follows commit. A suppressed or mismatched resolution
+update raises an error. The schema must still exclude later trigger effects that
+change the decision. The writer retains grant receipts for this store's
+lifetime, and its pending dispatch query takes a known key.
 Descriptors can occupy up to 16384 UTF-8 bytes. Assignment allocation is limited
 by PostgreSQL's numeric range. -/
 public def openRecoverableStore (executable : System.FilePath) : IO RecoverableStore := do

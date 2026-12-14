@@ -231,7 +231,13 @@ def check_component_imports(graph, roots, libraries):
         "HydraForecast.HeldLoad": ("hydra-lib-sql",),
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
+        "Hydra": ("hydra-lib-queue-rpc",),
+        "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-sql"),
+        "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-sql"),
+        "hydra-lib-queue-rpc": ("HydraQueue.BuildIngress.SQLite", "hydra-lib-queue-laws", "hydra-lib-sql"),
+        "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
         "hydra-build-ingress": (
+            "HydraQueueRpc.BuildIngress.Receive", "hydra-lib-queue-laws",
             "HydraQueue.DurableQueue",
             "HydraQueue.NamedEvaluationMaterialization*",
             "HydraQueue.NamedRealizationConsumer",

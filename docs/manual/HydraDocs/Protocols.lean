@@ -18,6 +18,7 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
+import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
@@ -408,13 +409,13 @@ Submit and Observe have independent request and reply sessions. After one interr
 After a cut, a registered observation recovers the receipt for the saved submission exactly when the echoed query and original scoped identity agree, the optional expected key agrees, and replaying the full saved build against the returned binding gives that key. A reply with the same identity and key can pass the Observe checks while dropping a requested output path. Recovering the original receipt requires that path in the returned build.
 :::
 
-:::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered")
+:::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered, Hydra.Controller.BuildIngress.Native.submit_received")
 Pair the decoded answer with the service invocation in the configured scope. A successful Submit establishes the correlated answer. A successful SQLite Observe also establishes agreement with any expected key for a registered reply. Absence and key mismatch remain distinct. The native handlers have separate proofs of their registered method, scoped invocation and encoder result.
 
 The native Submit receipt checker validates the entire echoed request and all four result alternatives, including the full two-part registration key. With successful unary status and the response paired to the exact Submit invocation, the checker returns that invocation’s result.
 :::
 
-:::theorem "build-ingress-local-representation" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.LocalBuild, Hydra.Controller.BuildIngress.Session.registered_local")
+:::theorem "build-ingress-local-representation" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.LocalBuild, Hydra.Controller.BuildIngress.Session.registered_local, Hydra.Controller.BuildIngress.Native.Observe.roundtrip, Hydra.Controller.BuildIngress.Native.Observe.received, Hydra.Controller.BuildIngress.Native.Observe.destination_erased")
 A registered observation from the SQLite ingress returns a build without a destination and with a canonical hex encoding of a 32-byte manifest digest. These are the representation premises of the native Observe decoder. The served handler and checker agree on registered, absent and key-mismatch answers for a paired successful unary reply within a bound below 2⁶⁴ bytes. A destination alone can distinguish two builds with the same encoded reply.
 :::
 

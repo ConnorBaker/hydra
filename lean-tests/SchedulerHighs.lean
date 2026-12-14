@@ -1,5 +1,7 @@
 import HydraPlacement.Highs
-import HydraForecast.PhaseAdvice
+import HydraForecast.PhaseTelemetry.Advice
+import HydraForecast.HeldLoad
+import HydraForecast.RecordingForecast.Coverage
 
 open Hydra.Scheduler
 
@@ -82,6 +84,76 @@ private def checkPhases (config : Highs.Config) : IO Unit := do
   -- Both early slots are occupied. The build alone fits on B.
   compareFit (forecast 1 1 1 0) #["B"]
 
+-- Each worker has an early job. Only the third job can move. Synthetic
+-- histories in separate trials agree on duration, total CPU and peak CPU.
+open HeldLoad Hydra.Usage.PhaseRecording in
+private def checkHistory (solver : Highs.Config) : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1, 0]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[0, 1]⟩
+  let hard : Snapshot := ⟨"history", #[⟨"A slots", 2, 0⟩, ⟨"B slots", 2, 0⟩],
+    #[⟨"left", .evaluation, #[a]⟩, ⟨"right", .evaluation, #[b]⟩, ⟨"job", .evaluation, #[a, b]⟩]⟩
+  let plan (choice : Snapshot.Alternative) : Snapshot.Plan :=
+    ⟨hard.id, #[⟨"left", .evaluation, a⟩, ⟨"right", .evaluation, b⟩, ⟨"job", .evaluation, choice⟩]⟩
+  let incumbent ← optimum solver hard
+  require (incumbent == plan a || incumbent == plan b) "expected all three hard requests"
+  let workers := #["A", "B"]
+  let meter (w : String) : Meter :=
+    ⟨w, ⟨"groups", "pool-" ++ w, .resourceGroup, none⟩, "current-" ++ w, "clock-" ++ w⟩
+  let samples := workers.map fun w =>
+    let m := meter w
+    (⟨m, ⟨m.incarnation, 0, some 17, none, none⟩,
+      ⟨m.incarnation, 1000, some 517, none, none⟩⟩ : Sample)
+  let bindings := workers.map fun w => (⟨meter w, 1000, 1000, 1000⟩ : Binding)
+  let budgets := workers.map fun w => (⟨w, .cpuMilli, 1000, ⟨.resourceGroup, none⟩⟩ : Budget)
+  let offers := hard.requests.flatMap fun r => r.alternatives.map fun alt =>
+    let w := alt.machine
+    let id := r.id ++ "-" ++ w
+    (⟨r.id, alt.id, 0, ⟨w, r.id, .evaluation, ⟨id, w, r.id, 9⟩,
+      ⟨"producer", r.id, id⟩, .launch, 1⟩⟩ : RecordingForecast.Offer)
+  let config : Config := ⟨"history", ⟨hard.id, 10, 10, 12, bindings⟩, 500, 2, budgets, offers⟩
+  let replay := fun history => do
+    let feed ← IO.ofExcept (HeldLoad.project config samples history 10)
+    let comparison ← IO.ofExcept (PhaseAdvice.prepare hard incumbent (feed.report.forecast hard.id (some 10)))
+    return (feed, comparison)
+  let missing := fun rows => do
+    let (feed, comparison) ← replay rows
+    require (feed.checkCoverage .complete == .error .noCommon && comparison.projection.isNone &&
+      PhaseAdvice.finishObserved comparison none == (incumbent, .unavailable))
+      "missing history changed the original plan"
+  missing #[]
+  for late in [a, b] do
+    let rows := offers.map fun offer =>
+      let s := offer.selection
+      let first := if offer.request == "job" && offer.alternative == late.id then 0 else 250
+      (⟨⟨s.profile, s.execution, #[⟨500, some first, none, none⟩,
+        ⟨500, some (250 - first), none, none⟩], some .elapsed,
+        some ⟨"groups", s.profile.build, .resourceGroup, none⟩, .evaluation⟩,
+        .launch, 0, .sampleLimit⟩ : Recording)
+    missing (rows.filter fun row => row.profile.citation.build != "job-" ++ late.machine)
+    let (feed, comparison) ← replay rows
+    let some projected := comparison.projection | throw (IO.userError "expected complete comparison")
+    require ((feed.checkCoverage .complete).isOk && feed.alignment.size == 4 &&
+      feed.report.resources.map (·.held) == #[500, 500, 500, 500] &&
+      feed.report.offers.map (·.charges) == #[#[500, 0, 0, 0], #[0, 0, 500, 0],
+        if late == a then #[0, 500, 0, 0] else #[500, 0, 0, 0],
+        if late == b then #[0, 0, 0, 500] else #[0, 0, 500, 0]])
+      "phase or destination lost in historical replay"
+    let #[left, right, job] := projected.requests
+      | throw (IO.userError "lost projected requests")
+    let (#[l], #[r], #[x, y]) := (left.alternatives, right.alternatives, job.alternatives)
+      | throw (IO.userError "lost projected alternatives")
+    let fits := fun choice => (projected.validate ⟨projected.id,
+      #[⟨"left", .evaluation, l⟩, ⟨"right", .evaluation, r⟩, ⟨"job", .evaluation, choice⟩]⟩).isOk
+    require (fits x == (late == a) && fits y == (late == b))
+      "expected only the placement avoiding the early peak to fit"
+    let reply ← optimum solver projected
+    require (reply.selected.map (·.alternative) == #[l, r, if late == a then x else y])
+      "HiGHS missed the only full projected placement"
+    let effect := if plan late == incumbent then PhaseAdvice.Effect.preserved else .changed
+    require (PhaseAdvice.finishObserved comparison (some reply) == (plan late, effect) &&
+      (hard.validate (plan late)).isOk) "phase order failed to determine the full placement"
+    IO.println s!"HiGHS historical replay placed job on {late.machine} ({repr effect})"
+
 -- A one-request gap can fit within the solver's relative tolerance.
 -- Validate a fixed witness even if a later solver closes the gap.
 private def checkGap (config : Highs.Config) : IO Unit := do
@@ -114,6 +186,7 @@ def main : List String → IO Unit
     let snapshot := exampleSnapshot
     let config : Highs.Config := ⟨solver, timeout, 1500⟩
     checkPhases config
+    checkHistory config
     checkGap config
     let firstFit ← IO.ofExcept snapshot.plan
     require (firstFit.selected.size == 1) "the control policy should realize only the large offer"

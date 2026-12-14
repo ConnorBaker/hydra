@@ -1,5 +1,6 @@
 import HydraCompletion.Postgres
 import HydraCompletion.RecoverableRows
+import HydraCompletion.Postgres.RecoverableResolution
 import HydraCompletionApi.GrantRecovery.Assignment
 import HydraCompletion.PromotionRoute.SQLite
 import HydraCompletion.PromotionRoute.Spec
@@ -99,7 +100,13 @@ Interpret ordinary recoverable resolution on exact decoded rows from a reachable
 A superseded grant for the same worker is stale even after the winning request commits. A projected store with an inconsistent assignment can disagree with the abstract guard. Reachability rules that case out. Actual SQL execution, encoding and durability remain obligations of the adapters.
 :::
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows") (tags := "open-obligation")
+:::theorem "postgres-recoverable-resolution-client" (parent := "sql-backend") (uses := "postgres-recoverable-grants, recoverable-resolution-rows") (lean := "Hydra.Completion.Postgres.resolutionClient, Hydra.Completion.Postgres.resolutionToken, Hydra.Completion.Postgres.resolve_returned_iff, Hydra.Completion.Postgres.resolve_of_decoded_transaction")
+After opening the ordinary store, a resolution returns the given reply exactly when the specified read-write client call exits successfully and ASCII trimming leaves empty diagnostics and that reply token. If the token and resulting rows match the decoded transaction on a reachable history, the reply and projected successor agree with the sequential operation.
+
+The SQL function requires one returned row matching the key, winner and decision. A suppressed update or substituted decision aborts the tested transaction. Later trigger effects, the selected writer and storage durability require independent evidence.
+:::
+
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client") (tags := "open-obligation")
 *Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
 :::
 

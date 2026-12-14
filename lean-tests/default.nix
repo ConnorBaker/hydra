@@ -252,6 +252,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
     trap '${pkgs.coreutils}/bin/timeout --kill-after=5s 25s "$pg_bin/pg_ctl" -w -m immediate stop || true' EXIT
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" -w -l "$TMPDIR/postgres.log" start
+    "$pg_bin/createdb" recoverable_resolution
+    PGDATABASE=recoverable_resolution check_lean --run ${./PostgresRecoverableResolution.lean} "$pg_bin/psql"
     "$pg_bin/createdb" native_admission
     PGDATABASE=native_admission check_lean --run ${./PostgresNativeAdmission.lean} "$pg_bin/psql"
     "$pg_bin/createdb" native_catalog

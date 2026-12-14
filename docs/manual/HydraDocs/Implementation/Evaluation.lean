@@ -341,7 +341,7 @@ For two 32-byte operation tokens, equal attributed bindings imply equal tokens a
 Given exact request decoding and delivery of the status from the selected handler call, a qualified Start returning `notFound` establishes matching authority name and no usable profile binding. A missing key or a failed binding calculation can cause the refusal. The handler leaves the effect state and the model journal entry unchanged. The caller session ends at `unknownProfile`.
 :::
 
-:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-grpc-pairing, evaluation-start-page-binding, qualified-start-profile-refusal, start-operation-correlation, attributed-evaluation-binding-injective") (tags := "open-obligation")
+:::theorem "evaluation-start-transport-refinement" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, managed-start-grpc-pairing, evaluation-start-page-binding, qualified-start-profile-refusal, start-operation-correlation, attributed-evaluation-binding-injective, protected-shard-first-page") (tags := "open-obligation")
 *Open obligation.* For {bpref "legacy-start-trace"}[original Start] and {bpref "managed-start-recovery"}[managed recovery], establish the codec assumptions and verify physical delivery, authorization, reply correlation and a common immutable profile and journal binding across admissions, endpoints, pages and failures. Classify the remaining authority refusals. Timeouts and uncorroborated failures can hide effects.
 :::
 
@@ -478,7 +478,11 @@ Attributing a recovered worker profile to the configured operation reproduces th
 On the ordinary route, pair an attributed Start with its handler and assume codec agreement and a faithful begin. The accepted Start projects to an exchange. For the same operation token, attempt and recovered profile, a successful first poll returns the same bound source. The typed reply carries exactly the decoded rows available for scope checking, even on an open page.
 :::
 
-History continuity, callback effects and dispatch timing need separate evidence. Protected starts and reserved openings use their own checks. A moved listener uses the {bpref "web-shard-page-opening"}[journal read exchange].
+:::theorem "protected-shard-first-page" (parent := "shard-discovery-implementation") (uses := "iets-journal-route-binding, protected-evaluator-rpcs, runtime-page-delivery") (lean := "Hydra.Controller.ParallelEvaluation.Calls.protected_admission, Hydra.Controller.ParallelEvaluation.ProtectedAdmission.classify, Hydra.Controller.ParallelEvaluation.ProtectedAdmission.replay, Hydra.Controller.ParallelEvaluation.Calls.protected_first_page")
+Assume paired delivery, faithful request decoding and faithful begin decisions. A received fresh admission and a subsequent successful Start at the same attempt recover the full request if the second invocation sees the first winner. An existing reply in isolation can also observe a prelaunch seal. With matching authority, operation, attempt and profile binding, a successful first poll on the direct protected route supplies the bound source and decoded rows for scope checking.
+:::
+
+History continuity, callback effects and dispatch timing need separate evidence. A moved listener uses the {bpref "web-shard-page-opening"}[journal read exchange].
 
 ## Which child reports can the parent accept?
 

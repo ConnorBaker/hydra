@@ -64,6 +64,7 @@ import HydraWebLaws.Jobsets.GatewayObservation
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
+import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedResult
@@ -803,6 +804,12 @@ Publication of a historical native success requires the pinned completion ledger
 Recovery resumes prepared roots. Replay after commit reply loss checks durable reference, destination policy and artifact without source contact or root repair. Current checks require canonical reference, registered retention and agreement with worker path, NAR hash and size. Missing indirect roots hide the published path despite remaining bytes. Success persists. Settlement remains separate.
 
 The worker receipt identifies the root by path, NAR hash and size. `copyArtifact` verifies the source closure and checks the receiving closure against it. Use distinct authority namespaces per root directory and bind destination policy before dispatch. Preserve dependencies since realization, selector meanings and protected roots. A point check cannot guarantee future retention.
+:::
+
+:::theorem "open-run-selection-attribution" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, scheduled-evaluator-selection, ordered-runtime-page, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.checked_grant, Hydra.Web.Jobsets.NativeAttribution.Applied.operation, Hydra.Web.Jobsets.NativeAttribution.Seen.from_open")
+For one reserved evaluator, recover the exact grant and assignment for the decoded run. Given a reader at the anchored cursor and faithful grant and registration observations, an accepted open-journal page links its positive row to the original operation token, job name and ordinal. When a retained native success has a key among the page’s registrations, the typed selection supplies one exact output, its intent and evidence, and the corresponding registration and returning callback.
+
+A faulty registry can return the same key for two selected outputs even when each visited row has the expected source. The proof uses a valid registry and reflected operations. Identifying the physical reader, comparing the worker derivation and path, and checking retention require further observations.
 :::
 
 :::theorem "protected-native-result-attribution" (parent := "jobset-web-implementation") (uses := "native-retained-publication, invoked-registration-history, successful-dispatch-history") (lean := "Hydra.Agent.Grpc.Completion.read_unique, Hydra.Agent.Grpc.Completion.result_is_not_a_receipt, Hydra.Web.Jobsets.NativeAttribution.Seen.output, Hydra.Web.Jobsets.NativeAttribution.Seen.retained, Hydra.Web.Jobsets.NativeAttribution.recovered, Hydra.Web.Jobsets.NativeAttribution.identifies, Hydra.Web.Jobsets.NativeAttribution.fork_reuses_key")

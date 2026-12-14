@@ -32,6 +32,7 @@ import HydraNotifications.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
+import HydraQueueLaws.DurableQueue.HeldDecision
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -1261,7 +1262,7 @@ In one authority history, an idle eager caller needs the candidate in position a
 :::
 
 :::theorem "paged-grant-recovery-window" (parent := "planning-and-progress") (uses := "paged-first-fit-progress, grant-retry-window, snapshot-placement-validation, early-placement-charge") (lean := "Hydra.CausalAdmission.Covered.ready, Hydra.CausalAdmission.Retry.outcome, Hydra.CausalAdmission.paged_recovery, Hydra.CausalAdmission.stale_budget")
-From the restored cursor, a bounded first-fit visit selects the watched realization. Interpret it as the original prepared call on the correct authority and preserve the caller and retained grant across cuts. Until the first commit, require exact identity, permission, compatibility and usable inputs at service contacts. The actual charge must fit the selected offer, and actual load must stay within the snapshot holdings plus the other selected charges. Authority limits must cover the snapshot limits.
+From the restored cursor, a bounded first-fit visit selects the watched realization. Interpret it as the original prepared call on the correct authority and preserve the caller and retained grant across cuts. At every unrecorded tick in the service window, require exact identity, permission, compatibility and usable inputs. The actual charge must fit the selected offer, and actual load must stay within the snapshot holdings plus the other selected charges. Authority limits must cover the snapshot limits.
 
 With service within `s` ticks of resume and observation within `d` ticks after that window, the caller learns the exact historical assignment by `resume + s + d + 1`. A grant can have committed before the cut. In the one-slot counterexample, a rival takes the unit after planning and the watched call receives a reservation refusal. A recovered assignment supplies historical evidence. Dispatch and live capacity require further observations.
 :::
@@ -1276,6 +1277,12 @@ Recurring readiness and recurring replies alone permit starvation. If another al
 Track the recovered grant through complete authority event batches. Exact retries, grants for different keys and disjoint releases preserve its dispatch and hold. If the dispatch would remain current and pending forever, require arbitrarily late service contacts and eventually continuous policy-accepted report availability for that dispatch. A matching contact then commits its terminal decision and preserves the hold. Service may stop after the decision.
 
 Recurring reports and recurring contacts can miss each other forever. The counterexample alternates them while the same dispatch stays live. Deployment must supply complete events, faithful reports and the stated service assumptions. Physical execution and release have separate premises.
+:::
+
+:::theorem "held-page-dispatch-decision" (parent := "planning-and-progress") (uses := "watched-dispatch-decision, held-grant-progress") (lean := "Hydra.CausalAdmission.Held.Window.hit, Hydra.CausalAdmission.Held.Service.continuing, Hydra.CausalAdmission.Held.decision, Hydra.CausalAdmission.Held.missed_page")
+For a perpetually pending dispatch, supply old and fresh cuts from one history of winning page calls. In each round the target must remain visible in the new cut, and a returned target key must carry the exact dispatch. At most the number of keys after the old cursor plus the number before the target in the new round can precede the target call. Service must cover those calls and the target call itself.
+
+If arbitrarily late service windows cover those revisits and an acceptable report remains available, the recovered grant reaches a terminal policy decision while its reservation stays held. In two alternating one-key pages, service that stops just before the bound can always miss the target despite a retained report.
 :::
 
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")
@@ -1302,7 +1309,7 @@ Wait out temporary ineligibility or withdraw the operation permanently. Unavaila
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

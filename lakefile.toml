@@ -188,6 +188,10 @@ name = "hydra-lib-queue-laws"
 path = "packages/queue/laws"
 
 [[require]]
+name = "hydra-lib-queue-rpc"
+path = "packages/queue/grpc"
+
+[[require]]
 name = "hydra-lib-registry"
 path = "packages/registry/core"
 
