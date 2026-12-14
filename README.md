@@ -11,7 +11,7 @@ The [Verso Blueprint](./docs/manual/HydraDocs.lean) links each responsibility to
 Lean checks selected choreographies, session types and refinement laws.
 The [conformance record](./docs/manual/HydraDocs/Roadmap.lean) distinguishes those results from [integration tests](./docs/manual/HydraDocs/Verification.lean) and open obligations.
 
-Build with `nix build .#hydra-design-manual` from the repository root.
+Read the [published Blueprint](https://connorbaker.github.io/hydra/) or build it with `nix build .#hydra-design-manual` from the repository root.
 From the [Lean shell](./AGENTS.md), run `python3 -m http.server --bind 127.0.0.1 --directory result 8000` and open [the specification](http://127.0.0.1:8000/).
 
 ## Goals

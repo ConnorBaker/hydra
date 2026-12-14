@@ -1,8 +1,8 @@
-name: "Manual"
+name: "Verso Blueprint"
 on:
   push:
     branches:
-      - master
+      - vibe-coding/denotational-design
   workflow_dispatch:
 permissions:
   contents: read
@@ -19,10 +19,16 @@ jobs:
         persist-credentials: false
     - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
     - uses: Mic92/hestia@dfed9ced335d28978ba74e513939a10db1f71025 # v3.1.0
-    - run: nix-build -A packages.x86_64-linux.hydra-manual
+    - name: Build and check the Blueprint
+      id: manual
+      run: |
+        mkdir -p .lake/tmp
+        export TMPDIR="$PWD/.lake/tmp"
+        site=$(nix build -L --no-link --print-out-paths .#hydra-design-manual)
+        printf 'path=%s\n' "$site" >> "$GITHUB_OUTPUT"
     - uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9 # v5.0.0
       with:
-        path: result/share/doc/hydra
+        path: ${{ steps.manual.outputs.path }}
   deploy:
     needs: build
     permissions:
