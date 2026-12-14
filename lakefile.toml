@@ -331,12 +331,18 @@ path = "services/worker"
 name = "hydra-managed-build"
 path = "services/managed-build"
 
+# Blueprint caches declaration source paths in the manual's compiled modules.
+[[input_file]]
+name = "manualLakeManifest"
+path = "lake-manifest.json"
+
 [[lean_lib]]
 moreLeanArgs = [
     "-Dweak.verso.blueprint.foldCodeBlocks=true",
     "-Dweak.verso.blueprint.externalCode.sourceLinkTemplate=-verso-data/source/{module}.html#L{line}",
 ]
 name = "HydraDocs"
+needs = [ "manualLakeManifest" ]
 srcDir = "docs/manual"
 
 [[lean_lib]]
