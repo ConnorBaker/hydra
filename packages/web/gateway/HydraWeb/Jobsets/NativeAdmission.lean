@@ -40,19 +40,17 @@ abbrev Planner := Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler
 structure Controller where
   private mk ::
   private journal : GrantProposalJournal.Journal UInt64 UInt64 String
-  private authority : Hydra.Completion.ReservedStore
   private worker : NativeWorker.Pool
   private pool : String
   private slots : Nat
   private planner : Planner
 
 /-- All controllers of this pool use the same protected registration,
-proposal and managed launch histories under the same fixed policy. -/
+proposal and launch histories under the same fixed policy. -/
 def openWith (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
     (pool : String) (slots : Nat)
     (worker : NativeWorker.Pool) (planner : Planner) : IO Controller := do
-  let authority ← IO.ofExcept worker.authority
-  return ⟨journal, authority, worker, pool, slots, planner⟩
+  return ⟨journal, worker, pool, slots, planner⟩
 
 private abbrev SelectionKey := UInt64 × UInt64 × List String × String
 
@@ -66,46 +64,13 @@ private def selections (durable : DurableService) (scopes : Array Scope)
         selected := selected.insert (run.attempt.invocation, run.attempt.number, pick.name, pick.output)
   return selected
 
-private def placements (worker : NativeWorker.Pool) (selected : Std.HashSet SelectionKey)
-    (intent : SelectedIntent) : IO (Array (LiveAdmission.Placement UInt64 UInt64 String)) := do
+private def selection (selected : Std.HashSet SelectionKey) (intent : SelectedIntent) :
+    IO (Option Hydra.Evaluator.Iets.Job) := do
   let ⟨attempt, name, output⟩ := intent.origin
-  unless selected.contains (attempt.invocation, attempt.number, name, output) do return #[]
-  let .ok evidence ← (WorkEvidence.decode intent).toBaseIO | return #[]
-  unless intent.evidence == WorkEvidence.encode evidence.derivationPath evidence.outputs do return #[]
-  let .ok offer := worker.offer ⟨evidence.derivationPath, evidence.outputs⟩ output | return #[]
-  return #[offer]
-
-/-- Pending submissions, like fresh calls, must match a current first-grant
-offer. A prepared call can outlive this controller's configured scope. -/
-def authorize (work : Array (LiveAdmission.Work UInt64 UInt64 String)) :
-    AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
-  if work.any (fun row => decide (row.kind = .realization) &&
-      row.placements.any fun offer => decide (offer.firstCall row.key = call))
-  then return some (← submit)
-  else return none
-
-/-- The authorization callback returns a submission result exactly when
-the captured work contains this first call and the action yields that
-result. This includes the same final I/O state. -/
-theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt64 String))
-    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
-    (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call)
-    (s t : ST.Internal.Void IO.RealWorld) :
-    authorize work call submit s = .ok (some result) t ↔
-      (∃ row ∈ work, row.kind = .realization ∧
-        ∃ offer ∈ row.placements, offer.firstCall row.key = call) ∧
-      submit s = ⟨result, t⟩ := by
-  unfold authorize
-  simp only [Array.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, Array.mem_iff_getElem]
-  simp
-  split <;> rename_i h
-  · simp only [h, true_and]
-    change EST.Out.ok (some (submit s).val) (submit s).state = EST.Out.ok (some result) t ↔ _
-    cases submit s
-    simp
-  · simp only [h, false_and, iff_false]
-    intro bad
-    cases bad
+  unless selected.contains (attempt.invocation, attempt.number, name, output) do return none
+  let .ok evidence ← (WorkEvidence.decode intent).toBaseIO | return none
+  unless intent.evidence == WorkEvidence.encode evidence.derivationPath evidence.outputs do return none
+  return some ⟨evidence.derivationPath, evidence.outputs⟩
 
 private def verify (reply : Hydra.Completion.GrantRecovery.Result) : IO Unit := do
   unless reply matches .recorded _ do
@@ -130,17 +95,16 @@ private def observe (events : Array (AdmissionLoop.Observation UInt64 UInt64 Str
     | _ => pure ()
 
 /-- Reconcile once from selected registrations. The materializer owns
-report attribution. Both the registrations and the fixed profile policy
+report attribution. Both the registrations and the worker policy
 must remain valid through grant. The planner only selects fresh calls.
 A previous choice can be retried after an empty receipt lookup. -/
 def Controller.run (controller : Controller) (durable : DurableService) (scopes : Array Scope)
     (intents : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt (List String) String ByteArray)
     (available : DurableReceipt → Bool := fun _ => true) : IO Unit := do
   let selected ← selections durable scopes available
-  let work ← LiveAdmission.realizations intents (placements controller.worker selected)
   let id := Hydra.Hex.encode (← IO.getRandomBytes 16)
-  discard <| LiveAdmission.run controller.journal controller.authority controller.pool controller.slots
-    (pure ⟨id, work⟩) controller.planner (authorize work) (pure .stop) observe
+  controller.worker.admit controller.journal controller.pool controller.slots id
+    intents (selection selected) controller.planner observe
 
 end NativeAdmission
 end Hydra.Web.Jobsets

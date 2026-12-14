@@ -301,12 +301,12 @@ def openEvidencePostgres (prepared : ManagedPostgres) (evaluation : EvaluationAd
     return (⟨← NativePublication.Postgres.openJournal managed.pool receiving, receiving⟩ : Publication)
   return (⟨.inr store, config, tools, clientFor config (some token), publication⟩, binding, policy, admission)
 
-/-- The status-only authority used by the scalar planner. Evidenced
-launches require a different completion interface. -/
+/-- Obtain a status-only store only for a fixed-profile worker. Evidenced
+launches cannot accept a success without its native result. -/
 def Pool.authority (pool : Pool) : Except String ReservedStore :=
   match pool.store with
   | .inl store => .ok store
-  | .inr _ => .error "planned realization requires fixed worker profiles"
+  | .inr _ => .error "a status-only authority requires fixed worker profiles"
 
 private def Pool.placement (pool : Pool) (expected : LaunchDescriptor.Expected) :
     Except String (LiveAdmission.Placement UInt64 UInt64 String) := do
@@ -322,13 +322,12 @@ a planner access to an evidenced authority. -/
 def Pool.descriptor (pool : Pool) (job : Iets.Job) (output : String) : Except String String := do
   return (← pool.launchOffer job output).2.descriptor
 
-/-- One eligible fixed worker. The admission caller supplies the generation
+/-- One eligible worker. The admission caller supplies the generation
 to Placement.firstCall. Selection alone grants no launch permission. The
 caller pins this worker to the authority. The call carries the claimant
 and descriptor but omits the endpoint and worker name. -/
 def Pool.offer (pool : Pool) (job : Iets.Job) (output : String) :
     Except String (LiveAdmission.Placement UInt64 UInt64 String) := do
-  discard pool.authority
   return (← pool.launchOffer job output).2
 
 private def acceptsResult (expected : LaunchDescriptor.Expected) (reported : Hydra.Agent.Control.Evidence) : Bool :=
@@ -432,11 +431,9 @@ worker result. A committed successor or terminal decision permits seeking
 retirement of the recovered grant, including while the successor is pending.
 Only the worker's settlement operation can release a held launch. The return
 value confirms a terminal decision and absence of this grant's hold. -/
-private def advanceRecovered (pool : Pool) (store : ReservedStore UInt64 UInt64 String Decision Read)
-    (expected : LaunchDescriptor.Expected) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
-    IO Bool := do
-  let key := call.key
-  let .granted grant ← recover store call | return false
+private def advanceHeld (pool : Pool) (store : ReservedStore UInt64 UInt64 String Decision Read)
+    (expected : LaunchDescriptor.Expected) (grant : Grant) : IO Bool := do
+  let key := grant.handle.key
   if ← currentGrant store grant then
     let observed ← pool.client.advance grant fun evidence =>
       if acceptsResult expected evidence then currentGrant store grant else pure false
@@ -458,13 +455,113 @@ private def advanceRecovered (pool : Pool) (store : ReservedStore UInt64 UInt64 
     | .terminal .. => true
     | _ => false
 
-/-- Consume only a receipt for the fixed offer. Missing and refused receipts
-leave work pending. As in direct mode a true result says the key is terminal
-and this hold is absent. Use observe to identify the winning result. -/
+
+private abbrev FirstCall := Hydra.GrantProposal.Call UInt64 UInt64 String
+
+private def prepareFresh (pool : Pool) (store : ReservedStore UInt64 UInt64 String Decision Read)
+    (call : FirstCall) : IO Unit := do
+  if let some scope := pool.config.dynamicScope then
+    if (← store.lookupGrantReceipt call.key call.operation call.request).isNone then
+      let ⟨_, launch⟩ ← IO.ofExcept (LaunchScope.resolve (scope.launch pool.tools) call.request.descriptor)
+      discard <| launch.prepare pool.tools.nix
+
+end Hydra.Web.Jobsets.NativeWorker
+
+namespace Hydra.Web.Jobsets.NativeAdmission
+
+open Hydra.Controller
+
+/-- Pending submissions, like fresh calls, must match a current first-grant
+offer. A prepared call can outlive this controller's configured scope. -/
+def authorize (work : Array (LiveAdmission.Work UInt64 UInt64 String)) :
+    AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
+  if work.any (fun row => decide (row.kind = .realization) &&
+      row.placements.any fun offer => decide (offer.firstCall row.key = call))
+  then return some (← submit)
+  else return none
+
+/-- The authorization callback returns a submission result exactly when
+the captured work contains this first call and the action yields that
+result. This includes the same final I/O state. -/
+theorem authorize_some_iff (work : Array (LiveAdmission.Work UInt64 UInt64 String))
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (submit : BaseIO (PreparedGrant.Result call)) (result : PreparedGrant.Result call)
+    (s t : ST.Internal.Void IO.RealWorld) :
+    authorize work call submit s = .ok (some result) t ↔
+      (∃ row ∈ work, row.kind = .realization ∧
+        ∃ offer ∈ row.placements, offer.firstCall row.key = call) ∧
+      submit s = ⟨result, t⟩ := by
+  unfold authorize
+  simp only [Array.any_eq_true, Bool.and_eq_true, decide_eq_true_eq, Array.mem_iff_getElem]
+  simp
+  split <;> rename_i h
+  · simp only [h, true_and]
+    change EST.Out.ok (some (submit s).val) (submit s).state = EST.Out.ok (some result) t ↔ _
+    cases submit s
+    simp
+  · simp only [h, false_and, iff_false]
+    intro bad
+    cases bad
+
+end Hydra.Web.Jobsets.NativeAdmission
+
+namespace Hydra.Web.Jobsets.NativeWorker
+
+open Hydra.Controller Hydra.Completion Hydra.Evaluator Hydra.Controller.WorkerDispatch
+
+/-- Run one planning pass on the worker's own authority. Only an authorized
+submission can prepare a dynamic launch. A retry with no visible grant must
+repeat preparation. Receipt recovery needs no source store. The caller
+supplies the selected job from the registration under this pool’s policy. -/
+def Pool.admit (pool : Pool) (journal : GrantProposalJournal.Journal UInt64 UInt64 String)
+    (resource : String) (limit : Nat) (id : String)
+    (intents : RealizationHandoff.Registry Hydra.Evaluator.Journal.Attempt (List String) String ByteArray)
+    (selection : RealizationHandoff.SelectedIntent → IO (Option Iets.Job))
+    (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) : IO Unit := do
+  let work ← LiveAdmission.realizations intents fun intent => do
+    let some job ← selection intent | return #[]
+    let .ok offer := pool.offer job intent.origin.selection | return #[]
+    return #[offer]
+  let run {Decision Read : Type} (store : ReservedStore UInt64 UInt64 String Decision Read) := do
+    let guarded := { store with grant := fun key operation request => do
+      prepareFresh pool store ⟨key, operation, request⟩
+      store.grant key operation request }
+    discard <| LiveAdmission.run journal guarded resource limit (pure ⟨id, work⟩)
+      planner (NativeAdmission.authorize work) (pure .stop) observe
+  match pool.store with
+  | .inl store => run store
+  | .inr store => run store
+
+private def publishCompleted (pool : Pool) (store : EvidenceStore) (key : Key)
+    (job : Iets.Job) (output : String) (result : Bool) : IO Bool := do
+  let some publication := pool.publication | return result
+  let (history, completed) ← pool.completed store key job output
+  let .terminal .succeeded := history | return result
+  let some completed := completed | throw (IO.userError "The exact historical worker result is unconfirmed")
+  unless ← NativePublication.publish publication.journal publication.destination completed do return false
+  return result
+
+private def Pool.recovered (pool : Pool) (call : FirstCall) : IO Hydra.Controller.WorkerDispatch.Recovery :=
+  match pool.store with
+  | .inl store => recover store call
+  | .inr store => recover store call
+
+/-- Read the exact proposal receipt without granting or resolving work. -/
+def Pool.lookupGrantReceipt (pool : Pool) (call : FirstCall) : IO (Option GrantRecovery.Result) :=
+  match pool.store with
+  | .inl store => store.lookupGrantReceipt call.key call.operation call.request
+  | .inr store => store.lookupGrantReceipt call.key call.operation call.request
+
+/-- Missing and refused receipts leave work pending. A true result requires
+a terminal decision and retirement of this hold. Observe the winner separately. -/
 def Pool.advanceGranted (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
-  let store ← IO.ofExcept pool.authority
   let (expected, offer) ← IO.ofExcept (pool.launchOffer job output)
-  advanceRecovered pool store expected (offer.firstCall key)
+  let .granted grant ← pool.recovered (offer.firstCall key) | return false
+  match pool.store with
+  | .inl store => advanceHeld pool store expected grant
+  | .inr store =>
+    publishCompleted pool store key job output (← advanceHeld pool store expected grant)
 
 /-- A positive return requires a successful receipt for the exact offer's
 first call, from the pool that supplies the placement. This does not assert
@@ -472,54 +569,43 @@ that this grant won the subsequent terminal decision. -/
 theorem Pool.advanceGranted_receipt (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
     {s t : ST.Internal.Void IO.RealWorld}
     (advanced : pool.advanceGranted key job output s = .ok true t) :
-    ∃ store offer assignment u, pool.authority = .ok store ∧
-      pool.offer job output = .ok offer ∧
-      store.lookupGrantReceipt key offer.operation (offer.firstCall key).request s =
-        .ok (some (.recorded (.granted assignment))) u := by
+    ∃ offer assignment u, pool.offer job output = .ok offer ∧
+      pool.lookupGrantReceipt (offer.firstCall key) s = .ok (some (.recorded (.granted assignment))) u := by
   unfold advanceGranted at advanced
-  cases auth : pool.authority with
+  cases fixed : pool.launchOffer job output with
   | error e =>
-    rw [auth] at advanced
+    rw [fixed] at advanced
     change EST.Out.error _ _ = EST.Out.ok true t at advanced
     contradiction
-  | ok store =>
-    rw [auth] at advanced
-    cases fixed : pool.launchOffer job output with
-    | error e =>
-      rw [fixed] at advanced
-      change EST.Out.error _ _ = EST.Out.ok true t at advanced
-      contradiction
-    | ok pair =>
-      obtain ⟨expected, offer⟩ := pair
-      rw [fixed] at advanced
-      change advanceRecovered pool store expected (offer.firstCall key) s = .ok true t at advanced
-      unfold advanceRecovered at advanced
-      change EST.bind (recover store (offer.firstCall key)) _ s = _ at advanced
-      unfold EST.bind at advanced
-      cases receipt : recover store (offer.firstCall key) s with
-      | error e u => simp [receipt] at advanced
-      | ok seen u =>
-        cases seen with
-        | unobserved | refused _ =>
-          rw [receipt] at advanced
-          change EST.Out.ok false u = EST.Out.ok true t at advanced
-          cases advanced
-        | granted grant =>
-          obtain ⟨assignment, lookup, _⟩ := (recover_iff _ _ _).mp receipt
-          refine ⟨store, offer, assignment, u, rfl, ?_, lookup⟩
-          unfold Pool.offer
-          rw [auth, fixed]
-          rfl
+  | ok pair =>
+    obtain ⟨expected, offer⟩ := pair
+    rw [fixed] at advanced
+    change EST.bind (pool.recovered (offer.firstCall key)) _ s = _ at advanced
+    unfold EST.bind at advanced
+    cases receipt : pool.recovered (offer.firstCall key) s with
+    | error e u => simp [receipt] at advanced
+    | ok seen u =>
+      cases seen with
+      | unobserved | refused _ =>
+        rw [receipt] at advanced
+        change EST.Out.ok false u = EST.Out.ok true t at advanced
+        cases advanced
+      | granted grant =>
+        refine ⟨offer, grant.handle.dispatch.assignment, u, by unfold Pool.offer; rw [fixed]; rfl, ?_⟩
+        unfold recovered at receipt
+        unfold lookupGrantReceipt
+        cases h : pool.store <;> rw [h] at receipt <;>
+          obtain ⟨assignment, lookup, handle⟩ := (recover_iff _ _ _).mp receipt <;>
+          rw [handle] <;> exact lookup
 
-/-- Without an observed receipt the consumer returns pending in the state
-left by the read. Another controller may still commit the grant later. -/
+/-- A missing receipt causes no worker command, publication or reservation.
+Another controller may still commit the grant later. -/
 theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets.Job) (output : String)
-    {s t : ST.Internal.Void IO.RealWorld} {store offer}
-    (authority : pool.authority = .ok store) (offered : pool.offer job output = .ok offer)
-    (missing : store.lookupGrantReceipt key offer.operation (offer.firstCall key).request s = .ok none t) :
+    {s t : ST.Internal.Void IO.RealWorld} {offer}
+    (offered : pool.offer job output = .ok offer)
+    (missing : pool.lookupGrantReceipt (offer.firstCall key) s = .ok none t) :
     pool.advanceGranted key job output s = .ok false t := by
   unfold Pool.offer at offered
-  rw [authority] at offered
   cases fixed : pool.launchOffer job output with
   | error e =>
     rw [fixed] at offered
@@ -531,17 +617,20 @@ theorem Pool.advanceGranted_missing (pool : Pool) (key : Key) (job : Iets.Job) (
     change Except.ok placement = Except.ok offer at offered
     cases offered
     unfold advanceGranted
-    rw [authority, fixed]
-    change advanceRecovered pool store expected (offer.firstCall key) s = _
-    unfold advanceRecovered
-    change EST.bind (recover store (offer.firstCall key)) _ s = _
-    have absent : recover store (offer.firstCall key) s = .ok .unobserved t := by
-      unfold recover
-      change EST.bind (store.lookupGrantReceipt key offer.operation
-        (offer.firstCall key).request) _ s = _
-      unfold EST.bind
-      rw [missing]
-      rfl
+    rw [fixed]
+    change EST.bind (pool.recovered (offer.firstCall key)) _ s = _
+    have absent : pool.recovered (offer.firstCall key) s = .ok .unobserved t := by
+      have noGrant {D R : Type} (store : ReservedStore UInt64 UInt64 String D R) (call : FirstCall)
+          (noneSeen : store.lookupGrantReceipt call.key call.operation call.request s = .ok none t) :
+          recover store call s = .ok .unobserved t := by
+        unfold recover
+        change EST.bind (store.lookupGrantReceipt call.key call.operation call.request) _ s = _
+        unfold EST.bind
+        rw [noneSeen]
+        rfl
+      unfold recovered
+      unfold lookupGrantReceipt at missing
+      cases h : pool.store <;> rw [h] at missing <;> exact noGrant _ _ missing
     unfold EST.bind
     rw [absent]
     rfl
@@ -550,16 +639,14 @@ private def advanceWith (pool : Pool) (store : ReservedStore UInt64 UInt64 Strin
     (key : Key) (job : Iets.Job) (output : String) : IO Bool := do
   let (expected, offer) ← IO.ofExcept (pool.launchOffer job output)
   let call := offer.firstCall key
-  if let some scope := pool.config.dynamicScope then
-    if (← store.lookupGrantReceipt key call.operation call.request).isNone then
-      let ⟨_, launch⟩ ← IO.ofExcept (LaunchScope.resolve (scope.launch pool.tools) call.request.descriptor)
-      discard <| launch.prepare pool.tools.nix
+  prepareFresh pool store call
   store.reserve key
   match ← store.grant key call.operation call.request with
   | .reservationRefused => return false
   | .grant (.recorded (.granted _)) => pure ()
   | _ => throw (IO.userError "the native worker grant differs from the retained admission")
-  advanceRecovered pool store expected call
+  let .granted grant ← recover store call | return false
+  advanceHeld pool store expected grant
 
 /-- Run the same launch protocol for scalar and evidenced completion. -/
 def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Bool :=
@@ -567,11 +654,6 @@ def Pool.advance (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : 
   | .inl store => advanceWith pool store key job output
   | .inr store => do
     let result ← advanceWith pool store key job output
-    let some publication := pool.publication | return result
-    let (history, completed) ← pool.completed store key job output
-    let .terminal .succeeded := history | return result
-    let some completed := completed | throw (IO.userError "The exact historical worker result is unconfirmed")
-    unless ← NativePublication.publish publication.journal publication.destination completed do return false
-    return result
+    publishCompleted pool store key job output result
 
 end Hydra.Web.Jobsets.NativeWorker
