@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare four full-release JSONL streams for one revision.
+"""Compare four JSONL streams of the same scope for one release revision.
 
 Exit 0 means complete runs agree on segmented names, jobs and diagnostic
 statuses. Exit 1 indicates contradictory observations or malformed input.
@@ -11,6 +11,7 @@ from stderr. Difference records cite one-based lines in the original files.
 import argparse
 import hashlib
 import json
+import math
 from collections import Counter
 from dataclasses import dataclass
 from itertools import combinations
@@ -85,6 +86,26 @@ def parse(data, line):
         row.get("fatal"), row.get("error"), row.get("warnings"))
 
 
+def add_windows(visibility, samples, end, elapsed):
+    """A row's byte count includes its newline. Unobserved crossings stay null."""
+    if (not isinstance(samples, list) or type(elapsed) not in (int, float)
+            or not 0 <= elapsed < math.inf):
+        return
+    previous = low = high = 0
+    for sample in samples:
+        if not isinstance(sample, list) or len(sample) != 3:
+            return
+        size, lower, upper = sample
+        if not (type(size) is int and previous < size <= end and type(lower) in (int, float)
+                and type(upper) in (int, float) and low <= lower <= upper <= elapsed and high <= upper):
+            return
+        previous, low, high = sample
+    for observation in visibility.values():
+        if observation is not None:
+            observation["sizeWindowSeconds"] = next(
+                ([lo, hi] for size, lo, hi in samples if size >= observation["endBytes"]), None)
+
+
 def read_run(directory, log):
     name = directory.name
     counts = Counter()
@@ -93,6 +114,10 @@ def read_run(directory, log):
     digest = hashlib.sha256()
     complete = False
     revision = None
+    scope = None
+    samples = elapsed = None
+    visibility = {"firstKnownOut": None, "hello": None}
+    end = 0
     try:
         status = decode((directory / "status.json").read_bytes())
         if (not isinstance(status, dict) or status.get("provider") != name.split("-", 1)[1]
@@ -100,7 +125,11 @@ def read_run(directory, log):
                 or not isinstance(status.get("revision"), str) or not status["revision"]
                 or "exit" not in status or (status["exit"] is not None and type(status["exit"]) is not int)):
             raise ValueError("invalid status")
+        if status.get("scope", "full") not in ("full", "controls"):
+            raise ValueError("invalid scope")
+        scope = status.get("scope", "full")
         revision = status["revision"]
+        samples, elapsed = status.get("sizeWindows"), status.get("elapsed")
         complete = status["complete"] and status["exit"] == 0
     except FileNotFoundError:
         counts["missingStatus"] += 1
@@ -116,6 +145,7 @@ def read_run(directory, log):
         with path.open("rb") as stream:
             for n, data in enumerate(stream, 1):
                 digest.update(data)
+                end += len(data)
                 counts["lines"] += 1
                 try:
                     key, report = parse(data, n)
@@ -135,6 +165,13 @@ def read_run(directory, log):
                     counts["warningFields"] += 1
                     counts["warnings"] += len(report.warnings)
                 if report.error is None:
+                    if data.endswith(b"\n") and report.system == "x86_64-linux" and report.outputs.get("out"):
+                        for field, matches in (("firstKnownOut", True), ("hello", key == JOBS[0])):
+                            if matches and visibility[field] is None:
+                                visibility[field] = dict(
+                                    attrPath=list(key), line=n, endBytes=end,
+                                    sha256=hashlib.sha256(data).hexdigest(),
+                                    sizeWindowSeconds=None)
                     counts["jobs"] += 1
                     counts["outputs"] += len(report.outputs)
                     counts["nullOutputs"] += sum(v is None for v in report.outputs.values())
@@ -146,6 +183,10 @@ def read_run(directory, log):
                         log(run=name, line=n, issue="fatal diagnostic in completed run")
                         counts["failedControls"] += 1
 
+    add_windows(visibility, samples, end, elapsed)
+    if scope == "controls" and rows.keys() - {*JOBS, FAILURE}:
+        log(run=name, issue="unexpected report outside control selection")
+        counts["failedControls"] += 1
     if complete:
         for key in (*JOBS, FAILURE):
             if key not in rows or (rows[key].error is not None) != (key == FAILURE):
@@ -153,6 +194,7 @@ def read_run(directory, log):
                 counts["failedControls"] += 1
     invalid = bool(counts["malformed"] or counts["duplicates"] or counts["failedControls"])
     return rows, dict(revision=revision, complete=complete, invalid=invalid, keys=len(rows),
+                      scope=scope, visibility=visibility,
                       counts=counts, systems=systems, sha256=digest.hexdigest() if path.exists() else None)
 
 
@@ -202,15 +244,17 @@ def compare(left, right, runs, log):
     return dict(pair=[left, right], counts=counts, mismatch=mismatch)
 
 
-def revision_changes(earlier, current, revision):
+def revision_changes(earlier, current, revision, scope):
     # Within each release all four streams agreed on these fields. Reopen
     # only one stream and check that it is the one previously compared.
     previous = decode((earlier / "comparison/summary.json").read_bytes())
-    if not previous["agrees"]:
+    if not previous["agrees"] or previous.get("scope", "full") != scope:
         return None
     name = RUNS[0]
     before, info = read_run(earlier / name, lambda **entry: None)
-    if (info != previous["runs"][name] or not info["complete"] or info["invalid"]
+    recorded = previous["runs"][name]
+    if (info["sha256"] != recorded["sha256"] or info["revision"] != recorded["revision"]
+            or info["scope"] != scope or not info["complete"] or info["invalid"]
             or info["revision"] == revision):
         return None
     changes = []
@@ -245,20 +289,24 @@ def main(directory, earlier=None):
         runs = {name: read_run(directory / name, log) for name in RUNS}
         summaries = {name: info for name, (_, info) in runs.items()}
         revisions = {s["revision"] for s in summaries.values()} - {None}
+        scopes = {s["scope"] for s in summaries.values()} - {None}
         pairs = []
         if len(revisions) > 1:
             log(issue="mixed revisions")
+        elif len(scopes) > 1:
+            log(issue="mixed scopes")
         else:
             pairs = [compare(a, b, runs, log) for a, b in combinations(RUNS, 2)]
 
-    invalid = len(revisions) > 1 or any(s["invalid"] for s in summaries.values())
+    invalid = len(revisions) > 1 or len(scopes) > 1 or any(s["invalid"] for s in summaries.values())
     incomplete = any(not s["complete"] for s in summaries.values())
     mismatch = any(pair["mismatch"] for pair in pairs)
     code = 1 if invalid or mismatch else 2 if incomplete else 0
-    result = dict(runs=summaries, pairs=pairs, invalid=invalid, incomplete=incomplete,
+    scope = next(iter(scopes)) if len(scopes) == 1 else None
+    result = dict(scope=scope, runs=summaries, pairs=pairs, invalid=invalid, incomplete=incomplete,
                   mismatch=mismatch, agrees=code == 0, exit=code)
     if earlier and code == 0:
-        result["revisionChanges"] = revision_changes(earlier, runs[RUNS[0]][0], summaries[RUNS[0]]["revision"])
+        result["revisionChanges"] = revision_changes(earlier, runs[RUNS[0]][0], summaries[RUNS[0]]["revision"], scope)
     (output / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     return code
 

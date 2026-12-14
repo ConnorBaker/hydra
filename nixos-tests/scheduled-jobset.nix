@@ -43,6 +43,7 @@ let
   authorityPort = 18075; # Competition uses this port and the next one.
   receiverPort = 18077;
   plannerPort = 18078;
+  siblingPort = 18079;
   cachePort = 18080;
   extraFeatures = lib.optional paired "ca-derivations";
   builder = import ./kubernetes/managed-builder.nix {
@@ -162,7 +163,10 @@ let
     };
   };
   receiver = {
-    networking.firewall.allowedTCPPorts = lib.optional (niks3 != null) receiverPort;
+    networking.firewall.allowedTCPPorts = lib.optionals (niks3 != null) [
+      receiverPort
+      siblingPort
+    ];
     virtualisation = {
       memorySize = 1536;
       writableStore = true;
@@ -291,7 +295,12 @@ in
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
       // lib.optionalAttrs paired {
-        inherit gateDirectory receiverPort plannerPort;
+        inherit
+          gateDirectory
+          receiverPort
+          siblingPort
+          plannerPort
+          ;
         receiver = nodes.receiver.networking.primaryIPAddress;
         alternateReceiver = nodes.alternatereceiver.networking.primaryIPAddress;
         outputCache = if niks3 == null then "file" else "niks3";

@@ -791,6 +791,12 @@ For a supplied Start and completion that share the full dispatch, journal and ex
 The traces expose successful calls and matching identities. Establish chronology, physical launch, journal continuity and trustworthy measurements separately.
 :::
 
+:::theorem "nix-taskless-claim-order" (parent := "worker-control-implementation") (uses := "nix-positive-taskless-recovery, worker-shared-start") (lean := "Hydra.Agent.NixExecutionBoundary.ClaimHistory, Hydra.Agent.NixExecutionBoundary.ClaimHistory.Fresh.before, Hydra.Agent.NixExecutionBoundary.ClaimHistory.Fresh.unique, Hydra.Agent.NixExecutionBoundary.reset_reacquires, Hydra.Agent.NixExecutionBoundary.ordered_taskless_completion")
+Place the fresh Start claim and the taskless completion’s permission read in one authority history for the exact dispatch. The claim fills an empty row. The read returns the row at its position. Later rows preserve the execution identity and may change quiescence evidence.
+
+The acquisition position is unique and precedes the read. The launcher and recovery adapter agree on the execution identity. Erasing the row permits an earlier read and a later fresh claim with the same identity. The deployment must justify the transaction positions. Handler return order and physical execution require separate evidence.
+:::
+
 # Scaling a pool of named workers
 %%%
 tag := "pool-scaling-adapters"

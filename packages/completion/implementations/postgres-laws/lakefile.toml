@@ -1,0 +1,29 @@
+defaultTargets = [ "HydraCompletionPostgresLaws" ]
+name           = "hydra-lib-completion-postgres-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "../../laws"
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../postgres"
+
+[[require]]
+name = "hydra-lib-completion-sql"
+path = "../sql"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraCompletionPostgresLaws.+" ]
+name  = "HydraCompletionPostgresLaws"

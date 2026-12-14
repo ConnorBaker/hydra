@@ -397,6 +397,12 @@ On a miss, the receiver calls the provisioned transfer action with the checked r
 The action has no registry or release capability in its arguments. It is trusted adapter IO. Continued availability after the receiver’s observation requires retention through the caller’s use.
 :::
 
+:::theorem "named-receiver-confirmation" (parent := "retained-publication-implementation") (uses := "named-receiver-verified-transfer, named-receipt-active-retry, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Handoff.ensure_capture, Hydra.Store.NamedReceipt.Receiver.openCallWith_confirmed")
+Every positive reply from the configured receiver encodes the confirmation from a live registry observation or a successful pin. A receiving Nix capture checks the selected root and metadata against the retained binding at the returned observation tag.
+
+A concurrent installer can win before the receiver rechecks. The tag can then differ from the transfer’s observation and the first saved receipt. A release can intervene before the reply reaches the caller. Authentication of the provisioned order and attribution of the network reply require separate evidence.
+:::
+
 Without a known reference, the receiver can request upload only for an absent binding or matching preparation without a managed link. Release, conflict and read errors block it. Copy runs outside local locks. Installation rechecks order and registry. Concurrent calls can duplicate copies. Release can strand unrooted bytes.
 
 The {bpref "named-delivery-session"}[sender] probes before upload and publishes before installation. The receiver checks provisioned order and local state per call without requiring a probe transcript.

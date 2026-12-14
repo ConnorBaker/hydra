@@ -49,6 +49,25 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
       cases done; cases out
       exact ⟨_, _, _, _, ran⟩
 
+-- Validating and optionally saving the report leaves the returned JSON unchanged.
+private theorem saved_result {value : Json} {read : IO String} {valid : String → Bool}
+    {error : IO.Error} {write : IO Unit} {fresh : Bool}
+    (ok : (do
+      let ref ← read
+      unless valid ref do throw error
+      if fresh then write
+      return some value : IO (Option Json)) s = .ok (some report) t) :
+    value = report := by
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
+  split at rest
+  case isFalse => cases rest
+  split at rest
+  · obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
+    cases done
+    rfl
+  · cases rest
+    rfl
+
 private theorem local_observe
     (h : localStep order claim registry (some reference) none s = .ok (some report) t) :
     ∃ u v result, observe claim registry reference u = .ok result v ∧
@@ -73,16 +92,7 @@ private theorem local_observe
   · contradiction
   have same : reference = ref := by simpa using pinned
   subst ref
-  simp only at rest
-  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
-  split at rest
-  case isFalse => cases rest
-  split at rest
-  · obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
-    cases done
-    exact ⟨_, _, result, observed, emitted⟩
-  · cases rest
-    exact ⟨_, _, result, observed, emitted⟩
+  exact ⟨_, _, result, observed, (saved_result rest) ▸ emitted⟩
 
 variable {call : Call} {a b : World} {q echoed : Request} {transfer : Transfer}
 
@@ -210,5 +220,113 @@ public theorem openCallWith_install
       unfold stage at received
       obtain ⟨_, _, copied, verified⟩ := EST.bind_ok.mp received
       exact .inr ⟨_, _, _, _, tag, evidence, first, Handoff.tag_iff.mpr generated, copied, verified, second⟩
+
+private theorem checked_directory {expected : Option ByteArray} {result : Confirmed claim}
+    {action : IO (Confirmed claim)}
+    (ok : checked registry expected action s = .ok result t) :
+    result.retained.handle.directory = registry.directory.toString ∧
+      ∃ u, action s = .ok result u := by
+  unfold checked at ok
+  obtain ⟨_, u, ran, done⟩ := EST.bind_ok.mp ok
+  split at done
+  · rename_i valid
+    cases done
+    exact ⟨valid.1, _, ran⟩
+  · cases done
+
+/-- A positive report encodes a result of a registry operation for this
+claim. A concurrent installation can make the probe succeed before the
+receiver needs to use its own staged candidate. -/
+private def FromRegistry (claim : Claim) (registry : Registry) (report : Json) : Prop :=
+  ∃ result : Confirmed claim, encode result.retained = .ok report ∧
+    result.retained.handle.directory = registry.directory.toString ∧
+    ((∃ ref u v, observe claim registry ref u = .ok result v) ∨
+      ∃ evidence u v, registry.ensure claim.key evidence none u = .ok result.retained v)
+
+private theorem local_report {expected : Option String} {staged : Option PublicationEvidence.Receipt}
+    (ok : localStep order claim registry expected staged s = .ok (some report) t) :
+    FromRegistry claim registry report := by
+  unfold localStep at ok
+  obtain ⟨_, saved, _, _, step⟩ := withOrder_action ok
+  simp only at step
+  cases expected <;> simp only at step
+  case' some =>
+    split at step
+    case isFalse => cases step
+  all_goals
+    obtain ⟨reply, _, probed, rest⟩ := EST.bind_ok.mp step
+    cases reply with
+    | some value =>
+      have eq := saved_result rest
+      obtain (⟨bad, _⟩ | ⟨ref, _, result, json, _, observed, emitted, same⟩) := probe_returns probed
+      · contradiction
+      cases same
+      have directory : result.retained.handle.directory = registry.directory.toString := by
+        unfold observe at observed
+        exact (checked_directory observed).1
+      exact ⟨result, eq ▸ emitted, directory, .inl ⟨_, _, _, observed⟩⟩
+    | none =>
+      cases staged with
+      | none => cases rest
+      | some evidence =>
+        obtain ⟨result, _, installed, rest⟩ := EST.bind_ok.mp rest
+        obtain ⟨value, _, encoded, rest⟩ := EST.bind_ok.mp rest
+        have eq := saved_result rest
+        unfold IO.ofExcept at encoded
+        cases he : encode result.retained <;> rw [he] at encoded <;> cases encoded
+        obtain ⟨directory, _, confirmed⟩ := checked_directory installed
+        refine ⟨result, eq ▸ he, directory, .inr ?_⟩
+        obtain ⟨_, _, assured, reply⟩ := EST.bind_ok.mp confirmed
+        unfold confirm at reply
+        split at reply <;> cases reply
+        exact ⟨_, _, _, assured⟩
+
+private theorem run_report {action : Action}
+    (ok : run order claim registry transfer action s = .ok (.confirmed report) t) :
+    FromRegistry claim registry report := by
+  unfold run at ok
+  obtain ⟨reply, _, first, next⟩ := EST.bind_ok.mp ok
+  cases reply with
+  | some => cases next; exact local_report first
+  | none =>
+    cases action
+    case probe | observe => cases next
+    case install =>
+      obtain ⟨_, _, _, next⟩ := EST.bind_ok.mp next
+      obtain ⟨_, _, _, next⟩ := EST.bind_ok.mp next
+      obtain ⟨reply, _, second, done⟩ := EST.bind_ok.mp next
+      cases reply <;> cases done
+      exact local_report second
+
+/-- Regardless of phase or transfer route, a positive reply encodes
+a confirmation from this registry. Its exact observation comes from
+a receiving Nix capture. Another caller can have installed the pin.
+Delivery can outlive the observation and the root can be released. -/
+public theorem openCallWith_confirmed
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
+    echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
+    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
+      registry.directory.toString = order.directory ∧
+      ∃ result : Confirmed claim, encode result.retained = .ok report ∧
+        result.retained.handle.directory = registry.directory.toString ∧
+        ((∃ ref u v, observe claim registry ref u = .ok result v) ∨
+          ∃ evidence u v, registry.ensure claim.key evidence none u = .ok result.retained v) ∧
+        ∃ x y, PublicationEvidence.capture registry.nix registry.client
+          ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
+          #[claim.root] (some result.retained.original) x = .ok result.retained.observation y := by
+  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := confirmed opened accepted
+  obtain ⟨result, encoded, directory, source⟩ := run_report ran
+  refine ⟨echo, agreed, valid, claim, selected, dest, dir, result, encoded, directory, source, ?_⟩
+  rw [← result.roots]
+  rcases source with ⟨_, _, _, observed⟩ | ⟨_, _, _, installed⟩
+  · obtain ⟨_, _, _, _, _, seen, tag⟩ := Handoff.observe_active observed
+    rw [tag]
+    exact (Handoff.active_capture seen).2
+  · obtain ⟨x, y, capture⟩ := Handoff.ensure_capture installed
+    have eq := congrArg PublicationEvidence.Scope.observation (PublicationEvidence.capture_result capture).1
+    change (Handoff.answer result).tag = _ at eq
+    rw [eq]
+    exact ⟨x, y, capture⟩
 
 end Hydra.Store.NamedReceipt.Receiver

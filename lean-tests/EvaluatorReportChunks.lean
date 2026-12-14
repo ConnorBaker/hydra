@@ -44,6 +44,39 @@ private def attempt : Attempt := ⟨41, 7⟩
 private def source := "original effective input".toUTF8
 private def marker : Journal.Terminal ByteArray := ⟨2, "sealed outcome".toUTF8⟩
 
+-- Two qualified endpoints can echo the same identity after a writable
+-- copy. Neither endpoint ever held the combined two-page observation.
+private def checkFork (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
+  let left := dir / "left.sqlite"
+  let right := dir / "right.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite left
+  let first := (← SQLiteJournal.openProtected sqlite left id).store
+  require ((← first.begin attempt source) == .created) "missing original begin"
+  discard <| IO.Process.run {
+    cmd := sqlite, cwd := some dir
+    args := #["left.sqlite", "VACUUM INTO 'right.sqlite';"] }
+  let second := (← SQLiteJournal.openProtected sqlite right id).store
+  let x := "x".toUTF8
+  let y := "y".toUTF8
+  for (store, payload) in [(first, x), (second, y)] do
+    for i in [0, 1] do
+      require ((← store.append attempt i payload) == .appended) "missing fork row"
+    require ((← store.seal attempt marker) == .sealed) "missing fork seal"
+    let .page page ← store.reader.readPage attempt 0 2 | throw (IO.userError "missing fork")
+    require (page.reports.map (·.report) == #[payload, payload] && page.terminal == some marker)
+      "fork history changed"
+  let server := fun db => Grpc.registerBounded _root_.Grpc.Server.empty
+    (SQLiteJournal.readBounded sqlite db (some id)) (some id)
+  withPeer (server left) fun a => do
+    let .ok p ← Remote.poll (Grpc.readerAtAuthority a id).reader (.initial attempt source) 1
+      | throw (IO.userError "first fork page refused")
+    require (p.cursor.terminal == some marker && p.cursor.outcome.isNone) "premature completion"
+    withPeer (server right) fun b => do
+      let .ok q ← Remote.poll (Grpc.readerAtAuthority b id).reader p.cursor 1
+        | throw (IO.userError "second fork page refused")
+      require (q.cursor.received == #[x, y] && q.cursor.outcome == some marker.outcome)
+        "expected a completed cursor mixing the two journal copies"
+
 private def largeReport : ByteArray := Id.run do
   let mut body := "{\"attrPath\":[\"fixture\",\"large\"],\"fatal\":false,\"error\":\"".toUTF8
   for letter in #[97, 98, 99, 100] do
@@ -291,6 +324,7 @@ private def checkShard : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [sqlite, database] := args | throw (IO.userError "expected pinned SQLite and an isolated database")
   checkSQLite sqlite ⟨database⟩
+  checkFork sqlite
   checkProgress
   checkObservations
   checkShard

@@ -170,14 +170,19 @@ public def latestInvocation (executable database : System.FilePath) (scope : Byt
   if row.isEmpty then return none
   some <$> Hydra.Sql.decodeUInt64 row
 
+/-- Recover a binding using the caller's SQLite snapshot checks. -/
+public def byInvocationUsing (execute : String → IO String) (invocation : UInt64) :
+    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
+  let sql := s!"SELECT lower(hex(scope)) || ':' || {runColumns}
+    FROM hydra_jobset_runs WHERE invocation = {invocation};"
+  parseLatest (← execute sql)
+
 /-- Look up the retained scope and binding of one invocation by its durable
 key. This lets proposal recovery identify the original enrollment even when
 its occurrence lies outside the fresh planning page. -/
 public def byInvocation (executable database : System.FilePath) (invocation : UInt64) :
-    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
-  let sql := s!"SELECT lower(hex(scope)) || ':' || {runColumns}
-    FROM hydra_jobset_runs WHERE invocation = {invocation};"
-  parseLatest (← query executable database sql)
+    IO (Option (ByteArray × Run ByteArray ByteArray)) :=
+  byInvocationUsing (fun sql => query executable database sql) invocation
 
 private def opened (executable database : System.FilePath) (access : Access) : ByteRegistry := {
   ensure := ensure executable database access

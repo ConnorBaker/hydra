@@ -172,7 +172,7 @@ The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin fr
 *Proposed argument.* Link the {bpref "iets-derivation-correspondence"}[report] to the origin derivation and declared outputs. Apply attributed publication. Check every declared reference during {bpref "retained-job-transfer"}[transfer], bind the {bpref "named-receipt-handoff"}[receipt] to the route and prove every selected name was queried. Apply {bpref "published-output-reads"}[complete reads] with one interpretation and a common receiver observation. Interval guarantees require protection throughout handoff.
 :::
 
-:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-reconciliation-report, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract, named-receiver-observe, retention-lock-calls, named-receiver-verified-transfer") (tags := "open-obligation")
+:::theorem "named-delivery-deployment-refinement" (parent := "end-to-end") (uses := "attributed-job-publication, named-delivery-issuance, named-delivery-command, named-delivery-reconciliation-report, named-delivery-retention, named-delivery-echo, named-receipt-transfer, publication-retention-contract, named-receiver-observe, retention-lock-calls, named-receiver-verified-transfer, named-receiver-confirmation") (tags := "open-obligation")
 *Open obligation.* Trace every confirmation, including recovery after reply loss, to the authorized assignment and intended receiver.
 
 * *Issuance.* Link the pinned run and accepted job revision to registration and worker histories. Authenticate the original report and separately pinned source reference. Protect the record binding them to the selection and winning grant. A forked restore can reuse identifiers. Distinct assignments can yield identical bytes. The order omits the citation.
@@ -186,7 +186,7 @@ The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin fr
 Configured jobset execution
 :::
 
-:::theorem "web-jobset-publication" (parent := "running-jobset") (uses := "job-output-to-store, early-job-admission, report-materialization-runtime, remote-discovery-refinement, evaluation-start-transport-refinement, jobset-gateway-transport-refinement, assignment-grant-recovery, request-policy-refinement, publication-acknowledgment-refinement, captured-display-reads, protected-native-result-attribution") (tags := "open-obligation")
+:::theorem "web-jobset-publication" (parent := "running-jobset") (uses := "job-output-to-store, early-job-admission, report-materialization-runtime, remote-discovery-refinement, evaluation-start-transport-refinement, jobset-gateway-transport-refinement, assignment-grant-recovery, request-policy-refinement, publication-acknowledgment-refinement, captured-display-reads, protected-native-result-attribution, native-advertised-artifact") (tags := "open-obligation")
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 
@@ -227,7 +227,7 @@ htmlSplit := .never
 ## Outstanding acceptance criteria
 
 * Trace both grants and launches from the browser trigger to the UI’s publication evidence. Match that evidence to the direct builds already checked for the same selection and revision. Preserve the attribution across recovery when distinct requests produce identical bytes. {bpref "web-jobset-publication"}[Web correspondence] and {bpref "named-delivery-deployment-refinement"}[named delivery correspondence] track these obligations.
-* Account for pending delivery orders omitted from the retry inventory and provisional roots left by interrupted {bpref "named-output-handover"}[handover]. The {ref "stock-delivery-checks"}[guest transfer check] interrupts consumption after both complete payloads cross hosts. Repeat with interrupted inter-host delivery and verify source collection authority across placement and authority changes.
+* Account for pending delivery orders omitted from the retry inventory and provisional roots left by interrupted {bpref "named-output-handover"}[handover]. The {ref "stock-delivery-checks"}[guest transfer check] exercises both inter-host and receiver-side interruptions. Verify source collection authority across placement and authority changes.
 * Repeat the fixed workload with one change to persistence or notification. Across each tested failure, recover outstanding work and admit a fresh request through the original ingress. The {bpref "replicated-jobset-service"}[service obligation] records the required authorities, capacity and retry assumptions.
 
 ## Integration checks

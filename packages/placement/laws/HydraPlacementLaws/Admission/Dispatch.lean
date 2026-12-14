@@ -258,4 +258,13 @@ public theorem missed_report {scope : Scope R} {ctx : Context R}
     intro n
     exact ⟨2*n+1, by omega, by simp [report], ok⟩
 
+omit [Fintype R] in
+/-- The watched live grant identifies the original request, including
+the comparison it made, and the exact current dispatch. -/
+public theorem live_binding {ctx : Context R} {s : Scope R} (live : Live ctx c.call 0 s) :
+    s.completion.records (c.key, c.operation) = some ⟨c.call.request, .granted 0⟩ ∧
+    s.completion.pendingDispatch c.key =
+      some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ :=
+  ⟨live.1, live.2.1⟩
+
 end Hydra.CausalAdmission

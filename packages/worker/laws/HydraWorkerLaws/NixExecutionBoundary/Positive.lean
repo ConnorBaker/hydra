@@ -288,4 +288,115 @@ public theorem taskless_completion {launcher : Native} {original : Adapter}
   exact ⟨receipt, phase, output, z, y, i, j, echoOk, rfl, observed, sample, readback opened route got,
     derivation, path, capture, guard, accepted⟩
 
+/-- Snapshots of one managed permission for the exact dispatch in one
+authority history. Once present, the execution identity persists. A later
+row can differ in quiescence evidence. Other transactions may intervene. -/
+public structure ClaimHistory where
+  row : Nat → Option ManagedPermission
+  retains : ∀ n p, row n = some p →
+    ∃ q, row (n + 1) = some q ∧ q.identity = p.identity
+
+/-- A successful acquisition fills an empty slot in one transition. -/
+public def ClaimHistory.Fresh (history : ClaimHistory) (i : Nat) (id : ExecutionIdentity) : Prop :=
+  history.row i = none ∧ ∃ p, history.row (i + 1) = some p ∧ p.identity = id
+
+private theorem ClaimHistory.later (history : ClaimHistory) {i j : Nat} {p : ManagedPermission}
+    (present : history.row i = some p) (le : i ≤ j) :
+    ∃ q, history.row j = some q ∧ q.identity = p.identity := by
+  induction le with
+  | refl => exact ⟨p, present, rfl⟩
+  | step _ ih =>
+    obtain ⟨q, row, same⟩ := ih
+    obtain ⟨r, next, kept⟩ := history.retains _ q row
+    exact ⟨r, next, kept.trans same⟩
+
+/-- Any positive sample follows the fresh claim, including a sample with
+retirement evidence. No initial emptiness assumption is needed. -/
+public theorem ClaimHistory.Fresh.before {history : ClaimHistory} {i j : Nat}
+    {id : ExecutionIdentity} {p : ManagedPermission}
+    (fresh : history.Fresh i id) (present : history.row j = some p) :
+    i < j ∧ id = p.identity := by
+  obtain ⟨empty, q, row, same⟩ := fresh
+  rcases Nat.lt_or_ge i j with lt | ge
+  · obtain ⟨r, read, kept⟩ := history.later row lt
+    rw [present] at read
+    cases read
+    exact ⟨lt, (kept.trans same).symm⟩
+  · obtain ⟨_, conflict, _⟩ := history.later present ge
+    rw [empty] at conflict
+    cases conflict
+
+/-- Uniqueness of the transaction position. Counting invocations also
+requires that distinct committing calls have distinct positions. -/
+public theorem ClaimHistory.Fresh.unique {history : ClaimHistory} {i k : Nat}
+    {id other : ExecutionIdentity}
+    (fresh : history.Fresh i id) (another : history.Fresh k other) :
+    i = k ∧ id = other := by
+  obtain ⟨a, ar, _⟩ := fresh.2
+  obtain ⟨b, br, bi⟩ := another.2
+  obtain ⟨less, same⟩ := fresh.before br
+  have back := (another.before ar).1
+  exact ⟨Nat.le_antisymm (Nat.le_of_lt_succ less) (Nat.le_of_lt_succ back), same.trans bi⟩
+
+/-- Losing the row makes a positive read before a fresh claim possible,
+even if the two observations agree on the full execution identity. -/
+public theorem reset_reacquires (p : ManagedPermission) :
+    ∃ row : Nat → Option ManagedPermission,
+      row 0 = some p ∧ row 1 = none ∧ row 2 = some p ∧
+      ¬ ∃ history : ClaimHistory, history.row = row := by
+  refine ⟨fun n => if n = 1 then none else some p, rfl, rfl, rfl, ?_⟩
+  rintro ⟨history, row⟩
+  obtain ⟨q, next, _⟩ := history.retains 0 p (by rw [row]; rfl)
+  rw [row] at next
+  cases next
+
+/-- The deployment places the actual claim and permission read at cuts
+of one history for this journal and full grant. These positions refer
+to transactions inside the invocations, not to replies or IO tokens. -/
+public structure ClaimHistory.Reflects (history : ClaimHistory)
+    (journal : ManagedJournal UInt64 UInt64 String) (h : DispatchHandle)
+    (launcher : Native) (c d : Token) (original : Adapter)
+    (worker : Native) (s : Token) (i j : Nat) : Prop where
+  claim : ∀ u v, journal.claim h.key h.dispatch (original.identity h) u = .ok .acquired v →
+    launcher.Handoff h c u v d → history.Fresh i (original.identity h)
+  read : ∀ z y p x, worker.AtSample h s z y →
+    journal.read h.key h.dispatch y = .ok (some p) x → history.row j = some p
+
+/-- The fresh launch claim precedes the taskless completion's permission
+read and identifies its boundary. This supplies the identity premise of
+taskless_completion. It orders neither handler returns nor physical work. -/
+public theorem ordered_taskless_completion {launcher : Native} {original : Adapter}
+    {initial : Recovery.Journal UInt64 UInt64 String} {c d : Token}
+    {nix : System.FilePath} {echo : Evidence} {bytes : ByteArray}
+    {result : Authorized.ResolveResult} {history : ClaimHistory} {i j : Nat}
+    (source : launcher.RetirementRoute initial journal original)
+    (started : launcher.start h c = .ok .started d)
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (empty : Taskless worker h s)
+    (returned : worker.complete h (fun reply => do
+      let .ok output := reply | return none
+      let receipt ← NativeResult.capture nix h echo output
+      return receipt.map fun attested => .succeeded attested.encode) s =
+        .ok (.proposed (.succeeded bytes) (.ok result)) t)
+    (cuts : history.Reflects journal h launcher c d original worker s i j) :
+    i < j ∧ original.identity h = adapter.identity h ∧
+      history.Fresh i (original.identity h) ∧
+      ∃ p output z y x r, history.row j = some p ∧ p.identity = adapter.identity h ∧
+        worker.AtSample h s z y ∧ journal.read h.key h.dispatch y = .ok (some p) x ∧
+        Readback config resolve protect b journal h (adapter.identity h) output y r := by
+  have logged : launcher.Journaled := by rw [Worker.Journaled, source.1]; rfl
+  obtain ⟨u, v, claimed, posted⟩ := Worker.start_handoff started logged
+  unfold Worker.Acquired at claimed
+  rw [source.2] at claimed
+  have fresh := cuts.claim u v claimed posted
+  obtain ⟨_, _, _, _, output, r, _, observed, _⟩ := Hydra.Agent.Grpc.Completion.fresh_proposal returned
+  obtain ⟨z, y, sample, got⟩ := recovered empty observed
+  have saved := readback opened route got
+  obtain ⟨_, _, p, x, _, _, _, _, _, _, read, same, _⟩ := saved
+  have present := cuts.read z y p x sample read
+  obtain ⟨lt, identity⟩ := fresh.before present
+  exact ⟨lt, identity.trans same, fresh, p, output, z, y, x, r, present, same, sample, read,
+    readback opened route got⟩
+
 end Hydra.Agent.NixExecutionBoundary

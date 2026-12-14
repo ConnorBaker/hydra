@@ -112,6 +112,17 @@ private theorem locked_inv {α} {a : IO α} {registry : Registry} {s t : World} 
   obtain ⟨_, v, _, h⟩ := EST.bind_ok.mp h
   exact ⟨v, final_inv h⟩
 
+private theorem capture_scope {binding : Binding} {receipt : PublicationEvidence.Receipt}
+    (h : Retention.capture registry binding tag s = .ok receipt t) :
+    receipt.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧
+    ∃ a, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ receipt.roots
+      (some binding.table) a = .ok receipt t := by
+  unfold Retention.capture at h
+  obtain ⟨_, _, _, captured⟩ := EST.bind_ok.mp h
+  obtain ⟨scope, _, roots⟩ := PublicationEvidence.capture_result captured
+  exact ⟨scope, _, by rw [roots]; exact captured⟩
+
 /-- Recover the handle and the actual destination capture from a successful
 registry observation. The input reference may have a noncanonical encoding. -/
 public theorem active_capture {current : Retained}
@@ -140,15 +151,11 @@ public theorem active_capture {current : Retained}
         · cases h
         · obtain ⟨_, b, captured, h⟩ := EST.bind_ok.mp h
           obtain ⟨_, _, h, p⟩ := EST.bind_ok.mp h
-          unfold Retention.capture at captured
-          obtain ⟨roots, a, _, run⟩ := EST.bind_ok.mp captured
-          obtain ⟨_, _, same⟩ := PublicationEvidence.capture_result run
+          obtain ⟨_, a, run⟩ := capture_scope captured
           unfold Retention.receipt at h
           split at h
           · cases h; cases p
-            refine ⟨rfl, a, ?_⟩
-            rw [same]
-            exact ⟨_, run⟩
+            exact ⟨rfl, a, _, run⟩
           · cases h
       · cases h
 
@@ -251,5 +258,70 @@ public theorem recheck_recovery_iff {json : Lean.Json} {result : Confirmed claim
   simp only [PublicationRecovery.checkRecovery, decide_eq_true_eq, result.key, pinned,
     result.destination, ← saved.bound.2.2.2, scope, selector, label, first.roots, result.roots,
     rows, and_self, true_and, and_true, and_self_left]
+
+
+private theorem finished_capture {binding : Binding} {prior : PublicationEvidence.Receipt}
+    {retained : Retained}
+    (h : finish registry binding.handle binding prior s = .ok retained t)
+    (earlier : ∃ x y, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ prior.roots
+      (some binding.table) x = .ok prior y) :
+    ∃ x y, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ retained.observation.roots
+      (some retained.original) x = .ok retained.observation y := by
+  obtain ⟨x, y, previous⟩ := earlier
+  unfold finish at h
+  obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+  obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+  split at h
+  all_goals
+    obtain ⟨observed, _, verification, h⟩ := EST.bind_ok.mp h
+    obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+    split at h
+    case isFalse => cases h
+    unfold receipt at h
+    split at h
+    case isFalse => cases h
+    cases h
+  · rw [(PublicationEvidence.capture_result previous).1] at verification
+    obtain ⟨_, _, actual⟩ := capture_scope verification
+    exact ⟨_, _, actual⟩
+  · cases verification
+    exact ⟨x, y, previous⟩
+
+
+/-- A successful installation or retry observed the original binding at
+this registry. A fresh pin triggers another capture after registration.
+An existing pin can use the capture from this invocation's preparation. -/
+public theorem ensure_capture {key : String} {attachment : Option String}
+    {evidence : PublicationEvidence.Receipt} {retained : Retained}
+    (h : registry.ensure key evidence attachment s = .ok retained t) :
+    ∃ x y, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, evidence.scope.observation, registry.storeDir⟩
+      retained.observation.roots (some retained.original) x = .ok retained.observation y := by
+  unfold Registry.ensure prepareBinding at h
+  obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  obtain ⟨_, _, h⟩ := locked_inv h
+  obtain ⟨existing, _, _, h⟩ := EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  obtain ⟨ended, _, _, h⟩ := EST.bind_ok.mp h
+  cases ended
+  case true => cases h
+  obtain ⟨prior, y, prepared, h⟩ := EST.bind_ok.mp h
+  obtain ⟨_, x, actual⟩ := capture_scope prepared
+  cases existing with
+  | some =>
+    obtain ⟨_, _, selected, done⟩ := EST.bind_ok.mp h
+    cases selected
+    exact finished_capture done ⟨x, y, actual⟩
+  | none =>
+    obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+    obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+    obtain ⟨_, _, selected, done⟩ := EST.bind_ok.mp h
+    cases selected
+    exact finished_capture done ⟨x, y, actual⟩
 
 end Hydra.Store.NamedReceipt.Handoff

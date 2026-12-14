@@ -13,10 +13,6 @@ name = "hydra-lib-completion-api"
 path = "../../api"
 
 [[require]]
-name = "hydra-lib-completion-laws"
-path = "../../laws"
-
-[[require]]
 name = "hydra-lib-completion-promotion"
 path = "../../promotion"
 

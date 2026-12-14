@@ -37,6 +37,25 @@ with (root / 'events').open('a+') as events:
     print(json.dumps([Path(__file__).name, os.environ['TMPDIR'], os.environ['XDG_CACHE_HOME'],
                       sys.argv[1:]]), file=events, flush=True)
     rows = subprocess.check_output([tool, *sys.argv[1:]]).splitlines()
+    if mode == 'visibility':
+        by_name = {tuple(r["attrPath"]):r for r in map(json.loads, rows)}
+        unknown = by_name.pop(("a", "b"))
+        unknown["outputs"]["out"] = None
+        other = by_name.pop(("ivm", "x86_64-linux"))
+        other["system"] = "aarch64-linux"
+        diagnostic = by_name.pop(("AAAAAASomeThingsFailToEvaluate",))
+        core = by_name.pop(("coreutils", "x86_64-linux"))
+        greeting = by_name.pop(("hello", "x86_64-linux"))
+        for row in (diagnostic, unknown, other):
+            print(json.dumps(row))
+        sys.stdout.write(json.dumps(core))
+        sys.stdout.flush()
+        time.sleep(0.20)
+        print(flush=True)
+        time.sleep(0.20)
+        print(json.dumps(greeting), flush=True)
+        time.sleep(0.20)
+        rows = [json.dumps(r) for r in by_name.values()]
     if second and mode == 'partial':
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
         sys.stdout.buffer.write(rows[0] + b'\\n{"attrPath":')
@@ -54,9 +73,10 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def check_costs(directory, config, release, driver):
+def check_costs(directory, config, release, driver, controls_only):
     costs = read(directory / 'comparison/costs.json')
     assert costs['revision'] == config['revisions'][release]['rev']
+    assert costs['scope'] == ('controls' if controls_only else 'full')
     runs = costs['runs']
     for name, measured in runs.items():
         status = read(directory / name / 'status.json')
@@ -71,7 +91,7 @@ def check_costs(directory, config, release, driver):
             assert pair['ietsMinusNixEvalJobs'][key] == runs[a][key] - runs[b][key]
 
     measure = runpy.run_path(driver)['matched_costs']
-    args = SimpleNamespace(workers=1, max_memory_size=256, timeout=10)
+    args = SimpleNamespace(workers=1, max_memory_size=256, timeout=10, controls_only=controls_only)
     status = directory / '1-iets/status.json'
     saved = status.read_bytes()
 
@@ -81,6 +101,7 @@ def check_costs(directory, config, release, driver):
 
     try:
         assert changed(position=4) is None
+        assert changed(scope='full' if controls_only else 'controls') is None
         assert changed(exit=124, complete=False) is None
         argv = read(status)['argv']
         argv[argv.index('--workers') + 1] = '2'
@@ -118,6 +139,8 @@ def check(root, mode, expected):
     command = [sys.executable, '-I', driver, '--config', pin, '--output', output,
                '--workers', '1', '--max-memory-size', '256', '--timeout', limit,
                '--release', 'both' if mode == 'clean' else 'earlier']
+    if mode == 'controls':
+        command.append('--controls-only')
     assert subprocess.run(command).returncode == expected
     assert read(output / 'results.json') == dict.fromkeys(releases, expected)
     events = root / 'events'
@@ -132,11 +155,24 @@ def check(root, mode, expected):
     for i, release in enumerate(releases):
         directory = output / release
         summary = read(directory / 'comparison/summary.json')
+        assert summary['scope'] == ('controls' if mode == 'controls' else 'full')
         assert not summary['invalid'] and len(summary['pairs']) == 6
         assert summary['mismatch'] == (mode == 'mismatch')
         assert summary['incomplete'] == (mode == 'partial')
-        if mode == 'clean':
-            check_costs(directory, config, release, driver)
+        if mode == 'visibility':
+            for info in summary['runs'].values():
+                first, fixed = (info['visibility'][key] for key in ('firstKnownOut', 'hello'))
+                assert first['line'] == 4 and first['attrPath'] == ['coreutils', 'x86_64-linux']
+                assert fixed['line'] == 5 and fixed['attrPath'] == ['hello', 'x86_64-linux']
+                if first['sizeWindowSeconds'] is not None:
+                    lo, hi = first['sizeWindowSeconds']
+                    assert 0.2 <= hi and 0 <= lo <= hi
+                if fixed['sizeWindowSeconds'] is not None:
+                    assert first['sizeWindowSeconds'] is not None
+                    left, right = fixed['sizeWindowSeconds']
+                    assert lo <= left <= right and hi <= right and 0.4 <= right
+        elif mode in ('clean', 'controls'):
+            check_costs(directory, config, release, driver, mode == 'controls')
             if release == 'later':
                 delta = summary['revisionChanges']
                 assert delta['common'] == 7
@@ -148,6 +184,7 @@ def check(root, mode, expected):
         for pos, name in enumerate(['iets', 'nix-eval-jobs', 'nix-eval-jobs', 'iets'], 1):
             provider, _, _, args = calls[4 * i + pos - 1]
             assert provider == name
+            assert ('--select' in args) == (mode == 'controls')
             assert args[-1] == str(root / release / 'pkgs/top-level/release.nix')
             run = directory / f'{pos}-{name}'
             status = read(run / 'status.json')
@@ -163,18 +200,41 @@ def check(root, mode, expected):
                 assert sorted(missing) == [0, 0, 0, 6, 6, 6]
                 assert not info['complete'] and info['keys'] == 1 and info['counts']['partialTail'] == 1
             else:
-                assert info['complete'] and info['keys'] == 7
+                assert info['complete'] and info['keys'] == (5 if mode == 'controls' else 7)
         if mode == 'mismatch':
             differences = (directory / 'comparison/differences.jsonl').read_text().splitlines()
             changes = [d['attrPath'] for d in map(json.loads, differences) if 'outputs' in d['fields']]
             assert changes == [['a.b']] * 3
         rows = (directory / '1-iets/reports.jsonl').read_text().splitlines()
         jobs = {tuple(row['attrPath']): row for row in map(json.loads, rows)}
+        if mode == 'controls':
+            assert ('a.b',) not in jobs and ('a', 'b') not in jobs
+            # Agreement on an unfiltered stream cannot establish the selection.
+            for run in summary['runs']:
+                with (directory / run / 'reports.jsonl').open('a') as stream:
+                    print(json.dumps(dict(jobs[('tarball',)], attrPath=['unexpected'])), file=stream)
+            assert subprocess.run([sys.executable, '-I', comparator, directory]).returncode == 1
+            return
         assert jobs[('a.b',)]['drvPath'] != jobs[('a', 'b')]['drvPath']
         literals.add(jobs[('a.b',)]['drvPath'])
     assert len(literals) == len(releases)
 
 
+def test_size_windows():
+    observe = runpy.run_path(sys.argv[2])['add_windows']
+    def sample(windows, elapsed=3):
+        data = {key: dict(endBytes=key, sizeWindowSeconds=None) for key in (5, 6, 7)}
+        observe(data, windows, 7, elapsed)
+        return [row['sizeWindowSeconds'] for row in data.values()]
+
+    assert sample([[4, 0, 1], [6, 0.9, 2]]) == [[0.9, 2], [0.9, 2], None]
+    for bad in ([[5, 0, 1], [8, 1, 2]], [[5, 0, 2], [6, 1, 1]], [[5, 0, 1], [4, 1, 2]],
+                [[5, 2, 1]], [[5, 0, float('inf')]], None):
+        assert sample(bad) == [None] * 3
+    assert sample([[6, 0, 1]], float('inf')) == [None] * 3
+
+
+test_size_windows()
 with tempfile.TemporaryDirectory() as tmp:
-    for mode, expected in [('clean', 0), ('partial', 2), ('mismatch', 1)]:
+    for mode, expected in [('clean', 0), ('partial', 2), ('mismatch', 1), ('visibility', 0), ('controls', 0)]:
         check(Path(tmp) / mode, mode, expected)

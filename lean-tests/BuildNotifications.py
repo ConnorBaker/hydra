@@ -198,6 +198,69 @@ fi
             assert rows(path, "SELECT count(*) FROM admissions") == [(1,)]
         assert rows(sender, "SELECT count(*) FROM admissions") == [(2,)]
 
+        # Keep the roster and request numbers identical. Only one completion
+        # read crosses to a different publisher, between two reads of ours.
+        foreign = work / "foreign.sqlite"
+        remote = config["remote"]
+        alternate = remote["registry"] | {"database": str(foreign), "executable": sqlite}
+        _, other = start("foreign", settings=config | {"remote": remote | {"registry": alternate}})
+        stop(other)
+        namespace = "SELECT history, binding FROM hydra_web_notifications"
+        (ours, binding), = rows(database, namespace)
+        (theirs, same), = rows(foreign, namespace)
+        assert ours != theirs and binding == same
+        with closing(sqlite3.connect(foreign)) as db, db:
+            db.execute("""INSERT INTO hydra_authorized_requests(request_id, generation, state, assignment)
+                          VALUES ('0', '0', 'succeeded', '0')""")
+
+        assert rows(foreign, decisions) == [("0", "0", "succeeded")]
+
+        redirect = work / "redirect"
+        redirect.write_text(f"""#!{bash}
+set -eu
+original={shlex.quote(str(database))}
+other={shlex.quote(str(foreign))}
+target="SELECT state FROM hydra_authorized_requests WHERE request_id = '0'"
+if [[ "$*" == *"$target"* ]]; then
+  exec {shlex.quote(sqlite)} "${{@/"$original"/"$other"}}"
+elif [[ " $* " == *" -readonly "* ]]; then
+  sql=
+  IFS= read -r -d '' sql || :
+  if [[ "$sql" == *"$target"* ]]; then
+    exec {shlex.quote(sqlite)} "${{@/"$original"/"$other"}}" <<< "$sql"
+  fi
+  exec {shlex.quote(sqlite)} "$@" <<< "$sql"
+fi
+exec {shlex.quote(sqlite)} "$@"
+""")
+        redirect.chmod(0o700)
+        remote["registry"]["executable"] = str(redirect)
+        _, switched = start("switched")
+        log = work / "switched.log"
+        wait_for(lambda: "notification_source" in log.read_text() or len(sent()) > 2, "foreign completion read")
+        stop(switched)
+        assert sent() == [entry(a, True), second], sent()
+        assert "notification_source" in log.read_text()
+        assert journal(left) == [entry(a)] and journal(right) == [entry(b)]
+        assert rows(database, decisions) == expected
+
+        # The real decision must still be able to take the same key.
+        with closing(sqlite3.connect(database)) as db, db:
+            assert db.execute("""UPDATE hydra_authorized_requests SET state = 'failed'
+                                 WHERE request_id = '0' AND generation = '0'
+                                   AND state = 'pending' AND assignment = '0'""").rowcount == 1
+        assert rows(database, decisions) == [("0", "0", "failed"), expected[1]]
+        remote["registry"]["executable"] = sqlite
+        _, restored = start("restored")
+        wait_for(lambda: receipts() == 4, "real decision after source recovery")
+        stop(restored)
+        event = event | {"invocation": 1, "request": 0}
+        payload = payload | {"decision": "failure"}
+        for path, subscriber in [(left, a), (right, b)]:
+            assert entry(subscriber, True) in sent()
+            assert entry(subscriber) in journal(path)
+            assert rows(path, "SELECT count(*) FROM admissions") == [(2,)]
+
 
 if __name__ == "__main__":
     fixture(*sys.argv[1:])

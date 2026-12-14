@@ -100,7 +100,7 @@ tag := "stock-delivery-checks"
 
 Run `nix build -L --no-link .#checks.x86_64-linux.stock-nix-delivery` to repeat the browser build and compare transfers of its selected output. The worker sends the same artifact to two isolated controller stores. One uses signed HTTP. The other pushes over a test-only link to an untrusted stock Nix daemon on the controller.
 
-The controller receives each complete body before cutting delivery to its local receiver. It forwards 106 of 144 NAR bytes on the direct lane and 76 of 152 compressed archive bytes on the HTTP lane. A trial with an untrusted HTTP cache signature forwards zero archive bytes. Each retry completes, both independently retained closures are usable after shutting down the worker, and each controller root can be released separately.
+The worker first cuts each inter-host stream. The controller checks the received prefix, 106 of 144 NAR bytes on the direct lane and 76 of 152 compressed archive bytes on the HTTP lane. A separate trial receives each complete body and cuts local delivery at the same prefix. The failed deliveries leave no valid root. A trial with an untrusted HTTP cache signature forwards zero archive bytes. Each retry completes. Both independently retained closures survive collection after the worker shuts down, and each receiving root can be released separately.
 
 ## Recover a remote start or an unread result
 

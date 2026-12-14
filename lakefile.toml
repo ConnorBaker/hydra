@@ -64,6 +64,10 @@ name = "hydra-lib-completion-postgres"
 path = "packages/completion/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-completion-postgres-laws"
+path = "packages/completion/implementations/postgres-laws"
+
+[[require]]
 name = "hydra-lib-completion-promotion"
 path = "packages/completion/promotion"
 

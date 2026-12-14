@@ -49,6 +49,10 @@ public def openStore (executable database : System.FilePath) : IO Store := do
 
 private def guardedTable := "hydra_authorized_requests"
 
+/-- Read a guarded decision using the caller's SQLite snapshot checks. -/
+public def readGuardedUsing (execute : String → IO String) (key : Key) : IO Observation :=
+  readFromUsing execute guardedTable key
+
 private def assignGuarded (executable database : System.FilePath) (key : Key)
     (expected : Option Authorized.Assignment) : IO (Option Authorized.Assignment) := do
   let before := Sql.assignmentLiteral expected

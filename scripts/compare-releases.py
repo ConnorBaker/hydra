@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare two pinned evaluators on complete Nixpkgs release jobsets.
+"""Compare two pinned evaluators on Nixpkgs releases or their control jobs.
 
 The experiment is serial. Each process gets a new cache directory, but the
 host's store and page cache are shared. A deadline leaves a partial stream.
@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import select
 import signal
 import subprocess
 import sys
@@ -22,6 +23,12 @@ import time
 
 ORDER = ("iets", "nix-eval-jobs", "nix-eval-jobs", "iets")
 SYSTEM = "x86_64-linux"
+CONTROLS = """jobs: {
+  inherit (jobs) tarball AAAAAASomeThingsFailToEvaluate;
+  hello.x86_64-linux = jobs.hello.x86_64-linux;
+  coreutils.x86_64-linux = jobs.coreutils.x86_64-linux;
+  ivm.x86_64-linux = jobs.ivm.x86_64-linux;
+}"""
 
 
 def positive(value):
@@ -52,6 +59,7 @@ def command(config, pin, provider, args):
         "--workers", str(args.workers), "--max-memory-size", str(args.max_memory_size),
         "--argstr", "system", SYSTEM, "--arg", "supportedSystems", json.dumps([SYSTEM]),
         "--arg", "nixpkgs", checkout, "--option", "allow-import-from-derivation", "false",
+        *(["--select", CONTROLS] if args.controls_only else []),
         f"{source}/pkgs/top-level/release.nix",
     ]
 
@@ -84,6 +92,39 @@ def measured_command(config, args, stats, argv):
     ]
 
 
+def size_windows(pid, file, start):
+    """Record growth before wrapper exit. Never wait for an inherited writer."""
+    try:
+        fd = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        return None
+    try:
+        poll = select.poll()
+        poll.register(fd, select.POLLIN)
+        previous = 0
+        size = 0
+        windows = []
+        while True:
+            before = time.monotonic() - start
+            observed = os.fstat(file.fileno()).st_size
+            after = time.monotonic() - start
+            if poll.poll(0):
+                break
+            if observed < size:
+                return None
+            if observed > size:
+                # A crossing can occur during either fstat. Keep the start of
+                # the previous read and the end of the current one.
+                windows.append([observed, previous, after])
+                size = observed
+            previous = before
+            if poll.poll(10):
+                break
+        return windows
+    finally:
+        os.close(fd)
+
+
 def run(directory, config, pin, provider, index, args):
     directory.mkdir()
     stats = directory / "stats"
@@ -91,6 +132,7 @@ def run(directory, config, pin, provider, index, args):
     wrapped = measured_command(config, args, stats, argv)
     status = {
         "revision": pin["rev"], "provider": provider, "position": index, "argv": argv,
+        "scope": "controls" if args.controls_only else "full",
         "command": wrapped, "exit": None, "complete": False, "elapsed": None, "usage": None,
     }
     path = directory / "status.json"
@@ -105,6 +147,7 @@ def run(directory, config, pin, provider, index, args):
             try:
                 child = subprocess.Popen(wrapped, env=env, stdout=reports, stderr=errors, start_new_session=True)
                 try:
+                    status["sizeWindows"] = size_windows(child.pid, reports, start)
                     # GNU time can exit on TERM before the producer, causing
                     # timeout to skip its later KILL. Keep the group leader
                     # unreaped until remaining writers have been signalled.
@@ -133,7 +176,8 @@ def measurement(value):
 def matched_costs(directory, config, pin, args):
     """Compare adjacent runs in each order. Missing meters never become zero."""
     summary = json.loads((directory / "comparison/summary.json").read_text())
-    if not summary["agrees"]:
+    scope = "controls" if args.controls_only else "full"
+    if not summary["agrees"] or summary.get("scope", "full") != scope:
         return None
     runs = {}
     for index, provider in enumerate(ORDER, 1):
@@ -142,6 +186,7 @@ def matched_costs(directory, config, pin, args):
         status = json.loads((path / "status.json").read_text())
         argv = command(config, pin, provider, args)
         if (status.get("complete") is not True or status.get("exit") != 0
+                or status.get("scope", "full") != scope
                 or status.get("provider") != provider or status.get("revision") != pin["rev"]
                 or status.get("position") != index or status.get("argv") != argv
                 or status.get("command") != measured_command(config, args, path / "stats", argv)):
@@ -162,7 +207,7 @@ def matched_costs(directory, config, pin, args):
             y = runs[b][key]
             delta[key] = None if x is None or y is None else x - y
         pairs.append(dict(order=order, ietsMinusNixEvalJobs=delta))
-    return dict(revision=pin["rev"], runs=runs, pairs=pairs)
+    return dict(revision=pin["rev"], scope=scope, runs=runs, pairs=pairs)
 
 
 def experiment(config, args):
@@ -217,6 +262,8 @@ def main():
     )
     parser.add_argument("--config", required=True, type=Path, action="append", help=argparse.SUPPRESS)
     parser.add_argument("--output", required=True, type=Path, help="new private results directory")
+    parser.add_argument("--controls-only", action="store_true",
+                        help="select only the four release controls and the deliberate diagnostic")
     parser.add_argument("--release", choices=("earlier", "later", "both"), default="both", help="release pins")
     parser.add_argument("--workers", type=positive, default=4, help="workers per invocation")
     parser.add_argument("--max-memory-size", type=positive, default=1280,

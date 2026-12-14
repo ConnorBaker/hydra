@@ -327,6 +327,8 @@ Two live Bash processes alternate bounded loops. Measure both each turn. Set eac
   * Retain A.
 :::
 
+Two more trials inject the reference planner through the remote planner interface without opening a connection. Both replay the same Iets histories and A-busy readings. Check both snapshots, including the aligned CPU slot and the {bpref "recorded-cpu-slots"}[rounded rates]. With A one milli-thread over budget only B fits. Raising A’s limit by one makes both fit, and first fit retains A. The reported offer and SQLite grant agree on the operation. Only the original slot is charged.
+
 Rates need not persist through planning. Relative speed and safe physical capacity remain unknown.
 
 `HeldLoad.lean` supplies two simulated meters on separate clocks. {bpref "held-load-projection"}[Existing load] of 334 milli-threads plus 667 exceeds 1,000. The reference planner switches to the free worker unless observation is missing, prediction ends a microsecond early or the hard slot is occupied.

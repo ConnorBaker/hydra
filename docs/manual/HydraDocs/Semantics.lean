@@ -33,7 +33,7 @@ import HydraNotifications.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
-import HydraQueueLaws.DurableQueue.HeldDecision
+import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -1152,8 +1152,8 @@ Renewing one tick on every restart permits perpetual suspension even at zero lag
 *Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a {bpref "scoped-worker-recovery-sweep"}[recovery inventory] matching unsettled holds and pending rights across failures.
 :::
 
-:::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-joined-failure-record")
-The worker adapter ties recovered positive and failure records to a dispatch. The deployment must show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
+:::proof "worker-execution-refinement" (uses := "nix-positive-taskless-recovery, nix-taskless-claim-order, nix-joined-failure-record")
+The worker adapter ties recovered positive and failure records to a dispatch. With a protected permission history, the claim precedes the recovery read. The deployment must justify that history, show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
 :::
 
 ## Authority and capacity in one history
@@ -1296,6 +1296,12 @@ For a perpetually pending dispatch, supply old and fresh cuts from one history o
 If arbitrarily late service windows cover those revisits and an acceptable report remains available, the recovered grant reaches a terminal policy decision while its reservation stays held. In two alternating one-key pages, service that stops just before the bound can always miss the target despite a retained report.
 :::
 
+:::theorem "held-decision-persistence" (parent := "planning-and-progress") (uses := "held-page-dispatch-decision, recoverable-completion-store, concurrent-grant-history") (lean := "Hydra.CausalAdmission.live_binding, Hydra.CausalAdmission.Held.Ordered, Hydra.CausalAdmission.Held.Recorded, Hydra.CausalAdmission.Held.Ordered.persistent, Hydra.CausalAdmission.Held.Recorded.replay, Hydra.CausalAdmission.Held.stable_decision, Hydra.CausalAdmission.Held.rollback")
+After the watched grant reaches a terminal decision, require each successive sampled completion state to extend the previous one by valid grant and resolution steps. Every later sample preserves the terminal decision, original grant record and last operation. A grant retry returns the original receipt. A decision retry reports the committed result. Pending dispatch stays absent.
+
+With the same reports and service windows, a rollback to the pending state can let every other visit commit the same grant again. The deployment must justify the protected history between samples. Physical settlement remains a separate operation.
+:::
+
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")
 At each tick observe enabledness, visit and evaluation finish for one candidate. A causal policy agrees on equal prefixes through that tick. A prompt policy selects every enabled visit. An idle caller prepares exactly that call for the next tick on a selected enabled visit and stays idle otherwise.
 :::
@@ -1320,7 +1326,7 @@ Wait out temporary ineligibility or withdraw the operation permanently. Unavaila
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

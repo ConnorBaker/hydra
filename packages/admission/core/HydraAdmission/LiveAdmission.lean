@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.AdmissionLoop
+public import HydraAdmission.LiveAdmission.Placement
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraPlanning.Planning
 public import HydraRegistry.RealizationHandoff
@@ -22,20 +23,6 @@ open Hydra.GrantProposal (Call)
 open Hydra.Scheduler (Snapshot)
 
 variable {OperationId Claimant Descriptor : Type}
-
-/-- One eligible worker and the original arguments its grant would carry. -/
-public structure Placement (OperationId Claimant Descriptor : Type) where
-  /-- The alternative's identity within this work item. -/
-  id : String
-  /-- The worker identity understood by the placement policy. -/
-  worker : String
-  /-- The operation identity within the logical request generation. Reuse
-  this identity only with the exact same grant request. -/
-  operation : OperationId
-  /-- The principal that can execute a granted placement. -/
-  claimant : Claimant
-  /-- The immutable description of work for this placement. -/
-  descriptor : Descriptor
 
 /-- Registered work and the placements currently offered for its first grant. -/
 public structure Work (OperationId Claimant Descriptor : Type) where

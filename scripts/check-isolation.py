@@ -168,7 +168,9 @@ def module_path(graph, name):
 def check_component_imports(graph, roots, libraries):
     completion_providers = (
         "hydra-lib-completion-postgres", "hydra-lib-completion-sqlite", "hydra-lib-completion-routing",
+        "hydra-lib-completion-postgres-laws",
     )
+    completion_laws = ("hydra-lib-completion-laws", "hydra-lib-completion-postgres-laws")
     completion_sql = ("hydra-lib-completion-sql", *completion_providers)
     sql = (
         "hydra-lib-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
@@ -225,21 +227,25 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-sql-sqlite": (
             "hydra-lib-sql-postgres", *completion_sql, "hydra-lib-completion-api",
         ),
+        "hydra-lib-completion-api": ("hydra-lib-completion-laws", *sql),
         "hydra-lib-completion-sql": (
             *completion_providers, "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-laws",
         ),
         "hydra-lib-completion-sqlite": (
             "hydra-lib-completion-postgres", "hydra-lib-completion-routing", "hydra-lib-sql-postgres",
-            "hydra-lib-completion-laws",
+            *completion_laws,
         ),
         "hydra-lib-completion-postgres": (
             "hydra-lib-completion-sqlite", "hydra-lib-completion-routing", "hydra-lib-sql-sqlite",
+            *completion_laws,
+        ),
+        "hydra-lib-completion-postgres-laws": (
+            "hydra-lib-completion-sqlite", "hydra-lib-completion-routing", "hydra-lib-sql-sqlite",
             "HydraCompletionLaws.Promotion*",
         ),
-        "HydraCompletionPostgres.Store": ("hydra-lib-completion-laws",),
         "hydra-lib-completion-routing": (
             "HydraCompletionSql.Codec", "HydraCompletionSQLite.History",
-            "HydraCompletionPostgres.Gate", "HydraCompletionPostgres.Store", "hydra-lib-completion-laws",
+            "HydraCompletionPostgres.Gate", "HydraCompletionPostgres.Store", *completion_laws,
         ),
         "HydraAdmission.PostgresGrantProposalJournal": completion_providers,
         "HydraWorkerRpc.Grpc": worker_providers,
@@ -285,12 +291,13 @@ def check_component_imports(graph, roots, libraries):
         "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
         "hydra-build-ingress": (
             "HydraQueueRpc.BuildIngress.Receive", "hydra-lib-queue-laws",
-            "HydraQueue.DurableQueue",
+            "HydraQueue.DurableQueue", "HydraQueue.DurableQueue.Capacity",
+            "HydraAdmission.LiveAdmission", "hydra-lib-planning",
+            "hydra-lib-placement", "hydra-lib-placement-api", "hydra-lib-forecast",
             "HydraQueue.NamedEvaluationMaterialization*",
             "HydraQueue.NamedRealizationConsumer",
             "HydraQueue.Planning.WorkerLocality",
             "HydraQueue.ReportMaterialization*",
-            "HydraForecast.RecordingForecast*",
             "HydraWorker.WorkerDispatch*",
             "hydra-lib-evaluation",
             "hydra-lib-metering", "hydra-lib-metering-linux",

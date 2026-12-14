@@ -14,6 +14,7 @@ import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationLaws.ParallelEvaluation.Grpc.Observation
+import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraRegistryLaws.PositiveDiscovery
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraRegistryPostgres.RealizationRegistration
@@ -444,6 +445,14 @@ Success appends exactly the protected report and advances one ordinal, even for 
 
 In `EvaluatorReportChunks.lean` a conflicting seal at byte zero rejects the page. A seal seen only later stays hidden from the poller. The cursor can still expose the prior outcome when it reaches that count. Authenticate outcomes across reads. The value link leaves fallback selection and transport attribution open.
 
+:::theorem "protected-journal-prefixes" (parent := "journal-evaluator-implementation") (uses := "protected-shard-page-history, resumed-report-prefix") (lean := "Hydra.Evaluator.Remote.PageHistory.Writes, Hydra.Evaluator.Remote.PageHistory.Writes.prefix, Hydra.Evaluator.Remote.PageHistory.Writes.origin, Hydra.Evaluator.Remote.PageHistory.CoveredPage, Hydra.Evaluator.Remote.PageHistory.CoveredMarker, Hydra.Evaluator.Remote.PageHistory.Reads, Hydra.Evaluator.Remote.PageHistory.Reads.replay, Hydra.Evaluator.Remote.PageHistory.Reads.positions, Hydra.Evaluator.Remote.PageHistory.prefixes, Hydra.Evaluator.Remote.PageHistory.consumer_ahead")
+Compare a fresh writer and a reader starting at ordinal zero for the same attempt and source. Require one protected cut covering the binding, acknowledged appends and seals, and bytes and markers exposed by successful polls. At any later served snapshot, the acknowledged and received rows are both prefixes of that snapshot. When both sides observe completion, the ordered bytes and outcome agree.
+
+The producer counts acknowledgements at the next ordinal. A lost append reply can leave the reader ahead. The reader counts physical rows, including repeated records. It can retain a marker from an earlier page and reach completion on a later one.
+:::
+
+`EvaluatorReportChunks.lean` serves `[x, x]` and `[y, y]` over qualified gRPC endpoints backed by writable copies of one SQLite journal. Both copies have the same authority, source, attempt, count and seal. Switching after one row completes `[x, y]`. The deployment must establish a single protected history. Capture and application callbacks need their own correspondence.
+
 # Durable shard discovery
 
 :::group "shard-discovery-implementation"
@@ -653,7 +662,7 @@ Optional static `inventoryRowLimit` selects mixed profiles. Paging and settlemen
 Closure checks each journal, overlapping inventories, descendant branches and retained positive paths. Contradiction blocks certification while preserving positives and registrations. Web lookup leaves unreported names unknown.
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, protected-shard-page-history, durable-shard-runtime-refinement") (tags := "open-obligation")
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, protected-shard-page-history, protected-journal-prefixes, durable-shard-runtime-refinement") (tags := "open-obligation")
 *Open obligation.* Relate gateway retries, partition claims and evaluator calls to exact parent and child histories. Placement stays fixed per run. {bpref "shared-shard-evaluator-admission"}[Shared admission] accounts for admitted producers. Dynamic replacement needs fencing and accounting for prior and overlapping work. Settlement requires whole-attempt execution evidence.
 :::
 

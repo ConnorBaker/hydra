@@ -75,6 +75,24 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
     throw (IO.userError "notifications require the original sender and subscriber roster")
   return history
 
+/-- Check the publisher on the very snapshot that supplies the projected
+rows. A separate path check could miss a switch for just one query. -/
+public def readSource (sqlite database : System.FilePath) (history sql : String) : IO String := do
+  let some identity := Hydra.Sql.decodeBlob history
+    | throw (IO.userError "invalid notification source identity")
+  unless identity.size == 32 do throw (IO.userError "invalid notification source identity")
+  Hydra.Sql.readOnlySQLite sqlite database s!"
+    PRAGMA temp_store = MEMORY;
+    BEGIN;
+    CREATE TEMP TABLE publisher (exact INTEGER NOT NULL CONSTRAINT notification_source CHECK (exact = 1));
+    INSERT INTO publisher SELECT EXISTS (
+      SELECT 1 FROM main.hydra_web_notifications WHERE singleton = 1
+        AND history = X'{Hydra.Sql.encodeBlob identity}'
+        AND EXISTS (SELECT 1 FROM pragma_table_list WHERE schema = 'main' AND type = 'table'
+          AND strict = 1 AND name = 'hydra_web_notifications'));
+    {sql}
+    COMMIT;"
+
 private def scope := "build-decisions-v1"
 
 public def outbox (sender : SQLite.History) (history : String) (route : Route) : Ledger :=

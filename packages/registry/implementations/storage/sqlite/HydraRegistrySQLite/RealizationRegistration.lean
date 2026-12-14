@@ -111,19 +111,28 @@ private def readRows (executable database : System.FilePath) (suffix : String) :
     IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
   decodeSelections (← query executable database (selectionRows ++ suffix))
 
-/-- The last committed key at this snapshot, without loading the intent's evidence. -/
-public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) := do
-  let row ← query executable database
+/-- Read the upper bound using the caller's SQLite snapshot checks. -/
+public def lastRequestUsing (execute : String → IO String) : IO (Option UInt64) := do
+  let row ← execute
     "SELECT request_id FROM hydra_realization_intents ORDER BY request_id DESC LIMIT 1;"
   if row.isEmpty then return none
   some <$> decodeRequest row
 
+/-- The last committed key at this snapshot, without loading the intent's evidence. -/
+public def lastRequest (executable database : System.FilePath) : IO (Option UInt64) :=
+  lastRequestUsing (fun sql => query executable database sql)
+
+/-- Read an indexed page using the caller's SQLite snapshot checks. -/
+public def pageUsing (execute : String → IO String) (after : Option UInt64) (limit : Nat) :
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
+  let suffix := after.elim "" fun request => s!" WHERE request_id > {encodeRequest request}"
+  decodeSelections (← execute (selectionRows ++ suffix ++ s!" ORDER BY request_id LIMIT {min limit 256};"))
+
 /-- Read up to one indexed keyset page of realization registrations. The
 private signed representation preserves the ordering of the original IDs. -/
 public def page (executable database : System.FilePath) (after : Option UInt64) (limit : Nat) :
-    IO (Array (SelectedIntent × Hydra.Completion.Key)) := do
-  let suffix := after.elim "" fun request => s!" WHERE request_id > {encodeRequest request}"
-  readRows executable database (suffix ++ s!" ORDER BY request_id LIMIT {min limit 256};")
+    IO (Array (SelectedIntent × Hydra.Completion.Key)) :=
+  pageUsing (fun sql => query executable database sql) after limit
 
 /-- Observe the selected intents attributed to this evaluation attempt in
 registration order, independently of any admission or dispatch decisions. -/

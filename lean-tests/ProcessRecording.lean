@@ -74,10 +74,17 @@ private def record (bash iets worker : String) (hz : Nat) (authority : String) :
     if (← child.tryWait).isNone then child.kill
     discard child.wait
 
+-- Check the least integer rate directly against the endpoints.
+private def checkRate (duration cpu rate : Nat) : IO Unit :=
+  check (duration > 0 && cpu * 1000 ≤ rate * duration &&
+    (rate == 0 || (rate - 1) * duration < cpu * 1000)) "wrong rounded CPU rate"
+
 private def sample (row : Recording) : IO (Nat × Nat) := do
   let #[p] := row.profile.points | throw (IO.userError "expected one interval")
   let some rate := pointValue p .cpuMilli | throw (IO.userError "no CPU reading")
   check (rate > 0 && p.memoryBytes.isNone && p.runnableMilli.isNone) "unexpected process metrics"
+  let some cpu := p.cpuUsec | throw (IO.userError "missing evaluation CPU")
+  checkRate p.runningUsec cpu rate
   return (p.runningUsec, rate)
 
 private def placement (row : Recording) (op : String) : Json :=
@@ -205,6 +212,10 @@ private def observe (w : String) (hz : Nat) (pop : Population)
   let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
   let some interval := PhaseSampler.interval first last | throw (IO.userError "lost process")
   let some rate := pointValue interval .cpuMilli | throw (IO.userError "lost CPU")
+  let (some start, some finish) := (first.cpuUsec, last.cpuUsec)
+    | throw (IO.userError "missing background CPU")
+  check (first.incarnation == last.incarnation && finish ≥ start) "changed process or reset counter"
+  checkRate (last.clockUsec - first.clockUsec) (finish - start) rate
   return ⟨w, first, last, now, rate⟩
 
 private def Load.write (load : Load) (dir : System.FilePath) (missing := false) : IO Json := do
@@ -220,10 +231,32 @@ private def Load.write (load : Load) (dir : System.FilePath) (missing := false) 
     ("maxAgeUsec", toJson 60000000), ("persistUsec", toJson 60000000)]
   return binding
 
+private inductive Trial where | inline | oneOver | exact deriving BEq
+
+-- Observe both calls through the injected planner interface, without a network.
+-- Only A's advisory limit differs. Both alternatives use one hard slot.
+open Hydra.Scheduler in
+private def checkBoundary (seen : Array Snapshot) (slot rateA rateB busyA busyB idleB : Nat)
+    (exact : Bool) : IO Unit := do
+  let #[hard, phase] := seen | throw (IO.userError "expected hard and advisory snapshots")
+  let expected : Snapshot := ⟨"1/0/0", #[⟨"evaluation", 1, 0⟩],
+    #[⟨"1/0", .evaluation, #[⟨"A", "A", #[1]⟩, ⟨"B", "B", #[1]⟩]⟩]⟩
+  check (hard == expected) "advice changed hard offers"
+  let a : Snapshot.Alternative := ⟨"A", "A", #[1, rateA, 0]⟩
+  let b : Snapshot.Alternative := ⟨"B", "B", #[1, 0, rateB]⟩
+  let limit := rateA + busyA - (if exact then 0 else 1)
+  check (phase.id == hard.id ++ "/forecast" &&
+    phase.resources == hard.resources ++ #[⟨name "A" .cpuMilli slot, limit, busyA⟩,
+      ⟨name "B" .cpuMilli slot, rateB + busyB - 1, idleB⟩] &&
+    phase.requests == #[⟨"1/0", .evaluation, #[a, b]⟩]) "wrong aligned rates or competing load"
+  let fits := fun choice => (phase.validate ⟨phase.id, #[⟨"1/0", .evaluation, choice⟩]⟩).isOk
+  check (fits a == exact && fits b) "advisory capacity boundary changed"
+  IO.println s!"slot {slot}: A historical {rateA} + held {busyA}, limit {limit}, B fits"
+
 -- Reuse the two historical files with a fresh authority per control.
 private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
     (busyA busyB : Nat) (left right : Load) (missing : Bool) (expected : UInt64) (effect : String)
-    (dir : System.FilePath) : IO Unit := do
+    (mode : Trial) (dir : System.FilePath) : IO Unit := do
   let ledger := dir / "ledger"
   let source := dir / "source"
   let pool := "evaluation"
@@ -245,11 +278,12 @@ private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array Sy
   let aligned := skip * width
   let meterA ← left.write dir
   let meterB ← right.write dir missing
-  -- Keep each budget fixed across trials. With its busy load the worker
-  -- would exceed the limit by one milli-thread.
-  let cpu := fun (w : String) (rate busy : Nat) => Json.mkObj [
-    ("worker", toJson w), ("limit", toJson (rate + busy - 1)), ("metric", toJson "cpuMilli"),
-    ("measurement", toJson (⟨.process, none⟩ : Measurement))]
+  -- The inline controls and first injected trial exceed the busy limit by one.
+  -- Increase A alone to exact fit for the second injected trial.
+  let cpu := fun (w : String) (rate busy : Nat) =>
+    let limit := if mode == .exact && w == "A" then rate + busy else rate + busy - 1
+    Json.mkObj [("worker", toJson w), ("limit", toJson limit), ("metric", toJson "cpuMilli"),
+      ("measurement", toJson (⟨.process, none⟩ : Measurement))]
   let baseline := Json.mkObj [("slotUsec", toJson width), ("slots", toJson (skip + 1)),
     ("budgets", toJson #[cpu "A" rateA busyA, cpu "B" rateB busyB]), ("bindings", toJson #[meterA, meterB])]
   let now := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val.toNat
@@ -262,22 +296,40 @@ private def trial (sqlite : System.FilePath) (a b : Recording) (files : Array Sy
     ("recordings", toJson files),
     ("offers", toJson #[offer key a "1" aligned, offer key b "2" aligned])]).compress
   let config := dir / "queue.json"
-  IO.FS.writeFile config (Json.mkObj [
+  let settings := Json.mkObj [
     ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
     ("pool", toJson pool), ("slots", toJson 1), ("evaluationScopes", toJson #["jobs"]),
-    ("recordingForecast", toJson manifest), ("reportAuthority", toJson "process-test")]).compress
+    ("recordingForecast", toJson manifest), ("reportAuthority", toJson "process-test")]
+  let seen ← IO.mkRef (#[] : Array Hydra.Scheduler.Snapshot)
+  let capture : DurableQueue.OpenRemotePlanner := fun _ _ => pure fun _ => pure fun snapshot => do
+    seen.modify (·.push snapshot)
+    return snapshot.plan
+  let settings := if mode == .inline then settings else settings.setObjVal! "remotePlanner"
+    (Json.mkObj [("host", toJson "localhost"), ("port", toJson 50080)])
+  IO.FS.writeFile config settings.compress
   let report := dir / "report.jsonl"
   IO.FS.withFile report .write fun output =>
     IO.withStdout (IO.FS.Stream.ofHandle output) do
-      discard <| DurableQueue.runFile config true
+      discard <| DurableQueue.runFile config true (if mode == .inline then none else some capture)
+  if mode != .inline then
+    checkBoundary (← seen.get) skip rateA rateB busyA busyB right.rate (mode == .exact)
   let first ← IO.FS.withFile report .read fun input => input.getLine
   let plan ← IO.ofExcept (Json.parse first)
   check ((← IO.ofExcept (plan.getObjValAs? String "phaseAdvice")) == effect)
     s!"expected {effect}, got {first}"
   IO.println plan.compress
   let some grant ← authority.dispatch key | throw (IO.userError "missing dispatch")
-  check (grant.operation == expected && grant.descriptor == expression &&
-    (← authority.held) == #[(key, grant.assignment)]) "wrong grant or hard charge"
+  let #[choice] ← IO.ofExcept (plan.getObjValAs? (Array Json) "selections")
+    | throw (IO.userError "expected one proposed evaluation")
+  let worker := if expected == 1 then "A" else "B"
+  check ((← IO.ofExcept (choice.getObjValAs? String "machine")) == worker &&
+    (← IO.ofExcept (choice.getObjValAs? String "alternative")) == worker &&
+    (← IO.ofExcept (choice.getObjValAs? String "operation")) == toString grant.operation &&
+    (← IO.ofExcept (choice.getObjValAs? (Array String) "charges")) == #["1"])
+    "reported selection did not restore the hard offer"
+  check (grant.operation == expected && grant.claimant == 42 && grant.assignment == 0 &&
+    grant.descriptor == expression && (← authority.held) == #[(key, grant.assignment)])
+    "wrong grant or hard charge"
 
 private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (directory : System.FilePath) : IO Unit := do
   let (a, x) ← record bash iets "A" hz directory.toString
@@ -297,9 +349,11 @@ private def run (bash iets : String) (sqlite : System.FilePath) (hz : Nat) (dire
     let (idleA, busyB) ← measure right
     check (busyA.rate > idleA.rate && busyB.rate > idleB.rate) "indistinguishable process loads"
     let compare := trial sqlite a b files busyA.rate busyB.rate
-    IO.FS.withTempDir (compare busyA idleB false 2 "changed")
-    IO.FS.withTempDir (compare busyA idleB true 1 "unavailable")
-    IO.FS.withTempDir (compare idleA busyB false 1 "preserved")
+    IO.FS.withTempDir (compare busyA idleB false 2 "changed" .inline)
+    IO.FS.withTempDir (compare busyA idleB true 1 "unavailable" .inline)
+    IO.FS.withTempDir (compare idleA busyB false 1 "preserved" .inline)
+    IO.FS.withTempDir (compare busyA idleB false 2 "changed" .oneOver)
+    IO.FS.withTempDir (compare busyA idleB false 1 "preserved" .exact)
 
 def main (args : List String) : IO Unit := do
   let [bash, iets, ticks, sqlite] := args | throw (IO.userError "expected Bash, Iets CLK_TCK and SQLite")

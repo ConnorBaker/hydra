@@ -25,12 +25,22 @@ The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` 
 * Each revision yielded 79,331 derivations and 4,408 nonfatal diagnostics with unique attribute paths and totals matching the producer summary.
 * Stock Nix matched system, derivation and named output paths for four jobs per revision. `hello` and `coreutils` stayed stable. `ivm` and `tarball` changed derivations. The deliberate upstream failure reproduced. Intended name coverage and general agreement remain open.
 
-# Comparing the full streams
+# Compare two evaluators on the pinned releases
 %%%
 tag := "full-release-streams"
 %%%
 
-Use a new results directory on x86-64 Linux.
+Start with four jobs and one deliberate failure per revision. The two providers receive the same `--select` expression. Use a new results directory on x86-64 Linux.
+
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+IETS_OFFLINE=1 IETS_PROGRESS=false nix run .#hydra-compare-releases -- \
+  --controls-only --workers 2 --max-memory-size 1280 --timeout 30 \
+  --output _out/release-controls
+```
+
+For the complete streams omit `--controls-only`. The following command uses the larger default budget.
 
 ```
 mkdir -p .lake/tmp
@@ -50,7 +60,7 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
 * * `reports.jsonl`, `stderr`, `status.json`
   * Per-run streams, command, status, elapsed seconds and available GNU time measurements. Maximum resident size cannot establish the combined worker peak.
 * * `comparison/summary.json`
-  * All six pairs per revision. When both revisions agree internally, the later summary also lists changes from the earlier revision by segmented name in `revisionChanges`.
+  * Scope (`controls` or `full`), report observations and all six pairs per revision. When both revisions agree internally, the later summary also lists changes from the earlier revision by segmented name in `revisionChanges`.
 * * `comparison/costs.json`
   * Measured runs and two ordered pairs. A failed or incomplete comparison produces `null`, as does a mismatch with the planned provider, revision, position, arguments or timed command.
 * * `comparison/differences.jsonl`
@@ -68,7 +78,17 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
   * Incomplete without a detected failure. Missing names after timeout remain unobserved.
 :::
 
-Order is immaterial. Wording and warning differences are recorded separately. `evaluator-comparison` uses `ReleaseComparison.py` on small expressions to substitute null for a known path and interrupt a stream. A surviving writer would block the next invocation's file lock.
+Report order does not affect agreement. The control run rejects extra names even if all four streams contain them. Wording and warning differences are recorded separately. `evaluator-comparison` uses `ReleaseComparison.py` on small expressions to substitute null for a known path and interrupt a stream. A surviving writer would block the next invocation's file lock.
+
+## When did the report file grow?
+
+In each run's `visibility`, `firstKnownOut` identifies the first newline-terminated x86-64 Linux job with a concrete `out` path. `hello` follows one fixed job across evaluators. Each observation includes the segmented name, line number, cumulative byte count through its newline and SHA-256 of the line including that newline.
+
+On Linux the driver samples the file size about every 10 ms until the timeout wrapper exits. Under append-only writes, `sizeWindowSeconds` bounds when the file reached that byte count. The lower endpoint precedes the previous insufficient size read. The upper endpoint follows the first sufficient read. Both use the same monotonic clock starting just before process launch, including startup. Batching can put several rows in the same window. A missing row or an unobserved crossing stays `null`. The window says nothing about when a consumer parsed the report or a builder started.
+
+In a two-worker control trial all eight commands succeeded. All 40 rows agreed with their archived full streams on job or diagnostic status, severity, system, derivation and named outputs. Only `ivm.x86_64-linux` and `tarball` changed derivations and `out` paths among these controls. Every stream reported `coreutils` on line 2 and `hello` on line 3. In the archived full runs `hello` appeared on lines 78,933–80,253 for Iets and 22,066–22,067 for `nix-eval-jobs`. Those archives contain no timing samples for the rows.
+
+On the later pin the first pair reached the `hello` offset in 403–414 ms for Iets and 303–314 ms for `nix-eval-jobs`, rounding bounds outward. An independent repeat with the same options, `IETS_OFFLINE=1` and `IETS_PROGRESS=false`, reversed that order. The windows were 718–732 ms and 943–954 ms respectively. Host load, page cache and startup were uncontrolled. The small trial checks the observations and their identities. It cannot establish a speed ranking or full traversal coverage.
 
 ## Compare costs in both orders
 
@@ -76,7 +96,7 @@ Read `pairs` in each revision's `costs.json`. Positions 1 and 2 put Iets first. 
 
 Keep the two orders separate. The second pair may benefit from pages loaded during the first. The driver disables the Iets tracing and IR caches and allocates fresh cache directories. It does not reset the host page cache or Nix store. To compare worker budgets, run the same command in another new directory with only `--workers` changed. To isolate warmth, repeat each budget with the same initial store and a separately controlled page cache. Run order alone cannot identify a cold or warm cache.
 
-These are evaluation-only measurements. The driver does not measure first usable report time, physical build start, aggregate peak memory or transfer volume. The {ref "scheduled-cross-host-checks"}[scheduled comparisons] exercise evaluation and realization separately.
+These are evaluation-only measurements. The driver does not measure consumption, physical build start, aggregate peak memory or transfer volume. The {ref "scheduled-cross-host-checks"}[scheduled comparisons] exercise evaluation and realization on separate hosts.
 
 ## Read the comparison results and limits
 

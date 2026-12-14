@@ -118,7 +118,6 @@ class RemoteDelivery:
         route = {"receiver": "receiver" if first else "alternatereceiver",
                  "host": self.address, "port": tools["receiverPort"], "maxBytes": 4194304}
         order = f"{state}/order.json"
-        listener = f"{state}/listener.json"
         sender = f"{state}/sender.json"
         publisher = f"{state}/publish"
         self.history = self.snapshot()
@@ -130,16 +129,21 @@ class RemoteDelivery:
                        f"{state}/retained", order]
         self.first = first
         self.sender = route | {"directory": f"{state}/retained", "deadlineMs": 60000, "publisher": publisher}
-        dest.succeed("umask 077; " + shlex.join(["printf", "%s", raw]) + f" > {order}")
-        assert dest.succeed(f"cat {order}") == raw
-        configure(dest, listener, route | {"directory": directory, "cache": source})
+
+        def listen(unit, path, exported, endpoint):
+            listener = f"{state}/{unit}-listener.json"
+            dest.succeed("umask 077; " + shlex.join(["printf", "%s", exported]) + f" > {path}")
+            assert dest.succeed(f"cat {path}") == exported
+            configure(dest, listener, endpoint | {"directory": directory, "cache": source})
+            dest.succeed(shlex.join([
+                "systemd-run", f"--unit={unit}", "--service-type=exec", "/run/current-system/sw/bin/env",
+                f"NIX_CONFIG=extra-trusted-public-keys = {public}", tools["worker"],
+                "--serve-named-receiver", listener, path,
+            ]))
+            dest.wait_for_open_port(endpoint["port"], addr=self.address, timeout=timeout)
+
         configure(host, sender, self.sender)
-        dest.succeed(shlex.join([
-            "systemd-run", "--unit=delivery", "--service-type=exec", "/run/current-system/sw/bin/env",
-            f"NIX_CONFIG=extra-trusted-public-keys = {public}", tools["worker"],
-            "--serve-named-receiver", listener, order,
-        ]))
-        dest.wait_for_open_port(tools["receiverPort"], addr=self.address, timeout=timeout)
+        listen("delivery", order, raw, route)
         # Complete the first real upload, then interrupt the caller before
         # installation. The worker package intentionally clears PATH.
         script = f"""#!/bin/sh
@@ -157,6 +161,37 @@ fi
                "NIKS3_AUTH_TOKEN_FILE=/run/scheduled-niks3/token", tools["worker"]]
         self.deliver = [*env, "--deliver-named", sender, order, self.ack]
         self.check = [*env, "--check-named-delivery", sender, order, self.ack]
+
+        # Issue the sibling job from the same run. The first listener's
+        # refusal leaves a real pending sender record, before publication.
+        sibling = self.sibling = retained[1]
+        assert sibling.selection and row.selection and sibling.selection["job"] != row.selection["job"]
+        assert sibling.selection["trigger"] == row.selection["trigger"]
+        assert sibling.reference != row.reference and sibling.grant["request"] != row.grant["request"]
+        sibling_path = f"{state}/sibling-order.json"
+        self.sibling_ack = f"{state}/sibling-ack.json"
+        self.sibling_sender = f"{state}/sibling-sender.json"
+        configure(host, f"{state}/sibling-issue.json", {
+            "receiver": route["receiver"], "directory": directory, "source": sibling.reference,
+            "history": sibling.grant["history"], "scope": sibling.grant["scope"], "selection": sibling.selection,
+        })
+        configure(host, f"{state}/sibling-receipt.json", json.loads(sibling.receipt))
+        host.succeed(shlex.join([*env, "--issue-named", f"{boundary}/worker.json", f"{state}/retained",
+                                 f"{state}/sibling-issue.json", f"{state}/sibling-receipt.json", sibling_path]),
+                     timeout=timeout)
+        exported = host.succeed(f"cat {sibling_path}")
+        self.sibling_order = json.loads(exported)
+        assert all(self.sibling_order[key] == value for key, value in sibling.grant.items())
+        assert self.sibling_order["source"] == sibling.reference
+        assert self.sibling_order["receipt"] == json.loads(sibling.receipt)
+        refused(host, [*env, "--deliver-named", sender, sibling_path, self.sibling_ack], "named delivery refused")
+        assert json.loads(host.succeed(f"cat {self.sibling_ack}")) == {"order": self.sibling_order, "report": None}
+        host.succeed(f"test ! -e {self.calls}")
+        # Pin the order before --receive-named establishes the sibling's
+        # local retention. The timer can then probe it with niks3 offline.
+        peer = {"port": tools["siblingPort"]}
+        configure(host, self.sibling_sender, self.sender | peer)
+        listen("sibling", sibling_path, exported, route | peer)
 
     def snapshot(self):
         grants = read(self.host, ledger, "SELECT request_id, generation, operation, claimant, assignment, slot_held "
@@ -283,25 +318,6 @@ fi
         passes = f"{state}/passes"
         inventory = f"{state}/inventory.json"
         wrong = f"{state}/other-assignment.json"
-        # Restore the lost confirmation once more. With a pending record,
-        # only saving the successful probe touches the staging path.
-        host.succeed(f"mv {ack}.pending {ack} && mkdir {ack}.new")
-        pending = host.succeed(f"cat {ack}")
-        assert json.loads(pending) == {"order": self.order, "report": None}
-        refused(host, self.deliver, "expected a regular named delivery file")
-        assert host.succeed(f"cat {ack}") == pending
-        assert self.dest.succeed(f"cat {self.record}") == prior
-        host.succeed(f"rm {state}/order.json {state}/issue.json {state}/original.json {state}/wrong-order.json")
-
-        # Same bytes, source handle and receipt. The receiver has never
-        # authorized this assignment. It must not block the second row.
-        assert self.order["assignment"] == "0"
-        configure(host, wrong, {"order": self.order | {"assignment": "1"}, "report": None})
-        unchanged = host.succeed(f"cat {wrong}")
-        host.succeed("systemctl is-active --quiet scheduled-delivery.timer")
-        entries = [{"sender": f"{state}/sender.json", "ack": path} for path in (wrong, ack)]
-        configure(host, inventory + ".new", {"entries": entries})
-        host.succeed(f"mv {inventory}.new {inventory}")
 
         def completed():
             return int(host.succeed(f"wc -l < {passes}"))
@@ -309,17 +325,64 @@ fi
         def summary(line):
             return json.loads(host.succeed(f"sed -n '{line}p' {passes}"))
 
-        host.wait_until_succeeds(f"test -s {passes} && test $(wc -l < {passes}) -ge 1", timeout=timeout)
-        assert summary(1) == {"confirmed": 0, "skipped": 0, "unresolved": 2}
+        def publish(entries):
+            configure(host, inventory + ".new", {"entries": entries})
+            host.succeed(f"mv {inventory}.new {inventory}")
+
+        # Both orders are pending and writable. A successful timer pass
+        # only accounts for the listed sibling, even with both listeners up.
+        host.succeed(f"mv {ack}.pending {ack} && systemctl is-active --quiet scheduled-delivery.timer")
+        pending = host.succeed(f"cat {ack}")
+        assert json.loads(pending) == {"order": self.order, "report": None}
+        sibling = json.loads(self.dest.succeed(f"cat {state}/received-1.json"))
+        sibling_key = json.loads(self.sibling.reference)["key"]
+        record = f"{state}/receiver/received-{sibling_key}.delivery.json"
+        assert json.loads(self.dest.succeed(f"cat {record}")) == {"order": self.sibling_order, "report": None}
+        peer = {"sender": self.sibling_sender, "ack": self.sibling_ack}
+        publish([peer])
+        host.wait_until_succeeds(f"test -s {passes} && test $(wc -l < {passes}) -ge 2", timeout=timeout)
+        assert summary(1) == {"confirmed": 1, "skipped": 0, "unresolved": 0}
+        assert summary(2) == {"confirmed": 0, "skipped": 1, "unresolved": 0}
+        host.wait_until_succeeds(
+            "test $(systemctl show scheduled-delivery.service -p ActiveState --value) = inactive && "
+            "test $(systemctl show scheduled-delivery.service -p ExecMainStatus --value) = 0", timeout=timeout)
+        saved_sibling = host.succeed(f"cat {self.sibling_ack}")
+        report = json.loads(saved_sibling)["report"]
+        assert json.loads(saved_sibling) == {"order": self.sibling_order, "report": report}
+        assert json.loads(self.dest.succeed(f"cat {record}")) == json.loads(saved_sibling)
+        check_receipt(json.dumps(report), self.sibling.output, self.sibling.closure, sibling["reference"])
+        assert report["tag"] != sibling["tag"] and report["reference"] != original.token
+        assert host.succeed(f"cat {ack}") == pending
+        assert self.dest.succeed(f"cat {self.record}") == prior
+        self.check_calls(2)
+        check_handover(host, self.row)
+        check_handover(host, self.sibling)
+        print("The listed sibling confirmed while the omitted sender stayed pending", flush=True)
+
+        # Block only the original sender's confirmation write.
+        host.succeed(f"mkdir {ack}.new")
+        refused(host, self.deliver, "expected a regular named delivery file")
+        assert host.succeed(f"cat {ack}") == pending
+        assert self.dest.succeed(f"cat {self.record}") == prior
+        host.succeed(f"rm {state}/order.json {state}/issue.json {state}/original.json {state}/wrong-order.json")
+
+        # Same bytes, source handle and receipt. The receiver has never
+        # authorized this assignment. It must not block the original order.
+        assert self.order["assignment"] == "0"
+        configure(host, wrong, {"order": self.order | {"assignment": "1"}, "report": None})
+        unchanged = host.succeed(f"cat {wrong}")
+        entries = [{"sender": f"{state}/sender.json", "ack": path} for path in (wrong, ack)]
+        publish([peer, *entries])
+        # Ignore an in-flight singleton pass after the atomic inventory change.
+        blocked = completed() + 2
+        host.wait_until_succeeds(f"test $(wc -l < {passes}) -ge {blocked}", timeout=timeout)
+        assert summary(blocked) == {"confirmed": 0, "skipped": 1, "unresolved": 2}
         assert host.succeed(f"cat {ack}") == pending and host.succeed(f"cat {wrong}") == unchanged
         # Restore writable storage only. The timer must launch a new
         # process, recover the order and obtain a fresh receiver report.
         host.succeed(f"rmdir {ack}.new")
         confirmed = shlex.join(["grep", "-Fq", '"confirmed":1'])
-        host.wait_until_succeeds(f"head -n $(wc -l < {passes}) {passes} | {confirmed}", timeout=timeout)
-        count = completed()
-        assert [summary(i) for i in range(1, count + 1)].count(
-            {"confirmed": 1, "skipped": 0, "unresolved": 1}) == 1
+        host.wait_until_succeeds(f"head -n $(wc -l < {passes}) {passes} | tail -n +{blocked} | {confirmed}", timeout=timeout)
         saved = host.succeed(f"cat {ack}")
         report = json.loads(saved)["report"]
         assert json.loads(saved) == {"order": self.order, "report": report}
@@ -331,12 +394,18 @@ fi
         assert closure == self.row.closure
         assert host.succeed(f"cat {wrong}") == unchanged
         assert self.dest.succeed(f"cat {self.record}") == prior
-        self.dest.succeed("systemctl stop delivery", timeout=timeout)
+        self.dest.succeed("systemctl stop delivery sibling", timeout=timeout)
         # Allow any in-flight pass to finish and observe another whole
         # pass with both the receiver and the publishing cache offline.
         target = completed() + 2
         host.wait_until_succeeds(f"test $(wc -l < {passes}) -ge {target}", timeout=timeout)
-        assert summary(target) == {"confirmed": 0, "skipped": 1, "unresolved": 1}
+        rows = [json.loads(line) for line in host.succeed(f"head -n {target} {passes}").splitlines()]
+        assert rows[-1] == {"confirmed": 0, "skipped": 2, "unresolved": 1}
+        assert [row for row in rows if row["confirmed"]] == [
+            {"confirmed": 1, "skipped": 0, "unresolved": 0},
+            {"confirmed": 1, "skipped": 1, "unresolved": 1},
+        ]
+        assert host.succeed(f"cat {self.sibling_ack}") == saved_sibling
         host.wait_until_succeeds(
             "test $(systemctl show scheduled-delivery.service -p ActiveState --value) = inactive && "
             "test $(systemctl show scheduled-delivery.service -p ExecMainStatus --value) = 1", timeout=timeout)

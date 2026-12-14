@@ -20,8 +20,9 @@ private structure Box (α : Type) where
   carrier : Type
   wrap : α → carrier
   get : carrier → α
+  get_wrap : ∀ x, get (wrap x) = x
 
-private opaque box (α : Type) : Box α := ⟨α, id, id⟩
+private opaque box (α : Type) : Box α := ⟨α, id, id, fun _ => rfl⟩
 
 private structure Success where
   lineage : Option LedgerLineage

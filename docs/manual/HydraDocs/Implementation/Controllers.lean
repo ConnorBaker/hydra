@@ -64,6 +64,7 @@ import HydraWebLaws.Jobsets.GatewayObservation
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
+import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
@@ -818,6 +819,12 @@ Fix the evaluator’s first operation and use compatible protected extensions fo
 The observations persist under the stated history extensions. Unrelated histories may reuse the same numeric key. The adapter must still connect reports to the originating evaluation, justify both physical launches and establish current receiving retention.
 :::
 
+:::theorem "native-advertised-artifact" (parent := "jobset-web-implementation") (uses := "native-retained-publication, protected-native-result-attribution") (lean := "Hydra.Controller.NativePublication.readCompleted_exact, Hydra.Web.Jobsets.NativeAttribution.published, Hydra.Web.Jobsets.NativeAttribution.Seen.matches_read")
+When the dynamic native branch of `readUnreserved` returns publication details and a path, the gateway decoded the supplied intent, read terminal bytes and recovered the same assignment from the original grant. The receiving observation has one root, the receipt’s artifact at the displayed path. If the encoded launch descriptor decodes to its expected value, the receipt agrees with the derivation, output name and any reported path.
+
+A terminal read reflected in the attributed history identifies the same dispatch and artifact. The reader takes an intent and key. Changing only the segmented name can leave the path unchanged. The caller must establish the inventory association and connect the decoded evidence to the original report. Physical launch, rendering and retention after this observation remain separate obligations.
+:::
+
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
 The PostgreSQL adapter reserves a separate pool for decisions carrying exact success receipts. Each operation checks the ledger identity and authority binding in the transaction. Routed calls also check the writer epoch. A fixed endpoint requires exclusive writable history. The publication journal binds one destination policy and links a retained reference only to the exact successful grant.
 
@@ -922,6 +929,8 @@ The inbox fixture verifies separate subscriber receipts after interrupted writes
 
 :::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
 The gateway projects terminal assigned build decisions from retained registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The SQLite adapter pins the roster and journal. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
+
+Each SQLite projection read checks publisher history in the same database transaction as its query. `BuildNotifications.py` substitutes a different history for one completion query and verifies that neither inbox accepts the foreign decision. Returning to the original source recovers the legitimate decision. These separate reads require immutable registrations and terminal decisions. Copies that retain the publisher identity require deployment fencing.
 :::
 
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")

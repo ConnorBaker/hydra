@@ -17,7 +17,7 @@ namespace Hydra.Web.Jobsets.BuildNotifications
 open Lean Hydra.Controller Hydra.Controller.Notifications
 
 open Hydra.Controller.Notifications.BuildDecisions
-open Hydra.Controller.Notifications.SQLite.BuildDecisions (outbox)
+open Hydra.Controller.Notifications.SQLite.BuildDecisions (outbox readSource)
 
 public abbrev Journal := Hydra.Controller.Notifications.SQLite.BuildDecisions.Journal
 public abbrev Route := Hydra.Controller.Notifications.SQLite.BuildDecisions.Route
@@ -27,13 +27,12 @@ private def decode [FromJson α] (bytes : ByteArray) : IO α := do
   let some text := String.fromUTF8? bytes | throw (IO.userError "invalid retained jobset bytes")
   IO.ofExcept (Json.parse text >>= fromJson?)
 
-private def project (sqlite database : System.FilePath) (scopes : Array Scope)
-    (completion : Hydra.Completion.GuardedStore) (history : String)
+private def project (read : String → IO String) (scopes : Array Scope) (history : String)
     (intent : SQLiteRealizationRegistration.SelectedIntent) (key : Hydra.Completion.Key) :
     IO (Option (Event × Payload)) := do
-  let .terminal outcome ← completion.read key | return none
+  let .terminal outcome ← Hydra.Completion.SQLite.readGuardedUsing read key | return none
   let attempt := intent.origin.attempt
-  let some (bytes, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite database attempt.invocation
+  let some (bytes, run) ← SQLiteJobsetRunRegistry.byInvocationUsing read attempt.invocation
     | throw (IO.userError "missing original jobset registration")
   let scope : Scope ← decode bytes
   unless scopes.contains scope do return none
@@ -58,16 +57,17 @@ private def report (message : String) : BaseIO Unit := do
 -- No durable cursor can strand old pending builds or a partially recorded
 -- fan-out. Read errors and conflicts are reported and retried on later passes.
 private def scan (config : Config) (sqlite database : System.FilePath) (scopes : Array Scope)
-    (completion : Hydra.Completion.GuardedStore) (history : String) : IO Unit := do
-  let some through ← SQLiteRealizationRegistration.lastRequest sqlite database | return
+    (history : String) : IO Unit := do
+  let read := readSource sqlite database history
+  let some through ← SQLiteRealizationRegistration.lastRequestUsing read | return
   let sender ← config.sender.resume sqlite
   let mut after := none
   while !(← IO.checkCanceled) do
-    let page ← SQLiteRealizationRegistration.page sqlite database after 32
+    let page ← SQLiteRealizationRegistration.pageUsing read after 32
     if page.isEmpty then return
     for (intent, key) in page do
       if (← IO.checkCanceled) || key.request > through then return
-      match ← (project sqlite database scopes completion history intent key).toBaseIO with
+      match ← (project read scopes history intent key).toBaseIO with
       | .error e => report s!"request {key.request}: {e}"
       | .ok none => pure ()
       | .ok (some (event, payload)) =>
@@ -103,9 +103,9 @@ the other inboxes. Acknowledgement means a verified durable admission only.
 The source identity is local to its registry. Retain the schema and fence
 the registry and journals against replacement, copies and rollback. -/
 public def Config.withPolling (config : Config) (sqlite database : System.FilePath)
-    (scopes : Array Scope) (completion : Hydra.Completion.GuardedStore) (use : IO α) : IO α := do
+    (scopes : Array Scope) (use : IO α) : IO α := do
   let history ← config.bind sqlite database
-  let projection ← poll "projection" (scan config sqlite database scopes completion history)
+  let projection ← poll "projection" (scan config sqlite database scopes history)
   let deliveries ← config.subscribers.mapM fun route =>
     poll route.name (deliver sqlite config.sender history route)
   try use finally

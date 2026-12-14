@@ -1227,7 +1227,7 @@ private def RemoteService.withPolling (service : RemoteService) (use : IO α) : 
   match service.remote.notifications, service.remote.registry with
   | some notifications, .sqlite database executable => do
     let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
-    notifications.withPolling sqlite database scopes service.stores.completion serve
+    notifications.withPolling sqlite database scopes serve
   | _, _ => serve
 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)

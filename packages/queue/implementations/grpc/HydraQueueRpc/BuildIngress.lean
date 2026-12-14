@@ -112,17 +112,20 @@ private def register (scope : Scope) (service : Service) : Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary server name "Observe"
     (handle scope query service.observe observation)
 
+/-- The loopback callback requires a bounded, uncompressed unary request. -/
+def streamHandler (scope : Scope) (service : Service) : H2.StreamHandler :=
+  let server := register scope service
+  Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
+    if ended then
+      let frame := Bytes.Slice.ofByteArray data
+      unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) &&
+          frame.get! 0 == 0 do
+        let status := Grpc.Status.invalidArgument "expected one uncompressed unary request"
+        return { headers := Grpc.Metadata.trailersOnly status }
+    (server.handlerFor : H2.StreamHandler) stream headers data ended sent
+
 /-- Serve the configured scope over trusted loopback h2c. -/
 def listen (scope : Scope) (service : Service) (port : UInt16) : IO Unit := do
-  let server := register scope service
-  Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } <|
-    Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
-      if ended then
-        let frame := Bytes.Slice.ofByteArray data
-        unless (Bytes.BE.readU32 frame 1).any (fun size => size.toNat + 5 == data.size) &&
-            frame.get! 0 == 0 do
-          let status := Grpc.Status.invalidArgument "expected one uncompressed unary request"
-          return { headers := Grpc.Metadata.trailersOnly status }
-      (server.handlerFor : H2.StreamHandler) stream headers data ended sent
+  Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } (streamHandler scope service)
 
 end Hydra.Controller.BuildIngress.Native

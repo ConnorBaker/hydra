@@ -2,7 +2,7 @@ module
 
 public import HydraQueue.BuildIngress
 public import Lean.Data.Json
-import HydraQueue.DurableQueue.Capacity
+import HydraQueue.DurableQueue.Capacity.Placements
 import HydraQueue.DurableQueue.Config
 import HydraQueue.DurableQueue.RequestRange
 import all HydraQueue.DurableQueue.Pins

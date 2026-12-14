@@ -20,6 +20,7 @@ import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
+import HydraQueueLaws.BuildIngress.Served
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
@@ -419,7 +420,13 @@ The native Submit receipt checker validates the entire echoed request and all fo
 A registered observation from the SQLite ingress returns a build without a destination and with a canonical hex encoding of a 32-byte manifest digest. These are the representation premises of the native Observe decoder. The served handler and checker agree on registered, absent and key-mismatch answers for a paired successful unary reply within a bound below 2⁶⁴ bytes. A destination alone can distinguish two builds with the same encoded reply.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-served" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Native.streamHandler, Hydra.Controller.BuildIngress.Native.requestHeaders, Hydra.Controller.BuildIngress.Native.Framed, Hydra.Controller.BuildIngress.Native.successResponse, Hydra.Controller.BuildIngress.Native.submit_served, Hydra.Controller.BuildIngress.Native.observe_served")
+What does the listener return for a particular service call? Take a completed request with the six loopback POST headers in `requestHeaders`, no response compression offer and no response headers sent yet. Assume one uncompressed frame with a matching length, a payload of at most 64 KiB, successful deframing and a parsed request. Given the scoped service invocation, the actual stream callback returns HTTP 200, the identity-framed Submit receipt or encoded Observe result, and OK trailers. Observe requires the local representation above.
+
+A byte-identical query can return absence before registration and a pending build afterwards. Both replies echo the query. The callback result fixes what the server returned for one invocation. It cannot tell the caller which attempt supplied a received reply.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
 :::
 

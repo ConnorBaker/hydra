@@ -57,6 +57,7 @@ public import HydraRegistryLaws.DecisionRecovery
 public import HydraQueueLaws.BuildIngress
 public import HydraQueue.DurableQueue
 public import HydraQueueLaws.DurableQueue.EligibilityCheck
+public import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 public import HydraQueue.DurableQueue.Pins
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraRegistry.EvaluationWork
