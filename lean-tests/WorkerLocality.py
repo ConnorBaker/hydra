@@ -225,10 +225,19 @@ os.execv({nix!r}, [{nix!r}, *args])
             assert calls == expected_calls, calls
             return
 
+        # Move the cached builder after the grant. The first worker now lacks
+        # only the derivation, while the selected second worker lacks every input.
+        at_dispatch = before
+        if name == "moved-builder":
+            tool(nix, "copy", "--from", origin, "--to", targets[0], "--", builder)
+            tool(nix_store, "--store", targets[1], "--delete", "--", builder)
+            at_dispatch = [{path: inputs[path] for path in (payload, builder)}, {}]
+
         # Reconcile again without the provider. Even a changed selection is now durable.
         queue.pop("workerLocality", None)
         run()
         assert check_grants(ledger, winners) == [("pending", 1, None)]
+        assert [inventory(nix, target) for target in targets] == at_dispatch
 
         def completed():
             run("execute-realizations")
@@ -237,13 +246,13 @@ os.execv({nix!r}, [{nix!r}, *args])
         native["wait_for"](completed, "named settlement")
         assert completed()
         after = [inventory(nix, target) for target in targets]
-        assert after[1 - expected] == before[1 - expected]
+        assert after[1 - expected] == at_dispatch[1 - expected]
         received = after[expected]
         assert set(received) == set(inputs) | {output}, received
         assert all(received[path] == info for path, info in inputs.items())
         tool(nix_store, "--store", targets[expected], "--verify-path", "--", *received)
         assert (root / offer["worker"] / output.lstrip("/")).read_bytes() == b"same job"
-        delta = inputs.keys() - before[expected].keys()
+        delta = inputs.keys() - at_dispatch[expected].keys()
         size = sum(received[path][0] for path in delta)
         print(f"{name}: {offer['worker']}, {len(delta)} new input paths, {size} uncompressed NAR bytes")
         return size
@@ -257,6 +266,9 @@ os.execv({nix!r}, [{nix!r}, *args])
     with ExitStack() as stack:
         assert trial(stack, "reversed", 0, "declined", reverse=True) == warm
     assert cold - warm == inputs[builder][0] - inputs[payload][0] > 0
+    with ExitStack() as stack:
+        moved = trial(stack, "moved-builder", 1, "changed")
+    assert inputs[drv][0] < warm < moved == warm + inputs[builder][0]
 
     # The same jobs lack either one common input or equal-size private inputs.
     jobs = []

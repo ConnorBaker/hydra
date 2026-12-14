@@ -24,6 +24,30 @@ private def proposal : Hydra.GrantProposal.Call UInt64 UInt64 String :=
 
 private def evidence : Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
 
+-- An alternate client can bypass the wire decoder. Neither Observe in
+-- advance may pass a pending local result to the evidence policy.
+private def checkPendingReply (grant : Grant) : IO Unit := do
+  for afterStart in [false, true] do
+    let calls ← IO.mkRef (#[] : Array Command)
+    let client : Client := { send := fun _ command => do
+      calls.modify (·.push command)
+      match command with
+      | .bind => return .ok (.binding .bound)
+      | .observe =>
+        let fresh := afterStart && (← calls.get).size == 2
+        return .ok (.observation (some ⟨.pending, if fresh then none else some (.ok evidence)⟩))
+      | .start => return .ok (.start .unavailable)
+      | _ => return .ok (.completion .abstained) }
+    let accepted ← IO.mkRef false
+    let .error (.unexpectedReply .observe _) ← client.advance grant (fun _ => do
+        accepted.set true
+        return true)
+      | throw (IO.userError "advanced an inconsistent pending reply")
+    let expected : Array Command :=
+      if afterStart then #[.bind, .observe, .start, .observe] else #[.bind, .observe]
+    require (!(← accepted.get) && (← calls.get) == expected)
+      "invalid observation reached policy or a later command"
+
 private def testBundle : IO Hydra.Store.Realization.Bundle := do
   let document : Hydra.Evaluator.DerivationJson.Document := ⟨#[
     ("demo.drv", ⟨"fixture-system", #[("out", .inputAddressed "demo")], #[], #[]⟩)
@@ -120,6 +144,7 @@ private def exercise (sqlite database : System.FilePath) : IO Unit := do
   try
     withServer server fun port => do
       let some initial ← current store proposal.key | throw (IO.userError "expected current held grant")
+      checkPendingReply initial
       withChannel port fun channel => do
         let wrongScope := String.ofList (List.replicate 64 'a')
         let wrongScopeClient := Client.viaGrpc channel.call wrongScope

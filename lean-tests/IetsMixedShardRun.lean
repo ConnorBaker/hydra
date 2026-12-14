@@ -43,17 +43,17 @@ private def run (sqlite database : System.FilePath) (contradiction : Bool) : IO 
     geometry := partition
     chunkFor := fun scope => if scope == root then some chunk else none
     connect := fun identity => pure <| if identity != stable then none else some {
-      start := fun request binding => do
+      openJournal := fun request binding => do
         check (request == ⟨worker.attempt, worker.profile⟩ && input.profileBindingFrom origin.binding == some binding)
           "mixed Start changed its exact binding"
         match ← journal.begin worker.attempt origin.binding with
-        | .replayed => return .ok .existing
+        | .replayed => return .ok (.admission .existing)
         | .conflict => return .error "fixture binding conflicts"
         | .created =>
           let children := if contradiction then #[] else #["leaf"]
           check ((← journal.append worker.attempt 0 (inventory children)) == .appended) "could not append inventory"
           check ((← journal.append worker.attempt 1 leaf.toUTF8) == .appended) "could not append positive"
-          return .ok .admitted
+          return .ok (.admission .admitted)
       reader := journal.reader
       maxPageReports := some 1 }
     select := fun name _ => if name == ["leaf"] then #["out"] else #[]
@@ -151,7 +151,7 @@ private def agreeOnRoot (sqlite database : System.FilePath) (depth : UInt32) (di
     chunkFor := fun scope => partition.chunks.find? (fun chunk => scopeFor chunk == scope)
     connect := fun identity => pure <| if partition.chunks.any (fun chunk =>
         matchesRoute identity chunk (workerFor chunk) || matchesRoute identity chunk (priorWorker chunk))
-      then some { start := fun _ _ => throw (IO.userError "parent replay contacted Start"), reader := journal.reader }
+      then some { openJournal := fun _ _ => throw (IO.userError "parent replay contacted Start"), reader := journal.reader }
       else none
     select := fun _ _ => #["out"]
     settle := fun _ obligation _ covered _ children => pure (obligation.scope == covered && children.isEmpty)

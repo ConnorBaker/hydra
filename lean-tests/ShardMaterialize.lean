@@ -40,8 +40,8 @@ private def worker (partition : Geometry) (chunk : Fin partition.count)
   let shard : ParallelEvaluation.Shard partition String := {
     chunk, attempt := child, authority := name, originStore := store, profile := name
     calls := {
-      start := fun requested bytes =>
-        pure (if requested == ⟨child, name⟩ && bytes == binding then .ok .admitted else .error "wrong start")
+      openJournal := fun requested bytes =>
+        pure (if requested == ⟨child, name⟩ && bytes == binding then .ok (.admission .admitted) else .error "wrong start")
       reader
     }
   }
@@ -197,18 +197,18 @@ private def typedConfig (partition : Geometry) (journal : ProducerJournal) (seed
     let some source := identity.source | throw (IO.userError "typed worker route lost its source")
     let emitsJob := partition.owner jobName == chunk
     return some {
-      start := fun requested base => do
+      openJournal := fun requested base => do
         check (seed || !emitsJob) "restart attempted to Start the already-settled shard"
         check (requested == ⟨worker.attempt, worker.profile⟩ && typedInput.profileBindingFrom source == some base)
           "typed Start received a mismatched profile or operation"
         match ← journal.begin worker.attempt source with
         | .conflict => return .error "worker attempt conflicts"
-        | .replayed => return .ok .existing
+        | .replayed => return .ok (.admission .existing)
         | .created =>
           check seed "restarting the controller created an evaluator attempt"
           if emitsJob then
             check ((← journal.append worker.attempt 0 early.toUTF8) == .appended) "could not append positive"
-          return .ok .admitted
+          return .ok (.admission .admitted)
       reader := ⟨fun attempt offset limit => do
         if seed && !emitsJob && (← released.get) then
           let outcome ← journal.«seal» worker.attempt ⟨0, IetsJournal.encodeTerminal .completed⟩
@@ -313,7 +313,7 @@ private def typedPhase (sqlite database : System.FilePath) (seed missing : Bool)
     let misrouted ← IetsRun.openSQLite sqlite database misroute registration
     check ((← misrouted.close) == .uncertified) "a wrong empty producer supplied coverage"
     let replayOnly (calls : ParallelEvaluation.Calls String) : ParallelEvaluation.Calls String :=
-      { calls with start := fun _ _ => throw (IO.userError "a larger replay budget relaunched a producer") }
+      { calls with openJournal := fun _ _ => throw (IO.userError "a larger replay budget relaunched a producer") }
     let raised ← IetsRun.openSQLite sqlite database
       { config with connect := fun identity => Option.map replayOnly <$> config.connect identity } registration
     let .sealed receipt ← raised.close | throw (IO.userError "the larger budget did not close the retained parent")

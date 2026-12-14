@@ -44,18 +44,18 @@ private def setup (partition : Geometry) (manifest : IetsCoverage.Manifest)
        unless identity.authority == worker.authority && identity.producerAttempt == worker.attempt do return none
        if let .unavailable := mode then return none
        return some {
-         start := fun request binding => do
+         openJournal := fun request binding => do
            unless request == ⟨worker.attempt, worker.profile⟩ && source == binding do
              return .error "start used the wrong profile"
            let began ← journal.begin worker.attempt source
            match began with
            | .conflict => return .error "journal binding conflicts"
-           | .replayed => return .ok .existing
+           | .replayed => return .ok (.admission .existing)
            | .created =>
              check ((← journal.append worker.attempt 0 report.toUTF8) == .appended) "could not retain Iets report"
              check ((← journal.«seal» worker.attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
                "could not retain Iets terminal marker"
-             return .ok .admitted
+             return .ok (.admission .admitted)
          reader := ⟨fun attempt offset limit => do
            let sourcePage ← journal.reader.readPage attempt offset limit
            let .page page := sourcePage | return sourcePage
@@ -144,7 +144,7 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
   let identity ← IO.ofExcept (JournalBinding.Identity.parse current.worker)
   let some source := identity.source | throw (IO.userError "the assigned journal omitted its source")
   let some calls ← unrecorded.connect identity | throw (IO.userError "the assigned journal was unavailable")
-  let .ok .admitted ← calls.start ⟨anotherWorker.attempt, anotherWorker.profile⟩ source
+  let .ok (.admission .admitted) ← calls.openJournal ⟨anotherWorker.attempt, anotherWorker.profile⟩ source
     | throw (IO.userError "could not populate the journal independently of the positive ledger")
   let settle := SQLite.Command.settle unrecorded.root.id current unrecorded.root.scope "checked terminal journal" #[]
   check ((← unreconciled.authority.submit unrecorded.parent.id "settle" settle) == .recorded .settled)

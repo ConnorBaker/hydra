@@ -5,6 +5,7 @@ public import HydraNix.Nix
 import Lean.Data.Json.FromToJson.Basic
 import Lean.Data.Json.Parser
 import Std.Data.TreeMap.Lemmas
+import Std.Data.TreeSet
 
 /-!
 A finite certificate for the selected roots of one publication observation.
@@ -64,8 +65,7 @@ public def checkClosure (table : Table) (roots : Array Artifact) : Bool :=
     (table.toList.all fun (_, metadata) =>
       metadata.references.all fun address => (resolve table address).isSome)
 
-/-- Compare two finite observations of the same closure, including the NAR
-identities and declared references of its dependencies. -/
+/-- Compare exact receipt representations, including reference order. -/
 public def sameMetadata (first second : Table) : Bool :=
   decide (first.toList = second.toList)
 
@@ -78,6 +78,43 @@ public theorem sameMetadata_lookup {first second : Table} {address : String}
   intro metadata
   rw [← Std.TreeMap.mem_toList_iff_getElem?_eq_some,
     ← Std.TreeMap.mem_toList_iff_getElem?_eq_some, rows]
+
+/-- Give a freshly observed reference set a deterministic representation.
+Never rewrite the bytes of an existing receipt. -/
+public def Metadata.normalized (row : Metadata) : Metadata :=
+  { row with references := (Std.TreeSet.ofList row.references.toList).toArray }
+
+/-- Normalization compares the NAR hash and size fields and the declared
+edges. Reference order and repeated edges carry no information. -/
+public theorem Metadata.normalized_eq_iff (a b : Metadata) :
+    a.normalized = b.normalized ↔ a.narHash = b.narHash ∧ a.narSize = b.narSize ∧
+      ∀ path, path ∈ a.references ↔ path ∈ b.references := by
+  simp [normalized, Metadata.mk.injEq, ← Std.TreeSet.equiv_iff_toArray_eq,
+    Std.TreeSet.equiv_iff_forall_mem_iff, Std.TreeSet.mem_ofList]
+
+/-- Compare a live observation with a previously issued table, which may
+use a different presentation of the direct references. -/
+public def sameObservation (first second : Table) : Bool :=
+  sameMetadata (first.map fun _ row => row.normalized) (second.map fun _ row => row.normalized)
+
+/-- This comparison checks every address, including absence on either side. -/
+public theorem sameObservation_iff (first second : Table) :
+    sameObservation first second = true ↔
+      ∀ path : String, first[path]?.map Metadata.normalized = second[path]?.map Metadata.normalized := by
+  unfold sameObservation
+  constructor
+  · intro h path
+    simpa only [Std.TreeMap.getElem?_map] using sameMetadata_lookup (address := path) h
+  · intro h
+    apply decide_eq_true
+    apply Std.TreeMap.Equiv.toList_eq
+    apply Std.TreeMap.Equiv.of_forall_constGet?_eq
+    intro path
+    simpa only [Std.TreeMap.getElem?_map] using h path
+
+/-- A freshly observed table agrees with itself. -/
+public theorem sameObservation_self (table : Table) : sameObservation table table = true :=
+  (sameObservation_iff table table).mpr fun _ => rfl
 
 /-- The live destination view accepts the artifacts in the certificate and
 agrees with their path resolutions and complete reference metadata. The
@@ -152,7 +189,7 @@ private def validPath (storeDir : System.FilePath) (path : String) : Bool :=
 
 /-- Interpret the metadata rows of Nix's version 2 path-info format. Each
 row is a registration observation. The conversion adds the verified store
-prefix to each basename and reference. -/
+prefix to each basename and reference and orders each reference set. -/
 public def readMetadata (storeDir : System.FilePath) (json : String) : Except String Table := do
   let info ← (← (← Json.parse json).getObjVal? "info").getObj?
   let mut table : Table := {}
@@ -167,7 +204,7 @@ public def readMetadata (storeDir : System.FilePath) (json : String) : Except St
     unless validBasename basename && !narHash.isEmpty && refs.all validBasename do
       throw s!"invalid Nix path-info metadata for {basename}"
     let references := refs.map fun (reference : String) => (storeDir / reference).toString
-    table := table.insert (storeDir / basename).toString ⟨narHash, narSize, references⟩
+    table := table.insert (storeDir / basename).toString (Metadata.mk narHash narSize references).normalized
   return table
 
 /-- A successful capture retains its metadata, the exact roots that were
@@ -232,7 +269,7 @@ supply a receipt. The receiver must verify the actual contents locally. -/
 public def checkAdvertisement (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (roots : Array Artifact) (expected : Table) : IO Unit := do
   let advertised ← readCapture nix client scope (roots.map Artifact.path)
-  unless checkClosure advertised roots && sameMetadata expected advertised do
+  unless checkClosure advertised roots && sameObservation expected advertised do
     throw (IO.userError "advertised Nix closure differs from the expected exact closure")
   verifyTrust nix client advertised
 
@@ -247,7 +284,7 @@ public def advertiseAt (nix : System.FilePath) (client : Nix.Client) (scope : Sc
   unless checkClosure table #[root] do
     throw (IO.userError "incomplete advertised closure")
   verifyTrust nix client table
-  unless sameMetadata table (← readPaths nix client scope #[path]) do
+  unless sameObservation table (← readPaths nix client scope #[path]) do
     throw (IO.userError "Nix closure metadata changed during advertisement")
   return (root, table)
 
@@ -257,7 +294,7 @@ private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope 
     let verifyPaths := String.intercalate "\n" (before.toList.map Prod.fst) ++ "\n"
     let _ ← invoke nix client #["store", "verify", "--stdin"] (some verifyPaths)
     let after ← readPaths nix client scope (roots.map Artifact.path)
-    unless sameMetadata before after do
+    unless sameObservation before after do
       throw (IO.userError "Nix closure metadata changed during publication observation")
     return ⟨scope, client.store, before, roots, checked⟩
   else
@@ -267,16 +304,17 @@ private def verifyCaptured (nix : System.FilePath) (client : Nix.Client) (scope 
 Check that the expected roots match its registration metadata, ask Nix to
 verify the NAR bytes and configured trust of each returned path, then compare
 the closure metadata again. A caller can additionally require the metadata
-of an exact previously observed closure. The checks report these command
+of an exact previously observed closure. In that case retain its original
+reference presentation in the receipt. The checks report these command
 observations. The store can change and restore the same metadata between
 reads. Correspondence to an atomic or retained destination observation
 requires a guarantee from the deployment. -/
 public def capture (nix : System.FilePath) (client : Nix.Client) (scope : Scope)
     (roots : Array Artifact) (expectedClosure : Option Table := none) : IO Receipt := do
   let before ← readCapture nix client scope (roots.map Artifact.path)
-  unless expectedClosure.all (sameMetadata before) do
+  unless expectedClosure.all (sameObservation before) do
     throw (IO.userError "Nix publication metadata differs from the expected exact closure")
-  verifyCaptured nix client scope roots before
+  verifyCaptured nix client scope roots (expectedClosure.getD before)
 
 /-- Observe the exact artifact registered at an already accepted address.
 The configured store supplies its NAR identity. The caller establishes the

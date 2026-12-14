@@ -340,10 +340,14 @@ private def prepareBinding (registry : Registry) (key : String)
     registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path, rows evidence.table, attachment⟩
   registry.withLock do
     let existing ← readBinding registry key
-    unless existing.all (fun previous => previous == { binding with identity := previous.identity }) do
+    unless existing.all (fun previous =>
+        previous == { binding with identity := previous.identity, entries := previous.entries } &&
+          sameObservation previous.table evidence.table) do
       throw (IO.userError "retention key conflicts with a different closure")
     if ← released registry key then throw (IO.userError "retention key has been released")
-    let before ← capture registry binding evidence.scope.observation
+    -- A retry may present the same reference sets in a different order.
+    -- Capture against the original record so its receipt stays byte-for-byte stable.
+    let before ← capture registry (existing.getD binding) evidence.scope.observation
     let durable ← match existing with
       | some previous => pure previous
       | none => do
@@ -418,7 +422,7 @@ public def Registry.observeSelectedWithAttachments (registry : Registry) (handle
       unless checkClosure table #[root] && (← rootsRegistered registry binding) do return none
       for (address, metadata) in table do
         match expected[address]? with
-        | some previous => unless previous == metadata do return none
+        | some previous => unless previous.normalized == metadata.normalized do return none
         | none => expected := expected.insert address metadata
       roots := roots.push root
       attachments := attachments.push binding.attachment?

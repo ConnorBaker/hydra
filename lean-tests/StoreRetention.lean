@@ -41,12 +41,15 @@ private def info (nix : System.FilePath) (directory : System.FilePath) (path : S
   run nix directory #["--extra-experimental-features", "nix-command", "path-info",
     "--recursive", "--json", "--json-format", "2", "--", path]
 
-private def evidence (nix : System.FilePath) (directory : System.FilePath) (path tag : String) :
-    IO Receipt := do
+private def evidence (nix : System.FilePath) (directory : System.FilePath) (path tag : String)
+    (reverseReferences := false) : IO Receipt := do
   let observed ← info nix directory path
   require (observed.exitCode == 0) observed.stderr
   let table ← IO.ofExcept (readMetadata (scope tag).storeDir observed.stdout)
   let some root := resolve table path | throw (IO.userError "the fixture did not create the root")
+  let table := if reverseReferences then
+      table.map fun _ row => { row with references := row.references.reverse }
+    else table
   capture nix ⟨directory / "unused", store directory⟩ (scope tag) #[root] (some table)
 
 private def rejects (act : IO α) (report : String) : IO Unit := do
@@ -58,9 +61,10 @@ private def rejects (act : IO α) (report : String) : IO Unit := do
 
 private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← artifact nix directory
-    "let child = builtins.toFile \"retention-child\" \"child\"; in builtins.toFile \"retention-root\" \"follow ${child}\""
-  let original ← evidence nix directory path "prepare"
-  require (original.table.size == 2) "the test requires a transitive closure"
+    "let a = builtins.toFile \"a\" \"a\"; b = builtins.toFile \"b\" \"b\"; in builtins.toFile \"root\" \"${a} ${b}\""
+  -- Prepare a historical binding with a different enumeration of the same references.
+  let original ← evidence nix directory path "prepare" (reverseReferences := true)
+  require (original.table.size == 3) "the test requires two direct dependencies"
   let (registry, _) ← openLocal nix ⟨directory / "missing-nix-store", store directory⟩
     (pins directory) (scope "prepare").destination (scope "prepare").storeDir
   rejects (registry.ensure operation original) "a missing root command unexpectedly installed a pin"
@@ -79,9 +83,13 @@ private def recover (nix nixStore : System.FilePath) (directory : System.FilePat
   let .retained got ← registry.resumeReference reference "recover" |
     throw (IO.userError "expected to resume an exact durable preparation in a fresh process")
   require (got.handle.reference == reference && got.observation.roots.size == 1 &&
-    got.observation.table.size == 2) "resuming changed the identity or the verified closure"
+    got.observation.table.size == 3) "resuming changed the identity or the verified closure"
   let original ← evidence nix directory path "retry"
+  require (!sameMetadata original.table got.original && sameObservation original.table got.original)
+    "recovery must preserve the historical reference order"
   let again ← registry.ensure operation original
+  require (sameMetadata got.original again.observation.table) "retry rewrote the original representation"
+  rejects (registry.ensure operation original (some "changed")) "retry changed the attachment"
   require (again.handle.reference == reference) "retry changed the durable reference"
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
   rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))

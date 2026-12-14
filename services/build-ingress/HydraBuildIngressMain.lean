@@ -1,3 +1,5 @@
+import Batteries.Tactic.OpenPrivate
+import HydraFoundation.EST
 import HydraFoundation.Hex
 import HydraQueue.BuildIngress.SQLite
 import HydraTransport.Grpc
@@ -10,6 +12,8 @@ an authenticating proxy that authorizes both operations in this scope. -/
 open Hydra.Controller.BuildIngress
 open Hydra.Completion (Key)
 open Proto.Wire
+
+namespace Hydra.Controller.BuildIngress.Native
 
 private def maxRequestBytes := 64 * 1024
 
@@ -94,33 +98,43 @@ private def observation (echo : ByteArray) : Observation → IO ByteArray
     let assignment := encodeString (number ByteArray.empty 1 g.operation) 2 (toString g.assignment)
     return encodeBytes echo 5 (encodeBytes bs 4 (encodeBool assignment 3 g.chargeHeld))
 
-private def handle (scope : Scope) (service : Service)
-    (decode : Array Field → Except String α)
-    (run : Service → Identity → α → ByteArray → IO ByteArray) : Grpc.UnaryHandler := fun bytes => do
+private def decodeRequest (decode : Array Field → Except String α) (bytes : ByteArray) :
+    Except String (Identity × α) := do
+  let fs ← fields bytes 2
+  return (← decodeIdentity (← required fs 1), ← decode fs)
+
+private def echo (input : ByteArray) := encodeBytes ByteArray.empty 1 input
+
+private def handle (scope : Scope) (decode : Array Field → Except String α)
+    (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray) :
+    Grpc.UnaryHandler := fun bytes => do
   if bytes.size > maxRequestBytes then
     return (ByteArray.empty, .resourceExhausted "build ingress request too large")
-  let decoded := do
-    let fs ← fields bytes 2
-    return (← decodeIdentity (← required fs 1), ← decode fs)
-  let .ok (id, command) := decoded
+  let .ok (id, command) := decodeRequest decode bytes
     | return (ByteArray.empty, .invalidArgument "invalid build ingress request")
   unless id.toScope == scope do
     return (ByteArray.empty, { code := .failedPrecondition, message := "different build ingress scope" })
-  match ← (run service id command (encodeBytes ByteArray.empty 1 bytes)).toBaseIO with
+  match ← (operation id command >>= encode (echo bytes)).toBaseIO with
   | .ok reply => return (reply, .ok)
   | .error _ => return (ByteArray.empty, .unavailable "build ingress operation unconfirmed")
+
+private def submission (fs : Array Field) := required fs 2 >>= decodeBuild
+private def query (fs : Array Field) := (fieldBytes? fs 2).mapM decodeKey
+private def encodeReceipt (bytes : ByteArray) (result : Result) : IO ByteArray :=
+  pure (receipt bytes result)
+
+private def register (scope : Scope) (service : Service) : Grpc.Server :=
+  let name := "hydra.adhoc.v1.BuildIngress"
+  let server := Grpc.Health.register Grpc.Server.empty
+  let server := Hydra.Transport.Grpc.registerUnary server name "Submit"
+    (handle scope submission service.submit encodeReceipt)
+  Hydra.Transport.Grpc.registerUnary server name "Observe"
+    (handle scope query service.observe observation)
 
 private def listen (file : String) (port : UInt16) : IO Unit := do
   let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
   let (scope, service) ← SQLite.openService json
-  let name := "hydra.adhoc.v1.BuildIngress"
-  let server := Grpc.Health.register Grpc.Server.empty
-  let server := Hydra.Transport.Grpc.registerUnary server name "Submit" <|
-    handle scope service (fun fs => required fs 2 >>= decodeBuild)
-      fun s id build echo => receipt echo <$> s.submit id build
-  let server := Hydra.Transport.Grpc.registerUnary server name "Observe" <|
-    handle scope service (fun fs => (fieldBytes? fs 2).mapM decodeKey)
-      fun s id key echo => s.observe id key >>= observation echo
+  let server := register scope service
   Hydra.Transport.Grpc.listenH2c { host := "127.0.0.1", port } <|
     Hydra.Transport.Grpc.limitUnaryRequest maxRequestBytes fun stream headers data ended sent => do
       if ended then
@@ -130,6 +144,133 @@ private def listen (file : String) (port : UInt16) : IO Unit := do
           let status := Grpc.Status.invalidArgument "expected one uncompressed unary request"
           return { headers := Grpc.Metadata.trailersOnly status }
       (server.handlerFor : H2.StreamHandler) stream headers data ended sent
+
+open Hydra.Transport.Grpc (oneRequest oneRequest_ok)
+open private findHandler in Grpc.Server.handlerFor
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- One invocation selected by the pinned server lookup, after framing.
+Pairing this invocation with a caller remains a transport assumption. -/
+def Ran (scope : Scope) (service : Service) (path : String) (messages : Array ByteArray)
+    (payload : ByteArray) (status : Grpc.Status) (a b : World) : Prop :=
+  ∃ handler, findHandler (register scope service) path = some (.clientStream handler) ∧
+    handler messages a = .ok (payload, status) b
+
+variable {scope : Scope} {service : Service} {messages : Array ByteArray}
+  {payload : ByteArray} {status : Grpc.Status} {a b : World}
+  {decode : Array Field → Except String α} {operation : Identity → α → IO β}
+  {encode : ByteArray → β → IO ByteArray}
+
+private theorem successful
+    (ran : oneRequest (handle scope decode operation encode) messages a = .ok (payload, status) b)
+    (good : status.code = .ok) :
+    ∃ input id command result mid, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
+      decodeRequest decode input = .ok (id, command) ∧
+      Invoked scope operation id command result a mid ∧
+      encode (echo input) result mid = .ok payload b := by
+  obtain ⟨input, rfl, ok⟩ := oneRequest_ok ran good
+  unfold handle at ok
+  split at ok
+  · cases ok; cases good
+  rename_i fits
+  cases decoded : decodeRequest decode input with
+  | error => rw [decoded] at ok; cases ok; cases good
+  | ok pair =>
+    obtain ⟨id, command⟩ := pair
+    rw [decoded] at ok
+    dsimp only at ok
+    split at ok
+    case isFalse => cases ok; cases good
+    rename_i same
+    obtain ⟨out, _, raw, rest⟩ := Hydra.EST.bind_ok.mp ok
+    let action := operation id command >>= encode (echo input)
+    change EST.Out.ok (action.toBaseIO a).val (action.toBaseIO a).state = _ at raw
+    cases seen : action a with
+    | error => simp [EIO.toBaseIO, seen] at raw; cases raw.1; cases rest; cases good
+    | ok =>
+      simp [EIO.toBaseIO, seen] at raw
+      cases raw.1
+      cases raw.2
+      cases rest
+      obtain ⟨result, mid, invoked, encoded⟩ := Hydra.EST.bind_ok.mp seen
+      exact ⟨input, id, command, result, mid, rfl, Nat.le_of_not_gt fits, decoded,
+        ⟨eq_of_beq same, invoked⟩, encoded⟩
+
+private theorem submit_route :
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages payload status a b ↔
+      oneRequest (handle scope submission service.submit encodeReceipt) messages a =
+        .ok (payload, status) b := by
+  have found : findHandler (register scope service) "/hydra.adhoc.v1.BuildIngress/Submit" =
+      some (.clientStream (oneRequest (handle scope submission service.submit encodeReceipt))) := rfl
+  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+
+private theorem observe_route :
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages payload status a b ↔
+      oneRequest (handle scope query service.observe observation) messages a =
+        .ok (payload, status) b := by
+  have found : findHandler (register scope service) "/hydra.adhoc.v1.BuildIngress/Observe" =
+      some (.clientStream (oneRequest (handle scope query service.observe observation))) := rfl
+  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+
+/-- The echo is the original request including optional field presence,
+even for a refusal. A receipt does not report execution or delivery. -/
+theorem submit_ok
+    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages payload status a b)
+    (good : status.code = .ok) :
+    ∃ input id build result, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
+      decodeRequest submission input = .ok (id, build) ∧
+      Invoked scope service.submit id build result a b ∧ payload = receipt (echo input) result := by
+  obtain ⟨input, id, build, result, _, single, fits, parsed, called, encoded⟩ :=
+    successful (submit_route.mp ran) good
+  cases encoded
+  exact ⟨input, id, build, result, single, fits, parsed, called, rfl⟩
+
+/-- The application read and encoding are separate effects. This states
+the exact encoder action. Lossless decoding requires a supported local build. -/
+theorem observe_ok
+    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" messages payload status a b)
+    (good : status.code = .ok) :
+    ∃ input id expected result mid, messages = #[input] ∧ input.size ≤ maxRequestBytes ∧
+      decodeRequest query input = .ok (id, expected) ∧
+      Invoked scope service.observe id expected result a mid ∧
+      observation (echo input) result mid = .ok payload b :=
+  successful (observe_route.mp ran) good
+
+private theorem unavailable {input : ByteArray} {id : Identity} {command : α} {e : IO.Error}
+    (fits : input.size ≤ maxRequestBytes)
+    (parsed : decodeRequest decode input = .ok (id, command)) (same : id.toScope = scope)
+    (failed : (operation id command >>= encode (echo input)) a = .error e b) :
+    oneRequest (handle scope decode operation encode) #[input] a =
+      .ok (ByteArray.empty, .unavailable "build ingress operation unconfirmed") b := by
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handle
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), parsed, same, beq_self_eq_true, ite_true]
+  refine Hydra.EST.bind_ok.mpr ⟨.error e, b, ?_, rfl⟩
+  change BaseIO.toEIO (ε := IO.Error) (operation id command >>= encode (echo input)).toBaseIO a = _
+  unfold BaseIO.toEIO EIO.toBaseIO
+  rw [failed]
+
+/-- A failed authoritative read cannot return an absence marker. -/
+theorem observe_failed {input : ByteArray} {id : Identity} {expected : Option Key} {e : IO.Error}
+    (fits : input.size ≤ maxRequestBytes)
+    (parsed : decodeRequest query input = .ok (id, expected)) (same : id.toScope = scope)
+    (failed : service.observe id expected a = .error e b) :
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] ByteArray.empty
+      (.unavailable "build ingress operation unconfirmed") a b :=
+  observe_route.mpr (unavailable fits parsed same (Hydra.EST.bind_error.mpr (.inl failed)))
+
+/-- An exception leaves registration unconfirmed, even after possible effects. -/
+theorem submit_failed {input : ByteArray} {id : Identity} {build : Build} {e : IO.Error}
+    (fits : input.size ≤ maxRequestBytes)
+    (parsed : decodeRequest submission input = .ok (id, build)) (same : id.toScope = scope)
+    (failed : service.submit id build a = .error e b) :
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] ByteArray.empty
+      (.unavailable "build ingress operation unconfirmed") a b :=
+  submit_route.mpr (unavailable fits parsed same (Hydra.EST.bind_error.mpr (.inl failed)))
+
+end Hydra.Controller.BuildIngress.Native
+
+open Hydra.Controller.BuildIngress.Native
 
 private def usage := "usage: hydra-build-ingress CONFIG 127.0.0.1:PORT"
 

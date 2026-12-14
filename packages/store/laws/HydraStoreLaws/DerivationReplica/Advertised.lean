@@ -48,15 +48,16 @@ public theorem stage_trace
   · cases ok
 
 /-- The two metadata reads enclosing the verification command agree.
-The command takes all addresses from the first read on standard input. -/
+The command takes all addresses in the agreed table on standard input. -/
 public def Observed (nix : System.FilePath) (endpoint : Endpoint) (path : String)
     (table : Table) (flags : Array String) (s t : Token) : Prop :=
-  ∃ a b stdout after,
-    readCapture nix endpoint.client endpoint.scope #[path] s = .ok table a ∧
+  ∃ a b stdout before after,
+    readCapture nix endpoint.client endpoint.scope #[path] s = .ok before a ∧
+    sameObservation before table = true ∧
     invoke nix endpoint.client flags
       (some (String.intercalate "\n" (table.toList.map Prod.fst) ++ "\n")) a = .ok stdout b ∧
     readPaths nix endpoint.client endpoint.scope #[path] b = .ok after t ∧
-    sameMetadata table after = true
+    sameObservation table after = true
 
 private theorem advertised {root : Artifact} {table : Table} {path : String}
     (ok : advertiseAt nix source.client source.scope path s = .ok (root, table) t) :
@@ -76,7 +77,7 @@ private theorem advertised {root : Artifact} {table : Table} {path : String}
       unfold verifyTrust at verified
       obtain ⟨out, _, ran, done⟩ := EST.bind_ok.mp verified
       cases done
-      exact ⟨found, a, b, out, after, read, ran, second, by assumption⟩
+      exact ⟨found, a, b, out, table, after, read, sameObservation_self _, ran, second, by assumption⟩
     · cases rest
 
 private theorem captured {root : Artifact} {table : Table} {result : PublicationEvidence.Receipt}
@@ -86,12 +87,13 @@ private theorem captured {root : Artifact} {table : Table} {result : Publication
   unfold capture at ok
   obtain ⟨before, a, read, rest⟩ := EST.bind_ok.mp ok
   split at rest
-  · unfold verifyCaptured at rest
+  · rename_i agrees
+    unfold verifyCaptured at rest
     split at rest
     · obtain ⟨out, b, ran, rest⟩ := EST.bind_ok.mp rest
       obtain ⟨after, c, second, ret⟩ := EST.bind_ok.mp rest
       split at ret <;> cases ret
-      exact ⟨rfl, a, b, out, after, by simpa using read, ran, by simpa using second, by assumption⟩
+      exact ⟨rfl, a, b, out, before, after, by simpa using read, agrees, ran, by simpa using second, by assumption⟩
     · cases rest
   · cases rest
 

@@ -255,19 +255,19 @@ private def Config.streamingShard (config : Config StartFailure) (route : Route 
     originStore := route.worker.originStore
     profile := route.worker.profile
     calls := {
-      start := fun request binding => do
+      openJournal := fun request binding => do
         let some calls ← config.connect route.identity | throw (IO.userError "assigned Iets service is unavailable")
         if calls.maxPageReports.any (· < config.pageReports) then
           throw (IO.userError "Iets page budget exceeds the assigned worker's limit")
         opened.set (some calls)
-        calls.start request binding
+        calls.openJournal request binding
       reader := ⟨fun attempt offset limit => do
-        let some calls ← opened.get | throw (IO.userError "Iets report reader has no confirmed start")
+        let some calls ← opened.get | throw (IO.userError "Iets report reader has not been opened")
         calls.reader.readPage attempt offset limit⟩
     }
   }
 
-/-- Stream the assigned portion of the current frontier. Each worker starts
+/-- Stream the assigned portion of the current frontier. Each worker opens its journal
 and reads inside its own bounded reader task. A fresh positive must still win
 the epoch check at acceptance. Replacement can leave an earlier producer
 running, so admission and supervision remain caller responsibilities. -/

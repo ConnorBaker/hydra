@@ -66,6 +66,11 @@ public structure Snapshot where
   localReply : Option (Except Unit Evidence)
   deriving DecidableEq, Repr
 
+/-- A held or pending cache has no local action result, even if another
+cache has launched this dispatch. Retirement can preserve a prior result. -/
+@[expose] public def Snapshot.replyFitsPhase (snapshot : Snapshot) : Bool :=
+  snapshot.localReply.isNone || (snapshot.phase != .held && snapshot.phase != .pending)
+
 /-- The worker's observation of a guarded completion request. -/
 public inductive CompletionReply where
   /-- There is no recognized exact binding. -/

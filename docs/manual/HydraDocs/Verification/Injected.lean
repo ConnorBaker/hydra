@@ -98,6 +98,7 @@ This Linux check runs the same `NativeWorkerGateway.py --published` case as `lea
 1. Withhold the worker reply after SQLite records success. Kill gateway and stop worker. Require absence of publication row, managed root and receiving file.
 2. Before producer release, the replacement gateway must show success and retained path while run and evaluation remain pending. Compare NAR hashes, sizes and references for both paths across stores. Read received output and referenced input.
 3. After seal, trigger replay recovers the original run with one producer invocation, success receipt and build invocation each. Deleting source output preserves publication. Removing the destination root and reopening hides the path while success and readable bytes persist. Direct execution leaves descendant shutdown unverified.
+4. Submit a third run that reports the same output and bytes as the first. Compare each run’s registration, grant, execution and independent retention record. After a cold restart, replay of the first token preserves its original run and the third stays latest. The first run hides the path after losing its own root, while the third still shows the same path under its own retention. Crossing their epoch and run identifiers returns no run.
 
 # Change retention authorities and routes
 
@@ -143,6 +144,8 @@ In `NotificationInbox.lean`, two {bpref "notification-subscriber-recovery"}[subs
 :::
 
 Two independent {bpref "notification-publisher-identity"}[publishers] use local event 5 with separate sender journals and one shared inbox. For each publisher, interrupt the acknowledgement write and retry without wake-ups. Both record receipts for one inbox admission. Pairing the publishing authority with its local event gives two admissions.
+
+Two independent sender and subscriber histories run the same build decisions. Polling alone and reordered duplicate hints give different admission orders. In each history lose one delivery reply after admission and one acknowledgement reply after commitment. On reopening, both have the same exact pending decision and durable receipts. Reconcile the pending decision and admit a fresh invocation without hints. This compares retained inbox admissions and leaves later subscriber effects to their own contract.
 
 Capability checks reject incomplete generated selections and preserve checked selection across failed destination observation. Publication proof fixtures reject incompatible provenance and mixed destination snapshots.
 

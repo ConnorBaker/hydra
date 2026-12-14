@@ -27,6 +27,20 @@ private def pureCheck : IO Unit := do
   require (checkClosure changedDependency #[root] && !sameMetadata closure changedDependency)
     "an exact closure distinguishes different artifacts at the same dependency path"
 
+  let refs := fun edges => closure.insert root.path ⟨root.narHash, root.narSize, edges⟩
+  let both := refs #[mid.path, leaf.path]
+  let reordered := refs #[leaf.path, mid.path, leaf.path]
+  require (sameObservation both reordered && !sameMetadata both reordered)
+    "reference order and repetition affect the representation only"
+  require (!sameObservation both closure && !sameObservation closure both)
+    "adding or removing a direct edge matters even if the transitive closure stays the same"
+  require (!sameObservation closure changedDependency &&
+      !sameObservation closure (closure.insert leaf.path ⟨leaf.narHash, leaf.narSize + 1, #[]⟩))
+    "every dependency's NAR hash and size must match"
+  let extra := closure.insert "/store/unused" ⟨leaf.narHash, leaf.narSize, #[]⟩
+  require (!sameObservation extra closure && !sameObservation closure extra)
+    "every registration must be present at the same address"
+
 private def liveCheck (nix nixStore path metadata : String) : IO Unit := do
   let scope : Scope := ⟨"daemon-test", "publication-fixture", "/nix/store"⟩
   let observed ← IO.ofExcept (readMetadata scope.storeDir (← IO.FS.readFile metadata))

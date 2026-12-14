@@ -284,3 +284,38 @@ with subtest("Lose the worker daemon while its independent build unit stays char
 
 with subtest("Complete one selection with its evaluator open and then close that evaluation"):
     settled = settle(finished)
+
+
+def check_fresh_report(run, binding, *, terminal):
+    producer = json.loads(bytes.fromhex(run["binding"][2:]))["producer"]
+    assert producer["profile"] == live["evaluator"]["key"] and producer["authority"] == AUTHORITY
+    assert bytes(producer["operation"]).hex() != live["early"][3]["operation"]
+    source = b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + bytes(producer["journalSource"])
+    statement = f"""
+        SELECT hex(a.source) AS source, CAST(a.outcome AS TEXT) AS outcome, CAST(r.report AS TEXT) AS report
+        FROM hydra_eval_attempts a JOIN hydra_eval_reports r USING (invocation, number)
+        WHERE invocation='{run["invocation"]}' AND number='{binding["attempt"]}'
+          AND ordinal='{int(binding["ordinal"])}'
+    """
+    (row,) = json.loads(kube4.succeed(join([
+        settings["sqlite"], "-readonly", "-json", "-cmd", ".timeout 5000", settings["evaluatorJournal"], statement,
+    ])))
+    assert bytes.fromhex(row["source"]) == source
+    assert row["outcome"] == ('"completed"' if terminal else None)
+    report = json.loads(row["report"])
+    assert report["attrPath"] == live["output"]
+    assert json.loads(bytes.fromhex(binding["evidence"][2:])) == {
+        "derivationPath": report["drvPath"], "outputs": [["out", report["outputs"]["out"]]],
+    }
+
+
+def replay_admission(browser, token, invocation):
+    # A redirect alone cannot distinguish a fresh admission from a replay.
+    browser.submit(token, replay=True)
+    page = kube4.succeed(join(browser.curl + [
+        "--cookie", "", "--location", "--max-redirs", "1", "--header", "Accept: text/html",
+        "--retry", "3", "--retry-max-time", "30",
+        "--header", f"Origin: {browser.origin}", "--referer", browser.url,
+        "--data-urlencode", f"triggerId={token}", browser.action,
+    ]))
+    assert f"This request was already registered as run {invocation}." in page, page

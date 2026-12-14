@@ -198,22 +198,29 @@ def Producer.observeTerminal (producer : Producer) : IO Bool := do
 it eligible for reconciliation. A verified terminal binding allows report
 replay without another Start RPC, including while an exact hold remains
 charged awaiting physical evidence. -/
-def Producer.start (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Admission) := do
+def Producer.openJournal (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Opening) := do
   let store := producer.store
   let call := producer.call
   store.reserve call.key
   match ← store.grant call.key call.operation call.request with
   | .reservationRefused => throw (IO.userError "Waiting for an evaluator slot")
   | .grant (.recorded (.granted _)) =>
-    if ← producer.observeTerminal then return .ok .existing
+    if ← producer.observeTerminal then return .ok .observed
     match ← begin store producer.endpoint call with
-    | .ok started => return .ok started
+    | .ok started => return .ok (.admission started)
     | .error (.start cause) => return .error cause
     | .error .notDispatched =>
       unless ← producer.observeTerminal do
         throw (IO.userError "The evaluator grant has no eligible dispatch or terminal observation")
-      return .ok .existing
+      return .ok .observed
     | .error _ => throw (IO.userError "No matching admission of the reserved evaluation was confirmed")
   | _ => throw (IO.userError "The evaluator slot belongs to a different retained operation")
+
+/-- The single-evaluator session needs only permission to read an existing
+journal. Shard observers keep the distinction via `openJournal`. -/
+def Producer.start (producer : Producer) : IO (Except Grpc.Start.Error Profiles.Admission) := do
+  return (← producer.openJournal).map fun
+    | .admission answer => answer
+    | .observed => .existing
 
 end Hydra.Web.Jobsets.EvaluationAdmission

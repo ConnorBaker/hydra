@@ -37,9 +37,9 @@ public structure Input where
   /-- Opt into the mixed collector and bound its physical journal rows. -/
   inventoryRowLimit : Option Nat := none
 
-/-- The bound start and journal operations of one trusted evaluator authority. -/
+/-- Opening and reading the bound journal of one trusted evaluator authority. -/
 public structure Calls (StartFailure : Type) where
-  start : Profiles.Request → ByteArray → IO (Except StartFailure Profiles.Admission)
+  openJournal : Profiles.Request → ByteArray → IO (Except StartFailure Profiles.Opening)
   reader : Reader ByteArray ByteArray ByteArray
   maxPageReports : Option Nat := none
 
@@ -148,10 +148,10 @@ public def readerFor (input : Input) {geometry : Geometry} (chunk : Fin geometry
       return .report report original)
       (fun attempt source bytes => (·.outcome) <$> IetsJournal.decodeObservedTerminal attempt source bytes) id
 
-/-- A failure to observe an exact chunk start or collect its pages. -/
+/-- A failure to open an exact chunk journal or collect its pages. -/
 public inductive Failure (StartFailure : Type) where
-  | start (cause : StartFailure)
-  | startIO (cause : IO.Error)
+  | opening (cause : StartFailure)
+  | openingIO (cause : IO.Error)
   | read (cause : Remote.Error)
   | readIO (cause : IO.Error)
   | misplacedReport (ordinal owner : Nat)
@@ -162,9 +162,16 @@ public inductive Failure (StartFailure : Type) where
 validated page return. On retry the caller may receive the same event again. -/
 public structure Observation (StartFailure : Type) where
   origin : Attribution
-  started : Option Profiles.Admission
+  opened : Option Profiles.Opening
   cursor : Cursor
   outcome : Except (Failure StartFailure) IetsJournal.TerminalOutcome
+
+/-- Only a confirmed Start supplies an admission. A successful read-only
+opening remains visible separately in `opened`. -/
+public def Observation.started (observation : Observation StartFailure) : Option Profiles.Admission :=
+  match observation.opened with
+  | some (.admission answer) => some answer
+  | _ => none
 
 /-- The individual observations for the validated inventory. -/
 public structure Result (StartFailure : Type) where
@@ -308,12 +315,12 @@ private def observe (input : Input) {geometry : Geometry} (shard : Shard geometr
   if cancelled then return ⟨origin, none, cursor, .error (.read .cancelled)⟩
   let profileBinding := (profileFor input geometry shard.chunk shard.profile shard.authority
     shard.originStore).binding input.executable
-  let started ← match ← (shard.calls.start ⟨shard.attempt, shard.profile⟩ profileBinding).toBaseIO with
-    | .error cause => return ⟨origin, none, cursor, .error (.startIO cause)⟩
-    | .ok (.error cause) => return ⟨origin, none, cursor, .error (.start cause)⟩
-    | .ok (.ok started) => pure started
+  let opened ← match ← (shard.calls.openJournal ⟨shard.attempt, shard.profile⟩ profileBinding).toBaseIO with
+    | .error cause => return ⟨origin, none, cursor, .error (.openingIO cause)⟩
+    | .ok (.error cause) => return ⟨origin, none, cursor, .error (.opening cause)⟩
+    | .ok (.ok opened) => pure opened
   let (last, outcome) ← consume input shard origin cursor limit polling emit
-  return ⟨origin, some started, last, outcome⟩
+  return ⟨origin, some opened, last, outcome⟩
 
 /-- Observe a checked inventory of already-authorized chunks. At most
 the configured number of shard readers run concurrently per call. This limit
@@ -323,7 +330,7 @@ The caller can also supply a shared cancellation flag. In-flight calls and waits
 use their own deadlines. Polling cancellation leaves remote producers under
 their original authority. Callbacks can run concurrently, with order preserved
 within each shard. Failed shards leave other readers running and return individual
-observations in inventory order. Retry the same starts and replay the prefix
+observations in inventory order. Reopen the same journals and replay the prefix
 with the same event identities after a lost reply or consumer restart. -/
 private def runInventory (input : Input) (geometry : Geometry) (shards : Array (Shard geometry StartFailure))
     (maxConcurrent limit : Nat) (polling : Remote.Polling) (emit : Event → IO Unit) (requireComplete : Bool) :

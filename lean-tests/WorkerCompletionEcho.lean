@@ -81,6 +81,37 @@ private def checkStatus (scope : String) (code : UInt32) (expected : Reply) : IO
   reject scope (bytes.extract 0 offset ++ ByteArray.mk #[code.toUInt8 + 128,128,128,128,128,128,128,128,128,2]
     ++ bytes.extract (offset + 1) bytes.size)
 
+-- A local result can outlive quiescence and settlement. An earlier phase
+-- can still be observed without one, including after another cache starts.
+private def checkSnapshots : IO Unit := do
+  let phases : Array Hydra.WorkerExecution.Phase :=
+    #[.held, .pending, .active, .stopping, .quiescent, .settled]
+  let results : Array (Option (Except Unit Evidence)) :=
+    #[none, some (.error ()), some (.ok output)]
+  for phase in phases, code in [1:7] do
+    for reply in results, status in [:3] do
+      let route := client "" fun bytes => do
+        let wire ← echo bytes 6
+        return { wire with
+          phase := code.toUInt32, local_result := status.toUInt32,
+          evidence := if status == 2 then Hydra.Agent.Grpc.encodeEvidence output else .empty }.encode
+      let answer ← route.send handle .observe
+      if code ≤ 2 && reply.isSome then
+        let .error (.unobserved _) := answer
+          | throw (IO.userError "accepted a local result before launch")
+      else
+        let .ok (.observation (some actual)) := answer
+          | throw (IO.userError "rejected a valid worker snapshot")
+        unless actual == ⟨phase, reply⟩ do throw (IO.userError "changed worker snapshot")
+  for command in ([.revoke, .confirmQuiescence, .observe] : List Hydra.Agent.Control.Command) do
+    let route := client "" fun bytes => do
+      let wire ← echo bytes (if command == Hydra.Protocol.WorkerControl.Command.observe then 7 else 6)
+      return { wire with
+        phase := if command == Hydra.Protocol.WorkerControl.Command.observe then 0 else 3,
+        local_result := 2, evidence := Hydra.Agent.Grpc.encodeEvidence output }.encode
+    let .error (.unobserved _) ← route.send handle command
+      | throw (IO.userError "accepted a result outside a found observation")
+
 private def checkLimit : IO Unit := do
   let large := { handle with dispatch.descriptor := String.ofList (List.replicate 16384 'x') }
   let path := String.ofList (List.replicate 16000 'y')
@@ -343,6 +374,7 @@ def main : IO Unit := do
   checkRecorder
   checkActivities
   checkFields
+  checkSnapshots
   checkEnvelope
   checkSingleReply
   checkFragmentedCompletion

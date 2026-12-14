@@ -87,6 +87,7 @@ def probe (q : Query) (scope : String) (h : DispatchHandle) (transport : ScopedT
     IO (Option (Result q)) := do
   match ← (transport.send scope h .observe).toIO with
   | .ok (.observation (some snap)) =>
+    unless snap.replyFitsPhase do return none
     match snap.localReply with
     | some (.ok ev) =>
       if accepted : agrees q h ev = true then return some ⟨h, ev, accepted, none, false⟩
@@ -188,17 +189,20 @@ theorem Result.withActivities_preserves {q : Query} {r displayed : Result q}
     · exact ⟨rfl, .inl rfl⟩
     · exact ⟨rfl, .inr rfl⟩
 
-/-- A positive result from the live probe came from a successful unary
-observation of exactly the supplied dispatch, under its original scope. -/
-theorem observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
-    {call : String → String → ByteArray → IO _root_.Grpc.CallResult} {s t : Token}
-    (got : probe q scope h (ScopedTransport.viaGrpc call) s = .ok (some r) t) :
+/-- Even with a caller-supplied transport, a live result requires a
+snapshot past the held and pending phases. It can be historical. -/
+theorem probe_observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
+    {transport : ScopedTransport} {s t : Token}
+    (got : probe q scope h transport s = .ok (some r) t) :
     r.handle = h ∧ ∃ snap,
-      Agent.Grpc.callVia call ⟨h, .observe⟩ scope s = .ok (.ok (.observation (some snap))) t ∧
-      snap.localReply = some (.ok r.evidence) := by
+      (transport.send scope h .observe).toIO s = .ok (.ok (.observation (some snap))) t ∧
+      snap.localReply = some (.ok r.evidence) ∧ snap.phase ≠ .held ∧ snap.phase ≠ .pending := by
   unfold probe at got
   obtain ⟨reply, u, sent, done⟩ := Hydra.EST.bind_ok.mp got
   rcases reply with _ | (_ | _ | (_ | snap) | _ | _ | _) <;> try cases done
+  simp only at done
+  split at done <;> [skip; cases done]
+  rename_i valid
   cases positive : snap.localReply with
   | none => simp only [positive] at done; cases done
   | some value =>
@@ -208,7 +212,19 @@ theorem observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q
       simp only [positive] at done
       split at done
       · cases done
-        exact ⟨rfl, snap, GrpcObservation.via_observation sent, positive⟩
+        refine ⟨rfl, snap, sent, positive, ?_⟩
+        simpa [Snapshot.replyFitsPhase, positive] using valid
       · cases done
+
+/-- A positive result from the live probe came from a successful unary
+observation of exactly the supplied dispatch, under its original scope. -/
+theorem observed {q : Query} {scope : String} {h : DispatchHandle} {r : Result q}
+    {call : String → String → ByteArray → IO _root_.Grpc.CallResult} {s t : Token}
+    (got : probe q scope h (ScopedTransport.viaGrpc call) s = .ok (some r) t) :
+    r.handle = h ∧ ∃ snap,
+      Agent.Grpc.callVia call ⟨h, .observe⟩ scope s = .ok (.ok (.observation (some snap))) t ∧
+      snap.localReply = some (.ok r.evidence) := by
+  obtain ⟨same, snap, sent, reply, _⟩ := probe_observed got
+  exact ⟨same, snap, GrpcObservation.via_observation sent, reply⟩
 
 end Hydra.Web.Jobsets.NamedResult

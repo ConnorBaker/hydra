@@ -73,4 +73,12 @@ public structure Service where
   submit : Identity → Build → IO Result
   observe : Identity → Option Key → IO Observation
 
+/-- One successful application invocation in the configured scope. The
+worlds delimit the operation itself, before any reply encoding. Matching
+the scope does not establish the caller's authorization. -/
+public def Invoked {Command Reply : Type} (scope : Scope)
+    (operation : Identity → Command → IO Reply) (id : Identity) (command : Command)
+    (result : Reply) (before after : ST.Internal.Void IO.RealWorld) : Prop :=
+  id.toScope = scope ∧ operation id command before = .ok result after
+
 end Hydra.Controller.BuildIngress

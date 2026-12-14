@@ -25,7 +25,7 @@ theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlanner.Geo
     (paired : Delivered i q endpoint s t) (codec : q.Codec) (faithful : i.Faithful q prior) :
     let calls := Calls.attributed (.grpc origin.authority claimant endpoint) q.operation
     let initial : Cursor := Remote.Cursor.initial origin.attempt origin.binding
-    calls.start q.request q.binding s = .ok (.ok a) t →
+    calls.openJournal q.request q.binding s = .ok (.ok (.admission a)) t →
     Remote.poll (readerFor input chunk origin calls.reader) initial limit u = .ok (.ok progress) v →
     Exchange i q prior (Hydra.Evaluation.Prelaunch.begin prior q.source).2 (.accepted (admission a)) ∧
       ∃ page, (readerFor input chunk origin (Grpc.reader endpoint)).readPage q.request.attempt 0 limit u =
@@ -35,7 +35,9 @@ theorem Calls.attributed_first_page (input : Input) {geometry : ShardPlanner.Geo
             (Remote.Poll.phase progress.cursor), reply.response = some (.page page) := by
   intro calls initial start poll
   simp only [calls, RemoteEvaluationWork.Endpoint.grpc, ordinary, Bool.false_eq_true, ↓reduceIte] at start poll
-  have accepted := Grpc.Start.Legacy.accepted start paired codec faithful
+  obtain ⟨reply, _, sent, returned⟩ := EST.bind_ok.mp start
+  cases reply <;> cases returned
+  have accepted := Grpc.Start.Legacy.accepted sent paired codec faithful
   obtain ⟨_, page, read, valid, rows, _⟩ := Remote.Poll.observed (by rfl) poll
   obtain ⟨_, other, seen, reply⟩ := Remote.Poll.response (by rfl) poll
   rw [read] at seen

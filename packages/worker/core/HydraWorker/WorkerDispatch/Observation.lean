@@ -73,12 +73,16 @@ private theorem bound {b} (h : Succeeds (client.bind grant) b s t) :
   exact call_ok call
 
 private theorem read {snap} (h : Succeeds (client.observe grant) snap s t) :
-    Sent client grant.handle .observe (.observation snap) s t := by
+    Sent client grant.handle .observe (.observation snap) s t ∧
+      snap.all Snapshot.replyFitsPhase = true := by
   unfold Client.observe at h
   obtain ⟨r, u, call, ret⟩ := bind_ok h
   cases r <;> try exact (throw_not ret).elim
-  obtain ⟨rfl, rfl⟩ := pure_ok ret
-  exact call_ok call
+  simp only at ret
+  split at ret
+  · obtain ⟨rfl, rfl⟩ := pure_ok ret
+    exact ⟨call_ok call, by assumption⟩
+  · exact (throw_not ret).elim
 
 /-- Direct calls from the final snapshot to the returned progress. Only an
 accepted local success triggers the exact completion request. The policy
@@ -145,12 +149,10 @@ pending first snapshot causes a start, followed by a fresh observation. -/
       Sent client handle .observe (.observation (some first)) s u ∧
       Sent client handle .start (.start result) u t
 
-/-- A positive snapshot recovers the checked replies to the actual calls
-in this invocation. The prefix and proposal use the same handle and share
-the observation's IO boundaries, even if it followed a declined start. -/
-public theorem advance_observed
+private theorem advance_checked
     (h : client.advance grant accept s =
       .ok (.ok (.observed (some snapshot) started completion)) t) :
+    snapshot.replyFitsPhase = true ∧
     ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
       BeforeObservation client grant.handle snapshot started b u ∧
       Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
@@ -175,11 +177,32 @@ public theorem advance_observed
     | none => contradiction
     | some first =>
       simp at pending
-      exact ⟨_, _, _, bound initiated, ⟨_, _, pending, read initial, call_ok start⟩,
-        read fresh, proposal⟩
+      exact ⟨(read fresh).2, _, _, _, bound initiated, ⟨_, _, pending, (read initial).1, call_ok start⟩,
+        (read fresh).1, proposal⟩
   · rename_i ordinary
     obtain ⟨rfl, rfl, proposal⟩ := proposal_ok afterRead
     simp at ordinary
-    exact ⟨_, _, _, bound initiated, ⟨ordinary, rfl⟩, read initial, proposal⟩
+    exact ⟨(read initial).2, _, _, _, bound initiated, ⟨ordinary, rfl⟩, (read initial).1, proposal⟩
+
+/-- Even a custom adapter cannot return a local result through advance
+at a phase preceding launch. No continuity between distinct caches is needed. -/
+public theorem advance_local_reply
+    (h : client.advance grant accept s =
+      .ok (.ok (.observed (some snapshot) started completion)) t)
+    (reported : snapshot.localReply = some result) :
+    snapshot.phase ≠ .held ∧ snapshot.phase ≠ .pending := by
+  simpa [Snapshot.replyFitsPhase, reported] using (advance_checked h).1
+
+/-- A positive snapshot recovers the checked replies to the actual calls
+in this invocation. The prefix and proposal use the same handle and share
+the observation's IO boundaries, even if it followed a declined start. -/
+public theorem advance_observed
+    (h : client.advance grant accept s =
+      .ok (.ok (.observed (some snapshot) started completion)) t) :
+    ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
+      BeforeObservation client grant.handle snapshot started b u ∧
+      Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
+      Proposal client grant.handle accept snapshot completion v t := by
+  exact (advance_checked h).2
 
 end Hydra.Controller.WorkerDispatch

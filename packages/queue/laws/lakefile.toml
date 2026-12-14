@@ -22,6 +22,10 @@ name = "hydra-lib-completion"
 path = "../../completion/storage"
 
 [[require]]
+name = "hydra-lib-completion-api"
+path = "../../completion/api"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
 

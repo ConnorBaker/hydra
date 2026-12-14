@@ -407,7 +407,11 @@ Submit and Observe have independent request and reply sessions. After one interr
 After a cut, a registered observation recovers the receipt for the saved submission exactly when the echoed query and original scoped identity agree, the optional expected key agrees, and replaying the full saved build against the returned binding gives that key. A reply with the same identity and key can pass the Observe checks while dropping a requested output path. Recovering the original receipt requires that path in the returned build.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered")
+Pair the decoded answer with the service invocation in the configured scope. A successful Submit establishes the correlated answer. A successful SQLite Observe also establishes agreement with any expected key for a registered reply. Absence and key mismatch remain distinct. The native handlers have separate proofs of their registered method, scoped invocation and encoder result.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
 :::
 

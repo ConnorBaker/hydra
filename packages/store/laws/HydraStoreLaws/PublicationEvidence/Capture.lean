@@ -66,16 +66,17 @@ private theorem first_read {table : Table}
 
 /-- One capture ties the caller's full selection to both recursive reads.
 Between the reads a single verification command received every address in the
-first table on stdin and returned exit code zero.
-Comparisons are of parsed rows, including reference order. They do not
+receipt on stdin and returned exit code zero. Both reads agree with the
+receipt on every address, NAR hash, size and reference set. They do not
 imply a stable store between calls or a common instant of availability. -/
 public theorem capture_calls (h : capture nix client scope roots expected s = .ok receipt t) :
     receipt.scope = scope ∧ receipt.selector = client.store ∧ receipt.roots = roots ∧
     (∀ table ∈ expected, receipt.table.toList = table.toList) ∧
-    ∃ u v stdout after, Query nix client scope roots receipt.table s u ∧
+    ∃ u v stdout before after, Query nix client scope roots before s u ∧
+      sameObservation before receipt.table = true ∧
       Command nix client #["store", "verify", "--stdin"]
         (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-      Query nix client scope roots after v t ∧ receipt.table.toList = after.toList := by
+      Query nix client scope roots after v t ∧ sameObservation receipt.table after = true := by
   unfold capture at h
   obtain ⟨before, _, first, next⟩ := EST.bind_ok.mp h
   split at next
@@ -90,11 +91,14 @@ public theorem capture_calls (h : capture nix client scope roots expected s = .o
   case isFalse => cases out
   rename_i matched
   cases out
-  refine ⟨rfl, rfl, rfl, ?_, _, _, _, after, first_read first, command_returned verify,
-    query_returned last, of_decide_eq_true matched⟩
-  intro table mem
-  cases mem
-  exact of_decide_eq_true matchExpected
+  refine ⟨rfl, rfl, rfl, ?_, _, _, _, before, after, first_read first, ?_, command_returned verify,
+    query_returned last, matched⟩
+  · intro table mem
+    cases mem
+    rfl
+  · cases expected with
+    | none => exact sameObservation_self _
+    | some table => exact matchExpected
 
 /-- Capture preserves the scope, selector and full requested array,
 including the order and multiplicity of its roots. -/

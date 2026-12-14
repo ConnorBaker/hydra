@@ -113,6 +113,7 @@ tag := "check-split-evaluators"
 * Finish one jobset. Sync disk and power off the other builder after output verification but before descendant join. The builder hosts a standby, so readiness may lapse. The first agreement of current and target primary, Lease and sole ready endpoint must identify the original primary pod and node.
 * During worker loss the other jobset’s success must reappear by the test deadline. A fresh gateway may initially return pending during report checks. The affected evaluation seals while its run stays pending without a reported path. This status check reads the latest run, even when replay recovers an older ID.
 * Verify the new boot ID. Restore PostgreSQL settings and restart on retained disk. Replace the frontend and replay. Worker `OBSERVE` returns `ACTIVE` for the dispatch without result. Receipt, citation, claim, slot and single launch survive without join. Execution remains uncertain. Process survival, resumption, reclamation and disk loss are outside coverage.
+* Submit a fresh trigger for the same jobset through the original browser route. Check the new registration against the evaluator’s report before and after the journal seals. The new request waits without a grant or output path while the original claim holds the only slot. Replay each token and check that the browser names its original run, the new run stays latest and the ledger still records one launch.
 
 ## Retry through concurrent gateways
 %%%

@@ -241,7 +241,9 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
         | 1 => pure (some (.error ()))
         | 2 => (some ∘ Except.ok) <$> decodeEvidence wire.evidence
         | _ => throw "unknown worker local result"
-      return .observation (some ⟨phase, localReply⟩)
+      let snapshot : Snapshot := ⟨phase, localReply⟩
+      unless snapshot.replyFitsPhase do throw "worker result precedes launch"
+      return .observation (some snapshot)
     | .revoke | .confirmQuiescence =>
       unless wire.local_result == 0 && wire.evidence.isEmpty do throw "unexpected worker local result"
       return .phase (some phase)

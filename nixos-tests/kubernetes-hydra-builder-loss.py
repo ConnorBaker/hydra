@@ -47,9 +47,9 @@ def admission_evidence():
     return decision, host.succeed(f"cat {state}/worker.json")
 
 
-def check_pending_build():
+def check_pending_build(invocation):
     run = live["browser"].latest()
-    assert run["id"] == receipt["invocation"] and run["status"] == "pending", run
+    assert run["id"] == invocation and run["status"] == "pending", run
     assert run["evaluation"]["status"] == "succeeded", run
     (build,) = run["builds"]
     assert build["status"] in ("pending", "running") and build.get("outputPath") is None, run
@@ -88,10 +88,10 @@ with subtest("Finish evaluation on the survivor without accepting the lost build
     live["browser"].wait_for_evaluation(receipt["invocation"])
     closed = check_evaluator_journal(kube4, seeded["profiles"], live["name"], terminal=True)
     assert all(closed[key] == attempt[key] for key in ("invocation", "number", "operation", "binding"))
-    check_pending_build()
+    check_pending_build(receipt["invocation"])
     replay(live)
     check_unsettled()
-    check_pending_build()
+    check_pending_build(receipt["invocation"])
 
 with subtest("Restart the same worker authority and retain its unresolved charge"):
     host.start()
@@ -115,7 +115,56 @@ with subtest("Restart the same worker authority and retain its unresolved charge
     postgres_eventually(lambda: postgres_quorum_ready(observer) == before, "original synchronous writer and both replicas")
     host.succeed(f"systemctl is-active --quiet {unit}")
     check_worker()
-    check_pending_build()
+    check_pending_build(receipt["invocation"])
     check_unsettled()
     assert admission_evidence() == admitted
     assert check_evaluator_journal(kube4, seeded["profiles"], live["name"], terminal=True) == closed
+
+
+def queued_work():
+    # Count each relation independently. A join could hide a second grant
+    # without a launch or an unbound trigger left behind by a retry.
+    runs, bindings, requests, *counts = json.loads(web.query(live, """
+        SELECT json_build_array(
+          (SELECT json_agg(r ORDER BY invocation) FROM hydra_jobset_run_registry.runs r),
+          (SELECT json_agg(b ORDER BY invocation) FROM hydra_realization_registration.bindings b),
+          (SELECT json_agg(r ORDER BY request_id) FROM hydra_reserved_launch_completion.recoverable_requests r),
+          (SELECT count(*) FROM hydra_reserved_launch_completion.recoverable_grants),
+          (SELECT count(*) FROM hydra_reserved_launch_completion.slot_grants),
+          (SELECT count(*) FROM hydra_reserved_launch_completion.launches))
+    """))
+    assert counts == [1, 1, 1], counts
+    return runs, bindings, requests
+
+
+with subtest("Accept and evaluate fresh work through the same ingress without reusing the uncertain slot"):
+    (first_run,), (first_binding,), (first_request,) = queued_work()
+    browser = live["browser"]
+    fresh = browser.form()
+    assert fresh != live["token"]
+    browser.submit(fresh)
+    # Registration and the pending worker request commit separately.
+    postgres_eventually(lambda: len(queued_work()[2]) == 2, "second request waiting for the occupied slot")
+    waiting = queued_work()
+    (old_run, new_run), (old_binding, new_binding), requests = waiting
+    assert (old_run, old_binding) == (first_run, first_binding)
+    assert bytes.fromhex(new_run["trigger_id"][2:]).decode() == fresh
+    invocation = new_run["invocation"]
+    assert receipt["invocation"] < invocation == new_binding["invocation"]
+    assert new_binding["request_id"] != first_binding["request_id"]
+    assert all(new_binding[key] == first_binding[key] for key in ("name", "selection", "evidence"))
+    pending = {"request_id": new_binding["request_id"], "generation": 0, "state": "pending", "winning_operation": None}
+    assert len(requests) == 2 and first_request in requests and pending in requests, requests
+    check_fresh_report(new_run, new_binding, terminal=False)
+    release_evaluator(kube4, timeout, live["name"])
+    browser.wait_for_evaluation(invocation)
+    check_fresh_report(new_run, new_binding, terminal=True)
+    check_pending_build(invocation)
+    for token, expected in [(live["token"], receipt["invocation"]), (fresh, invocation)]:
+        replay_admission(browser, token, expected)
+        check_pending_build(invocation)
+        assert queued_work() == waiting
+    assert web.grant(live) == grant and web.execution(live) == execution
+    assert held_slot(live) == identity[2]
+    assert admission_evidence() == admitted
+    check_worker()

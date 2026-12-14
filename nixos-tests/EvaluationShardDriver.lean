@@ -42,7 +42,7 @@ private def idleShard (input : Input) (geometry : ShardPlanner.Geometry) (side :
   { chunk, attempt := ⟨43, 1⟩, authority := s!"{side}-journal", originStore := s!"{side}-daemon"
     profile := configured.key
     calls := {
-      start := fun _ _ => pure (.ok .admitted)
+      openJournal := fun _ _ => pure (.ok (.admission .admitted))
       reader := ⟨fun attempt start _ => do
         onRead
         return .page ⟨attempt, binding, start, #[], none⟩⟩ } }
@@ -126,7 +126,7 @@ private def drive (input : Input) (leftHost rightHost : String) (port : UInt16) 
     | throw (IO.userError "native driver did not retain both drift-check outcomes")
   let some .existing := leftReplay.started
     | throw (IO.userError "unchanged shard did not replay its retained attempt")
-  let .error (.start (.status status)) := refused.outcome
+  let .error (.opening (.status status)) := refused.outcome
     | throw (IO.userError "worker accepted or failed to interpret a changed origin binding")
   check "the changed binding must fail the worker's precondition" (status.code == .failedPrecondition)
   check "refused work must leave its cursor at zero and emit no reports"

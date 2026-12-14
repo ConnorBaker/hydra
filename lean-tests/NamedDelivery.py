@@ -61,10 +61,17 @@ bodies = Counter()
 
 
 class Handler(SimpleHTTPRequestHandler):
+    interrupted = None
+
     def log_message(self, *args):
         pass
 
     def copyfile(self, file, output):
+        if self.path == self.interrupted:
+            # Keep the advertised Content-Length and close mid-archive.
+            bodies[self.path] += output.write(file.read(sizes[self.path] // 2))
+            self.close_connection = True
+            return
         super().copyfile(file, output)
         if self.path.startswith("/nar/"):
             bodies[self.path] += file.tell()
@@ -74,8 +81,14 @@ def receive(label, claim, expected, *, dest=target, failure=None):
     bodies.clear()
     result = client(dest, label, "receiver", endpoint, claim["reference"],
                     data=json.dumps(claim), failure=failure)
-    assert bodies == {archive(p): sizes[archive(p)] for p in expected}, (label, bodies)
-    print(f"{label} sent {sum(bodies.values())} archive bytes for {len(expected)} paths", flush=True)
+    expected_sizes = {archive(p): sizes[archive(p)] for p in expected}
+    if Handler.interrupted:
+        sent = bodies[Handler.interrupted]
+        assert 0 < sent < expected_sizes[Handler.interrupted], bodies
+        expected_sizes[Handler.interrupted] = sent
+    assert bodies == expected_sizes, (label, bodies)
+    attempt = f"{label} interrupted" if Handler.interrupted else label
+    print(f"{attempt} sent {sum(bodies.values())} archive bytes for {len(expected)} paths", flush=True)
     if failure:
         assert not list((root / label).glob("*.json")), label
         assert not list((root / label).glob("*.root-*")), label
@@ -100,7 +113,17 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
         receive("mismatch", wrong, [], failure="advertised Nix closure differs")
         pinned = receive("cold", first, [one, shared])
         joint(failure="nix path-info --recursive")
-        receive("shared", second, [two])
+        # The first pin keeps the prerequisite local. Only the second
+        # output needs an archive, so the cut is independent of copy order.
+        Handler.interrupted = archive(two)
+        receive("shared", second, [two], failure="nix copy")
+        Handler.interrupted = None
+        invoke(nix, "--store", target, "path-info", two, failure="is not valid")
+        invoke(store, "--store", target, "--gc")
+        invoke(store, "--store", target, "--verify-path", one, shared)
+        invoke(store, "--store", source, "--gc")
+        invoke(store, "--store", source, "--verify-path", two, shared)
+        retried = receive("shared", second, [two])
         joint(wrong, failure="joint receipt differs from expected metadata")
         changed = json.loads(json.dumps(second))
         changed["closure"][shared]["narSize"] += 1
@@ -128,7 +151,10 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
 # The reference and closure survive a lost reply and complete source outage.
 # A fresh metadata cache prevents a stale answer from masking a new lookup.
 os.environ["XDG_CACHE_HOME"] = str(root / "offline")
+invoke(store, "--store", target, "--gc")
 joint()
+confirmed = receive("shared", second, [])
+assert confirmed["reference"] == retried["reference"] and confirmed["tag"] != retried["tag"]
 replayed = receive("cold", first, [])
 assert pinned["reference"] == replayed["reference"] and pinned["tag"] != replayed["tag"]
 receive("offline", first, [], dest=f"local?root={root}/empty", failure="path-info")

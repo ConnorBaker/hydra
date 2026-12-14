@@ -92,6 +92,15 @@ public inductive Admission where
   | existing
   deriving DecidableEq, Repr
 
+/-- Evidence available before reading an evaluator journal. A matching
+observation alone gives no receipt for Start or guarantee of prior history. -/
+public inductive Opening where
+  /-- The evaluator answered Start. -/
+  | admission (answer : Admission)
+  /-- A read confirmed the expected journal without a Start reply. -/
+  | observed
+  deriving DecidableEq, Repr
+
 /-- The configured profile did not authorize a new capture under this attempt. -/
 public inductive Refusal where
   | unknownProfile

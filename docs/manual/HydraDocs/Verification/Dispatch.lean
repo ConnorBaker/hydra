@@ -221,6 +221,8 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Selected output and prerequisite once each.
 * * Next output sharing prerequisite
   * Only its own archive.
+* * Interrupted download for the next output
+  * Receive part of its archive and lose the connection. The receiver has neither the selected path nor its retention record or root. Collect both private stores and check the source and previously retained receiver closure. Retry the same claim, receive the complete archive and verify the closure offline.
 * * Another registry on same store after prerequisite archive removal
   * Zero archive bytes. A cold store fails.
 * * Changed dependency metadata or corrupt local bytes
@@ -579,6 +581,8 @@ Linux `WorkerStartup.py` checks configuration before listening. A single daemon 
   * First also lacks static builder, second lacks small data file. Equal path counts. Move inline choice to second. Reverse cached inputs to restore first. Store identity mismatch retains first with `unavailable`.
 * * After planning
   * Inventories unchanged. Match event, grant and charge. Restart without advice retains grant. Verify settlement, output bytes and paths at winner only. Count newly registered input NAR bytes uncompressed, excluding output.
+* * Cache changes after grant
+  * Move the cached builder from the winner to the other store after registration and grant. Reconciliation retains the operation, assignment and charges. The original winner builds and settles. In the pinned fixture its new input registrations grow from 840 to 1,324,008 uncompressed NAR bytes. These counts exclude output and measure store registrations.
 :::
 
 Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2000 and 4160 bytes for job one, 2120 and 2000 for job two. Check inequalities since sizes vary.

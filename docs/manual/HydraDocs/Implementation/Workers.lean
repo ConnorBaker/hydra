@@ -1,6 +1,7 @@
 import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
 import HydraWorkerLaws.Grpc.Activities.Exchange
+import HydraWorkerLaws.WorkerDispatch.Grpc.Refusal
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -517,6 +518,10 @@ An accepted worker reply comes from the callback on the encoded command at the c
 For each complete response that yields this callback result through {bpref "unary-reply-observation"}[unary validation], the projected exchange admits exactly that payload under the client’s checks. Deployment must link the response to this invocation. A replay can pass the same checks.
 :::
 
+:::theorem "worker-refusal-attribution" (parent := "worker-control-implementation") (uses := "worker-reply-session, grpc-method-lookup") (lean := "Hydra.Controller.WorkerDispatch.Client.Refusal.RoundTrip, Hydra.Controller.WorkerDispatch.Client.Refusal.Paired, Hydra.Controller.WorkerDispatch.Client.Refusal.Declined, Hydra.Controller.WorkerDispatch.Client.Refusal.paired_refusal")
+Assume faithful decoding and delivery of the encoded command to the designated Control invocation. Pair the returned status with that invocation. The refusal then identifies the failed scope or launch guard before the worker action. An identical retry can reach the command after activation, so an earlier refusal with the same status needs separate attribution.
+:::
+
 In a loopback test a simulated worker returned both committed and conflict. Selecting the first reply made the client report a commit. Checking the whole response leaves the outcome unknown on fresh and {bpref "unary-reused-connection"}[reused connections]. A callback that supplies only a payload must establish reply cardinality itself.
 
 :::definition "controller-worker-dispatch" (parent := "worker-control-implementation") (uses := "worker-control-port, read-only-grant-receipt") (lean := "Hydra.Controller.WorkerDispatch.current, Hydra.Controller.WorkerDispatch.recover, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire")
@@ -525,13 +530,13 @@ Observe a current grant or recover its exact proposal receipt after completion o
 Retirement reattaches, revokes and checks quiescence. Only observed quiescent or settled phases permit settlement requests. Workers recheck the hold at effect. Deployment supplies endpoint and execution scope.
 :::
 
-:::theorem "worker-advance-observation" (parent := "worker-control-implementation") (uses := "controller-worker-dispatch, worker-dispatch-observation, worker-control-session") (lean := "Hydra.Controller.WorkerDispatch.Sent, Hydra.Controller.WorkerDispatch.BeforeObservation, Hydra.Controller.WorkerDispatch.Proposal, Hydra.Controller.WorkerDispatch.advance_observed")
+:::theorem "worker-advance-observation" (parent := "worker-control-implementation") (uses := "controller-worker-dispatch, worker-dispatch-observation, worker-control-session") (lean := "Hydra.Agent.Control.Snapshot.replyFitsPhase, Hydra.Controller.WorkerDispatch.Sent, Hydra.Controller.WorkerDispatch.BeforeObservation, Hydra.Controller.WorkerDispatch.Proposal, Hydra.Controller.WorkerDispatch.advance_observed, Hydra.Controller.WorkerDispatch.advance_local_reply")
 When `Client.advance` returns a snapshot, all direct calls use the exact handle. Bind succeeds before Observe. Pending triggers Start and another Observe even if Start declines. Otherwise use the first snapshot.
 
-Only final local success reaches policy. Acceptance sends the same evidence for completion and returns its reply. The IO trace permits private adapter and policy effects.
+Held and pending observations can carry the handle and phase alone. Both reject attached local results. Only final local success reaches policy. Acceptance sends the same evidence for completion and returns its reply. The IO trace permits private adapter and policy effects.
 :::
 
-The reply checks alone cannot establish a {bpref "worker-control-session"}[local session]. An adapter can acknowledge Bind then report `held`. It can also report `pending` with a successful result after Start returns `unavailable`. In that case Advance can propose completion if policy accepts the evidence. The native worker {bpref "worker-cache-start"}[creates a pending entry] without an action and {bpref "worker-cache-observation"}[skips managed result recovery] while pending.
+Establishing a {bpref "worker-control-session"}[local session] still requires phase continuity. An adapter can acknowledge Bind then report `held`. The native worker {bpref "worker-cache-start"}[creates a pending entry] without an action and {bpref "worker-cache-observation"}[skips managed result recovery] while pending.
 
 :::theorem "worker-cache-observation" (parent := "worker-control-implementation") (uses := "grpc-worker-control") (lean := "Hydra.Agent.ExecutionAuthority.Worker.observe, Hydra.Agent.ExecutionAuthority.Worker.CacheRead, Hydra.Agent.ExecutionAuthority.Worker.observe_cache, Hydra.Agent.Grpc.Interpreted, Hydra.Agent.Grpc.interpreted_observation")
 Native Observe preserves handle, phase and worker observation IO boundaries. Absence stays absent. Failure becomes an indication. Successful bundles require selected evidence.
@@ -605,8 +610,8 @@ Separate interpreter IO boundaries imply neither worker order nor persistence. C
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, worker-reply-session")
-*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] to its call. Refusal statuses omit the handle, so a refusal needs evidence from the serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. An injected callback can return a pending cache and a successful local result with the correct handle. The adapter proof must establish that the reported phase and result are reachable together. For missing replies consider both effect and no effect before retry. Dispatch lookup cannot distinguish them.
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, worker-reply-session, worker-refusal-attribution")
+*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
 :::

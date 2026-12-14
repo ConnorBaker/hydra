@@ -13,6 +13,7 @@ import subprocess
 import sys
 import threading
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -44,8 +45,8 @@ def allocate_port():
         return candidate.getsockname()[1]
 
 
-def request(port, token=None, *, timeout=4):
-    url = f"http://127.0.0.1:{port}/api/v1/jobsets/demo/native"
+def request(port, token=None, *, timeout=4, path=""):
+    url = f"http://127.0.0.1:{port}/api/v1/jobsets/demo/native{path}"
     data = None
     if token is not None:
         url += "/trigger"
@@ -654,9 +655,12 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
     wrapped_nix.chmod(0o700)
     worker_port, evaluator_port = allocate_port(), allocate_port()
     scope = {"key": "new-derivations", "originStore": store, "targetStore": store, "systems": [system]}
+    # Each consumed launch keeps its charge. The scripted publication case
+    # submits a third request for the first derivation under a new token.
+    slots = 3 if retained and not managed else 2
     worker_config = {
         "nix": str(wrapped_nix), "nixStore": nix_store,
-        "ledger": {"database": str(database), "executable": sqlite, "pool": "native", "slots": 2,
+        "ledger": {"database": str(database), "executable": sqlite, "pool": "native", "slots": slots,
                    "durableLaunches": True, "evidencedResults": True},
         "launchScopes": [scope | {"storeDir": str(store_root)}],
     }
@@ -713,6 +717,51 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                         str(output))).values()
         assert (result["narHash"], result["narSize"]) == (metadata["narHash"], metadata["narSize"])
 
+    def publication_origin(token, run_id, receipt):
+        # Follow the scoped trigger, never the output path, to its retained result.
+        with closing(sqlite3.connect(database)) as db:
+            db.execute("BEGIN")
+            (binding, request_id, ordinal, evidence), = db.execute(
+                "SELECT binding, request_id, ordinal, evidence FROM hydra_jobset_runs r "
+                "JOIN hydra_realization_intents i ON i.invocation = CAST(r.invocation AS TEXT) "
+                "WHERE r.scope = ? AND r.trigger = ? AND r.submission = ? AND r.invocation = ? "
+                "AND i.attempt_number = '0' AND i.job_name = ? AND i.selection = ?",
+                (b'["demo","native"]', token.encode(), b'false', run_id, b'["job"]', b'out'))
+            # The registration allocator biases UInt64 into SQLite's signed range.
+            key = str(request_id + 2**63)
+            (operation, claimant, assignment, descriptor, native, reference), = db.execute(
+                "SELECT g.operation, g.claimant, g.assignment, g.descriptor, p.native_result, p.retention_reference "
+                "FROM hydra_reserved_evidenced_requests r "
+                "JOIN hydra_reserved_evidenced_grants g USING (request_id, generation) "
+                "JOIN hydra_native_publications p USING (request_id, generation) "
+                "WHERE r.request_id = ? AND r.generation = '0' AND r.winning_operation = g.operation "
+                "AND r.state = 'succeeded' AND r.success_reference = p.native_result", (key,))
+        registered = json.loads(binding)
+        assert registered["source"] == str(source)
+        assert registered["selections"] == [{"name": ["job"], "output": "out"}]
+        producer = registered["producer"]
+        assert producer["authority"] == "fixture-evaluator" and ordinal == "0"
+        with closing(sqlite3.connect(evaluator_config["journal"])) as journal:
+            (identity, report), = journal.execute(
+                "SELECT source, report FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number) "
+                "WHERE invocation = ? AND number = '0' AND ordinal = ? AND outcome IS NOT NULL",
+                (str(run_id), ordinal))
+        operation_source = b"\0hydra.jobset-operation.v1" + bytes(producer["operation"])
+        assert identity == operation_source + bytes(producer["journalSource"])
+        drv = receipt["result"]["derivationPath"]
+        assert json.loads(report) == {"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}
+        assert json.loads(evidence) == {"derivationPath": drv, "outputs": [["out", None]]}
+        assert json.loads(native) == receipt and receipt["binding"] == {
+            "request": key, "generation": "0", "operation": operation, "claimant": claimant,
+            "assignment": int(assignment), "descriptor": descriptor.decode(),
+        }
+        handle = json.loads(reference)
+        assert handle["destination"] == "verified-receiver" and handle["directory"] == str(roots)
+        assert handle["key"] == f"native-publication-81-{key}-0-{operation}"
+        manifest = json.loads((roots / (handle["key"] + ".json")).read_bytes())
+        assert manifest["identity"] == handle["identity"] and manifest["rootPaths"] == [receipt["result"]["path"]]
+        return producer["historyEpoch"], identity, reference
+
     with ExitStack() as cleanup:
         def start(program, config, address, label, port):
             target = work / f"{label}.json"
@@ -748,7 +797,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                               "iets": str(producer)},
                 "profiles": [{"project": "demo", "jobset": "native", "profile": "evaluation"}],
                 "registry": {"backend": "sqlite", "database": str(database), "executable": sqlite},
-                "reservations": {"pool": "native", "slots": 2},
+                "reservations": {"pool": "native", "slots": slots},
                 "realizationWorker": {"name": "native", "host": "127.0.0.1", "port": proxy.server_address[1],
                                       "dynamicScope": scope},
             },
@@ -931,7 +980,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             return
         start(worker, worker_config, f"127.0.0.1:{worker_port}", "replacement-worker", worker_port)
         select(second[0])
-        request(replacement_port, "second")
+        unrelated = request(replacement_port, "second")
         await_success(second[1], "unrelated derivation on the same worker scope")
         preserved, second_receipt = receipts()
         verify_receipt(second_receipt, second)
@@ -941,8 +990,59 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert second[1].read_text() == "hydra-fresh-second"
         assert launch_log.read_text().splitlines() == ["build", "build"]
 
+        if retained:
+            # Same job, report, derivation and receiver bytes. The missing root
+            # of the first publication must stay missing after the third succeeds.
+            runs = [("first", original["runId"], first_receipt),
+                    ("second", unrelated["runId"], second_receipt)]
+            origins = [publication_origin(*run) for run in runs]
+            assert origins[0][2] == reference
+            select(first[0])
+            repeated = request(replacement_port, "third")
+            assert repeated["durable"] and not repeated["replayed"], repeated
+            await_success(first[1], "publish identical output under a fresh trigger", "pending")
+            release()
+            await_success(first[1], "finish the third run")
+            _, _, third_receipt = receipts()
+            verify_receipt(third_receipt, first)
+            assert third_receipt["result"] == first_receipt["result"]
+            assert closure_metadata(receiver) == closure and received.read_text() == contents
+            runs.append(("third", repeated["runId"], third_receipt))
+            origins.append(publication_origin(*runs[-1]))
+            for column in zip(*origins):
+                assert len(set(column)) == len(runs), column
+            stop(publisher)
+            cold_port, _ = start_gateway("gateway-after-identical-output")
+            assert request(cold_port, "first", timeout=20) == replay
+            try:
+                request(cold_port, path=f"/runs/{origins[0][0]}/{repeated['runId']}", timeout=20)
+            except HTTPError as error:
+                with error:
+                    assert error.code == 404 and json.load(error)["code"] == "unknown_run"
+            else:
+                raise AssertionError("third run accepted the first run's epoch")
+            for (token, run_id, receipt), (epoch, _, ref) in zip(runs, origins):
+                detail = request(cold_port, path=f"/runs/{epoch}/{run_id}", timeout=20)
+                assert detail["epoch"] == epoch and detail["run"]["id"] == run_id
+                build, = detail["run"]["builds"]
+                assert build["selection"] == {"name": ["job"], "output": "out"}
+                assert build["status"] == "succeeded"
+                assert build["derivationPath"] == receipt["result"]["derivationPath"]
+                live = token != "first"
+                root = roots / (json.loads(ref)["key"] + ".root-0")
+                assert root.is_symlink() == live
+                assert build["publication"]["destination"] == "verified-receiver"
+                assert build["publication"]["retained"] is live
+                assert build["outputPath"] == (receipt["result"]["path"] if live else None), detail
+            assert request(cold_port, timeout=20)["jobset"]["latest"]["id"] == repeated["runId"]
+            assert [publication_origin(*run) for run in runs] == origins
+            assert receipts() == [first_receipt, second_receipt, third_receipt]
+            check_charges(first_receipt, second_receipt, third_receipt)
+            assert launch_log.read_text().splitlines() == ["build"] * 3
+
     if retained:
-        print("Replacement recovered the published closure before seal, replayed one run and hid the path after root loss")
+        print("Replacement recovered publication before seal and distinguished two runs with identical output "
+              "after only one lost its root")
     else:
         print("HTTP dynamic worker retained exact unknown outputs across a lost completion reply and replacement")
 

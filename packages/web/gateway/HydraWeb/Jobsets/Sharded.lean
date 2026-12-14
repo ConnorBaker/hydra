@@ -41,11 +41,34 @@ private def chunkFor (geometry : ShardPlanner.Geometry) (obligation : SQLite.Obl
 private def producerAttempt (run : DurableReceipt) (chunk : Nat) : Attempt :=
   ⟨run.attempt.invocation, (chunk + 1).toUInt64⟩
 
-private def observeExisting (reader : Journal.Reader ByteArray ByteArray ByteArray)
-    (attempt : Attempt) (source : ByteArray) : IO (Except Grpc.Start.Error Profiles.Admission) := do
-  match ← Remote.poll reader (Remote.Cursor.initial attempt source) 1 with
-  | .ok _ => return .ok .existing
-  | .error cause => return .error (.invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})")
+/-- Select a listener only for the exact retained producer and source. -/
+def resolve (live : Option ShardConfig.Plan) (worker : ShardConfig.Worker)
+    (identity : JournalBinding.Identity) (attempt : Attempt) (source : ByteArray) :
+    Option ShardConfig.Worker :=
+  if identity == JournalBinding.Identity.ofAttempt worker.authority attempt worker.originStore source then
+    live.bind (·.resolve worker)
+  else none
+
+/-- Probe a relocated journal using only its reader. A known but empty open
+page suffices. The probe neither consumes reports nor proves continuity. -/
+def reattach (reader : Journal.Reader ByteArray ByteArray ByteArray)
+    (attempt : Attempt) (source : ByteArray) : IO (Except Remote.Error Profiles.Opening) := do
+  return (← Remote.pollFresh reader attempt source 0 none 1).map fun _ => .observed
+
+/-- Check the caller's exact retained request before using either address.
+After a move, check the original grant when reserved and only probe the journal.
+The original opening action may issue Start and is confined to the old address. -/
+def openJournal (moved : Bool) (request : Profiles.Request) (expected source : ByteArray)
+    (reader : Journal.Reader ByteArray ByteArray ByteArray) (checkOpen : IO Unit)
+    (original : IO (Except Grpc.Start.Error Profiles.Opening))
+    (supplied : Profiles.Request) (binding : ByteArray) :
+    IO (Except Grpc.Start.Error Profiles.Opening) := do
+  unless supplied == request && binding == expected do
+    return .error (.invalidRequest "the shard opening differs from its retained attempt")
+  if !moved then return ← original
+  checkOpen
+  return (← reattach reader request.attempt source).mapError fun cause =>
+    .invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})"
 
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
@@ -56,31 +79,21 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
   let some worker := plan.workers[index.val]? | return none
   let attempt := producerAttempt run index.val
   let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
-  let exact := JournalBinding.Identity.ofAttempt origin.authority origin.attempt origin.originStore origin.binding
-  unless identity == exact do return none
-  let some current := live.bind (·.resolve worker) | return none
+  let some current := resolve live worker identity attempt origin.binding | return none
   let moved := current.host != worker.host || current.port != worker.port
   let endpoint : Grpc.Endpoint := ⟨current.host, current.port.toUInt16, 10000⟩
   let route ← EvaluationAdmission.endpointFor worker.authority endpoint
   let some expected := input.profileBindingFrom origin.binding | return none
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
   let calls := ParallelEvaluation.Calls.attributed route operation
-  let directStart := fun supplied binding => do
-    unless supplied == request && binding == expected do
-      return .error (.invalidRequest "the shard Start differs from its retained attempt")
-    if moved then observeExisting calls.reader attempt origin.binding
-    else calls.start request binding
-  let some pool := pool | return some { calls with start := directStart }
+  let openAt := openJournal moved request expected origin.binding calls.reader
+  let some pool := pool | return some { calls with
+    openJournal := openAt (pure ()) (calls.openJournal request expected) }
   let reserved ← pool.producer worker.authority endpoint request expected operation
   let awaitingTerminal ← IO.mkRef false
   return some { calls with
-    start := fun supplied binding => do
-      unless supplied == request && binding == expected do
-        return .error (.invalidRequest "the shard Start differs from its reserved attempt")
-      let result ← if moved then do
-          reserved.checkOpen
-          observeExisting calls.reader attempt origin.binding
-        else reserved.start
+    openJournal := fun supplied binding => do
+      let result ← openAt reserved.checkOpen reserved.openJournal supplied binding
       if result.isOk then awaitingTerminal.set true
       return result
     reader := ⟨fun requested offset limit => do

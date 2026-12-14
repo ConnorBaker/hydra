@@ -12,12 +12,15 @@ private def db (sqlite file sql : String) : IO String := do
   return output.trimAscii.toString
 
 -- Count actual admissions independently of the adapter's replies.
-private def openDB (sqlite path : String) : IO Journal := do
-  let history ← SQLite.provision sqlite path
+private def countAdmissions (sqlite path : String) : IO Unit := do
   discard <| db sqlite path "
     CREATE TABLE IF NOT EXISTS admissions(id BLOB);
     CREATE TRIGGER IF NOT EXISTS deposit AFTER INSERT ON hydra_notifications
       BEGIN INSERT INTO admissions VALUES(NEW.id); END;"
+
+private def openDB (sqlite path : String) : IO Journal := do
+  let history ← SQLite.provision sqlite path
+  countAdmissions sqlite path
   return history.publisher "journal"
 
 private def require (b : Bool) (msg : String) : IO Unit :=
@@ -275,10 +278,72 @@ private def buildDecisions (sqlite dir : String) : IO Unit := do
     require ((← wrong.deliver row) == none) "foreign build decision replay was accepted"
     require (!(← wrong.verify row row)) "foreign build decision receipt was accepted"
 
+-- Vary only scheduling. Lose replies at the same durable effects by key,
+-- regardless of which call runs first. Compare at completed sweep boundaries.
+private def compareHints (sqlite dir : String) : IO Unit := do
+  let event : BuildDecisions.Event := {
+    history := "source", project := "p", jobset := "j", invocation := 1,
+    attempt := 2, request := 3, generation := 4 }
+  let notice := fun source => Subscribers.occurrence source
+    (⟨"status", 1⟩ : BuildDecisions.Subscriber) (⟨["build"], "out", "success"⟩ : BuildDecisions.Payload)
+  let a := notice event
+  let b := notice {event with generation := 5}
+  let fresh := notice {event with invocation := 2, request := 4, generation := 0}
+  let run := fun (name : String) hints => do
+    let src := dir ++ "/" ++ name ++ "-sender"
+    let dst := dir ++ "/" ++ name ++ "-inbox"
+    let sender ← SQLite.provision sqlite src
+    let inbox ← SQLite.provision sqlite dst
+    countAdmissions sqlite dst
+    let route : SQLite.BuildDecisions.Route := ⟨"status", 1, ⟨dst, inbox.identity⟩⟩
+    let outbox := SQLite.BuildDecisions.outbox sender event.history route
+    let receiver ← route.receiver sqlite event.history
+    for row in [a, b] do
+      require ((← outbox.record row) == .recorded) "missing build decision"
+    let interrupted := {receiver with deliver := fun row => do
+      let result ← receiver.deliver row
+      if row == a then throw (IO.userError "lost admission reply")
+      return result}
+    let lostAck := {outbox with acknowledge := fun row receipt => do
+      let result ← outbox.acknowledge row receipt
+      if row == b then throw (IO.userError "lost acknowledgement reply")
+      return result}
+    let .ok attempts ← reconcile lostAck interrupted hints
+      | throw (IO.userError "could not read the original inventory")
+    for (id, result) in attempts do
+      let .error cause := result | throw (IO.userError "expected a lost reply")
+      require (cause.toString == if id == a.id then "lost admission reply" else "lost acknowledgement reply")
+        "wrong interruption point"
+
+    let reopened := SQLite.BuildDecisions.outbox (← SQLite.resume sqlite src sender.identity) event.history route
+    let replacement ← route.receiver sqlite event.history
+    require ((← reopened.pending) == [a]) "the wrong decision survived as pending"
+    require ((← reopened.lookup b.id) == some ⟨b.binding, some b⟩) "lost the committed receipt"
+    for row in [a, b] do
+      require (← replacement.verify row row) "missing pre-cut inbox admission"
+    let .ok [(id, .ok (.acknowledgement .recorded))] ← reconcile reopened replacement hints
+      | throw (IO.userError "did not recover the interrupted admission")
+    require (id == a.id) "retried the acknowledged decision"
+    require ((← reopened.record fresh) == .recorded) "fresh decision refused after recovery"
+    let .ok [(next, .ok (.acknowledgement .recorded))] ← reconcile reopened replacement []
+      | throw (IO.userError "fresh decision required a wake-up")
+    require (next == fresh.id && (← reopened.pending).isEmpty) "unfinished build decisions"
+    for row in [a, b, fresh] do
+      require ((← reopened.lookup row.id) == some ⟨row.binding, some row⟩) "wrong sender receipt"
+      require (← replacement.verify row row) "wrong retained inbox binding"
+    require ((← db sqlite dst "SELECT count(*) FROM admissions;") == "3") "duplicate inbox deposit"
+    return attempts.map Prod.fst
+  let polled ← run "polled" []
+  let [first, last] := polled | throw (IO.userError "expected two polling attempts")
+  let hinted ← run "hinted" [last, fresh.id, last]
+  require (polled.contains a.id && polled.contains b.id && hinted == [last, first])
+    "duplicate and unknown hints did not reorder the two original attempts"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
   IO.FS.withTempDir fun root => do
     buildDecisions sqlite root.toString
+    compareHints sqlite root.toString
     replacements sqlite root.toString
     provisioning sqlite root.toString
     history sqlite root.toString

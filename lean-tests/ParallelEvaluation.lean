@@ -74,11 +74,11 @@ def main : IO Unit := do
       originStore := store
       profile := "shared spelling"
       calls := {
-        start := fun requested binding => do
+        openJournal := fun requested binding => do
           unless requested == ⟨attempt, "shared spelling"⟩ && binding == expected do
             return .error "wrong start binding"
           starts.atomically (modify (·.push (authority, binding)))
-          return .ok .admitted
+          return .ok (.admission .admitted)
         reader := ⟨fun requested offset limit => do
           check "driver changed attempt identity or page limit" (requested == attempt && limit == 1)
           if offset == 0 then
@@ -122,7 +122,7 @@ def main : IO Unit := do
   check "bound starts accepted changed parent attribution"
     (!drifted.allSuccessfulSeals && drifted.shards.all fun shard =>
       match shard.outcome with
-      | .error (.start "wrong start binding") => shard.cursor.next == 0
+      | .error (.opening "wrong start binding") => shard.cursor.next == 0
       | _ => false)
   check "observed a start or report under a mismatched binding"
     ((← starts.atomically get).isEmpty && (← events.atomically get).isEmpty)
@@ -158,4 +158,10 @@ def main : IO Unit := do
     check "misattributed report was emitted or advanced the report cursor"
       (expected == left.val && wrong.cursor.next == 0 &&
         (← events.atomically get).all (·.origin.chunk == left.val))
+  let moved : Shard partition String := { second with calls := { second.calls with openJournal := fun _ _ => pure (.ok .observed) } }
+  let .ok replay ← runAssigned input partition #[moved] 1 1 polling (fun _ => pure ())
+    | throw (IO.userError "refused a read-only shard opening")
+  let #[seen] := replay.shards | throw (IO.userError "missing read-only observation")
+  check "journal observation was reported as a Start receipt or lost its rows"
+    (seen.opened == some Profiles.Opening.observed && seen.started.isNone && seen.cursor.next == 1 && replay.allSuccessfulSeals)
   IO.println "parallel evaluation preserved scoped observations"

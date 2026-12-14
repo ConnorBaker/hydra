@@ -1,0 +1,228 @@
+import Batteries.Tactic.OpenPrivate
+import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraTransport.Grpc.Routes
+
+/-! Worker refusals have no command echo. Pair the callback with the intended
+Control invocation before interpreting either refusal as a failed guard. -/
+
+namespace Hydra.Controller.WorkerDispatch.Client.Refusal
+
+open Hydra.Agent.Control (Failure)
+open Hydra.Agent.Grpc (Request Reply RouteAuthority)
+open Hydra.Transport.Grpc (registerUnary)
+open private Hydra.Agent.Grpc.encodeRequest Hydra.Agent.Grpc.decodeRequest Hydra.Agent.Grpc.decodeReply
+  Hydra.Agent.Grpc.encodeReply Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName
+  from HydraWorkerRpc.Grpc
+open private Hydra.Controller.WorkerDispatch.failure from HydraWorkerRpc.WorkerDispatch.Grpc
+open Hydra.Agent.Grpc (encodeRequest decodeRequest decodeReply encodeReply serviceName methodName)
+open _root_.Grpc (Status StatusCode CallResult)
+
+private abbrev Token := ST.Internal.Void IO.RealWorld
+private abbrev Call := String → String → ByteArray → IO CallResult
+private abbrev Handler := Request → IO Reply
+
+/-- The two refusal branches of the registered worker. -/
+inductive Guard where
+  | scope
+  | launch
+
+def Guard.code : Guard → StatusCode
+  | .scope => .failedPrecondition
+  | .launch => .notFound
+
+def Guard.refusal : Guard → Failure
+  | .scope => .scopeRejected
+  | .launch => .launchRejected
+
+/-- Exact request decoding for this submission. -/
+def RoundTrip (q : Request) (scope : String) : Prop :=
+  decodeRequest (encodeRequest q scope) = .ok (q, scope)
+
+/-- Apply the callback selected by the production Control registration.
+Delivery must select this registration on the intended listener. -/
+def serve (pinned : Option String) (allowed : String → Bool) (route : Option RouteAuthority)
+    (handle : Handler) (bytes : ByteArray) : IO (ByteArray × Status) :=
+  let server := Agent.Grpc.registerControl _root_.Grpc.Server.empty pinned handle allowed route
+  match Transport.Grpc.Routes.lookup server "/hydra.worker.v1.RealizationWorker/Control" with
+  | some (.clientStream f) => f #[bytes]
+  | _ => throw (IO.userError "Control callback missing")
+
+private theorem serve_register (f : _root_.Grpc.UnaryHandler) (bytes : ByteArray) :
+    (match Transport.Grpc.Routes.lookup (registerUnary _root_.Grpc.Server.empty serviceName methodName f)
+        "/hydra.worker.v1.RealizationWorker/Control" with
+      | some (.clientStream g) => g #[bytes]
+      | _ => throw (IO.userError "Control callback missing")) = f bytes := by rfl
+
+variable {pinned : Option String} {allowed : String → Bool} {route : Option RouteAuthority}
+  {handle : Handler} {q : Request} {scope : String} {s t : Token} {guard : Guard}
+
+/-- The exact read of the configured route, or the unchanged state for a
+legacy listener without an authority reader. -/
+def Read (pinned : Option String) (route : Option RouteAuthority) (s t : Token)
+    (observed retained : Option String) : Prop :=
+  match route with
+  | none => s = t ∧ observed = pinned ∧ retained = none
+  | some authority => ∃ identity, observed = some identity ∧
+      authority.read s = .ok (identity, retained) t
+
+/-- The scope guard runs before the descriptor check. -/
+def Guard.declined (guard : Guard) (permitted launch : Bool) : Prop :=
+  match guard with
+  | .scope => permitted = false
+  | .launch => permitted = true ∧ launch = false
+
+private theorem pure_step {α β : Type} (a : α) (f : α → IO β) :
+    ((pure a : IO α) >>= f) s = f a s := rfl
+
+private theorem caught_bind {α β : Type} (x : IO α) (f : Except IO.Error α → IO β) :
+    ((liftM x.toBaseIO : IO _) >>= f) s = match x s with
+      | .ok a u => f (.ok a) u
+      | .error e u => f (.error e) u := by
+  change EST.bind (BaseIO.toEIO x.toBaseIO) f s = _
+  unfold EST.bind BaseIO.toEIO EIO.toBaseIO
+  cases x s <;> rfl
+
+/-- A refusal leaves only the route read at the server IO boundaries.
+Every substitution of the command handler yields the identical refusal. -/
+def Declined (guard : Guard) (pinned : Option String) (allowed : String → Bool)
+    (route : Option RouteAuthority) (q : Request) (scope : String)
+    (body : ByteArray) (status : Status) (s t : Token) : Prop :=
+  ∃ observed retained, body = ByteArray.empty ∧ Read pinned route s t observed retained ∧
+      guard.declined (Agent.ReservationScope.permitsWorker pinned observed retained
+        (route.elim 0 (·.claimant)) q.handle.dispatch.claimant scope)
+        (allowed q.handle.dispatch.descriptor) ∧
+      ∀ other, serve pinned allowed route other (encodeRequest q scope) s = .ok (body, status) t
+
+/-- Neither a failed route read nor an executed command can return
+one of the two pre-execution codes from this registration. -/
+theorem served {body : ByteArray} {status : Status}
+    (codec : RoundTrip q scope)
+    (run : serve pinned allowed route handle (encodeRequest q scope) s = .ok (body, status) t)
+    (code : status.code = guard.code) :
+    Declined guard pinned allowed route q scope body status s t := by
+  unfold Declined
+  unfold RoundTrip at codec
+  simp only [serve, Agent.Grpc.registerControl, serve_register, codec] at run ⊢
+  cases route
+  case' none =>
+    simp only [pure_step] at run ⊢
+    refine ⟨pinned, none, ?_⟩
+  case' some a =>
+    cases read : a.read s
+    case error e u =>
+      simp only [caught_bind, read] at run
+      cases run
+      cases guard <;> cases code
+    case' ok pair u =>
+      obtain ⟨id, active⟩ := pair
+      simp only [caught_bind, read, pure_step] at run ⊢
+      refine ⟨some id, active, ?_⟩
+  all_goals
+    split at run
+    · next permitted =>
+      split at run
+      · simp only [caught_bind] at run
+        split at run
+        · rename_i reply _ _
+          cases encoded : encodeReply q reply scope <;> rw [encoded] at run <;>
+            cases run <;> cases guard <;> cases code
+        · cases run; cases guard <;> cases code
+      · next denied =>
+        cases run
+        cases guard <;> cases code
+        refine ⟨rfl, ?_, ⟨permitted, Bool.eq_false_iff.mpr denied⟩, ?_⟩
+        · first | exact ⟨rfl, rfl, rfl⟩ | exact ⟨_, rfl, read⟩
+        · intro other; rw [ite_eq_left permitted, ite_eq_right denied]; rfl
+    · next denied =>
+      cases run
+      cases guard <;> cases code
+      refine ⟨rfl, ?_, Bool.eq_false_iff.mpr denied, ?_⟩
+      · first | exact ⟨rfl, rfl, rfl⟩ | exact ⟨_, rfl, read⟩
+      · intro other; rw [ite_eq_right denied]; rfl
+
+private theorem classified {err : Agent.Grpc.Error}
+    (eq : Hydra.Controller.WorkerDispatch.failure err = guard.refusal) :
+    ∃ status : Status, err = .status status ∧ status.code = guard.code := by
+  cases err with
+  | status status =>
+    refine ⟨_, rfl, ?_⟩
+    simp only [Hydra.Controller.WorkerDispatch.failure] at eq
+    cases guard <;> cases h : status.code <;> rw [h] at eq <;> first | rfl | cases eq
+  | _ => cases guard <;> cases eq
+
+private theorem base_bind {α β : Type} (act : IO α) (f : Except IO.Error α → BaseIO β) :
+    (act.toBaseIO >>= f) s = match act s with
+      | .ok a u => f (.ok a) u
+      | .error e u => f (.error e) u := by
+  change ST.bind act.toBaseIO f s = _
+  unfold ST.bind EIO.toBaseIO
+  cases act s <;> rfl
+
+variable {call : Call}
+
+/-- A refusal fixes the status returned by the callback on the exact encoded
+command. The status itself carries no dispatch or scope. -/
+theorem refused
+    (run : (viaGrpc call scope).send q.handle q.command s = ⟨.error guard.refusal, t⟩) :
+    ∃ result, call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
+      result.status.code = guard.code := by
+  simp only [viaGrpc, base_bind] at run
+  cases h : Agent.Grpc.callVia call q scope s with
+  | error e u => rw [h] at run; cases guard <;> cases run
+  | ok reply u =>
+    rw [h] at run
+    cases reply with
+    | ok => cases run
+    | error err =>
+      change ST.Out.mk (Except.error (Hydra.Controller.WorkerDispatch.failure err) :
+        Except Failure Reply) u = _ at run
+      injection run with eq state
+      injection eq with refusal
+      obtain ⟨status, rfl, code⟩ := classified refusal
+      subst u
+      simp only [Agent.Grpc.callVia] at h
+      cases valid : decodeRequest (encodeRequest q scope) <;> rw [valid] at h <;> [cases h; skip]
+      simp only [caught_bind] at h
+      split at h
+      · next result _ called =>
+        split at h
+        · split at h
+          · cases decoded : decodeReply q result.message scope <;> rw [decoded] at h <;> cases h
+          · cases h
+        · cases h; exact ⟨_, called, code⟩
+      · cases h
+
+/-- A designated server invocation, with IO states independent of the
+client. The listener must select this worker and its Control registration. -/
+structure Invocation where
+  pinned : Option String
+  allowed : String → Bool
+  route : Option RouteAuthority
+  handle : Handler
+  initial : Token
+  final : Token
+
+/-- Assume delivery of this exact command as a singleton to the designated
+invocation and attribution of its returned status code to this callback.
+The bare code cannot identify the worker or distinguish a retry. -/
+def Paired (i : Invocation) (call : Call) (q : Request) (scope : String) (s t : Token) : Prop :=
+  ∀ result, call serviceName methodName (encodeRequest q scope) s = .ok result t →
+    ∃ body status, serve i.pinned i.allowed i.route i.handle (encodeRequest q scope) i.initial =
+      .ok (body, status) i.final ∧ status.code = result.status.code
+
+/-- Given faithful request decoding and delivery, the reported refusal
+identifies the failed guard at this worker. Other attempts, including
+earlier executions of the same command, remain unconstrained. -/
+theorem paired_refusal {i : Invocation}
+    (run : (viaGrpc call scope).send q.handle q.command s = ⟨.error guard.refusal, t⟩)
+    (codec : RoundTrip q scope) (paired : Paired i call q scope s t) :
+    ∃ result body status,
+      call serviceName methodName (encodeRequest q scope) s = .ok result t ∧
+      result.status.code = guard.code ∧ status.code = guard.code ∧
+      Declined guard i.pinned i.allowed i.route q scope body status i.initial i.final := by
+  obtain ⟨result, called, code⟩ := refused (q := q) (guard := guard) run
+  obtain ⟨body, status, ran, same⟩ := paired result called
+  exact ⟨result, body, status, called, code, same.trans code,
+    served codec ran (same.trans code)⟩
+
+end Hydra.Controller.WorkerDispatch.Client.Refusal

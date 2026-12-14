@@ -146,8 +146,8 @@ The {ref "verification"}[registration fixture] runs `nix copy --derivation` from
 Capture checks exact roots, resolves every reference, verifies NAR contents and trust, then rereads metadata for drift. An optional origin table constrains resolved identities throughout. A coherent capture satisfying the interpretation premises establishes usability at that observation. Continued availability requires retention.
 :::
 
-:::theorem "publication-capture-calls" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.PublicationEvidence.Command, Hydra.Store.PublicationEvidence.Query, Hydra.Store.PublicationEvidence.capture_calls, Hydra.Store.PublicationEvidence.capture_result")
-Success preserves scope, store selector and root order including duplicates. Two recursive `path-info` reads over all roots return equal parsed tables matching any expectation. Between them, one `store verify --stdin` receives every address and exits zero.
+:::theorem "publication-capture-calls" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.PublicationEvidence.Command, Hydra.Store.PublicationEvidence.Query, Hydra.Store.PublicationEvidence.Metadata.normalized_eq_iff, Hydra.Store.PublicationEvidence.sameObservation_iff, Hydra.Store.PublicationEvidence.capture_calls, Hydra.Store.PublicationEvidence.capture_result")
+Success preserves scope, store selector and root order including duplicates. Two recursive `path-info` reads agree on every address, NAR hash, size and direct reference set. An expected table must agree on those observations, and its original representation is retained in the receipt. Between the reads, one `store verify --stdin` receives every address and exits zero.
 
 Stable metadata permits a provider to remove the first object before verifying the second. Simultaneous availability needs independent evidence.
 :::
@@ -437,7 +437,7 @@ Swapping names can preserve the root set. The request fixes their mapping. Authe
 :::
 
 :::theorem "joint-capture-projections" (parent := "retained-publication-implementation") (uses := "joint-capture-transfer, named-output-set-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.capture_projections, Hydra.Store.PublicationRefinement.Joint.conflicting_rows")
-A coherent receiving capture of the entire selection supplies a certificate for each job. Each selected root needs a closed binding whose rows match both the merged capture and that job’s origin. Restrict the roots and rows to those bindings. Every projected certificate describes the same receiving view. Conflicting metadata at a shared address prevents the merge even when root identities agree.
+A coherent receiving capture of the entire selection supplies a certificate for each job. Each selected root needs a closed binding whose rows match both the merged capture and that job’s origin. Restrict the roots and rows to those bindings. Every projected certificate describes the same receiving view. The projection theorem uses literal row equality. Fresh live reads normalize reference order. Older retained bindings can agree as observations while still requiring a representation bridge for this theorem.
 :::
 
 ## Store assumptions still to establish

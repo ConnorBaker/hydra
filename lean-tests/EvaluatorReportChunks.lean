@@ -281,7 +281,7 @@ private def checkShard : IO Unit := do
     let .ok refused ← runAssigned input geometry #[{ shard with calls := Calls.grpc endpoint }] 1 1 polling emit
       | throw (IO.userError "invalid tokenless shard fixture")
     let #[rejected] := refused.shards | throw (IO.userError "missing tokenless observation")
-    let .error (.start (.status status)) := rejected.outcome
+    let .error (.opening (.status status)) := rejected.outcome
       | throw (IO.userError "tokenless Start reached the attributed journal")
     require (status.code == .failedPrecondition && !(← emitted.isResolved)) "unexpected tokenless refusal"
     let .ok result ← runAssigned input geometry #[shard] 1 1 polling emit

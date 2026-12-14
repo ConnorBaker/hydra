@@ -102,6 +102,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
+import HydraWebLaws.Jobsets.ShardReattachment
 import HydraEvaluationLaws.Remote.Replay
 import VersoBlueprint
 import VersoManual
@@ -476,7 +477,7 @@ Attributing a recovered worker profile to the configured operation reproduces th
 On the ordinary route, pair an attributed Start with its handler and assume codec agreement and a faithful begin. The accepted Start projects to an exchange. For the same operation token, attempt and recovered profile, a successful first poll returns the same bound source. The typed reply carries exactly the decoded rows available for scope checking, even on an open page.
 :::
 
-History continuity, callback effects and dispatch timing need separate evidence. Protected, relocated and reserved starts use their own checks.
+History continuity, callback effects and dispatch timing need separate evidence. Protected starts and reserved openings use their own checks. A moved listener uses the {bpref "web-shard-page-opening"}[journal read exchange].
 
 ## Which child reports can the parent accept?
 
@@ -624,13 +625,17 @@ Faithful complete static capture retains ancestors because the patched collector
 ## Resuming shards through the gateway
 
 :::definition "web-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "iets-durable-replay-checkpoint, iets-finite-request-observations, realization-registration-replay") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.Sharded.evaluation")
-Static partitions reuse durable triggers and realization registration. Retain plan, token, exact child attempts and first-positive origins. Restart reconstructs the plan, repeats starts and recovers registrations without waiting for all shards. Terminal status needs the exact parent seal. Finite positives establish no unrestricted absence.
+Static partitions reuse durable triggers and realization registration. Retain plan, token, exact child attempts and first-positive origins. Restart reconstructs the plan, reopens child journals and recovers registrations without waiting for all shards. Terminal status needs the exact parent seal. Finite positives establish no unrestricted absence.
 :::
 
-:::definition "web-shard-listener-reattachment" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-journal-route-binding") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan.resolve, Hydra.Web.Jobsets.ShardConfig.Plan.resolve_preserves_producer, Hydra.Web.Jobsets.Sharded.coordinate")
-Resolve readers by retained authority, profile and artifact origin with current parallelism. Only the original address can submit a fresh Start for that run. At a new address the gateway reads from ordinal zero with a one-report limit. A valid page for the retained attempt and source lets the gateway report `existing` locally without sending Start. Shared admission also requires the original grant. A matching page can contain no reports. A missing attempt or mismatched source leaves the run pending.
+:::definition "web-shard-listener-reattachment" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-journal-route-binding") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan.resolve, Hydra.Web.Jobsets.ShardConfig.Plan.resolve_preserves_producer, Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.Sharded.resolve, Hydra.Web.Jobsets.Sharded.openJournal, Hydra.Web.Jobsets.Sharded.reattach, Hydra.Evaluator.Profiles.Opening, Hydra.Web.Jobsets.EvaluationAdmission.Producer.checkOpen")
+Resolve readers by retained authority, profile and artifact origin with current parallelism. Only the original address can submit a fresh Start for that run. At a new address the gateway reads from ordinal zero with a one-report limit. A valid page for the retained attempt and source gives a journal observation. An original Start reply carries admission evidence separately. A reserved moved opening checks the original grant before reading. A missing attempt or mismatched source leaves the run pending.
 
 Existing encodings keep address and parallelism. New triggers record current routes. Reattachment assumes journal continuity. Moving unstarted work, replacing authority and fencing obsolete launch routes require coordination.
+:::
+
+:::theorem "web-shard-page-opening" (parent := "shard-discovery-implementation") (uses := "web-shard-listener-reattachment, remote-evaluation-page-exchange, runtime-page-delivery") (lean := "Hydra.Web.Jobsets.Sharded.resolved, Hydra.Web.Jobsets.Sharded.moved, Hydra.Web.Jobsets.Sharded.moved_success, Hydra.Web.Jobsets.Sharded.crossed, Hydra.Web.Jobsets.Sharded.Exchange, Hydra.Web.Jobsets.Sharded.observed, Hydra.Web.Jobsets.Sharded.rejected, Hydra.Web.Jobsets.Sharded.empty_running, Hydra.Web.Jobsets.Sharded.unknown, Hydra.Web.Jobsets.Sharded.interrupted, Hydra.Web.Jobsets.Sharded.same_opening, Hydra.Web.Jobsets.Sharded.distinct_histories")
+A successful moved opening matches the exact request and attributed binding, passes the supplied guard, and gets its evidence from one checked page exchange. A matching empty page with no seal still supplies that observation. Unknown attempts leave the session unavailable, and interrupted reads preserve its cursor for retry. A malformed response can complete the raw exchange and fail the page checks. For the same attempt and expected source, readers producing the same decoded reply give the same opening result when their IO states are hidden. Different histories can each pass the opening probe, so deployments still need continuity evidence.
 :::
 
 :::definition "web-mixed-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-mixed-profile-admission, iets-mixed-inventory-observations, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan, Hydra.Controller.ParallelEvaluation.readerFor, Hydra.Controller.ParallelEvaluation.Row.report?, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Evaluator.IetsInventoryJournal.checkStructure")
@@ -764,7 +769,7 @@ The adapter checks for replay using the same database path and authority identit
 *Open obligation.* Bind reservations to exact producer attempt, permission and process boundary through failure and replacement. Fence delayed Start after retirement. Preserve unused retirement or whole-boundary completion evidence. A successor may release only the original reservation against that evidence. Overlap needs spare capacity and both charges.
 :::
 
-:::definition "shared-shard-evaluator-admission" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, web-shard-orchestration") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.start")
+:::definition "shared-shard-evaluator-admission" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, web-shard-orchestration") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.openJournal")
 Each fixed child has a separate grant keyed by invocation and attempt. Saved placement checks producer authority, token and compiled profile. Capacity refusal leaves the child pending. Exact execution evidence permits individual settlement before partition completion. Successors can replay exact sealed children without Start, before or after physical release. Parent closure still requires settlement and coverage.
 :::
 

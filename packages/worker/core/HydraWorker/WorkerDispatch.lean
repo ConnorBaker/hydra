@@ -35,7 +35,7 @@ public structure ScopedTransport where
 public inductive Error where
   /-- The command result was unavailable or could not be validated. -/
   | command (sent : Command) (failure : Failure)
-  /-- A client adapter supplied a reply for a different operation. -/
+  /-- A reply mismatched the command or its reported phase. -/
   | unexpectedReply (sent : Command) (reply : Reply)
   /-- The caller's evidence policy raised an error before issuing completion. -/
   | evidencePolicy (cause : IO.Error)
@@ -53,7 +53,8 @@ private def Client.observe (client : Client) (grant : Grant) :
     ExceptT Error IO (Option Snapshot) := do
   let reply ← client.call grant .observe
   let .observation observed := reply | throw (.unexpectedReply .observe reply)
-  return observed
+  if observed.all Snapshot.replyFitsPhase then return observed
+  else throw (.unexpectedReply .observe reply)
 
 /-- What a single advance of the grant observed. A returned local result
 supplies no physical settlement evidence. -/

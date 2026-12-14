@@ -39,13 +39,13 @@ private def selector : Materialize.Select :=
 
 private def endpoint (journal : JournalStore) (identity : JournalBinding.Identity) (cut : Option Cut) :
     ParallelEvaluation.Calls String := {
-  start := fun request binding => do
+  openJournal := fun request binding => do
     let source := Profiles.journalBinding binding input.operation
     unless request.attempt == identity.producerAttempt && some source == identity.source do
       return .error "unexpected producer binding"
     match ← journal.begin request.attempt source with
-    | .created => return .ok .admitted
-    | .replayed => return .ok .existing
+    | .created => return .ok (.admission .admitted)
+    | .replayed => return .ok (.admission .existing)
     | .conflict => return .error "occupied producer attempt"
   reader := ⟨fun attempt start limit => do
     let observation ← journal.reader.readPage attempt start limit
