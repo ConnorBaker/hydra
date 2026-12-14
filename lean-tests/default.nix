@@ -12,6 +12,16 @@ let
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
   '';
+  replaceSharedPool = pkgs.writeShellScript "replace-shared-pool" ''
+    set -eu
+    ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
+    case "$*" in
+      *"_pool (singleton, name, capacity)"*)
+        ${pkgs.coreutils}/bin/mv "$poolDir/live" "$poolDir/original"
+        ${pkgs.coreutils}/bin/mv "$poolDir/replacement" "$poolDir/live"
+        ;;
+    esac
+  '';
   boundedRegistrationReads = pkgs.writeShellScript "bounded-registration-reads" ''
     input="$(${pkgs.coreutils}/bin/cat)"
     case "$input" in
@@ -406,6 +416,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./SharedRealization.lean} exercise \
     ${leanLibrary}/bin/hydra-lean ${./SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/shared-realization"
+  for kind in status evidence; do
+    mkdir "$TMPDIR/shared-$kind"
+    poolDir="$TMPDIR/shared-$kind" check_lean --run ${./SharedRealization.lean} replace "$kind" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${replaceSharedPool} "$TMPDIR/shared-$kind"
+  done
   check_lean --run ${./EvaluatorProfileConfig.lean}
   check_lean --run ${./IetsContext.lean} quota ${pkgs.sqlite.bin}/bin/sqlite3 "$PWD/iets-context.sqlite3"
   check_lean --run ${./IetsCoverage.lean}

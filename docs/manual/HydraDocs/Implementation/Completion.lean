@@ -207,6 +207,7 @@ Separate SQLite tables combine unit holds, grants and terminal history without c
 
 :::definition "shared-evidenced-realization-lease" (parent := "jobset-web-implementation") (uses := "sqlite-reserved-evidence, durable-worker-launch-permission") (lean := "Hydra.Controller.SharedRealization.openEvidenceSQLite, Hydra.Controller.SharedRealization.Pool.recoverCompleted")
 Matching grant and launch namespaces give one launch permission per held grant. A replacement can recover a claim and settle from accessible preparation without another launch. Evidence requires observation that the same realization call ended.
+The SQLite setup passes the reservation ledger identity when opening the launch journal. The native fixture swaps in an independent file with the same pool name and capacity between those calls. Both the status and evidence constructors refuse the replacement before launch tracking activates. A deployment must also preserve history across restores with the same identity.
 :::
 
 The {bpref "evidenced-terminal-history"}[history] fixes the success reference. The {bpref "evidenced-completion-store"}[optional interface] also projects ordinary status. Later availability or retention requires separate evidence at the requested time or throughout the interval.

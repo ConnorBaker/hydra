@@ -1,4 +1,6 @@
 import HydraAdmissionSQLite.SharedRealization
+import HydraCompletionSQLite.Reserved
+import HydraWorkerRecoverySQLite.Recovery
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.Store
@@ -102,7 +104,31 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
     | throw (IO.userError "an old status-only registry accepted reinterpretation")
   mode .shared
 
+-- The SQLite wrapper replaces the database after pool setup and before
+-- launch activation. Both histories have the same pool name and quota.
+private def replaced (sqlite wrapper directory : System.FilePath) (evidence : Bool) : IO Unit := do
+  let live := directory / "live"
+  let other := directory / "replacement"
+  if evidence then
+    discard <| ReservedSQLite.openEvidenceStore sqlite other "fixture" 1
+    let .error _ ← (openEvidenceSQLite wrapper live "fixture" 1).toBaseIO
+      | throw (IO.userError "the evidence pool accepted a different launch ledger")
+  else
+    discard <| ReservedSQLite.openStore sqlite other "fixture" 1
+    let .error _ ← (openSQLite wrapper live "fixture" 1).toBaseIO
+      | throw (IO.userError "the status pool accepted a different launch ledger")
+  expect ((← (directory / "original").pathExists) && !(← other.pathExists))
+    "the SQLite fixture missed the database replacement"
+  let enabled := if evidence then Hydra.Agent.Recovery.isEvidenceEnabledSQLite
+    else Hydra.Agent.Recovery.isEnabledSQLite
+  expect (!(← enabled sqlite live)) "the replacement ledger activated launch tracking"
+
 def main (args : List String) : IO Unit := do
+  if let ["replace", kind, sqlite, wrapper, directory] := args then
+    match kind with
+    | "status" => return ← replaced sqlite wrapper directory false
+    | "evidence" => return ← replaced sqlite wrapper directory true
+    | _ => throw (IO.userError "expected status or evidence")
   let [mode, lean, file, sqlite, directory] := args
     | throw (IO.userError "expected mode, pinned Lean, this file, pinned SQLite, and a scratch directory")
   let fixture : Fixture := ⟨lean, file, sqlite, directory⟩
