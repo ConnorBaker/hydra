@@ -3,6 +3,7 @@
   nixpkgs,
   iets,
   leanPrograms,
+  webServer,
 }:
 
 let
@@ -177,6 +178,7 @@ in
         machine.succeed(shlex.join([
             "${pkgs.python3}/bin/python3", "${../lean-tests/NativeWorkerGateway.py}",
             "--managed-published", "${publicationProducer}", "${publicationSource}", "${systemdRun}",
+            "${webServer}/bin/hydra-server",
             settings["gateway"], settings["evaluator"], "${pkgs.lib.getExe leanPrograms.hydra-worker}",
             settings["sqlite"], settings["nix"], settings["nixStore"],
             "${pkgs.bash}/bin/bash", "${system}", "${publication}",

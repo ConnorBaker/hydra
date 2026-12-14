@@ -1,9 +1,10 @@
 """Drive HTTP, gRPC, SQLite and local Nix with scripted reports or managed Iets in a guest."""
 
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import signal
 import socket
@@ -14,7 +15,8 @@ import sys
 import threading
 import time
 from urllib.error import HTTPError
-from urllib.request import Request, urlopen
+from urllib.parse import urlencode
+from urllib.request import HTTPCookieProcessor, HTTPRedirectHandler, Request, build_opener, urlopen
 
 
 def wait_for(check, label, seconds=45):
@@ -53,6 +55,52 @@ def request(port, token=None, *, timeout=4, path=""):
         data = json.dumps({"force": False, "triggerId": token}).encode()
     with urlopen(Request(url, data=data, headers={"Content-Type": "application/json"}), timeout=timeout) as reply:
         return json.load(reply)
+
+
+@contextmanager
+def web_pages(server, work, port, gateway_port):
+    """Run the packaged Perl frontend against the gateway surviving this cut."""
+    origin = f"http://127.0.0.1:{port}"
+    jobset = origin + "/jobset/demo/native"
+    data = work / "web"
+    redirects = []
+    (data / "www").mkdir(parents=True, exist_ok=True)
+    env = os.environ | {"HYDRA_JOBSET_GATEWAY_ONLY": "1", "HYDRA_DATA": str(data),
+                        "HYDRA_JOBSET_GATEWAY_ENDPOINT": f"http://127.0.0.1:{gateway_port}"}
+
+    class Redirect(HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            assert req.get_method() == "POST" and code == 303 and newurl == jobset, (code, newurl)
+            redirects.append(newurl)
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+    browser = build_opener(HTTPCookieProcessor(), Redirect())
+
+    def page(path="", token=None):
+        redirects.clear()
+        headers = {"Accept": "text/html"}
+        body = None
+        if token is not None:
+            headers.update({"Origin": origin, "Referer": jobset})
+            body = urlencode({"triggerId": token}).encode()
+        with browser.open(Request(jobset + path, data=body, headers=headers), timeout=20) as response:
+            assert redirects == ([jobset] if token is not None else []) and response.url == jobset + path
+            return response.read().decode()
+
+    with (work / "web.log").open("a") as log:
+        process = subprocess.Popen([server, "--host", "127.0.0.1", "--port", str(port)],
+                                   env=env, stdout=log, stderr=subprocess.STDOUT)
+        try:
+            def listening():
+                if process.poll() is not None:
+                    raise RuntimeError((work / "web.log").read_text())
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    return True
+
+            wait_for(listening, "Perl frontend listening")
+            yield page
+        finally:
+            stop(process)
 
 
 class DropWorkerReply(socketserver.ThreadingTCPServer):
@@ -543,7 +591,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
     if retained:
         os.mkfifo(gate)
     if managed:
-        producer, source, systemd_run = managed
+        producer, source, systemd_run, web_server = managed
     else:
         first = derive("hydra-fresh-first", with_dependency=retained)
         second = derive("hydra-fresh-second")
@@ -571,12 +619,23 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
     def managed_job(run_id, sealed):
         with closing(sqlite3.connect(database)) as db:
-            (binding,), = db.execute("SELECT binding FROM hydra_jobset_runs WHERE invocation=?", (str(run_id),))
+            (binding,), = db.execute("SELECT binding FROM hydra_jobset_runs WHERE invocation=? AND trigger=?",
+                                     (run_id, first_token.encode()))
+            grant, = db.execute(
+                "SELECT request_id, generation, operation, claimant, assignment, descriptor, slot_held "
+                "FROM hydra_scoped_reserved_evaluation_grants")
         citation = json.loads(binding)["producer"]
         profile = bytes(citation["journalSource"])
         assert json.loads(profile) == dict(profile="evaluation", executable=producer, source=source,
                                            evaluationArgs=args, bindingDescriptor=descriptor)
         assert citation["authority"] == "fixture-evaluator" and len(citation["operation"]) == 32
+        assert grant[:5] == (str(run_id), "0", "0", "0", "0"), grant
+        assert json.loads(grant[5]) == {
+            "invocation": str(run_id), "attempt": "0", "authority": citation["authority"],
+            "profile": "evaluation", "profileBinding": profile.decode(), "operation": citation["operation"],
+        }, grant
+        if not sealed:
+            assert grant[6] == 1, grant
         expected = b"\0hydra.jobset-operation.v1" + bytes(citation["operation"]) + profile
         with closing(sqlite3.connect(evaluator_config["journal"])) as journal:
             row, = journal.execute(
@@ -717,7 +776,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                         str(output))).values()
         assert (result["narHash"], result["narSize"]) == (metadata["narHash"], metadata["narSize"])
 
-    def publication_origin(token, run_id, receipt):
+    def publication_origin(token, run_id, receipt, *, sealed=True):
         # Follow the scoped trigger, never the output path, to its retained result.
         with closing(sqlite3.connect(database)) as db:
             db.execute("BEGIN")
@@ -744,13 +803,18 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         with closing(sqlite3.connect(evaluator_config["journal"])) as journal:
             (identity, report), = journal.execute(
                 "SELECT source, report FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number) "
-                "WHERE invocation = ? AND number = '0' AND ordinal = ? AND outcome IS NOT NULL",
-                (str(run_id), ordinal))
+                "WHERE invocation = ? AND number = '0' AND ordinal = ? AND (outcome IS NOT NULL) = ?",
+                (str(run_id), ordinal, sealed))
         operation_source = b"\0hydra.jobset-operation.v1" + bytes(producer["operation"])
         assert identity == operation_source + bytes(producer["journalSource"])
         drv = receipt["result"]["derivationPath"]
-        assert json.loads(report) == {"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}
-        assert json.loads(evidence) == {"derivationPath": drv, "outputs": [["out", None]]}
+        expected = receipt["result"]["path"] if managed else None
+        report = json.loads(report)
+        if managed:
+            # Iets includes system and scheduling metadata beyond the scripted report.
+            report = {field: report[field] for field in ("attrPath", "drvPath", "outputs")}
+        assert report == {"attrPath": ["job"], "drvPath": drv, "outputs": {"out": expected}}
+        assert json.loads(evidence) == {"derivationPath": drv, "outputs": [["out", expected]]}
         assert json.loads(native) == receipt and receipt["binding"] == {
             "request": key, "generation": "0", "operation": operation, "claimant": claimant,
             "assignment": int(assignment), "descriptor": descriptor.decode(),
@@ -761,6 +825,26 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         manifest = json.loads((roots / (handle["key"] + ".json")).read_bytes())
         assert manifest["identity"] == handle["identity"] and manifest["rootPaths"] == [receipt["result"]["path"]]
         return producer["historyEpoch"], identity, reference
+
+    def check_run_page(page, epoch, run_id, retained_path):
+        # A slow retention scan can exceed the frontend timeout. Retry only this GET.
+        for attempt in range(3):
+            try:
+                html = page(f"/run/{epoch}/{run_id}")
+                break
+            except HTTPError as error:
+                if error.code != 502 or attempt == 2:
+                    raise
+                error.close()
+        assert f"Run {run_id} of jobset" in html and f"/build/{epoch}/{run_id}/" in html
+        assert "<code>job</code>" in html and ">out</a>" in html and "succeeded (recorded)" in html
+        assert "Publication destination <strong>verified-receiver</strong>" in html
+        if retained_path:
+            assert "Current retention verified for this read" in html and f"<code>{first[1]}</code>" in html
+            assert "Current retention is unconfirmed" not in html
+        else:
+            assert "Current retention is unconfirmed" in html and str(first[1]) not in html
+            assert "Current retention verified for this read" not in html
 
     with ExitStack() as cleanup:
         def start(program, config, address, label, port):
@@ -847,15 +931,24 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             # publication by recovering the committed receipt from SQLite.
             proxy.disconnect.clear()
             cleanup.callback(proxy.disconnect.set)
+        first_token = "first"
         if managed:
-            original = request(gateway_port, "first")
-            assert original["durable"] and not original["replayed"], original
+            web_port = allocate_port()
+            with web_pages(web_server, work, web_port, gateway_port) as page:
+                form = page()
+                field = re.search(r'name="triggerId"\s+value="([0-9a-f-]{36})"', form)
+                assert field and "Evaluate jobset" in form
+                first_token = field[1]
+                confirmation = page(token=first_token)
+                fresh = re.search(r"Evaluation request registered as run ([0-9]+)\.", confirmation)
+                assert fresh, confirmation
+                first_id = int(fresh[1])
             saved = wait_for(citation_and_grant, "the first cited job has a held grant")
             interrupt(first_gateway)
             assert citation_and_grant() == saved
-            first = managed_job(original["runId"], False)
+            first = managed_job(first_id, False)
             intent, grant = saved
-            assert intent[1:6] == (str(original["runId"]), "0", b'["job"]', b"out", "0"), intent
+            assert intent[1:6] == (str(first_id), "0", b'["job"]', b"out", "0"), intent
             assert json.loads(intent[6]) == {"derivationPath": first[0], "outputs": [["out", str(first[1])]]}
             # SQLite biases unsigned request keys into signed integers.
             assert grant[0] == str(intent[0] + 2**63) and grant[-1] == 1, grant
@@ -870,7 +963,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             gateway_label = "gateway-after-citation"
             gateway_port, first_gateway = start_gateway(gateway_label)
         else:
-            original = request(gateway_port, "first")
+            first_id = request(gateway_port, first_token)["runId"]
         if not proxy.cut.wait(timeout=30):
             processes = {"evaluator": running_evaluator, "worker": running_worker, gateway_label: first_gateway}
             evidence = worker_cut_timeout(work, Path(evaluator_config["journal"]), database, proxy, processes, first[1])
@@ -889,7 +982,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         check_charges(first_receipt)
         contents = "hydra-fresh-first"
         if retained:
-            check_attempt(original["runId"], False)
+            check_attempt(first_id, False)
             with closing(sqlite3.connect(database, timeout=1)) as ledger:
                 assert not ledger.execute("SELECT 1 FROM hydra_native_publications").fetchall()
             assert not list(roots.glob("*.root-0"))
@@ -915,7 +1008,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             committed_reference = publication_reference()
             interrupt(publisher)
             assert publication_reference() == committed_reference
-            check_attempt(original["runId"], False)
+            check_attempt(first_id, False)
             source_closure = closure_metadata(store)
             run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists()
@@ -930,8 +1023,8 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
         if retained:
             await_success(first[1], "recover publication before producer seal", "pending")
-            assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "pending"
-            check_attempt(original["runId"], False)
+            assert last_observation["id"] == first_id and last_observation["evaluation"]["status"] == "pending"
+            check_attempt(first_id, False)
             receiver = gateway_config["remote"]["realizationWorker"]["publication"]["store"]
             reference = publication_reference()
             closure = closure_metadata(receiver)
@@ -939,6 +1032,15 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             if managed:
                 assert reference == committed_reference and closure == source_closure
                 assert citation_and_grant() == saved and not first[1].exists()
+                origin = publication_origin(first_token, first_id, first_receipt, sealed=False)
+                epoch, _, retained_reference = origin
+                assert retained_reference == committed_reference
+                with web_pages(web_server, work, web_port, replacement_port) as page:
+                    replayed = page(token=first_token)
+                    assert f"This request was already registered as run {first_id}." in replayed
+                    assert f'/jobset/demo/native/run/{epoch}/{first_id}"' in replayed
+                    check_run_page(page, epoch, first_id, True)
+                check_attempt(first_id, False)
             else:
                 assert closure == closure_metadata(store)
             assert received.read_text() == contents
@@ -948,10 +1050,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert receipts() == [first_receipt]
         assert launch_log.read_text().splitlines() == ["build"]
         if retained:
-            replay = request(replacement_port, "first", timeout=20)
-            assert replay["durable"] and replay["replayed"] and replay["runId"] == original["runId"], replay
-            assert last_observation["id"] == original["runId"] and last_observation["evaluation"]["status"] == "succeeded"
-            check_attempt(original["runId"], True)
+            replay = request(replacement_port, first_token, timeout=20)
+            assert replay["durable"] and replay["replayed"] and replay["runId"] == first_id, replay
+            assert last_observation["id"] == first_id and last_observation["evaluation"]["status"] == "succeeded"
+            check_attempt(first_id, True)
             if not managed:
                 run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
             assert not first[1].exists() and succeeded(replacement_port, first[1])
@@ -959,6 +1061,14 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 assert citation_and_grant() == saved
                 assert closure_metadata(receiver) == closure
                 assert received.read_text() == contents and received_input.read_text() == "dependency bytes"
+                assert publication_origin(first_token, first_id, first_receipt) == origin
+
+                def evaluation_released():
+                    with closing(sqlite3.connect(database)) as db:
+                        (held,), = db.execute("SELECT slot_held FROM hydra_scoped_reserved_evaluation_grants")
+                    return held == 0
+
+                wait_for(evaluation_released, "managed evaluator to release its original slot")
             link, = roots.glob("*.root-0")
             link.unlink()
             cold_port, cold = start_gateway("gateway-after-root-loss")
@@ -969,6 +1079,11 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "destination": "verified-receiver", "retained": False, "message": "Current retention is unconfirmed",
             }
             assert received.read_text() == contents and not link.exists()
+            if managed:
+                with web_pages(web_server, work, web_port, cold_port) as page:
+                    check_run_page(page, epoch, first_id, False)
+                assert publication_origin(first_token, first_id, first_receipt) == origin
+                check_attempt(first_id, True)
             assert receipts() == [first_receipt] and publication_reference() == reference
             assert launch_log.read_text().splitlines() == ["build"]
             stop(cold)
@@ -993,7 +1108,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         if retained:
             # Same job, report, derivation and receiver bytes. The missing root
             # of the first publication must stay missing after the third succeeds.
-            runs = [("first", original["runId"], first_receipt),
+            runs = [("first", first_id, first_receipt),
                     ("second", unrelated["runId"], second_receipt)]
             origins = [publication_origin(*run) for run in runs]
             assert origins[0][2] == reference
@@ -1051,7 +1166,7 @@ if __name__ == "__main__":
     if sys.argv[1] == "--dynamic":
         dynamic_fixture(*sys.argv[2:])
     elif sys.argv[1] == "--managed-published":
-        dynamic_fixture(*sys.argv[5:], retained=True, managed=sys.argv[2:5])
+        dynamic_fixture(*sys.argv[6:], retained=True, managed=sys.argv[2:6])
     elif sys.argv[1] == "--published":
         dynamic_fixture(*sys.argv[2:], retained=True)
     else:

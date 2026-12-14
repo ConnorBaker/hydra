@@ -217,6 +217,7 @@
           nixWithGrpcFor = system: packages.${system}.nix-with-grpc-store;
           nixGrpcDaemonFor = system: packages.${system}.nix-grpc-store-server;
           webFor = system: packages.${system}.hydra-web;
+          webServerFor = system: packages.${system}.hydra-gateway-server;
           grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
           localDirectFor = system: packages.${system}.hydra-local-direct;
           localHydraFor = system: packages.${system}.hydra-local;

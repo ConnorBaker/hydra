@@ -12,6 +12,7 @@
   nixWithGrpcFor,
   nixGrpcDaemonFor,
   webFor,
+  webServerFor,
   grpcStoreWebFor,
   localDirectFor,
   localHydraFor,
@@ -520,6 +521,7 @@ in
     system:
     import ./managed-iets-evaluator.nix {
       inherit system nixpkgs;
+      webServer = webServerFor system;
       iets = ietsFor system;
       leanPrograms = leanProgramsFor system;
     }
