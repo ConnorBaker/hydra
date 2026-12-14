@@ -8,10 +8,6 @@ warningAsError = true
 name = "hydra-lib-completion"
 path = "../../packages/completion/core"
 
-[[require]]
-name = "hydra-lib-worker-recovery-postgres"
-path = "../../packages/worker/recovery/postgres"
-
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-postgres-promote"

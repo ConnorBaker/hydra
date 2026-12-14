@@ -8,6 +8,10 @@ warningAsError = true
 name = "hydra-lib-completion"
 path = "../../../completion/core"
 
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql"
+
 [[lean_lib]]
 globs = [ "HydraWorkerRecoveryPostgres.+" ]
 name  = "HydraWorkerRecoveryPostgres"

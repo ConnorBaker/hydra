@@ -5,10 +5,6 @@ name           = "hydra-lib-registry-sql"
 warningAsError = true
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../completion/core"
-
-[[require]]
 name = "hydra-lib-evaluation-api"
 path = "../../evaluation/api"
 

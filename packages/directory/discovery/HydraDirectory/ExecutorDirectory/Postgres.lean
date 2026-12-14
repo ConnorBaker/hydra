@@ -1,7 +1,7 @@
 module
 
 public import HydraDirectoryApi.ExecutorDirectory
-public import HydraCompletion.Postgres
+public import HydraSql.Postgres
 import all HydraDirectoryApi.ExecutorDirectory
 import HydraWorker.ReservationScope.Core
 import HydraFoundation.Hex

@@ -166,6 +166,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
 * Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The scheduler imports the Start client. The evaluator listener supplies the handler and profile execution.
 * `registry-api` and `registry` define registry operations and admission-facing logic. Build `hydra-lib-registry-rpc` for protobuf/gRPC with an injected registry, `hydra-lib-registry-sql` for the SQLite and PostgreSQL implementations, and `hydra-lib-registry-colocated` for the composition used by the attached gateway.
+* PostgreSQL registry, admission and discovery adapters use `HydraSql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
 * `notifications` owns build-decision messages and subscriber verification. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
@@ -173,6 +174,8 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
+
+`HydraCompletion.PromotionRoute.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
 
 `worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
 

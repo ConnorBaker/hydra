@@ -10,10 +10,6 @@ name = "lean-grpc"
 rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../packages/completion/core"
-
-[[require]]
 name = "hydra-lib-registry-colocated"
 path = "../../packages/registry/colocated"
 
@@ -24,6 +20,10 @@ path = "../../packages/registry/grpc"
 [[require]]
 name = "hydra-lib-registry-sql"
 path = "../../packages/registry/sql"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../packages/sql"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

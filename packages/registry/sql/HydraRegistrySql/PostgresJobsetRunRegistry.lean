@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres
+public import HydraSql.Postgres
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistrySql.JobsetRunRegistrySql

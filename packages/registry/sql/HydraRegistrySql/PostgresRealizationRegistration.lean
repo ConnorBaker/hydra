@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres
+public import HydraSql.Postgres
 public import HydraRegistry.RealizationHandoff
 public import HydraEvaluationApi.Journal
 import HydraRegistrySql.RegistrationSql

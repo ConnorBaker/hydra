@@ -9,10 +9,6 @@ name = "hydra-lib-admission"
 path = "../../admission/core"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../completion/core"
-
-[[require]]
 name = "hydra-lib-directory-api"
 path = "../api"
 

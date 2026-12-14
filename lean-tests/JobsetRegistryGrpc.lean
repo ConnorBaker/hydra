@@ -1,4 +1,4 @@
-import HydraCompletion.Postgres.Service
+import HydraSql.Postgres.Service
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistrySql.PostgresJobsetRunRegistry

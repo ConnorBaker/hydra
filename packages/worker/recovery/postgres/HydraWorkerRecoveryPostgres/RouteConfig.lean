@@ -11,22 +11,6 @@ structure WriterConfig where
   serviceFile : System.FilePath
   deriving FromJson
 
-/-- The explicitly named route database and separate physical data cluster. -/
-structure ExternalConfig where
-  service : String
-  serviceFile : System.FilePath
-  systemId : Nat
-  database : String
-  dataSystemId : Nat
-  deriving FromJson
-
-/-- Resolve the same provider description for the promoter and route clients. -/
-def ExternalConfig.resolve (config : ExternalConfig) (psql : System.FilePath) : IO Provider := do
-  let provider := Provider.postgres ⟨psql, config.serviceFile, config.service⟩
-    ⟨config.systemId, config.database⟩ config.dataSystemId
-  provider.validate
-  return provider
-
 /-- The same route configuration is used by a gateway and its managed worker. -/
 structure Config where
   sqlite : Option System.FilePath := none

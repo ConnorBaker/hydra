@@ -3,6 +3,7 @@ module
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
 public import HydraCompletion.Postgres.Gate
+public import HydraSql.Postgres
 import HydraSql.Sql
 
 /-! A PostgreSQL completion store using a fresh `psql` connection per operation.
@@ -262,26 +263,6 @@ END;
 $resolve$;
 "
 
-/-- Execute trusted adapter SQL in one PostgreSQL transaction. The boolean
-requests a read-only transaction. -/
-public abbrev Transaction := String → Bool → IO String
-
-private def batchArgs : Array String :=
-  #["--no-psqlrc", "--no-password", "--quiet", "--no-align", "--tuples-only", "--set", "ON_ERROR_STOP=1"]
-
-/-- Execute trusted adapter SQL with the configured client, passing the
-transaction on standard input so evidence need not fit one process argument. -/
-public def transactionOn (client : IO.Process.SpawnArgs) : Transaction := fun statement readOnly => do
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  let input := s!"SET client_min_messages = warning;
-BEGIN ISOLATION LEVEL READ COMMITTED {access};
-SET LOCAL search_path = pg_catalog, pg_temp;
-SET LOCAL synchronous_commit = on;
-{statement};
-COMMIT;\n"
-  Sql.runConfiguredInput { client with args := client.args ++ batchArgs ++ #["--file", "-"] }
-    input (rejectStderr := true)
-
 /-- Resolve the current writer before each operation and hold its admission
 lock through the operation's commit. The locator supplies the explicit client
 and last observed epoch. A pending route supplies no client. Even a read
@@ -296,20 +277,8 @@ public def routedTransaction (scope : String)
     {Gate.admissionStatement scope route}
     {statement}" false
 
-private def transactionUsing (client : IO.Process.SpawnArgs) : Transaction := fun command readOnly =>
-  -- Report the result to Lean only after psql acknowledges COMMIT.
-  let access := if readOnly then "READ ONLY" else "READ WRITE"
-  let args := client.args ++ batchArgs ++ #[
-    "--command", "SET client_min_messages = warning",
-    "--command", s!"BEGIN ISOLATION LEVEL READ COMMITTED {access}",
-    "--command", "SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on",
-    "--command", command,
-    "--command", "COMMIT"
-  ]
-  Sql.runConfigured { client with args } (rejectStderr := true)
-
 private def defaultTransaction (executable : System.FilePath) : Transaction :=
-  transactionUsing { cmd := executable.toString }
+  commandTransaction { cmd := executable.toString }
 
 private def transaction (executable : System.FilePath) (command : String)
     (readOnly := false) : IO String :=

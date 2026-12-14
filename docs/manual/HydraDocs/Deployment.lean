@@ -1,3 +1,4 @@
+import HydraCompletion.Postgres
 import HydraCompletion.Postgres.Promotion
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter

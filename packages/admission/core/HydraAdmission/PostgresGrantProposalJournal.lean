@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.GrantProposalJournal
-public import HydraCompletion.Postgres
+public import HydraSql.Postgres
 import HydraSql.Sql
 import HydraSql.Identifier
 

@@ -195,6 +195,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
     ) + realization_adapters + evaluator_server
     boundaries = {
+        "HydraSql.Postgres*": (
+            "HydraSql.Sql", "hydra-lib-completion", "hydra-lib-completion-api",
+        ),
+        "HydraAdmission.PostgresGrantProposalJournal": ("hydra-lib-completion",),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
         "HydraWorkerRpc.WorkerDispatch.Grpc": worker_providers,
@@ -212,7 +216,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-queue", "hydra-lib-sql",
         ),
         "HydraDirectory.ExecutorDirectory.Postgres": (
-            "hydra-lib-registry-sql",
+            "hydra-lib-registry-sql", "hydra-lib-completion",
         ),
         "HydraQueue.DurableQueue.RealizationEnrollment": (
             "hydra-lib-registry-sql",
@@ -226,7 +230,13 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
         "hydra-lean-evaluator": realization_adapters,
+        "hydra-postgres-promote": (
+            "hydra-lib-worker-recovery-postgres", "HydraCompletion.Postgres", "HydraCompletion.Postgres.Evidence",
+            "HydraCompletion.Postgres.Launch", "HydraCompletion.Postgres.Publication",
+            "HydraCompletion.ReservedPostgres",
+        ),
         "hydra-scheduler": evaluator_server,
+        "hydra-trigger-registry": ("hydra-lib-completion",),
         "hydra-web-gateway": (
             "HydraEvaluationRpc.Grpc.Start",
         ),
@@ -260,7 +270,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-sql",
         ),
         "hydra-lib-registry-sql": (
-            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
+            "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport", "hydra-lib-completion",
         ),
         "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport"),
     }

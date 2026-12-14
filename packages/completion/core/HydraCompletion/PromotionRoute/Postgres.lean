@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Postgres
+public import HydraSql.Postgres
 public import HydraCompletion.PromotionRoute.Store
 import HydraCompletion.PromotionRoute.SqlObservation
 import HydraSql.Sql
