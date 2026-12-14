@@ -2,6 +2,7 @@ module
 
 public import HydraEvaluationApi.Journal
 public import HydraEvaluation.JournalAuthority
+public import HydraEvaluation.Prelaunch
 import all HydraEvaluation.JournalAuthority
 import HydraEvaluation.JournalAuthority.SQLite
 
@@ -99,6 +100,26 @@ private def prelaunchAt (executable database : System.FilePath) (authority : Opt
 /-- Prelaunch for a local journal without a provisioned wire authority. -/
 public def prelaunch (executable database : System.FilePath) : Prelaunch ByteArray ByteArray :=
   prelaunchAt executable database none
+
+/-- Recover a committed refusal without competing with Start. A matching
+ordinary marker cannot supply provenance. Missing evidence or an unavailable
+file leaves the protected service responsible for arbitration. A conflicting
+retained receipt stops this observation. -/
+public def readPrelaunch? (executable database : System.FilePath) (id : JournalAuthority.Id)
+    (request : Prelaunch.Request) : IO (Option (JournalAuthority.Receipt id PrelaunchResult)) := do
+  IO.ofExcept request.validate
+  let key := attemptCondition request.attempt
+  let sql := s!"CASE
+    WHEN NOT EXISTS (SELECT 1 FROM hydra_eval_prelaunch WHERE {key}) THEN 'absent'
+    WHEN EXISTS (SELECT 1 FROM hydra_eval_attempts WHERE {key}
+      AND source = {hexLiteral request.source} AND next_ordinal = '0'
+      AND outcome = {hexLiteral Prelaunch.encodedOutcome})
+      AND NOT EXISTS (SELECT 1 FROM hydra_eval_reports WHERE {key}) THEN 'replayed'
+    ELSE 'conflict' END"
+  match ← JournalAuthority.SQLite.observe? executable database id sql with
+  | none | some "absent" => return none
+  | some "replayed" => return some ((JournalAuthority.box id PrelaunchResult).wrap .replayed)
+  | _ => throw (IO.userError "conflicting retained evaluator prelaunch receipt")
 
 private def appendReport (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
     (attempt : Attempt)
@@ -328,6 +349,21 @@ public def openReader (executable database : System.FilePath) (id : JournalAutho
     IO (JournalAuthority.Reader id) := do
   JournalAuthority.SQLite.openDatabase executable database (some id) (readOnly := true)
   return JournalAuthority.Reader.mk ⟨readPage executable database (some id) true⟩
+
+/-- Reread just the attributed zero-report refusal. A changed journal
+cannot redirect receipt recovery into ordinary producer settlement. -/
+public def openPrelaunchReader (executable database : System.FilePath) (id : JournalAuthority.Id)
+    (request : Prelaunch.Request) : IO (JournalAuthority.Reader id) := do
+  let reader ← openReader executable database id
+  return JournalAuthority.Reader.mk ⟨fun attempt start limit => do
+    unless attempt == request.attempt && start == 0 do
+      throw (IO.userError "expected the original prelaunch attempt at ordinal zero")
+    let .page page ← reader.reader.readPage attempt start limit
+      | throw (IO.userError "missing retained prelaunch seal")
+    unless page.source == request.source && page.reports.isEmpty &&
+        page.terminal == some ⟨0, Prelaunch.encodedOutcome⟩ do
+      throw (IO.userError "changed retained prelaunch seal")
+    return .page page⟩
 
 private def openAt (executable database : System.FilePath) (authority : Option JournalAuthority.Id) :
     IO (Journal.Store ByteArray ByteArray ByteArray) := do

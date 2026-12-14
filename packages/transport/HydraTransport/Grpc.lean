@@ -228,8 +228,12 @@ def Endpoint.withConnectionBefore [Inhabited α] (endpoint : Endpoint) (deadline
   let addresses ← before deadline (resolve endpoint.host endpoint.port)
   withAddressesBefore addresses deadline action maxReceivedWireBytes
 
--- Keep the pinned library's receive behavior when no wire budget is configured.
--- Only project to a CallResult after examining the complete response.
+-- Allow one default-sized message plus the same amount for handshake,
+-- framing and control traffic. The message decoder still checks its own limit.
+private def defaultUnaryWireBytes : Nat := 2 * _root_.Grpc.Message.defaultMaxMsgSize
+
+-- Only a caller-owned channel uses the library's default receive loop.
+-- Examine the complete response before projecting to a CallResult.
 private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Option Nat)
     (service method authority : String) (request : ByteArray) : Async _root_.Grpc.CallResult := do
   let response ← match maxReceivedWireBytes with
@@ -258,11 +262,13 @@ def UnaryChannel.call (channel : UnaryChannel) (service method : String)
     throw (IO.userError "unary call after HTTP/2 GOAWAY")
   (callUnary channel.connection none service method channel.authority request).block
 
-/-- Send one unary call using the configured HTTP authority. -/
+/-- Send one unary call using the configured HTTP authority. The 8 MiB
+receive budget includes the handshake, HTTP/2 framing and control traffic. -/
 def Endpoint.callBefore (endpoint : Endpoint) (deadline : Nat) (service method : String)
     (request : ByteArray) (resolve : AddressResolver := systemResolve) : IO _root_.Grpc.CallResult :=
-  endpoint.withConnectionBefore deadline (resolve := resolve) fun connection =>
-    callUnary connection none service method endpoint.authority request
+  let budget := some defaultUnaryWireBytes
+  endpoint.withConnectionBefore deadline (maxReceivedWireBytes := budget) (resolve := resolve) fun connection =>
+    callUnary connection budget service method endpoint.authority request
 
 /-- Use an existing IPv4 address under the same socket ownership and
 deadline policy. -/
@@ -270,12 +276,14 @@ def withConnectionBefore [Inhabited α] (address : SocketAddressV4) (deadline : 
     (action : H2.ClientConn → Async α) (maxReceivedWireBytes : Option Nat := none) : IO α :=
   withAddressesBefore #[.v4 address] deadline action maxReceivedWireBytes
 
-/-- Make a checked unary call before the same absolute connection deadline. -/
+/-- Make a checked unary call before the same absolute connection deadline.
+The receive budget defaults to 8 MiB including all HTTP/2 traffic. -/
 def callBefore (host : String) (address : SocketAddressV4) (deadline : Nat)
     (service method : String) (request : ByteArray)
     (maxReceivedWireBytes : Option Nat := none) : IO _root_.Grpc.CallResult :=
-  withConnectionBefore address deadline (maxReceivedWireBytes := maxReceivedWireBytes) fun connection =>
-    callUnary connection maxReceivedWireBytes service method host request
+  let budget := some (maxReceivedWireBytes.getD defaultUnaryWireBytes)
+  withConnectionBefore address deadline (maxReceivedWireBytes := budget) fun connection =>
+    callUnary connection budget service method host request
 
 open Hydra.Protocol.AuthorityCall (Received received_iff receive? receive_none_iff)
 

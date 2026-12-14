@@ -101,17 +101,25 @@ def main(helpers, lean, test, evaluator, sqlite, bash, scheduler):
     def phase(name):
         subprocess.run(args(name), check=True, timeout=20)
 
-    def sweep(name, command):
+    def sweep(name, command, *, local=None, batch=1, refusal=None):
         queue = work / f"{name}.json"
         queue.write_text(json.dumps({
             "sqlite": sqlite, "ledger": str(work / f"{name}.sqlite"),
             "registrations": str(work / f"{name}-registrations.sqlite"),
             "pool": "prelaunch", "resourceLimits": [{"name": "cpu", "maximum": 3}],
-            "evaluationScopes": [], "evaluationBatch": 1,
+            "evaluationScopes": [], "evaluationBatch": batch,
             "evaluators": [{"authority": primary.authority, "claimant": "17",
-                            "host": "127.0.0.1", "port": primary.port, "enablePrelaunch": True}],
+                            "host": "127.0.0.1", "port": primary.port, "enablePrelaunch": True,
+                            **({"prelaunchJournal": str(local)} if local else {})}],
         }))
-        subprocess.run([scheduler, command, queue, "--once"], check=True, timeout=15)
+        result = subprocess.run([scheduler, command, queue, "--once"], capture_output=True, text=True, timeout=15)
+        if refusal:
+            assert result.returncode > 0 and refusal in result.stderr, result
+            assert rows(work / f"{name}.sqlite",
+                        "SELECT operation,slot_held FROM hydra_resource_reserved_grants ORDER BY operation") == [
+                            ("41", 1), ("42", 1)], "a failed check released a hold"
+        else:
+            assert result.returncode == 0, result
 
     def cleanup():
         with suppress(OSError):
@@ -135,11 +143,22 @@ def main(helpers, lean, test, evaluator, sqlite, bash, scheduler):
         wait(authorized, "authorized Start")
         phase("cut")
         common["stop"](process)
-        primary.serve(stack, log)
+        process = primary.serve(stack, log)
         stack.callback(cleanup)
         phase("replay")
-        # A single visit covers only the old operation. The successor must remain pending.
-        sweep("delayed", "execute-evaluations")
+        # A positive mismatch blocks even a live RPC. Visit both grants so
+        # the next bounded pass wraps to the superseded operation.
+        sweep("delayed", "execute-evaluations", local=other.journal, batch=2,
+              refusal="unexpected evaluator journal identity")
+        sweep("ordinary", "reconcile")
+        phase("ordinary")
+        common["stop"](process)
+        original = journal.read_bytes()
+        sweep("ordinary", "execute-evaluations", local=journal, batch=2, refusal="held evaluation 63:0:41:")
+        # Only the original refusal can be recovered without the listener.
+        sweep("delayed", "execute-evaluations", local=journal)
+        assert original == journal.read_bytes(), "recovery mutated the evaluator journal"
+        primary.serve(stack, log)
         (work / "deliver").touch()
         assert delayed.wait(timeout=10) == 0
         assert not launches.exists(), "a delayed Start launched a superseded producer"
@@ -149,12 +168,12 @@ def main(helpers, lean, test, evaluator, sqlite, bash, scheduler):
 
         sweep("unused", "reconcile")
         phase("unused")
-        sweep("unused", "execute-evaluations")
+        missing = work / "absent.sqlite"
+        sweep("unused", "execute-evaluations", local=missing)
+        assert not missing.exists(), "optional observation created a journal"
         phase("verify-unused")
 
-        sweep("ordinary", "reconcile")
-        phase("ordinary")
-        sweep("ordinary", "execute-evaluations")
+        sweep("ordinary", "execute-evaluations", local=journal)
         assert rows(work / "ordinary.sqlite",
                     "SELECT operation,slot_held FROM hydra_resource_reserved_grants ORDER BY operation") == [
                         ("41", 1), ("42", 1)], "an ordinary zero-report seal passed for a prelaunch receipt"

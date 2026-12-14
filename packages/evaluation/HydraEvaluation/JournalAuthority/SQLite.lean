@@ -60,15 +60,31 @@ private def requireCondition (condition : String) : String := s!"
   INSERT INTO require_evaluator_authority VALUES ({condition});
 "
 
+private def matchesHistory (expected : JournalAuthority.Id) : String :=
+  s!"(SELECT count(*) FROM {identityTable}) = 1
+      AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = '{expected.val}')
+      AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
+        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
+
 private def guardHistory (authority : Option JournalAuthority.Id) : String :=
   match authority with
   | none =>
     requireCondition s!"NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = '{identityTable}')"
-  | some expected =>
-    requireCondition s!"(SELECT count(*) FROM {identityTable}) = 1
-      AND EXISTS (SELECT 1 FROM {identityTable} WHERE singleton = 1 AND authority = '{expected.val}')
-      AND (SELECT count(*) FROM sqlite_schema WHERE type = 'table'
-        AND name IN ('hydra_eval_attempts', 'hydra_eval_reports', 'hydra_eval_prelaunch')) = 3"
+  | some expected => requireCondition (matchesHistory expected)
+
+/-- An optional local observation may be unavailable. Distinguish a positive
+identity or journal mode mismatch from an I/O failure before consulting
+another adapter. Evaluate the scalar expression only in the checked history. -/
+public def observe? (executable database : System.FilePath) (expected : JournalAuthority.Id)
+    (expression : String) : IO (Option String) := do
+  unless database.isAbsolute do throw (IO.userError "expected an absolute evaluator journal path")
+  let sql := s!"BEGIN;
+    SELECT CASE WHEN {matchesHistory expected} AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
+      THEN 'ok:' || ({expression}) ELSE 'mismatch' END;
+    COMMIT;"
+  let .ok answer ← (query executable database sql (readOnly := true)).toBaseIO | return none
+  unless answer.startsWith "ok:" do throw (IO.userError "unexpected evaluator journal identity or mode")
+  return some (answer.drop 3).toString
 
 /-- Create a new journal identity exclusively. Never adopt or relabel an
 existing file. A failed provisioning may leave an unusable file, which

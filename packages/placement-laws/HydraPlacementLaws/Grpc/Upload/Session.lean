@@ -104,4 +104,71 @@ theorem planBefore_session {host : String} {address : Std.Net.SocketAddressV4}
   obtain ⟨inputs, calls, trace⟩ := submitted.session reads decoded cleanup
   exact ⟨token, extent, inputs, pages, calls, decoded, trace⟩
 
+/-- Recover the invocation returning the error, even when it rejected
+its own input. The interruption retains its place in the full call chain. -/
+theorem Interruption.failedCall {endpoint : Endpoint} {deadline : Nat} {err : PlanError}
+    (stopped : Interruption endpoint deadline snapshot err before after) :
+    ∃ method bytes first last, endpoint deadline method bytes first = .ok (.error err) last := by
+  cases stopped with
+  | beginCall failed => exact ⟨_, _, _, _, failed⟩
+  | opened received body cleanup =>
+    cases body with
+    | finish _ _ failed => exact ⟨_, _, _, _, failed⟩
+    | append failed =>
+      generalize snapshot.requests.toList = rows at failed
+      generalize (0 : Nat) = start at failed
+      clear received cleanup
+      induction failed with
+      | failed _ failed => exact ⟨_, _, _, _, failed⟩
+      | next _ _ _ ih => exact ih
+    | read _ _ closed _ failed =>
+      clear closed
+      generalize (#[] : Response.Rows) = selected at failed
+      clear received cleanup
+      induction failed with
+      | failed _ failed => exact ⟨_, _, _, _, failed⟩
+      | next _ _ _ _ ih => exact ih
+
+/-- For validated input a returned request error is either the unary
+adapter's own size check or the packer's refusal at the first unsent row.
+In the latter case the successful session stops at the actual acknowledged
+prefix. Cleanup is an attempt, outside that prefix. -/
+theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {cause : String}
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+    (failed : planBefore host address deadline snapshot limits before =
+      .ok (.error (.invalidRequest cause)) after) :
+    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
+    (cause = "scheduler request is too large" ∧
+      Interruption peer deadline snapshot (.invalidRequest cause) before after ∧
+      ∃ method bytes world, peer deadline method bytes world =
+        .ok (.error (.invalidRequest cause)) world ∧ limits.requestBytes < bytes.size) ∨
+    (cause = "one complete placement request exceeds the upload page envelope" ∧
+      ∃ (opened : Opened snapshot) (mid last : World) (pages : List (List Snapshot.Request))
+          (row : Snapshot.Request) (tail : List Snapshot.Request),
+        let token := opened.wire.upload_id
+        Acknowledged (peer deadline) "Begin" (header snapshot).encode before opened.wire mid ∧
+        Appends (peer deadline) token snapshot 0 mid pages last ∧
+        snapshot.requests.toList = pages.flatten ++ row :: tail ∧
+        limits.requestBytes < overhead token pages.flatten.length +
+          Grpc.fieldBytes 3 (Grpc.encodeRequestEntry snapshot.resources row).size ∧
+        (Session.caller snapshot).MTr .ready
+          (.begin ⟨snapshot.id, snapshot.resources, snapshot.requests.size⟩ token ::
+            Session.appends token snapshot.id 0 pages)
+          (.sending token pages.flatten) ∧
+        Cleanup peer deadline token last after) := by
+  unfold planBefore at failed
+  rcases run_callError (.invalidRequest cause) valid failed with stopped | refused
+  · obtain ⟨method, bytes, first, last, failure⟩ := stopped.failedCall
+    obtain ⟨large, message, rfl⟩ := Unary.unaryPayloadBefore_invalidRequest failure
+    exact .inl ⟨message, stopped, method, bytes, first, failure, large⟩
+  · obtain ⟨opened, mid, last, received, ⟨eq, pages, row, tail, calls, ordered, large⟩,
+      cleanup⟩ := refused
+    refine .inr ⟨PlanError.invalidRequest.inj eq, opened, mid, last, pages, row, tail,
+      received, calls, ordered, by simpa using large, ?_, cleanup⟩
+    refine .stepL ⟨.begin opened.wire.upload_id, rfl⟩ ?_
+    simpa using Session.append_trace (snapshot := snapshot) (token := opened.wire.upload_id)
+      (inputs := pages) (sent := []) (prefixRows := pages.flatten) (events := []) (by simp)
+      ⟨row :: tail, ordered.symm⟩ calls.positive .refl
+
 end Hydra.Scheduler.Grpc.Upload.Client

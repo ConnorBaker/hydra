@@ -118,6 +118,80 @@ private def checkEnvelope : IO Unit := do
     if let .ok _ ← (check invalid).toBaseIO then
       throw (IO.userError "malformed unary response supplied a result")
 
+-- Each DATA fragment is followed by a PING. Waiting for its ACK before
+-- sending the next fragment prevents TCP coalescing from hiding the number
+-- of reads. The whole response fits below the first flow-control update.
+private def serveFragments (listener : TCP.Socket.Server) (server : Grpc.Server) : IO Unit := do
+  let socket ← listener.accept.block
+  try
+    let wire := H2.tcpTransportAsync socket
+    let fragmented := { wire with send := fun bytes => do
+      let (frame, _) ← IO.ofExcept (H2.Frame.decode (Bytes.Slice.ofByteArray bytes))
+      if frame.type != .data then return ← wire.send bytes
+      let parts := H2.Frame.dataFragmented frame.streamId frame.payload
+        (frame.flags.has .endStream) 48
+      unless parts.size > 200 do throw (IO.userError "reply did not cross the 200-read limit")
+      for part in parts do
+        let token := "fragment".toUTF8
+        wire.send (part.encode ++ (H2.Frame.ping token).encode)
+        let expected := (H2.Frame.ping token true).encode
+        let (ack, extra) ← H2.recvExactAsync wire expected.size
+        unless ack == expected && extra.isEmpty do
+          throw (IO.userError "expected a PING acknowledgment after each fragment") }
+    let identityOnly : H2.StreamHandler := fun stream fields =>
+      server.handlerFor none false stream (fields.filter (·.name != "grpc-accept-encoding".toUTF8))
+    (H2.serveTransportAsync fragmented identityOnly).block
+  finally
+    socket.close
+
+private def checkFragmentedCompletion : IO Unit := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 4
+    let .v4 address ← listener.getSockName | throw (IO.userError "expected an IPv4 fixture socket")
+    let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", address.port, 5000⟩
+    let native : Hydra.Evaluator.Grpc.Endpoint := ⟨endpoint.host, endpoint.port, 5000⟩
+    let large := { handle with dispatch.descriptor := String.ofList (List.replicate 10240 'x') }
+    let scope := String.ofList (List.replicate 64 'a')
+    let server := Grpc.Server.empty.register "hydra.worker.v1.RealizationWorker" "Control"
+      fun bytes => do
+        let request ← IO.ofExcept (ControlRequest.decode bytes)
+        match request.operation with
+        | 1 => return (.empty, { code := .failedPrecondition })
+        | 2 => return (.empty, { code := .notFound })
+        | _ => return ((← echo bytes 8).encode, .ok)
+    let serve := IO.asTask (prio := .dedicated) (serveFragments listener server)
+    let check (route : Client) : IO Unit := do
+      let peer ← serve
+      match ← route.send large (.complete output) with
+      | .ok (.completion (.decided .committed)) => IO.ofExcept (← IO.wait peer)
+      | .error (.unobserved cause) => throw cause
+      | _ => throw (IO.userError "fragmented completion echo was rejected")
+      let peer ← serve
+      let .error .scopeRejected ← route.send handle .bind
+        | throw (IO.userError "lost the worker scope refusal")
+      IO.ofExcept (← IO.wait peer)
+      let peer ← serve
+      let .error .launchRejected ← route.send handle .start
+        | throw (IO.userError "lost the worker launch refusal")
+      IO.ofExcept (← IO.wait peer)
+    check (Client.viaGrpc (fun s m bytes => do endpoint.callBefore (← endpoint.deadline) s m bytes) scope)
+    check (Client.viaGrpc (fun s m bytes => do native.callBefore (← native.deadline) s m bytes) scope)
+
+    let expired := Client.viaGrpc (endpoint.callBefore 0) scope
+    let .error (.unobserved (.timeExpired ..)) ← expired.send large (.complete output)
+      | throw (IO.userError "worker call ignored an expired deadline")
+    let limited := Client.viaGrpc (fun s m bytes => do
+      native.callBefore (← native.deadline) s m bytes (some 1024)) scope
+    let peer ← serve
+    let .error (.unobserved cause) ← limited.send large (.complete output)
+      | throw (IO.userError "worker call ignored its wire budget")
+    unless cause.toString.contains "HTTP/2 receive budget exceeded" do throw cause
+    discard <| IO.wait peer
+  finally
+    listener.close
+
 -- Both completion replies identify the exact command but disagree on its result.
 -- The server has observed a command even if the caller cannot use the reply.
 private def checkSingleReply : IO Unit := do
@@ -271,6 +345,7 @@ def main : IO Unit := do
   checkFields
   checkEnvelope
   checkSingleReply
+  checkFragmentedCompletion
   for scope in ["", String.ofList (List.replicate 64 'b')] do
     for (code, reply) in ([(3, .completion (.decided .conflict)), (7, .completion .unknown),
         (8, .completion (.decided .committed)), (9, .completion (.decided .alreadyCommitted)),

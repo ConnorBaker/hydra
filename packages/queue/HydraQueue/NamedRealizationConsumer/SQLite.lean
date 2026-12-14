@@ -213,6 +213,8 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
   let store ← ResourceReservedSQLite.openPinnedStore sqlite config.ledger config.pool config.resourceLimits lineage
   let journal ← Recovery.openNamedSQLite sqlite config.ledger (some lineage) (some scope)
   let ledger ← attach id store journal inspect
+  let settleUnused := fun (h : Control.DispatchHandle) =>
+    discard <| Recovery.settleUnusedNamedSQLite sqlite config.ledger lineage scope h.key h.dispatch
   let observe ← DurableQueue.SQLiteCursor.openRealizationSweep sqlite config.ledger
     (config.realizationWorkers.map (·.claimant)) lineage
   repeat
@@ -223,9 +225,8 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
       let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger last cursor.after batch first
         (some lineage)
       let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
-        let some client := clients[row.call.request.claimant]?
-          | throw (IO.userError "no route for this realization claimant")
-        advanceWith ledger (verifySQLite id sqlite config.ledger) client row.call row.assignment
+        advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
+          (some settleUnused) row.call row.assignment
       let mut failed := false
       for (row, task) in rows.zip tasks do
         if let .error cause ← IO.wait task then

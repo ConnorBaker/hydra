@@ -151,12 +151,19 @@ private def cut (c : Case) : IO Unit := do
   c.assertHeld true
   c.terminal
 
-private def replay (c : Case) (executable : String) : IO Unit := do
+private def replay (c : Case) (executable : String) (sqlite dir : System.FilePath) : IO Unit := do
   c.assertHeld true
   c.terminal
   let some fence := c.endpoint.prelaunch | throw (IO.userError "prelaunch endpoint unavailable")
-  let .ok .conflict ← fence { c.original with operation := ⟨Array.replicate 32 99⟩ }
+  let altered := { c.original with operation := ⟨Array.replicate 32 99⟩ }
+  let .ok .conflict ← fence altered
     | throw (IO.userError "same attempt with different operation replayed a prelaunch receipt")
+  let id ← IO.ofExcept (JournalAuthority.parse c.endpoint.authority)
+  let read := SQLiteJournal.readPrelaunch? sqlite (dir / "journal.sqlite") id
+  let some receipt ← read c.original | throw (IO.userError "missing local prelaunch receipt")
+  check (receipt.value == .replayed) "local observation must only replay a retained receipt"
+  let .error _ ← (read altered).toBaseIO
+    | throw (IO.userError "local observation ignored a conflicting prelaunch token")
   let wrong := { profile with source := "other" }
   let .error (.status _) ← fence { c.original with profileBinding := wrong.binding executable }
     | throw (IO.userError "the evaluator accepted an unprovisioned profile binding")
@@ -242,7 +249,7 @@ def main (args : List String) : IO Unit := do
     let .ok .admitted ← route.start ⟨⟨62, 1⟩, profile.key⟩ (profile.binding executable) ⟨Array.replicate 32 11⟩
       | throw (IO.userError "matching control Start could not launch")
   | "cut" => cut (← setup "delayed" 61 false)
-  | "replay" => replay (← setup "delayed" 61 false) executable
+  | "replay" => replay (← setup "delayed" 61 false) executable sqlite dir
   | "start" => startFirst (← setup "started" 62 false)
   | "finish" => finish (← setup "started" 62 false)
   | "unused" =>

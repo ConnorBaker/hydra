@@ -635,6 +635,8 @@ Three-guest `worker-admission` passed with one native Lean gRPC worker process a
 
 Worker restart and external builds outliving their client need separate evidence. `worker-recovery` kills the supervisor during a Nix daemon build. New native gRPC worker on the same SQLite pool refuses Bind and Start on consumed permit. A separate durably retired unused permission recovers and releases. Opening the gate yields output but charge persists pending quiescence. Previous worker settled prematurely during the live build.
 
+The same VM interrupts the packaged scheduler after an unused retirement commits. A second process releases the old holds with one claimant missing from the roster and one route unreachable. A claimed predecessor and the current assignment remain charged. Two recovered units admit a fresh grant. See {bpref "named-sqlite-unused-settlement"}[SQLite settlement].
+
 ## Recover a launch or retirement after restart
 
 :::table +header

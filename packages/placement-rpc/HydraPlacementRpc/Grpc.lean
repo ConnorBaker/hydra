@@ -448,6 +448,31 @@ private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok
     assumption
   · cases ok
 
+/-- A local request rejection precedes any connection attempt. The receive
+path cannot report it, even on malformed replies or transport failure. -/
+theorem unaryPayloadBefore_invalidRequest {host serviceName methodName cause : String}
+    {address : Std.Net.SocketAddressV4} {deadline : Nat} {bytes : ByteArray}
+    (failed : unaryPayloadBefore host address deadline limits serviceName methodName bytes before =
+      .ok (.error (.invalidRequest cause)) after) :
+    limits.requestBytes < bytes.size ∧
+      cause = "scheduler request is too large" ∧ before = after := by
+  unfold unaryPayloadBefore at failed
+  split at failed
+  · cases failed
+    exact ⟨by assumption, rfl, rfl⟩
+  unfold receive at failed
+  obtain ⟨value, _, _, rest⟩ := EST.bind_ok.mp failed
+  cases value with
+  | error => cases rest
+  | ok result =>
+    cases result with
+    | error => cases rest
+    | ok reply =>
+      simp only at rest
+      split at rest <;> try cases rest
+      split at rest <;> try cases rest
+      split at rest <;> cases rest
+
 private theorem received {action : IO (Except String Result)} {bytes : ByteArray}
     (ok : receive limits action before = .ok (.ok bytes) after) :
     ∃ reply, action before = .ok (.ok reply) after ∧

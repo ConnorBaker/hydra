@@ -53,6 +53,7 @@ import HydraRegistryLaws.Protocol.JobsetRegistryRead.Registration
 import HydraWorkerLaws.Protocol.NamedAuthority
 import HydraPlacementLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
+import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraStoreLaws.Protocol.NamedDelivery
 import HydraEvaluationLaws.Protocol.PagedReportDelivery
@@ -62,6 +63,7 @@ import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
 import HydraPlacementLaws.Protocol.PlacementUpload.Global
 import HydraPlacementLaws.Protocol.PlacementUpload.Session
+import HydraPlacementLaws.Grpc.Upload.Session
 import HydraSessions.Progress
 import HydraEvaluationLaws.Protocol.RangeSession
 import HydraEvaluationLaws.Protocol.RangeSession.Global
@@ -1014,8 +1016,14 @@ The {bpref "native-placement-upload"}[upload client] checks the combined plan ag
 For a returned transport or status failure there is a failed Begin, Append, Finish or Read in the caller trace. After a checked Begin, the client preserves the accepted prefix and attempts Release. A returned Release error leaves the original cause intact. The outer placement caller projects the request followed by its cut or rejection.
 :::
 
-:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption") (tags := "open-obligation")
-*Open obligation.* Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Account for malformed replies, local size refusals after a partial upload and thrown IO exceptions. The caller’s Release attempt supplies no receipt.
+:::theorem "placement-upload-local-size-refusal" (parent := "placement-protocol") (uses := "placement-upload-caller-interruption, projected-upload-session") (lean := "Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_invalidRequest, Hydra.Scheduler.Grpc.Upload.Client.run_callError, Hydra.Protocol.Placement.Upload.Session.appends, Hydra.Protocol.Placement.Upload.Session.append_trace, Hydra.Scheduler.Grpc.Upload.Client.planBefore_invalidRequest")
+For valid input, a returned local size refusal can be an oversized encoded unary request or a packing refusal after a checked Begin. Packing refusal preserves the exact acknowledged Append prefix and the caller session is still sending. The next row exceeds the packing calculation at its current offset. The caller attempts Release for the same handle.
+
+In a loopback test with eleven fixed-width requests, a 106-byte limit admitted ten Appends before refusal. A 36-byte limit in a separate empty upload admitted Begin and rejected both Finish and Release before transmission. The server retained that upload. A local cleanup attempt gives no deletion evidence.
+:::
+
+:::theorem "grpc-placement-session-refinement" (parent := "placement-protocol") (uses := "paired-unary-placement, native-placement-routes, placement-upload-begin, placement-upload-read-receipt, unary-reused-connection, snapshot-placement-service, unary-placement-client, placement-upload-handler, placement-upload-recovery, placement-upload-table, placement-upload-input, placement-upload-caller-interruption, placement-upload-local-size-refusal") (tags := "open-obligation")
+*Open obligation.* Match each unary call to its {bpref "native-placement-routes"}[handler invocation] and establish {bpref "paired-unary-placement"}[codec fidelity]. Relate packing sizes to encoding. Account for malformed replies and thrown IO exceptions. The caller’s Release attempt supplies no receipt.
 
 * {bpref "placement-upload-delivery"}[Input delivery] must tie each successful {bpref "placement-upload-begin"}[Begin reply] to its allocation and Append to each exact edit. The {bpref "placement-upload-input"}[assembly law] needs faithful decoding within one generation. Matching acknowledgements can hide reordered requests.
 
@@ -1332,6 +1340,12 @@ A fake ledger reported fresh release twice for one dispatch. The service complet
 A `settled true` reply from a direct worker using named authority follows a verified quiescent cache read and delivery of release for that exact dispatch. The worker writes the settled record before unlocking. A verified hit on a settled record suffices for `settled false`. On a quiescent hit the worker records settlement even when the authority replies `release false`.
 
 The cache is local to the worker process. Replay across replacement requires evidence from the ledger. Physical quiescence requires evidence for the worker's quiescent state.
+:::
+
+:::theorem "unused-retirement-history" (parent := "worker-control-protocol") (uses := "named-authority-served-release, worker-settlement-quiescence, worker-shared-start") (lean := "Hydra.Protocol.NamedAuthority.Unused.excludes_earlier, Hydra.Protocol.NamedAuthority.Unused.RetainsUnused, Hydra.Protocol.NamedAuthority.Unused.recorded_iff, Hydra.Protocol.NamedAuthority.Unused.settlement_excludes_claim, Hydra.Protocol.NamedAuthority.Unused.settlement_excludes_start, Hydra.Protocol.NamedAuthority.Unused.pending_unavailable, Hydra.Protocol.NamedAuthority.Unused.release_cases, Hydra.Protocol.NamedAuthority.Unused.split_history, Hydra.Protocol.NamedAuthority.Unused.forgotten_claim")
+In one protected history of a dispatch, retained consumption and retained unused retirement exclude one another. A correlated Start that reports a fresh launch requires consumption in that history. A cached pending worker with a retired-unused dispatch can only return unavailable. A named worker release is classified by the journal read preceding it.
+
+A split history can admit the same dispatch on one side and retire it unused on the other. Forgetting an earlier claim can also make used work look unused. Observing an absent launch row or a release Boolean gives insufficient evidence.
 :::
 
 :::theorem "named-instance-claim" (parent := "worker-control-protocol") (uses := "named-authority-served-claim, named-worker-claim-source, worker-cache-start") (lean := "Hydra.Protocol.NamedAuthority.start_claim, Hydra.Protocol.NamedAuthority.blind_claim")

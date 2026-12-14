@@ -12,6 +12,17 @@ let
   port = 50070;
   nix = "${pkgs.nix}/bin/nix";
   sqlite = "${pkgs.sqlite}/bin/sqlite3";
+  scheduler = pkgs.lib.getExe leanPrograms.hydra-scheduler;
+  # Stop the controller after SQLite commits retirement but before it
+  # returns the answer that would authorize settlement.
+  interruptSQLite = pkgs.writeShellScript "interrupt-after-retirement" ''
+    set -eu
+    ${sqlite} "$@"
+    if test "$(${sqlite} -readonly ${state}/offline.sqlite \
+      "SELECT count(*) FROM hydra_resource_worker_launches WHERE state = 'retired-unused'")" = 1; then
+      kill -KILL "$CONTROLLER_PID"
+    fi
+  '';
   client = pkgs.writeText "worker-recovery.lean" (builtins.readFile ./WorkerRecovery.lean);
   driver = "${pkgs.lib.getExe leanPrograms.hydra-lean} --run ${client}";
   traceNix = pkgs.writeShellScript "trace-recovery-nix" ''
@@ -52,6 +63,8 @@ in
       memorySize = 2048;
       additionalPaths = [
         leanPrograms.hydra-lean
+        leanPrograms.hydra-scheduler
+        pkgs.strace
         pkgs.bash
       ];
     };
@@ -149,5 +162,57 @@ in
     assert machine.succeed(f"cat {state}/starts").splitlines() == [str(child)]
     assert len(machine.succeed(f"cat {state}/build-requests").splitlines()) == 1
     control("verify-exit", str(port), *ledger)
+
+    with subtest("Recover unused named attempts after controller death and loss of the old route"):
+        offline = f"{state}/offline.sqlite"
+        config_file = f"{state}/queue.json"
+        command = ["${scheduler}", "execute-realizations", config_file, "--once"]
+        fixture = ["${sqlite}", offline, drv, output]
+        routes = [{"claimant": str(n), "host": "127.0.0.1", "port": port + 1} for n in range(20, 24)]
+        queue = {
+            "sqlite": "${sqlite}", "ledger": offline, "registrations": f"{state}/registry.sqlite",
+            "pool": "offline", "resourceLimits": [{"name": "cpu", "maximum": 4}],
+            "evaluationScopes": [], "realizationWorkers": routes, "realizationBatch": 1,
+        }
+
+        def configure_queue(settings):
+            machine.succeed(f"printf '%s' {shlex.quote(json.dumps(settings))} > {config_file}")
+
+        def inventory():
+            sql = """SELECT operation, slot_held, state FROM hydra_resource_reserved_grants
+                     LEFT JOIN hydra_resource_worker_launches USING(request_id, generation, assignment)
+                     ORDER BY operation"""
+            return machine.succeed(shlex.join(["${sqlite}", "-readonly", offline, sql])).splitlines()
+
+        configure_queue(queue)
+        machine.succeed(f"${scheduler} reconcile {config_file} --once", timeout=timeout)
+        control("seed-offline", *fixture)
+        configure_queue(queue | {"sqlite": "${interruptSQLite}"})
+        status, log = machine.execute(shlex.join([
+            "${pkgs.bash}/bin/bash", "-c", 'export CONTROLLER_PID=$$; exec "$@"', "controller", *command,
+        ]), timeout=timeout)
+        assert status == 137, (status, log)
+        assert inventory() == ["10|1|retired-unused", "11|1|", "12|1|claimed", "13|1|"]
+
+        # Operation 10 lost its route entirely. Operation 11 has a route
+        # but no listener. Each process visits exactly one held row.
+        configure_queue(queue | {"realizationWorkers": routes[1:]})
+        traced = shlex.join([
+            "${pkgs.strace}/bin/strace", "-f", "-qq", "-e", "connect", "-e", "signal=none", *command,
+        ]) + " 2>&1"
+        assert "AF_INET" not in machine.succeed(traced, timeout=timeout)
+        assert inventory() == ["10|0|retired-unused", "11|1|", "12|1|claimed", "13|1|"]
+        assert "AF_INET" not in machine.succeed(traced, timeout=timeout)
+        remaining = ["10|0|retired-unused", "11|0|retired-unused", "12|1|claimed", "13|1|"]
+        assert inventory() == remaining
+
+        # An unreachable worker supplies no quiescence for a claimed
+        # attempt and no progress for the live replacement.
+        for operation, action in [("12", "retirement"), ("13", "worker command")]:
+            failure = machine.fail(traced, timeout=timeout)
+            assert f"htons({port + 1})" in failure, failure
+            assert f"held realization {2**63}:0:{operation}: unconfirmed realization {action}" in failure, failure
+            assert inventory() == remaining
+        control("verify-offline", *fixture)
   '';
 }

@@ -376,6 +376,40 @@ public def openNamedSQLite (executable database : System.FilePath)
     IO (Journal UInt64 UInt64 String) :=
   openAt namedTables executable database expected retirementScope
 
+/-- Release a superseded or terminal named hold using the retained proof
+that its permission was never consumed. The authority must have tracked
+all starts since activation. Recheck the tombstone and the entire binding
+under the write lock, even on retry. False means an exact repeat. A failed
+guard raises an error and leaves every hold untouched. -/
+public def settleUnusedNamedSQLite (executable database : System.FilePath)
+    (lineage : LedgerLineage) (scope : String) (key : Key)
+    (dispatch : Dispatch UInt64 UInt64 String) : IO Bool := do
+  let some bytes := Sql.decodeBlob scope | throw (IO.userError "invalid named worker scope")
+  unless lineage.domain == namedTables.pool && bytes.size == 32 do
+    throw (IO.userError "expected a scoped named reservation ledger")
+  let tables := { namedTables with directScope := some bytes }
+  let exact := exactGrant tables key dispatch (← Sql.encodeDispatchDescriptor dispatch.descriptor)
+  let guard := s!"EXISTS (SELECT 1 FROM {tables.worker}_launch_authority WHERE enabled = 1)
+    AND EXISTS (
+      SELECT 1 FROM {tables.pool}_grants AS g
+      JOIN {tables.worker}_launches AS l USING (request_id, generation, assignment)
+      JOIN {tables.pool}_requests AS r USING (request_id, generation)
+      JOIN {tables.pool}_grants AS w ON (w.request_id, w.generation, w.operation) =
+        (r.request_id, r.generation, r.winning_operation)
+      WHERE {exact} AND {ResourceReservedSQLite.exactCharges dispatch.descriptor}
+        AND l.state = 'retired-unused' AND w.assignment IS NOT NULL
+        AND (r.state IN ('succeeded', 'failed', 'cancelled')
+          OR (r.state = 'pending' AND w.operation <> g.operation)))"
+  match ← queryPinnedWhen lineage executable database 5000 guard s!"
+    BEGIN IMMEDIATE;
+    UPDATE {tables.pool}_grants SET slot_held = 0
+    WHERE {keyCondition key} AND assignment = '{dispatch.assignment}' AND slot_held = 1;
+    SELECT changes();
+    COMMIT;" with
+  | "1" => return true
+  | "0" => return false
+  | _ => throw (IO.userError "unexpected unused named settlement result from SQLite")
+
 /-- Expose only direct permissions on the retained route. A managed
 occurrence removes its assignment from the direct journal's view.
 A warm listener must name its claimant. Only a bound claim presenting the

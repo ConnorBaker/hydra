@@ -1,5 +1,8 @@
 import HydraWorkerRpc.Grpc
 import HydraCompletion.ReservedSQLite
+import HydraCompletion.ResourceReservedSQLite
+import HydraWorkerRecoverySQLite.Recovery
+import HydraWorker.LaunchDescriptor.Core
 import HydraTransport.Grpc.Connection
 
 open Hydra.Transport.Grpc (UnaryChannel)
@@ -85,7 +88,43 @@ private def withWorker (portText : String) (run : UnaryChannel → IO Unit) : IO
 private def openLedger (sqlite path pool : String) : IO ReservedStore :=
   ReservedSQLite.openStore sqlite path pool 2
 
+-- Two unused attempts, a consumed permission without exit evidence and
+-- the current dispatch all compete for the same four units.
+private def offline (sqlite path drv output : String) (seedPool : Bool) : IO Unit := do
+  let store ← ResourceReservedSQLite.openStore sqlite path "offline" #[⟨"cpu", 4⟩]
+  let ledger := store.authority
+  let journal ← Hydra.Agent.Recovery.openNamedSQLite sqlite path ledger.lineage
+  let launch ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+    ⟨"gated", drv, "out", some output, some "/nix/store", some "daemon", some "daemon"⟩)
+  let one ← IO.ofExcept (ResourceReservation.Binding.encode ⟨launch, #[⟨"cpu", 1⟩]⟩)
+  let two ← IO.ofExcept (ResourceReservation.Binding.encode ⟨launch, #[⟨"cpu", 2⟩]⟩)
+  let key : Key := ⟨9223372036854775808, 0⟩
+  let fresh : Key := ⟨key.request + 1, 0⟩
+  let dispatch := fun (n : Nat) =>
+    (⟨10 + n.toUInt64, 20 + n.toUInt64, n, one⟩ : GrantRecovery.Dispatch UInt64 UInt64 String)
+  if seedPool then
+    ledger.reserve key
+    ledger.reserve fresh
+    for n in [:4] do
+      let d := dispatch n
+      let previous := if n == 0 then none else some (n - 1)
+      expect "successive named grant"
+        (← ledger.grant key d.operation ⟨d.claimant, previous, one⟩) (.grant (.recorded (.granted n)))
+      if n == 2 then expect "consume before takeover" (← journal.claim key d) .acquired
+    expect "no space for fresh work" (← ledger.grant fresh 14 ⟨24, none, two⟩) .reservationRefused
+  else
+    for n in [:2] do
+      expect "unused tombstone" (← journal.read key (dispatch n)) .retiredUnused
+      expect "stale start cannot claim" (← journal.claim key (dispatch n)) .refused
+    expect "new work can now use both units"
+      (← ledger.grant fresh 14 ⟨24, none, two⟩) (.grant (.recorded (.granted 0)))
+    expect "both other holds survive" ((← ledger.held).size) 3
+  expect "replacement still current" (← ledger.dispatch key) (some (dispatch 3))
+  expect "replacement never started" (← journal.read key (dispatch 3)) .unrecorded
+
 def main : List String → IO Unit
+  | ["seed-offline", sqlite, path, drv, output] => offline sqlite path drv output true
+  | ["verify-offline", sqlite, path, drv, output] => offline sqlite path drv output false
   | ["seed", sqlite, path, pool] => do
     let ledger ← openLedger sqlite path pool
     seed ledger
@@ -96,4 +135,4 @@ def main : List String → IO Unit
   | ["verify-exit", port, sqlite, path, pool] => do
     let ledger ← openLedger sqlite path pool
     withWorker port (verifyAfterExit ledger)
-  | _ => throw (IO.userError "expected seed, start, recover, or verify-exit")
+  | _ => throw (IO.userError "expected a worker recovery fixture phase")

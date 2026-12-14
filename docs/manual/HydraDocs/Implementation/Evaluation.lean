@@ -691,6 +691,12 @@ Attempt and attributed source determine a validated request. Application passes 
 SQLite transacts on attempt and provenance together. PostgreSQL uses a unique attempt key and inline provenance. Both preserve ordinary seals. Copying only reports, source and terminal can change replay to occupied despite identical pages. {ref "prelaunch-checks"}[Recovery and promotion tests] assume controlled writers. Protect decisions in one writable history before acting.
 :::
 
+:::definition "retained-prelaunch-readback" (parent := "evaluation-admission-implementation") (uses := "prelaunch-journals, prelaunch-dispatch") (lean := "Hydra.Evaluator.SQLiteJournal.readPrelaunch?, Hydra.Evaluator.SQLiteJournal.openPrelaunchReader, Hydra.Controller.NamedEvaluationConsumer.Route.prelaunchJournal")
+With an opt-in local journal, the named SQLite consumer can recover an already committed refusal while the evaluator listener is offline. It checks the protected identity, exact source and terminal, provenance, and absence of reports in a read transaction. The scoped reader can reread only that refusal. Existing supersession checks confirm the exact held grant and later winner before release.
+
+The journal must expose the same retained history. An ordinary identical marker lacks prelaunch provenance. A missing receipt or unavailable lookup leaves recovery to the protected endpoint. A conflicting local observation leaves the hold charged.
+:::
+
 :::theorem "authority-indexed-evaluator" (parent := "evaluation-admission-implementation") (uses := "journal-authority-binding, reserved-remote-evaluation, prelaunch-receipt") (lean := "Hydra.Controller.RemoteEvaluationWork.Protected, Hydra.Evaluator.JournalAuthority.Reader, Hydra.Evaluator.JournalAuthority.Receipt, Hydra.Controller.RemoteEvaluationWork.Checked, Hydra.Controller.RemoteEvaluationWork.Checked.bound_of_protected")
 Required protection or a reserved authority name forces every checked route to carry that exact protected endpoint. Reader, Start receipt and prelaunch receipt share its type index. Legacy routes cannot satisfy it.
 

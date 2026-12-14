@@ -275,7 +275,7 @@ The scheduled comparison permits fixed eligible workers. Fleet discovery, altern
 
 * Specify the observable result, coordinating authority and permitted variation. Relate {ref "protocols"}[sessions] to local and remote calls across retries, disconnects and restarts.
 * Pair each successful execution with a missing-premise counterexample. Check progress separately under explicit service assumptions.
-* For {bpref "controller-worker-trace-refinement"}[worker control], split identical replies across reads under one byte budget and deadline. Preserve refusals. Recover uncertain operations by identity.
+* `WorkerCompletionEcho.lean` checks that owned worker-control calls accept a valid reply split across more than 200 reads, preserve refusals, and respect the byte budget and deadline. {bpref "controller-worker-trace-refinement"}[Full refinement] still needs attribution across retries.
 
 ## Review and release
 
@@ -318,4 +318,4 @@ Keep Lean orchestration independent of platform supervision, telemetry and trans
 
 Keeping an uncertain attempt charged can remain safe indefinitely. {bpref "replicated-jobset-service"}[Service] requires restored authorities, fair retries and accessible eligible capacity. The {bpref "paged-first-fit-progress"}[selection] and {bpref "bounded-prepared-grant-progress"}[grant retry] bounds require opportunities during visits. Capacity available only {bpref "missed-page-budget"}[between visits] permits starvation. Verify progress of the original request after recovery.
 
-For an {bpref "headless-named-realization-consumer"}[unused retired grant], interrupt the controller after retirement. Restore the compatible worker route and resume from a second controller. Require release of exactly the retired hold, zero starts for that grant and admission of fresh work when the released capacity suffices. Permanent route loss needs a settlement path with equivalent evidence.
+The named SQLite consumer can {bpref "named-sqlite-unused-settlement"}[settle unused retirement] after route loss with the original protected history. Deployment acceptance requires a second controller to release exactly the old hold without starting it, preserve the successor, and admit fresh work when the released capacity suffices. Other backends need equivalent evidence. Consumed permissions still require the original execution boundary’s settlement evidence.

@@ -10,6 +10,7 @@ import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraEvaluation.JournalAuthority
+import HydraEvaluation.SQLiteJournal
 import Lean.Data.Json
 
 /-! Consume existing named-capacity evaluator grants from a headless queue.
@@ -48,13 +49,33 @@ public structure Config where
   interval : Option Nat := none
   deriving FromJson
 
-private def advanceHeld (store : ResourceReservation.Store)
+-- Select local evidence only for a retained refusal of this exact request.
+-- This endpoint cannot launch or create a fence. The normal settlement path
+-- still checks the grant, successor, attributed seal and stale resolution.
+private def recoveryEndpoint (sqlite : System.FilePath) (route : Route)
+    (endpoint : Endpoint StartFailure) (work : Descriptor) : IO (Endpoint StartFailure) := do
+  let some journal := route.prelaunchJournal | return endpoint
+  let .bound (authority := id) remote := endpoint
+    | throw (IO.userError "prelaunch journal requires a protected evaluator")
+  let request : Prelaunch.Request := ⟨work.attempt, work.profile, work.profileBinding.toUTF8, work.operation⟩
+  let some receipt ← SQLiteJournal.readPrelaunch? sqlite journal id request | return endpoint
+  let reader ← SQLiteJournal.openPrelaunchReader sqlite journal id request
+  return .bound (authority := id) {
+    claimant := remote.claimant
+    reader
+    start := fun _ _ _ => throw (IO.userError "cannot launch from a retained prelaunch receipt")
+    prelaunch := fun asked => do
+      unless asked == request do throw (IO.userError "unexpected prelaunch request")
+      return .ok receipt }
+
+private def advanceHeld (sqlite : System.FilePath) (store : ResourceReservation.Store)
     (routes : Std.HashMap String (Route × Endpoint StartFailure))
     (held : ResourceReservedSQLite.HeldGrant) : IO Unit := do
   let call := held.call
   let descriptor ← IO.ofExcept (NamedCapacity.interpret call.request.descriptor)
   let some (route, endpoint) := routes[descriptor.authority]?
     | throw (IO.userError "the granted evaluator authority has no configured route")
+  let endpoint ← recoveryEndpoint sqlite route endpoint descriptor
   advance store endpoint call held.assignment (·.quiescent (route.trustDirectSuccess.getD false))
     (route.enablePrelaunch.getD false)
 
@@ -67,6 +88,9 @@ private def routes (configured : Array Route) (endpointFor : Route → Except St
       throw (IO.userError "configure a named evaluator with an IPv4 address, port, and positive deadline")
     if routes.contains route.authority then
       throw (IO.userError "configure each evaluator authority once")
+    if let some journal := route.prelaunchJournal then
+      unless journal.isAbsolute && route.enablePrelaunch.getD false do
+        throw (IO.userError "configure an absolute prelaunchJournal and enable prelaunch")
     let endpoint ← IO.ofExcept (endpointFor route)
     unless endpoint.authority == route.authority && endpoint.claimant == route.claimant do
       throw (IO.userError "the evaluator adapter returned the wrong authority or claimant")
@@ -123,7 +147,7 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
       let cursor ← observe
       let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation cursor.after
         batch (lineage := lineage)
-      let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld store routes row)
+      let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld sqlite store routes row)
       let mut failed := false
       for (row, worker) in rows.zip workers do
         if let .error cause ← IO.wait worker then

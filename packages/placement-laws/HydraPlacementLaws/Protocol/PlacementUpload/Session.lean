@@ -137,7 +137,8 @@ public theorem accepted {plan : Snapshot.Plan}
     snapshot.Valid plan :=
   Placement.accepted_in_model (project trace)
 
-private def appends (token id : String) (offset : Nat) : List (List Snapshot.Request) → List Event
+/-- Input events up to any acknowledged page boundary. -/
+public def appends (token id : String) (offset : Nat) : List (List Snapshot.Request) → List Event
   | [] => []
   | rows :: rest => .append token id offset rows :: appends token id (offset + rows.length) rest
 
@@ -169,10 +170,14 @@ public theorem input_order {inputs : List (List Snapshot.Request)}
     ordered.trans (assemble_exact assembled).2.2.1.symm
   simpa using congrArg Array.toList eq
 
-private theorem append_trace {inputs : List (List Snapshot.Request)} {sent : List Snapshot.Request}
-    (ordered : sent ++ inputs.flatten = snapshot.requests.toList)
+/-- Each nonempty page advances the caller along an ordered prefix.
+The continuation can stop before Finish. -/
+public theorem append_trace {prefixRows sent : List Snapshot.Request}
+    {inputs : List (List Snapshot.Request)}
+    (ordered : sent ++ inputs.flatten = prefixRows)
+    (prefixOf : prefixRows <+: snapshot.requests.toList)
     (positive : ∀ rows ∈ inputs, 0 < rows.length)
-    (tail : (caller snapshot).MTr (.sending token snapshot.requests.toList) events after) :
+    (tail : (caller snapshot).MTr (.sending token prefixRows) events after) :
     (caller snapshot).MTr (.sending token sent)
       (appends token snapshot.id sent.length inputs ++ events) after := by
   induction inputs generalizing sent with
@@ -181,8 +186,9 @@ private theorem append_trace {inputs : List (List Snapshot.Request)} {sent : Lis
     subst sent
     exact tail
   | cons rows rest ih =>
-    have eq : sent ++ rows ++ rest.flatten = snapshot.requests.toList := by simpa using ordered
-    refine .stepL ⟨.append token sent rows (positive rows (by simp)) ⟨rest.flatten, eq⟩, rfl⟩ ?_
+    have eq : sent ++ rows ++ rest.flatten = prefixRows := by simpa using ordered
+    refine .stepL ⟨.append token sent rows (positive rows (by simp))
+      (List.IsPrefix.trans ⟨rest.flatten, eq⟩ prefixOf), rfl⟩ ?_
     simpa using ih eq (fun part hp => positive part (by simp [hp]))
 
 private theorem read_trace {outputs : List (List Snapshot.Selection)}
@@ -219,7 +225,8 @@ public theorem history_trace {inputs : List (List Snapshot.Request)}
     (id : plan.snapshotId = snapshot.id) (valid : snapshot.validate plan = .ok ()) :
     (caller snapshot).MTr .ready (history snapshot token extent inputs outputs plan) (.done plan) := by
   refine .stepL ⟨.begin token, rfl⟩ ?_
-  refine append_trace (sent := []) (by simpa using input_order assembled) sent ?_
+  refine append_trace (sent := []) (prefixRows := snapshot.requests.toList)
+    (by simpa using input_order assembled) (by simp) sent ?_
   refine .stepL ⟨.finish token extent bound, rfl⟩ ?_
   exact read_trace (selected := []) (by simpa using ordered.symm) received count id valid
 

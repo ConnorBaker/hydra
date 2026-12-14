@@ -345,7 +345,12 @@ Provision the launch journal and reservation identity before admission. First ac
 
 {bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
 
-The named consumer can record unused retirement before the old worker route responds. Settlement still depends on that route. In a two-slot SQLite probe, three attempts to advance a superseded grant with an unavailable worker left its unused permission retired. A stale claim failed, both holds stayed charged, and admission refused a fresh one-slot grant.
+:::
+
+:::definition "named-sqlite-unused-settlement" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, unused-retirement-history") (lean := "Hydra.Agent.Recovery.settleUnusedNamedSQLite")
+When a visit finds a superseded or terminal dispatch, the named SQLite consumer can settle a retired-unused hold with the old worker offline. It checks the protected reservation history, active scope, exact dispatch and charge, unused retirement and absence of a managed occurrence under one write lock. The update releases the matching hold. A repeat leaves the hold released.
+
+The SQLite `runFile` path also works when the old claimant is absent from a nonempty roster. Generic `advance` still uses worker settlement. The deployment must retain one history that accounts for every start and retirement. The adapter check needs a refinement to the protected history model. Claimed work still needs settlement evidence.
 :::
 
 :::definition "worker-activity-read" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, grpc-method-lookup") (lean := "Hydra.Agent.ExecutionAuthority.NixSelection.run, Hydra.Agent.ActivityCache.Cache.record, Hydra.Agent.Grpc.Activities.register, Hydra.Web.Jobsets.NamedResult.Result.withActivities, Hydra.Web.Jobsets.NamedResult.Result.withActivities_preserves")

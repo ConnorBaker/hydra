@@ -24,6 +24,9 @@ public structure Route where
   /-- Permit atomic refusal of superseded unused attempts. Requires unique
   journal attempts across all grants and a matching evaluator authority. -/
   enablePrelaunch : Option Bool := none
+  /-- Optional absolute path to this authority's protected SQLite history.
+  Read committed refusals locally when the scheduler has read-only access. -/
+  prelaunchJournal : Option System.FilePath := none
   deriving FromJson
 
 end Hydra.Controller.NamedEvaluationConsumer

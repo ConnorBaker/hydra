@@ -9,7 +9,8 @@ import HydraWorker.LaunchDescriptor.NamedCapacity
 
 /-! Drive original named realization grants through the worker that owns
 their claimant. A charged row supplies a wake, the exact comparison supplies
-a handle, and only the worker can consume the launch or settle the hold. -/
+a handle, and only the worker can consume the launch. A provider that
+can recheck an unused retirement may settle that exact hold locally. -/
 
 namespace Hydra.Controller.NamedRealizationConsumer
 
@@ -81,12 +82,16 @@ private def agrees (work : LaunchDescriptor.Expected) (evidence : Control.Eviden
 -- The generic entry point below checks each handle separately. Only the
 -- SQLite adapter that opens both handles together can use a joint check.
 private def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
-    (transport : WorkerDispatch.ScopedTransport) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (transport : Option WorkerDispatch.ScopedTransport)
+    (settleUnused : Option (Control.DispatchHandle → IO Unit))
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (assignment : Authorized.Assignment) : IO Unit := do
   verify
   let store := ledger.store.authority
   let journal := ledger.journal
-  let client := checkedClient id verify transport
+  let client : IO WorkerDispatch.Client := do
+    let some route := transport | throw (IO.userError "no route for this realization claimant")
+    return checkedClient id verify route
   let .granted grant ← WorkerDispatch.recover store call
     | throw (IO.userError "missing exact realization receipt")
   let handle := grant.handle
@@ -97,7 +102,7 @@ private def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
   verify
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret handle.dispatch.descriptor)
   if (← store.dispatch handle.key) = some handle.dispatch then
-    let .ok progress ← client.advance grant (pure <| agrees work ·)
+    let .ok progress ← (← client).advance grant (pure <| agrees work ·)
       | throw (IO.userError "unconfirmed realization worker command")
     match progress with
     | .unbound _ => throw (IO.userError "worker could not recover realization binding")
@@ -108,11 +113,19 @@ private def advanceWith {id : Identity} (ledger : Ledger id) (verify : IO Unit)
           throw (IO.userError "realization unavailable or without an accepted decision")
         return
   else
-    if (← journal.read handle.key handle.dispatch) = .unrecorded then
+    -- A restart may see the tombstone from an earlier interrupted visit.
+    -- Only the adapter can confirm that evidence at the release itself.
+    let settle ← match ← journal.read handle.key handle.dispatch with
+    | .retiredUnused => pure settleUnused
+    | .unrecorded => do
       verify
-      if let .unavailable ← journal.retire handle.key handle.dispatch then
-        throw (IO.userError "could not confirm retirement of the original named grant")
-  match ← client.retire grant with
+      match ← journal.retire handle.key handle.dispatch with
+      | .unused => pure settleUnused
+      | .claimed => pure none
+      | .unavailable => throw (IO.userError "could not confirm retirement of the original named grant")
+    | .claimed | .retiredClaimed | .unknown => pure none
+    if let some release := settle then return ← release handle
+  match ← (← client).retire grant with
   | .ok (.settlement (.settled _)) | .ok (.unconfirmed (some _)) => pure ()
   | _ => throw (IO.userError "unconfirmed realization retirement")
 
@@ -123,6 +136,6 @@ a durable unused tombstone, allowing the worker to recover its binding. -/
 public def advance {id : Identity} (ledger : Ledger id)
     (transport : WorkerDispatch.ScopedTransport) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (assignment : Authorized.Assignment) : IO Unit :=
-  advanceWith ledger ledger.verify transport call assignment
+  advanceWith ledger ledger.verify (some transport) none call assignment
 
 end Hydra.Controller.NamedRealizationConsumer

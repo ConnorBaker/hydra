@@ -344,7 +344,7 @@ theorem delivered {produces : Placement.Service.Producer}
 variable {err : PlanError}
 
 private theorem ack_interrupted {method : String} {bytes : ByteArray}
-    (remote : Read.Interrupted err)
+    (remote : Read.CallError err)
     (failed : ack call method bytes before = .ok (.error err) after) :
     call method bytes before = .ok (.error err) after := by
   obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp failed
@@ -356,13 +356,13 @@ private theorem ack_interrupted {method : String} {bytes : ByteArray}
     cases remote <;> unfold Except.mapError at step <;> split at step <;> cases step
 
 private theorem check_not_interrupted {wire : UploadAck} {offset total : Nat}
-    (remote : Read.Interrupted err)
+    (remote : Read.CallError err)
     (failed : check wire token snapshot offset total = .error err) : False := by
   unfold check Except.mapError at failed
   cases remote <;> split at failed <;> cases failed
 
 private theorem append_interrupted {packed : ByteArray}
-    (remote : Read.Interrupted err)
+    (remote : Read.CallError err)
     (failed : appendPage call token snapshot start next packed before = .ok (.error err) after) :
     call "Append" (UploadInputPage.encode ⟨token, toString start, packed⟩) before =
       .ok (.error err) after := by
@@ -393,18 +393,42 @@ inductive AppendStopped (call : Call) (token : String) (snapshot : Snapshot) (er
       (rest : AppendStopped call token snapshot err (offset + rows.length) tail mid after) :
       AppendStopped call token snapshot err offset (rows ++ tail) before after
 
-private theorem send_interrupted {rows : List Snapshot.Request} {fuel envelope : Nat}
-    (remote : Read.Interrupted err)
+/-- The first unsent row cannot fit even in a fresh buffer at its actual
+decimal offset. Only the preceding pages were acknowledged. -/
+def PackingRefusal (call : Call) (limits : Limits) (token : String) (snapshot : Snapshot)
+    (err : PlanError) (start : Nat) (rows : List Snapshot.Request) (before after : World) : Prop :=
+  err = .invalidRequest "one complete placement request exceeds the upload page envelope" ∧
+  ∃ pages row tail, Appends call token snapshot start before pages after ∧
+    rows = pages.flatten ++ row :: tail ∧
+    limits.requestBytes < overhead token (start + pages.flatten.length) +
+      Grpc.fieldBytes 3 (Grpc.encodeRequestEntry snapshot.resources row).size
+
+private theorem PackingRefusal.cons {rows tail : List Snapshot.Request} {mid : World}
+    (positive : 0 < rows.length)
+    (accepted : Acknowledged call "Append"
+      (UploadInputPage.encode ⟨token, toString start, encode snapshot rows⟩) before
+      ⟨token, snapshot.id, toString (start + rows.length), toString snapshot.requests.size⟩ mid)
+    (rest : PackingRefusal call limits token snapshot err (start + rows.length) tail mid after) :
+    PackingRefusal call limits token snapshot err start (rows ++ tail) before after := by
+  obtain ⟨cause, pages, row, suffix, calls, rfl, large⟩ := rest
+  exact ⟨cause, rows :: pages, row, suffix, .cons positive accepted calls,
+    by simp, by simpa [Nat.add_assoc] using large⟩
+
+private theorem send_interrupted {rows : List Snapshot.Request} {fuel : Nat}
+    (remote : Read.CallError err)
     (cursor : next = start + rows.length) (remaining : next + fuel = snapshot.requests.size)
-    (failed : send call limits token snapshot start next envelope (encode snapshot rows) fuel before =
+    (failed : send call limits token snapshot start next (overhead token start)
+        (encode snapshot rows) fuel before =
       .ok (.error err) after) :
     AppendStopped call token snapshot err start (rows ++ snapshot.requests.toList.drop next)
+      before after ∨
+    PackingRefusal call limits token snapshot err start (rows ++ snapshot.requests.toList.drop next)
       before after := by
-  induction fuel generalizing rows before start next envelope with
+  induction fuel generalizing rows before start next with
   | zero =>
     rw [send] at failed
     split at failed
-    · exact .failed (by omega) (append_interrupted remote failed)
+    · exact .inl (.failed (by omega) (append_interrupted remote failed))
     · cases failed
   | succ fuel ih =>
     have lt : next < snapshot.requests.size := by omega
@@ -421,7 +445,7 @@ private theorem send_interrupted {rows : List Snapshot.Request} {fuel envelope :
     · split at failed
       · obtain ⟨result, middle, received, step⟩ := EST.bind_ok.mp failed
         cases result with
-        | error => cases step; exact .failed (by omega) (append_interrupted remote received)
+        | error => cases step; exact .inl (.failed (by omega) (append_interrupted remote received))
         | ok u =>
           cases u
           dsimp only at step
@@ -429,9 +453,21 @@ private theorem send_interrupted {rows : List Snapshot.Request} {fuel envelope :
           · have rest := ih (rows := [snapshot.requests[next]])
               (start := next) rfl remaining' (by simpa [encode] using step)
             subst next
-            exact .next (by omega) (append_ok received) rest
-          · cases step; cases remote
-      · cases failed; cases remote
+            rcases rest with stopped | refused
+            · exact .inl (.next (by omega) (append_ok received) stopped)
+            · exact .inr (.cons (by omega) (append_ok received) refused)
+          · cases step
+            subst next
+            refine .inr (.cons (by omega) (append_ok received) ⟨rfl, [], _, _, .nil, rfl, ?_⟩)
+            simpa using Nat.lt_of_not_ge (by assumption)
+      · cases failed
+        have empty : rows = [] := List.length_eq_zero_iff.mp (by omega)
+        subst rows
+        simp only [List.length_nil, Nat.add_zero] at cursor
+        subst next
+        refine .inr ⟨rfl, [], _, _, .nil, rfl, ?_⟩
+        rename_i _ large
+        simpa [encode] using Nat.lt_of_not_ge large
 
 /-- The failing call after a checked Begin. Finish requires acknowledgment
 of all requests. Read also requires a checked result count. -/
@@ -457,7 +493,7 @@ inductive ExchangeStopped (call : Call) (token : String) (snapshot : Snapshot)
       (bound : extent ≤ snapshot.requests.size)
       (failed : Read.Stopped call token snapshot extent err #[] startRead after)
 
-private theorem finish_not_interrupted {wire : UploadAck} (remote : Read.Interrupted err)
+private theorem finish_not_interrupted {wire : UploadAck} (remote : Read.CallError err)
     (failed : finishExtent wire token snapshot = .error err) : False := by
   unfold finishExtent at failed
   cases parsed : wire.total.toNat? with
@@ -469,18 +505,21 @@ private theorem finish_not_interrupted {wire : UploadAck} (remote : Read.Interru
       | ok => simp [parsed, le, h] at failed
     · simp [parsed, le] at failed; cases failed; cases remote
 
-private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.Interrupted err)
+private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.CallError err)
     (failed : exchange call limits opened before = .ok (.error err) after) :
-    ExchangeStopped call opened.wire.upload_id snapshot err before after := by
+    ExchangeStopped call opened.wire.upload_id snapshot err before after ∨
+    PackingRefusal call limits opened.wire.upload_id snapshot err 0 snapshot.requests.toList
+      before after := by
   unfold exchange at failed
   obtain ⟨sent, sealed, sentOk, step⟩ := EST.bind_ok.mp failed
   cases sent with
   | error =>
     cases step
-    exact .append (send_interrupted (rows := []) (start := 0) (next := 0)
-      (fuel := snapshot.requests.size) (envelope := overhead opened.wire.upload_id 0)
+    exact Or.imp_left ExchangeStopped.append (send_interrupted (rows := []) (start := 0) (next := 0)
+      (fuel := snapshot.requests.size)
       remote rfl (by simp) sentOk)
   | ok u =>
+    left
     cases u
     obtain ⟨pages, calls, assembled⟩ := sendPages_trace sentOk
     obtain ⟨closed, startRead, closeOk, step⟩ := EST.bind_ok.mp step
@@ -496,7 +535,7 @@ private theorem exchange_interrupted {opened : Opened snapshot} (remote : Read.I
         simp only [finish] at step
         obtain ⟨bound, echoed⟩ := finish_ok finish
         exact .read calls assembled (by rw [← echoed]; exact ack_ok closeOk) bound
-          (Read.readPlan_interrupted remote step)
+          (Read.readPlan_callError remote step)
 
 /-- A failure at Begin stops there. After a checked Begin, the same
 handle reaches cleanup even if the exchange was interrupted. -/
@@ -512,15 +551,26 @@ inductive Interruption (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapsh
       (body : ExchangeStopped (endpoint deadline) opened.wire.upload_id snapshot err mid last)
       (cleanup : Cleanup endpoint deadline opened.wire.upload_id last after)
 
-/-- An ordinary transport or status error comes from the call that
-interrupted submission or reading. Release cannot supply this error. -/
-theorem run_interrupted (remote : Read.Interrupted err)
+/-- After a checked Begin, the packing loop can refuse the next row
+without a failing unary invocation. Release still uses the checked handle. -/
+def Refusal (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : Limits)
+    (err : PlanError) (before after : World) : Prop :=
+  ∃ (opened : Opened snapshot) (mid last : World),
+    Acknowledged (endpoint deadline) "Begin" (header snapshot).encode before opened.wire mid ∧
+    PackingRefusal (endpoint deadline) limits opened.wire.upload_id snapshot err 0
+      snapshot.requests.toList mid last ∧
+    Cleanup endpoint deadline opened.wire.upload_id last after
+
+/-- With valid local input, transport, status and request errors come
+from the unary adapter or from the page size calculation. -/
+theorem run_callError (remote : Read.CallError err)
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
     (failed : run endpoint deadline snapshot limits before = .ok (.error err) after) :
-    snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
-      Interruption endpoint deadline snapshot err before after := by
+    Interruption endpoint deadline snapshot err before after ∨
+    Refusal endpoint deadline snapshot limits err before after := by
   cases run_return failed with
-  | invalid => cases remote
-  | failed valid failure => exact ⟨valid, .beginCall (ack_interrupted remote failure)⟩
+  | invalid rejected => rw [valid] at rejected; contradiction
+  | failed valid failure => exact .inl (.beginCall (ack_interrupted remote failure))
   | rejected valid received bad =>
     unfold acceptBegin at bad
     split at bad
@@ -529,7 +579,24 @@ theorem run_interrupted (remote : Read.Interrupted err)
       · cases bad
     · cases bad; cases remote
   | @attempted opened mid last _ _ valid received body cleanup =>
-    exact ⟨valid, .opened (opened := opened) received (exchange_interrupted remote body) cleanup⟩
+    rcases exchange_interrupted remote body with stopped | refused
+    · exact .inl (.opened (opened := opened) received stopped cleanup)
+    · exact .inr ⟨opened, mid, last, received, refused, cleanup⟩
+
+/-- An ordinary transport or status error comes from the call that
+interrupted submission or reading. Release cannot supply this error. -/
+theorem run_interrupted (remote : Read.Interrupted err)
+    (failed : run endpoint deadline snapshot limits before = .ok (.error err) after) :
+    snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () ∧
+      Interruption endpoint deadline snapshot err before after := by
+  have valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok () := by
+    cases run_return failed with
+    | invalid => cases remote
+    | failed | rejected | attempted => assumption
+  refine ⟨valid, ?_⟩
+  rcases run_callError remote.callError valid failed with stopped | ⟨_, _, _, _, ⟨eq, _⟩, _⟩
+  · exact stopped
+  · subst err; cases remote
 
 /-- The native caller observes a cut or a rejected request. Preserve the
 unary call evidence without inferring delivery or remote state. -/

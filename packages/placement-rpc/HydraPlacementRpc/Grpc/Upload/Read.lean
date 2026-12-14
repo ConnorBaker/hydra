@@ -177,14 +177,28 @@ inductive Stopped (call : Call) (token : String) (snapshot : Snapshot) (extent :
 
 variable {err : PlanError}
 
-private theorem done_not_interrupted (remote : Interrupted err)
+/-- Within the Read loop only a unary invocation can supply these errors.
+The adapter may reject its own request before making a network call. -/
+inductive CallError : PlanError → Prop where
+  /-- The transport returned an error. -/
+  | transport (cause : IO.Error) : CallError (.transport cause)
+  /-- The call returned a status error. -/
+  | status (status : _root_.Grpc.Status) : CallError (.status status)
+  /-- The adapter rejected its input. -/
+  | invalidRequest (cause : String) : CallError (.invalidRequest cause)
+
+/-- Both interruptions are unary errors. -/
+theorem Interrupted.callError (remote : Interrupted err) : CallError err := by
+  cases remote <;> constructor
+
+private theorem done_not_interrupted (remote : CallError err)
     (failed : done snapshot extent selected before = .ok (.error err) after) : False := by
   change EST.Out.ok ((Response.complete snapshot extent selected).mapError PlanError.invalidReply)
     before = EST.Out.ok (.error err) after at failed
   cases remote <;> cases h : Response.complete snapshot extent selected <;>
     simp [h, Except.mapError] at failed
 
-private theorem loop_interrupted {fuel : Nat} (remote : Interrupted err)
+private theorem loop_interrupted {fuel : Nat} (remote : CallError err)
     (failed : loop call token snapshot extent selected fuel before = .ok (.error err) after) :
     Stopped call token snapshot extent err selected before after := by
   induction fuel generalizing selected before with
@@ -208,11 +222,17 @@ private theorem loop_interrupted {fuel : Nat} (remote : Interrupted err)
             simp only [decoded, pushed] at step
             exact .next received decoded pushed (ih step)
 
+/-- A local adapter refusal also preserves the accepted Read prefix. -/
+theorem readPlan_callError (remote : CallError err)
+    (failed : readPlan call token snapshot extent before = .ok (.error err) after) :
+    Stopped call token snapshot extent err #[] before after :=
+  loop_interrupted (selected := #[]) (fuel := extent) remote failed
+
 /-- Neither decoding a page nor validating the final plan can fabricate a
 transport cut or status returned by the unary adapter. -/
 theorem readPlan_interrupted (remote : Interrupted err)
     (failed : readPlan call token snapshot extent before = .ok (.error err) after) :
     Stopped call token snapshot extent err #[] before after :=
-  loop_interrupted (selected := #[]) (fuel := extent) remote failed
+  readPlan_callError remote.callError failed
 
 end Hydra.Scheduler.Grpc.Upload.Read

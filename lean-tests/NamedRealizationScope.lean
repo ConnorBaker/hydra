@@ -3,8 +3,9 @@ import HydraCompletion.ResourceReservedSQLite
 import HydraSql.SQLiteHistory
 import HydraWorker.LaunchDescriptor.NamedCapacity
 
-/-! Two reservation histories grant the identical proposal. Completion on
-one cannot send a retirement request to the other, even across a path swap. -/
+/-! Two reservation histories grant the identical proposal. Neither a
+worker command nor local settlement may cross histories. A second consumer
+can recover an obsolete unused hold without the original worker. -/
 
 open Hydra.Agent Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
 open Lean (Json toJson)
@@ -17,7 +18,7 @@ private def expect (ok : Bool) (message : String) : IO Unit := do
 private def refuse (action : IO α) : IO Unit := do
   let .error _ ← action.toBaseIO | throw (IO.userError "mixed worker authority accepted")
 
-private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+private def limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩]
 
 private def prepare (sqlite db : System.FilePath) (call : Call) :
     IO (ResourceReservation.Store × Recovery.Journal UInt64 UInt64 String × Identity) := do
@@ -64,13 +65,15 @@ def main (args : List String) : IO Unit := do
   let guarded ← Recovery.openNamedSQLite sql db a.authority.lineage (some id.scope)
   let valid ← attach id a guarded inspect
   let requests ← IO.mkRef (#[] : Array String)
-  let transport : WorkerDispatch.ScopedTransport := ⟨fun scope handle command => do
-    requests.modify (·.push scope)
-    unless handle == grant.handle do return .error .scopeRejected
-    match command with
-    | .bind => return .ok (.binding .bound)
-    | .observe => return .ok (.observation (some ⟨.active, none⟩))
-    | _ => return .error .scopeRejected⟩
+  let forHandle := fun (expected : Control.DispatchHandle) =>
+    WorkerDispatch.ScopedTransport.mk fun scope handle command => do
+      requests.modify (·.push scope)
+      unless handle == expected do return .error .scopeRejected
+      match command with
+      | .bind => return .ok (.binding .bound)
+      | .observe => return .ok (.observation (some ⟨.active, none⟩))
+      | _ => return .error .scopeRejected
+  let transport := forHandle grant.handle
   refuse (advance valid transport call 1)
   expect (← requests.get).isEmpty "wrong assignment reached worker"
   advance valid transport call 0
@@ -89,14 +92,14 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "retired after a change of worker scope")
   requests.set #[]
   let cfg := dir / "config.json"
-  let configure := fun (exe ledger : System.FilePath) =>
+  let configure := fun (exe ledger : System.FilePath) (claimant : String) =>
     IO.FS.writeFile cfg (Json.mkObj [("sqlite", toJson exe.toString), ("ledger", toJson ledger.toString),
       ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
-      ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson "4"),
+      ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson claimant),
         ("host", toJson "127.0.0.1"), ("port", toJson 1)]])]).compress
   -- The SQLite consumer opens both handles together. Check that it observes
   -- a fresh activation between bind and observe even within one grant.
-  configure sql db
+  configure sql db "4"
   let current ← ReservationScope.readNamedSQLite sql db
   runFile cfg 0 100 true (fun _ => transport)
   expect ((← requests.get) == #[current, current]) "SQLite consumer missed the active scope"
@@ -111,7 +114,7 @@ def main (args : List String) : IO Unit := do
   let some bin := (System.FilePath.mk link).parent | throw (IO.userError "expected an absolute ln path")
   IO.FS.writeFile swap s!"#!{bash}\nset -eu\n'{sql}' \"$@\"\ncase \"$*\" in\n*hydra_resource_worker_scope*) '{link}' -sfn '{other}' '{aliasFile}' ;;\nesac\n"
   run (bin / "chmod").toString #["+x", swap.toString]
-  configure swap aliasFile
+  configure swap aliasFile "4"
   refuse (runFile cfg 0 100 true (fun _ => transport))
   expect ((← ReservationScope.readNamedSQLite sql aliasFile) == second.scope) "startup swap did not occur"
   expect (← requests.get).isEmpty "the startup swap reached a worker"
@@ -127,3 +130,58 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "retirement was not durable")
   let .unrecorded ← journalA.read call.key grant.handle.dispatch
     | throw (IO.userError "terminal retirement crossed histories")
+  -- Resume after retirement, with the original route offline. Every guard
+  -- must still hold at the release, even with an existing unused marker.
+  let d := grant.handle.dispatch
+  let some pin := b.authority.lineage | throw (IO.userError "missing history")
+  let release := Recovery.settleUnusedNamedSQLite sql other pin second.scope call.key
+  refuse (Recovery.settleUnusedNamedSQLite sql db pin second.scope call.key d)
+  refuse (Recovery.settleUnusedNamedSQLite sql other pin id.scope call.key d)
+  refuse (release { d with claimant := 5 })
+  refuse (release { d with descriptor := inner })
+  refuse (release { d with operation := 9 })
+  discard <| SQLiteHistory.query sql other "UPDATE hydra_resource_reserved_charges SET units = 2;"
+  refuse (release d)
+  discard <| SQLiteHistory.query sql other "UPDATE hydra_resource_reserved_charges SET units = 1;"
+  expect ((← b.authority.held) == #[(call.key, 0)]) "invalid evidence released a hold"
+  configure sql other "4"
+  let offline : WorkerDispatch.ScopedTransport := ⟨fun scope _ _ => do
+    requests.modify (·.push scope)
+    return .error (.unobserved (IO.userError "offline"))⟩
+  runFile cfg 0 100 true (fun _ => offline)
+  expect ((← requests.get).isEmpty && (← b.authority.held).isEmpty)
+    "terminal recovery failed to settle without the worker"
+  let later : Key := ⟨call.key.request, 2⟩
+  b.authority.reserve later
+  let .grant (.recorded (.granted 0)) ← b.authority.grant later call.operation call.request
+    | throw (IO.userError "missing later generation")
+  expect (!(← release d) && (← b.authority.held) == #[(later, 0)])
+    "settlement retry crossed generations"
+  -- A superseding claimant occupies the last free unit. Remove the old
+  -- claimant from the roster entirely and let the sweep retire and settle.
+  let .grant (.recorded (.granted 1)) ← a.authority.grant call.key 9 ⟨5, some 0, outer⟩
+    | throw (IO.userError "takeover failed")
+  let fresh : Key := ⟨2, 1⟩
+  a.authority.reserve fresh
+  let admit := a.authority.grant fresh 10 ⟨5, none, outer⟩
+  let .reservationRefused ← admit | throw (IO.userError "unreleased grant did not count")
+  let some replacement ← a.authority.dispatch call.key | throw (IO.userError "missing replacement")
+  let next := forHandle ⟨call.key, replacement⟩
+  configure sql db "5"
+  runFile cfg 0 100 true (fun _ => next)
+  let .retiredUnused ← journalA.read call.key d | throw (IO.userError "missing unused tombstone")
+  let .refused ← journalA.claim call.key d | throw (IO.userError "delayed claim succeeded")
+  expect ((← a.authority.held) == #[(call.key, 1)]) "sweep failed to isolate the retired grant"
+  let .grant (.recorded (.granted 0)) ← admit | throw (IO.userError "released capacity unavailable")
+  -- A prior claim still requires worker evidence, even after retirement.
+  let .acquired ← journalA.claim call.key replacement | throw (IO.userError "missing claim")
+  let .committed ← a.authority.resolve call.key 5 1 .succeeded | throw (IO.userError "missing decision")
+  let .claimed ← journalA.retire call.key replacement | throw (IO.userError "lost claim")
+  let some pin := a.authority.lineage | throw (IO.userError "missing history")
+  let scope ← ReservationScope.readNamedSQLite sql db
+  let settle := Recovery.settleUnusedNamedSQLite sql db pin scope
+  refuse (settle call.key replacement)
+  let some pending ← a.authority.dispatch fresh | throw (IO.userError "missing current hold")
+  let .unused ← journalA.retire fresh pending | throw (IO.userError "missing unused permission")
+  refuse (settle fresh pending)
+  expect ((← a.authority.held).size == 2) "claimed or current hold released"

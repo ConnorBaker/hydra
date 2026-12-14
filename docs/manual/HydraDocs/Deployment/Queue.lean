@@ -274,6 +274,8 @@ Both roles charge one unit. Two units permit overlap. One forces realization to 
 
 With terminal failure enabled, recovery can fail the claimant’s current assignment on a retained nonzero exit of the exact command, including infrastructure failures. Timeout, silence or quiescence alone cannot justify failure. Uncertainty preserves the charge. RPC timeout does not bound recovery.
 
+The named SQLite realization consumer can {bpref "named-sqlite-unused-settlement"}[release a superseded or terminal unused hold] while its old worker route is offline. Keep the launch journal and reservation ledger in one protected history. Current work still needs a configured route. A claim, a lost history or a different scope supplies no unused evidence.
+
 ## Offering a choice of evaluator journals
 %%%
 tag := "evaluation-alternatives"
@@ -327,6 +329,7 @@ Use a {ref "journal-provisioning"}[protected journal] and headless named queue w
 * One allocator reserves distinct attempts across keys and replacements. Separate authorities require disjoint journals. Controllers share one protected ledger with immutable receipts and strictly increasing assignments. Preserve profile, executable, token, journal binding, outcome and receipt provenance. Fence former writers before replacing authorities.
 * Run `nix run .#hydra-scheduler -- execute-evaluations ./queue.json` continuously or repeat with `--once`. The {bpref "prelaunch-dispatch"}[consumer] checks the original grant and route. For absence or a reserved cancellation marker the ledger checks together that the old assignment is held and another operation won a later assignment for this request and generation. Reject a shared journal attempt.
 * Atomic binding and sealing competes with delayed Start. Retry lost replies at the same journal. Release requires a created or replayed {bpref "prelaunch-receipt"}[receipt], matching zero-report terminal without a producer join and ledger rejection of the stale assignment.
+* For offline receipt recovery, set `prelaunchJournal` on a protected route with `enablePrelaunch`. Use an absolute path to the same authoritative local SQLite journal. The scheduler can {bpref "retained-prelaunch-readback"}[observe an already committed receipt] even if the listener is down. A missing receipt leaves recovery on the protected RPC path.
 
 Ordinary begin can win without launching. Preparation failure can leave the marker without a receipt. A hold can persist indefinitely. Running producers need independent quiescence evidence.
 
