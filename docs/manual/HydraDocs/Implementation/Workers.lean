@@ -37,6 +37,7 @@ import HydraWorkerLaws.ExecutionAuthority.ReportCut
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Joined
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Replay
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -779,6 +780,12 @@ A transient systemd executor checks the exact grant, work, existing boundary, le
 Linux packages pin a companion helper. Standalone workers retain a helper entry with identical commands and output pipe. Require a complete matching unit response, child exit and captured output. Ambiguity can leave admission unresolved without permitting relaunch.
 
 Trust the manager, kernel cgroup ownership, sandbox and protected journal. Service failure, executor loss or manager unavailability can prevent terminal receipts. Daemon and remote work require evidence from their controlling authority. Host and storage failure remain open.
+:::
+
+:::theorem "managed-nix-service-report" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution") (lean := "Hydra.Agent.NixExecutionBoundary.buildService, Hydra.Agent.NixExecutionBoundary.buildProgram, Hydra.Agent.NixExecutionBoundary.buildArguments, Hydra.Agent.NixExecutionBoundary.ManagerReply, Hydra.Agent.NixExecutionBoundary.ServiceInput, Hydra.Agent.NixExecutionBoundary.JoinedWrite, Hydra.Agent.NixExecutionBoundary.completed_service, Hydra.Agent.NixExecutionBoundary.same_unit")
+When the detached `execute` entry point returns `completed`, the configured manager invocation requested `--wait` and `ExitType=cgroup`. The helper arguments select the corresponding build command. The manager exited successfully and its output decoded to the expected unit, a zero Nix exit code and the returned report. The executor wrote that report in a version-two join record for the decoded dispatch in the reopened boundary.
+
+*Counterexample.* Within one boundary, keep request, generation and assignment fixed. Changing operation, claimant and descriptor leaves the build unit name unchanged. Matching the unit cannot authenticate the invocation. The provider must establish that the manager ran the designated helper, waited for the entire group and covered any delegated work. A completed execution alone supplies no settlement receipt.
 :::
 
 :::theorem "managed-nix-retirement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, worker-retirement-observation, remote-executor-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.Observed, Hydra.Agent.NixExecutionBoundary.Observed.classify, Hydra.Agent.NixExecutionBoundary.observed_of_retire, Hydra.Agent.NixExecutionBoundary.observed_of_open, Hydra.Agent.NixExecutionBoundary.Issued, Hydra.Agent.NixExecutionBoundary.Logged, Hydra.Agent.NixExecutionBoundary.confirmed, Hydra.Agent.NixExecutionBoundary.confirmed_quiet, Hydra.Agent.NixExecutionBoundary.unissued")
