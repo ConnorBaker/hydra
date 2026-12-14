@@ -134,6 +134,12 @@ def check(root):
     for wrong in (dict(claimant="7"), dict(enablePrelaunch=False), dict(port=50110)):
         reject(evaluators=[routes[0], routes[1] | wrong])
 
+    # Agreement on a malformed reserved authority cannot authorize a single route.
+    invalid = dict(authority="hydra-journal-v1:bad")
+    single = dict(**capacity, ledger="ledger", evaluationPlacement=dict(claimant="7"))
+    reject(settings=local | dict(scheduler="queue"), evaluators=[routes[0] | invalid],
+           gateway=dict(registry=registry, namedQueue=single, evaluator=primary | invalid))
+
     # The file order differs from the offers. Each waits on its own endpoint.
     expected = [
         ["eval", root / "two", "127.0.0.1:50101"],

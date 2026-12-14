@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 LOOPBACK = "127.0.0.1"
+JOURNAL_PREFIX = "hydra-journal-v1:"
 STARTUP_SECONDS = 30
 SHUTDOWN_SECONDS = 5
 
@@ -148,8 +149,9 @@ def evaluation_routes(remote, queue):
     for placement in placements:
         authority = object_value(placement, "evaluation placement").get("authority")
         route = scheduler_route(queue, "evaluators", "authority", authority)
-        if alternatives and not re.fullmatch("hydra-journal-v1:[0-9a-f]{64}", authority):
-            raise DeploymentError("every alternative requires a provisioned journal authority")
+        protected = authority.startswith(JOURNAL_PREFIX)
+        if (alternatives or protected) and not re.fullmatch(JOURNAL_PREFIX + "[0-9a-f]{64}", authority):
+            raise DeploymentError("expected a provisioned evaluator journal authority")
         matches = [endpoint for endpoint in routes if endpoint.get("authority") == authority]
         if authority in offered or len(matches) != 1:
             raise DeploymentError("each offered authority requires one placement and one gateway endpoint")
@@ -163,7 +165,7 @@ def evaluation_routes(remote, queue):
             number != port(endpoint.get("port"), "gateway evaluator port")
         ):
             raise DeploymentError("the scheduler and gateway must agree on the evaluator endpoint")
-        if (route.get("enablePrelaunch") is True) != authority.startswith("hydra-journal-v1:"):
+        if (route.get("enablePrelaunch") is True) != protected:
             raise DeploymentError("scheduler enablePrelaunch must match the provisioned evaluator authority")
         offered[authority] = endpoint
     return offered
@@ -207,7 +209,7 @@ def bundled_evaluators(root, config, remote, queue):
     producer = read_config(path)
     if offered:
         (authority,) = offered
-        protected = authority.startswith("hydra-journal-v1:")
+        protected = authority.startswith(JOURNAL_PREFIX)
         if producer.get("prelaunchAuthority") != (authority if protected else None):
             raise DeploymentError("the bundled evaluator must match the configured journal authority")
     return [(path, local_port(remote.get("evaluator"), "gateway remote.evaluator"))]
