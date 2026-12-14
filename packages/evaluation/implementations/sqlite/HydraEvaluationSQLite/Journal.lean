@@ -343,6 +343,43 @@ private def reportChunksAt (executable database : System.FilePath) (authority : 
 public def reportChunks (executable database : System.FilePath) : ReportChunks ByteArray ByteArray :=
   reportChunksAt executable database none
 
+/-- Read both lengths, a stable fingerprint and the requested slice in one
+guarded statement. SHA3-256 of each BLOB identifies the pair under collision
+resistance. The configured journal remains trusted for the bytes it returns.
+Hex-encode each slice before concatenation to preserve arbitrary BLOBs. -/
+public def terminalChunks (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) : Journal.TerminalChunks :=
+    fun attempt count offset limit budget => do
+  let invalid := IO.userError "invalid terminal range from SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let row ← JournalAuthority.SQLite.transaction executable database authority s!"
+    SELECT coalesce((
+      SELECT CASE
+        WHEN length(source) + length(outcome) > {budget} THEN 'large'
+        WHEN length(source) + length(outcome) < {offset} THEN 'absent'
+        ELSE length(source) || ':' || length(outcome) || ':' ||
+          lower(hex(sha3(source,256)) || hex(sha3(outcome,256))) || ':' ||
+          lower(hex(substr(source, {offset + 1}, {limit})) ||
+            hex(substr(outcome, max(0, {offset} - length(source)) + 1,
+              min({limit}, max(0, {offset + limit} - length(source))))))
+        END
+      FROM hydra_eval_attempts WHERE {attemptCondition attempt}
+        AND next_ordinal = '{count}' AND outcome IS NOT NULL
+    ), 'absent');"
+  match row.splitOn ":" with
+  | ["absent"] => return .absent
+  | ["large"] => return .tooLarge
+  | [s, o, token, payload] =>
+    let sourceSize ← parseOrdinal s
+    let outcomeSize ← parseOrdinal o
+    let snapshot ← parseHex token
+    let bytes ← parseHex payload
+    let total := sourceSize + outcomeSize
+    unless snapshot.size == 64 && total ≤ budget && offset ≤ total &&
+        bytes.size == min limit (total - offset) do throw invalid
+    return .chunk ⟨attempt, count, offset, sourceSize, outcomeSize, snapshot, bytes⟩
+  | _ => throw invalid
+
 /-- Reopen a protected evaluator history for observation only. Both the
 initial check and each subsequent page use a read-only SQLite connection. -/
 public def openReader (executable database : System.FilePath) (id : JournalAuthority.Id) :

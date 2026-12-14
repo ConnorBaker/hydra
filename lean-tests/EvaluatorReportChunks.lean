@@ -326,6 +326,16 @@ private def checkObservations : IO Unit := do
           "a retry reused a discarded prefix or promoted a later seal"
         checkPrior page
       | _, _ => throw (IO.userError s!"unexpected retained read under {repr change}")
+  -- An interrupted report cannot turn into an end page, even if a new
+  -- responder would supply one at the same position.
+  mode.set .missing
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty fun _ _ _ _ => pure none
+  let server := Grpc.registerChunks pages chunks
+  let finish : Journal.TerminalChunks := fun key count off _ _ =>
+    pure (.chunk ⟨key, count, off, 0, 0, source, ByteArray.empty⟩)
+  withPeer (Grpc.registerTerminalChunks server finish) fun ep => do
+    let .error (.status rpc) ← Grpc.readPage ep attempt 1 1 | throw (IO.userError "lost report became a seal")
+    require (rpc.code == .notFound) "missing suffix lost its original status"
 
 open Hydra.Controller.ParallelEvaluation in
 -- The replaying worker will only serve the seal after the consumer emits the job.
@@ -422,6 +432,87 @@ private def checkBinding (sqlite : String) (db : System.FilePath) (exe : String)
     let .ok (.page page) ← Grpc.readPage ep other 0 1 | throw (IO.userError "missing exact-fit page")
     require (page.attempt == other && page.source == binding && page.reports.isEmpty &&
       page.terminal.isNone) "wrong exact-fit reply"
+
+  -- Sealing increases the encoded size without changing the source. A peer
+  -- with report ranges alone cannot supply this zero-row terminal.
+  require (sealedSize binding > Grpc.maxPageBytes) "seal did not cross the frame boundary"
+  require ((← store.seal other terminal) == .sealed) "could not seal exact-fit page"
+  withPeer server fun ep => do
+    let .error (.status rpc) ← Grpc.readPage { ep with timeoutMs := 120000 } other 0 1
+      | throw (IO.userError "old responder supplied an oversized page")
+    require (rpc.code == .notFound) "old responder lost the original range refusal"
+  withPeer (Grpc.registerTerminalChunks server (SQLiteJournal.terminalChunks sqlite db none)) fun ep => do
+    let .ok (.page page) ← Grpc.readPage { ep with timeoutMs := 120000 } other 0 1
+      | throw (IO.userError "could not read the oversized seal")
+    require (page.attempt == other && page.start == 0 && page.source == binding &&
+      page.reports.isEmpty && page.terminal == some terminal) "wrong reconstructed seal"
+
+/-- The consumer has already read one report. Recover only the terminal
+at the exact next ordinal, under the existing protected reader policy. -/
+private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := do
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let handle ← SQLiteJournal.openProtected sqlite db id
+  -- Equal lengths or equal concatenated bytes alone do not pin both values.
+  let token := fun (name src out : String) => do
+    let path := db.withExtension name
+    let store ← SQLiteJournal.openJournal sqlite path
+    require ((← store.begin attempt src.toUTF8) == .created) "missing token begin"
+    require ((← store.seal attempt ⟨0, out.toUTF8⟩) == .sealed) "missing token seal"
+    let .chunk c ← SQLiteJournal.terminalChunks sqlite path none attempt 0 0 1 4
+      | throw (IO.userError "missing snapshot identity")
+    return c.snapshot
+  let original ← token "original" "ab" "cd"
+  require ((← token "source" "ax" "cd") != original && (← token "outcome" "ab" "cx") != original &&
+    (← token "boundary" "a" "bcd") != original) "snapshot did not distinguish source and outcome"
+  let bytes := ByteArray.mk (Array.replicate Grpc.maxPageBytes 255)
+  let binding := Profiles.journalBinding source (some (ByteArray.mk (Array.replicate 32 7)))
+  let budget := bytes.size + binding.size
+  let marker : Journal.Terminal ByteArray := ⟨1, bytes⟩
+  require ((← handle.store.begin attempt binding) == .created) "missing protected begin"
+  require ((← handle.store.append attempt 0 source) == .appended) "missing protected append"
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty
+    (SQLiteJournal.readBounded sqlite db (some id)) (some id)
+  let server := Grpc.registerChunks pages handle.reportChunks (some id)
+  let ranges := SQLiteJournal.terminalChunks sqlite db (some id)
+  let offsets ← IO.mkRef (#[] : Array Nat)
+  let current := Grpc.registerTerminalChunks server (fun key count offset limit bound => do
+    offsets.modify (·.push offset)
+    ranges key count offset limit bound) (some id) budget
+  withPeer current fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let route := Hydra.Controller.RemoteEvaluationWork.Protected.grpc id 0 ep budget
+    let .page openPage ← route.reader.reader.readPage attempt 0 1
+      | throw (IO.userError "missing protected open page")
+    require (openPage.reports.map (·.report) == #[source] && openPage.terminal.isNone) "wrong prefix"
+    require ((← handle.store.seal attempt marker) == .sealed) "missing protected seal"
+    let .error (.status refusal) ← Grpc.readPageAtAuthority ep id attempt 0 1 budget
+      | throw (IO.userError "skipped unread report")
+    require (refusal.code == .resourceExhausted && (← offsets.get).isEmpty) "unexpected end probe"
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 1 1 (budget - 1)
+      | throw (IO.userError "ignored client budget")
+    require ((← offsets.get) == #[0]) "continued after learning the terminal size"
+    offsets.set #[]
+    let .page p ← route.reader.reader.readPage attempt 1 1 | throw (IO.userError "missing terminal page")
+    require (p.attempt == attempt && p.start == 1 && p.source == binding &&
+      p.reports.isEmpty && p.terminal == some marker) "changed protected seal"
+    require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes)) "wrong terminal offsets"
+  withPeer (Grpc.registerTerminalChunks server ranges (some id) (budget - 1)) fun ep => do
+    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 1 1 budget
+      | throw (IO.userError "ignored server budget")
+    require (rpc.code == .resourceExhausted) "wrong terminal budget refusal"
+  -- A second history can have the same lengths and a different snapshot.
+  for missing in [false, true] do
+    let changed : Journal.TerminalChunks := fun key count offset limit bound => do
+      let result ← ranges key count offset limit bound
+      if offset == 0 then return result
+      if missing then return .absent
+      let .chunk c := result | return result
+      return .chunk { c with snapshot := "other snapshot".toUTF8 }
+    withPeer (Grpc.registerTerminalChunks server changed (some id)) fun ep => do
+      match ← Grpc.readPageAtAuthority { ep with timeoutMs := 120000 } id attempt 1 1 with
+      | .error (.status rpc) => require (missing && rpc.code == .notFound) "wrong missing terminal refusal"
+      | .error (.invalidReply _) => require (!missing) "wrong snapshot refusal"
+      | _ => throw (IO.userError "accepted missing or mismatched terminal suffix")
 
 /-- A configured profile can seal a diagnostic larger than the default range
 budget. Recover the same retained row without a new Start or a new binding. -/
@@ -522,6 +613,7 @@ private def checkGatewayBudget : IO Unit := do
 def main (args : List String) : IO Unit := do
   let [sqlite, database, producer] := args
     | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
+  checkTerminal sqlite ⟨database ++ ".terminal"⟩
   checkGatewayBudget
   checkBinding sqlite ⟨database ++ ".binding"⟩ producer
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer

@@ -28,7 +28,7 @@ private structure Config where
   reports on every serve invocation, independently of API availability. -/
   repairPublicationOnStartup : Option Bool := none
   prelaunchAuthority : Option String := none
-  /-- Total retained report bytes permitted by the range server. -/
+  /-- Range limit for one retained report or the source and outcome together at the sealed end. -/
   reportReconstructionBytes : Option Nat := none
   deriving FromJson
 
@@ -139,6 +139,9 @@ private def serve (file bind : String) : IO Unit := do
   let server := Hydra.Evaluator.Grpc.registerBounded (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
     (SQLiteJournal.readBounded sqlite config.journal identity) (authority := identity)
   let server := Hydra.Evaluator.Grpc.registerChunks server chunks (authority := identity)
+    (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+  let server := Hydra.Evaluator.Grpc.registerTerminalChunks server
+    (SQLiteJournal.terminalChunks sqlite config.journal identity) (authority := identity)
     (reconstructionBytes := config.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
   let server := Hydra.Evaluator.Grpc.Start.register server worker prelaunch
   let listen := H2.Server.listen { host, port } (Hydra.Evaluator.Grpc.Start.handlerFor server)

@@ -254,7 +254,7 @@ Stop at the initial maximum report row ID or inventory error. Failed exports lea
 
 Set `reportReconstructionBytes` on the evaluator and on the scheduler’s evaluator route to allow {bpref "grpc-evaluation-report-chunks"}[larger range reads]. In the gateway, set `remote.reportReconstructionBytes` for direct, scheduled and sharded evaluation reads. Each defaults to 16 MiB. All ranges share the original read deadline, which is 10 seconds for the gateway. The reader assembles a complete report in memory, so account for concurrent reads and repeated source and outcome metadata.
 
-The setting applies to range reconstruction. Ordinary page limits and evaluation admission are independent. After a size refusal, raise the relevant budget and retry the same retained position on the same journal.
+The setting bounds one reconstructed report or the combined source and outcome at the {bpref "grpc-evaluation-terminal-ranges"}[sealed end of a journal]. Both peers need support for terminal ranges. Unread reports still need to fit the range metadata budget. For a reconstruction budget refusal, increase the configured budget on both peers and retry the same retained position.
 
 # Trigger registry listener
 

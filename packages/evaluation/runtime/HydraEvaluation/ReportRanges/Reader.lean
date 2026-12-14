@@ -81,6 +81,55 @@ private theorem returns_pure {α : Type} {w w' : World} {value x : α}
 variable {invalid : String → ε} {fuel : Nat} {echo : Option String}
   {result : ReadResult ByteArray ByteArray ByteArray}
 
+private theorem loop_mapError {δ : Type} (tag : Nat → ε → δ) (failure : String → δ)
+    {s : Session r} {before : World}
+    (ok : Returns (loop r read invalid fuel s) before (.ok (echo, result)) after) :
+    Returns (loop r (fun off => do return (← read off).mapError (tag off))
+      failure fuel s) before (.ok (echo, result)) after := by
+  induction fuel generalizing before s with
+  | zero =>
+    rw [loop] at ok
+    cases (returns_pure ok).1
+  | succ n ih =>
+    rw [loop] at ok ⊢
+    obtain ⟨reply, w, returned, rest⟩ := returns_bind ok
+    cases reply with
+    | error => cases (returns_pure rest).1
+    | ok f =>
+      have tagged : Returns (do return (← read s.bytes.size).mapError (tag s.bytes.size))
+          before (.ok f) w := by
+        change EST.bind _ _ before = .ok _ _
+        unfold EST.bind
+        rw [show read _ _ = _ from returned]
+        rfl
+      change EST.bind _ _ before = .ok _ _
+      unfold EST.bind
+      rw [show (do return (← read s.bytes.size).mapError (tag s.bytes.size) :
+        IO (Except δ Fragment)) before = _ from tagged]
+      dsimp only at rest ⊢
+      split at rest
+      · cases (returns_pure rest).1
+      · rename_i next accepted
+        rw [accepted]
+        dsimp only
+        split at rest
+        · rename_i page done
+          rw [done]
+          obtain ⟨eq, rfl⟩ := returns_pure rest
+          cases eq
+          rfl
+        · rename_i more
+          rw [more]
+          exact ih rest
+
+/-- Relabelling failures by their byte position preserves a successful
+pull and both its IO endpoints. -/
+public theorem pull_mapError {δ : Type} (tag : Nat → ε → δ) (failure : String → δ)
+    (ok : Returns (pull r fuel read invalid) initial (.ok (echo, result)) after) :
+    Returns (pull r fuel (fun off => do return (← read off).mapError (tag off))
+      failure) initial (.ok (echo, result)) after :=
+  loop_mapError tag failure ok
+
 private theorem loop_trace {fs s before} (prior : Calls r read initial fs s before)
     (more : s.finish = none)
     (ok : Returns (loop r read invalid fuel s) before (.ok (echo, result)) after) :

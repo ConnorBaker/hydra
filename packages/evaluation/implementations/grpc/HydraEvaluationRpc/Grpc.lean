@@ -113,4 +113,27 @@ def registerChunks (base : _root_.Grpc.Server) (reader : ReportChunks ByteArray 
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "chunk reply is too large")
         return (bytes, .ok)
 
+/-- Offer bounded reads of the source and outcome at the exact sealed end.
+The combined bytes use the same reconstruction budget as one report. -/
+def registerTerminalChunks (base : _root_.Grpc.Server) (reader : Journal.TerminalChunks)
+    (authority : Option JournalAuthority.Id := none)
+    (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
+  registerRead base .terminal authority fun request => do
+    if request.size > maxRequestBytes then
+      return (ByteArray.empty, .resourceExhausted "terminal request is too large")
+    match decodeTerminalRequest request reconstructionBytes with
+    | .error message => return (ByteArray.empty, .invalidArgument message)
+    | .ok (attempt, count, offset, limit) =>
+      match ← (reader attempt count offset limit reconstructionBytes).toBaseIO with
+      | .error _ => return (ByteArray.empty, .unavailable "terminal read failed")
+      | .ok .absent => return (ByteArray.empty,
+          { code := .notFound, message := "no retained terminal at this report count" })
+      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "terminal exceeds reconstruction limit")
+      | .ok (.chunk c) =>
+        if let .error message := validateTerminalChunk attempt count offset limit reconstructionBytes c then
+          return (ByteArray.empty, .internal message)
+        let bytes := encodeTerminalChunk c
+        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "terminal range too large")
+        return (bytes, .ok)
+
 end Hydra.Evaluator.Grpc

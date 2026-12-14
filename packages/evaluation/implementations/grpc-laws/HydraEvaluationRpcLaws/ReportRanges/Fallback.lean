@@ -124,7 +124,9 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
     rfl
   have ok := recovered (reconstructionBytes := reconstructionBytes) validLimit budget trace
     (echo := (request authority attempt start).authority)
-    (v := v) (result := result) pull
+    (v := v) (result := result)
+    (ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
+      (fun msg => (0, ReadError.invalidReply msg)) pull)
   cases authority with
   | none =>
     change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v

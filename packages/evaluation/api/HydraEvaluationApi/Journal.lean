@@ -91,6 +91,28 @@ bytes read by the adapter. A read supplies no producer authority. -/
 public abbrev ReportChunks (Source Outcome : Type) :=
   Attempt → Nat → Nat → Nat → Nat → IO (ReportChunkResult Source Outcome)
 
+/-- A bounded slice of the immutable source followed by the terminal outcome
+at the exclusive end of a sealed attempt. The snapshot identity must remain
+stable for these exact values and distinguish changes to either component. -/
+public structure TerminalChunk where
+  attempt : Attempt
+  reportCount : Nat
+  offset : Nat
+  sourceSize : Nat
+  outcomeSize : Nat
+  snapshot : ByteArray
+  bytes : ByteArray
+
+/-- An open attempt or a different terminal count supplies no such page. -/
+public inductive TerminalChunkResult where
+  | absent
+  | tooLarge
+  | chunk (value : TerminalChunk)
+
+/-- Read the terminal at a fixed attempt and exclusive count. The remaining
+arguments are byte offset, maximum slice length and maximum combined length. -/
+public abbrev TerminalChunks := Attempt → Nat → Nat → Nat → Nat → IO TerminalChunkResult
+
 /-- Appending a range of the same immutable report at the current byte
 cursor preserves the exact retained prefix. -/
 public theorem append_report_chunk_preserves_prefix (report reconstructed fragment : ByteArray)

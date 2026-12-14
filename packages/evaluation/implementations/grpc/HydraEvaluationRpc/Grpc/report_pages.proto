@@ -11,6 +11,8 @@ service ReportPages {
   rpc ReadReportChunk(ReportChunkRequest) returns (ReportChunkReply);
   rpc ReadPageAtAuthority(AuthorityPageRequest) returns (AuthorityPageReply);
   rpc ReadReportChunkAtAuthority(AuthorityChunkRequest) returns (AuthorityChunkReply);
+  rpc ReadTerminalChunk(TerminalChunkRequest) returns (TerminalChunkReply);
+  rpc ReadTerminalChunkAtAuthority(AuthorityTerminalRequest) returns (AuthorityTerminalReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -97,4 +99,33 @@ message AuthorityChunkRequest {
 message AuthorityChunkReply {
   string authority = 9;
   ReportChunkReply reply = 13;
+}
+
+// Request the sealed page at its exclusive report bound. The byte cursor
+// ranges over the exact source followed by the original terminal outcome.
+message TerminalChunkRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string report_count = 3;
+  string offset = 4;
+  uint32 limit = 5;
+}
+message TerminalChunkReply {
+  string invocation = 1;
+  string attempt = 2;
+  string report_count = 3;
+  string offset = 4;
+  string source_size = 5;
+  string outcome_size = 6;
+  // A stable, nonempty snapshot identifier binding both recorded values.
+  bytes snapshot = 7;
+  bytes payload = 8;
+}
+message AuthorityTerminalRequest {
+  string authority = 9;
+  TerminalChunkRequest request = 14;
+}
+message AuthorityTerminalReply {
+  string authority = 9;
+  TerminalChunkReply reply = 15;
 }
