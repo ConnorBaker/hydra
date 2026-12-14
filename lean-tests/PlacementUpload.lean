@@ -85,6 +85,38 @@ private def invokeUpload (server : _root_.Grpc.Server) (name : String) (input : 
   let .clientStream handler := method.handler | throw (IO.userError "expected a whole request check")
   handler #[input]
 
+-- Enter the registered handlers during the planner callback, before Finish
+-- can publish a result. A failed cleanup attempt must leave the upload live.
+open Hydra.Scheduler.Grpc in
+private def checkBusyRelease : IO Unit := do
+  let input : Snapshot := ⟨"busy", #[], #[]⟩
+  let live ← IO.mkRef (none : Option (_root_.Grpc.Server × String))
+  let calls ← IO.mkRef 0
+  let planner : Upload.Server.Planner := fun s => do
+    calls.modify (· + 1)
+    let some (server, token) ← live.get | throw (IO.userError "missing active upload")
+    let (_, released) ← invokeUpload server "Release" (UploadId.encode ⟨token⟩)
+    let (_, retried) ← invokeUpload server "Finish" (UploadPosition.encode ⟨token, "0"⟩)
+    expect (released.code == .failedPrecondition && retried.code == .unavailable)
+      "busy upload allowed deletion or a second solve"
+    firstFitPlanner s
+  let server ← Upload.register (nativeServer planner .default)
+    { active := 1, retainedBytes := 65536 } .default planner
+  let (body, opened) ← invokeUpload server "Begin" (Upload.Client.header input).encode
+  expect (opened.code == .ok) "could not open an empty upload"
+  let token := (← IO.ofExcept (UploadAck.decode body)).upload_id
+  live.set (some (server, token))
+  let finish := UploadPosition.encode ⟨token, "0"⟩
+  let (answer, closed) ← invokeUpload server "Finish" finish
+  live.set none
+  let (again, replayed) ← invokeUpload server "Finish" finish
+  expect (closed.code == .ok && replayed.code == .ok && answer == again && (← calls.get) == 1)
+    "failed cleanup lost or recomputed the result"
+  let (_, released) ← invokeUpload server "Release" (UploadId.encode ⟨token⟩)
+  let (_, missing) ← invokeUpload server "Finish" finish
+  expect (released.code == .ok && missing.code == .notFound)
+    "successful cleanup kept the result available"
+
 -- Decide the two session observations on the actual returned plan.
 open Hydra.Protocol.Placement in
 private def acceptedOutsideFirstFit (s : Snapshot) (p : Snapshot.Plan) :
@@ -490,6 +522,8 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   let second ← call rpc "Append" (chunk 1 6).encode UploadAck.decode
   let final ← call rpc "Append" (chunk 6 8).encode UploadAck.decode
   expect (second.position == "6" && final.position == "8") "remaining appends changed the extent"
+  let late ← call rpc "Append" (chunk 0 1).encode UploadAck.decode
+  expect (late.position == "1") "late replay acknowledged the cursor instead of the original page"
   refused rpc "Finish" (close "7").encode .failedPrecondition
   let done ← call rpc "Finish" (close "8").encode UploadAck.decode
   let recovered ← call rpc "Finish" (close "8").encode UploadAck.decode
@@ -599,6 +633,7 @@ def main : IO Unit := do
   checkForecastReplay
   checkUploadError
   checkDelayedRead
+  checkBusyRelease
   checkBeginBudget
   checkFinishBudget
   checkCursorBudget 10

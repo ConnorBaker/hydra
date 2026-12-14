@@ -60,6 +60,7 @@ import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementRpcLaws.Grpc.Upload.Allocation
 import HydraPlacementRpcLaws.Grpc.Upload.Correspondence
 import HydraPlacementRpc.Grpc.Upload.Delivery
+import HydraPlacementRpcLaws.Grpc.Upload.Edits
 import HydraPlacementRpcLaws.Grpc.Upload.Finish
 import HydraPlacementRpcLaws.Grpc.Upload.Global
 import HydraPlacementRpcLaws.Grpc.Upload.History
@@ -527,6 +528,16 @@ Match the header and each ordered `Append` of the full input to successful commi
 
 For a successful caller paired with a committed successful solve, ordered reads from that generation and faithful selection decoding, exact recovery holds iff a declared zero implies emptiness. Both projections then admit the caller’s partitions and release attempt.
 :::
+
+:::theorem "placement-upload-edit-receipts" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-input, native-placement-routes") (lean := "Hydra.Scheduler.Grpc.Upload.Server.append_receipt, Hydra.Scheduler.Grpc.Upload.Server.AppendDelivery, Hydra.Scheduler.Grpc.Upload.Server.AppendDelivery.appended, Hydra.Scheduler.Grpc.Upload.Server.release_receipt")
+A successful registered `Append` handler commits the decoded page under the mutex allocated at registration and returns that edit’s encoded reply. The edit takes the received request length. Replay adds no charge.
+
+Pair each acknowledged client page with a successful invocation on the same request and reply bytes. Assume the outer page decodes faithfully and the intervening table changes stay in one generation. These witnesses give the ordered input commits for {bpref "placement-upload-input"}[assembly]. They leave physical delivery order and nested request decoding open.
+
+A successful registered `Release` removes the decoded token at its commit. The caller only attempts cleanup. A later allocation can reuse the token.
+:::
+
+In `lean-tests/PlacementUpload.lean`, replaying the first page after all eight rows arrived acknowledges position one. During a separate solve, the planner calls Release and retries Finish. Both fail. Once the solve returns, Finish replays the answer and Release succeeds.
 
 :::theorem "placement-upload-finish" (parent := "planner-rpc-implementation") (uses := "placement-upload-input, placement-upload-table") (lean := "Hydra.Scheduler.Grpc.Upload.Server.finishReply, Hydra.Scheduler.Grpc.Upload.Server.retained_exact, Hydra.Scheduler.Grpc.Upload.Server.Execution, Hydra.Scheduler.Grpc.Upload.Server.Confirmed, Hydra.Scheduler.Grpc.Upload.Server.Sent, Hydra.Scheduler.Grpc.Upload.Server.Sent.exact, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.count, Hydra.Scheduler.Grpc.Upload.Server.paired_zero, Hydra.Scheduler.Grpc.Upload.Server.Confirmed.recovered, Hydra.Scheduler.Grpc.Upload.Client.run_confirmed, Hydra.Scheduler.Grpc.Upload.Server.release_alias")
 `Finish` counts retained selection rows. Same-generation replay preserves header and outcome, including failure. Match received bytes to the original solve or its replay and require the generated acknowledgement to round trip through the checked decoder.
