@@ -262,7 +262,7 @@ public import HydraEvaluationLaws.Protocol.EvaluationShard
 public import HydraEvaluationLaws.Protocol.EvaluationStartEdit
 public import HydraEvaluationLaws.Protocol.EvaluationSweeps
 public import HydraEvaluationLaws.Protocol.EvaluationSweeps.Causality
-public import HydraDirectoryApi.Protocol.ExecutorRegistration
+public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraJobsetLaws.Protocol.JobsetGateway
 public import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 public import HydraJobsetLaws.Protocol.JobsetGateway.Service

@@ -9,10 +9,6 @@ name = "hydra-lib-authority"
 path = "../../execution/authority"
 
 [[require]]
-name = "hydra-lib-directory-api"
-path = "../../directory/api"
-
-[[require]]
 name = "hydra-lib-directory-kubernetes"
 path = "../../directory/implementations/kubernetes"
 
@@ -27,6 +23,10 @@ path = "../../directory/implementations/postgres"
 [[require]]
 name = "hydra-lib-directory-scheduler"
 path = "../../directory/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-directory-session"
+path = "../../directory/session"
 
 [[require]]
 name = "hydra-lib-elasticity"

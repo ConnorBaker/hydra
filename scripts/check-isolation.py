@@ -417,26 +417,37 @@ def check_component_imports(graph, roots, libraries):
             *sql, *registry_storage,
         ),
         "hydra-lib-directory-api": (
+            "hydra-lib-directory-session", "hydra-lib-sessions",
+            *directory_storage, *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
+            "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
+        ),
+        "hydra-lib-directory-session": (
             *directory_storage, *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
             "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory-memory": (
+            "hydra-lib-directory-session", "hydra-lib-sessions",
             "hydra-lib-directory-postgres", *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
             "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory-postgres": (
+            "hydra-lib-directory-session",
             "hydra-lib-directory-memory", *directory_consumers, "hydra-lib-queue", "hydra-lib-queue-sqlite",
             "hydra-lib-elasticity", "hydra-lib-sql-sqlite", *registry_storage, *completion_providers,
         ),
         "hydra-lib-directory-named": (
+            "hydra-lib-directory-session",
             *directory_storage, "hydra-lib-directory-kubernetes", "hydra-lib-directory-scheduler",
             "hydra-lib-queue-sqlite", "hydra-lib-elasticity", *sql,
         ),
         "hydra-lib-directory-kubernetes": (
+            "hydra-lib-directory-session",
             *directory_storage, "hydra-lib-directory-named", "hydra-lib-directory-scheduler",
             "hydra-lib-queue", "hydra-lib-queue-sqlite", *sql,
         ),
-        "hydra-lib-directory-scheduler": ("hydra-lib-directory-memory", "HydraQueueSQLite.DurableQueue"),
+        "hydra-lib-directory-scheduler": (
+            "hydra-lib-directory-memory", "hydra-lib-directory-session", "HydraQueueSQLite.DurableQueue",
+        ),
         "hydra-lib-authority": ("hydra-lib-registry-realization-api", "hydra-lib-execution-laws"),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "HydraWeb.Jobsets.Durable": registry_adapters,

@@ -42,7 +42,7 @@ import HydraSessions.DiscoveryProjection
 import HydraEvaluationLaws.Protocol.EvaluationPages
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraRegistryLaws.Protocol.EvaluationRecovery
-import HydraDirectoryApi.Protocol.ExecutorRegistration
+import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraWorkerLaws.Protocol.EvaluationSettlement
 import HydraEvaluationLaws.Protocol.EvaluationShard
 import HydraEvaluationLaws.Protocol.EvaluationStart

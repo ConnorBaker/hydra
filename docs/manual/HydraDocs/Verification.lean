@@ -171,7 +171,7 @@ For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler
 * * Choose completion storage
   * `packages/completion/implementations/` for SQLite, PostgreSQL and route selection
 * * Connect the executor directory
-  * `packages/directory/api/` for membership and `packages/directory/named/` for named queue admission. Under `packages/directory/implementations/`, choose `memory/` or `postgres/` for storage, `kubernetes/` for readiness observations and `scheduler/` for operator commands.
+  * `packages/directory/api/` for membership, `packages/directory/session/` for registration and `packages/directory/named/` for named queue admission. Under `packages/directory/implementations/`, choose `memory/` or `postgres/` for storage, `kubernetes/` for readiness observations and `scheduler/` for operator commands.
 * * Attach a registry to SQLite history
   * `packages/registry/implementations/sqlite-loopback/`
 * * Compare recovery providers
@@ -297,7 +297,7 @@ An edit confined to one program should leave unrelated programs’ derivations u
 
 Nix follows each Lean executable’s imports through `packaging/lean-imports.json` and links it separately. Rust workspace packages have separate Nix builds.
 
-Build the membership contract, in-memory directory and admitted evaluation adapter independently with `nix build --no-link .#hydra-lib-directory-api .#hydra-lib-directory-memory .#hydra-lib-admission-rpc`. The membership library uses the reservation identity and session vocabulary. The in-memory directory requires only the membership library. Both exclude the queue, SQL adapters and worker RPC. The `hydra-lib-admission` library can use a supplied evaluation endpoint without importing the evaluator RPC adapter.
+Build the membership contract, registration protocol, in-memory directory and admitted evaluation adapter independently with `nix build --no-link .#hydra-lib-directory-api .#hydra-lib-directory-session .#hydra-lib-directory-memory .#hydra-lib-admission-rpc`. The membership library defines route observations for a reservation identity. The registration protocol adds the shared session vocabulary for conditional changes and retries. The in-memory directory requires only the membership library. All three directory libraries exclude the queue, SQL adapters and worker RPC. The `hydra-lib-admission` library can use a supplied evaluation endpoint without importing the evaluator RPC adapter.
 
 Build the directory integrations separately with `nix build --no-link .#hydra-lib-directory-named .#hydra-lib-directory-postgres .#hydra-lib-directory-kubernetes .#hydra-lib-directory-scheduler`. The named queue checks the role and configured destination against a snapshot. The Kubernetes observer can refresh an enrolled worker through either storage provider. The scheduler commands select PostgreSQL and read the queue pins from SQLite. Refresh leaves scaling and launch authorization to the warm pool and worker.
 

@@ -2,10 +2,10 @@ module
 
 public import HydraDirectoryNamed.ExecutorDirectory
 public import HydraDirectoryKubernetes.ExecutorDirectory
-public import HydraDirectoryApi.Protocol.ExecutorRegistration
+public import HydraDirectorySession.Protocol.ExecutorRegistration
 import all HydraDirectoryKubernetes.ExecutorDirectory
 import all HydraDirectoryNamed.ExecutorDirectory
-import all HydraDirectoryApi.Protocol.ExecutorRegistration
+import all HydraDirectorySession.Protocol.ExecutorRegistration
 import all Init.System.IO
 import all Init.System.ST
 

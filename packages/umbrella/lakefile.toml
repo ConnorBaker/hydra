@@ -77,6 +77,10 @@ name = "hydra-lib-directory-scheduler"
 path = "../directory/implementations/scheduler"
 
 [[require]]
+name = "hydra-lib-directory-session"
+path = "../directory/session"
+
+[[require]]
 name = "hydra-lib-elasticity"
 path = "../elasticity/core"
 

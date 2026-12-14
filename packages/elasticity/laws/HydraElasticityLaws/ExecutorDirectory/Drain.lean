@@ -4,7 +4,7 @@ public import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 public import HydraWorker.ReservationScope.Core
 import all HydraDirectoryKubernetes.ExecutorDirectory
 import all HydraDirectoryNamed.ExecutorDirectory
-import all HydraDirectoryApi.Protocol.ExecutorRegistration
+import all HydraDirectorySession.Protocol.ExecutorRegistration
 import all Init.System.IO
 import all Init.System.ST
 

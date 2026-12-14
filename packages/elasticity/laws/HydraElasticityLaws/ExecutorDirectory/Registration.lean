@@ -1,13 +1,13 @@
 module
 
 import HydraFoundation.EST
-public import HydraDirectoryApi.Protocol.ExecutorRegistration
+public import HydraDirectorySession.Protocol.ExecutorRegistration
 public import HydraDirectoryScheduler.ExecutorDirectory.Command
 public import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import all HydraDirectoryScheduler.ExecutorDirectory.Command
 import all HydraDirectoryPostgres.ExecutorDirectory
 import all HydraDirectoryNamed.ExecutorDirectory
-import all HydraDirectoryApi.Protocol.ExecutorRegistration
+import all HydraDirectorySession.Protocol.ExecutorRegistration
 import all Init.System.IO
 import all Init.System.ST
 

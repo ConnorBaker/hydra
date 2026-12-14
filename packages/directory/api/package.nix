@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Executor directory observations and registration protocol";
+  meta.description = "Executor directory membership and route observations";
 }
