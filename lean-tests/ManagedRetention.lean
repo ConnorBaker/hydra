@@ -164,8 +164,25 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "private GC collected the held publication")
   let independent ← registry.ensure "independent-fixture-root" publication
   require ((← authority.endUse reference holder)) "could not end the consumer's exact hold"
-  let lostRelease : Releaser UInt64 ByteArray := ⟨fun owner reference => do
-    backend.release owner reference
+  -- After retirement permits release, another dispatch acquires a hold
+  -- on a different output whose indirect dependency is the first output.
+  let later : Key := ⟨5, 0⟩
+  let consumer : HoldId := ⟨3, 1⟩
+  let chain := "let leaf = " ++ expression ++
+    "; middle = builtins.toFile \"middle\" leaf; in builtins.toFile \"later\" middle"
+  let lostRelease : Releaser UInt64 ByteArray := ⟨fun owner selected => do
+    require (selected = reference ∧ owner = ⟨key, 1⟩) "unexpected release owner"
+    let top ← invoke #["eval", "--raw", "--expr", chain]
+    let (_, dependent) ← Hydra.Store.PublicationEvidence.captureAt nix client scope top
+    authority.completion.reserve later
+    require ((← authority.completion.grant later 1 ⟨8, none, "later"⟩) = .recorded (.granted 0))
+      "could not grant the dependent dispatch"
+    let second ← run authority preparation later (fun _ _ => pure (some dependent))
+    let .resolutionAttempted _ otherRef (.ok .committed) := second.result |
+      throw (IO.userError "dependent dispatch did not commit")
+    require (otherRef ≠ selected ∧ (← authority.acquire otherRef consumer) = .held)
+      "missing independent hold before physical release"
+    backend.release owner selected
     throw (IO.userError "release reply lost")⟩
   let .error (.userError "release reply lost") ← (reclaim authority lostRelease reference).toBaseIO |
     throw (IO.userError "expected uncertain physical release")
@@ -176,12 +193,41 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     throw (IO.userError "managed release removed another reference's independent root")
   require ((← release.release independent.handle)) "the independent test root did not release"
   let _ ← gc
-  let collected ← IO.Process.output {
-    cmd := nix.toString
-    args := #["--extra-experimental-features", "nix-command", "--store", selector, "path-info", "--", path]
-  }
-  require (collected.exitCode != 0) "private GC did not collect the released publication"
-  require ((← authority.completion.read key) = .terminal (.succeeded reference))
+  let .released ← registry.observeReference reference "direct-release" |
+    throw (IO.userError "the original root was not retired")
+  let .released ← registry.observe independent.handle "duplicate-release" |
+    throw (IO.userError "the duplicate direct pin was not retired")
+  require ((← authority.acquire reference ⟨4, 1⟩) = .unavailable)
+    "the retired dispatch admitted a new hold"
+  let .terminal (.succeeded otherRef) ← authority.completion.read later |
+    throw (IO.userError "lost the independent completion")
+  require ((← reclaim authority backend otherRef) = .consumersActive ∧
+    (← authority.acquire otherRef consumer) = .held) "independent hold lost across collection"
+  let .retained retained ← registry.observeReference otherRef "indirect-root" |
+    throw (IO.userError "held dependency chain did not survive collection")
+  let #[top] := retained.observation.roots | throw (IO.userError "expected one dependent output")
+  let rows := retained.observation.table
+  let some #[middle] := rows[top.path]?.map (·.references) |
+    throw (IO.userError "dependent output lost its intermediate reference")
+  require (rows.size = 3 ∧ rows[middle]?.map (·.references) = some #[path] ∧
+    rows[path]? = table[path]?) "expected the exact two-hop dependency on the original output"
+  let paths := #[top.path, middle, path]
+  let live ← IO.Process.run {
+    cmd := nixStore.toString
+    args := #["--store", selector, "--gc", "--print-live"] }
+  require (paths.all (live.splitOn "\n").contains) "GC did not report the entire held chain as live"
+  let invalid := IO.Process.run {
+    cmd := nixStore.toString
+    args := #["--store", selector, "--check-validity", "--print-invalid"] ++ paths }
+  require ((← invalid).isEmpty) "a held dependency is invalid"
+  require (← authority.endUse otherRef consumer) "could not end the independent hold"
+  require ((← reclaim authority backend otherRef) = .ready ⟨later, 1⟩)
+    "the independent binding did not release"
+  let _ ← gc
+  let gone := (← invalid).splitOn "\n"
+  require (paths.all gone.contains) "private GC did not collect the entire released chain"
+  require ((← authority.completion.read key) = .terminal (.succeeded reference) ∧
+    (← authority.completion.read later) = .terminal (.succeeded otherRef))
     "physical garbage collection changed historical completion"
 
 def main (args : List String) : IO Unit := do

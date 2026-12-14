@@ -254,6 +254,8 @@ Physical collection and other consumers’ safety remain separate obligations.
 Successful acknowledgement of reclamation and successful reinstall with the same reference bytes imply a successful marker operation and a missing-file observation at that exact release marker pathname. To exclude later reinstallation, order the observations across recovery and protect that pathname on the same filesystem, including through the receiving callback. Holder coordination and physical collection need separate evidence.
 :::
 
+In `ManagedRetention.lean`, a second hold protects a different root after the first reference is marked ready for release. That root reaches the first object through an intermediate path. Nix reports all three paths live after releasing the original and duplicate direct pins. Collection removes all three after the second hold ends and preserves both terminal references. The fixture covers one ordering in a local store. {bpref "retention-release-authority-refinement"}[The deployment obligation] quantifies over other holders and collection orders.
+
 ## Handing a named result to another store
 %%%
 tag := "named-result-handoff"
