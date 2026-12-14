@@ -101,7 +101,7 @@ import HydraJobsetApi.Service
 LEAN
 ```
 
-The other `hydra-lean-<domain>-interface` packages provide the evaluator backend and journal (`evaluation`), snapshot and plan types (`placement`), reserved completion store (`completion`) and realization and destination capabilities (`store`).
+The other `hydra-lean-<domain>-interface` packages provide the evaluator backend and journal (`evaluation`), snapshot and plan types (`placement`), reservation, completion evidence and managed retention (`completion`), and realization and destination capabilities (`store`).
 
 Use `hydra-lean-interfaces` for all five. For a smaller combination, pass `system` and a list of `modules` to the flake’s `lib.mkLeanInterface`, for example `[ "HydraJobsetApi.Service" "HydraEvaluationApi.Backend" ]`. Choosing an adapter also includes its imports.
 
@@ -151,7 +151,14 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
-`worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. `worker-recovery-sqlite` implements recovery and scope binding with SQLite. `worker-recovery-postgres` provides PostgreSQL service selection and the managed journal adapter. The gRPC exchange lives in `worker-rpc` and Nix realization lives in `nix-execution`.
+* `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
+* `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
+* `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
+* `notifications` owns build-decision messages and subscriber verification. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
+
+`worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
+
+`worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
 
 ## Trace a flake target
 

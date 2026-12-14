@@ -2,7 +2,7 @@ module
 
 public import HydraCompletion.Postgres.Launch
 public import HydraCompletion.Postgres.Publication
-public import HydraSql.ReservedEvidence
+public import HydraCompletionApi.ReservedEvidence
 import all HydraCompletion.Postgres
 import all HydraCompletion.Postgres.Launch
 import all HydraCompletion.ReservedPostgres

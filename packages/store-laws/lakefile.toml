@@ -5,6 +5,10 @@ name           = "hydra-lib-store-laws"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-completion-api"
+path = "../completion-api"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../delivery"
 
@@ -23,10 +27,6 @@ path = "../nix"
 [[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
-
-[[require]]
-name = "hydra-lib-sql"
-path = "../sql"
 
 [[require]]
 name = "hydra-lib-store"

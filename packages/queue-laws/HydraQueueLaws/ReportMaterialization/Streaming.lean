@@ -10,6 +10,7 @@ import all HydraQueue.ReportMaterialization
 import all HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import all HydraEvaluation.IetsJournal
 import all HydraEvaluation.Remote
+import all HydraEvaluationApi.Remote
 import all Init.System.IO
 import all Init.System.ST
 

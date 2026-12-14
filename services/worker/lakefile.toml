@@ -53,6 +53,10 @@ path = "../../packages/worker-recovery-sqlite"
 name = "hydra-lib-worker-rpc"
 path = "../../packages/worker-rpc"
 
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../../packages/worker-server"
+
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-worker"

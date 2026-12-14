@@ -1,6 +1,6 @@
 module
 
-public import HydraSql.ManagedRetention
+public import HydraCompletionApi.ManagedRetention
 import HydraSql.SQLiteEvidence.History
 import HydraSql.SQLiteHistory
 import HydraSql.Sql

@@ -1,4 +1,4 @@
-import HydraWorkerRpc.NamedObservationSQLite
+import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 

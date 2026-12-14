@@ -59,6 +59,10 @@ path = "../worker"
 name = "hydra-lib-worker-rpc"
 path = "../worker-rpc"
 
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../worker-server"
+
 [[lean_lib]]
 globs = [ "HydraWorkerLaws.+" ]
 name  = "HydraWorkerLaws"

@@ -19,20 +19,8 @@ name = "hydra-lib-authority"
 path = "../authority"
 
 [[require]]
-name = "hydra-lib-foundation"
-path = "../foundation"
-
-[[require]]
 name = "hydra-lib-jobset-api"
 path = "../jobset-api"
-
-[[require]]
-name = "hydra-lib-nix-execution"
-path = "../nix-execution"
-
-[[require]]
-name = "hydra-lib-store"
-path = "../store"
 
 [[require]]
 name = "hydra-lib-transport"
@@ -41,10 +29,6 @@ path = "../transport"
 [[require]]
 name = "hydra-lib-worker"
 path = "../worker"
-
-[[require]]
-name = "hydra-lib-worker-recovery-sqlite"
-path = "../worker-recovery-sqlite"
 
 [[lean_lib]]
 globs = [ "HydraWorkerRpc.+" ]

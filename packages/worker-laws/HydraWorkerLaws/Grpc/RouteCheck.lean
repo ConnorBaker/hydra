@@ -1,3 +1,4 @@
+import HydraFoundation.EST
 import HydraSessions.AuthorityCall.Projection
 import HydraWorkerRpc.Grpc.RouteCheck
 
@@ -26,12 +27,13 @@ def Answers (pinned : Option String) (authority : RouteAuthority) (s t : Token)
 
 private theorem observed (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
     (answer : Answers pinned authority s t q bytes) :
-    pinned = some route.history ∧ authority.claimant = route.claimant ∧
+    q.size ≤ 256 ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
     authority.read s = .ok (route.history, some route.scope) t ∧ bytes = receipt q := by
   obtain ⟨status, handled, ok⟩ := answer
   unfold handle at handled
   split at handled
   case isFalse => cases handled; cases ok
+  refine ⟨by assumption, ?_⟩
   rw [decoded] at handled
   dsimp only at handled
   split at handled
@@ -68,7 +70,7 @@ theorem projected_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (rou
   obtain ⟨reply, trace⟩ := AuthorityCall.projected_iff.mp service
   obtain ⟨eq, answer⟩ := RequestReply.accepted_trace trace
   cases eq
-  exact ⟨rfl, accepted, observed decoded answer⟩
+  exact ⟨rfl, accepted, (observed decoded answer).2⟩
 
 /-- A still valid echo can be replayed locally after the worker loses
 contact with its authority, or after the read switches to another history.
@@ -113,5 +115,90 @@ theorem matching_read (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (rout
     simp [EIO.toBaseIO, read]
   · simp [matchesRoute]
     rfl
+
+private theorem caught {action : EarlyReturnT Bool IO Bool}
+    (ok : ((tryCatchThe IO.Error action fun _ => EarlyReturnT.return false) >>= fun e =>
+      EarlyReturn.runK e pure pure : IO Bool) s = .ok true t) :
+    ∃ v, action s = .ok v t ∧ EarlyReturn.runK v id id = true := by
+  obtain ⟨r, u, h, out⟩ := Hydra.EST.bind_ok.mp ok
+  change EST.tryCatch action (fun _ => pure (.error false)) s = _ at h
+  unfold EST.tryCatch at h
+  cases e : action s with
+  | error => rw [e] at h; cases h; cases out
+  | ok v =>
+    rw [e] at h
+    cases h
+    cases r <;> cases out <;> exact ⟨_, rfl, rfl⟩
+
+/-- A positive check retained this challenge throughout the call and
+accepted its exact response before the deadline. The draw need not be
+unique, and the caller alone cannot establish who answered. -/
+theorem client_trace {endpoint : Transport.Grpc.Endpoint}
+    (ok : client endpoint route s = .ok true t) :
+    ∃ deadline u nonce v bytes w now,
+      let request := NamedAuthority.Grpc.encodeRequest nonce route .verify
+      (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      IO.getRandomBytes 32 u = .ok nonce v ∧
+      NamedAuthority.Grpc.decodeRequest request = .ok (route, .verify) ∧
+      (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some 32768)
+        fun connection => do
+          let response ← Transport.Grpc.boundedUnaryResponse connection 32768
+            service method endpoint.authority request
+          Transport.Grpc.unaryBody "worker route" 256 response) v = .ok bytes w ∧
+      (liftM IO.monoMsNow : IO Nat) w = .ok now t ∧ now < deadline ∧
+      (RequestReply.caller request (fun q b => accepts q b = true)).MTr
+        .ready [.request request, .response bytes] (.accepted bytes) := by
+  unfold client at ok
+  obtain ⟨value, run, out⟩ := caught ok
+  obtain ⟨deadline, u, start, run⟩ := Hydra.EST.bind_ok.mp run
+  obtain ⟨nonce, v, draw, run⟩ := Hydra.EST.bind_ok.mp run
+  let q := NamedAuthority.Grpc.encodeRequest nonce route .verify
+  cases checked : NamedAuthority.Grpc.decodeRequest q with
+  | error => rw [checked] at run; cases run; cases out
+  | ok pair =>
+    obtain ⟨decoded, command⟩ := pair
+    rw [checked] at run
+    cases command <;> try (cases run; cases out)
+    dsimp only at run
+    split at run
+    case isFalse => cases run; cases out
+    subst decoded
+    obtain ⟨bytes, w, sent, run⟩ := Hydra.EST.bind_ok.mp run
+    split at run
+    case isFalse => cases run; cases out
+    rename_i accepted
+    obtain ⟨now, _, clock, run⟩ := Hydra.EST.bind_ok.mp run
+    cases run
+    exact ⟨_, _, _, _, _, _, _, start, draw, checked, sent, clock, of_decide_eq_true out,
+      RequestReply.response_trace accepted⟩
+
+/-- Given the caller's trace, the precise additional conditions for a
+synchronous explanation by this worker. The read concerns the worker's
+own IO tokens, independently of the client's clock. -/
+theorem paired_iff (decoded : NamedAuthority.Grpc.decodeRequest q = .ok (route, .verify))
+    (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr
+      .ready events (.accepted bytes)) :
+    Projected (Answers pinned authority s t) q old events ↔
+      q.size ≤ 256 ∧ pinned = some route.history ∧ authority.claimant = route.claimant ∧
+        authority.read s = .ok (route.history, some route.scope) t := by
+  constructor
+  · intro service
+    obtain ⟨_, trace⟩ := AuthorityCall.projected_iff.mp service
+    obtain ⟨small, pin, claimant, read, _⟩ := observed decoded (RequestReply.accepted_trace trace).2
+    exact ⟨small, pin, claimant, read⟩
+  · rintro ⟨small, rfl, claimant, read⟩
+    obtain ⟨rfl, accepted⟩ := RequestReply.accepted_trace caller
+    exact matching_read decoded small accepted claimant read old
+
+/-- A receipt accepted in one trace cannot close a retry with a
+different encoded challenge, even if the route is unchanged. -/
+theorem changed_challenge (different : other ≠ q)
+    (caller : (RequestReply.caller q (fun request reply => accepts request reply = true)).MTr
+      .ready events (.accepted bytes)) :
+    ¬ (RequestReply.caller other (fun request reply => accepts request reply = true)).MTr
+      .ready [.request other, .response bytes] (.accepted bytes) := by
+  intro retry
+  exact different (accepted_unique (RequestReply.accepted_trace retry).2
+    (RequestReply.accepted_trace caller).2)
 
 end Hydra.Agent.Grpc.RouteCheck

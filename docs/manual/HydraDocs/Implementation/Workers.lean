@@ -12,7 +12,8 @@ import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import HydraWorkerLaws.ExecutionAuthority.Retirement
 import HydraWorker.ExecutionBoundary
 import HydraWorkerRpc.Grpc
-import HydraWorkerRpc.Grpc.Completion
+import HydraWorkerServer.Grpc.Completion
+import HydraWorkerServer.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.Core
@@ -92,7 +93,7 @@ import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
 import HydraWorkerLaws.WorkerDispatch.Interval
-import HydraQueue.WorkerDispatch.GrpcObservation
+import HydraQueueLaws.WorkerDispatch.GrpcObservation
 import HydraWorker.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
 import HydraPlacementLaws.Visits
@@ -487,7 +488,7 @@ Recheck pinned identity in every reservation and launch transaction. Copies can 
 
 ## Binding a dispatch and starting work
 
-:::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-port, worker-control-session, worker-ledger-continuity, unit-reserved-completion-store, nix-derivation-handoff, exact-worker-launch-descriptor") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.ExecutionAuthority.Worker.start, Hydra.Agent.ExecutionAuthority.Worker.confirmQuiescence, Hydra.Agent.ExecutionAuthority.Worker.settle, Hydra.Agent.Grpc.register, Hydra.Agent.Grpc.callVia, Hydra.Agent.Grpc.callOn, Hydra.Controller.WorkerDispatch.Client.viaGrpc")
+:::definition "grpc-worker-control" (parent := "worker-control-implementation") (uses := "worker-control-port, worker-control-session, worker-ledger-continuity, unit-reserved-completion-store, nix-derivation-handoff, exact-worker-launch-descriptor") (lean := "Hydra.Agent.ExecutionAuthority.openNix, Hydra.Agent.ExecutionAuthority.Worker.start, Hydra.Agent.ExecutionAuthority.Worker.confirmQuiescence, Hydra.Agent.ExecutionAuthority.Worker.settle, Hydra.Agent.Grpc.register, Hydra.Agent.Grpc.registerControl, Hydra.Agent.Grpc.callVia, Hydra.Agent.Grpc.callOn, Hydra.Controller.WorkerDispatch.Client.viaGrpc")
 Native `Control` binds in a local cache. Fresh Start rechecks the hold and records one action. Exact retries observe it while active there. Another cache can remain pending. A shared {bpref "durable-worker-launch-permission"}[journal] can exclude duplicate starts.
 
 Require successful gRPC trailers and exact dispatch, command and scope echoes. Completion uses canonical generated requests. Compare the entire encoded reply, including submitted evidence at every status. Missing or changed echoes leave completion uncertain. Workers propose guarded completion for one output matching their recorded result.
@@ -497,7 +498,7 @@ Only explicit preliminary launch or scope refusals from the configured authority
 Quiescence queries the execution verifier for the caller’s handle. The default packaged Nix verifier declines after launch. Results therefore leave launched holds charged. Unused permissions permit revocation and settlement. Restart and external effects need further {bpref "worker-execution-refinement"}[correspondence].
 :::
 
-:::theorem "worker-control-decode-rejection" (parent := "worker-control-implementation") (uses := "grpc-worker-control, grpc-method-lookup") (lean := "Hydra.Agent.Grpc.Routes.Malformed, Hydra.Agent.Grpc.Routes.Rejects, Hydra.Agent.Grpc.Routes.ordinary_rejects, Hydra.Agent.Grpc.Routes.evidenced_rejects")
+:::theorem "worker-control-decode-rejection" (parent := "worker-control-implementation") (uses := "grpc-worker-control, grpc-method-lookup") (lean := "Hydra.Agent.Grpc.Routes.Malformed, Hydra.Agent.Grpc.Routes.Rejects, Hydra.Agent.Grpc.Routes.rejects, Hydra.Agent.Grpc.Routes.ordinary_rejects, Hydra.Agent.Grpc.Routes.evidenced_rejects")
 For either worker table, if the control decoder rejects the sole message, the handler at the Control path returns an empty payload and `invalidArgument` before any route read, history read or worker action.
 :::
 

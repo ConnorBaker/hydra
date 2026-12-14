@@ -1,4 +1,4 @@
-import HydraWorkerRpc.Grpc
+import HydraWorkerServer.Grpc
 import HydraWorkerRpc.Grpc.Activities
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraTransport.Grpc.Routes
@@ -85,7 +85,6 @@ theorem evidenced
   · exact ⟨plain, by intro impossible; contradiction⟩
   · exact ⟨extended, fun _ => ⟨rfl, rfl⟩⟩
 
-open private registerCommands in Hydra.Agent.Grpc.register
 open private decodeRequest in Hydra.Agent.Grpc.callVia
 
 /-- The worker control decoder rejected this single message. -/
@@ -100,12 +99,11 @@ def Rejects (server : Server) (bytes : ByteArray) : Prop :=
     Transport.Grpc.oneRequest handle #[bytes] =
       pure (ByteArray.empty, .invalidArgument "invalid worker control request")
 
-private theorem rejects (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
-    (complete : DispatchHandle → Evidence → IO CompletionReply)
+theorem rejects (pinned : Option String) (handle : Request → IO Reply)
     (allowed : String → Bool) (authority : Option RouteAuthority)
     {bytes : ByteArray} (bad : Malformed bytes) :
-    Rejects (registerCommands (base enabled claimant scope scalar batch)
-      worker complete allowed authority) bytes := by
+    Rejects (registerControl (base enabled claimant scope scalar batch)
+      pinned handle allowed authority) bytes := by
   obtain ⟨_, failed⟩ := bad
   cases enabled <;> refine ⟨_, rfl, ?_⟩ <;>
     simp only [Transport.Grpc.oneRequest_singleton, failed]
@@ -115,7 +113,7 @@ theorem ordinary_rejects (worker : Worker UInt64 UInt64 String Store.Realization
     (allowed : String → Bool) (authority : Option RouteAuthority)
     {bytes : ByteArray} (bad : Malformed bytes) :
     Rejects (register (base enabled claimant scope scalar batch) worker allowed authority) bytes :=
-  rejects enabled claimant scope scalar batch worker _ allowed authority bad
+  rejects enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority bad
 
 /-- An evidenced worker also rejects before reading completion history. -/
 theorem evidenced_rejects
@@ -125,6 +123,6 @@ theorem evidenced_rejects
     {bytes : ByteArray} (bad : Malformed bytes) :
     Rejects (registerEvidenced (base enabled claimant scope scalar batch)
       worker read nix allowed authority) bytes :=
-  rejects enabled claimant scope scalar batch worker _ allowed authority bad
+  rejects enabled claimant scope scalar batch worker.ledgerIdentity _ allowed authority bad
 
 end Hydra.Agent.Grpc.Routes

@@ -3,6 +3,7 @@ module
 public import HydraEvaluationLaws.Grpc.ReportRanges.JournalPull
 public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluation.Remote
+import all HydraEvaluationApi.Remote
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import HydraFoundation.EST
 import all Init.System.ST

@@ -252,6 +252,10 @@ name = "hydra-lib-worker-rpc"
 path = "packages/worker-rpc"
 
 [[require]]
+name = "hydra-lib-worker-server"
+path = "packages/worker-server"
+
+[[require]]
 name = "hydra-lib-umbrella"
 path = "packages/umbrella"
 

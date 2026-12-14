@@ -157,6 +157,31 @@ def closure(graph, roots):
     return seen
 
 
+def check_component_imports(graph):
+    worker_providers = (
+        "packages/worker-server/", "packages/nix-execution/", "packages/store/",
+        "packages/worker-recovery-sqlite/", "packages/sql/",
+    )
+    boundaries = {
+        "packages/worker-rpc/HydraWorkerRpc/Grpc.lean": worker_providers,
+        "packages/worker-rpc/HydraWorkerRpc/Grpc/RouteCheck.lean": worker_providers,
+        "packages/worker-rpc/HydraWorkerRpc/WorkerDispatch/Grpc.lean": worker_providers,
+        "packages/registry/HydraRegistry/EvaluationWork.lean": (
+            "packages/evaluation/", "packages/evaluation-rpc/",
+        ),
+        "packages/directory/HydraDirectory/ExecutorDirectory/Named.lean": (
+            "packages/queue/HydraQueue/DurableQueue.lean", "packages/sql/",
+        ),
+        "packages/notifications/HydraNotifications/Notifications/BuildDecisions.lean": (
+            "packages/notifications-sqlite/", "packages/sql/", "packages/web/",
+        ),
+    }
+    for root, providers in boundaries.items():
+        imports = sorted(path for path in closure(graph, [root]) if path.startswith(providers))
+        if imports:
+            raise SystemExit(f"{root}: unexpected provider imports: {imports}")
+
+
 def check_sources(state, graph, roots, directories, opts):
     selected = state.pop("libraries")
     raw = state["raw"]
@@ -274,6 +299,7 @@ def check_direct(state, graph, root, opts):
     forbidden = {
         "HydraWeb.Jobsets.Remote", "HydraWeb.Jobsets.NativeWorker", "HydraWeb.Jobsets.Durable",
         "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
+        "HydraEvaluationApi.Remote", "HydraEvaluationApi.Capture",
         "HydraPlacementRpc.Grpc", "HydraPlacement.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
         "HydraStore.PublicationEvidence", "HydraWebLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
         "HydraStoreApi.Availability", "HydraPlacement.Placement", "HydraPlacement.Snapshot",
@@ -324,6 +350,7 @@ def check(base):
     if (base / manifest).read_bytes() != imports(base):
         raise SystemExit("Stale imports. Run python3 scripts/check-lean.py --update-imports.")
     graph = json.loads((base / manifest).read_bytes())
+    check_component_imports(graph)
     if any(mathlib in row["external"] for row in graph.values()):
         raise SystemExit(f"Choose a fresh Mathlib import to replace {mathlib}")
     entries = list(executables(base))
@@ -368,7 +395,7 @@ def check(base):
         "service-comment": (service, set()),
         "verifier-options": ("lakefile.toml", {verifier}),
         "package-options": (placement / "lakefile.toml", placement_users),
-        "observation": ("packages/worker-rpc/HydraWorkerRpc/NamedObservationSQLite.lean",
+        "observation": ("packages/worker-server/HydraWorkerServer/NamedObservationSQLite.lean",
                         {"hydra-web-gateway", "hydra-worker"}),
         "worker-recovery-sqlite": (
             "packages/worker-recovery-sqlite/HydraWorkerRecoverySQLite/Recovery/WarmSQLite.lean",

@@ -2,9 +2,9 @@ import HydraWorker.NamedAuthority
 import HydraAuthority.Discovery
 import HydraCompletionApi.Evidence
 import HydraCompletionApi.LaunchRecovery
-import HydraSql.ManagedRetention
+import HydraCompletionApi.ManagedRetention
 import HydraCompletionApi.Reserved
-import HydraSql.ReservedEvidence
+import HydraCompletionApi.ReservedEvidence
 import HydraCompletionApi.Store
 import HydraRegistryLaws.DecisionRecovery
 import HydraAdmission.GrantProposalJournal
@@ -59,28 +59,22 @@ Each interface defines operations, observable results and obligations after inte
 * * Interface
   * Input or scope
   * Observable result
-* * {bpref "jobset-service-interface"}[Jobset]
+* * {bpref "jobset-service-interface"}[Jobsets]
   * Configured scope and command
-  * Jobsets, run history, selected builds or trigger result
-* * {ref "evaluation-interface"}[Evaluation]
-  * Invocation and job name
-  * Attributed job or diagnostic. Absence requires coverage
+  * Jobset summaries, detail or trigger result
 * * {bpref "scoped-jobset-registration"}[Invocation]
   * Scoped trigger
   * Original binding and invocation
-* * {ref "realization-registration-interface"}[Registration]
-  * Attempt, job, selection
+* * {ref "evaluation-interface"}[Evaluation]
+  * Invocation and job name
+  * Attributed job or diagnostic. Absence requires coverage
+* * {ref "realization-registration-interface"}[Build registration]
+  * Attempt, job and selection
   * Stable completion key
-* * {ref "realization-interface"}[Realization]
-  * Derivation and requested names
-  * One admissible bundle
-* * {ref "artifact-store-interface"}[Publication]
-  * Destination and selected roots
-  * Joint usability in one view
-* * {bpref "store-retention-versus-closure"}[Retention]
-  * Protected roots and lifetime
-  * Usability in each promised view
-* * {ref "placement-snapshots"}[Planning]
+* * {bpref "phase-measurement-source"}[Load samples]
+  * Execution, population and clock
+  * CPU counters when available
+* * {ref "placement-snapshots"}[Placement]
   * Offers, limits and charges
   * Proposal feasible in that snapshot
 * * {ref "admission-interface"}[Admission]
@@ -89,10 +83,19 @@ Each interface defines operations, observable results and obligations after inte
 * * {bpref "worker-control-port"}[Worker control]
   * Command and dispatch
   * Worker observation or refusal
+* * {ref "realization-interface"}[Realization]
+  * Derivation and requested names
+  * One admissible bundle
 * * {ref "completion-interfaces"}[Completion]
   * Request and generation
   * Authority, decision or historical receipt
-* * {ref "delivery-interfaces"}[Notification]
+* * {ref "artifact-store-interface"}[Publication]
+  * Destination and selected roots
+  * Joint usability in one view
+* * {bpref "store-retention-versus-closure"}[Retention]
+  * Protected roots and lifetime
+  * Usability in each promised view
+* * {ref "delivery-interfaces"}[Notifications]
   * Occurrence and destination
   * Receipt or unconfirmed delivery
 :::
@@ -113,6 +116,8 @@ Evaluation interface
 :::
 
 :::definition "jobset-service-interface" (parent := "evaluation-contracts") (lean := "Hydra.Jobset.Service, Hydra.Jobset.Detail, Hydra.Jobset.History, Hydra.Jobset.RunHandle, Hydra.Jobset.RunDetail, Hydra.Jobset.TriggerResult, Hydra.Jobset.Operations, Hydra.Jobset.Topology, Hydra.Jobset.Machine, Hydra.Jobset.StepSummary")
+Every provider supplies `list`, `read` and `trigger`. History, operations and step queries can fail as unavailable. The catalog can report unsupported. Logs and restart are optional.
+
 Callers can group the summaries from `list` by project name. `read` reports whether the jobset exists. For a configured jobset it gives the enabled flag, source, selected outputs and latest run if available. The latest run can have an earlier source and different selections.
 
 `operations` pairs one listing with the configured execution routes. When available, `topology` describes how the gateway delegates evaluation, realization and placement. An evaluator command and a store selector can suffice to execute work with no separate executors in `machines`.
@@ -161,7 +166,7 @@ Each local list or steps request takes one snapshot of the jobsets. A new run ca
 :::
 
 :::definition "nix-evaluator-report" (parent := "evaluation-contracts") (uses := "evaluator-report-interface") (lean := "Hydra.Evaluator.Iets.Job, Hydra.Evaluator.Iets.Diagnostic, Hydra.Evaluator.Iets.Report")
-The Nix report schema supplies a segmented name and a job or diagnostic. A job gives its derivation and reported output entries. An output can have an unknown path. A diagnostic records its message and fatality. Consumers interpret repeated entries and establish coverage from invocation evidence. Iets and `nix-eval-jobs` share these records. Their process and JSONL adapters supply them to the evaluator interface.
+The {bpref "durable-jobset-evaluator-adapter"}[Iets and `nix-eval-jobs` adapters] share the `nix-report-api` schema. Other backends can supply their own event type to `interpret`. Each Nix record gives a segmented name and a job or diagnostic. A job gives its derivation and reported output entries. An output can have an unknown path. A diagnostic records its message and fatality. Consumers interpret repeated entries and establish coverage from invocation evidence.
 :::
 
 {bpref "evaluator-input-staging"}[Staging] binds the resolved root path, NAR hash and size in the profile. Each route must supply that artifact, justify its references and preserve its closure through use. An input binding alone proves neither transfer nor use.

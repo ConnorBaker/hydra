@@ -1,3 +1,4 @@
+import HydraWorker.ExecutionAuthority.Core
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRpc.Grpc
 import HydraCompletion.ReservedSQLite

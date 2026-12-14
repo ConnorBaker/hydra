@@ -1,16 +1,13 @@
 import HydraTransport.Grpc
-import HydraFoundation.EST
-import HydraWorkerRpc.Grpc.Completion
-import HydraWorker.ExecutionAuthority.Core
+import HydraWorker.Control
 import HydraWorker.LaunchDescriptor.Core
-import HydraNixExecution.NativeResult
 import HydraWorkerRpc.Grpc.Wire
 import HydraWorker.ReservationScope.Core
 import HydraWorker.Protocol.WorkerControl
 
-/-! The live worker control plane uses native unary gRPC. The worker resolves a
-held profile to local configuration and returns observation evidence for the
-named output. Transfer of store objects uses the configured Nix store client. -/
+/-! The unary worker protocol checks scope and launch selection before
+calling the configured command handler. Clients verify replies against
+the original dispatch, command and scope. -/
 
 namespace Hydra.Agent.Grpc
 
@@ -262,82 +259,6 @@ private def decodeReply (request : Request) (bytes : ByteArray) (scope : String)
         throw "worker status carried an unexpected observation"
     return response
 
-private abbrev NixWorker (Decision : Type := Outcome) :=
-  Worker UInt64 UInt64 String Store.Realization.Bundle Decision
-
-private def completionReply (result : CompletionResult Decision) : IO CompletionReply :=
-  match result with
-  | .unknown => pure .unknown
-  | .noReply => pure .noReply
-  | .abstained => pure .abstained
-  | .proposed _ receipt => .decided <$> IO.ofExcept receipt
-
-private def interpret (worker : NixWorker Decision)
-    (complete : DispatchHandle → Evidence → IO CompletionReply) (request : Request) : IO Reply := do
-  let handle := request.handle
-  match request.command with
-  | .bind => .binding <$> worker.bind handle
-  | .start => .start <$> worker.start handle
-  | .observe =>
-    let some observed ← worker.observe handle | return .observation none
-    let localReply ← match observed.reply with
-      | none => pure none
-      | some (.error _) => pure (some (.error ()))
-      | some (.ok bundle) =>
-        let some evidence := NativeResult.evidenceOf bundle
-          | throw (IO.userError "worker realization did not supply exactly one named output")
-        pure (some (.ok evidence))
-    return .observation (some ⟨observed.phase, localReply⟩)
-  | .revoke => .phase <$> worker.revoke handle
-  | .confirmQuiescence => .phase <$> worker.confirmQuiescence handle
-  | .complete evidence => .completion <$> complete handle evidence
-  | .settle => .settlement <$> worker.settle handle
-
-section Observation
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-
-/-- The native interpreter returned a snapshot for this handle.
-Delivery of the reply to any particular caller is a separate premise. -/
-def Interpreted (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
-    (handle : DispatchHandle) (snap : Snapshot) (s t : Token) : Prop :=
-  ∃ complete, interpret worker complete ⟨handle, .observe⟩ s =
-    .ok (.observation (some snap)) t
-
-/-- The interpreter preserves the exact worker phase and IO boundaries.
-Only a bundle with selected evidence becomes a positive local reply. -/
-theorem interpreted_observation {worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
-    {handle : DispatchHandle} {snap : Snapshot} {s t : Token}
-    (h : Interpreted worker handle snap s t) :
-    ∃ observed, worker.observe handle s = .ok (some observed) t ∧ observed.phase = snap.phase ∧
-      match observed.reply with
-      | none => snap.localReply = none
-      | some (.error _) => snap.localReply = some (.error ())
-      | some (.ok bundle) => ∃ ev, NativeResult.evidenceOf bundle = some ev ∧
-          snap.localReply = some (.ok ev) := by
-  obtain ⟨complete, called⟩ := h
-  simp only [interpret] at called
-  erw [EST.bind_apply] at called
-  cases obs : worker.observe handle s with
-  | error => simp [obs] at called
-  | ok seen u =>
-    rw [obs] at called
-    cases seen with
-    | none => cases called
-    | some value =>
-      rcases value with ⟨phase, _ | ⟨_ | bundle⟩⟩
-      · cases called; exact ⟨_, rfl, rfl, rfl⟩
-      · cases called; exact ⟨_, rfl, rfl, rfl⟩
-      · simp only at called
-        cases selected : NativeResult.evidenceOf bundle with
-        | none => rw [selected] at called; cases called
-        | some ev =>
-          rw [selected] at called
-          cases called
-          exact ⟨_, rfl, rfl, ev, selected, rfl⟩
-
-end Observation
-
 /-- Observe a scoped route from the worker's own reservation authority. -/
 structure RouteAuthority where
   /-- Observe the reservation lineage and optional route activation together. -/
@@ -345,161 +266,32 @@ structure RouteAuthority where
   /-- The exact dispatch claimant allowed to use this scoped route. -/
   claimant : UInt64
 
-private def registerCommands (server : _root_.Grpc.Server) (worker : NixWorker Decision)
-    (complete : DispatchHandle → Evidence → IO CompletionReply)
+/-- Register worker control with the ledger identity pinned by this worker.
+Only a decoded, permitted request can reach the command handler. -/
+def registerControl (server : _root_.Grpc.Server) (pinned : Option String)
+    (handle : Request → IO Reply)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority) : _root_.Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary server serviceName methodName fun bytes => do
     let .ok (request, scope) := decodeRequest bytes
       | return (ByteArray.empty, .invalidArgument "invalid worker control request")
     let (observed, retained) ← match authority with
-      | none => pure (worker.ledgerIdentity, none)
+      | none => pure (pinned, none)
       | some route => do
         let .ok (identity, activation) ← route.read.toBaseIO
           | return (ByteArray.empty, .unavailable "worker reservation scope could not be read")
         pure (some identity, activation)
-    unless ReservationScope.permitsWorker worker.ledgerIdentity observed retained
+    unless ReservationScope.permitsWorker pinned observed retained
         (authority.elim 0 (·.claimant)) request.handle.dispatch.claimant scope do
       return (ByteArray.empty,
         { code := .failedPrecondition, message := "worker reservation scope or claimant did not match" })
     unless launchAllowed request.handle.dispatch.descriptor do
       return (ByteArray.empty, { code := .notFound, message := "worker profile or expected selection did not match" })
-    match ← (interpret worker complete request).toBaseIO with
+    match ← (handle request).toBaseIO with
     | .error _ => return (ByteArray.empty, .unavailable "worker command could not be confirmed")
     | .ok reply =>
       match encodeReply request reply scope with
       | .ok bytes => return (bytes, .ok)
       | .error _ => return (ByteArray.empty, .unavailable "worker reply could not be encoded")
-
-/-- Register the known-dispatch control service. Check the configured launch
-selection before any worker effect. A quiescence command takes its evidence
-from the worker's verifier. -/
-def register (server : _root_.Grpc.Server) (worker : NixWorker)
-    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
-  registerCommands server worker (fun handle echo => do
-    completionReply (← worker.complete handle fun result => pure <|
-      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none))
-    launchAllowed authority
-
-private def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    (handle : DispatchHandle) (echo : Evidence) : IO CompletionReply := do
-  let history ← read handle.key
-  match history with
-  | .terminal (.succeeded bytes) =>
-    let some receipt := NativeResult.read handle bytes | return .unknown
-    return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
-  | .terminal .failed => return .unknown
-  | _ =>
-    completionReply (← worker.complete handle fun result => do
-      let .ok bundle := result | return none
-      let receipt ← NativeResult.capture nix handle echo bundle
-      return receipt.map fun attested => .succeeded attested.encode)
-
-/-- Register a native worker whose guarded completion stores the exact result
-and verified artifact identity atomically. Supply the terminal read from the
-same reservation authority. Exact historical completion replay uses the
-retained receipt independently of live availability. -/
-def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenced.Decision ByteArray))
-    (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
-  registerCommands server worker (completeEvidenced worker read nix) launchAllowed authority
-
-section Completion
-
-local notation "Token" => ST.Internal.Void IO.RealWorld
-local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle
-  (Evidenced.Decision ByteArray)
-
-/-- One interpreted request with the completion callback installed by
-`registerEvidenced`. Route checks and delivery happen outside this call. -/
-def InterpretedCommand (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
-    (nix : System.FilePath) (handle : DispatchHandle) (command : Command) (reply : Reply)
-    (s t : Token) : Prop :=
-  interpret worker (completeEvidenced worker read nix) ⟨handle, command⟩ s = .ok reply t
-
-section
-variable {worker : Native} {read : Key → IO (Evidenced.Observation ByteArray)}
-    {nix : System.FilePath} {handle : DispatchHandle} {s t : Token}
-
-/-- The binding result comes from this worker at precisely these boundaries. -/
-theorem InterpretedCommand.bind {result}
-    (call : InterpretedCommand worker read nix handle .bind (.binding result) s t) :
-    worker.bind handle s = .ok result t := by
-  change (worker.bind handle >>= fun x => pure (.binding x : Reply)) s = .ok (.binding result) t at call
-  obtain ⟨_, _, bound, ret⟩ := EST.bind_ok.mp call
-  cases ret
-  exact bound
-
-/-- The launch result comes from this worker at precisely these boundaries. -/
-theorem InterpretedCommand.start {result}
-    (call : InterpretedCommand worker read nix handle .start (.start result) s t) :
-    worker.start handle s = .ok result t := by
-  change (worker.start handle >>= fun x => pure (.start x : Reply)) s = .ok (.start result) t at call
-  obtain ⟨_, _, started, ret⟩ := EST.bind_ok.mp call
-  cases ret
-  exact started
-
-/-- A snapshot reply gives the original interpreter observation. -/
-theorem InterpretedCommand.observation {snap}
-    (call : InterpretedCommand worker read nix handle .observe (.observation (some snap)) s t) :
-    Interpreted worker handle snap s t :=
-  ⟨completeEvidenced worker read nix, call⟩
-
-end
-
-/-- The interpreter returned a guard status for this exact request through
-the evidenced callback installed by `registerEvidenced`. The supplied read
-must observe the same history as the worker for a ledger interpretation. -/
-def InterpretedCompletion (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
-    (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
-  interpret worker (completeEvidenced worker read nix) ⟨handle, .complete echo⟩ s =
-    .ok (.completion (.decided result)) t
-
-/-- Historical success requires the exact canonical receipt and echoed
-evidence. A fresh proposal instead comes from this worker's observation,
-successful capture and guarded call. Either branch can report replay. -/
-theorem interpreted_completion {worker : Native}
-    {read : Key → IO (Evidenced.Observation ByteArray)}
-    {nix : System.FilePath} {handle : DispatchHandle} {echo : Evidence}
-    {result : Authorized.ResolveResult} {s t : Token}
-    (called : InterpretedCompletion worker read nix handle echo result s t)
-    (positive : result = .committed ∨ result = .alreadyCommitted) :
-    Completion.Source worker read nix handle echo result s t := by
-  simp only [InterpretedCompletion, interpret] at called
-  change (completeEvidenced worker read nix handle echo >>= fun x => pure (.completion x : Reply)) s =
-    .ok (.completion (.decided result)) t at called
-  obtain ⟨_, _, returned, ret⟩ := EST.bind_ok.mp called
-  cases ret
-  unfold completeEvidenced at returned
-  obtain ⟨history, u, first, rest⟩ := EST.bind_ok.mp returned
-  cases history
-  case' terminal decision =>
-    cases decision
-    case failed => cases rest
-    case succeeded bytes =>
-      cases decoded : NativeResult.read handle bytes with
-      | none => simp only [decoded] at rest; cases rest
-      | some receipt =>
-        simp only [decoded] at rest
-        split at rest
-        · rename_i same
-          cases rest
-          refine ⟨receipt, same, .inl ⟨rfl, ?_, ?_⟩⟩ <;>
-            rwa [Completion.read_encode decoded]
-        · cases rest; simp at positive
-  all_goals
-    obtain ⟨proposed, v, submitted, returned⟩ := EST.bind_ok.mp rest
-    cases proposed with
-    | unknown | noReply | abstained => cases returned
-    | proposed decision receipt =>
-      cases receipt with
-      | error => cases returned
-      | ok result =>
-        cases returned
-        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal submitted
-        exact ⟨checked, same, .inr ⟨_, _, first, by simp, fresh⟩⟩
-end Completion
 
 private def hasSuccessfulTrailers (result : _root_.Grpc.CallResult) : Bool :=
   let name := _root_.Grpc.Metadata.ascii "grpc-status"

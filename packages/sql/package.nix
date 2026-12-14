@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "SQL evidence, retention and resource reservation adapters";
+  meta.description = "SQL helpers and SQLite completion history adapters";
 }

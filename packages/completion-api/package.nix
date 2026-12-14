@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Completion, reservation and execution interfaces";
+  meta.description = "Completion, retention, reservation and execution interfaces";
 }

@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmission.LiveAdmission
+public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueue.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueue.DurableQueue.Capacity
@@ -47,13 +48,6 @@ private abbrev QueuedCall := Call UInt64 UInt64 String
 private def parsePlacement (mode : Capacity.Mode) (json : Json) : Except String Placement :=
   return ⟨← json.getObjValAs? String "id", ← json.getObjValAs? String "worker",
     ← json.getObjValAs? UInt64 "operation", ← json.getObjValAs? UInt64 "claimant", ← mode.descriptor json⟩
-
-/-- The first realization identity in this queue's assigned namespace.
-SQLite evaluation invocations occupy the positive signed 64-bit range. -/
-public def firstRealization : UInt64 := 9223372036854775808
-
-/-- The last realization identity in this queue's assigned namespace. -/
-public def lastRealization : UInt64 := 18446744073709551615
 
 /-- A trusted request to withdraw one exact first-grant proposal. -/
 public structure Withdrawal where
@@ -408,7 +402,7 @@ private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote 
 
 private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)
     (call : QueuedCall) : IO Bool := do
-  if call.key.request < firstRealization then
+  if isEvaluationRequest call.key.request then
     let some (scope, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite database call.key.request
       | return false
     unless scopes.any (·.toUTF8 == scope) && run.attempt.number == call.key.generation do return false

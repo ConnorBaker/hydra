@@ -1,4 +1,4 @@
-import HydraQueue.WorkerDispatch.GrpcObservation
+import HydraQueueLaws.WorkerDispatch.GrpcObservation
 import HydraWorkerLaws.ExecutionAuthority.Origin
 
 /-! A controller advance through a fresh launch and guarded commit.

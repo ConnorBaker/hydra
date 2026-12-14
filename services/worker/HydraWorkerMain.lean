@@ -3,11 +3,11 @@ import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
 import HydraNixExecution.NamedAuthority
 import HydraWorkerRpc.NamedAuthority.Grpc
-import HydraWorkerRpc.Grpc
+import HydraWorkerServer.Grpc
 import HydraWorkerRpc.Grpc.Activities
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraNixExecution.ActivityCache
-import HydraWorkerRpc.NamedObservationSQLite
+import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraStore.DerivationFootprint

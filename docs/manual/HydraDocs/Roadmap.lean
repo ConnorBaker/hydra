@@ -16,7 +16,7 @@ set_option verso.blueprint.externalCode.strictResolve true
 tag := "status"
 %%%
 
-A configured jobset should preserve the link from an accepted job at a revision to the outputs available at a destination, including after a covered failure.
+Hydra’s components expose the observations needed to select work, grant capacity, execute requests and publish results. The {ref "interfaces"}[interfaces] define those observations. The {ref "protocols"}[protocols] constrain their exchanges, and the {ref "implementations"}[implementations] provide interchangeable adapters where their guarantees agree.
 
 :::table +header
 * * Scope
@@ -25,6 +25,8 @@ A configured jobset should preserve the link from an accepted job at a revision 
   * Checked models cover discovery, grants and joint observation under explicit premises.
 * * {ref "roadmap-running"}[Implementation]
   * Early builds, committed trigger recovery and selected transfers run in tested configurations.
+* * {ref "verification"}[Package boundaries]
+  * Entry points build against their selected imports. Shared contracts, protocol implementations and provider composition have separate owners.
 * * {ref "roadmap-workflow"}[Conformance]
   * Open. The deployed services must preserve those observations together.
 * * {ref "completion-plan"}[Acceptance]
@@ -36,15 +38,6 @@ A configured jobset should preserve the link from an accepted job at a revision 
 tag := "roadmap-running"
 htmlSplit := .never
 %%%
-
-## Packaged web app
-
-The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset gateway.
-
-* *Local.* Run `nix run .#hydra-local-direct -- ./examples/local/deployment.json` from the checkout on Linux with flakes and a running Nix daemon. Trigger `local/hello` and read `greeting.txt` at the displayed output path. {ref "local-hydra-deployment"}[In-memory history] ends at restart.
-* *Scheduled.* A {ref "named-queue-deployment"}[scheduled trigger] records work and a fixed evaluator placement or eligible offers. Evaluation and realization receive separate grants. In the {ref "named-competition-check"}[single-host test], holding a slot changes both winners. Replay preserves them after release. The {ref "scheduled-host-competition"}[three-host test] covers both competitions.
-* *External CI.* {ref "local-build-ingress-deployment"}[Local gRPC submission] registers operator-approved builds in the named queue. Clients can recover the original receipt and observe the winning grant and its charge.
-* *Job page.* A {bpref "scheduled-report-path"}[reported path] after success does not establish current availability. For paths resolved during realization, {bpref "scheduled-worker-result"}[lookup] needs the successful decision’s winning assignment. Status can remain visible while the worker is offline.
 
 ## Local orchestration and placement
 
@@ -81,6 +74,11 @@ The {ref "lean-web-deployment"}[launcher] combines the Perl UI and Lean jobset g
 * *Issuance.* {ref "named-order-deployment"}[`--issue-named`] reads local registrations and the worker ledger on the original managed `named-sqlite` worker. The first report for the name must be positive and checkpointed. Evaluation may remain open. A {bpref "named-delivery-worker-read"}[winning grant] must have no predecessor. The {bpref "named-delivery-issuance"}[issuer] checks the {bpref "named-delivery-attribution"}[offer and retained output] against the selection. `--resume-named` recovers the original request and receipt from the protected issuance record and rechecks both histories and live retention.
 * *Delivery.* The operator provisions both ends with one {ref "named-delivery-deployment"}[order] per retained output. Retry manually or use a {bpref "named-delivery-reconciliation-report"}[timer] over a protected inventory. While pending, `--deliver-named` probes first and pushes to niks3 only on request. After confirmation, both `--deliver-named` and `--check-named-delivery` only ask the receiver to recheck the saved reference. Neither {bpref "named-delivery-command"}[command] releases roots.
 * *Build notices.* The ordinary SQLite gateway can {bpref "build-decision-notification-projection"}[reconstruct historical decisions] and admit them to independent subscriber inboxes. The inbox receipt concerns admission. Plugin execution and external delivery require separate evidence.
+
+## Example deployments
+
+* The {ref "local-build-ingress-deployment"}[build ingress] registers operator-approved requests through gRPC. Clients can replay a receipt and observe the winning grant and its charge.
+* The {ref "lean-web-deployment"}[local launcher] combines a Perl UI with the Lean jobset gateway. The {ref "named-queue-deployment"}[scheduled profile] gives evaluation and realization separate grants. The {ref "scheduled-host-competition"}[three-host fixture] exercises both competitions and their recovery.
 
 # Checked models and open specifications
 %%%

@@ -1,7 +1,7 @@
 module
 
 public import HydraDelivery.ManagedPublication
-import all HydraSql.ManagedRetention
+import all HydraCompletionApi.ManagedRetention
 import all HydraDelivery.ManagedPublication
 import HydraFoundation.EST
 import all Init.System.IO

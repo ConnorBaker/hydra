@@ -13,7 +13,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraWorker.ExecutionBoundary
-public import HydraWorkerRpc.Grpc.Completion
+public import HydraWorkerServer.Grpc.Completion
 public import HydraNixExecution.LaunchDescriptor
 public import HydraNixExecution.LaunchScope
 public import HydraNixExecution.LaunchScope.Preparation
@@ -31,7 +31,7 @@ public import HydraWorkerRecovery.WorkerInstance
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Evidence
 public import HydraCompletionApi.Execution
-public import HydraSql.ManagedRetention
+public import HydraCompletionApi.ManagedRetention
 public import HydraCompletion.Postgres
 public import HydraCompletion.Postgres.Promotion
 public import HydraCompletion.Promotion
@@ -41,7 +41,7 @@ public import HydraCompletion.PromotionRefinement
 public import HydraCompletion.PromotionRoute.Postgres
 public import HydraCompletion.PromotionRoute.SQLite
 public import HydraCompletionApi.Reserved
-public import HydraSql.ReservedEvidence
+public import HydraCompletionApi.ReservedEvidence
 public import HydraCompletion.ReservedPostgres
 public import HydraCompletion.ReservedSQLite
 public import HydraCompletion.ReservedSQLite.Retirement
@@ -96,12 +96,14 @@ public import HydraQueue.NamedRealizationConsumer.SQLite
 public import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 public import HydraDelivery.NamedRetention
 public import HydraNotifications.Notifications
+public import HydraNotifications.Notifications.BuildDecisions
 public import HydraNotifications.Notifications.Inbox
 public import HydraNotifications.Notifications.Refinement
 public import HydraNotifications.Notifications.Runtime
 public import HydraNotifications.Notifications.Subscribers
 public import HydraNotifications.Notifications.Subscribers.Recovery
 public import HydraNotificationsSQLite.SQLite
+public import HydraNotificationsSQLite.BuildDecisions
 public import HydraEvaluationShards.ParallelEvaluation
 public import HydraPlanning.Planning
 public import HydraPlanning.Planning.Baseline
@@ -185,9 +187,11 @@ public import HydraElasticity.WarmPool.Verified
 public import HydraWorker.WorkerDispatch
 public import HydraWorkerLaws.WorkerDispatch.Interval
 public import HydraQueue.WorkerDispatch.Projected
+public import HydraQueueLaws.WorkerDispatch.GrpcObservation
+public import HydraWebLaws.Jobsets.NamedResult
 public import HydraExecutionLaws.Denotation
 public import HydraEvaluationApi.Backend
-public import HydraEvaluation.Capture
+public import HydraEvaluationApi.Capture
 public import HydraNix.DerivationEvidence
 public import HydraNix.DerivationJson
 public import HydraEvaluation.DerivationPublication
@@ -224,7 +228,7 @@ public import HydraEvaluation.PhaseTelemetry
 public import HydraEvaluation.PostgresJournal
 public import HydraEvaluation.Prelaunch
 public import HydraEvaluationLaws.Profiles.ManagedObservation
-public import HydraEvaluation.Remote
+public import HydraEvaluationApi.Remote
 public import HydraIngestion.ReportDelivery
 public import HydraIngestion.ReportStream
 public import HydraEvaluation.SQLiteJournal

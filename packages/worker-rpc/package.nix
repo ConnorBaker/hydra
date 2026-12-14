@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Worker gRPC dispatch and activity observation services";
+  meta.description = "Worker gRPC protocols, dispatch clients and observation services";
 }

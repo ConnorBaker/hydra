@@ -1,5 +1,5 @@
 import Mathlib.Data.Nat.Pairing
-import HydraNotificationsSQLite.SQLite
+import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.Subscribers
 
 open Hydra.Controller.Notifications
@@ -256,9 +256,29 @@ private def replacements (sqlite dir : String) : IO Unit := do
   require ((← db sqlite path "SELECT count(*) FROM sqlite_schema;") == "0")
     "provision changed the WAL database schema"
 
+-- The same physical inbox can contain an exact prior admission from
+-- another source or subscription. Neither operation may accept its row.
+private def buildDecisions (sqlite dir : String) : IO Unit := do
+  let path := dir ++ "/decisions"
+  let inbox ← SQLite.provision sqlite path
+  let route : SQLite.BuildDecisions.Route := ⟨"status", 1, ⟨path, inbox.identity⟩⟩
+  let event : BuildDecisions.Event := {
+    history := "source", project := "p", jobset := "j", invocation := 1,
+    attempt := 2, request := 3, generation := 4 }
+  let row : BuildDecisions.Row :=
+    Subscribers.occurrence event route.subscriber ⟨["build"], "out", "success"⟩
+  let receiver ← route.receiver sqlite event.history
+  require ((← receiver.deliver row) == some row) "build decision admission failed"
+  require (← receiver.verify row row) "matching build decision receipt failed"
+  let changed := { route with generation := 2 }
+  for wrong in [← route.receiver sqlite "other", ← changed.receiver sqlite event.history] do
+    require ((← wrong.deliver row) == none) "foreign build decision replay was accepted"
+    require (!(← wrong.verify row row)) "foreign build decision receipt was accepted"
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
   IO.FS.withTempDir fun root => do
+    buildDecisions sqlite root.toString
     replacements sqlite root.toString
     provisioning sqlite root.toString
     history sqlite root.toString

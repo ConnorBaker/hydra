@@ -1,7 +1,7 @@
 module
 
 public import HydraNixExecution.NativeResult
-public import HydraSql.ReservedEvidence
+public import HydraCompletionApi.ReservedEvidence
 public import HydraDelivery.RetainedPublication
 public import HydraWorker.WorkerDispatch
 import HydraStore.VerifiedTransfer

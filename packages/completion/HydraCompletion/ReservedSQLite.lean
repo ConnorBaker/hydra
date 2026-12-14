@@ -1,6 +1,6 @@
 module
 
-public import HydraSql.ReservedEvidence
+public import HydraCompletionApi.ReservedEvidence
 import HydraSql.SQLiteEvidence.History
 import HydraSql.SQLiteHistory
 import HydraSql.Sql

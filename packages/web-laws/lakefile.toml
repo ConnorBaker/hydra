@@ -70,6 +70,10 @@ path = "../web"
 name = "hydra-lib-web-local"
 path = "../web-local"
 
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../worker-server"
+
 [[lean_lib]]
 globs = [ "HydraWebLaws.+" ]
 name  = "HydraWebLaws"

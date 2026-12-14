@@ -34,4 +34,34 @@ def ScopedTransport.viaGrpc (call : String → String → ByteArray → IO _root
 def Client.onChannel (channel : Hydra.Transport.Grpc.UnaryChannel) : Client :=
   Client.viaGrpc channel.call
 
+namespace GrpcObservation
+
+open Hydra.Agent.Control (DispatchHandle Snapshot)
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+variable {call : String → String → ByteArray → IO _root_.Grpc.CallResult}
+    {h : DispatchHandle} {snap : Snapshot} {s t : Token}
+
+/-- A successful observation by the scoped client has the same handle,
+scope, snapshot and IO boundaries at the native unary adapter. -/
+theorem via_observation {scope : String}
+    (sent : ((ScopedTransport.viaGrpc call).send scope h .observe).toIO s =
+      .ok (.ok (.observation (some snap))) t) :
+    Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s =
+      .ok (.ok (.observation (some snap))) t := by
+  have liftBind {α β} (x : BaseIO α) (k : α → BaseIO β) :
+      (x >>= k).toIO s = (k (x s).val).toIO (x s).state := rfl
+  simp only [ScopedTransport.viaGrpc, Client.viaGrpc] at sent
+  rw [liftBind] at sent
+  unfold EIO.toBaseIO at sent
+  cases res : Hydra.Agent.Grpc.callVia call ⟨h, .observe⟩ scope s with
+  | error => rw [res] at sent; cases sent
+  | ok r u =>
+    rw [res] at sent
+    cases r with
+    | error => cases sent
+    | ok reply => cases sent; rfl
+
+end GrpcObservation
+
 end Hydra.Controller.WorkerDispatch

@@ -98,6 +98,14 @@ def main (args : List String) : IO Unit := do
     let evalCall := pa.firstCall a.key
     let #[pb] := b.placements | throw (IO.userError "missing build")
     let buildCall := pb.firstCall b.key
+    -- The same claimant serves both roles. A descriptor from the other
+    -- namespace must fail even at the two adjacent request identifiers.
+    let low : Key := ⟨9223372036854775807, 0⟩
+    let high : Key := ⟨9223372036854775808, 0⟩
+    expect (Role.ofCall (pa.firstCall low) == some eval && Role.ofCall (pb.firstCall low) == none)
+      "last evaluation request crossed into the realization namespace"
+    expect (Role.ofCall (pb.firstCall high) == some build && Role.ofCall (pa.firstCall high) == none)
+      "first realization request crossed into the evaluation namespace"
     expect (← provider.update id (.evaluation 8 "journal") 0 (.register worker "eval"))
       "could not set up conflicting claimant"
     let initial ← provider.read

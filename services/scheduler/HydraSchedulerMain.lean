@@ -89,7 +89,7 @@ private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.
   return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc route.authority route.claimant transport
 
 private def executeEvaluations (file : String) (once : Bool) : IO UInt32 := do
-  Hydra.Controller.NamedEvaluationConsumer.runFile file (Hydra.Controller.DurableQueue.firstRealization - 1) once
+  Hydra.Controller.NamedEvaluationConsumer.runFile file Hydra.Controller.DurableQueue.lastEvaluation once
     evaluatorEndpoint
   return 0
 
@@ -121,7 +121,7 @@ def main : List String → IO UInt32
   | "execute-evaluations" :: _ => throw (IO.userError usage)
   | ["replace-evaluation", file, request] => do
     let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile file request
-      (Hydra.Controller.DurableQueue.firstRealization - 1) evaluatorEndpoint
+      Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint
     IO.println assignment
     return 0
   | "replace-evaluation" :: _ => throw (IO.userError usage)

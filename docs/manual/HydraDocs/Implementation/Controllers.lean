@@ -1,4 +1,5 @@
 import HydraWorkerRpc.Grpc
+import HydraWebLaws.Jobsets.NamedResult
 import HydraWorkerLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -24,8 +25,10 @@ import HydraDelivery.NativePublication
 import HydraDelivery.NativePublication.Postgres
 import HydraDelivery.NativePublication.SQLite
 import HydraNotifications.Notifications
+import HydraNotifications.Notifications.BuildDecisions
 import HydraNotifications.Notifications.Refinement
 import HydraNotificationsSQLite.SQLite
+import HydraNotificationsSQLite.BuildDecisions
 import HydraQueue.BuildIngress
 import HydraWeb.Jobsets.Notifications
 import HydraRegistry.PostgresJobsetRunRegistry
@@ -885,8 +888,8 @@ The SQLite adapter scopes an immutable binding and the first acknowledgement to 
 The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
-:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery") (lean := "Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
-The ordinary SQLite gateway scans retained registrations and their terminal assigned build decisions. The publisher identity, original attempt, request, generation, and subscriber identity and generation identify each obligation. The gateway can reconstruct an unrecorded obligation after a lost reply. Subscribers reconcile independently with their own pinned inboxes. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
+:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
+The gateway projects terminal assigned build decisions from retained registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The SQLite adapter pins the roster and journal. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
 :::
 
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")

@@ -37,6 +37,10 @@ name = "hydra-lib-jobset-api"
 path = "../jobset-api"
 
 [[require]]
+name = "hydra-lib-nix"
+path = "../nix"
+
+[[require]]
 name = "hydra-lib-nix-execution"
 path = "../nix-execution"
 
@@ -95,6 +99,10 @@ path = "../worker-recovery-sqlite"
 [[require]]
 name = "hydra-lib-worker-rpc"
 path = "../worker-rpc"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../worker-server"
 
 [[lean_lib]]
 globs = [ "HydraWeb.+" ]

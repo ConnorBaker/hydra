@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.Store
-public import HydraEvaluation.Capture
-public import HydraEvaluation.Remote
+public import HydraEvaluationApi.Capture
+public import HydraEvaluationApi.Remote
 
 /-! Run a granted evaluation attempt and observe its durable seal. Report
 consumers can read the journal independently while this work is in progress.

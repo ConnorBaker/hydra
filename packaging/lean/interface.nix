@@ -133,7 +133,11 @@ let
           "Journal"
         ];
         placement = [ "Snapshot.Basic" ];
-        completion = [ "Reserved" ];
+        completion = [
+          "Reserved"
+          "ReservedEvidence"
+          "ManagedRetention"
+        ];
         store = [ "Capabilities" ];
       };
 in

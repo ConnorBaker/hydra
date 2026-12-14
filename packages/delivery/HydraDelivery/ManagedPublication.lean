@@ -1,6 +1,6 @@
 module
 
-public import HydraSql.ManagedRetention
+public import HydraCompletionApi.ManagedRetention
 public import HydraDelivery.RetainedPublication
 
 /-!

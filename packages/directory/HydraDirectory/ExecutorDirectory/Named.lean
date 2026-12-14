@@ -2,7 +2,7 @@ module
 
 public import HydraDirectory.ExecutorDirectory
 public import HydraAdmission.LiveAdmission
-import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.RequestRange
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import all Init.System.IO
@@ -22,7 +22,7 @@ open Hydra.GrantProposal (Call)
 as its two execution consumers. Malformed work has no route. -/
 public def Role.ofCall (call : Call UInt64 UInt64 String) : Option Role := do
   let encoded := call.request.descriptor
-  if call.key.request < DurableQueue.firstRealization then
+  if DurableQueue.isEvaluationRequest call.key.request then
     let work ← (RemoteEvaluationWork.NamedCapacity.interpret encoded).toOption
     return .evaluation call.request.claimant work.authority
   else

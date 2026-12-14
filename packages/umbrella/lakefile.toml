@@ -177,8 +177,8 @@ name = "hydra-lib-worker-recovery-sqlite"
 path = "../worker-recovery-sqlite"
 
 [[require]]
-name = "hydra-lib-worker-rpc"
-path = "../worker-rpc"
+name = "hydra-lib-worker-server"
+path = "../worker-server"
 
 [[lean_lib]]
 name = "Hydra"

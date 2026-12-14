@@ -1,8 +1,9 @@
-import HydraWorkerRpc.NamedObservationSQLite
+import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
-import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.RequestRange
+import HydraQueue.DurableQueue.Capacity
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
@@ -132,7 +133,7 @@ def decodeOffers (config : Config) (binding : ByteArray) (attempt : Evaluator.Jo
 def enroll (config : Config) (service : DurableService) : DurableService :=
   let (field, value) := config.evaluation.field
   service.withField field value fun json => do
-    discard <| offers config json ⟨DurableQueue.firstRealization - 1, 0⟩
+    discard <| offers config json ⟨DurableQueue.lastEvaluation, 0⟩
 
 /-- Exclude the original grant's authority even if placement order changed.
 A single placement takes its authority from the freshly resolved producer. -/
