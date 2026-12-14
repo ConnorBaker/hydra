@@ -65,6 +65,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.NativeAttribution.Display
+import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
@@ -823,6 +824,12 @@ The observations persist under the stated history extensions. Unrelated historie
 When the dynamic native branch of `readUnreserved` returns publication details and a path, the gateway decoded the supplied intent, read terminal bytes and recovered the same assignment from the original grant. The receiving observation has one root, the receipt’s artifact at the displayed path. If the encoded launch descriptor decodes to its expected value, the receipt agrees with the derivation, output name and any reported path.
 
 A terminal read reflected in the attributed history identifies the same dispatch and artifact. The reader takes an intent and key. Changing only the segmented name can leave the path unchanged. The caller must establish the inventory association and connect the decoded evidence to the original report. Physical launch, rendering and retention after this observation remain separate obligations.
+:::
+
+:::theorem "native-history-inventory" (parent := "jobset-web-implementation") (uses := "jobset-history-lookup, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.history, Hydra.Web.Jobsets.NativeAttribution.Seen.read_item")
+With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to `readUnreserved` at the corresponding build position. Both traversals preserve order and duplicates, even while accounting is pending.
+
+A faulty inventory can pair a same-attempt row with another run’s key and display that run’s path. Require each observed row’s ordinal, evidence and key to match the protected registry binding for its attempt, segmented job name and output. A matching build then uses the original intent and key, even when different jobs have identical evidence. The caller must still establish inventory completeness and agreement with the trigger history.
 :::
 
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")
