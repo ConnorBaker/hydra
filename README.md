@@ -61,6 +61,8 @@ nix run .#hydra -- ./examples/local-scheduled/deployment.json
 
 Open [local/hello on port 3011](http://127.0.0.1:3011/jobset/local/hello). The scheduler limits evaluation and builds to one slot each. Its logs show placement proposals, admission decisions and slot charges.
 
+On x86-64 Linux, use `nix run .#hydra-nixpkgs-release` to [schedule seven packages from each of two pinned Nixpkgs revisions](./examples/nixpkgs-release/README.md).
+
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [submit a configured build over local gRPC](./examples/headless/README.md#grpc-submission).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
