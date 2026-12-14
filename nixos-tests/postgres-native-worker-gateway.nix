@@ -384,6 +384,18 @@ in
             machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
             primary.crash()
             machine.succeed("touch ${state}/crash-old-writer-done")
+            machine.wait_until_succeeds("test -f ${state}/reboot-candidate-ready", timeout=timeout)
+            # The old data and route primaries are both down. Recover the
+            # existing standby disk without taking a new base backup.
+            boot = replica.succeed("cat /proc/sys/kernel/random/boot_id")
+            replica.crash()
+            replica.start()
+            assert replica.succeed("cat /proc/sys/kernel/random/boot_id") != boot
+            replica.succeed("test -f ${nodes.replica.services.postgresql.dataDir}/standby.signal")
+            replica.succeed("systemctl start postgresql.target", timeout=timeout)
+            recovery = sql("SELECT pg_is_in_recovery()", "${database}")
+            replica.wait_until_succeeds(f'test "$({recovery})" = t', timeout=timeout)
+            machine.succeed("touch ${state}/reboot-candidate-done")
           ''}
           # Finish and verify settlement on the promoted writer before the old host returns.
           machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))

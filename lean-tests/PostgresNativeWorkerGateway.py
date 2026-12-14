@@ -342,6 +342,11 @@ def settled_execution(held):
     ]
 
 
+def wal_offset(lsn):
+    high, low = lsn.split("/")
+    return (int(high, 16) << 32) | int(low, 16)
+
+
 class RoutedPostgres:
     """The real promotion CLI controls an independently retained route to two guests."""
 
@@ -360,11 +365,10 @@ class RoutedPostgres:
         ]}
         system_id = int(self.admin("primary", "SELECT system_identifier FROM pg_control_system()"))
         start = self.admin("primary", "SELECT pg_current_wal_flush_lsn()")
-        high, low = start.split("/")
         self.request = {
             "scope": SCOPE, "operation": "native-gateway-handoff",
             "expected": {"writer": "primary", "epoch": 0}, "candidate": {"writer": "replica", "epoch": 1},
-            "watermark": {"lineage": f"postgres:{system_id}", "offset": (int(high, 16) << 32) | int(low, 16)},
+            "watermark": {"lineage": f"postgres:{system_id}", "offset": wal_offset(start)},
         }
         plan = {
             "request": self.request, "systemId": system_id, "sourceTimeline": 1,
@@ -416,15 +420,15 @@ class RoutedPostgres:
                 (SELECT row_to_json(o) FROM hydra_promotion_route.operations o))
         """), env=self.env))
 
-    def failover_route(self, history, during_route_loss):
+    def failover_route(self, history, check_held_build):
         self.host_cut("crash-old-route")
         refused = subprocess.run(self.cli("promote"), env=self.env, capture_output=True, text=True, timeout=35)
         assert refused.returncode != 0 and "session is read-only" in refused.stderr, refused
-        during_route_loss()
+        check_held_build("replica" if EVIDENCED else "primary")
         self.host_cut("promote-route")
         assert self.route_history() == history, "route failover changed the committed history"
 
-    def recover_reservation(self, during_route_loss):
+    def recover_reservation(self, check_held_build):
         pending = self.route_history()
         route, operation = pending
         assert route["pending_operation"] == operation["id"] and route["id"] == operation["route_id"]
@@ -434,7 +438,7 @@ class RoutedPostgres:
         assert json.loads(bytes.fromhex(operation["request"][2:])) == self.request
         assert json.loads(bytes.fromhex(route["current_route"][2:])) == self.request["expected"]
         assert json.loads(bytes.fromhex(route["protected_position"][2:])) == self.request["watermark"]
-        self.failover_route(pending, during_route_loss)
+        self.failover_route(pending, check_held_build)
 
         # Same key with changed contents conflicts. A distinct operation
         # still cannot reserve this predecessor. The exact retry must pass
@@ -452,7 +456,24 @@ class RoutedPostgres:
             assert self.route_history() == pending
         return pending
 
-    def promote(self, peer_port, peer, during_pending=None, during_route_loss=None):
+    def check_candidate(self, gate, reserved, check_held_build):
+        # Both before and after the crash, read the candidate directly.
+        # A matching LSN alone does not establish cluster or gate identity.
+        assert self.admin("replica", f"""
+            SELECT pg_is_in_recovery()
+               AND system_identifier = {self.config["postgres"]["dataSystemId"]}
+               AND timeline_id = 1 AND current_setting('recovery_target_timeline') = 'current'
+               AND pg_last_wal_replay_lsn() >= '{gate["cutoff"]}'::pg_lsn
+            FROM pg_control_system(), pg_control_checkpoint()
+        """) == "t"
+        assert self.closed_gate("replica") == gate
+        assert self.route_history() == reserved
+        check_held_build("replica")
+
+    def closed_gate(self, writer):
+        return json.loads(self.admin(writer, "SELECT row_to_json(g) FROM hydra_authority_gate.routes g"))
+
+    def promote(self, peer_port, peer, during_pending=None, check_held_build=None):
         reserved = None
         initial = self.old_admission()
         assert initial.returncode == 0 and initial.stdout.strip() == "1", initial
@@ -470,7 +491,7 @@ class RoutedPostgres:
             assert self.admin("replica", f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'") == "t"
             assert self.admin("replica", "SELECT pg_is_in_recovery()") == "t"
             if self.external and not EVIDENCED:
-                reserved = self.recover_reservation(during_route_loss)
+                reserved = self.recover_reservation(check_held_build)
                 assert self.admin("replica", f"SELECT pg_last_wal_replay_lsn() < '{cutoff}' AND pg_is_in_recovery()") == "t"
             stale = self.old_admission()
             assert stale.returncode != 0 and "closed or stale" in stale.stderr, stale
@@ -492,17 +513,30 @@ class RoutedPostgres:
         if self.external:
             until(lambda: self.admin("replica", f"SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = '{SCOPE}'") == cutoff,
                   "the exact cutoff record to apply")
+            if reserved is not None:
+                gate = self.closed_gate("primary")
+                assert gate["scope"] == SCOPE and gate["cutoff"] == cutoff
+                assert {"writer": gate["writer"], "epoch": gate["epoch"]} == self.request["expected"]
+                assert gate["accepting"] is False and gate["fenced_by"].encode() == bytes.fromhex(reserved[1]["request"][2:])
+                assert gate["activated_by"] is None and gate["activated_cutoff"] is None
+                self.check_candidate(gate, reserved, check_held_build)
             self.host_cut("crash-old-writer")
             offline = subprocess.run(sql_command(self.psql, f"{SERVICE}_admin_primary", "SELECT 1"),
                                      env=self.env, capture_output=True, text=True, timeout=15)
             assert offline.returncode != 0, "old data guest is reachable before promotion"
+            if reserved is not None:
+                self.host_cut("reboot-candidate")
+                self.check_candidate(gate, reserved, check_held_build)
             # Lose the first successful CLI reply. Read the committed receipt
             # independently before a fresh process retries the same operation.
             subprocess.run(self.cli("promote"), env=self.env, check=True, stdout=subprocess.DEVNULL, timeout=35)
             publication = self.route_history()
             published = json.loads(bytes.fromhex(publication[1]["receipt"][2:]))
+            final = self.request["watermark"] | {"offset": wal_offset(cutoff)}
+            assert final["offset"] > self.request["watermark"]["offset"]
+            assert published["fence"] == {"request": self.request, "watermark": final}
             if reserved is None:
-                self.failover_route(publication, during_route_loss)
+                self.failover_route(publication, check_held_build)
             else:
                 route, operation = publication
                 assert operation == reserved[1] | {"receipt": operation["receipt"]}
@@ -860,14 +894,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not (boundary / f"{occurrence}.decision").exists(), "an unpublished route admitted work"
                 assert not locate_build() and not log_entries(dispatch_log) and not Path(output).exists()
 
-            def during_route_loss():
-                writer = "replica" if EVIDENCED else "primary"
+            def check_held_build(writer):
                 assert execution_snapshot(lambda sql: routed.admin(writer, sql)) == held
                 assert locate_build(occurrence) == (pid, marker)
-                assert not Path(output).exists()
+                assert len(log_entries(dispatch_log)) == 1 and not Path(output).exists()
 
             routed.promote(second_port, peer_gateway, during_pending if detached else None,
-                           during_route_loss if external else None)
+                           check_held_build if external else None)
             if EVIDENCED or routed.external:
                 assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
