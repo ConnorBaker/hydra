@@ -471,11 +471,41 @@ private def withServer (expected : Snapshot)
   finally
     listener.close
 
+open Hydra.Scheduler.Grpc in
+private def checkFinishBudget : IO Unit := do
+  let snapshot : Snapshot := ⟨"s", #[⟨"cpu", 1, 0⟩], #[]⟩
+  let header := Upload.Client.header snapshot
+  expect (header.encode.size ≤ 36) "tiny budget must admit the Begin header"
+  -- Bypass the client's preflight. At 69 bytes a two-digit count fails,
+  -- but an empty upload can still claim the only slot on the same server.
+  for budget in [36, 69] do
+    let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked budget 2048)
+    let server ← Upload.register (nativeServer firstFitPlanner limits)
+      { active := 1, retainedBytes := 65536 } limits firstFitPlanner
+    let input := if budget == 36 then header else { header with request_count := "10" }
+    let (body, refused) ← invokeUpload server "Begin" input.encode
+    expect (body.isEmpty && refused.code == .resourceExhausted &&
+      refused.message == "scheduler upload Finish is too large")
+      "Begin did not reject the oversized Finish request"
+    if budget == 69 then
+      let (_, accepted) ← invokeUpload server "Begin" header.encode
+      expect (accepted.code == .ok) "refused Finish budget consumed the only upload slot"
+  withServer snapshot fun address calls => do
+    let submit : Nat → IO (Except PlanError Snapshot.Plan) := fun budget => do
+      let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked budget 2048)
+      Upload.planBefore "127.0.0.1" address ((← IO.monoMsNow) + 5000) snapshot limits
+    let .error (.invalidRequest "placement upload Finish exceeds the request limit") ← submit 68
+      | throw (IO.userError "client did not reject oversized Finish locally")
+    let .ok answer ← submit 69 | throw (IO.userError "exact Finish budget failed")
+    expect (answer == ⟨snapshot.id, #[]⟩ && (← calls.get) == 1)
+      "exact Finish budget did not deliver a single empty plan"
+
 def main : IO Unit := do
   checkUnaryReply
   checkUploadError
   checkDelayedRead
   checkBeginBudget
+  checkFinishBudget
   checkCursorBudget 10
   checkCursorBudget 100
   checkBegin

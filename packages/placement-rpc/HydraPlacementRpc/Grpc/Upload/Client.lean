@@ -24,8 +24,11 @@ def check (wire : UploadAck) (token : String) (snapshot : Snapshot) (offset tota
     Except PlanError Unit :=
   (Response.checkAck wire token snapshot.id offset total).mapError .invalidReply
 
+/-- A 32-byte handle represented as lowercase hexadecimal. -/
+def tokenBytes : Nat := 64
+
 def tokenShape (id : String) : Bool :=
-  id.utf8ByteSize == 64 && id.toList.all fun char =>
+  id.utf8ByteSize == tokenBytes && id.toList.all fun char =>
     ('0' ≤ char && char ≤ '9') || ('a' ≤ char && char ≤ 'f')
 
 def appendPage (call : Read.Call) (token : String) (snapshot : Snapshot)
@@ -132,15 +135,28 @@ def run (endpoint : Endpoint) (deadline : Nat) (snapshot : Snapshot) (limits : L
         let _ ← release (endpoint (min deadline (now + 250))) opened
         return result
 
+/-- Exact payload size of the mandatory Finish for any accepted handle.
+Its first field alone is the Release request. -/
+def finishBytes (count : Nat) : Nat :=
+  Grpc.fieldBytes 1 tokenBytes + Grpc.fieldBytes 2 (toString count).utf8ByteSize
+
 end Client
 
-/-- Submit a logical snapshot in bounded contiguous request pages. Each call
-owns a connection. Release can shorten the common deadline to 250 ms
-from cleanup start. Yield a plan only after
+/-- Submit a logical snapshot in bounded contiguous request pages. Reject a
+Finish that cannot fit before opening an upload. Each call owns a
+connection. Release can shorten the common deadline to 250 ms from
+cleanup start. Yield a plan only after
 validating the complete returned placement against the retained snapshot. -/
 def planBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
     (snapshot : Snapshot) (limits : Limits := .default) : IO (Except PlanError Snapshot.Plan) :=
-  Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
-    deadline snapshot limits
+  if Client.finishBytes snapshot.requests.size > limits.requestBytes then
+    -- Keep validation errors first without validating twice on admitted uploads.
+    let cause := match snapshot.validate ⟨snapshot.id, #[]⟩ with
+      | .error message => message
+      | .ok () => "placement upload Finish exceeds the request limit"
+    pure (.error (.invalidRequest cause))
+  else
+    Client.run (fun untilMs => Grpc.unaryPayloadBefore host address untilMs limits service)
+      deadline snapshot limits
 
 end Hydra.Scheduler.Grpc.Upload

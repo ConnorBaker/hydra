@@ -188,10 +188,10 @@ in
         machine.succeed(f"${scheduler} reconcile {config_file} --once", timeout=timeout)
         control("seed-offline", *fixture)
         configure_queue(queue | {"sqlite": "${interruptSQLite}"})
-        status, log = machine.execute(shlex.join([
+        status, controller_output = machine.execute(shlex.join([
             "${pkgs.bash}/bin/bash", "-c", 'export CONTROLLER_PID=$$; exec "$@"', "controller", *command,
         ]), timeout=timeout)
-        assert status == 137, (status, log)
+        assert status == 137, (status, controller_output)
         assert inventory() == ["10|1|retired-unused", "11|1|", "12|1|claimed", "13|1|"]
 
         # Operation 10 lost its route entirely. Operation 11 has a route

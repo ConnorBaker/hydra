@@ -129,9 +129,9 @@ theorem Interruption.failedCall {endpoint : Endpoint} {deadline : Nat} {err : Pl
       | failed _ failed => exact ⟨_, _, _, _, failed⟩
       | next _ _ _ _ ih => exact ih
 
-/-- For validated input a returned request error is either the unary
-adapter's own size check or the packer's refusal at the first unsent row.
-In the latter case the successful session stops at the actual acknowledged
+/-- For validated input a returned request error comes from the Finish
+preflight, the unary adapter's size check or a packing refusal.
+In the last case the successful session stops at the actual acknowledged
 prefix. Cleanup is an attempt, outside that prefix. -/
 theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddressV4}
     {deadline : Nat} {limits : Envelope.Limits} {cause : String}
@@ -139,6 +139,8 @@ theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddre
     (failed : planBefore host address deadline snapshot limits before =
       .ok (.error (.invalidRequest cause)) after) :
     let peer : Endpoint := fun d => Grpc.unaryPayloadBefore host address d limits service
+    (cause = "placement upload Finish exceeds the request limit" ∧ before = after ∧
+      limits.requestBytes < finishBytes snapshot.requests.size) ∨
     (cause = "scheduler request is too large" ∧
       Interruption peer deadline snapshot (.invalidRequest cause) before after ∧
       ∃ method bytes world, peer deadline method bytes world =
@@ -158,6 +160,11 @@ theorem planBefore_invalidRequest {host : String} {address : Std.Net.SocketAddre
           (.sending token pages.flatten) ∧
         Cleanup peer deadline token last after) := by
   unfold planBefore at failed
+  split at failed
+  · simp only [valid] at failed
+    cases failed
+    exact .inl ⟨rfl, rfl, by assumption⟩
+  right
   rcases run_callError (.invalidRequest cause) valid failed with stopped | refused
   · obtain ⟨method, bytes, first, last, failure⟩ := stopped.failedCall
     obtain ⟨large, message, rfl⟩ := Unary.unaryPayloadBefore_invalidRequest failure

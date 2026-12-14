@@ -55,6 +55,10 @@ private def begin (state : State) (limits : Limits) (wire : UploadHeader) (bytes
     -- bound those in Begin, earlier Appends, Finish and Release.
     if (Server.ack token header header.requestCount header.requestCount).encode.size > limits.replyBytes then
       return .error (.resourceExhausted "scheduler upload reply is too large")
+    -- Finish must send the exact count. Release needs only its first field.
+    let finish : UploadPosition := ⟨token, toString header.requestCount⟩
+    if finish.encode.size > limits.requestBytes then
+      return .error (.resourceExhausted "scheduler upload Finish is too large")
     (edit state (.begin token header bytes)).run
 
 private def append (state : State) (wire : UploadInputPage) (bytes : Nat) : Transfer UploadAck :=

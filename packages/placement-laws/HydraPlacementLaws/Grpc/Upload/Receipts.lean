@@ -2,14 +2,14 @@ import HydraPlacementLaws.Grpc.Routes
 import HydraPlacementLaws.Grpc.Upload.Input
 import HydraPlacementLaws.Grpc.Upload.ReceiptSize
 
-/-! Begin admits only allocations whose acknowledgment fits the listener.
+/-! Begin admits only allocations whose Finish and acknowledgment fit the listener.
 A cut after allocation can still hide the handle from the caller. Read
 copies a page source before rendering it outside the lock. -/
 
 namespace Hydra.Scheduler.Grpc.Upload
 
 open Hydra.Protocol.Placement.Upload (Header)
-open hydra_scheduler_v1 (UploadAck UploadHeader)
+open hydra_scheduler_v1 (UploadAck UploadHeader UploadPosition UploadId)
 open Envelope (Limits)
 open Read (World)
 open Lifetime (Entries)
@@ -62,6 +62,41 @@ theorem Server.begin_refused {wire : UploadHeader} {header : Header} {token : St
   rw [checked]
   exact EST.bind_ok.mpr ⟨_, _, drawn, by simp only [ite_eq_left large]; rfl⟩
 
+/-- Even when the reply fits, a Finish outside the request envelope
+ends Begin at the draw, before taking the table lock. -/
+theorem Server.begin_finish_refused {wire : UploadHeader} {header : Header} {token : String}
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (fits : input.size ≤ limits.requestBytes)
+    (decoded : (checkFields input #[nested, text] *> UploadHeader.decode input) = .ok wire)
+    (checked : openHeader wire = .ok header)
+    (drawn : draw a = .ok token b)
+    (reply : (ack token header header.requestCount header.requestCount).encode.size ≤ limits.replyBytes)
+    (large : limits.requestBytes < (UploadPosition.encode ⟨token, toString header.requestCount⟩).size) :
+    Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" #[input] ByteArray.empty
+      (.resourceExhausted "scheduler upload Finish is too large") a b := by
+  obtain ⟨_, _, path⟩ := route registered
+  refine ⟨_, path, ?_⟩
+  rw [oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  refine EST.bind_ok.mpr ⟨.error (.resourceExhausted "scheduler upload Finish is too large"), b, ?_, rfl⟩
+  unfold begin
+  rw [checked]
+  exact EST.bind_ok.mpr ⟨_, _, drawn, by
+    simp only [ite_eq_right (Nat.not_lt.mpr reply), ite_eq_left large]; rfl⟩
+
+open private varint_grows from HydraPlacementLaws.Grpc.Upload.ReceiptSize
+
+private theorem release_le_finish (token : String) (count : Nat) :
+    (UploadId.encode ⟨token⟩).size ≤ (UploadPosition.encode ⟨token, toString count⟩).size := by
+  have grows (acc : ByteArray) : acc.size ≤ (Proto.Wire.encodeString acc 2 count.repr).size := by
+    simp only [Proto.Wire.encodeString, Bytes.Pool.pushBytes, ByteArray.size_append]
+    exact (Nat.le_of_lt (varint_grows _ _)).trans
+      ((Nat.le_of_lt (varint_grows _ _)).trans (Nat.le_add_right _ _))
+  simp only [UploadId.encode, UploadPosition.encode, Nat.toString_eq_repr,
+    String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run]
+  split <;> exact grows _
+
 /-- A single serialized edit at the table allocated by registration.
 This records the reference read, transition and reference write in IO order. -/
 def Edit.Applied (table : Std.Mutex Entries) (policy : Policy) (op : Edit α)
@@ -85,7 +120,8 @@ private theorem applied {table : Std.Mutex Entries} {op : Edit α} {value : α}
   exact ⟨time.val, result.2, rfl, congrArg (·, result.2) same, final⟩
 
 /-- An OK Begin at the native path is backed by one draw and one table
-allocation. The receipt names that exact entry and fits the reply budget. -/
+allocation. The receipt names that exact entry and fits the reply budget.
+The server also has room for the corresponding Finish and Release requests. -/
 theorem Server.begin_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Begin" messages payload status a b)
@@ -99,6 +135,8 @@ theorem Server.begin_receipt
       (Edit.begin token header input.size).Applied table policy reply middle b now next ∧
       next[token]? = some ⟨header, now, .receiving input.size 0 #[]⟩ ∧
       payload = reply.encode ∧ payload.size ≤ limits.replyBytes ∧
+      (UploadPosition.encode ⟨token, toString header.requestCount⟩).size ≤ limits.requestBytes ∧
+      (UploadId.encode ⟨token⟩).size ≤ limits.requestBytes ∧
       ∀ i j, i ≤ header.requestCount → j ≤ header.requestCount →
         (ack token header i j).encode.size ≤ limits.replyBytes := by
   obtain ⟨table, created, path⟩ := route registered
@@ -115,6 +153,11 @@ theorem Server.begin_receipt
     split at action
     · cases action
     rename_i fits
+    dsimp only at action
+    split at action
+    · cases action
+    rename_i request
+    have accepted := Nat.le_of_not_gt request
     obtain ⟨now, next, appliedOp⟩ := applied action
     have committed := appliedOp.2.1
     obtain ⟨raw, source, attributed, visible⟩ := begin_ok drawn committed
@@ -127,7 +170,8 @@ theorem Server.begin_receipt
     subst reply
     have bounded := native.trans_lt (by decide : Envelope.nativeMaxBytes < UInt64.size)
     refine ⟨table, input, wire, header, token, raw, middle, now, next, created, single,
-      decoded, parsed, source, attributed, appliedOp, visible, rfl, ?_, ?_⟩
+      decoded, parsed, source, attributed, appliedOp, visible, rfl, ?_, accepted,
+      (release_le_finish token header.requestCount).trans accepted, ?_⟩
     · exact ack_fits bounded (Nat.le_of_not_gt fits) (Nat.zero_le _) (Nat.le_refl _)
     · exact fun _ _ => ack_fits bounded (Nat.le_of_not_gt fits)
 
@@ -144,7 +188,7 @@ theorem Client.begin_failed {snapshot : Snapshot} {err : PlanError}
       .ok (.error err) b := EST.bind_ok.mpr ⟨_, _, failed, rfl⟩
   exact EST.bind_ok.mpr ⟨_, _, unavailable, rfl⟩
 
-open hydra_scheduler_v1 (UploadPosition UploadOutputPage)
+open hydra_scheduler_v1 (UploadOutputPage)
 open private read in register
 open private bind_ok from HydraPlacementLaws.Grpc.Routes
 

@@ -476,12 +476,16 @@ Commit order can differ from draw order. Restart creates a separate table. Relat
 
 Delayed release can delete a replacement after key reuse. Freshness, routing, clocks, interleaving, delivery and eventual progress require separate evidence.
 
-:::theorem "placement-upload-begin" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.openHeader, Hydra.Scheduler.Grpc.Upload.Edit.Applied, Hydra.Scheduler.Grpc.Upload.Server.begin_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_receipt, Hydra.Scheduler.Grpc.Upload.Server.ack_fits, Hydra.Scheduler.Grpc.Upload.Server.solve_extent, Hydra.Scheduler.Grpc.Upload.Client.Submitted.final_append, Hydra.Scheduler.Grpc.Upload.Client.begin_failed")
+:::theorem "placement-upload-begin" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-allocation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.openHeader, Hydra.Scheduler.Grpc.Upload.Edit.Applied, Hydra.Scheduler.Grpc.Upload.Server.begin_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_finish_refused, Hydra.Scheduler.Grpc.Upload.Server.begin_receipt, Hydra.Scheduler.Grpc.Upload.Server.ack_fits, Hydra.Scheduler.Grpc.Upload.Server.solve_extent, Hydra.Scheduler.Grpc.Upload.Client.Submitted.final_append, Hydra.Scheduler.Grpc.Upload.Client.begin_failed")
 For a declared count `n`, every complete nonempty submission acknowledges position `n` of `n` on its last Append. For empty input, Begin already reports zero of zero. After validating the header and drawing a handle, Begin checks the encoded size of this final acknowledgment. An oversized receipt returns resource exhaustion before the table edit.
 
-An OK Begin identifies the draw, the registered table edit and the initial receiving entry. Under the native reply limit every acknowledgment for that handle and header with position and total at most `n` fits. A validated solve selects at most `n` rows, so this covers its Finish count and exact replays. Read pages have a separate size check.
+The listener checks that the encoded Finish for the drawn handle and declared count fits the request limit before allocating. Release fits the same request limit. An OK Begin identifies the draw, table edit and initial receiving entry. Under the native reply limit every acknowledgment for that handle and header with position and total at most `n` fits. A validated solve selects at most `n` rows, so this covers its Finish count and exact replays. Read pages have a separate size check.
 
 For a valid snapshot, an error returned by the Begin endpoint ends the caller at that call. A transport cut can hide a successful allocation.
+:::
+
+:::theorem "placement-upload-control-budget" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin") (lean := "Hydra.Scheduler.Grpc.Upload.Client.tokenBytes, Hydra.Scheduler.Grpc.Upload.Client.finishBytes, Hydra.Scheduler.Grpc.Upload.Client.finishBytes_exact, Hydra.Scheduler.Grpc.Upload.Client.planBefore_refused")
+The native client checks the mandatory Finish size using the accepted handle format and actual request count. If Finish cannot fit, it returns before Begin. A checked handle has the predicted encoded Finish size and its Release is no larger. These bounds concern the wire adapter. Lost replies and failed cleanup still require the server’s retention policy.
 :::
 
 :::theorem "placement-upload-read-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-table, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_receipt, Hydra.Scheduler.Grpc.Upload.Client.read_step")

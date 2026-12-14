@@ -302,6 +302,55 @@ theorem run_success (ok : run endpoint deadline snapshot limits before = .ok (.o
             ⟨opened.shape, bound, mid, sealed, pages, by rw [← check_ok opened.matched]; exact received,
               calls, assembled, by rw [← echoed]; exact ack_ok closeOk⟩, step, cleanup⟩
 
+open Proto.Wire (encodeVarint encodeString)
+
+private theorem varint_size (a b : ByteArray) (n : UInt64) :
+    (encodeVarint a n).size + b.size = a.size + (encodeVarint b n).size := by
+  fun_induction encodeVarint a n generalizing b
+  · rename_i _ _ small
+    rw [encodeVarint, dite_eq_left small]
+    simp [Nat.add_comm, Nat.add_left_comm]
+  · rename_i _ v _ large ih
+    conv_rhs => rw [encodeVarint, dite_eq_right large]
+    specialize ih (b.push ((v.toUInt8 &&& 0x7f) ||| 0x80))
+    simp only [ByteArray.size_push] at ih ⊢
+    omega
+
+private theorem string_size (acc : ByteArray) (field : Nat) (s : String) :
+    (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := by
+  have key := varint_size acc ByteArray.empty
+    ((field <<< 3) + Proto.Wire.WireType.lengthDelimited.toNat).toUInt64
+  have len := varint_size (Proto.Wire.encodeKey acc field .lengthDelimited)
+    (Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited) s.toUTF8.size.toUInt64
+  change _ = acc.size + Grpc.fieldBytes field s.toUTF8.size
+  simp only [encodeString, Bytes.Pool.pushBytes, ByteArray.size_append, Grpc.fieldBytes,
+    Proto.Wire.encodeKey, ByteArray.size_empty] at *
+  omega
+
+/-- The preflight uses the exact encoded Finish size of every admissible
+handle. The Release payload is its first field. -/
+theorem finishBytes_exact {count : Nat} (shape : tokenShape token = true) :
+    (UploadPosition.encode ⟨token, toString count⟩).size = finishBytes count ∧
+    (UploadId.encode ⟨token⟩).size ≤ finishBytes count := by
+  have size : token.utf8ByteSize = tokenBytes := by
+    simp only [tokenShape, Bool.and_eq_true, beq_iff_eq] at shape
+    exact shape.1
+  have nonempty : token ≠ "" := by
+    intro empty
+    subst token
+    contradiction
+  simp [UploadPosition.encode, UploadId.encode, String.isEmpty_eq_false_iff.mpr nonempty,
+    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty,
+    Id.run, pure, string_size, size, finishBytes]
+
+/-- No clock, connection or Begin when Finish would exceed the request limit. -/
+theorem planBefore_refused {host : String} {address : Std.Net.SocketAddressV4}
+    (valid : snapshot.validate ⟨snapshot.id, #[]⟩ = .ok ())
+    (large : limits.requestBytes < finishBytes snapshot.requests.size) :
+    planBefore host address deadline snapshot limits =
+      pure (.error (.invalidRequest "placement upload Finish exceeds the request limit")) := by
+  simp only [planBefore, ite_eq_left large, valid]
+
 /-- No provenance is needed for the caller's advisory observation. -/
 theorem planBefore_trace {host : String} {address : Std.Net.SocketAddressV4}
     (ok : planBefore host address deadline snapshot limits before = .ok (.ok plan) after) :
@@ -313,6 +362,8 @@ theorem planBefore_trace {host : String} {address : Std.Net.SocketAddressV4}
       Response.reconstruct token snapshot extent pages = .ok plan ∧
       Cleanup peer deadline token last after := by
   unfold planBefore at ok
+  split at ok
+  · cases ok
   obtain ⟨_, token, extent, startRead, last, submitted, read, cleanup⟩ := run_success ok
   obtain ⟨pages, calls, reconstructed⟩ := Read.readPlan_trace read
   exact ⟨Response.caller_trace reconstructed, token, extent, startRead, last, pages,
@@ -610,6 +661,9 @@ theorem planBefore_interrupted {host : String} {address : Std.Net.SocketAddressV
       | .status _ => (Placement.caller snapshot).MTr .ready
           [.request snapshot, .failed .rejected] (.failed .rejected)
       | _ => False := by
+  unfold planBefore at failed
+  split at failed
+  · cases failed; cases remote
   refine ⟨(run_interrupted remote failed).2, ?_⟩
   cases remote with
   | transport => exact .stepL RequestReply.request_step (.stepL ⟨.transportCut, rfl⟩ .refl)

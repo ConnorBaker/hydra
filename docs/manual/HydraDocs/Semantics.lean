@@ -1152,6 +1152,12 @@ Start a finite authority history with safe accounting and an active or stopping 
 If the initial authority also records that assignment, the converse holds. Once released, the identity stays uncharged. Without that premise, a safe snapshot can show active work against an unassigned generation and allow the same identity to start again after settlement. Confirmation is trusted. A missing report supplies no such evidence.
 :::
 
+:::theorem "held-release-effect" (parent := "launch-and-settlement") (uses := "authority-history-safety, execution-settlement-history") (lean := "Hydra.ExecutionAuthority.release_effect, Hydra.ExecutionAuthority.current_release_hides_dispatch")
+In one safe authority step, losing a hold is settlement of that assignment. Each resource load decreases by its exact charge. The inventory of pending assignments with holds is preserved exactly when the released assignment has ceased to be the pending winner.
+
+The model permits a quiescent assignment to remain pending and current. Settling it then removes it from this inventory while leaving the request authority unchanged.
+:::
+
 :::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "execution-settlement-history, authority-history-safety, concurrent-grant-history, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Exhibit one history per shared scope covering grants, policy, decisions, worker steps and writer recovery. Separate orders require independent resources, authority and eligibility. Restore authentic complete assignments, principals, workers and charges. Model distinct physical attempts separately. Establish usability through each input read and cessation of all activity before releasing a silent worker’s hold.
 :::

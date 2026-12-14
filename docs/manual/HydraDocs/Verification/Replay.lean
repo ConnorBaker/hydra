@@ -101,7 +101,7 @@ An ordinary zero-report terminal can match cancellation byte for byte. In `Durab
   * Distinguish log receipt from application. Exclude the old journal role, stop the writer and verify replay through the protected position before promotion. Both decisions survive. Exclusion persists after restart.
 * * {bpref "prelaunch-dispatch"}[Headless scheduler] delays an authorized Start, installs a successor and loses the successful seal reply.
   * After evaluator restart recover the seal, release only the old grant and prevent delayed launch.
-* * `EvaluationPrelaunch.py` stops the listener after an acknowledged database commit whose reply is lost.
+* * `EvaluationPrelaunch.py` stops the listener after the seal commits and before the scheduler receives a reply.
   * Use {bpref "retained-prelaunch-readback"}[retained receipt recovery] to release only the superseded hold before restarting the listener. Preserve the newer charge. An identical ordinary marker keeps its charge.
 * * Scheduler creates the seal itself.
   * An identical ordinary marker and a successor sharing the old attempt each retain their charge. A winning Start launches once on the original listener and needs separate release evidence.

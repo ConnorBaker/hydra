@@ -29,6 +29,8 @@ theorem planBefore_global {host : String} {address : Std.Net.SocketAddressV4}
       Global.Projects snapshot events := by
   obtain ⟨token, extent, inputs, pages, calls, decoded, client⟩ := planBefore_session ok
   unfold planBefore at ok
+  split at ok
+  · cases ok
   have produced := ((Placement.Service.exchange_iff ..).mp (delivered ok source)).1
   have path := (Global.lift_trace (produces := produces) (retained := plan)
     client ⟨produced, rfl⟩).1

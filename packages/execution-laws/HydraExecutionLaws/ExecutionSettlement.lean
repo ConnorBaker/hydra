@@ -191,4 +191,63 @@ public theorem missing_assignment :
   rw [show _ = (Phase.active) from active]
   exact fun h => nomatch h
 
+/-- Losing one charged assignment in a single step fixes the whole update
+and the decrease on each resource. The assignments visible to held-filtered
+dispatch stay the same exactly when the released attempt is no longer
+pending and current. An adapter must justify one such step on its
+protected history, including the binding of charges to this attempt. -/
+public theorem release_effect {s t : State Context} (step : Step p s t) (a : Attempt)
+    (held : a ∈ s.reservation.held) (released : a ∉ t.reservation.held)
+    (safe : Safe p s) :
+    t = s.advance a .settle ∧
+    (∀ r, Capacity.load p.charge t.reservation.held r + p.charge a r =
+      Capacity.load p.charge s.reservation.held r) ∧
+    ((∀ b : Attempt, (t.authority b.1 = .pending (some b.2) ∧ b ∈ t.reservation.held) ↔
+      (s.authority b.1 = .pending (some b.2) ∧ b ∈ s.reservation.held)) ↔
+      s.authority a.1 ≠ .pending (some a.2)) := by
+  have ready := release_requires_quiescence p step a held released safe
+  have changed : t.phase a ≠ s.phase a := by
+    intro same
+    exact released (((safe_history p (.single step) safe).2 a).mpr
+      (same.symm ▸ (safe.2 a).mp held))
+  obtain ⟨e, rfl, different⟩ := changes p step held changed
+  have settled : e = .settle := by
+    cases e <;> simp [ready, Phase.advance, Phase.start] at different ⊢
+  subst e
+  refine ⟨rfl, ?_, ?_⟩
+  · intro r
+    simp only [State.advance, ready, Phase.advance, ite_true, Capacity.load]
+    exact Finset.sum_erase_add _ _ held
+  · constructor
+    · intro same current
+      exact released ((same a).mpr ⟨current, held⟩).2
+    · intro stale b
+      by_cases equal : b = a
+      · subst b
+        simp [State.advance, stale]
+      · simp [State.advance, ready, Phase.advance, equal]
+
+/-- The quiescent phase permits settlement even for the current pending
+winner. Such a release hides the assignment from held-filtered dispatch
+without changing the request authority. -/
+public theorem current_release_hides_dispatch :
+    ∃ (p : Policy Unit Unit Unit Unit Unit) (s t : State Unit) (a : Attempt),
+      Safe p s ∧ Step p s t ∧ s.phase a = .quiescent ∧
+      s.authority a.1 = .pending (some a.2) ∧ a ∈ s.reservation.held ∧
+      t.authority = s.authority ∧ a ∉ t.reservation.held := by
+  let k : Key := ⟨0, 0⟩
+  let a : Attempt := (k, 0)
+  let p : Policy Unit Unit Unit Unit Unit :=
+    ⟨fun _ => ((), ()), fun _ => (), fun _ _ _ => True, fun _ _ _ => True,
+      fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
+  let s : State Unit := ⟨⟨{a}, ()⟩, Function.update Authorized.State.empty k (.pending (some 0)),
+    Function.update (fun _ => .settled) a .quiescent⟩
+  refine ⟨p, s, s.advance a .settle, a, ⟨?_, ?_⟩,
+    .worker s a .settle (by simp [s]) trivial, by simp [s], by simp [s, a], by simp [s], rfl, ?_⟩
+  · intro r
+    simp [s, p, Capacity.load]
+  · intro b
+    by_cases h : b = a <;> simp [s, h, Phase.holds]
+  · simp [s, State.advance, Phase.advance]
+
 end Hydra.ExecutionAuthority
