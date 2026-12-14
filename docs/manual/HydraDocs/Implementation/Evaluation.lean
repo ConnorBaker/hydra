@@ -39,9 +39,10 @@ import HydraEvaluationShards.ShardAuthority.IetsRun
 import HydraEvaluationShards.ShardAuthority.JournalBinding
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraEvaluationLaws.ShardAuthority.Replacement
+import HydraEvaluationShards.ShardAuthority.Replacement
 import HydraEvaluationShards.ShardAuthority.ReplayCheckpoint
 import HydraEvaluationShards.ShardAuthority.SQLite
-import HydraEvaluationLaws.ShardAuthority.SQLite.ReportRefinement
+import HydraEvaluationShardLaws.ShardAuthority.SQLite.ReportRefinement
 import HydraEvaluationShards.ShardAuthority.Sealing
 import HydraEvaluation.Capture
 import HydraNix.DerivationEvidence

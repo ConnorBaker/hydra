@@ -231,7 +231,18 @@ def check_component_imports(graph, roots, libraries):
     boundaries = {
         "hydra-lib-jobset-laws": (
             "hydra-lib-direct", "hydra-lib-web", "hydra-lib-web-local", "hydra-lib-web-laws",
-            "hydra-lib-transport",
+            "hydra-lib-transport", *sql,
+        ),
+        "hydra-lib-evaluation-laws": (
+            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws",
+            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", *sql,
+        ),
+        "HydraEvaluation.ShardAuthority.*": (
+            "hydra-lib-evaluation-shards", "hydra-lib-evaluation-shard-laws",
+            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", *sql,
+        ),
+        "hydra-lib-evaluation-shard-laws": (
+            "hydra-lib-evaluation-sqlite", "hydra-lib-evaluation-rpc", "hydra-lib-transport", "hydra-lib-sql-postgres",
         ),
         "HydraEvaluation.ReportRanges*": (
             "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-sqlite", "hydra-lib-transport", *sql,

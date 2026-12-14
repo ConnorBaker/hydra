@@ -164,6 +164,10 @@ name = "hydra-lib-evaluation-shard-grpc"
 path = "packages/evaluation/implementations/shard-grpc"
 
 [[require]]
+name = "hydra-lib-evaluation-shard-laws"
+path = "packages/evaluation/shard-laws"
+
+[[require]]
 name = "hydra-lib-evaluation-shards"
 path = "packages/evaluation/shards"
 

@@ -93,6 +93,10 @@ name = "hydra-lib-evaluation-postgres"
 path = "../evaluation/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-evaluation-shard-laws"
+path = "../evaluation/shard-laws"
+
+[[require]]
 name = "hydra-lib-evaluation-shards"
 path = "../evaluation/shards"
 

@@ -181,6 +181,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
 * Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The gRPC adapters for admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * `packages/evaluation/implementations/sqlite/` owns SQLite journal storage, launch decisions and publication repair. The gateway's retained Iets reader imports the input artifact and launch binding types. It can reconstruct a past run without importing the evaluator's launch procedure. Direct local jobsets can still launch Iets through their separate controller.
+* `evaluation/laws` proves range assembly and delivery over journal observations. The concrete wire and journal proofs live in `evaluation/implementations/grpc-laws` and `evaluation/implementations/sqlite-laws`. `evaluation/shard-laws` checks the concrete shard service against the journal contract.
 * `packages/registry/core` owns allocation and the recovery sweep. In `implementations/storage/`, `common` owns the registry row formats. The `sqlite` and `postgres` leaves own schema, queries and transactions. Shared row decoding can reject malformed provider output.
 * `packages/jobset/laws` proves the gateway caller traces and handler outcomes using only the jobset API among Hydra libraries. `packages/web/laws` applies these results to HTTP and checks gateway compositions.
 * `packages/registry/implementations/sqlite-loopback` owns the attached route for listeners that share a canonical path and one writable SQLite history. Supporting proofs live in `registry/laws` for the registry behavior, `registry/implementations/storage/laws` for SQL inventory reads, `registry/implementations/grpc-laws` for gRPC calls and `web/laws` for the gateway composition and loopback route.
@@ -200,7 +201,9 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 
 `worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
 
-`worker/implementations/filesystem-laws` holds the proofs that inspect the worker’s filesystem decision and retained execution evidence. `worker/laws` supplies the generic dispatch and authority proofs.
+`worker/laws` supplies the dispatch and authority proofs. `worker/implementations/grpc-laws` checks routing, dispatch, revocation and observation against the wire implementation. `worker/implementations/filesystem-laws` checks filesystem decisions and retained execution evidence.
+
+`store/implementations/delivery-laws` checks native transfer, publication and worker handover. The remaining `store/laws` include proofs about Nix capture and retention.
 
 The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 

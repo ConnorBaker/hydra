@@ -1,0 +1,33 @@
+defaultTargets = [ "HydraEvaluationShardLaws" ]
+name           = "hydra-lib-evaluation-shard-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../api"
+
+[[require]]
+name = "hydra-lib-evaluation-laws"
+path = "../laws"
+
+[[require]]
+name = "hydra-lib-evaluation-shards"
+path = "../shards"
+
+[[require]]
+name = "hydra-lib-execution-laws"
+path = "../../execution/laws"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../protocol/sessions"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationShardLaws.+" ]
+name  = "HydraEvaluationShardLaws"

@@ -11,7 +11,7 @@ import all HydraEvaluationShards.ShardAuthority.SQLite
 import all HydraEvaluationShards.ShardAuthority.Sealing
 import all HydraEvaluationShards.ShardAuthority.IetsCoverage
 public import HydraExecutionLaws.DistributedEvaluation
-public import Mathlib.Order.Directed
+public import HydraEvaluationLaws.ShardAuthority.Positive
 
 /-!
 # Common interpretation of finite Iets report families
@@ -297,19 +297,13 @@ public theorem common (possible : (allowed c.input).Nonempty)
     (combine : DirectedOn Preserves (allowed c.input))
     (valid : ∀ view ∈ views, view.Sound allowed) :
     ∃ reference ∈ allowed c.input, ∀ p ∈ positives views, reference p.1 = .present p.2 := by
-  induction views with
-  | nil =>
-    obtain ⟨ref, permitted⟩ := possible
-    exact ⟨ref, permitted, by simp [positives]⟩
-  | cons first rest ih =>
-    obtain ⟨_, left, a, emits⟩ := valid first (by simp)
-    obtain ⟨right, b, prior⟩ := ih fun v hv => valid v (List.mem_cons_of_mem _ hv)
-    obtain ⟨ref, permitted, l, r⟩ := combine left a right b
-    refine ⟨ref, permitted, ?_⟩
-    rintro p ⟨view, member, i, found⟩
-    rcases List.mem_cons.mp member with rfl | tail
-    · exact l _ _ (emits i _ _ found).2
-    · exact r _ _ (prior p ⟨view, tail, i, found⟩)
+  obtain ⟨answer, permitted, explains⟩ := common_of_directed
+    (observed := fun view name fact => ∃ i, view.Emits i name fact)
+    (views := views) possible combine (by
+      intro view member
+      obtain ⟨_, ref, permitted, emits⟩ := valid view member
+      exact ⟨ref, permitted, fun name fact ⟨i, found⟩ => (emits i name fact found).2⟩)
+  exact ⟨answer, permitted, fun _ ⟨view, member, found⟩ => explains view member _ _ found⟩
 
 /-- Contradictory duplicates refute the premises, including within one journal. -/
 public theorem consistent (possible : (allowed c.input).Nonempty)

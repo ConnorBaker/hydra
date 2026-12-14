@@ -1,5 +1,5 @@
 import HydraRegistry.JobsetRunRegistry.Allocation
-import HydraEvaluationLaws.ShardAuthority.Refinement
+import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraExecutionLaws.Denotation
 import HydraExecutionLaws.CausalAdmission
 import HydraExecutionLaws.CausalAdmission.Recovery
@@ -270,7 +270,7 @@ Opening the Iets controller installs the SQLite report port. Assume that receipt
 A prior receipt bypasses verification. In the replacement test a wrong-source check yields an unauthorized reply in isolation. The same check yields a replay if another controller records the exact receipt during the read.
 :::
 
-:::theorem "shard-positive-refinement" (parent := "distributed-evaluator-correspondence") (uses := "iets-finite-request-observations, shard-parent-seal-observations, shard-report-realization-materialization") (lean := "Hydra.Controller.ShardAuthority.Refinement.common, Hydra.Controller.ShardAuthority.Refinement.consistent, Hydra.Controller.ShardAuthority.Refinement.independent_is_insufficient, Hydra.Controller.ShardAuthority.Refinement.open_refinement, Hydra.Controller.ShardAuthority.Refinement.recovered, Hydra.Controller.ShardAuthority.Refinement.completed, Hydra.Controller.ShardAuthority.Refinement.missing, Hydra.Controller.ShardAuthority.Refinement.replacement")
+:::theorem "shard-positive-refinement" (parent := "distributed-evaluator-correspondence") (uses := "iets-finite-request-observations, shard-parent-seal-observations, shard-report-realization-materialization") (lean := "Hydra.Controller.ShardAuthority.Refinement.common_of_directed, Hydra.Controller.ShardAuthority.Refinement.common, Hydra.Controller.ShardAuthority.Refinement.consistent, Hydra.Controller.ShardAuthority.Refinement.independent_is_insufficient, Hydra.Controller.ShardAuthority.Refinement.open_refinement, Hydra.Controller.ShardAuthority.Refinement.recovered, Hydra.Controller.ShardAuthority.Refinement.completed, Hydra.Controller.ShardAuthority.Refinement.missing, Hydra.Controller.ShardAuthority.Refinement.replacement")
 Fix an Iets input and partition. For finitely many validated journal prefixes, match workers to assignments and cursor bindings, and positives to owning chunks. Suppose each normalized positive set fits a permitted answer. If the permitted family is nonempty and any pair extends to a permitted answer preserving both sets of positives, one answer explains their union. Equal duplicates are harmless. Conflicts violate the assumptions. Without directedness even disjoint positives may fit only separately.
 
 * *Open parent.* If every canonical citation has such a read, projecting known lookups to facts gives a subgraph of one permitted answer.

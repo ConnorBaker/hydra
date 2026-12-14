@@ -168,11 +168,12 @@ public import HydraAdmissionSQLite.SharedRealization
 public import HydraEvaluationShards.ShardAuthority.IetsCoverage
 public import HydraEvaluationShards.ShardAuthority.IetsRun
 public import HydraEvaluationShards.ShardAuthority.Materialize
-public import HydraEvaluationLaws.ShardAuthority.Refinement
+public import HydraEvaluationShardLaws.ShardAuthority.Refinement
 public import HydraEvaluationLaws.ShardAuthority.Replacement
+public import HydraEvaluationShards.ShardAuthority.Replacement
 public import HydraEvaluationShards.ShardAuthority.Sealing
 public import HydraEvaluationShards.ShardAuthority.SQLite
-public import HydraEvaluationLaws.ShardAuthority.SQLite.ReportRefinement
+public import HydraEvaluationShardLaws.ShardAuthority.SQLite.ReportRefinement
 public import HydraAdmissionSQLite.GrantProposalJournal
 public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraRegistrySQLite.RealizationRegistration
