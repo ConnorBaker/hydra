@@ -1,6 +1,7 @@
 module
 
 public import HydraElasticity.WarmPool.Pressure
+public import Batteries.Data.List.Basic
 import Mathlib.Data.List.SplitLengths
 import Mathlib.Data.List.Nodup
 import Mathlib.Algebra.BigOperators.Group.List.Basic

@@ -10,8 +10,8 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraQueue.DurableQueue
 import HydraPlanning.Planning.Measured
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 
 /-! Exercise the inline planner through SQLite registration and charged

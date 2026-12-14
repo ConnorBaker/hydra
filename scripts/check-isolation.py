@@ -190,15 +190,35 @@ def check_component_imports(graph):
         "packages/store/HydraStore/ArtifactTransfer.lean": realization_adapters,
         "packages/store/HydraStore/NamedReceipt.lean": realization_adapters,
         "services/lean-evaluator/HydraEvaluatorMain.lean": realization_adapters,
+        "services/phase-collect/HydraPhaseCollectMain.lean": (
+            "packages/placement/", "packages/placement-api/",
+            "packages/forecast/HydraForecast/HeldLoad.lean",
+            "packages/forecast/HydraForecast/PhaseAdvice.lean",
+            "packages/forecast/HydraForecast/RecordingForecast.lean",
+        ),
     }
     component_roots = {
         "packages/admission/": ("packages/admission-rpc/", "packages/evaluation-rpc/"),
         "packages/directory-api/": (
             "packages/directory/", "packages/queue/", "packages/sql/", "packages/worker-rpc/",
         ),
+        "packages/registry/": (
+            "packages/registry-colocated/", "packages/registry-rpc/", "packages/registry-sql/",
+            "packages/completion/", "packages/sql/", "packages/transport/",
+        ),
+        "packages/registry-rpc/": (
+            "packages/registry/", "packages/registry-colocated/", "packages/registry-sql/",
+            "packages/sql/",
+        ),
+        "packages/registry-sql/": (
+            "packages/registry-colocated/", "packages/registry-rpc/", "packages/transport/",
+        ),
+        "packages/planning/": ("packages/elasticity/", "packages/transport/"),
     }
     for root, providers in component_roots.items():
-        boundaries.update((file, providers) for file in graph if file.startswith(root))
+        for file in graph:
+            if file.startswith(root):
+                boundaries[file] = boundaries.get(file, ()) + providers
     for root, providers in boundaries.items():
         imports = sorted(path for path in closure(graph, [root]) if path.startswith(providers))
         if imports:

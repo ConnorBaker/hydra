@@ -1,7 +1,7 @@
 import HydraNixExecution.RealizationTelemetry
 import HydraPlanning.Planning.SystemdBaseline
 import HydraPlanning.Planning.Baseline.Producer
-import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Grpc
 import HydraElasticity.Planning.Baseline.Relay
 
 open Hydra.Controller.Planning

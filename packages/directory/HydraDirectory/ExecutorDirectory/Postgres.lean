@@ -5,7 +5,7 @@ public import HydraCompletion.Postgres
 import all HydraDirectoryApi.ExecutorDirectory
 import HydraWorker.ReservationScope.Core
 import HydraFoundation.Hex
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 
 /-! Persistent executor routes for a named reservation history. Provision a
 dedicated directory once. Every operation checks the pin in its transaction.

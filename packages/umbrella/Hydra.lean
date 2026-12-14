@@ -128,8 +128,8 @@ public import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 public import HydraQueueLaws.Planning.WorkerLocality.Trace
 public import HydraRegistryLaws.PositiveDiscovery
 public import HydraAdmission.PostgresGrantProposalJournal
-public import HydraRegistry.PostgresJobsetRunRegistry
-public import HydraRegistry.PostgresRealizationRegistration
+public import HydraRegistrySql.PostgresJobsetRunRegistry
+public import HydraRegistrySql.PostgresRealizationRegistration
 public import HydraAdmission.PreparedGrant
 public import HydraDelivery.PublicationDispatch
 public import HydraRegistry.RealizationHandoff
@@ -168,8 +168,8 @@ public import HydraEvaluationShards.ShardAuthority.Sealing
 public import HydraEvaluationShards.ShardAuthority.SQLite
 public import HydraEvaluationLaws.ShardAuthority.SQLite.ReportRefinement
 public import HydraAdmission.SQLiteGrantProposalJournal
-public import HydraRegistry.SQLiteJobsetRunRegistry
-public import HydraRegistry.SQLiteRealizationRegistration
+public import HydraRegistrySql.SQLiteJobsetRunRegistry
+public import HydraRegistrySql.SQLiteRealizationRegistration
 public import HydraRegistry.StandingEvaluation
 public import HydraElasticity.WarmPool.Command
 public import HydraElasticity.WarmPool.Fleet
@@ -322,6 +322,7 @@ public import HydraPlacementLaws.Contention
 public import HydraStoreApi.Capabilities
 public import HydraStore.DerivationFootprint
 public import HydraStore.DerivationReplica
+public import HydraStoreLaws.ArtifactTransfer
 public import HydraStoreLaws.DerivationReplica.Advertised
 public import HydraStore.DerivationReplica.SQLite
 public import HydraStore.NamedReceipt

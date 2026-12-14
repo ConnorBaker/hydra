@@ -67,6 +67,10 @@ name = "hydra-lib-registry-api"
 path = "../registry-api"
 
 [[require]]
+name = "hydra-lib-registry-rpc"
+path = "../registry-rpc"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
 

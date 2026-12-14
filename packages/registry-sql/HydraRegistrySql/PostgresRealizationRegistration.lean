@@ -3,7 +3,7 @@ module
 public import HydraCompletion.Postgres
 public import HydraRegistry.RealizationHandoff
 public import HydraEvaluationApi.Journal
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 
 /-! A PostgreSQL registry for attributed realization intents. The database
 retains one owned request interval and a durable origin-to-generation binding.

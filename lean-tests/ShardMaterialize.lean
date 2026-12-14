@@ -1,7 +1,7 @@
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraEvaluationShards.ShardAuthority.IetsRun
 import HydraEvaluationShards.ShardAuthority.IetsCoverage
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraEvaluation.SQLiteJournal
 
 open Hydra.Controller

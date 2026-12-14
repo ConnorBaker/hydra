@@ -1,6 +1,6 @@
 module
 
-public import HydraForecast.HeldLoad
+public import HydraForecast.HeldLoad.Basic
 
 /-! Populate the advisory grid from worker observations. The trusted
 manifest specifies the meters and budgets independently of the samples.

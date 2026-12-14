@@ -16,8 +16,8 @@ import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.EvaluationEnrollment.Selection
 import HydraRegistry.EvaluationWork
 import HydraRegistry.JobsetRunRegistry.Allocation
-import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
-import HydraRegistry.JobsetRunRegistry.Grpc
+import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
+import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryLaws.JobsetRunRegistry.GrpcObservation
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
@@ -31,14 +31,14 @@ import HydraNotificationsSQLite.SQLite
 import HydraNotificationsSQLite.BuildDecisions
 import HydraQueue.BuildIngress
 import HydraWeb.Jobsets.Notifications
-import HydraRegistry.PostgresJobsetRunRegistry
+import HydraRegistrySql.PostgresJobsetRunRegistry
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
 import HydraRegistryLaws.Reconcile
 import HydraAdmission.Recoverable
 import HydraDelivery.RetainedPublication
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraAdmission.SharedRealization
 import HydraRegistry.StandingEvaluation
 import HydraJobsetApi.ActivityObservation
@@ -499,9 +499,9 @@ The controller runs admission separately from recovery. A missing grant or outst
 See {ref "native-unary-transport"}[unary dispatch and routing] for the shared client and listener behavior.
 
 :::definition "native-trigger-registry" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration, journal-invocation-namespace, native-grpc-endpoints") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.register, Hydra.Controller.JobsetRunRegistry.Grpc.client, Hydra.Controller.JobsetRunRegistry.Grpc.serveH2c")
-Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory. Protobuf preserves opaque scope, trigger, submission and binding bytes. Clients check registry, scope, receipt identity, fresh candidate, exclusive cursor and count. Replay must recover the original binding even when a retry proposes another.
+Native gRPC supports registration, point and latest reads, pages and single-snapshot inventory. The wire adapter takes a registry interface. Protobuf preserves opaque scope, trigger, submission and binding bytes. Clients check registry, scope, receipt identity, fresh candidate, exclusive cursor and count. Replay must recover the original binding even when a retry proposes another.
 
-The standalone service defaults to a SQLite database. A named libpq service supplies the optional PostgreSQL backend. Both accept the same registration and observation requests. The accepted binding is the command receipt for an evaluation trigger.
+The standalone service defaults to a SQLite database. A named libpq service supplies the optional PostgreSQL backend. The default, SQLite and PostgreSQL wrappers share one executable. The two backend wrappers each supply their own default database client. The accepted binding is the command receipt for an evaluation trigger.
 
 Backend I/O failure leaves the call unconfirmed. Oversized replies fail whole. Per-call listener changes require the same writer or protected successor. The backend controls atomicity, recovery and allocation.
 :::

@@ -1,6 +1,6 @@
 import HydraCompletion.SQLite
 import HydraWeb.Jobsets.NamedCatalog
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraWeb.Jobsets.Recovery
 
 open Hydra.Controller Hydra.Web.Jobsets Hydra.Evaluator.Journal

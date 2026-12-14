@@ -17,12 +17,12 @@ import HydraWeb.Jobsets.NativeAdmission
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
-import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
+import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraAdmission.SharedRealization
-import HydraRegistry.PostgresJobsetRunRegistry
-import HydraRegistry.PostgresRealizationRegistration
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.PostgresJobsetRunRegistry
+import HydraRegistrySql.PostgresRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.Postgres
 import HydraCompletion.SQLite
 import HydraEvaluationRpc.Grpc

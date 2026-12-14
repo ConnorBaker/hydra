@@ -137,6 +137,10 @@ name = "hydra-lib-registry-laws"
 path = "../registry-laws"
 
 [[require]]
+name = "hydra-lib-registry-sql"
+path = "../registry-sql"
+
+[[require]]
 name = "hydra-lib-sessions"
 path = "../sessions"
 

@@ -60,7 +60,7 @@ import HydraQueue.NamedRealizationConsumer
 import HydraQueue.NamedRealizationConsumer.SQLite
 import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 import HydraPlanning.Planning
-import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Grpc
 import HydraElasticityLaws.Planning.Baseline.Grpc.Exchange
 import HydraPlanning.Planning.Baseline.Json
 import HydraPlanning.Planning.Baseline.Producer
@@ -71,8 +71,8 @@ import HydraElasticityLaws.Planning.Baseline.Relay.Pressure
 import HydraElasticityLaws.Planning.Baseline.Relay.Publication
 import HydraPlanning.Planning.SystemdBaseline
 import HydraAdmission.RetiringAdmission
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraAdmission.SweepWake
 import HydraElasticity.WarmPool
 import HydraElasticity.WarmPool.Command

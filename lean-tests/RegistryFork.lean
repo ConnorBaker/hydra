@@ -1,4 +1,4 @@
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraQueue.ReportMaterialization.Core
 import HydraRegistryLaws.ReportMaterialization.Inventory
 

@@ -66,6 +66,10 @@ name = "hydra-lib-registry"
 path = "../registry"
 
 [[require]]
+name = "hydra-lib-registry-sql"
+path = "../registry-sql"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../sql"
 

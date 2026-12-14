@@ -1,5 +1,5 @@
 import HydraDirectory.ExecutorDirectory.Admission
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraQueue.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmission.SQLiteGrantProposalJournal

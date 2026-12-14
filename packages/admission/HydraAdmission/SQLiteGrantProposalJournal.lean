@@ -3,7 +3,7 @@ module
 public import HydraAdmission.GrantProposalJournal
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 import Lean.Data.Json
 
 /-! Exact caller-side preparation and receipt recovery in a dedicated SQLite

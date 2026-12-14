@@ -1,6 +1,6 @@
 import HydraWeb.Jobsets.PostgresCatalog
-import HydraRegistry.PostgresJobsetRunRegistry
-import HydraRegistry.PostgresRealizationRegistration
+import HydraRegistrySql.PostgresJobsetRunRegistry
+import HydraRegistrySql.PostgresRealizationRegistration
 import HydraCompletion.ReservedPostgres
 
 open Hydra.Agent Hydra.Controller Hydra.Completion Hydra.Web.Jobsets Hydra.Jobset

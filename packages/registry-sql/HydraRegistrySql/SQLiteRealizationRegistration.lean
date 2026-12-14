@@ -2,7 +2,7 @@ module
 
 public import HydraRegistry.RealizationHandoff
 public import HydraEvaluationApi.Journal
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
 

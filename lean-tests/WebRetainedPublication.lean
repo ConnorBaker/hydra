@@ -2,8 +2,8 @@ import HydraWeb.Jobsets.SelectedPublication
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLocal.Http
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraAdmission.SharedRealization
 import HydraCompletion.SQLite
 

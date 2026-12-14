@@ -1,7 +1,7 @@
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.CatalogSql
 import HydraWeb.Jobsets.ReadDetail
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 
 /-! Read a page of configured registrations and their intents, then consult

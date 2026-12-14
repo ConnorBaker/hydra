@@ -1,5 +1,5 @@
-import HydraRegistry.JobsetRunRegistry.Grpc
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistryRpc.JobsetRunRegistry.Grpc
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraFoundation.EST
 import Lean.Data.Json
 

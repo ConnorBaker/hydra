@@ -3,8 +3,8 @@ module
 public import HydraCompletion.Postgres
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
-import HydraRegistry.JobsetRunRegistrySql
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.JobsetRunRegistrySql
+import HydraRegistrySql.RegistrationSql
 
 /-!
 # Jobset run registration in PostgreSQL

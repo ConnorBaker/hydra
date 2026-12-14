@@ -1,5 +1,5 @@
 import HydraQueue.DurableQueue
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraWorker.LaunchDescriptor.Core
 
 open Hydra.Controller

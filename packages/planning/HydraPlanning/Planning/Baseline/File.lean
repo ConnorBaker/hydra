@@ -1,5 +1,6 @@
 module
 
+public import HydraForecast.HeldLoad
 public import HydraPlanning.Planning.Baseline.Json
 
 /-! Load protected histories and worker samples before taking a common decision cut. -/

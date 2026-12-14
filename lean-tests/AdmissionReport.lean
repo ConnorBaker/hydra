@@ -1,8 +1,8 @@
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ReservedSQLite
 import HydraSql.SQLiteHistory
 

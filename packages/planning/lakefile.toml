@@ -5,11 +5,6 @@ name           = "hydra-lib-planning"
 warningAsError = true
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 name = "hydra-lib-authority"
 path = "../authority"
 
@@ -24,10 +19,6 @@ path = "../forecast"
 [[require]]
 name = "hydra-lib-metering"
 path = "../metering"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "../transport"
 
 [[lean_lib]]
 globs = [ "HydraPlanning.+" ]

@@ -2,8 +2,8 @@ import HydraNixExecution.NixExecutionBoundary
 import HydraCompletion.Postgres
 import HydraCompletion.Postgres.Promotion
 import HydraCompletion.PromotionRoute.SQLite
-import HydraRegistry.PostgresJobsetRunRegistry
-import HydraRegistry.PostgresRealizationRegistration
+import HydraRegistrySql.PostgresJobsetRunRegistry
+import HydraRegistrySql.PostgresRealizationRegistration
 import HydraWeb.Jobsets.PostgresMode
 
 open Lean (Json fromJson? toJson)

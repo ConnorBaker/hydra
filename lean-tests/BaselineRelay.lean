@@ -2,7 +2,7 @@ import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorkerRecoverySQLite.Recovery
 import HydraCompletion.ResourceReservedSQLite
 import HydraPlanning.Planning.Baseline.Producer
-import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Grpc
 import HydraElasticity.Planning.Baseline.Relay.File
 import HydraElasticity.WarmPool.Command
 import HydraElasticity.WarmPool.Inspection

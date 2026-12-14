@@ -152,9 +152,11 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
+* `registry-api` and `registry` define registry operations and admission-facing logic. Build `hydra-lib-registry-rpc` for protobuf/gRPC with an injected registry, `hydra-lib-registry-sql` for the SQLite and PostgreSQL implementations, and `hydra-lib-registry-colocated` for the composition used by the attached gateway.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
 * `notifications` owns build-decision messages and subscriber verification. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
+* The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. The elasticity relay owns its gRPC adapter. Planning needs no transport package.
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.
 

@@ -10,9 +10,9 @@ import HydraQueue.DurableQueue.SQLiteCursor
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraQueue.ReportMaterialization
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraNix.DerivationEvidence
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 
 /-! Materialize selected positive answers in a headless evaluation stream.
 The report cursor and its durable receipts are independent of physical

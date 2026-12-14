@@ -1,4 +1,4 @@
-import HydraRegistry.JobsetRunRegistry.Grpc
+import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection

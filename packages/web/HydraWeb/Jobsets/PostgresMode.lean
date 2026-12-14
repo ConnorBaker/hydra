@@ -2,7 +2,7 @@ module
 
 public import HydraCompletion.Postgres
 public import HydraWorkerRecoveryPostgres.Routing
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 
 /-! Persist the gateway's admission and completion policy in its PostgreSQL registration
 authority. Every gateway sharing the request allocator uses this binding

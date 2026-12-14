@@ -3,7 +3,7 @@ import HydraNix.Direct
 import HydraSql.Sql
 import HydraCompletion.SQLite
 import HydraQueue.ReportMaterialization
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraEvaluationRpc.Grpc
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.SQLiteJournal

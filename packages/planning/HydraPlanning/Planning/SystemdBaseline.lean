@@ -56,9 +56,8 @@ public theorem accepts_iff (allowMemoryOnly : Bool) (first last : PhaseSampler.R
           (allowMemoryOnly = true ∧ (first.cpuUsec = none ∨ last.cpuUsec = none) ∧
             last.memoryBytes.isSome = true)) := by
   cases h : first.cpuUsec <;> cases k : last.cpuUsec <;>
-    simp [accepts, PhaseSampler.interval, h, k, guard]
-  all_goals split <;> simp_all
-  split <;> simp_all
+    simp [accepts, PhaseSampler.interval, h, k, guard, failure]
+  all_goals split <;> simp_all <;> grind
 
 /-- Read a single interval from a pinned systemd unit. Both endpoint
 reads recheck the manager's invocation and cgroup. CPU is required by default.

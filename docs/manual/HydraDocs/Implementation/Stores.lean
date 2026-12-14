@@ -39,6 +39,7 @@ import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
 import HydraStore.Retention
 import HydraStore.ArtifactTransfer
+import HydraStoreLaws.ArtifactTransfer
 import HydraStore.VerifiedTransfer
 import VersoBlueprint
 import VersoManual
@@ -189,6 +190,12 @@ SQLite binds a primary and store namespace. First recording checks the primary a
 
 :::theorem "nix-verified-artifact-transfer" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.VerifiedTransfer.copyArtifact, Hydra.Store.VerifiedTransfer.ArtifactReceipt, Hydra.Store.VerifiedTransfer.ArtifactReceipt.metadata_eq, Hydra.Store.VerifiedTransfer.ArtifactReceipt.usable")
 Given one independently identified root, capture its origin closure, request the copy and verify the receiving closure. A receipt establishes matching metadata by address and usability in a coherent receiving observation. Evaluator input staging uses this operation. Continued availability requires retention.
+:::
+
+:::theorem "nix-artifact-copy-trace" (parent := "nix-store-backend") (uses := "nix-verified-artifact-transfer") (lean := "Hydra.Store.VerifiedTransfer.copyArtifact_trace, Hydra.Store.VerifiedTransfer.copyArtifact_checks, Hydra.Store.VerifiedTransfer.copyArtifact_copy_error")
+A successful `copyArtifact` call binds its receipt to the source and receiving selectors and caller-supplied scopes. The source capture precedes the copy command for that root. The receiving capture checks the table from that same source capture. A copy error propagates in the state it leaves.
+
+Two source selectors can expose identical tables. A warm receiver can satisfy the capture with zero bytes moved. Command failure can leave copied data.
 :::
 
 :::theorem "nix-verified-output-transfer" (parent := "nix-store-backend") (uses := "nix-output-transfer, nix-verified-artifact-transfer") (lean := "Hydra.Store.VerifiedTransfer.copy, Hydra.Store.VerifiedTransfer.Receipt.confirms, Hydra.Store.VerifiedTransfer.Receipt.metadata_eq")

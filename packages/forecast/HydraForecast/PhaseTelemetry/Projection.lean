@@ -2,8 +2,7 @@ module
 
 public import HydraForecast.ForecastGuard
 public import HydraForecast.PhaseAdvice
-public import HydraMetering.PhaseProfile
-public import Lean.Data.Json
+public import HydraForecast.PhaseTelemetry.Metric
 import Std.Data.HashSet.Basic
 
 /-! Project observed evaluation and realization profiles onto a caller-supplied planning grid.
@@ -15,21 +14,6 @@ namespace Hydra.Scheduler.PhaseTelemetry
 open Lean
 open Hydra.Usage.PhaseProfile
 export Hydra.Usage.PhaseProfile (Clock Point Citation Execution RetainedProfile)
-
-/-- Keep consumed CPU distinct from observed runnable demand. -/
-public inductive Metric where
-  | cpuMilli
-  | runnableMilli
-  | memoryBytes
-  deriving DecidableEq, BEq, ReflBEq, LawfulBEq, Hashable, FromJson, ToJson
-
-/-- A measurement basis shared by independently identified providers. -/
-public structure Measurement where
-  /-- The population over which the requested series is measured. -/
-  domain : Domain
-  /-- The memory basis for a byte series. Other series need only the domain. -/
-  memoryBasis : Option MemoryBasis
-  deriving FromJson, ToJson
 
 /-- An acquired history record. The Tribuchet archive supplies a result row
 identity. A native profile supplies its physical execution binding. -/
@@ -162,15 +146,6 @@ public instance : ToJson Report where
     ("resources", toJson (report.resources.map fun resource => Json.mkObj [
       ("name", toJson resource.name), ("limit", toJson resource.limit), ("held", toJson resource.held)])),
     ("offers", toJson report.offers), ("observed", toJson report.observed), ("issues", toJson report.issues)]
-
-/-- Round interval CPU averages up to milli-threads and keep sampled gauges in their original units. -/
-public def pointValue (point : Point) : Metric → Option Nat
-  | .cpuMilli => do
-    guard (point.runningUsec != 0)
-    let cpuUsec ← point.cpuUsec
-    return (cpuUsec * 1000 + point.runningUsec - 1) / point.runningUsec
-  | .runnableMilli => point.runnableMilli
-  | .memoryBytes => point.memoryBytes
 
 private structure Window where
   start : Nat

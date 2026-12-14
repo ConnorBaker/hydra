@@ -1328,6 +1328,12 @@ A release reply from `serve` performs the same checks, also allowing an unused r
 
 A fake ledger reported fresh release twice for one dispatch. The service completed both typed exchanges. The ledger must implement the replay law.
 
+:::theorem "named-worker-settlement-release" (parent := "worker-control-protocol") (uses := "named-authority-exchange, named-authority-served-release, worker-settlement-quiescence") (lean := "Hydra.Protocol.NamedAuthority.UsesRelease, Hydra.Protocol.NamedAuthority.openWorker_uses_release, Hydra.Protocol.NamedAuthority.UsesRelease.withLaunchCheck, Hydra.Protocol.NamedAuthority.SettlementWrite, Hydra.Protocol.NamedAuthority.SettlementWrite.quiescent, Hydra.Protocol.NamedAuthority.settle_cases, Hydra.Protocol.NamedAuthority.settle_release, Hydra.Protocol.NamedAuthority.settle_cached")
+A `settled true` reply from a direct worker using named authority follows a verified quiescent cache read and delivery of release for that exact dispatch. The worker writes the settled record before unlocking. A verified hit on a settled record suffices for `settled false`. On a quiescent hit the worker records settlement even when the authority replies `release false`.
+
+The cache is local to the worker process. Replay across replacement requires evidence from the ledger. Physical quiescence requires evidence for the worker's quiescent state.
+:::
+
 :::theorem "named-instance-claim" (parent := "worker-control-protocol") (uses := "named-authority-served-claim, named-worker-claim-source, worker-cache-start") (lean := "Hydra.Protocol.NamedAuthority.start_claim, Hydra.Protocol.NamedAuthority.blind_claim")
 Opening a direct worker fixes its claim source. Installing a launch check preserves it. Start returning `started` implies delivery of `acquired` for that source, route and dispatch at the handoff’s claim boundaries, including the instance for bound workers.
 

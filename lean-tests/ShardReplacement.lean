@@ -1,6 +1,6 @@
 import HydraEvaluationLaws.ShardAuthority.Replacement
 import HydraEvaluationShards.ShardAuthority.IetsCoverage
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ReservedSQLite
 import HydraEvaluation.SQLiteJournal
 

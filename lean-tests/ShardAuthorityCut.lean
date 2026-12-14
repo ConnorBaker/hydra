@@ -1,5 +1,5 @@
 import HydraEvaluationShards.ShardAuthority.SQLite
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 
 open Hydra.Controller.ShardAuthority.SQLite
 

@@ -196,8 +196,20 @@ name = "hydra-lib-registry-api"
 path = "packages/registry-api"
 
 [[require]]
+name = "hydra-lib-registry-colocated"
+path = "packages/registry-colocated"
+
+[[require]]
 name = "hydra-lib-registry-laws"
 path = "packages/registry-laws"
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "packages/registry-rpc"
+
+[[require]]
+name = "hydra-lib-registry-sql"
+path = "packages/registry-sql"
 
 [[require]]
 name = "hydra-lib-sessions"

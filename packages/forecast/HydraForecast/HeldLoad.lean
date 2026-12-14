@@ -1,5 +1,6 @@
 module
 
+public import HydraForecast.HeldLoad.Basic
 public import HydraForecast.RecordingForecast
 
 /-! Forecast other load from one whole-population meter per worker.
@@ -10,19 +11,6 @@ The authority supplies bindings independently of the measurements. -/
 namespace Hydra.Scheduler.HeldLoad
 
 open Hydra.Usage
-open PhaseTelemetry (Metric Measurement)
-
-/-- One physical meter on a worker-local elapsed clock. -/
-public structure Meter where
-  /-- Worker owning the budget. -/
-  worker : String
-  /-- Provider, measured population and memory basis. -/
-  scope : PhaseProfile.Scope
-  /-- Identity of this meter's uninterrupted accounting lifetime. -/
-  incarnation : String
-  /-- Distinguish hosts and clock epochs even when their counters agree. -/
-  clockId : String
-  deriving DecidableEq
 
 /-- A provider's consecutive readings. The provider owns continuity of
 the counter and attribution of both readings to this population. -/
@@ -33,21 +21,6 @@ public structure Sample where
   first : PhaseSampler.Reading
   /-- End of the interval and time of the sampled gauges. -/
   last : PhaseSampler.Reading
-
-/-- Supply a binding only for a meter covering all other load charged to
-the worker budget, including unsettled work, excluding every proposed
-charge. Worker populations must be disjoint. Nested groups or aliases
-across providers require a deployment check. Omit uncertain bindings. -/
-public structure Binding where
-  /-- Independently expected source for this decision. -/
-  expected : Meter
-  /-- Local elapsed reading corresponding to the plan's UTC cut.
-  The caller warrants this map and common elapsed rate through the grid. -/
-  cutUsec : Nat
-  /-- Inclusive maximum age of the first reading at the cut. -/
-  maxAgeUsec : Nat
-  /-- Predict the measured value this far beyond the last reading. -/
-  persistUsec : Nat
 
 /-- Authority input for one comparison. The caller maintains snapshot
 identity across deployments and checks the proposed start alignment. -/
@@ -63,17 +36,6 @@ public structure Plan where
   validUntilMs : Nat
   /-- At most one complete population per worker. -/
   bindings : Array Binding
-
-/-- A budget has no caller-supplied held values. -/
-public structure Budget where
-  /-- Destination worker. -/
-  worker : String
-  /-- Quantity measured against the limit. -/
-  metric : Metric
-  /-- Advisory limit in this metric's units. -/
-  limit : Nat
-  /-- Common measurement basis of the limit, baseline and charges. -/
-  measurement : Measurement
 
 /-- A comparison on a finite elapsed grid. -/
 public structure Config where

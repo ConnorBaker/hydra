@@ -1,7 +1,7 @@
 import HydraElasticity.Planning.Baseline.Relay.Core
 import HydraElasticityLaws.Planning.Baseline.Relay.Publication
 import HydraElasticityLaws.WarmPool.Pressure.Verified
-import HydraPlanning.Planning.Baseline.Grpc
+import HydraElasticity.Planning.Baseline.Grpc
 import HydraSessions.AuthorityCall
 import Init.System.ST
 import Init.System.IO

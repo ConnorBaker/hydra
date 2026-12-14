@@ -1,5 +1,5 @@
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraCompletion.ReservedSQLite
 import Lean.Data.Json
 

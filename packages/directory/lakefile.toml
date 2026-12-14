@@ -33,8 +33,8 @@ name = "hydra-lib-queue"
 path = "../queue"
 
 [[require]]
-name = "hydra-lib-registry"
-path = "../registry"
+name = "hydra-lib-registry-sql"
+path = "../registry-sql"
 
 [[require]]
 name = "hydra-lib-worker"

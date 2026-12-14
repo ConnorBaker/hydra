@@ -3,7 +3,7 @@ module
 public import HydraAdmission.GrantProposalJournal
 public import HydraCompletion.Postgres
 import HydraSql.Sql
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.RegistrationSql
 
 /-! Exact preparation and receipt recovery for callers sharing one PostgreSQL
 writer. Grants and slot charges remain in the configured authority. -/

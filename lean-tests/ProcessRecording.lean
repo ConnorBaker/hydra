@@ -1,6 +1,6 @@
 import HydraQueue.DurableQueue
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ReservedSQLite
 import HydraEvaluation.PhaseTelemetry
 import HydraForecast.RecordingForecast

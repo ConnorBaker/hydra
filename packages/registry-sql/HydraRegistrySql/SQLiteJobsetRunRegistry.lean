@@ -2,8 +2,8 @@ module
 
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraRegistry.JobsetRunRegistry.Allocation
-import HydraRegistry.JobsetRunRegistrySql
-import HydraRegistry.RegistrationSql
+import HydraRegistrySql.JobsetRunRegistrySql
+import HydraRegistrySql.RegistrationSql
 import HydraSql.Sql
 
 /-! The SQLite adapter uses a single transaction to compare the immutable

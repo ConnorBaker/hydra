@@ -8,7 +8,7 @@ import HydraSql.SQLiteHistory
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.DurableQueue.SQLiteIdentity
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraEvaluation.JournalAuthority
 import Lean.Data.Json
 

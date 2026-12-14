@@ -421,13 +421,76 @@ def Delivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : End
     Hydra.Transport.Grpc.unaryBody "StartAtAuthority" maxAuthorityReplyBytes response v = .ok bytes t →
     handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, .ok) i.final
 
-/-- Match a positive observation to the worker, or identify a failed
-transport attempt without inferring whether the worker ran. -/
+/-- A status has no canonical echo. Match its code to the designated handler
+on this physical call independently of successful body delivery. -/
+def StatusDelivered (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
+    (s t : Token) : Prop :=
+  ∀ deadline u response, (liftM endpoint.deadline : IO Nat) s = .ok deadline u →
+    receive endpoint deadline (encode id (identity q)) u = .ok response t →
+    ∃ bytes status, handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final ∧
+      status.code = (_root_.Grpc.Client.statusFromHeaders response.headers response.trailers).code
+
+/-- The authority check precedes profile lookup. Missing profiles and failed
+binding computations both refuse before the service's journal action. -/
+theorem missing {status : _root_.Grpc.Status}
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q))
+    (run : handle i.worker server #[encode id (identity q)] i.initial = .ok (bytes, status) i.final)
+    (absent : status.code = .notFound) :
+    server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
+    i.initial = i.final := by
+  obtain ⟨worker, initial, final⟩ := i
+  dsimp only at run ⊢
+  unfold handle handleMutation at run
+  change ((if _ then _ else _) : IO _) initial = _ at run
+  split at run
+  case isFalse => cases run; cases absent
+  dsimp only at run
+  erw [codec] at run
+  dsimp only at run
+  split at run
+  case isFalse => cases run; cases absent
+  split at run
+  case isFalse => cases run; cases absent
+  rename_i same
+  refine ⟨Subtype.ext (beq_iff_eq.mp same).symm, ?_⟩
+  split at run
+  case h_2 =>
+    cases run
+    refine ⟨?_, rfl⟩
+    rename_i missing
+    change (worker.profileBinding? (identity q).profile).toOption.join = none
+    cases h : worker.profileBinding? (identity q).profile with
+    | error => rfl
+    | ok found => cases found with
+      | none => rfl
+      | some binding => exact (missing binding h).elim
+  rename_i configured
+  split at run
+  case isFalse => cases run; cases absent
+  obtain ⟨res, _, seen, rest⟩ := Hydra.EST.bind_ok.mp run
+  have effect := Legacy.of_lift seen
+  cases res with
+  | error => cases rest; cases absent
+  | ok outcome =>
+    cases outcome with
+    | ok => cases rest; cases absent
+    | error reason =>
+      cases reason <;> cases rest <;> cases absent
+      have unavailable := ((Profiles.Service.attributed effect).2 rfl).1
+      change worker.profileBinding? (identity q).profile = .ok none at unavailable
+      rw [configured] at unavailable
+      cases unavailable
+
+/-- Match admissions to the worker and expose the transport observation for
+status replies and failed attempts. Neither alone establishes a service effect. -/
 def Result (i : Invocation) (server id : Id) (q : Submission) (endpoint : Endpoint)
     (s t : Token) : Except Error (Receipt id Admission) → Prop
   | .ok r => Delivered i server id q endpoint s t →
       decodeRequest (encode id (identity q)) = .ok (id.val, identity q) →
       server = id ∧ i.applied q (.ok r.value)
+  | .error (.status status) => ∃ deadline u response, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
+      receive endpoint deadline (encode id (identity q)) u = .ok response t ∧
+      _root_.Grpc.Client.statusFromHeaders response.headers response.trailers = status
   | .error (.transport cause) => ∃ deadline u, (liftM endpoint.deadline : IO Nat) s = .ok deadline u ∧
       receive endpoint deadline (encode id (identity q)) u = .error cause t
   | _ => True
@@ -449,7 +512,7 @@ theorem attributed {answer}
     obtain ⟨reply, u, eq, last⟩ := Hydra.EST.bind_ok.mp last
     cases eq
     split at last
-    case isFalse => cases last; trivial
+    case isFalse => cases last; exact ⟨_, _, _, clock, Legacy.of_lift seen, rfl⟩
     obtain ⟨payload, w, body, result⟩ := Hydra.EST.bind_ok.mp last
     cases payload with
     | error => cases result; trivial
@@ -466,6 +529,26 @@ theorem attributed {answer}
       exact ⟨same, eq ▸ effect⟩
 
 variable {prior : Entry}
+
+/-- A matched unknown-profile status projects to refusal at any prior journal
+state. This identifies no usable binding, without implying the key is absent. -/
+theorem refused {status : _root_.Grpc.Status}
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.error (.status status)) t)
+    (absent : status.code = .notFound) (paired : StatusDelivered i server id q endpoint s t)
+    (codec : decodeRequest (encode id (identity q)) = .ok (id.val, identity q)) :
+    server = id ∧ (i.worker.profileBinding? q.request.profile).toOption.join = none ∧
+    i.initial = i.final ∧ ∀ initial, Legacy.Exchange i q initial initial (.refused .unknownProfile) ∧
+      (EvaluationStart.caller q.logical (i.heard q initial initial)).MTr .ready
+        [.submit q.logical, .response (.refused .unknownProfile)] (.refused .unknownProfile) := by
+  obtain ⟨_, _, _, clock, response, rfl⟩ := attributed (i := i) (server := server) run
+  obtain ⟨_, _, call, same⟩ := paired _ _ _ clock response
+  obtain ⟨matched, unavailable, unchanged⟩ := missing codec call (same.trans absent)
+  refine ⟨matched, unavailable, unchanged, fun initial => ?_⟩
+  have heard : i.heard q initial initial q.logical (.refused .unknownProfile) := by
+    unfold Invocation.heard
+    exact ⟨by simp [Submission.logical, unavailable], rfl⟩
+  exact ⟨EvaluationStart.exchange_trace _ _ _ _ heard,
+    .stepL ⟨.request, rfl⟩ (.stepL ⟨.refused .unknownProfile heard, rfl⟩ .refl)⟩
 
 /-- Project the checked admission at the selected journal. The logical
 exchange retains the binding and operation but erases the authority. -/

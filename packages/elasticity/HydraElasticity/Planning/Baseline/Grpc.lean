@@ -1,4 +1,4 @@
-import HydraPlanning.Planning.Baseline.Generated
+import HydraElasticity.Planning.Baseline.Generated
 import HydraPlanning.Planning.Baseline
 import HydraTransport.Grpc
 

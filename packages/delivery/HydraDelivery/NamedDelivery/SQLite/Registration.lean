@@ -6,8 +6,8 @@ import all HydraQueue.DurableQueue
 import all HydraQueue.DurableQueue.Pins
 import all HydraQueue.NamedEvaluationMaterialization
 import all HydraQueue.NamedEvaluationMaterialization.SQLite
-import all HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import all HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraAdmission.EvaluationEnrollment
 import HydraSql.SQLiteHistory
 import HydraSql.Sql

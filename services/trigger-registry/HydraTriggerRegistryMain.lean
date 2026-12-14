@@ -1,8 +1,8 @@
 import HydraCompletion.Postgres.Service
-import HydraRegistry.JobsetRunRegistry.ColocatedSQLite
-import HydraRegistry.JobsetRunRegistry.Grpc
-import HydraRegistry.PostgresJobsetRunRegistry
-import HydraRegistry.SQLiteJobsetRunRegistry
+import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
+import HydraRegistryRpc.JobsetRunRegistry.Grpc
+import HydraRegistrySql.PostgresJobsetRunRegistry
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import Grpc.Health
 
 open Lean Hydra.Controller

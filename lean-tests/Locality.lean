@@ -1,5 +1,5 @@
 import HydraQueue.DurableQueue
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 import HydraPlacement.Highs
 

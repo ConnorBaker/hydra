@@ -14,8 +14,16 @@ name = "hydra-lib-completion"
 path = "../../packages/completion"
 
 [[require]]
-name = "hydra-lib-registry"
-path = "../../packages/registry"
+name = "hydra-lib-registry-colocated"
+path = "../../packages/registry-colocated"
+
+[[require]]
+name = "hydra-lib-registry-rpc"
+path = "../../packages/registry-rpc"
+
+[[require]]
+name = "hydra-lib-registry-sql"
+path = "../../packages/registry-sql"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

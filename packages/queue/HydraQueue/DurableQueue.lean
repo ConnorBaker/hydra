@@ -25,8 +25,8 @@ import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.RetiringAdmission
 import HydraAdmission.SQLiteGrantProposalJournal
-import HydraRegistry.SQLiteJobsetRunRegistry
-import HydraRegistry.SQLiteRealizationRegistration
+import HydraRegistrySql.SQLiteJobsetRunRegistry
+import HydraRegistrySql.SQLiteRealizationRegistration
 import Lean.Data.Json
 import Std.Time
 
