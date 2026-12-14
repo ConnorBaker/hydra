@@ -254,7 +254,7 @@ With `materialization` configured, the {bpref "headless-named-evaluation-consume
 
 Continuous mode can revisit a productive grant within the same inventory batch. Each grant can request at most 256 report positions per batch, which allows eight pages at the default size. Additional visits may start within the shorter of one configured poll interval and one second. Calls already in flight can finish later. Busy batches can count the time spent toward the next poll. An idle page, a failed visit or a completed grant ends that round’s work for the grant. Held grants proceed concurrently. The `--once` mode reads at most one page per grant.
 
-A 484-row fixture compares the bounded drain with 15 single-page visits. Both retain the same report bytes, offsets, intent keys, grant states and terminal marker. Continuous mode reads those same pages in two rounds.
+See the {ref "check-report-backlog"}[backlog check] for the page bounds and the comparison with `--once`.
 
 Upgrading from v1 restarts the affected scans. Existing grants, report offsets and terminal markers survive.
 

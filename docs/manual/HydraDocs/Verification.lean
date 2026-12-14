@@ -21,13 +21,15 @@ set_option verso.blueprint.project "HydraDocs"
 tag := "verification"
 %%%
 
-{ref "verification-commands"}[Run the Linux suite] or {ref "verification-focused"}[select a target]. Full release comparisons and multi-host failure tests run separately.
+{ref "verification-commands"}[Run the Linux suite] or {ref "verification-focused"}[select a target]. Full release comparisons and some multi-host failure tests run separately.
 
 :::table +header
 * * Operational question
   * Where to look
 * * Can I use a report while evaluation is still open?
   * Check {ref "check-open-producer"}[the first build] and {ref "check-journal-replay"}[replay after producer failure].
+* * What happens when reports exceed one page?
+  * Check {ref "check-report-ranges"}[one oversized reply] or {ref "check-report-backlog"}[a backlog of ordinary pages].
 * * Do the two evaluators agree?
   * Start with {ref "evaluator-comparison-check"}[small snapshots] before comparing {ref "full-release-streams"}[full Nixpkgs streams].
 * * Did a retried form start a second run?

@@ -27,25 +27,41 @@ tag := "check-journal-replay"
 A pinned SQLite probe recovered the exact report after killing the writer just after commit. Independent Lean and standard protobuf peers exercise attempt and position mismatches, gaps, failed status and missing status. Durable registration and retention still depend on deployment guarantees.
 
 # Bound pages and reassemble large reports
+%%%
+tag := "check-report-ranges"
+%%%
 
 :::table +header
 * * Request
   * Required result
 * * Small report followed by two 2 MiB reports, 4 MiB protobuf budget
   * Return ordinals 0 and 1. Requests for two starting at 1 or 2 return only that ordinal. Preserve attempt, source, position, ordinals, bytes and completed seal count 3.
-* * One oversized report or empty sealed journal with oversized source metadata
+* * One oversized report or an empty sealed journal with oversized source metadata, page-only peer
   * `RESOURCE_EXHAUSTED`
 * * Valid diagnostic JSON above 4 MiB in SQLite (`EvaluatorReportChunks.lean`)
   * A page-only peer returns `RESOURCE_EXHAUSTED`. Five {bpref "grpc-evaluation-report-chunks"}[range reads] restore exact bytes, ordinal, source and seal. Paging resumes at the next ordinal.
+* * Seal a zero-report journal whose open page filled the 4 MiB frame.
+  * A peer serving report ranges alone returns `NOT_FOUND`. {bpref "grpc-evaluation-terminal-ranges"}[Terminal ranges] recover the original source and seal.
+* * Interrupt a 4 MiB outcome while a report remains unread.
+  * A fresh {bpref "grpc-evaluation-record-ranges"}[component read] restarts at source byte zero and recovers that row and seal. Sealing during a separate 4 MiB source read leaves the returned page open.
 :::
 
 The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent the observed pipe deadlock, the dependency patch uses Lean’s `IO.Process.binOutput` to drain stdout and stderr while writing input.
 
 * The pure session distinguishes complete empty reports from unfinished reads. It rejects repeated prefixes, empty nonprogressing suffixes and changed authorities or ordinals.
-* The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. Retries start at byte zero. An initially open observation stays open if later ranges agree on a seal. Contradictory later counts fail the pull.
+* The gRPC client rejects changed source or length, a missing suffix and loss or alteration of an initial seal. A qualified report read retries an unavailable suffix once at the same byte offset. A fresh pull starts at zero. An initially open observation stays open if later ranges agree on a seal. Contradictory later counts fail the pull.
 * The {bpref "attributed-shard-first-page"}[shard reader] gets one job on an open page. The loopback worker serves the seal only after the callback runs. Omitting the operation from Start fails the journal precondition.
 
 *Retention assumption.* A scripted peer splices two diagnostics with identical source, length and seal. The client accepts valid Iets bytes matching neither original. Reconstruction requires the authority to {bpref "retained-report-chunk-reconstruction"}[preserve each ordinal’s bytes].
+
+# Drain a backlog after evaluator release
+%%%
+tag := "check-report-backlog"
+%%%
+
+In `lean-laws`, `RemoteEvaluationAdmission.py` retains the first {bpref "named-report-checkpoint"}[terminal marker] even when a later snapshot omits it. Starting at ordinal 4, the continuous scheduler commits 15 pages of 32 reports. The fixture requires at least one inventory batch with multiple pages and at most eight pages per batch. It compares all 484 retained rows with the journal and checks the original registration key and the late selection at ordinal 483.
+
+A separate replay from identical SQLite snapshots compared 15 `--once` runs with two continuous batches of eight and seven pages. Both retained the same report bytes, offsets, intent keys and evidence, grant states and terminal marker. The number of batches can vary with the {ref "headless-admission-deployment"}[poll interval] and read latency.
 
 # Distinguish an unavailable reader from a refused start
 
