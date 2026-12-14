@@ -488,7 +488,7 @@ With `remote.headlessReconciliation` enabled, the gateway keeps registration and
 :::
 
 :::theorem "detached-worker-observation" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation") (lean := "Hydra.Web.Jobsets.RemoteConfig.headless_driver, Hydra.Web.Jobsets.RemoteService.detached_build")
-The detached listener receives a worker observation callback. Its worker driver constructor returns `none`, and dispatch with that observer and no driver returns the controller-required error. Registry initialization still checks and records the configured policy.
+After successful initialization, a headless listener receives a native worker observation callback. Its worker driver constructor returns `none`, and dispatch with that observer and no driver returns the controller-required error. Registry initialization still checks and records the configured policy.
 :::
 
 Separate controllers scan the same protected registry history. Each owns its cursor and running tasks. They can recover the registered evaluation operation and the original realization grant. Authority checks govern launch and settlement. Neither registration nor a scan elects a leader.
