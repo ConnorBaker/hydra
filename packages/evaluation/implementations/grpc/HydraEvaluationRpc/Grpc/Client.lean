@@ -166,6 +166,19 @@ def encodeReply (attempt : Attempt) (start : Nat) (result : BytesResult) : ByteA
       terminal := page.terminal.elim ByteArray.empty fun terminal =>
         hydra_evaluator_v1.Terminal.encode ⟨toString terminal.reportCount, terminal.outcome⟩ }
 
+-- The generated encoders omit empty byte fields. Size nested entries before
+-- copying any of their payloads into an encoded reply.
+def fieldBytes (field length : Nat) : Nat :=
+  if length == 0 then 0 else
+    let key := Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited
+    (Proto.Wire.encodeVarint key length.toUInt64).size + length
+
+/-- Exact size of a page carrying only the source binding. This is the
+smallest page an unbound legacy Start can produce at ordinal zero. -/
+def sourcePageBytes (attempt : Attempt) (start sourceBytes : Nat) : Nat :=
+  (encodeReply attempt start (.page ⟨attempt, ByteArray.empty, start, #[], none⟩)).size +
+    fieldBytes 6 sourceBytes
+
 private def decodeReply (attempt : Attempt) (start limit : Nat) (bytes : ByteArray) : Except String BytesResult := do
   let fields ← singularFields bytes #[.lengthDelimited, .lengthDelimited, .lengthDelimited, .varint,
     .lengthDelimited, .lengthDelimited, .lengthDelimited, .lengthDelimited]

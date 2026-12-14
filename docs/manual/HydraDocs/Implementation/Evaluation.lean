@@ -416,7 +416,13 @@ Assume each SQLite query row decodes to one permitted applied snapshot’s sourc
 
 SQLite transactions, joins and BLOB slicing remain trusted. Joining only on ordinal can cross attempts.
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback") (tags := "open-obligation")
+:::theorem "unbound-start-page-budget" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, grpc-evaluation-report-chunks") (lean := "Hydra.Evaluator.Grpc.PageWire.sourcePageBytes, Hydra.Evaluator.Grpc.Start.Legacy.unbound_too_large")
+A legacy Start with just the profile key and attempt can select a binding much larger than the request. The handler uses the page encoder’s size calculation for the initial empty, unsealed reply. If that size exceeds the 4 MiB page limit, the decoded callback returns resource exhaustion with unchanged IO state before begin. Report ranges repeat the source and have a smaller metadata budget.
+
+The SQLite loopback test rejects a one-byte overflow and confirms the attempt is unknown. With a smaller profile, the same request starts and returns a zero-report completed page of exactly 4 MiB. A separate open page of exactly 4 MiB still supports begin replay and reading. That open page has no room for a later seal.
+:::
+
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback") (tags := "open-obligation")
 *Open obligation.* Ensure every admitted record fits the promised transport. SQLite ranges bound one report with bounded metadata. Larger bindings and outcomes need ranges or admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Relate the successful fallback’s fragments to the serving handler and its storage observations.
 :::
 

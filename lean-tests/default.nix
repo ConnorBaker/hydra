@@ -10,6 +10,7 @@ let
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
+    if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
   '';
   replaceSharedPool = pkgs.writeShellScript "replace-shared-pool" ''

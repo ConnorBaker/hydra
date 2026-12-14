@@ -1,3 +1,4 @@
+import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationRpc.Grpc.Start.Client
 import HydraEvaluation.Profiles
 
@@ -34,6 +35,13 @@ private def beginReply (worker : Service) (request : Request) (expectedBinding o
 def Legacy.handleOne (worker : Service) (bytes : ByteArray) : IO (ByteArray × _root_.Grpc.Status) := do
   let .ok (request, expectedBinding, operation) := Legacy.decodeRequest bytes
     | return (ByteArray.empty, .invalidArgument "invalid evaluation start request")
+  -- A key-only Start places no bound on the configured profile. Refuse
+  -- bindings that cannot fit even an empty unsealed page. Report ranges
+  -- repeat the source and have a smaller metadata budget.
+  if expectedBinding.isNone then
+    if let .ok (some binding) := worker.profileBinding? request.profile then
+      if maxPageBytes < PageWire.sourcePageBytes request.attempt 0 binding.size then
+        return (ByteArray.empty, .resourceExhausted "evaluation binding exceeds the page budget")
   beginReply worker request expectedBinding operation (fun answer => Legacy.encodeReply request answer operation)
 
 /-- Legacy Start accepts exactly one request before invoking the service. -/

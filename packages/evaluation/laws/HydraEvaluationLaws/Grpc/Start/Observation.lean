@@ -24,6 +24,20 @@ private theorem of_lift {α : Type} {x : IO α} {a : Except IO.Error α}
   unfold EIO.toBaseIO at seen
   cases h : x s <;> rw [h] at seen <;> cases seen <;> rfl
 
+/-- A key-only request can select a binding larger than the request itself.
+If even the initial empty page cannot carry that source, the callback rejects
+it without invoking the worker or changing the IO state. -/
+theorem unbound_too_large {worker : Service} {bytes binding : ByteArray} {request : Request}
+    (decoded : decodeRequest bytes = .ok (request, none, none))
+    (configured : worker.profileBinding? request.profile = .ok (some binding))
+    (tooBig : maxPageBytes < PageWire.sourcePageBytes request.attempt 0 binding.size) :
+    handle worker #[bytes] s = .ok
+      (ByteArray.empty, .resourceExhausted "evaluation binding exceeds the page budget") s := by
+  change handleOne worker bytes s = _
+  unfold handleOne
+  simp [decoded, configured, tooBig]
+  rfl
+
 /-- A single attributed submission, shared by both attempts when a caller retries. -/
 structure Submission where
   /-- Attempt and configured profile name. -/

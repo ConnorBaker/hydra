@@ -9,13 +9,6 @@ namespace Hydra.Evaluator.Grpc
 open Hydra.Evaluator.Journal (Attempt Reader ReadResult ReportChunks)
 open PageWire
 
--- The generated encoders omit empty byte fields. Size nested entries before
--- copying any of their payloads into an encoded reply.
-private def fieldBytes (field length : Nat) : Nat :=
-  if length == 0 then 0 else
-    let key := Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited
-    (Proto.Wire.encodeVarint key length.toUInt64).size + length
-
 private def reportBytes (report : Journal.ReportAt ByteArray) : Nat :=
   fieldBytes 1 (fieldBytes 1 (toString report.ordinal).utf8ByteSize + fieldBytes 2 report.report.size)
 
@@ -24,9 +17,7 @@ private def terminalBytes (terminal : Journal.Terminal ByteArray) : Nat :=
 
 private def fitReply (attempt : Attempt) (start : Nat) (result : BytesResult) : Except String BytesResult := do
   let .page page := result | return result
-  let empty : BytesResult := .page { page with source := .empty, reports := #[], terminal := none }
-  let base := (encodeReply attempt start empty).size + fieldBytes 6 page.source.size +
-    page.terminal.elim 0 terminalBytes
+  let base := sourcePageBytes attempt start page.source.size + page.terminal.elim 0 terminalBytes
   if maxPageBytes < base then throw "journal source or terminal cannot fit a unary page"
   let mut count := 0
   let mut reportsSize := 0

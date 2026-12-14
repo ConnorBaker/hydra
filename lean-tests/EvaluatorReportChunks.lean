@@ -369,6 +369,60 @@ private def checkShard : IO Unit := do
       | throw (IO.userError "invalid attributed shard fixture")
     require (result.allSuccessfulSeals && (← emitted.isResolved)) "missing early job or terminal marker"
 
+-- A legacy Start can carry just a profile key. A padded descriptor adds
+-- binding bytes without changing the producer's command line.
+private def checkBinding (sqlite : String) (db : System.FilePath) (exe : String) : IO Unit := do
+  let profile := fun n =>
+    let pad := String.fromUTF8! (ByteArray.mk (Array.replicate n 120))
+    ({ key := "probe", source := "empty.nix",
+       bindingDescriptor := some (Lean.Json.mkObj [("pad", .str pad)]) } : Profiles.Profile)
+  let size := fun b => (Grpc.PageWire.encodeReply attempt 0 (.page ⟨attempt, b, 0, #[], none⟩)).size
+  let overhead := size (ByteArray.mk (Array.replicate Grpc.maxPageBytes 120)) - Grpc.maxPageBytes
+  let room := Grpc.maxPageBytes - overhead - ((profile 0).binding exe).size
+  let store ← SQLiteJournal.openJournal sqlite db
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (SQLiteJournal.readBounded sqlite db none)
+  let server := Grpc.registerChunks pages (SQLiteJournal.reportChunks sqlite db)
+  let req : Profiles.Request := ⟨attempt, "probe"⟩
+  let big := profile (room + 1)
+  require (size (big.binding exe) == Grpc.maxPageBytes + 1) "expected a one-byte overflow"
+  let worker ← Profiles.openService store exe #[big]
+  withPeer (Grpc.Start.register server worker) fun ep => do
+    let .error (.status rpc) ← Grpc.Start.startOn { ep with timeoutMs := 120000 } req
+      | throw (IO.userError "accepted an unreadable binding")
+    require (rpc.code == .resourceExhausted) "wrong Start refusal"
+    let .unknown ← store.reader.readPage attempt 0 1 | throw (IO.userError "Start already claimed the attempt")
+  -- Retry the same request with a smaller configured binding. The empty
+  -- producer supplies a readable terminal without needing a real evaluator.
+  let terminal : Journal.Terminal ByteArray := ⟨0, IetsJournal.encodeTerminal .completed⟩
+  let sealedSize := fun b =>
+    (Grpc.PageWire.encodeReply attempt 0 (.page ⟨attempt, b, 0, #[], some terminal⟩)).size
+  let small := profile (room - (sealedSize ByteArray.empty - size ByteArray.empty))
+  let expected := small.binding exe
+  require (sealedSize expected == Grpc.maxPageBytes) "expected an exact-fit terminal page"
+  let done ← IO.Promise.new (α := Unit)
+  let worker ← Profiles.openService store exe #[small] (observeCapture := fun _ _ => done.resolve ())
+  withPeer (Grpc.Start.register server worker) fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let .ok .admitted ← Grpc.Start.startOn ep req | throw (IO.userError "failed to reuse the attempt")
+    discard (IO.wait done.result?)
+    let .ok (.page page) ← Grpc.readPage ep attempt 0 1 | throw (IO.userError "missing terminal page")
+    require (page.attempt == attempt && page.source == expected && page.reports.isEmpty &&
+      page.terminal == some terminal) "lost binding or terminal"
+  -- The largest empty open page still supports observation and begin replay.
+  let edge := profile room
+  let binding := edge.binding exe
+  let other : Attempt := ⟨42, 8⟩
+  require (size binding == Grpc.maxPageBytes) "expected an exact-fit page"
+  require ((← store.begin other binding) == .created) "could not seed the exact-fit page"
+  let worker ← Profiles.openService store exe #[edge]
+  withPeer (Grpc.Start.register server worker) fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let .ok .existing ← Grpc.Start.startOn ep { req with attempt := other }
+      | throw (IO.userError "rejected a readable binding")
+    let .ok (.page page) ← Grpc.readPage ep other 0 1 | throw (IO.userError "missing exact-fit page")
+    require (page.attempt == other && page.source == binding && page.reports.isEmpty &&
+      page.terminal.isNone) "wrong exact-fit reply"
+
 /-- A configured profile can seal a diagnostic larger than the default range
 budget. Recover the same retained row without a new Start or a new binding. -/
 private def checkLargeDiagnostic (sqlite : String) (db : System.FilePath) (exe : String) : IO Unit := do
@@ -469,6 +523,7 @@ def main (args : List String) : IO Unit := do
   let [sqlite, database, producer] := args
     | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
   checkGatewayBudget
+  checkBinding sqlite ⟨database ++ ".binding"⟩ producer
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer
   checkSQLite sqlite ⟨database⟩
   checkFork sqlite
