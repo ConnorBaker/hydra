@@ -58,6 +58,7 @@ import HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.RealizationEligibility
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
+import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import HydraAdmission.LiveAdmission
@@ -339,6 +340,14 @@ The scan reaches the target tuple within the page bound under the following cond
 Apply the {bpref "held-grant-revisit"}[page bound] to consecutive winning revisions for one ledger, roster and range. Require exact ordered pages, positive limits and faithful transfer of each saved marker. Include the target request when determining each new maximum. Keep the target visible at the separate fresh read and whenever it is ahead of the cursor within the current bound. Require successful progress through the page budget or the first hit.
 
 A returned page contains the target request, generation and operation. The order key must distinguish that tuple. A projection to request 8 alone would conflate operations 2 and 10. The theorem assumes the SQL observations and cursor handoff. It guarantees no assignment identity or worker action.
+:::
+
+:::theorem "sqlite-held-service" (parent := "queue-admission-implementation") (uses := "held-grant-progress, headless-named-realization-consumer, watched-dispatch-decision, recoverable-completion-store") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan, Hydra.Completion.ResourceReservedSQLite.Scan.delay, Hydra.Completion.ResourceReservedSQLite.Scan.Wins, Hydra.Completion.ResourceReservedSQLite.Scan.Authentic, Hydra.Completion.ResourceReservedSQLite.Scan.Read, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.exact_row, Hydra.Completion.ResourceReservedSQLite.RecordedGrant.selection, Hydra.Completion.ResourceReservedSQLite.Scan.pages, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.contact, Hydra.Completion.ResourceReservedSQLite.Scan.continuing, Hydra.Completion.ResourceReservedSQLite.changed_expectation")
+Start with a recorded grant. Require every returned row to agree with its receipt along one ordered completion history. Within the SQLite revisit bound, a successful pinned read then returns the exact original request and assignment. Changing only the expected prior assignment preserves the tuple and every field of the pending dispatch but makes replay conflict.
+
+For a first assignment, require the descriptor to identify the watched work and the successfully opened client roster to include its claimant. While the dispatch stays pending forever, assume arbitrarily late winning windows with worker service through the revisit bound and a policy-accepted report that remains available once observed. This supplies the {bpref "watched-dispatch-decision"}[continuing polling premise].
+
+The adapter must justify SQL observations, cursor order, history and work attribution, and actual polling at the protected authority. A configured route can fail. The consumer can advance its cursor even when a worker task fails.
 :::
 
 ## Dispatching a named realization

@@ -1328,7 +1328,7 @@ Wait out temporary ineligibility or withdraw the operation permanently. Unavaila
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
