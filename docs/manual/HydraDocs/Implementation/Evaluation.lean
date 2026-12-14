@@ -570,7 +570,7 @@ After positive commit, register by parent attempt, segmented name and entire sel
 :::
 
 :::theorem "shard-report-receipt-session" (parent := "shard-discovery-implementation") (uses := "shard-settlement-receipt, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.cite, Hydra.Controller.ShardAuthority.ReportRefinement.observe, Hydra.Controller.ShardAuthority.ReportRefinement.exchange_trace, Hydra.Controller.ShardAuthority.ReportRefinement.project_trace")
-Interpret a SQLite report by parent, scope, assignment, ordinal, name and fact. New and replayed receipts supply the canonical registration citation. Hiding authority effects and replacements yields a finite caller trace of the two-role choreography.
+Map the controller’s `Ledger.Report` to a citation by parent, shard, assignment, ordinal, segmented name and fact. New and replayed receipts supply the canonical registration citation. Hiding authority effects and replacements yields a finite caller trace of the two-role choreography.
 :::
 
 :::theorem "shard-report-replacement-cut" (parent := "shard-discovery-implementation") (uses := "shard-report-receipt-session") (lean := "Hydra.Controller.ShardAuthority.ReportRefinement.replacement_across_cut")
