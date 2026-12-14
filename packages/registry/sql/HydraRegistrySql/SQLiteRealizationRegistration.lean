@@ -3,7 +3,7 @@ module
 public import HydraRegistry.RealizationHandoff
 public import HydraRegistry.SelectedIntent
 import HydraRegistrySql.RegistrationSql
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 import HydraSql.Batch
 
 /-! A durable realization registry in a local SQLite file. The registry owns a
@@ -152,7 +152,7 @@ public def scheduledPage (sqlite database : System.FilePath) (identity : String)
   unless identity.utf8ByteSize == 64 && (Hydra.Sql.decodeBlob identity).isSome do
     throw invalid
   let page := pageQuery scopes before limit
-  let text ← Hydra.Completion.SQLiteHistory.query sqlite database s!"
+  let text ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN;
     SELECT COALESCE((SELECT lower(hex(evaluation)) || ':' || lower(hex(realization))
       FROM hydra_queue_registration_identity WHERE singleton = 1

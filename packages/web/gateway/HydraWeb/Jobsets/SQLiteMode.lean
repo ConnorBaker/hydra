@@ -1,7 +1,7 @@
 module
 
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraSql.SQLite
+import HydraSql.Batch
 import HydraWorkerRecoverySQLite.ReservationScope
 
 /-! Bind the completion policy to the same SQLite registry that allocates its
@@ -40,22 +40,22 @@ private structure WorkerScope where
 
 private def bindPolicy (sqlite database : System.FilePath) (mode : Mode)
     (legacyWorker : Option ByteArray) (scope : Option WorkerScope) : IO String := do
-  let database ← Completion.SQLiteHistory.absoluteDatabasePath database
+  let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let code := mode.code
-  let binding := Completion.Sql.encodeBlob mode.binding
+  let binding := Sql.encodeBlob mode.binding
   let canInitialize := if legacyWorker.isNone then "true" else "false"
   let reservedHistory := scope.elim "" fun scope => s!"OR EXISTS (SELECT 1 FROM {scope.grantTable})"
   let ready := s!"singleton = 1 AND mode = '{code}' AND binding = X'{binding}'"
   let migration := legacyWorker.elim "" fun previous => s!"
     UPDATE hydra_web_completion_mode SET binding = X'{binding}'
-    WHERE singleton = 1 AND mode = 'shared' AND binding = X'{Completion.Sql.encodeBlob previous}';"
+    WHERE singleton = 1 AND mode = 'shared' AND binding = X'{Sql.encodeBlob previous}';"
   let activate := scope.elim "" fun scope => scope.schema ++ s!"
     INSERT INTO {scope.table}
     SELECT 1, randomblob(32) WHERE EXISTS (SELECT 1 FROM hydra_web_completion_mode WHERE {ready})
     ON CONFLICT DO NOTHING;"
   let verdict := scope.elim "'ready'" fun scope =>
     s!"(SELECT lower(hex(identity)) FROM {scope.table} WHERE singleton = 1)"
-  let status ← Completion.SQLiteHistory.query sqlite database s!"
+  let status ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS hydra_web_completion_mode (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

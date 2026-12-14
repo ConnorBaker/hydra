@@ -25,6 +25,9 @@ private def statusTables : Tables := ⟨"hydra_reserved", "hydra_worker", none, 
 private def evidenceTables : Tables := ⟨"hydra_reserved_evidenced", "hydra_evidenced_worker", none, none⟩
 private def namedTables : Tables := ⟨"hydra_resource_reserved", "hydra_resource_worker", none, none⟩
 
+-- Reopening the launch journal installs the guard for existing managed
+-- claims as well as new ones. A shared pool also serves direct and unused
+-- grants, for which there is no managed execution to drain.
 private def schema (tables : Tables) : String := s!"
   BEGIN IMMEDIATE;
   {if tables.pool == namedTables.pool then WarmSQLite.schema else ""}
@@ -52,6 +55,17 @@ private def schema (tables : Tables) : String := s!"
     FOREIGN KEY (request_id, generation, assignment)
       REFERENCES {tables.worker}_launches (request_id, generation, assignment)
   ) STRICT;
+  CREATE TRIGGER IF NOT EXISTS {tables.worker}_require_managed_settlement
+  BEFORE UPDATE OF slot_held ON {tables.pool}_grants
+  WHEN OLD.slot_held = 1 AND NEW.slot_held = 0 AND EXISTS (
+    SELECT 1 FROM {tables.worker}_executions AS e
+    LEFT JOIN {tables.worker}_launches AS l USING (request_id, generation, assignment)
+    WHERE (e.request_id, e.generation, e.assignment) = (OLD.request_id, OLD.generation, OLD.assignment)
+      AND (l.state IS NOT 'retired-claimed' OR e.quiet_evidence IS NULL)
+  )
+  BEGIN
+    SELECT RAISE(ABORT, 'managed slot settlement requires retirement and quiescence evidence');
+  END;
   INSERT INTO {tables.worker}_launch_authority (enabled)
   SELECT 1 WHERE NOT EXISTS (SELECT 1 FROM {tables.pool}_grants WHERE slot_held = 1)
   ON CONFLICT DO NOTHING;

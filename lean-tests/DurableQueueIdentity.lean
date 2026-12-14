@@ -1,3 +1,6 @@
+import HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.Pins
+import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.SQLiteGrantProposalJournal
 import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraCompletion.ReservedSQLite
@@ -71,7 +74,51 @@ private def Fixture.check (fixture : Fixture) : IO Unit := do
     | throw (IO.userError "the fixture did not retain the unbound preparation")
   expectRefusal (← fixture.run original oldProposals) "a used scheduler ledger has no bound registration authority"
 
+-- Start the unit scheduler on an empty, unpinned source. The first route
+-- read occurs after opening both histories and taking the empty inventory.
+-- Publish the first registration only then, as a headless writer can do.
+private def Fixture.runningUnit (fixture : Fixture) (activate : Bool) : IO Unit := do
+  let path := fun name => fixture.directory / s!"{activate}-{name}.sqlite"
+  let config : DurableQueue.Config := {
+    sqlite := some fixture.sqlite, registrations := path "source", ledger := path "unit"
+    pool := "unit", slots := 1, evaluationScopes := #["ci"], interval := some 10 }
+  let named := { config with ledger := path "named", slots := 0, resourceLimits := some #[⟨"jobs", 1⟩] }
+  discard <| DurableQueue.run named true
+  let pin ← DurableQueue.Pins.read named
+  let reads ← IO.mkRef 0
+  let routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := do
+    reads.modify (· + 1)
+    return fun _ => true
+  let runner ← IO.asTask (DurableQueue.run config false (routes := routes))
+  let awaitReads := fun (count : Nat) => do
+    for _ in [:1000] do
+      if (← reads.get) >= count then return ()
+      if ← IO.hasFinished runner then break
+      IO.sleep 10
+    throw (IO.userError "unit scheduler did not reach a later routing observation")
+  let key ← try
+    awaitReads 1
+    if activate then DurableQueue.SQLiteIdentity.pin fixture.sqlite config.registrations pin.scope
+    let key ← seed fixture.sqlite config.registrations "unit work"
+    -- Allow an in-flight empty inventory, selection, authorization and the
+    -- next planning read. No wall-clock delay stands in for those reads.
+    awaitReads ((← reads.get) + 4)
+    pure key
+  finally
+    IO.cancel runner
+    discard <| IO.ofExcept runner.get
+  let authority ← ReservedSQLite.openStore fixture.sqlite config.ledger config.pool 1
+  let journal ← SQLiteGrantProposalJournal.openJournal fixture.sqlite config.ledger config.pool
+  if activate then
+    expect (← authority.held).isEmpty "an already running unit scheduler ignored a new named pin"
+    let .unprepared ← journal.lookup key 1 | throw (IO.userError "prepared work across a named pin")
+  else
+    expect (← authority.dispatch key).isSome "an unpinned unit scheduler did not admit new work"
+
 def main (args : List String) : IO Unit := do
   let [scheduler, sqlite, directory] := args
     | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
-  Fixture.check ⟨scheduler, sqlite, directory⟩
+  let fixture : Fixture := ⟨scheduler, sqlite, directory⟩
+  fixture.check
+  fixture.runningUnit false
+  fixture.runningUnit true

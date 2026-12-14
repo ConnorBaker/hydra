@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraAdmission.LiveAdmission
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 
 /-! A dedicated queue retains either its unit or its named reservation
 authority. Its immutable registration evidence supplies the named demands.
@@ -46,7 +46,7 @@ public def Mode.bind (mode : Mode) (sqlite ledger : System.FilePath) : IO Unit :
   let otherTable := match mode with
     | .unit _ => (Mode.named #[]).requestsTable
     | .named _ => (Mode.unit 1).requestsTable
-  let status ← SQLiteHistory.query sqlite ledger s!"
+  let status ← Hydra.Sql.SQLite.query sqlite ledger s!"
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS hydra_queue_capacity_mode (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),

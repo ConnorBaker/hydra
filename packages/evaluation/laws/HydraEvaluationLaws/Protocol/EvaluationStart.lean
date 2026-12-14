@@ -248,14 +248,24 @@ public theorem trace_keeps_request {before after : Phase request} {events : List
 /-- When the exact begin is already recorded, a retry after a cut admits a
 historical reply. The premise concerns the binding, independent of the
 producer's execution or the cause of the earlier cut. -/
+public theorem replay_after_cut_with (journalBinding : Binding → Option ByteArray → Binding)
+    (profiles : Profile → Option Binding) (journal : Attempt → Option Binding)
+    (request : Request Profile Binding) {binding : Binding} (configured : profiles request.profile = some binding)
+    (permitted : request.permits binding)
+    (recorded : journal request.attempt = some (journalBinding binding request.operation)) :
+    (caller request (observesWith journalBinding profiles journal journal)).MTr .ready
+      [.submit request, .cut, .submit request, .response (.accepted .existing)] .existing :=
+  .stepL ⟨.request, rfl⟩ (.stepL ⟨.cut, rfl⟩ (.stepL ⟨.retry, rfl⟩
+    (.stepL ⟨.existing ⟨binding, configured, permitted, recorded, recorded⟩, rfl⟩ .refl)))
+
+/-- Unattributed replay uses the configured binding directly and ignores any token. -/
 public theorem replay_after_cut (profiles : Profile → Option Binding) (journal : Attempt → Option Binding)
     (request : Request Profile Binding) {binding : Binding} (configured : profiles request.profile = some binding)
     (permitted : request.permits binding)
     (recorded : journal request.attempt = some binding) :
     (caller request (observes profiles journal journal)).MTr .ready
       [.submit request, .cut, .submit request, .response (.accepted .existing)] .existing :=
-  .stepL ⟨.request, rfl⟩ (.stepL ⟨.cut, rfl⟩ (.stepL ⟨.retry, rfl⟩
-    (.stepL ⟨.existing ⟨binding, configured, permitted, recorded, recorded⟩, rfl⟩ .refl)))
+  replay_after_cut_with (fun value _ => value) profiles journal request configured permitted recorded
 
 /-- The caller and evaluator controlling one begin. -/
 public inductive Role where

@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.SQLite
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 
 /-! Durably verify bounded portions of a settled producer's journal. The
 reader serves immutable pages from the provisioned authority. The ledger
@@ -12,7 +12,7 @@ namespace Hydra.Controller.ShardAuthority.ReplayCheckpoint
 
 open Lean (ToJson)
 open Hydra.Evaluator.Journal (Attempt Reader Page)
-open Hydra.Completion.SQLiteHistory (absoluteDatabasePath query)
+open Hydra.Sql.SQLite (absoluteDatabasePath query)
 open SQLite (Parent Obligation Assignment Command Report blob decode)
 
 /-- Exact retention and interpretation of the original child. -/

@@ -5,7 +5,7 @@ public import HydraEvaluationShards.ShardAuthority.JournalBinding
 public import HydraEvaluationShards.ShardAuthority.ReplayCheckpoint
 public import HydraStoreApi.Evaluation
 public import HydraEvaluation.Remote
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 
 /-!
 # Parent evaluation closure
@@ -23,7 +23,7 @@ namespace Hydra.Controller.ShardAuthority.Sealing
 
 open Lean (FromJson ToJson)
 open SQLite (Assignment Command Entry Obligation Parent Report Snapshot blob decode)
-open Hydra.Completion.SQLiteHistory (absoluteDatabasePath query)
+open Hydra.Sql.SQLite (absoluteDatabasePath query)
 open Hydra.Evaluator.Journal (Reader)
 open JournalBinding (Identity)
 
@@ -232,7 +232,7 @@ public theorem Observation.lookup_absent_iff (observation : Observation)
   | none => simp [covers, receipt]
   | some value =>
     rcases value with ⟨parent, outcome⟩
-    cases outcome <;> simp [covers, receipt]
+    cases outcome <;> simp [covers, receipt, and_assoc]
 
 /-- An unmet request policy preserves uncertainty about any unreported name. -/
 public theorem Observation.lookup_unsatisfied_unknown (observation : Observation)

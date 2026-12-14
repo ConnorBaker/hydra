@@ -274,7 +274,9 @@ Unary `Start` names a configured profile, invocation and attempt. Worker configu
 First committed begin permits capture and admission. Exact repeats observe that binding. Only subsequent reads evidence reports and termination. See {bpref "evaluation-start-transport-refinement"}[start correspondence].
 :::
 
-:::theorem "legacy-start-trace" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, evaluation-start-exchange, start-operation-correlation") (lean := "Hydra.Evaluator.Profiles.Service.attributed, Hydra.Evaluator.Grpc.Start.Legacy.Submission.Codec, Hydra.Evaluator.Grpc.Start.Legacy.Delivered, Hydra.Evaluator.Grpc.Start.Legacy.attributed, Hydra.Evaluator.Grpc.Start.Legacy.Invocation.Faithful, Hydra.Evaluator.Grpc.Start.Legacy.faithful_of_managed, Hydra.Evaluator.Grpc.Start.Legacy.accepted, Hydra.Evaluator.Grpc.Start.Legacy.refused, Hydra.Evaluator.Grpc.Start.Legacy.retry")
+:::theorem "legacy-start-trace" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-start, evaluation-start-exchange, start-operation-correlation") (lean := "Hydra.Evaluator.Profiles.Service.attributed, Hydra.Evaluator.Grpc.Start.Legacy.Submission.Codec, Hydra.Evaluator.Grpc.Start.Legacy.Delivered, Hydra.Evaluator.Grpc.Start.Legacy.attributed, Hydra.Evaluator.Grpc.Start.Legacy.Invocation.Faithful, Hydra.Evaluator.Grpc.Start.Legacy.faithful_of_managed, Hydra.Evaluator.Grpc.Start.Legacy.accepted_input, Hydra.Evaluator.Grpc.Start.Legacy.accepted, Hydra.Evaluator.Grpc.Start.Legacy.refused, Hydra.Evaluator.Grpc.Start.Legacy.retry")
+A successful attributed call requires a nonempty profile binding and a 32-byte operation token.
+
 Assume protobuf round trips and exact handler correlation. Attributed admission identifies the original attempt, profile, binding and registration token. Both start modes check profile bytes. The projected exchange requires the journal begin rule, restricted for managed starts to the selected callback and input.
 
 Matched unknown profile yields projected refusal with unchanged service world and journal. Transport failure establishes only an attempted call. If it hid a successful begin, both calls obey the rule and the journal retains that decision, matched retry success implies replay. The asynchronous trace numbers the two calls locally as zero and one.
@@ -282,8 +284,8 @@ Matched unknown profile yields projected refusal with unchanged service world an
 
 Legacy replies omit the binding. Token, attempt and profile cannot identify a physical call. Failed precondition can mean profile mismatch or journal conflict. Failure can straddle commit. Delivery, callback attribution, call identity and order, authority and history continuity remain external.
 
-:::theorem "authority-start-trace" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, start-operation-correlation, grpc-evaluation-start") (lean := "Hydra.Evaluator.JournalAuthority.Wire.checked_value, Hydra.Evaluator.Grpc.Start.Authority.handle, Hydra.Evaluator.Grpc.Start.Authority.issued, Hydra.Evaluator.Grpc.Start.Authority.decoded, Hydra.Evaluator.Grpc.Start.Authority.Delivered, Hydra.Evaluator.Grpc.Start.Authority.attributed, Hydra.Evaluator.Grpc.Start.Authority.accepted, Hydra.Evaluator.Grpc.Start.Authority.retry")
-The `StartAtAuthority` decoder accepts only the canonical reply bytes for the journal identity, invocation, attempt, profile, binding, operation and returned admission. Suppose the request decodes as sent and the designated handler returned this call’s response body successfully. Then the handler’s authority matches and the worker applied that request with the reported result.
+:::theorem "authority-start-trace" (parent := "journal-evaluator-implementation") (uses := "legacy-start-trace, start-operation-correlation, grpc-evaluation-start") (lean := "Hydra.Evaluator.JournalAuthority.Wire.checked_value, Hydra.Evaluator.Grpc.Start.Authority.handle, Hydra.Evaluator.Grpc.Start.Authority.issued, Hydra.Evaluator.Grpc.Start.Authority.decoded, Hydra.Evaluator.Grpc.Start.Authority.Delivered, Hydra.Evaluator.Grpc.Start.Authority.attributed, Hydra.Evaluator.Grpc.Start.Authority.accepted_input, Hydra.Evaluator.Grpc.Start.Authority.accepted, Hydra.Evaluator.Grpc.Start.Authority.retry")
+A successful `StartAtAuthority` call passes the same request validation as Prelaunch, including a 32-byte operation token and a profile key matching the one embedded in the binding. The decoder accepts only the canonical reply bytes for the journal identity, invocation, attempt, profile, binding, operation and returned admission. Suppose the request decodes as sent and the designated handler returned this call’s response body successfully. Then the handler’s authority matches and the worker applied that request with the reported result.
 
 If the worker follows the journal begin rule, the admission yields the projected exchange. Now suppose a transport error hides a successful handler call. Retry the identical request at the same authority, possibly through another endpoint. If both calls follow the rule, the journal preserves the first decision and the retry response is paired as above, a successful retry reports `existing`. The trace confirms only the retry.
 :::
@@ -332,8 +334,8 @@ Only a bound, token-bearing Start with fresh begin permits staging. Before launc
 Upgrade endpoints and helpers first because older Iets adapters can ignore the artifact. Trust cache dependencies, evaluate through the receiving daemon, maintain readability and supply other inputs. Revision resolution and discovery coverage remain separate.
 :::
 
-:::theorem "attributed-evaluation-binding-injective" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.Profiles.journalBinding_attributed_eq")
-Equal attributed bindings imply equal valid operation tokens and equal profile bytes. Distinct tokens separate otherwise identical attempts and profiles.
+:::theorem "attributed-evaluation-binding-injective" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-operation-attribution") (lean := "Hydra.Evaluator.Profiles.journalBinding_attributed_eq, Hydra.Evaluator.Grpc.Start.Legacy.Submission.source_ne_of_operation_ne")
+For two 32-byte operation tokens, equal attributed bindings imply equal tokens and equal profile bytes. Different valid tokens yield different journal sources even when the profile bytes also change.
 :::
 
 :::theorem "qualified-start-profile-refusal" (parent := "journal-evaluator-implementation") (uses := "evaluation-start-refusal, protected-evaluator-rpcs") (lean := "Hydra.Evaluator.Grpc.Start.Authority.StatusDelivered, Hydra.Evaluator.Grpc.Start.Authority.missing, Hydra.Evaluator.Grpc.Start.Authority.attributed, Hydra.Evaluator.Grpc.Start.Authority.refused")
@@ -629,7 +631,7 @@ Static partitions reuse durable triggers and realization registration. Retain pl
 :::
 
 :::definition "web-shard-listener-reattachment" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-journal-route-binding") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan.resolve, Hydra.Web.Jobsets.ShardConfig.Plan.resolve_preserves_producer, Hydra.Web.Jobsets.Sharded.coordinate")
-Resolve readers by retained authority, profile and artifact origin with current parallelism. Only the original address can submit a fresh Start for that run. Elsewhere require exact existing attempt and source, plus original grant under shared admission. Empty or mismatched journals leave attempts pending.
+Resolve readers by retained authority, profile and artifact origin with current parallelism. Only the original address can submit a fresh Start for that run. At a new address the gateway reads from ordinal zero with a one-report limit. A valid page for the retained attempt and source lets the gateway report `existing` locally without sending Start. Shared admission also requires the original grant. A matching page can contain no reports. A missing attempt or mismatched source leaves the run pending.
 
 Existing encodings keep address and parallelism. New triggers record current routes. Reattachment assumes journal continuity. Moving unstarted work, replacing authority and fencing obsolete launch routes require coordination.
 :::

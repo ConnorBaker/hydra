@@ -17,6 +17,7 @@ import HydraQueueLaws.ReportMaterialization.Streaming.Replay
 import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
+import HydraQueueLaws.BuildIngress
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
@@ -121,6 +122,9 @@ tag := "protocol-guide"
 * * {ref "jobset-gateway-protocol"}[Run history]
   * {bpref "jobset-history-follow-up"}[Follow a handle] to a {bpref "jobset-gateway-run-lookup"}[checked reply]
   * {bpref "jobset-gateway-transport-refinement"}[Preserve the handle and original selections]
+* * {ref "build-ingress-protocol"}[Build ingress]
+  * {bpref "build-ingress-retry"}[Retry either call] and {bpref "build-ingress-receipt-recovery"}[recover the saved submission]
+  * {bpref "build-ingress-transport-refinement"}[Read the retained registration]
 * * {bpref "early-dispatch-trace"}[Discovery]
   * Projected endpoints permit dispatch before seal
   * {bpref "discovery-session-refinement"}[Membership and authority]
@@ -288,8 +292,8 @@ For a command and observation satisfying the supplied relation, the projected CS
 
 The result type permits a durable replay for an anonymous trigger. The {bpref "jobset-gateway-endpoint"}[handler] checks the decoded command before returning a result.
 
-:::theorem "jobset-gateway-checked-reply" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.ServiceReply, Hydra.Protocol.JobsetGateway.checkReply, Hydra.Protocol.JobsetGateway.checkedRead, Hydra.Protocol.JobsetGateway.checkedRead_observed_iff, Hydra.Protocol.JobsetGateway.checkedHistory, Hydra.Protocol.JobsetGateway.checkedRun, Hydra.Protocol.JobsetGateway.checkedTrigger, Hydra.Protocol.JobsetGateway.checkedTrigger_registered_iff, Hydra.Protocol.JobsetGateway.checkedRestart, Hydra.Protocol.JobsetGateway.admissible, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Protocol.JobsetGateway.cut_excludes_checked_reply")
-A present detail or history passes exactly when the project and jobset match. A present run must also match the requested nonblank epoch and run number. Present details and runs carry the responding service’s log capability. The checker preserves a registered run and replay flag iff the trigger identity is nonempty after trimming ASCII whitespace. Mismatch yields unavailability. Explicit absence stays absent.
+:::theorem "jobset-gateway-checked-reply" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-replies, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.ServiceReply, Hydra.Protocol.JobsetGateway.DetailCapabilities, Hydra.Protocol.JobsetGateway.detailCapabilities, Hydra.Protocol.JobsetGateway.checkReply, Hydra.Protocol.JobsetGateway.checkedRead, Hydra.Protocol.JobsetGateway.checkedRead_observed_iff, Hydra.Protocol.JobsetGateway.checkedHistory, Hydra.Protocol.JobsetGateway.checkedRun, Hydra.Protocol.JobsetGateway.checkedTrigger, Hydra.Protocol.JobsetGateway.checkedTrigger_registered_iff, Hydra.Protocol.JobsetGateway.checkedRestart, Hydra.Protocol.JobsetGateway.admissible, Hydra.Protocol.JobsetGateway.checked_exchange, Hydra.Protocol.JobsetGateway.cut_excludes_checked_reply")
+A present detail or history passes exactly when the project and jobset match. A present run must also match the requested nonblank epoch and run number. Present jobset details advertise the mounted log and restart handlers. Run details advertise log support. Restart eligibility and authorization require evidence about the selected run. The checker preserves a registered run and replay flag iff the trigger identity is nonempty after trimming ASCII whitespace. Mismatch yields unavailability. Explicit absence stays absent.
 
 For a restart the checker also requires a valid parent and a distinct greater child handle. For every decoded command and service answer the projected endpoints can complete the checked exchange. A cut precludes later receipt in that local session.
 :::
@@ -303,7 +307,7 @@ The shared handler checks the service answer. On an exception it tries to report
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
 :::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
-*Open obligation.* Relate HTTP bytes to the {bpref "http-gateway-dispatch"}[handler exchange] and justify forced triggers. Preserve the log capability and complete diagnostic key. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
+*Open obligation.* Relate HTTP bytes to the {bpref "http-gateway-dispatch"}[handler exchange] and justify forced triggers. Preserve the advertised capabilities and complete diagnostic key. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
 :::
 
 ## Registering a trigger and retrying it
@@ -386,6 +390,27 @@ Retaining the old log and adding an invented row can satisfy the general promoti
 *Open obligation.* Relate the {bpref "native-registration-handler"}[handler], {bpref "native-registry-distinct"}[checked reads] and {bpref "native-registry-page"}[page projection] to one committed history per scope. Match each {bpref "native-registration-transfer"}[received registration] to its handler and each append to a preceding invocation and backend attempt despite reply loss. For {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order per owner across scopes. {bpref "registration-order-fork"}[Independent explanations] can disagree. Justify serialization, fencing, protection before launch and the applied prefix behind each routed read. Match each consumed response body to that read at the serving replica. Scopes may use different snapshots. Delayed replies, outages and oversized responses must yield no conflicting observation or false empty page.
 :::
 
+# Submitting and observing a build
+%%%
+tag := "build-ingress-protocol"
+%%%
+
+:::group "build-ingress-exchanges"
+Build ingress exchanges
+:::
+
+:::theorem "build-ingress-retry" (parent := "build-ingress-exchanges") (uses := "authority-call-exchange, selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.Session.Submission, Hydra.Controller.BuildIngress.Session.Query, Hydra.Controller.BuildIngress.Session.submitted, Hydra.Controller.BuildIngress.Session.observed, Hydra.Controller.BuildIngress.Session.Retried, Hydra.Controller.BuildIngress.Session.submit_retry, Hydra.Controller.BuildIngress.Session.observe_retry")
+Submit and Observe have independent request and reply sessions. After one interrupted attempt, the caller repeats the original request. Each accepted retry projects to the final request and reply exchange. Observe can start with just a submission identity. It checks the echoed query and, where a registered reply names a key, checks it against any supplied expected key. Absence describes the current read.
+:::
+
+:::theorem "build-ingress-receipt-recovery" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.Recovers, Hydra.Controller.BuildIngress.Session.retry_recovers_iff, Hydra.Controller.BuildIngress.Session.missing_path")
+After a cut, a registered observation recovers the saved receipt exactly when the echoed query and original scoped identity agree, the optional expected key agrees, and replaying the full saved build against the returned binding gives that key. A reply with the same identity and key can pass the Observe checks while dropping a requested output path. That reply cannot recover the original submission.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, selection-registration-interface") (tags := "open-obligation")
+*Open obligation.* Relate each decoded response to its invocation and each registered observation to one committed binding in the serving history. Account for attempt cuts, replica replacement, allocation and the scope that authorizes the registration. Delivery and eventual admission require separate evidence.
+:::
+
 # Discovery and early dispatch
 
 :::definition "early-dispatch-exchange" (parent := "protocols") (uses := "mech-syntax") (lean := "Hydra.Protocol.Discovery.admitBeforeFinish")
@@ -462,7 +487,7 @@ Start fixes the attempt, invocation and configured profile. Optional fields cons
 {session_fsm Hydra.Protocol.EvaluationStart.Phase Hydra.Protocol.EvaluationStart.Message "Evaluation start phases generated from the Lean message constructors"}
 
 :::theorem "evaluation-start-binding" (parent := "evaluation-start-protocol") (uses := "evaluation-start-session") (lean := "Hydra.Protocol.EvaluationStart.observesWith, Hydra.Protocol.EvaluationStart.recorded_journal_binding, Hydra.Protocol.EvaluationStart.expected_journal_binding_recorded, Hydra.Protocol.EvaluationStart.trace_keeps_request")
-A fresh begin binds an unused attempt to the configured profile and retained token. An existing reply observes that same prior binding. The expected binding, if supplied, constrains attribution. All submissions retain one request. Launch, progress and outcome need separate evidence.
+A fresh begin records the result of applying the journal’s binding function to the configured profile bytes and optional operation. An existing reply observes that same prior result. A supplied precondition fixes the profile bytes. All submissions retain one request. Distinguishing operations requires a binding function that separates their tokens. Launch, progress and outcome need separate evidence.
 :::
 
 :::theorem "evaluation-start-refusal" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding") (lean := "Hydra.Protocol.EvaluationStart.refusal_preserves_attempt, Hydra.Protocol.AsyncEvaluationStart.refusal_preserves_attempt")
@@ -475,8 +500,8 @@ Fix an accepted Start with an expected binding, including its attempt, operation
 A different binding under the same key rules out even an `existing` reply. The only confirmed reply is a binding mismatch that preserves the attempt’s entry. Unavailability leaves the effect unknown.
 :::
 
-:::theorem "evaluation-start-cut-replay" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding") (lean := "Hydra.Protocol.EvaluationStart.replay_after_cut")
-After a call and cut, exact retry can report `existing` when the profile still matches and the journal retains the attributed binding. The cut identifies no winning call.
+:::theorem "evaluation-start-cut-replay" (parent := "evaluation-start-protocol") (uses := "evaluation-start-binding") (lean := "Hydra.Protocol.EvaluationStart.replay_after_cut_with, Hydra.Protocol.EvaluationStart.replay_after_cut")
+After a call and cut, exact retry can report `existing` when the profile still matches and the journal retains the result of the same binding function. For an attributed retry this includes the operation token. The plain replay theorem uses the profile bytes alone and ignores any token. The cut identifies no winning call.
 
 In {bpref "detached-managed-evaluator-capture"}[managed capture] only a fresh committed begin authorizes the independent owner to launch. Deployment must serialize contenders on one protected attempt row, attribute appends to the winner and exclude relaunch on replay, even if the supervisor loses the reply.
 :::
@@ -502,7 +527,7 @@ Every phase admits a discard. An admission envelope marked `readPage` is one exa
 :::
 
 :::theorem "start-operation-correlation" (parent := "evaluation-start-protocol") (uses := "async-evaluation-start-projection, evaluation-start-binding") (lean := "Hydra.Protocol.AsyncEvaluationStart.wrong_operation_discards, Hydra.Protocol.AsyncEvaluationStart.confirmation_records_expected_binding")
-A wrong token alone prevents confirmation and permits discard. Authoritative evidence for a matching admission establishes the expected profile bound to the retained token.
+A wrong token alone prevents confirmation and permits discard. Authoritative evidence for a matching admission establishes the journal’s result for the expected profile and retained token. Recovering both from that result requires {bpref "attributed-evaluation-binding-injective"}[injectivity for valid tokens].
 :::
 
 {bpref "durable-evaluation-operation-attribution"}[Operation identity] must distinguish invocations sharing an attempt key. Allocation and encoding belong to the gateway adapter.

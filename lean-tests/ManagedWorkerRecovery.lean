@@ -48,6 +48,15 @@ private def seed (sqlite db : System.FilePath) : IO Unit := do
   discard <| openSQLite sqlite db
   discard <| grant store oldKey 1
 
+private def requireProtected {Decision Read : Type}
+    (store : ReservedStore UInt64 UInt64 String Decision Read) (handle : Held) : IO Unit := do
+  let .error cause ← (store.release handle.key handle.dispatch.assignment).toBaseIO
+    | throw (IO.userError "raw settlement bypassed managed launch closure")
+  require (cause.toString.contains "managed slot settlement requires retirement and quiescence evidence")
+    s!"unexpected settlement error {cause}"
+  require ((← store.held).contains (handle.key, handle.dispatch.assignment))
+    "rejected settlement still removed the managed hold"
+
 private def claim (sqlite db : System.FilePath) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite db "managed-recovery" 8
   let journal ← openSQLite sqlite db
@@ -58,12 +67,20 @@ private def claim (sqlite db : System.FilePath) : IO Unit := do
     "the managed identity did not commit with the claim"
   require (!(← managed.recordQuiet handle.key handle.dispatch (evidence execution)))
     "the journal accepted evidence before retiring the claimed permission"
+  requireProtected store handle
+  -- Leave a pre-upgrade journal with a live claim for the next process.
+  discard <| IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString,
+      "DROP TRIGGER hydra_worker_require_managed_settlement;"] }
 
 private def confirm (sqlite db : System.FilePath) : IO Unit := do
   let store ← ReservedSQLite.openStore sqlite db "managed-recovery" 8
   let journal ← openSQLite sqlite db
   let handle ← load store
   let some managed := journal.managed | throw (IO.userError "expected a managed journal")
+  requireProtected store handle
+  require ((← managed.unsettled scope).size == 1) "reopening lost the protected claim"
   let execution := identity handle
   require (decide ((← managed.claim handle.key handle.dispatch execution) = .alreadyClaimed))
     "the managed claim could be consumed twice"
@@ -90,6 +107,7 @@ private def confirm (sqlite db : System.FilePath) : IO Unit := do
   require ((← worker.confirmQuiescence handle) == some .active)
     "a receipt for a different physical occurrence confirmed quiescence"
   require (decide ((← worker.settle handle) = .busy)) "an ambiguous occurrence released its hold"
+  requireProtected store handle
   require ((← store.held).contains (handle.key, handle.dispatch.assignment))
     "the ambiguous claim lost its hold"
   witness.set (some (evidence execution))
@@ -285,12 +303,24 @@ private def separateLedgers (sqlite db : System.FilePath) : IO Unit := do
     | throw (IO.userError "could not resolve exact evidence fixture")
   require (← evidenceManaged.retireUnsettled matching.key matching.dispatch evidencedIdentity)
     "evidence journal did not retire its own finished dispatch"
+  requireProtected evidenced matching
   require (!(← managed.retireUnsettled handle.key handle.dispatch ordinaryIdentity))
     "ordinary journal saw the evidence ledger's resolution"
   require (← evidenceManaged.recordQuiet matching.key matching.dispatch (evidence evidencedIdentity))
     "evidenced quiescence was not retained"
   require (← evidenced.release matching.key matching.dispatch.assignment)
     "evidenced release failed"
+  require (!(← evidenced.release matching.key matching.dispatch.assignment))
+    "evidenced release replay freed capacity twice"
+  let unused ← grant evidenced ⟨2, 1⟩ 2
+  let .unused ← evidenceJournal.retire unused.key unused.dispatch
+    | throw (IO.userError "unused retirement failed")
+  require (← evidenced.release unused.key unused.dispatch.assignment) "unused release failed"
+  let direct ← grant evidenced ⟨3, 1⟩ 3
+  let .acquired ← evidenceJournal.claim direct.key direct.dispatch
+    | throw (IO.userError "direct claim failed")
+  -- This direct claimant did no physical work.
+  require (← evidenced.release direct.key direct.dispatch.assignment) "direct release failed"
   require ((← evidenceManaged.unsettled evidencedIdentity.boundary).isEmpty)
     "evidenced release stayed in the managed inventory"
   require ((← managed.unsettled ordinaryIdentity.boundary).size == 1)

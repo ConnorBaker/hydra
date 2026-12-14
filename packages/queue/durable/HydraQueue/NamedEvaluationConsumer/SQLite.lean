@@ -4,7 +4,7 @@ public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueue.NamedEvaluationMaterialization
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.DurableQueue.SQLiteIdentity
@@ -112,7 +112,7 @@ private def openQueue (config : Config) : IO (System.FilePath × ResourceReserva
     | throw (IO.userError "set HYDRA_SCHEDULER_SQLITE or configure an absolute SQLite executable")
   unless sqlite.isAbsolute && config.ledger.isAbsolute do
     throw (IO.userError "configure absolute SQLite executable and ledger paths")
-  let named ← SQLiteHistory.query sqlite config.ledger "
+  let named ← Hydra.Sql.SQLite.query sqlite config.ledger "
     SELECT EXISTS (SELECT 1 FROM hydra_queue_capacity_mode WHERE mode = 'named')
        AND EXISTS (SELECT 1 FROM hydra_queue_registration_binding WHERE singleton = 1);"
   unless named == "1" do
@@ -217,7 +217,7 @@ private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Ke
     | throw (IO.userError "replacement requires the original queue registrations path")
   unless registrations.isAbsolute do throw (IO.userError "expected an absolute registrations path")
   DurableQueue.SQLiteIdentity.bind sqlite registrations config.ledger true
-  let pinned ← SQLiteHistory.query sqlite registrations "SELECT EXISTS (SELECT 1 FROM hydra_queue_ledger_pin);"
+  let pinned ← Hydra.Sql.SQLite.query sqlite registrations "SELECT EXISTS (SELECT 1 FROM hydra_queue_ledger_pin);"
   unless pinned == "0" do throw (IO.userError "cannot replace an evaluation in a pinned browser queue")
   if let some (_, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite registrations key.request then
     let some text := String.fromUTF8? run.binding

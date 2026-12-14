@@ -478,6 +478,10 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
   * Same evaluator. {bpref "grpc-evaluation-journal-page"}[`ReadPage` or `ReadPageAtAuthority`]. Large reports can use {bpref "grpc-evaluation-report-chunks"}[`ReadReportChunk` or `ReadReportChunkAtAuthority`].
 * * `hydra.worker.v1.RealizationWorker`
   * Queue `realizationWorkers` target `hydra-realization-worker`. `execute-realizations` calls {bpref "grpc-worker-control"}[`Control`] on an assigned dispatch. Actions are `BIND`, `START`, `OBSERVE`, `REVOKE`, `CONFIRM_QUIESCENCE`, `COMPLETE` and `SETTLE`.
+* * `hydra.activities.v1.WorkerActivities`
+  * Enable `recordActivities` on a direct named worker. With `remote.namedQueue.resultWorkers` and `remote.namedQueue.readActivities`, the gateway can call {bpref "worker-activity-read"}[`Read`] after a live result. {bpref "worker-activity-exchange"}[Attributing the list to the worker] requires faithful decoding and pairing the same request and reply bytes with its successful handler.
+* * `hydra.authority.v1.WorkerRoute`
+  * Set `enableRouteCheck` to `true` on the named worker’s control listener. `hydra-realization-worker --check-route FILE` calls {bpref "worker-route-response"}[`Check`]. Each retry needs a fresh challenge. A {bpref "worker-route-check-exchange"}[paired success] checks history, claimant and active scope at that read. It grants no launch permission.
 * * `hydra.authority.v1.NamedAuthority`
   * Direct worker `namedAuthority` targets `hydra-realization-worker --serve-named-authority` beside the ledger. {bpref "named-authority-receipt"}[`Invoke`] supports `VERIFY`, `PERMISSION`, `CURRENT`, {bpref "named-authority-served-claim"}[`CLAIM`], `RETIRE`, `RESOLVE` and `RELEASE`. Warm pools use `CLAIM_AT` to identify the worker instance.
 * * `hydra.footprint.v1.WorkerFootprint`

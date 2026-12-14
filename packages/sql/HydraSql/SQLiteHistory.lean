@@ -2,6 +2,8 @@ module
 
 public import HydraCompletionApi.Store
 public import HydraCompletionApi.Reserved
+public import HydraSql.SQLite
+import all HydraSql.SQLite
 import HydraSql.Sql
 
 /-! Shared request history operations for SQLite completion adapters. The
@@ -9,36 +11,11 @@ adapters supply their fixed table namespace. -/
 
 namespace Hydra.Completion.SQLiteHistory
 
-private def run (executable database : System.FilePath) (sql : String)
-    (create : Bool) (setup : String := "") (busyMs : Nat := 5000) : IO String := do
-  -- The SQLite 3.53.1 shell can continue within a single SQL argument
-  -- after a failed CHECK even with -bail. A separate argument or
-  -- complete input line terminates
-  -- before either payload transport when the transaction guard fails.
-  let pragmas := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
-  let options := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
-    "-cmd", s!".timeout {busyMs}"]
-  let options := if create then options else options.push "-ifexists"
-  let args := options ++ #["--", database.toString]
-  let header := pragmas ++ setup
-  if header.utf8ByteSize + sql.utf8ByteSize < 64 * 1024 then
-    let args := if setup.isEmpty then args.push (header ++ sql) else args ++ #[header, sql]
-    Sql.run executable args (rejectStderr := true)
-  else
-    Sql.runInput executable args (header ++ "\n" ++ sql) (rejectStderr := true)
-
-/-- Run one SQLite batch with the same connection settings for both input
-transports. Send large batches over standard input to fit OS argument limits. -/
-public def query (executable database : System.FilePath) (sql : String)
-    (create := false) : IO String :=
-  run executable database sql create
+-- Preserve the historical names for existing completion clients.
+export Hydra.Sql.SQLite (query absoluteDatabasePath initializeStore)
 
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
-
-public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath := do
-  if database.isAbsolute then return database
-  return (← IO.currentDir) / database
 
 private def validPrefix (name : String) : Bool :=
   !name.isEmpty && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '_')
@@ -61,7 +38,7 @@ private def guarded (domain identity : String) (executable database : System.Fil
     else
       let begin := if body.startsWith "SELECT" then "BEGIN;" else "BEGIN IMMEDIATE;"
       (begin, body ++ "\nCOMMIT;")
-  run executable database command false ("PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard) busyMs
+  Hydra.Sql.SQLite.run executable database command false ("PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard) busyMs
 
 /-- Bind a retained identity to a database path without provisioning it.
 Verification and guarded queries both require the matching lineage row. -/
@@ -105,15 +82,6 @@ lock wait. Zero disables busy retries. -/
 public def queryPinnedWhen (lineage : LedgerLineage) (executable database : System.FilePath)
     (busyMs : Nat) (condition sql : String) : IO String :=
   guarded lineage.domain lineage.identity executable database sql busyMs condition
-
-public def initializeStore (executable database : System.FilePath) (schema : String) :
-    IO System.FilePath := do
-  let database ← absoluteDatabasePath database
-  let journalMode ← query executable database ("PRAGMA journal_mode = DELETE;\n" ++ schema)
-    (create := true)
-  unless journalMode == "delete" do
-    throw (IO.userError "SQLite completion store requires DELETE journal mode")
-  return database
 
 public def readFromUsing (execute : String → IO String) (table : String) (key : Key) :
     IO Observation := do

@@ -53,6 +53,7 @@ public import HydraCompletion.SQLiteManagedRetention
 public import HydraDirect.Controller
 public import HydraAdmission.AdmissionLoop
 public import HydraRegistryLaws.DecisionRecovery
+public import HydraQueueLaws.BuildIngress
 public import HydraQueue.DurableQueue
 public import HydraQueueLaws.DurableQueue.EligibilityCheck
 public import HydraQueue.DurableQueue.Pins

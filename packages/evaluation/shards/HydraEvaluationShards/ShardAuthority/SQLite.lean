@@ -1,8 +1,8 @@
 module
 
 public import Lean.Data.Json
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraSql.SQLite
+import HydraSql.Batch
 import Init.Data.Array.QSort
 import Init.Data.List.Sort
 
@@ -22,8 +22,8 @@ certificate encodings. Coverage is an explicit observation of settlement.
 namespace Hydra.Controller.ShardAuthority.SQLite
 
 open Lean
-open Hydra.Completion.SQLiteHistory (query initializeStore)
-open Hydra.Completion.Sql (encodeBlob)
+open Hydra.Sql.SQLite (query initializeStore)
+open Hydra.Sql (encodeBlob)
 
 /-- Stable identity and caller-defined scope that an evaluator must account for. -/
 public structure Obligation where

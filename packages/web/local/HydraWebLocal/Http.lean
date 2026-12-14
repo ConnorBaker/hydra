@@ -215,8 +215,8 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
     let .observed answer ← dispatch service (.read project name) | unavailable
     match answer with
     | some jobset =>
-      let detail := withLogFlag jobset.2 (toJson jobset.1.val)
-      let detail := if service.restart.isSome then detail.setObjVal! "restartEnabled" (toJson true) else detail
+      let detail := withLogFlag jobset.2.logsEnabled (toJson jobset.1.val)
+      let detail := if jobset.2.restartEnabled then detail.setObjVal! "restartEnabled" (toJson true) else detail
       jsonResponse .ok (Json.mkObj [("jobset", detail)])
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
   | #["api", "v1", "jobsets", project, name, "runs"], .get =>

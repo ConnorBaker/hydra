@@ -19,7 +19,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ResourceReservedSQLite
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 import HydraAdmission.AdmissionReport
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraAdmission.EvaluationEnrollment
@@ -340,7 +340,7 @@ private def logRetiring (sweep : RetiringAdmission.Sweep) (compact : Bool) : IO 
   return failed
 
 private def requireOrdinary (sqlite ledger : System.FilePath) : IO Unit := do
-  let enabled ← Hydra.Completion.SQLiteHistory.query sqlite ledger
+  let enabled ← Hydra.Sql.SQLite.query sqlite ledger
     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_reserved_retirements');"
   unless enabled == "0" do
     throw (IO.userError "this ledger requires retirement-aware admission; configure withdrawals (possibly [])")
@@ -554,7 +554,9 @@ public def run (config : Config) (once : Bool)
     unless ← enrolled call do return none
     if let some policy := config.realizationEligibility then
       unless ← policy.allows firstRealization call do return none
-    if ledgerIdentity.isSome then SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
+    -- A named ledger can pin an empty source after this scheduler opens.
+    -- Once the enrollment exists, no new pin can be installed.
+    SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
     some <$> submit
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop

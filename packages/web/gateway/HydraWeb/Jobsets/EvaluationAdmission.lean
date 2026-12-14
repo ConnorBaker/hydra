@@ -1,7 +1,7 @@
 import HydraCompletion.Postgres
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedPostgres
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 import HydraSql.Sql
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.Quiescence
@@ -56,7 +56,7 @@ private def quota (config : Config) (authorities : Array String) (managedExecuti
 
 private def bind (sqlite database : System.FilePath) (binding : String) : IO Unit := do
   let encoded := Sql.encodeBlob binding.toUTF8
-  let result ← SQLiteHistory.query sqlite database s!"
+  let result ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TABLE IF NOT EXISTS hydra_web_evaluator_pool (
       singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
@@ -79,7 +79,7 @@ can remain in direct mode. Enabling a pool requires an unused registry. -/
 def openSQLite (sqlite database : System.FilePath) (configured : Option (Config × Array String))
     (managedExecution : Bool := false) :
     IO (Option Pool) := do
-  let database ← SQLiteHistory.absoluteDatabasePath database
+  let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let some (config, authorities) := configured | do
     bind sqlite database ""
     return none

@@ -1,8 +1,8 @@
 module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
-public import HydraSql.SQLiteHistory
-public import HydraSql.Sql
+public import HydraSql.SQLite
+public import HydraSql.Batch
 import HydraFoundation.EST
 import all HydraQueue.NamedEvaluationMaterialization.SQLite
 import all Init.System.ST
@@ -51,14 +51,14 @@ public def priorQuery (grant : RecordedGrant) (rows : SQLite.Rows) : String :=
 @[expose] public def Cell (line : String) (row : Row) : Prop :=
   line.isEmpty = false ∧ ∃ ordinal report bytes,
     line.splitOn ":" = [ordinal, report] ∧ ordinal.toNat? = some row.ordinal ∧
-    Sql.decodeBlob report = some bytes ∧ IetsJournal.decodeReport bytes = .ok row.report
+    Hydra.Sql.decodeBlob report = some bytes ∧ IetsJournal.decodeReport bytes = .ok row.report
 
 private def fetch (line : String) (answers : SQLite.Rows) : IO (ForInStep SQLite.Rows) := do
   if line.isEmpty then return .yield answers
   let invalid := IO.userError "invalid retained report row"
   let [ordinal, report] := line.splitOn ":" | throw invalid
   let some ordinal := ordinal.toNat? | throw invalid
-  let some bytes := Sql.decodeBlob report | throw invalid
+  let some bytes := Hydra.Sql.decodeBlob report | throw invalid
   pure (.yield (answers.push ⟨ordinal, ← IO.ofExcept (IetsJournal.decodeReport bytes)⟩))
 
 private theorem lines_exact {lines : List String} {start prior : SQLite.Rows}
@@ -105,7 +105,7 @@ public theorem Opened.prior {rows prior : SQLite.Rows}
     (opened : Opened sqlite ledger journal)
     (read : journal.prior grant rows s = .ok prior t)
     (nonempty : rows.isEmpty = false) :
-    ∃ result u, SQLiteHistory.query sqlite ledger (priorQuery grant rows) false s = .ok result u ∧
+    ∃ result u, Hydra.Sql.SQLite.query sqlite ledger (priorQuery grant rows) false s = .ok result u ∧
       ∀ row, row ∈ prior ↔ ∃ line ∈ result.splitOn "\n", Cell line row := by
   obtain ⟨maximum, policy, a, b, handle⟩ := opened
   unfold SQLite.openJournal at handle
@@ -128,7 +128,7 @@ matching rows of the requested names. Repetition, missing blank cells and order 
 are immaterial. -/
 @[expose] public def Lookup (sqlite ledger : System.FilePath) (grant : RecordedGrant)
     (prefixRows : List Row) (next : Nat) (rows : SQLite.Rows) (s : Token) : Prop :=
-  rows.isEmpty = false → ∀ result t, SQLiteHistory.query sqlite ledger (priorQuery grant rows) false s = .ok result t →
+  rows.isEmpty = false → ∀ result t, Hydra.Sql.SQLite.query sqlite ledger (priorQuery grant rows) false s = .ok result t →
     ∃ suffix : List Row, (∀ row ∈ suffix, next ≤ row.ordinal) ∧
       ∀ row, (∃ line ∈ result.splitOn "\n", Cell line row) ↔
         ∃ request ∈ rows.toList,

@@ -62,15 +62,38 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
   let key : Hydra.Jobset.LogKey := ⟨"fixture", "publication", "71", 9, ⟨["a.b"], "out"⟩, none⟩
   let step := { key with step := some ⟨0, "/step.drv"⟩ }
   let log : Hydra.Jobset.BuildLog := ⟨step, "/step.drv", "", false, "fixture"⟩
-  -- Both readers miss, but the same detail reveals which service offers lookup.
-  for enabled in [false, true] do
-    let reader := if enabled then some (fun _ => pure none) else service.logReader
-    let gateway := { service with logReader := reader }
-    let .observed none ← Hydra.Web.Http.dispatch gateway (.log key)
-      | throw (IO.userError "missing log treated as evidence")
-    let .observed (some (_, flag)) ← Hydra.Web.Http.dispatch gateway (.read key.project key.name)
-      | throw (IO.userError "missing detail")
-    unless flag == enabled do throw (IO.userError "dropped log capability")
+  let requestAt := fun (port : UInt16) (path : String) (status : Nat) (expected : Json)
+      (args : Array String) => do
+    let raw ← IO.Process.run {
+      cmd := curl.toString
+      args := #["--disable", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
+        "--write-out", "%{http_code}", s!"http://127.0.0.1:{port}/api/v1/{path}"] ++ args }
+    let actual ← IO.ofExcept (Json.parse (raw.dropEnd 3).toString)
+    unless raw.endsWith (toString status) && actual == expected do
+      throw (IO.userError s!"unexpected gateway response for {path} (expected {status}): {raw}")
+  -- A mounted handler can still return no log or decline every restart.
+  -- Check the advertised capabilities on a jobset with no latest run.
+  for logs in [false, true] do
+    for restarts in [false, true] do
+      let gateway := { service with
+        logReader := if logs then some (fun _ => pure none) else none
+        restart := if restarts then some (fun _ _ _ _ => pure .conflict) else none }
+      let .observed none ← Hydra.Web.Http.dispatch gateway (.log key)
+        | throw (IO.userError "missing log treated as evidence")
+      let .observed (some (_, flags)) ← Hydra.Web.Http.dispatch gateway (.read key.project key.name)
+        | throw (IO.userError "missing detail")
+      unless flags.logsEnabled == logs && flags.restartEnabled == restarts do
+        throw (IO.userError "incorrect jobset capabilities")
+      Hydra.Web.Http.withServer gateway 0 fun server => do
+        let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
+        let request := requestAt address.port
+        let row := if logs then (toJson detail).setObjVal! "logsEnabled" true else toJson detail
+        let row := if restarts then row.setObjVal! "restartEnabled" true else row
+        request "jobsets/fixture/publication" 200 (Json.mkObj [("jobset", row)]) #[]
+        request "jobsets/fixture/publication/restart" 409
+          (Json.mkObj [("error", toJson "restart conflicts with the retained request or available placements"),
+            ("code", toJson "trigger_conflict")])
+          #["--json", r#"{"triggerId":"retry","force":false,"epoch":"71","runId":9}"#]
   let service := { service with
     logReader := some fun request => pure (if request.step.isSome then some log else none)
     jobPage := fun _ _ _ cursor limit => do
@@ -102,14 +125,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       throw (IO.userError "private catalog diagnostic") }
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
-    let request := fun (path : String) (status : Nat) (expected : Json) (args : Array String) => do
-      let raw ← IO.Process.run {
-        cmd := curl.toString
-        args := #["--disable", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
-          "--write-out", "%{http_code}", s!"http://127.0.0.1:{address.port}/api/v1/{path}"] ++ args }
-      let actual ← IO.ofExcept (Json.parse (raw.dropEnd 3).toString)
-      unless raw.endsWith (toString status) && actual == expected do
-        throw (IO.userError s!"unexpected gateway response for {path} (expected {status}): {raw}")
+    let request := requestAt address.port
     let failure := Json.mkObj [("error", toJson "gateway request failed")]
     for path in ["operations", "steps"] do
       request path 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]

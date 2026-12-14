@@ -166,6 +166,24 @@ def Submission.logical (q : Submission) : EvaluationStart.Request String ByteArr
 /-- The journal binds the configured bytes together with the registration token. -/
 def Submission.source (q : Submission) := Profiles.journalBinding q.binding (some q.operation)
 
+/-- A checked legacy admission requires a nonempty precondition and a valid token
+even before attributing the reply to a server invocation. -/
+theorem accepted_input {q : Submission} {endpoint : Endpoint} {s t : Token} {answer : Admission}
+    (run : startAttributedOn endpoint q.request q.binding q.operation s = .ok (.ok answer) t) :
+    q.binding.isEmpty = false ∧ Profiles.validOperation q.operation := by
+  unfold startAttributedOn at run
+  split at run
+  case isFalse => cases run
+  rename_i valid
+  simpa using valid
+
+/-- No attributed replay can reuse a source under a different valid token,
+even if the second submission changes the profile bytes as well. -/
+theorem Submission.source_ne_of_operation_ne {first next : Submission}
+    (one : Profiles.validOperation first.operation) (two : Profiles.validOperation next.operation)
+    (different : first.operation ≠ next.operation) : first.source ≠ next.source :=
+  fun same => different (Profiles.journalBinding_attributed_eq one two same).2
+
 /-- The first decision at the requested attempt, if any. -/
 abbrev Entry := Option (Winner ByteArray ByteArray)
 
@@ -337,6 +355,29 @@ def identity (q : Submission) : Prelaunch.Request :=
 
 variable {id server : Id} {q : Submission} {i : Invocation} {bytes : ByteArray}
   {receipt : Receipt id Admission} {s t : Token} {endpoint : Endpoint}
+
+/-- A checked qualified admission passed the client validation shared with
+Prelaunch, including the token width and the profile key in the binding. -/
+theorem accepted_input
+    (run : startAtAuthorityOn endpoint id q.request q.binding q.operation s = .ok (.ok receipt) t) :
+    (identity q).validate = .ok () ∧ Profiles.validOperation q.operation := by
+  change ((if _ then _ else _) : IO (Except Error (Receipt id Admission))) s = _ at run
+  split at run
+  case isTrue => cases run
+  split at run
+  case h_1 => cases run
+  rename_i valid
+  have checked : (identity q).validate = .ok () := by
+    cases eq : (identity q).validate with
+    | ok => rfl
+    | error cause => exact (valid cause eq).elim
+  refine ⟨checked, ?_⟩
+  unfold Prelaunch.Request.validate at checked
+  split at checked
+  · rename_i fields
+    simp only [Bool.and_eq_true] at fields
+    exact fields.1.2
+  · contradiction
 
 /-- Invert the actual registered callback. The request decoder assumption
 concerns only this submission. The server identity is an output. -/

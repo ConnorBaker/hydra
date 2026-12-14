@@ -20,7 +20,7 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 public theorem handle_outcome (service : Service) (report : IO.Error → IO Unit)
     (c : Command) (s : Token) :
     handle service report c s = match invoke service c s with
-      | .ok raw t => .ok (checkReply service.logsEnabled c raw) t
+      | .ok raw t => .ok (checkReply (detailCapabilities service) c raw) t
       | .error cause t => .ok .unavailable ((report cause).toBaseIO t).state := by
   have applyBase {α β} (x : BaseIO α) (f : α → IO β) :
       (x.toIO >>= f) s = f (x s).val (x s).state := rfl

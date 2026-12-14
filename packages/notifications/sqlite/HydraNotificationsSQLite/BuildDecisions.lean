@@ -2,7 +2,7 @@ module
 
 public import HydraNotifications.Notifications.BuildDecisions
 public import HydraNotificationsSQLite.SQLite
-import HydraSql.SQLiteHistory
+import HydraSql.SQLite
 
 /-! Persist the publisher namespace and ordered subscriber roster in
 the source registry. Sender and inbox journals have separate histories. -/
@@ -40,7 +40,7 @@ public def Journal.resume (journal : Journal) (sqlite : System.FilePath) : IO SQ
 -- namespace belongs to the source registry, even when two publishers
 -- use the same sender file and allocate the same numeric request IDs.
 public def Config.bind (config : Config) (sqlite database : System.FilePath) : IO String := do
-  let mut paths := #[← Hydra.Completion.SQLiteHistory.absoluteDatabasePath database]
+  let mut paths := #[← Hydra.Sql.SQLite.absoluteDatabasePath database]
   let mut identities := #[]
   for journal in #[config.sender] ++ config.subscribers.map (·.inbox) do
     unless journal.database.isAbsolute && !paths.contains journal.database &&
@@ -55,7 +55,7 @@ public def Config.bind (config : Config) (sqlite database : System.FilePath) : I
     throw (IO.userError "notifications require a nonempty roster of distinct named subscribers")
   let routes := config.subscribers.map fun r => (r.subscriber, r.inbox.identity)
   let binding := Hydra.Sql.encodeBlob (toJson (config.sender.identity, routes)).compress.toUTF8
-  let history ← Hydra.Completion.SQLiteHistory.query sqlite database s!"
+  let history ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
       SELECT 1 FROM sqlite_schema WHERE name COLLATE NOCASE = 'hydra_web_notifications') AS fresh;

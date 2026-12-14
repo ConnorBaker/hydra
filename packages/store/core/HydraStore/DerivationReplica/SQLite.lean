@@ -2,8 +2,8 @@ module
 
 public import HydraStore.DerivationReplica
 import all HydraStore.DerivationReplica
-import HydraSql.SQLiteHistory
-import HydraSql.Sql
+import HydraSql.SQLite
+import HydraSql.Batch
 import Lean.Data.Json.Parser
 
 /-! A protected authority for the exact derivation closure accepted before
@@ -12,7 +12,7 @@ report and protects the SQLite file from replacement and out-of-band writes. -/
 
 namespace Hydra.Store.DerivationReplica.SQLite
 
-open Lean Hydra.Evaluator Hydra.Completion PublicationEvidence
+open Lean Hydra.Evaluator PublicationEvidence
 
 private def blob (bytes : ByteArray) : String :=
   "X'" ++ Sql.encodeBlob bytes ++ "'"
@@ -41,7 +41,7 @@ public structure Registry where
   private origin : Endpoint
 
 private def Registry.query (registry : Registry) (sql : String) (create := false) : IO String :=
-  SQLiteHistory.query registry.sqlite registry.database sql create
+  Hydra.Sql.SQLite.query registry.sqlite registry.database sql create
 
 /-- Check the provisioned origin binding. Initialize a new registry only
 when the provisioning caller requests it. Recovery requires the existing
@@ -51,7 +51,7 @@ public def openRegistry (sqlite database : System.FilePath) (origin : Endpoint)
   unless sqlite.isAbsolute && origin.scope.storeDir.isAbsolute &&
       !origin.scope.destination.isEmpty && !origin.client.store.isEmpty do
     throw (IO.userError "a replica registry requires an explicit SQLite tool and provisioned origin")
-  let database ← SQLiteHistory.absoluteDatabasePath database
+  let database ← Hydra.Sql.SQLite.absoluteDatabasePath database
   let registry : Registry := ⟨sqlite, database, origin⟩
   let binding := jsonBlob #[origin.scope.destination, origin.scope.storeDir.toString, origin.client.store]
   let check := s!"

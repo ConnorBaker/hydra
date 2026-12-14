@@ -21,7 +21,8 @@ theorem endpoint_iff (service : Service) (s : Token) (c : Command) (old sent rec
     (∃ final, (endpointLts (dispatched service s)).MTr (initial c old)
       [.com .caller .gateway sent, .com .gateway .caller received] final) ↔
       sent = .command c ∧
-        ((∃ raw t, operation service c s = .ok raw t ∧ received = .result c (checkReply service.logsEnabled c raw)) ∨
+        ((∃ raw t, operation service c s = .ok raw t ∧
+            received = .result c (checkReply (detailCapabilities service) c raw)) ∨
          (∃ cause u, operation service c s = .error cause u ∧ received = .result c .unavailable)) := by
   constructor
   · rintro ⟨final, trace⟩
@@ -119,8 +120,8 @@ theorem reuse_is_not_replay {service : Service} {s t : Token} {p n k : String} {
     let localReply : Result c := .observed (.accepted id true)
     let replay : Result c := .observed (.registered id true)
     let traces := callerTraces (dispatched service s) c
-    checkReply service.logsEnabled c (.accepted id true) = localReply ∧
-      checkReply service.logsEnabled c (.registered id true) = replay ∧
+    checkReply (detailCapabilities service) c (.accepted id true) = localReply ∧
+      checkReply (detailCapabilities service) c (.registered id true) = replay ∧
       [.request, .response replay] ∈ traces ∧
       [.request, .cut] ∈ traces ∧
       [.request, .response localReply] ∉ traces := by
@@ -363,6 +364,22 @@ theorem log_exchange_iff (service : Service) (s : Token) (old : Value)
             have other : item ≠ log.val := by rintro rfl; exact good log.property
             simp [result, checkReply, good, other]
 
+/-- Changing either advertised capability distinguishes a present jobset read. -/
+private theorem capabilities_visible {service other : Service} {s t : Token} (u : Token)
+    {p n : String} (detail : { d : Jobset.Detail // d.project = p ∧ d.name = n })
+    (read : service.read p n s = .ok (some detail.val) t)
+    (changed : detailCapabilities service ≠ detailCapabilities other) :
+    ¬ callerTraces (dispatched service s) (.read p n) ⊆
+      callerTraces (dispatched other u) (.read p n) := by
+  let answer : Result (.read p n) := .observed (some (detail, detailCapabilities service))
+  have seen : dispatched service s (.read p n) answer :=
+    ⟨t, (detail_iff (detail, detailCapabilities service)).mpr ⟨read, rfl⟩⟩
+  intro compatible
+  have possible : [.request, .response answer] ∈ callerTraces (dispatched service s) (.read p n) :=
+    ⟨⟨_, response_trace _⟩, by simpa using seen⟩
+  obtain ⟨_, done⟩ := (compatible possible).2 answer (by simp)
+  exact changed ((detail_iff (detail, detailCapabilities service)).mp done).2
+
 /-- Changing log support is visible on a present jobset even when both
 gateways answer every log request with absence. -/
 theorem log_support_visible {service other : Service} {s t : Token} (u : Token)
@@ -371,14 +388,19 @@ theorem log_support_visible {service other : Service} {s t : Token} (u : Token)
     (changed : service.logsEnabled ≠ other.logsEnabled) :
     ¬ callerTraces (dispatched service s) (.read p n) ⊆
       callerTraces (dispatched other u) (.read p n) := by
-  let answer : Result (.read p n) := .observed (some (detail, service.logsEnabled))
-  have seen : dispatched service s (.read p n) answer :=
-    ⟨t, (detail_iff (detail, service.logsEnabled)).mpr ⟨read, rfl⟩⟩
-  intro compatible
-  have possible : [.request, .response answer] ∈ callerTraces (dispatched service s) (.read p n) :=
-    ⟨⟨_, response_trace _⟩, by simpa using seen⟩
-  obtain ⟨_, done⟩ := (compatible possible).2 answer (by simp)
-  exact changed ((detail_iff (detail, service.logsEnabled)).mp done).2
+  exact capabilities_visible (other := other) u detail read fun same =>
+    changed (congrArg DetailCapabilities.logsEnabled same)
+
+/-- A present jobset distinguishes a mounted restart handler from no handler,
+even if every restart request returns a conflict on both services. -/
+theorem restart_support_visible {service other : Service} {s t : Token} (u : Token)
+    {p n : String} (detail : { d : Jobset.Detail // d.project = p ∧ d.name = n })
+    (read : service.read p n s = .ok (some detail.val) t)
+    (changed : service.restart.isSome ≠ other.restart.isSome) :
+    ¬ callerTraces (dispatched service s) (.read p n) ⊆
+      callerTraces (dispatched other u) (.read p n) := by
+  exact capabilities_visible (other := other) u detail read fun same =>
+    changed (congrArg DetailCapabilities.restartEnabled same)
 
 /-- Both projected roles can exchange a catalog result exactly when the
 selected reader returned that result and it matches the request. This

@@ -24,7 +24,7 @@ variable {service : Service} {c : Command} {s t : Token}
 A service exception yields unavailability even if reporting it fails. -/
 theorem dispatch_outcome (service : Service) (c : Command) (s : Token) :
     dispatch service c s = match operation service c s with
-      | .ok raw u => .ok (checkReply service.logsEnabled c raw) u
+      | .ok raw u => .ok (checkReply (detailCapabilities service) c raw) u
       | .error cause u =>
         .ok .unavailable ((reportFailure cause).toBaseIO u).state :=
   handle_outcome service reportFailure c s
@@ -40,7 +40,7 @@ theorem dispatch_exchange {answer : Result c} (old : Value)
   refine ⟨response_trace _, ?_⟩
   rw [dispatch_outcome] at done
   cases h : operation service c s with
-  | ok raw => rw [h] at done; cases done; exact checked_exchange service.logsEnabled c raw old
+  | ok raw => rw [h] at done; cases done; exact checked_exchange (detailCapabilities service) c raw old
   | error =>
     rw [h] at done
     cases done
@@ -48,11 +48,12 @@ theorem dispatch_exchange {answer : Result c} (old : Value)
     cases c <;> trivial
 
 /-- A present detail is precisely the one read with the requested names,
-without an intervening service call. The key proof travels with the value. -/
-theorem detail_iff {p n : String} (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n} × Bool) :
+paired with the serving gateway’s log and restart capabilities. -/
+theorem detail_iff {p n : String}
+    (detail : {d : Hydra.Jobset.Detail // d.project = p ∧ d.name = n} × DetailCapabilities) :
     dispatch service (.read p n) s = .ok (.observed (some detail)) t ↔
-      service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = service.logsEnabled := by
-  obtain ⟨detail, enabled⟩ := detail
+      service.read p n s = .ok (some detail.1.val) t ∧ detail.2 = detailCapabilities service := by
+  obtain ⟨detail, capabilities⟩ := detail
   rw [dispatch_outcome]
   simp only [operation, invoke]
   cases hx : service.read p n s with
@@ -103,7 +104,7 @@ theorem run_iff {p n epoch : String} {id : Nat} (answer : Reply (.run p n epoch 
     cases raw with
     | none => cases answer <;> simp [checkReply, checkedRun]
     | some d =>
-      simp only [checkReply, checkedRun]
+      simp only [checkReply, checkedRun, detailCapabilities]
       split
       · obtain _ | ⟨a, enabled⟩ := answer <;> simp [Subtype.ext_iff]; grind
       · cases answer with

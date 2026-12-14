@@ -41,16 +41,29 @@ public def catalogMatches (query : CatalogQuery) (answer : CatalogResult) : Bool
     | .expired => query.before.isSome
     | .page page => page.valid query
 
+/-- Operations advertised on a present jobset. An installed handler establishes
+neither authorization nor eligibility for a particular request. -/
+public structure DetailCapabilities where
+  /-- A log lookup handler is installed. A particular log can still be absent. -/
+  logsEnabled : Bool
+  /-- A restart handler is installed. It may decline a fresh request. -/
+  restartEnabled : Bool
+
+/-- Report the handlers mounted on this service, independently of jobset settings. -/
+public def detailCapabilities (service : Service) : DetailCapabilities :=
+  ⟨service.logsEnabled, service.restart.isSome⟩
+
 /-- The result type of a successful observation. An absent detail applies to
-the requested key. Any present detail identifies that exact key. Present jobset and run
-details also advertise whether the gateway provides log lookup. -/
+the requested key. Any present detail identifies that exact key. A present jobset
+advertises log and restart support. A present run advertises log support. -/
 public abbrev Reply : Command → Type
   | .list => Array Summary
   | .operations => Operations
   | .steps => Array StepSummary
   | .catalog query => { r : CatalogResult // catalogMatches query r }
   | .log key => Option { log : BuildLog // logMatches key log }
-  | .read project name => Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × Bool)
+  | .read project name =>
+    Option ({ detail : Detail // detail.project = project ∧ detail.name = name } × DetailCapabilities)
   | .history p n => Option { h : History // h.project = p ∧ h.name = n }
   | .historyPage p n cursor limit => { r : HistoryResult // pageMatches p n cursor limit r }
   | .jobPage p n job cursor limit => { r : JobResult // jobPageMatches p n job cursor limit r }
@@ -68,11 +81,12 @@ public inductive Result (command : Command) where
 
 /-- Check a service read before exposing it. A wrong key is a service failure,
 distinct from a successful lookup of an absent key. -/
-public def checkedRead (enabled : Bool) (project name : String) (answer : Option Detail) : Result (.read project name) :=
+public def checkedRead (capabilities : DetailCapabilities) (project name : String)
+    (answer : Option Detail) : Result (.read project name) :=
   match answer with
   | none => .observed none
   | some detail =>
-    if h : detail.project = project ∧ detail.name = name then .observed (some (⟨detail, h⟩, enabled))
+    if h : detail.project = project ∧ detail.name = name then .observed (some (⟨detail, h⟩, capabilities))
     else .unavailable
 
 /-- A history is scoped by the two requested names. The service supplies
@@ -132,7 +146,8 @@ public def checkedRestart (project name token : String) (request : Restart)
   | other => .observed other
 
 /-- Interpret one service response at the original decoded command. -/
-public def checkReply (enabled : Bool) : (request : Command) → ServiceReply request → Result request
+public def checkReply (capabilities : DetailCapabilities) :
+    (request : Command) → ServiceReply request → Result request
   | .list, summaries => .observed summaries
   | .operations, status => .observed status
   | .steps, steps => .observed steps
@@ -141,13 +156,13 @@ public def checkReply (enabled : Bool) : (request : Command) → ServiceReply re
   | .log _, none => .observed none
   | .log key, some log =>
     if h : logMatches key log then .observed (some ⟨log, h⟩) else .unavailable
-  | .read project name, detail => checkedRead enabled project name detail
+  | .read project name, detail => checkedRead capabilities project name detail
   | .history p n, history => checkedHistory p n history
   | .historyPage p n cursor limit, raw =>
     if h : pageMatches p n cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .jobPage p n job cursor limit, raw =>
     if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
-  | .run p n epoch id, detail => checkedRun enabled p n epoch id detail
+  | .run p n epoch id, detail => checkedRun capabilities.logsEnabled p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
   | .restart p n token r, answer => checkedRestart p n token r answer
 
@@ -173,7 +188,7 @@ service exception leaves the response unavailable. -/
 public def handle (service : Service) (report : IO.Error → IO Unit) (c : Command) :
     IO (Result c) := do
   match ← (invoke service c).toBaseIO with
-  | .ok reply => return checkReply service.logsEnabled c reply
+  | .ok reply => return checkReply (detailCapabilities service) c reply
   | .error cause =>
     discard (report cause).toBaseIO
     return .unavailable
