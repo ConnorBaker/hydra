@@ -367,12 +367,7 @@
           lean = leanFor.${system};
           leanRuntime = lean.runtime;
           # Publish the native Lake targets separately from their deployment wrappers.
-          programs = removeAttrs leanRuntime.programs (
-            pkgs.lib.optionals (!pkgs.stdenv.hostPlatform.isLinux) [
-              "hydra-managed-build"
-              "hydra-phase-collect"
-            ]
-          );
+          inherit (leanRuntime) programs;
           grpcNix = nix-grpc-store.lib.wrapNix pkgs pkgs.nix;
           web =
             options:

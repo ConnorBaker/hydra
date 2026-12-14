@@ -28,7 +28,7 @@ let
         prebuilt
         ;
     };
-    managedBuild = programs.hydra-managed-build;
+    managedBuild = allPrograms.hydra-managed-build;
   };
   # A standalone library exports its whole package, while its dependencies
   # are selected from the imports of that package alone.
@@ -41,7 +41,14 @@ let
       lib.nameValuePair pkg.name (scope.select files).libraries.${pkg.name}
     ) workspace.libraries
   );
-  programs = lib.mapAttrs (_: scope.program) workspace.services;
+  allPrograms = lib.mapAttrs (_: scope.program) workspace.services;
+  # Publish the same host programs individually and in the production bundle.
+  programs = removeAttrs allPrograms (
+    lib.optionals (!pkgs.stdenv.hostPlatform.isLinux) [
+      "hydra-managed-build"
+      "hydra-phase-collect"
+    ]
+  );
   fromDirectory =
     dir:
     lib.listToAttrs (
@@ -50,7 +57,7 @@ let
       )
     );
   verifiers = fromDirectory "nixos-tests";
-  components = programs // verifiers // fromDirectory "examples/headless";
+  components = allPrograms // verifiers // fromDirectory "examples/headless";
   farm =
     name: executables:
     pkgs.linkFarm name (
@@ -60,7 +67,7 @@ let
       }) executables
     );
   production = farm "hydra-lean-production" programs;
-  fixtures = farm "hydra-lean-fixtures" (programs // verifiers);
+  fixtures = farm "hydra-lean-fixtures" (allPrograms // verifiers);
   clients = import ./interpreter.nix {
     inherit pkgs leanToolchain;
     scope = scope.select (builtins.attrNames graph);
@@ -76,9 +83,11 @@ let
       verifiers
       ;
     inherit (clients) interpreter;
-    # GrpcRegistrations imports each production executable root dynamically.
-    productionLibrary = clients.library "hydra-lean-production-library" production programs;
-    lean = clients.library "hydra-lean-library" fixtures (programs // verifiers);
+    # Fixtures import every service root and exercise the collector with a fake systemctl.
+    productionLibrary =
+      clients.library "hydra-lean-production-library" (farm "hydra-lean-production" allPrograms)
+        allPrograms;
+    lean = clients.library "hydra-lean-library" fixtures (allPrograms // verifiers);
   };
 in
 {
