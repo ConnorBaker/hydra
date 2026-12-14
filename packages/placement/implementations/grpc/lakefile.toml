@@ -1,0 +1,34 @@
+defaultTargets = [ "HydraPlacementRpc" ]
+name           = "hydra-lib-placement-rpc"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../engine"
+
+[[require]]
+name = "hydra-lib-placement-rpc-config"
+path = "../grpc-config"
+
+[[require]]
+name = "hydra-lib-placement-session"
+path = "../../session"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../../protocol/grpc"
+
+[[lean_lib]]
+globs = [ "HydraPlacementRpc.+" ]
+name  = "HydraPlacementRpc"

@@ -1,7 +1,7 @@
 import HydraQueue.DurableQueue
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
-import HydraPlacement.Highs
+import HydraPlacementHighs.Highs
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Lean (Json toJson)

@@ -1,0 +1,13 @@
+defaultTargets = [ "HydraPlacementHighs" ]
+name           = "hydra-lib-placement-highs"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../engine"
+
+[[lean_lib]]
+globs = [ "HydraPlacementHighs.+" ]
+name  = "HydraPlacementHighs"

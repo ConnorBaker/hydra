@@ -466,7 +466,7 @@ def check_direct(state, graph, root, opts):
         "HydraWeb.Jobsets.Remote", "HydraWeb.Jobsets.NativeWorker", "HydraWeb.Jobsets.Durable",
         "HydraWeb.Jobsets.PostgresMode", "HydraWeb.Jobsets.SQLiteMode", "HydraEvaluation.Remote",
         "HydraEvaluationApi.Remote", "HydraEvaluationApi.Capture",
-        "HydraPlacementRpc.Grpc", "HydraPlacement.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
+        "HydraPlacementRpc.Grpc", "HydraPlacementHighs.Highs", "HydraNixExecution.Agent", "HydraStore.DerivationReplica",
         "HydraStore.PublicationEvidence", "HydraWebLaws.Protocol.JobsetGateway", "HydraCompletionApi.Capacity",
         "HydraStoreApi.Availability", "HydraPlacement.Placement", "HydraPlacement.Snapshot",
     }
@@ -574,7 +574,7 @@ def check(base):
         "new-reader": (fixture, {"hydra-lean-grpc-server", "hydra-check-nix-store"}),
         "remote": (module_path(graph, "HydraWeb.Jobsets.Remote"), {"hydra-web-gateway"}),
         "http": (module_path(graph, "HydraWebLocal.Http"), {"hydra-web-gateway", "hydra-direct-gateway"}),
-        "private": (module_path(graph, "HydraPlacement.Highs"), {"hydra-scheduler-highs"}),
+        "private": (module_path(graph, "HydraPlacementHighs.Highs"), {"hydra-scheduler-highs"}),
         "docs": (module_path(graph, "HydraDocs"), set()),
         "rust": ("subprojects/hydra-ws/src/main.rs", set()),
         "cpu-policy": ("subprojects/hydra-cpu-policy/src/main.rs", set()),

@@ -5,7 +5,6 @@ public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorkerRecovery.WorkerInstance
 public import Mathlib.Logic.Relation
 public import Std.Data.HashMap.Lemmas
-import Std.Sync.Mutex
 
 /-! Executor routes for one named reservation history and activation.
 The directory supplies observations for admission. A route conveys no
@@ -176,12 +175,5 @@ public structure Provider (Route : Type) where
   read : IO (Snapshot Route)
   /-- Apply the change only to the specified identity, role and revision. -/
   update : Identity → Role → Nat → Change Route → IO Bool
-
-/-- An atomic provider for callers sharing one process. Outstanding
-comparisons cannot be carried over to a different provider. -/
-public def Provider.localMemory (initial : Snapshot Route) : IO (Provider Route) := do
-  let state ← Std.Mutex.new initial
-  return ⟨state.atomically get, fun id role expected change => state.atomically do
-    modifyGet fun current => current.update id role expected change⟩
 
 end Hydra.Controller.ExecutorDirectory

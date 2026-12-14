@@ -101,7 +101,7 @@ path = "../../worker/laws"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../../worker/server"
+path = "../../worker/implementations/server"
 
 [[lean_lib]]
 globs = [ "HydraWebLaws.+" ]

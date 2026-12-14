@@ -61,7 +61,7 @@ path = "../../evaluation/ingestion"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../nix/execution"
+path = "../../nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-nix-report-api"
@@ -81,7 +81,7 @@ path = "../durable"
 
 [[require]]
 name = "hydra-lib-queue-rpc"
-path = "../grpc"
+path = "../implementations/grpc"
 
 [[require]]
 name = "hydra-lib-registry-laws"
@@ -109,11 +109,11 @@ path = "../../worker/laws"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../worker/grpc"
+path = "../../worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../../worker/server"
+path = "../../worker/implementations/server"
 
 [[lean_lib]]
 globs = [ "HydraQueueLaws.+" ]

@@ -9,7 +9,7 @@ import HydraCompletion.ReservedSQLite.Retirement
 import HydraCompletion.ResourceReservedSQLite
 import HydraCompletionSql.SQLiteHistory
 import HydraPlacementRpc.Grpc
-import HydraPlacement.Highs
+import HydraPlacementHighs.Highs
 import Std.Sync.Mutex
 
 open Hydra.Completion Hydra.Controller

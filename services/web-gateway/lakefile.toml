@@ -6,11 +6,11 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "../../packages/notifications/sqlite"
+path = "../../packages/notifications/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement/grpc"
+path = "../../packages/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-web"

@@ -1,4 +1,5 @@
 import HydraDirectory.ExecutorDirectory.Admission
+import HydraDirectory.ExecutorDirectory.Memory
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraQueue.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor

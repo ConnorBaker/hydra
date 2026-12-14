@@ -10,7 +10,7 @@ path = "../../packages/queue/durable"
 
 [[require]]
 name = "hydra-lib-queue-rpc"
-path = "../../packages/queue/grpc"
+path = "../../packages/queue/implementations/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

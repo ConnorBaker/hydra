@@ -1,0 +1,17 @@
+defaultTargets = [ "HydraWorkerRecoveryPostgres" ]
+name           = "hydra-lib-worker-recovery-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion"
+path = "../../../../completion/storage"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../../../sql/implementations/postgres"
+
+[[lean_lib]]
+globs = [ "HydraWorkerRecoveryPostgres.+" ]
+name  = "HydraWorkerRecoveryPostgres"

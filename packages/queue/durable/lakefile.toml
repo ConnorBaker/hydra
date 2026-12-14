@@ -47,11 +47,11 @@ path = "../../metering"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "../../nix/adapter"
+path = "../../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../nix/execution"
+path = "../../nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-nix-report-api"
@@ -59,7 +59,7 @@ path = "../../nix/report-api"
 
 [[require]]
 name = "hydra-lib-placement-rpc-config"
-path = "../../placement/grpc-config"
+path = "../../placement/implementations/grpc-config"
 
 [[require]]
 name = "hydra-lib-planning"
@@ -95,11 +95,11 @@ path = "../../worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "../../worker/recovery/sqlite"
+path = "../../worker/implementations/recovery/sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../worker/grpc"
+path = "../../worker/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraQueue.+" ]

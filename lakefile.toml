@@ -73,7 +73,7 @@ path = "packages/jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "packages/directory/adapters"
+path = "packages/directory/implementations"
 
 [[require]]
 name = "hydra-lib-directory-api"
@@ -129,7 +129,7 @@ path = "packages/jobset/api"
 
 [[require]]
 name = "hydra-lib-managed-build"
-path = "packages/nix/managed-build"
+path = "packages/nix/implementations/managed-build"
 
 [[require]]
 name = "hydra-lib-metering"
@@ -137,11 +137,11 @@ path = "packages/metering"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "packages/nix/adapter"
+path = "packages/nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "packages/nix/execution"
+path = "packages/nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-nix-report-api"
@@ -153,7 +153,7 @@ path = "packages/notifications/core"
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "packages/notifications/sqlite"
+path = "packages/notifications/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-placement"
@@ -164,16 +164,24 @@ name = "hydra-lib-placement-api"
 path = "packages/placement/api"
 
 [[require]]
+name = "hydra-lib-placement-highs"
+path = "packages/placement/implementations/highs"
+
+[[require]]
 name = "hydra-lib-placement-laws"
 path = "packages/placement/laws"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "packages/placement/grpc"
+path = "packages/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-placement-rpc-config"
-path = "packages/placement/grpc-config"
+path = "packages/placement/implementations/grpc-config"
+
+[[require]]
+name = "hydra-lib-placement-rpc-laws"
+path = "packages/placement/implementations/grpc-laws"
 
 [[require]]
 name = "hydra-lib-placement-session"
@@ -193,7 +201,7 @@ path = "packages/queue/laws"
 
 [[require]]
 name = "hydra-lib-queue-rpc"
-path = "packages/queue/grpc"
+path = "packages/queue/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-registry"
@@ -285,19 +293,19 @@ path = "packages/worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "packages/worker/recovery/postgres"
+path = "packages/worker/implementations/recovery/postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "packages/worker/recovery/sqlite"
+path = "packages/worker/implementations/recovery/sqlite"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "packages/worker/grpc"
+path = "packages/worker/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "packages/worker/server"
+path = "packages/worker/implementations/server"
 
 [[require]]
 name = "hydra-lib-umbrella"

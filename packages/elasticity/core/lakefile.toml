@@ -62,7 +62,7 @@ path = "../../worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "../../worker/recovery/sqlite"
+path = "../../worker/implementations/recovery/sqlite"
 
 [[lean_lib]]
 globs = [ "HydraElasticity.+" ]

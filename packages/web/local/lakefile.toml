@@ -14,11 +14,11 @@ path = "../../jobset/api"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "../../nix/adapter"
+path = "../../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-placement-rpc-config"
-path = "../../placement/grpc-config"
+path = "../../placement/implementations/grpc-config"
 
 [[require]]
 name = "hydra-lib-store-api"

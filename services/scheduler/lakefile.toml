@@ -10,7 +10,7 @@ path = "../../packages/admission/grpc"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../../packages/directory/adapters"
+path = "../../packages/directory/implementations"
 
 [[require]]
 name = "hydra-lib-elasticity"
@@ -18,7 +18,7 @@ path = "../../packages/elasticity/core"
 
 [[require]]
 name = "hydra-lib-placement-rpc"
-path = "../../packages/placement/grpc"
+path = "../../packages/placement/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-queue"
@@ -30,7 +30,7 @@ path = "../../packages/protocol/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../../packages/worker/grpc"
+path = "../../packages/worker/implementations/grpc"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]

@@ -262,8 +262,8 @@ in
         grpcurl = lib.getExe pkgs.grpcurl;
         authorityProto = toString (
           pkgs.linkFarm "hydra-warm-authority-proto" {
-            "authority.proto" = ../packages/worker/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
-            "control.proto" = ../packages/worker/grpc/HydraWorkerRpc/Grpc/control.proto;
+            "authority.proto" = ../packages/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
+            "control.proto" = ../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto;
           }
         );
       }

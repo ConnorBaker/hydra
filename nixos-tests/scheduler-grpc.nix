@@ -16,7 +16,7 @@ let
     python.protobuf
   ]);
   generator = pkgs.python3.withPackages (python: [ python.grpcio-tools ]);
-  wire = ../packages/placement/grpc/HydraPlacementRpc/Grpc/scheduler.proto;
+  wire = ../packages/placement/implementations/grpc/HydraPlacementRpc/Grpc/scheduler.proto;
   fixture = pkgs.runCommand "hydra-scheduler-grpc-fixture" { nativeBuildInputs = [ generator ]; } ''
     mkdir -p "$out"
     cp ${wire} scheduler.proto

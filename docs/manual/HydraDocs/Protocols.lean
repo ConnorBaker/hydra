@@ -54,7 +54,7 @@ import HydraRegistryLaws.Protocol.JobsetRegistryRead
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Projection
 import HydraRegistryLaws.Protocol.JobsetRegistryRead.Registration
 import HydraWorkerLaws.Protocol.NamedAuthority
-import HydraPlacementLaws.Grpc.Upload.Trace
+import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
@@ -66,7 +66,7 @@ import HydraPlacementSession.Protocol.Placement.Service
 import HydraPlacementSession.Protocol.PlacementUpload
 import HydraPlacementLaws.Protocol.PlacementUpload.Global
 import HydraPlacementLaws.Protocol.PlacementUpload.Session
-import HydraPlacementLaws.Grpc.Upload.Session
+import HydraPlacementRpcLaws.Grpc.Upload.Session
 import HydraSessions.Progress
 import HydraEvaluationLaws.Protocol.RangeSession
 import HydraEvaluationLaws.Protocol.RangeSession.Global

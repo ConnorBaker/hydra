@@ -27,7 +27,7 @@ path = "../../metering"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "../../nix/adapter"
+path = "../../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-store"

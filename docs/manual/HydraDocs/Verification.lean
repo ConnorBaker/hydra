@@ -141,15 +141,15 @@ The registry follows this layout. Its SQLite and PostgreSQL storage packages sha
 * * Trace an admission decision
   * `packages/admission/core/` for proposals and `packages/queue/durable/` for durable queue state
 * * Follow a planner call
-  * `packages/placement/session/` for the exchange and `packages/placement/grpc/` for gRPC
+  * `packages/placement/session/` for the exchange and `packages/placement/implementations/grpc/` for gRPC
 * * Choose completion storage
   * `packages/completion/storage/` for SQLite, PostgreSQL, and promotion
 * * Connect the executor directory
-  * `packages/directory/api/` for membership and `packages/directory/adapters/` for providers
+  * `packages/directory/api/` for membership and `packages/directory/implementations/` for providers
 * * Attach a registry to SQLite history
   * `packages/registry/implementations/sqlite-loopback/`
 * * Compare recovery providers
-  * `packages/worker/recovery/` has separate capability, PostgreSQL and SQLite packages
+  * `packages/worker/recovery/core/` for the capability and `packages/worker/implementations/recovery/` for PostgreSQL and SQLite
 * * Change a service entry point
   * `services/`, for example `services/scheduler/`
 * * Review the combined imports

@@ -10,7 +10,7 @@ path = "../../packages/elasticity/core"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../packages/nix/execution"
+path = "../../packages/nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-planning"

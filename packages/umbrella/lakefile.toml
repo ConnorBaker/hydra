@@ -34,7 +34,7 @@ path = "../jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../directory/adapters"
+path = "../directory/implementations"
 
 [[require]]
 name = "hydra-lib-directory-api"
@@ -90,11 +90,11 @@ path = "../metering"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "../nix/adapter"
+path = "../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../nix/execution"
+path = "../nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-nix-report-api"
@@ -106,7 +106,7 @@ path = "../notifications/core"
 
 [[require]]
 name = "hydra-lib-notifications-sqlite"
-path = "../notifications/sqlite"
+path = "../notifications/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-placement"
@@ -182,15 +182,15 @@ path = "../worker/recovery/core"
 
 [[require]]
 name = "hydra-lib-worker-recovery-postgres"
-path = "../worker/recovery/postgres"
+path = "../worker/implementations/recovery/postgres"
 
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
-path = "../worker/recovery/sqlite"
+path = "../worker/implementations/recovery/sqlite"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../worker/server"
+path = "../worker/implementations/server"
 
 [[lean_lib]]
 name = "Hydra"

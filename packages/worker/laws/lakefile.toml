@@ -37,7 +37,7 @@ path = "../../foundation"
 
 [[require]]
 name = "hydra-lib-nix-execution"
-path = "../../nix/execution"
+path = "../../nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-sessions"
@@ -57,11 +57,11 @@ path = "../core"
 
 [[require]]
 name = "hydra-lib-worker-rpc"
-path = "../grpc"
+path = "../implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-server"
-path = "../server"
+path = "../implementations/server"
 
 [[lean_lib]]
 globs = [ "HydraWorkerLaws.+" ]
