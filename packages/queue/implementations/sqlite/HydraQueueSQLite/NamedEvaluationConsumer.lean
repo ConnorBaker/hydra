@@ -127,7 +127,10 @@ persisted scan position is a consideration hint, separate from authority. -/
 public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     (endpointFor : Route → Except String (Endpoint StartFailure)) : IO Unit := do
   let batch := config.evaluationBatch.getD 8
-  let interval := config.interval.getD 1000
+  let defaultInterval := 1000
+  let interval := config.interval.getD defaultInterval
+  -- A long idle poll interval must not grant an equally long monopoly.
+  let sliceMs := if once then 0 else min interval defaultInterval
   unless 0 < batch && batch ≤ 32 && 0 < interval && interval < UInt32.size do
     throw (IO.userError "configure an evaluation batch of 1 through 32 and a positive uint32 poll interval")
   let routes ← routes config.evaluators endpointFor
@@ -135,14 +138,14 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
   let reports ← config.materialization.mapM fun policy => do
     let some registrations := config.registrations
       | throw (IO.userError "headless report materialization requires the queue registrations path")
-    NamedEvaluationMaterialization.openSweep sqlite config.ledger registrations store config.resourceLimits
+    NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations store config.resourceLimits
       maximumEvaluation batch policy (fun authority => routes[authority]?.map Prod.snd)
   let roster := config.evaluators.map fun route => (route.authority, toString route.claimant)
   let lineage := store.authority.lineage
   let observe ← DurableQueue.SQLiteCursor.openEvaluationSweep sqlite config.ledger roster lineage
   repeat
     if ← IO.checkCanceled then return
-    let reportTask ← reports.mapM fun sweep => IO.asTask (prio := .dedicated) sweep
+    let reportTask ← reports.mapM fun sweep => IO.asTask (prio := .dedicated) (sweep sliceMs)
     let result ← (do
       let cursor ← observe
       let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation cursor.after
@@ -164,10 +167,14 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     if let some (.error cause) := reportResult then
       if once then throw cause
       IO.eprintln s!"hydra-scheduler: report sweep: {cause}"
-    if once && reportResult.any (fun observation => observation.toOption == some true) then
+    let round := reportResult.bind Except.toOption
+    if once && round.any (·.failed) then
       throw (IO.userError "the report sweep had unavailable observations")
     if once then return
-    IO.sleep interval.toUInt32
+    -- Keep at least one poll interval between the starts of held rounds.
+    -- Idle rounds and failed reads without progress retain the full delay.
+    let delay := interval - round.elim 0 (·.busyMs)
+    if delay > 0 then IO.sleep delay.toUInt32
 
 /-- Read the headless consumer configuration and run the configured queue. -/
 public def runFile (file : System.FilePath) (maximumEvaluation : UInt64) (once : Bool)

@@ -183,12 +183,12 @@ order. The append receives exactly the observed frontier, rows and marker. -/
     journal.append grant pos page.reports page.terminal v = .ok () t
 
 /-- A normal return of the actual private action launched per grant by
-openSweep. This predicate makes no assertion about scheduling that action. -/
+openRounds. This predicate makes no assertion about scheduling that action. -/
 public def Returned (sqlite registrations : System.FilePath) (store : Store)
     (resolve : String → Option (Endpoint ε)) (journal : SQLite.Journal)
     (registry : Writer) (limits : Array Limit) (config : Config) (grant : RecordedGrant)
     (s t : Token) : Prop :=
-  advance sqlite registrations store resolve journal registry limits config grant s = .ok () t
+  ∃ more, advance sqlite registrations store resolve journal registry limits config grant s = .ok more t
 
 /-- The actual enrollment check returned normally for the filtered rules. -/
 public def Checked (sqlite registrations : System.FilePath) (grant : RecordedGrant)
@@ -229,7 +229,8 @@ public theorem returned
           NamedCapacity.confirm store endpoint grant.call u = .ok (.ok (work, grant.assignment)) v ∧
           IetsInventoryProfile.ofBinding work.profileBinding = .ok none ∧
           Observed endpoint journal registry limits rules grant work (config.reportPage.getD 32) v t)) := by
-  unfold Returned advance at done
+  obtain ⟨_, done⟩ := done
+  unfold advance at done
   obtain ⟨work, _, interpreted, next⟩ := EST.bind_ok.mp done
   obtain ⟨parsed, rfl⟩ := ofExcept_ok interpreted
   obtain ⟨⟨⟩, u, checked, body⟩ := EST.bind_ok.mp next
@@ -296,7 +297,9 @@ public theorem returned
                   (fun c : Citation => selectedOutputs rules c.name c.job)
                   (evidence limits rules grant) (fun _ _ => pure ())
                   _ _ _ _ registered
-                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, applied⟩
+                obtain ⟨⟨⟩, _, appended, ret⟩ := EST.bind_ok.mp applied
+                cases ret
+                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, appended⟩
 
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Names" => List (List String)

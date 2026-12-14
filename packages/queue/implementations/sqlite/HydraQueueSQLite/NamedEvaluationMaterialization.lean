@@ -45,13 +45,15 @@ private abbrev Accepted := ReportMaterialization.AcceptedReport GrantCall ByteAr
 private def rulesFor (rules : Array Rule) (work : Descriptor) : Array Rule :=
   rules.filter fun rule => rule.authority == work.authority && rule.profile == work.profile
 
+private def maxReportPage := 256
+
 private def validation (limits : Array Limit) (config : Config) : Except String Unit := do
   let identities := config.selections.toList.map fun rule =>
     (rule.authority, rule.profile, rule.name, rule.output)
   unless !identities.isEmpty && identities.eraseDups.length == identities.length do
     throw "configure distinct, nonempty headless report selections"
   let reportPage := config.reportPage.getD 32
-  unless 0 < reportPage && reportPage ≤ 256 do
+  unless 0 < reportPage && reportPage ≤ maxReportPage do
     throw "headless reportPage must be in 1 through 256"
   for rule in config.selections do
     unless !rule.authority.trimAscii.isEmpty && Profiles.validKey rule.profile do
@@ -110,16 +112,18 @@ private def checkSelections (sqlite registrations : System.FilePath) (grant : Re
   unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
     throw (IO.userError "report policy does not match the retained evaluation selections")
 
+-- Only an acknowledged append of a nonempty, unfinished prefix warrants
+-- another visit. A lost reply leaves the next sweep to recover the position.
 private def advance (sqlite registrations : System.FilePath) (store : ResourceReservation.Store)
     (resolve : String → Option (Endpoint StartFailure))
     (journal : SQLite.Journal) (registry : Registry) (limits : Array Limit) (config : Config)
-    (grant : RecordedGrant) : IO Unit := do
+    (grant : RecordedGrant) : IO Bool := do
   let work ← IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor)
   let rules := rulesFor config.selections work
   checkSelections sqlite registrations grant rules
   if rules.isEmpty then
     journal.finishUnselected grant
-    return
+    return false
   let some endpoint := resolve work.authority | throw (IO.userError "the report authority has no route")
   let .ok (work, assignment) ← NamedCapacity.confirm store endpoint grant.call
     | throw (IO.userError "the report journal has no exact evaluator grant")
@@ -131,10 +135,10 @@ private def advance (sqlite registrations : System.FilePath) (store : ResourceRe
   let position ← journal.position grant
   let page ← match ← Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
       position.next position.terminal (config.reportPage.getD 32) with
-    | .error .unknownAttempt => return
+    | .error .unknownAttempt => return false
     | .error cause => throw (IO.userError s!"could not read the next evaluator report page: {repr cause}")
     | .ok page => pure page
-  if page.reports.isEmpty && page.terminal.isNone then return
+  if page.reports.isEmpty && page.terminal.isNone then return false
   let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
       IetsJournal.TerminalOutcome := .initial ⟨grant.call, work.source, work.authority⟩
   for row in ← journal.prior grant page.reports do
@@ -148,14 +152,31 @@ private def advance (sqlite registrations : System.FilePath) (store : ResourceRe
   | .error (.conflictingReport ordinal name) =>
     throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
   | .error _ => throw (IO.userError "could not materialize the next exact evaluator report page")
-  | .ok _ => journal.append grant position page.reports page.terminal
+  | .ok _ =>
+    journal.append grant position page.reports page.terminal
+    return !page.reports.isEmpty && page.terminal.all (position.next + page.reports.size < ·.reportCount)
 
-/-- Open report materialization for the queue's protected registration source
-and its established named ledger. The returned operation processes one
-bounded round of report pages, including after evaluator capacity release. -/
-public def openSweep (sqlite ledger registrations : System.FilePath) (store : ResourceReservation.Store)
+/-- The outcome of one fixed inventory batch. Time spent draining a busy
+grant can count toward the normal poll delay. -/
+public structure Round where
+  failed : Bool
+  busyMs : Nat
+
+-- Every worker visits its grant once. Subsequent page starts require an
+-- acknowledged advance and both time and work remaining in this round.
+private def drain (visit : IO Bool) (starts deadline : Nat) : IO Bool := do
+  for _ in [:starts] do
+    if ← IO.checkCanceled then return false
+    unless ← visit do return false
+    if (← IO.monoMsNow) ≥ deadline then return true
+  return true
+
+/-- Open a report round with a caller-supplied time slice in milliseconds.
+Zero gives one visit per grant. Even a full slice cannot start requests for
+more report positions per grant than one maximum-sized page. -/
+public def openRounds (sqlite ledger registrations : System.FilePath) (store : ResourceReservation.Store)
     (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
-    (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
+    (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) := do
   IO.ofExcept (validation limits config)
   unless registrations.isAbsolute && config.selections.all (fun rule => (resolve rule.authority).isSome) do
     throw (IO.userError "configure the queue registration path and provision every selected report authority")
@@ -166,17 +187,33 @@ public def openSweep (sqlite ledger registrations : System.FilePath) (store : Re
     (UInt64.ofNat (UInt64.size - 1))
   let journal ← SQLite.openJournal sqlite ledger maximumEvaluation (toJson config.selections).compress.toUTF8
   let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
-  return do
+  let starts := maxReportPage / config.reportPage.getD 32
+  return fun sliceMs => do
     let cursor ← observe
     let (rows, marker) ← journal.readRound cursor batch
-    let workers ← rows.mapM fun grant => IO.asTask (prio := .dedicated)
-      (advance sqlite registrations store resolve journal registry limits config grant)
+    let start ← IO.monoMsNow
+    let workers ← rows.mapM fun grant => IO.asTask (prio := .dedicated) <|
+      drain (advance sqlite registrations store resolve journal registry limits config grant)
+        (if sliceMs == 0 then 1 else starts) (start + sliceMs)
     let mut failed := false
+    let mut busy := false
     for (grant, worker) in rows.zip workers do
-      if let .error cause ← IO.wait worker then
+      match ← IO.wait worker with
+      | .ok pending => busy := busy || pending
+      | .error cause =>
         failed := true
         IO.eprintln s!"hydra-scheduler: evaluation reports {grant.anchor}: {cause}"
     if let some next := marker then discard <| cursor.advance next
-    return failed
+    let elapsed := (← IO.monoMsNow) - start
+    return ⟨failed, if busy then min sliceMs elapsed else 0⟩
+
+/-- Open report materialization for the queue's protected registration source
+and its established named ledger. The returned operation processes one
+bounded round of report pages, including after evaluator capacity release. -/
+public def openSweep (sqlite ledger registrations : System.FilePath) (store : ResourceReservation.Store)
+    (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
+    (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
+  let run ← openRounds sqlite ledger registrations store limits maximumEvaluation batch config resolve
+  return do return (← run 0).failed
 
 end Hydra.Controller.NamedEvaluationMaterialization

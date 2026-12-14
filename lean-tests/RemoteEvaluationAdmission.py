@@ -525,7 +525,7 @@ sys.stdout.buffer.write(answer.stdout)
 
     unblock(gate)
 
-    await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal")
+    await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal", timeout=45)
     # Offer a changed answer under the same name on page three. Even an
     # unselected name from the first page must still be remembered.
     third = "invocation = '57' AND number = '1' AND ordinal = '2'"
@@ -536,18 +536,47 @@ sys.stdout.buffer.write(answer.stdout)
     assert sql(ledger, held) == "0" and sql(ledger, frontier) == "2"
     sql(journal, f"UPDATE hydra_eval_reports SET report = X'{original}' WHERE {third}")
     once("execute-evaluations")
-    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '4|"completed"'
+    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'
     assert sql(registrations, rows) == first and sql(ledger, checkpoints) == ""
     original_marker = sql(journal, f"SELECT hex(outcome) {producer}")
     changed_marker = json.dumps({"commandFailed": {"exitCode": 2, "stderr": "late"}}).encode().hex()
     change = "UPDATE hydra_eval_attempts SET outcome = {} WHERE invocation = '57' AND number = '1'"
     sql(journal, change.format(f"X'{changed_marker}'"))
     once("execute-evaluations", "conflictingTerminal")
-    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '4|"completed"'
+    assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'
     sql(journal, change.format("NULL"))
     once("execute-evaluations")
-    assert sql(ledger, marker) == '4|"completed"', "a snapshot without a seal erased the first terminal"
-    assert sql(ledger, checkpoints) == "4" and sql(ledger, frontier) == "4"
+    assert sql(ledger, marker) == '484|"completed"', "a snapshot without a seal erased the first terminal"
+    assert sql(ledger, checkpoints) == "" and sql(ledger, frontier) == "4"
+    # Record each committed page against its inventory round. This checks
+    # the drain bound without timing the scheduler or assuming full slices.
+    sql(ledger, """
+        CREATE TABLE fixture_pages(revision INTEGER NOT NULL, next INTEGER NOT NULL);
+        CREATE TRIGGER fixture_page AFTER UPDATE OF next_ordinal ON hydra_queue_report_cursor BEGIN
+          INSERT INTO fixture_pages VALUES (
+            (SELECT revision FROM hydra_queue_window_cursor
+             WHERE CAST(scope AS TEXT) = '"headless-selected-reports-v2"'), NEW.next_ordinal);
+        END;
+    """)
+    del settings["interval"], settings["materialization"]["reportPage"]
+    config.write_text(json.dumps(settings))
+    process = subprocess.Popen([scheduler, "execute-evaluations", config], stderr=subprocess.PIPE, text=True)
+    try:
+        # Wait for the final worker to return and the grant window to
+        # rotate. Another append against the completed frontier would fail.
+        rotated = """SELECT revision > (SELECT max(revision) FROM fixture_pages)
+                     FROM hydra_queue_window_cursor WHERE CAST(scope AS TEXT) = '"headless-selected-reports-v2"';"""
+        await_observation(lambda: sql(ledger, checkpoints) == "484" and sql(ledger, rotated) == "1",
+                          "complete retained report backlog", timeout=45)
+    finally:
+        stop(process)
+    errors = process.stderr.read()
+    assert not errors, errors
+    sizes = [int(s) for s in sql(ledger, "SELECT count(*) FROM fixture_pages GROUP BY revision").splitlines()]
+    assert sum(sizes) == 15 and 1 < max(sizes) <= 8, sizes
+    assert sql(ledger, frontier) == "484" and sql(ledger, marker) == '484|"completed"'
+    frontiers = sql(ledger, "SELECT next FROM fixture_pages ORDER BY rowid")
+    assert list(map(int, frontiers.splitlines())) == list(range(36, 485, 32)), frontiers
     sql(journal, change.format(f"X'{original_marker}'"))
     retained = sql(ledger, "SELECT ordinal, hex(report) FROM hydra_queue_report_rows ORDER BY ordinal")
     assert retained == sql(journal, "SELECT ordinal, hex(report) FROM hydra_eval_reports "
@@ -555,7 +584,10 @@ sys.stdout.buffer.write(answer.stdout)
     once("execute-evaluations")
     early, late = sql(registrations, rows).splitlines()
     assert early == first, "cold replay changed the original intent evidence"
-    assert json.loads(late)["headlessReport"]["name"] == ["late"]
+    assert sql(registrations, keys).splitlines()[0] == first_key
+    cited = json.loads(late)["headlessReport"]
+    assert (cited["invocation"], cited["attempt"], cited["name"], cited["output"], cited["ordinal"]) == (
+        "57", "1", ["late"], "out", "483")
     assert [line.split()[0] for line in launches.read_text().splitlines()].count("stream-fixture") == 1
     settings["materialization"]["selections"][0]["placements"][0]["targetStore"] = "local"
     config.write_text(json.dumps(settings))
@@ -598,6 +630,9 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None, scheduler=
         'exec 3<> "$HYDRA_FIXTURE_GATES/$source"\n'
         'IFS= read -r -t 45 _ <&3\n'
         'if [[ $source == stream-fixture ]]; then\n'
+        '  for ((n=0; n<480; n++)); do\n'
+        '  printf "%s\\n" \'{"attrPath":["noise"],"drvPath":"/nix/store/fixture-noise.drv","outputs":{"out":null}}\'\n'
+        '  done\n'
         '  printf "%s\\n" \'{"attrPath":["late"],"drvPath":"/nix/store/fixture-late.drv","outputs":{"out":null}}\'\n'
         'fi\n'
     )
