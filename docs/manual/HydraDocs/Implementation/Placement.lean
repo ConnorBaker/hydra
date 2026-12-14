@@ -726,7 +726,7 @@ Carry forward rounded-up milli-threads or the last memory or runnable gauge. Eve
 :::
 
 :::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. The {bpref "recorded-cpu-bound"}[CPU bound] needs a complete grid. Dropping incompatible slots can omit the busiest phase. Physical limits require reservations and enforcement.
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. To apply the {bpref "recorded-cpu-bound"}[CPU bound] to retained slots, check that the grid tiles the recorded span exactly and that all the required rates survive projection. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts
@@ -743,6 +743,8 @@ Clock accuracy and performance improvement remain separate questions. {bpref "du
 A change through `compareCovered` comes from the checked comparison on the same report. Both policies require nonempty retained dimensions. `common` accepts any such projection. `complete` also requires the exact ordered names of all configured metric slots for workers with offers in the report.
 
 On refusal only the observer runs and advice is unavailable. A successful projection with one failed recording selection gives `noCommon`. An incomplete nonempty grid gives retained and required counts under `complete`. Counts alone cannot detect a duplicate replacing a missing slot.
+
+In `lean-tests/RecordingForecast.lean` two aligned ten-microsecond intervals record zero CPU then ten microseconds of CPU. A one-slot grid passes `complete` and reports zero, exactly as if both intervals were idle. Both reports show a measured span of twenty microseconds. With two slots the rates are zero and 1,000 milli-threads, covering the exact span required by the {bpref "recorded-cpu-bound"}[CPU bound]. With three slots `complete` refuses the uncovered tail and `common` retains the first two.
 
 In `lean-tests/MeasuredAdmission.lean` A exceeds its forecast limit early and B late. Full evidence keeps A. Losing B’s late reading from history or live coverage removes the late slot everywhere. `common` then recommends B. `complete` keeps A with two of four dimensions and skips the second planner. Neither policy establishes that the configured grid covers every physical demand.
 :::

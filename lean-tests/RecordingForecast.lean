@@ -3,6 +3,7 @@ import HydraPlanning.Planning.RecordingFile
 import HydraQueueSQLite.DurableQueue
 import HydraForecast.PhaseTelemetry.Advice
 import HydraForecast.RecordingForecast.Coverage
+import HydraMetering.ProfileCharge
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording
@@ -267,7 +268,43 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     IO.FS.writeFile (file "B") bad.compress
     check metered "B inputs" false
 
+-- Complete coverage asks whether all configured slots survived. It does
+-- not ask whether those slots cover the recording used for CPU accounting.
+private def checkSpan : IO Unit := do
+  let replay (later slots : Nat) : IO RecordingForecast.Report := do
+    let row := { left with offsetUsec := 0, profile.points :=
+      #[⟨10, some 0, none, none⟩, ⟨10, some later, none, none⟩] }
+    let selection : Selection := ⟨"A", "jobs", .evaluation, left.profile.citation,
+      left.profile.execution, .postSpawn, 5⟩
+    let scope : Hydra.Usage.PhaseProfile.Scope := ⟨"meter", "group-A", .resourceGroup, some .charged⟩
+    expect (row.profile.cpuFor scope .elapsed selection.execution .evaluation "A" "jobs" == some later)
+      "wrong CPU for the measured segment"
+    let series := cpu "A" (Array.replicate slots (some 0))
+    let config : RecordingForecast.Config := ⟨"history", ⟨100, 10, slots, #[series], some .elapsed⟩,
+      #[], 95, #[⟨"1/0", "a", 0, selection⟩], none, none⟩
+    let feed ← IO.ofExcept (RecordingForecast.project config #[row] 100)
+    expect (feed.alignment.map (·.alignedUsec) == #[0] &&
+      feed.alignment.map (·.observedEndUsec) == #[20] &&
+      feed.report.observed.map (·.trackedUsec) == #[20]) "lost the recording span"
+    return feed
+  let short ← replay 10 1
+  let idle ← replay 0 1
+  expect ((short.checkCoverage .complete).isOk && short.report.issues.isEmpty &&
+    (idle.checkCoverage .complete).isOk && toJson short == toJson idle &&
+    short.report.offers.map (·.charges) == #[#[0]])
+    "one slot should hide the later CPU increment"
+  let exact ← replay 10 2
+  expect ((exact.checkCoverage .complete).isOk && exact.report.issues.isEmpty &&
+    exact.report.offers.map (·.charges) == #[#[0, 1000]]) "exact grid lost the second interval"
+  let long ← replay 10 3
+  let .error (.incomplete 3 2) := long.checkCoverage .complete
+    | throw (IO.userError "expected only two of three slots to be covered")
+  expect ((long.checkCoverage .common).isOk && long.report.offers.map (·.charges) == #[#[0, 1000]] &&
+    long.report.issues.any (·.dimension == some (PhaseTelemetry.name "A" .cpuMilli 2)))
+    "unmeasured tail changed the two covered slots"
+
 private def fixture (exe : String) (directory : System.FilePath) : IO Unit := do
+  checkSpan
   let input ← inputs directory
   checkCalls directory input
   let exportPath := directory / "checked.json"
