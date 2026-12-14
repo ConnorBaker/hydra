@@ -6,7 +6,7 @@ public import HydraNixExecution.NixExecutionBoundary
 public import HydraWorkerLaws.RemoteExecution
 import HydraFoundation.EST
 import all HydraWorker.ExecutionAuthority.Core
-import all HydraWorker.ExecutionBoundary
+import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraNixExecution.NixExecutionBoundary
 import all Init.System.ST
 import all Init.System.IO

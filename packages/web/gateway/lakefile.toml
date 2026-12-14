@@ -21,6 +21,10 @@ name = "hydra-lib-completion-sql"
 path = "../../completion/implementations/sql"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "../../store/delivery"
 
@@ -31,6 +35,10 @@ path = "../../evaluation/runtime"
 [[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "../../evaluation/grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shard-grpc"
+path = "../../evaluation/implementations/shard-grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shards"
@@ -110,7 +118,7 @@ path = "../../store/core"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../protocol/grpc"
+path = "../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-web-local"

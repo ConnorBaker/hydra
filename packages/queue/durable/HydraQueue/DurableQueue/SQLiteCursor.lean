@@ -1,7 +1,7 @@
 module
 
 public import HydraCompletionApi.Reserved
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import Lean.Data.Json
 

@@ -5,7 +5,7 @@ import HydraQueue.DurableQueue.Pins
 import HydraDirectory.ExecutorDirectory.Admission
 import HydraDirectory.ExecutorDirectory.Command
 import HydraDirectory.ExecutorDirectory.Kubernetes.Command
-import HydraQueue.Planning.WorkerLocality.Grpc
+import HydraQueueRpc.Planning.WorkerLocality
 import HydraElasticity.WarmPool.Command
 import HydraQueue.NamedEvaluationConsumer.SQLite
 import HydraQueue.NamedRealizationConsumer.SQLite

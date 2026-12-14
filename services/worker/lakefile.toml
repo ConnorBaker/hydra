@@ -14,8 +14,8 @@ name = "hydra-lib-completion"
 path = "../../packages/completion/storage"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../../packages/completion/implementations/sql"
+name = "hydra-lib-completion-sqlite"
+path = "../../packages/completion/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-delivery"
@@ -31,11 +31,15 @@ path = "../../packages/store/core"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/grpc"
+path = "../../packages/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
 path = "../../packages/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../../packages/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-recovery"

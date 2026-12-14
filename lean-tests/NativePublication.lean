@@ -2,7 +2,7 @@ import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedPostgres
 import HydraDelivery.NativePublication.Postgres
 import HydraCompletionSql.Codec
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraDelivery.NativePublication.SQLite
 import HydraNix.Realization
 

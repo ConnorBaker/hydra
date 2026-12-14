@@ -2,7 +2,7 @@ module
 
 public import HydraCompletionApi.Evidence
 import HydraCompletionSql.Codec
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 
 /-! Evidence-bearing status and receipt operations shared by SQLite adapters.
 The table prefix is a fixed identifier supplied by each adapter. -/

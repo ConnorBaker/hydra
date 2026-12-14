@@ -22,7 +22,7 @@ import HydraExecutionLaws.JobPublication.Retained
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica
 import HydraStoreLaws.DerivationReplica.Advertised
-import HydraStore.DerivationReplica.SQLite
+import HydraStoreReplicaSQLite.Registry
 import HydraStore.NamedReceipt
 import HydraStore.NamedReceipt.Handoff
 import HydraStore.NamedReceipt.Probe

@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraPlanningSystemd" ]
+name           = "hydra-lib-planning-systemd"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../../metering/implementations/linux"
+
+[[require]]
+name = "hydra-lib-planning"
+path = "../../measurement"
+
+[[lean_lib]]
+globs = [ "HydraPlanningSystemd.+" ]
+name  = "HydraPlanningSystemd"

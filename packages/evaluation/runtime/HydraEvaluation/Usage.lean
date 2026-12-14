@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.Usage.Execution
-import HydraMetering.CgroupV2
+import HydraMeteringLinux.CgroupV2
 
 /-! A resource observation belongs to one physical execution of an
 evaluation attempt. The Linux cgroup v2 adapter reads cumulative CPU and peak

@@ -8,7 +8,7 @@ public import HydraWorkerServer.Grpc.Completion
 import HydraFoundation.EST
 import all HydraNixExecution.NixExecutionBoundary
 import all HydraNixExecution.NixExecutionBoundary.Result
-import all HydraWorker.ExecutionBoundary
+import all HydraWorkerFilesystem.ExecutionBoundary
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorkerLaws.ExecutionAuthority.Origin
 import all HydraWorkerLaws.ExecutionAuthority.Retirement

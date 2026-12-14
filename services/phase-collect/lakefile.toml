@@ -16,6 +16,14 @@ path = "../../packages/nix/implementations/execution"
 name = "hydra-lib-planning"
 path = "../../packages/planning/measurement"
 
+[[require]]
+name = "hydra-lib-planning-systemd"
+path = "../../packages/planning/implementations/systemd"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../../packages/worker/implementations/filesystem"
+
 [[lean_exe]]
 moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
 name         = "hydra-phase-collect"

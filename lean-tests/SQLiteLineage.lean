@@ -1,6 +1,6 @@
 import HydraCompletion.ReservedSQLite.Retirement
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluation.SQLiteJournal
 import HydraEvaluation.JournalAuthority.SQLite

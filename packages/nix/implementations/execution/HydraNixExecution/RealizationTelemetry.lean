@@ -1,8 +1,9 @@
 module
 
+public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraMetering.PhaseRecording
-public import HydraMetering.SystemdTelemetry
+public import HydraMeteringLinux.SystemdTelemetry
 
 /-! An observer of one managed build service. Reading its cgroup never changes
 launch, result, or retirement state. The sampler is run outside that service. -/

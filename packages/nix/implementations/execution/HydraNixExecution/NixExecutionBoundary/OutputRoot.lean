@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionBoundary
+public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraNix.Nix
 
 /-!

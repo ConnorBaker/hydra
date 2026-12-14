@@ -3,7 +3,7 @@ module
 public import HydraWebLocal.Jobsets
 public import HydraDelivery.PublicationDispatch
 public import HydraAdmission.SharedRealization
-public import HydraCompletionSql.SQLiteEvidence
+public import HydraCompletionSQLite.Evidence
 import HydraDelivery.ManagedPublication
 import HydraStore.VerifiedTransfer
 

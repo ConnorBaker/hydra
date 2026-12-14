@@ -1,5 +1,5 @@
-import HydraCompletionSql.SQLiteEvidence
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.Evidence
+import HydraCompletionSQLite.History
 import HydraDelivery.RetainedPublication
 
 open Hydra.Completion

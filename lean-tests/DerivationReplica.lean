@@ -1,6 +1,6 @@
 import HydraQueue.NamedRealizationConsumer.SQLite
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc

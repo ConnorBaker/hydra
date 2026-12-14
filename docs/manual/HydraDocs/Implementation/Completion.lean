@@ -10,7 +10,7 @@ import HydraCompletion.ReservedSQLite.Retirement
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletion.ResourceReservedSQLite
 import HydraCompletion.SQLite
-import HydraCompletionSql.SQLiteEvidence
+import HydraCompletionSQLite.Evidence
 import HydraAdmission.PostgresGrantProposalJournal
 import HydraAdmission.Recoverable
 import HydraAdmission.SQLiteGrantProposalJournal

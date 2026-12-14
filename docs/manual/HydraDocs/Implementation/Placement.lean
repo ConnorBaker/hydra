@@ -1,5 +1,5 @@
 import Grpc.Health
-import HydraWorker.ExecutionBoundary
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Preparation
@@ -14,7 +14,7 @@ import HydraElasticityLaws.ExecutorDirectory.Registration
 import HydraDirectory.ExecutorDirectory.Kubernetes
 import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 import HydraDirectory.ExecutorDirectory.Kubernetes.Command
-import HydraDirectory.ExecutorDirectory.Memory
+import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraDirectory.ExecutorDirectory.Named
 import HydraDirectoryApi.ExecutorDirectory.Observation
 import HydraDirectory.ExecutorDirectory.Postgres
@@ -35,7 +35,7 @@ import HydraQueue.Planning.WorkerLocality.Grouped
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
-import HydraQueue.Planning.WorkerLocality.Grpc
+import HydraQueueRpc.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Group
 import HydraQueueLaws.Planning.WorkerLocality.Trace
@@ -103,7 +103,7 @@ import HydraMetering.PhaseAlignment
 import HydraMetering.PhaseProfile
 import HydraMetering.PhaseProjection
 import HydraMetering.PhaseRecording
-import HydraMetering.SystemdTelemetry
+import HydraMeteringLinux.SystemdTelemetry
 import HydraPlacementLaws.Planning.Binding
 import VersoBlueprint
 import VersoManual

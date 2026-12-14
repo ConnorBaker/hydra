@@ -23,7 +23,11 @@ path = "../ingestion"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "../../metering"
+path = "../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../metering/implementations/linux"
 
 [[require]]
 name = "hydra-lib-nix"

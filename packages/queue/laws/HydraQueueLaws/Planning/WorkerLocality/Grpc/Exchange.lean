@@ -1,4 +1,4 @@
-import HydraQueue.Planning.WorkerLocality.Grpc
+import HydraQueueRpc.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Alignment
 import HydraSessions.AuthorityCall
 

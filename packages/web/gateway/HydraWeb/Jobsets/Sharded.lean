@@ -1,4 +1,4 @@
-import HydraEvaluationShards.ParallelEvaluation.Grpc
+import HydraEvaluationShardGrpc.Calls
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraEvaluationShards.ShardAuthority.IetsCoverage

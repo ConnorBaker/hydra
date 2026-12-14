@@ -4,7 +4,6 @@ import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorkerLaws.ExecutionAuthority.Origin
 import HydraWorkerLaws.ExecutionAuthority.Retirement
-import HydraWorker.ExecutionBoundary
 import HydraWorker.NamedAuthority.Completion
 import HydraWorkerLaws.SupervisedExecution
 import HydraQueue.NamedRealizationConsumer
@@ -18,7 +17,7 @@ open Lean
 run_meta do
   let loaded := (← getEnv).header.moduleNames
   let providers := [`HydraSql, `HydraWorkerRecoverySQLite, `HydraNix, `HydraStore,
-    `HydraWorkerRpc, `HydraNixExecution, `Grpc, `Proto]
+    `HydraWorkerFilesystem, `HydraWorkerRpc, `HydraNixExecution, `Grpc, `Proto]
   let found := loaded.filter fun name =>
     providers.any (·.isPrefixOf name) ||
       (name.getRoot.toString.startsWith "Hydra" &&

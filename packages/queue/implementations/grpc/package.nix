@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "Protobuf and gRPC transport for direct build submission and observation";
+  meta.description = "gRPC adapters for direct build ingress and worker locality probes";
 }

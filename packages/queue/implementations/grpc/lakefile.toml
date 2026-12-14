@@ -23,7 +23,11 @@ path = "../../durable"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../../protocol/grpc"
+path = "../../../protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../../worker/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraQueueRpc.+" ]

@@ -5,7 +5,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraDelivery.NamedRetention
 import HydraCompletion.ResourceReservedSQLite
-import HydraWorker.ExecutionBoundary
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecution.NixExecutionBoundary.OutputRoot

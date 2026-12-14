@@ -16,11 +16,11 @@ rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
 
 [[require]]
 name = "hydra-lib-foundation"
-path = "../../foundation"
+path = "../../../foundation"
 
 [[require]]
 name = "hydra-lib-sessions"
-path = "../sessions"
+path = "../../sessions"
 
 [[lean_lib]]
 globs = [ "HydraTransport.+" ]

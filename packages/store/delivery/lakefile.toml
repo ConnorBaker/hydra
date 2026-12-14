@@ -31,6 +31,10 @@ name = "hydra-lib-completion-sql"
 path = "../../completion/implementations/sql"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 
@@ -52,7 +56,7 @@ path = "../core"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../protocol/grpc"
+path = "../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"

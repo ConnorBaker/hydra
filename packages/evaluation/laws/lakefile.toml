@@ -35,6 +35,10 @@ name = "hydra-lib-evaluation-rpc"
 path = "../grpc"
 
 [[require]]
+name = "hydra-lib-evaluation-shard-grpc"
+path = "../implementations/shard-grpc"
+
+[[require]]
 name = "hydra-lib-evaluation-shards"
 path = "../shards"
 

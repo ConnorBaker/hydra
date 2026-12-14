@@ -19,7 +19,7 @@ path = "../api"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../protocol/grpc"
+path = "../../protocol/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraEvaluationRpc.+" ]

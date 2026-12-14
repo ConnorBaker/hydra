@@ -1,0 +1,13 @@
+defaultTargets = [ "HydraEvaluationPostgres" ]
+name           = "hydra-lib-evaluation-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationPostgres.+" ]
+name  = "HydraEvaluationPostgres"

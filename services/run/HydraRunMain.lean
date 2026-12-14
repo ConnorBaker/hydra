@@ -1,6 +1,6 @@
 import HydraNixExecution.Agent
 import HydraDirect.Controller
-import HydraStore.DerivationReplica.SQLite
+import HydraStoreReplicaSQLite.Registry
 
 open Lean
 open Hydra

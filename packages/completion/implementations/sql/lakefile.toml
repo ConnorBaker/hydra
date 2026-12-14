@@ -12,10 +12,6 @@ path = "../../api"
 name = "hydra-lib-sql"
 path = "../../../sql/core"
 
-[[require]]
-name = "hydra-lib-sql-sqlite"
-path = "../../../sql/implementations/sqlite"
-
 [[lean_lib]]
 globs = [ "HydraCompletionSql.+" ]
 name  = "HydraCompletionSql"

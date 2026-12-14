@@ -1,5 +1,6 @@
 module
 
+public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraNixExecution.ExecutionAuthority
 public import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 public import HydraManagedBuild.NixExecutionBoundary.Build
@@ -8,7 +9,7 @@ public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerRecoveryPostgres.SQLiteRoute
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoverySQLite.Recovery
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result

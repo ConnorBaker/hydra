@@ -13,8 +13,8 @@ name = "hydra-lib-nix-execution"
 path = "../../packages/nix/implementations/execution"
 
 [[require]]
-name = "hydra-lib-store"
-path = "../../packages/store/core"
+name = "hydra-lib-store-replica-sqlite"
+path = "../../packages/store/implementations/replica/sqlite"
 
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]

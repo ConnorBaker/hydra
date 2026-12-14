@@ -1,4 +1,4 @@
-import HydraEvaluationShards.ParallelEvaluation.Grpc
+import HydraEvaluationShardGrpc.Calls
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start

@@ -10,8 +10,8 @@ import all HydraWorkerRecoverySQLite.ReservationScope
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST
 import all Init.System.IO
-public import HydraCompletionSql.SQLiteHistory
-import all HydraCompletionSql.SQLiteHistory
+public import HydraCompletionSQLite.History
+import all HydraCompletionSQLite.History
 import all Init.System.ST
 import HydraQueue.DurableQueue.SQLiteCursor
 public import Std.Data.HashMap

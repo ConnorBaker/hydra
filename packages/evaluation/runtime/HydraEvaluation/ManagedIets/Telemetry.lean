@@ -3,7 +3,7 @@ module
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.PhaseTelemetry
 import HydraMetering.PhaseRecording
-import HydraMetering.SystemdTelemetry
+import HydraMeteringLinux.SystemdTelemetry
 
 /-! Observe the transient Iets service from its separate capture owner.
 The trusted operator supplies responsive private local directories, the same host's

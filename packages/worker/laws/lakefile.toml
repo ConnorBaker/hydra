@@ -49,11 +49,15 @@ path = "../../store/laws"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../protocol/grpc"
+path = "../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
 path = "../core"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-rpc"

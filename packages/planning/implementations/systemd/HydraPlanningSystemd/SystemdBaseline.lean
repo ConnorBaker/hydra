@@ -1,7 +1,7 @@
 module
 
 public import HydraPlanning.Planning.Baseline.Json
-public import HydraMetering.SystemdTelemetry
+public import HydraMeteringLinux.SystemdTelemetry
 import all HydraMetering.PhaseSampler
 import Std.Time
 

@@ -4,7 +4,7 @@ public import HydraWorkerRecovery.Recovery.Core
 import all HydraWorkerRecovery.Recovery.Core
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 
 /-! SQLite launch permissions and durable retirement evidence. -/

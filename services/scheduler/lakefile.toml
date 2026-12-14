@@ -10,7 +10,7 @@ path = "../../packages/admission/grpc"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../../packages/directory/implementations"
+path = "../../packages/directory/implementations/named"
 
 [[require]]
 name = "hydra-lib-elasticity"
@@ -25,8 +25,12 @@ name = "hydra-lib-queue"
 path = "../../packages/queue/durable"
 
 [[require]]
+name = "hydra-lib-queue-rpc"
+path = "../../packages/queue/implementations/grpc"
+
+[[require]]
 name = "hydra-lib-transport"
-path = "../../packages/protocol/grpc"
+path = "../../packages/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker-rpc"

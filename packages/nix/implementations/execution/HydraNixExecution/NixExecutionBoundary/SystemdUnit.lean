@@ -1,6 +1,6 @@
 module
 
-public import HydraWorker.ExecutionBoundary
+public import HydraCompletionApi.LaunchRecovery
 
 /-! The launcher and its observer must agree on the systemd unit for an
 admitted occurrence. The boundary supplies a compact JSON array of bytes

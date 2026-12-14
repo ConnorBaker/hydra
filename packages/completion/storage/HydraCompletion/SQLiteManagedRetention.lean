@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.ManagedRetention
-import HydraCompletionSql.SQLiteEvidence.History
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.Evidence.History
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 
 /-!

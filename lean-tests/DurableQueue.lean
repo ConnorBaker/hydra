@@ -7,7 +7,7 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedSQLite.Retirement
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraPlacementRpc.Grpc
 import HydraPlacementHighs.Highs
 import Std.Sync.Mutex

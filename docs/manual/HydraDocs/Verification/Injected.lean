@@ -162,5 +162,5 @@ Capability checks reject incomplete generated selections and preserve checked se
 
 # Check which adapters the portable modules import
 
-* `PortableImports.lean` rejects five named adapters for Linux cgroups, systemd telemetry, managed Iets execution and sampling, and Nix execution in selected queue, evaluation and forecast import closures including private dependencies. Whole-runtime portability remains open.
+* `PortableImports.lean` rejects the Linux metering package and three named modules for managed Iets execution, managed Iets sampling and Nix execution in selected queue, evaluation and forecast import closures including private dependencies. Whole-runtime portability remains open.
 * `EvaluatorProfileConfig.lean` excludes six concrete profile, producer, input staging and Nix modules from combined prelaunch and recovery imports. It decodes a retained UTF-8 grant, checks attributed source and supplies expected rejection bytes to a substitute journal. Changed profiles and 31-byte operation tokens must fail. Durable storage is outside this check.

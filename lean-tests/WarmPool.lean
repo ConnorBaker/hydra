@@ -4,7 +4,7 @@ import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 import HydraDirectory.ExecutorDirectory.Kubernetes
-import HydraDirectory.ExecutorDirectory.Memory
+import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraElasticity.WarmPool.SQLite
 
 /-! Real direct permissions, charges and idle gate with a simulated

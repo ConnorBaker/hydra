@@ -4,7 +4,7 @@ public import HydraElasticity.WarmPool
 public import HydraCompletionApi.Reserved
 import all HydraWorkerRecoverySQLite.Recovery.WarmSQLite
 import HydraWorker.ReservationScope.Core
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 
 /-! Bind warm workers to an existing named grant history. -/
 

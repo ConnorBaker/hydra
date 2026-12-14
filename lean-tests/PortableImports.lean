@@ -14,9 +14,8 @@ open Lean
 
 run_meta do
   let loaded := (← getEnv).header.moduleNames
-  let adapters := [`HydraMetering.CgroupV2, `HydraMetering.SystemdTelemetry,
-    `HydraEvaluation.ManagedIets, `HydraEvaluation.ManagedIets.Telemetry,
+  let adapters := [`HydraEvaluation.ManagedIets, `HydraEvaluation.ManagedIets.Telemetry,
     `HydraNixExecution.NixExecutionBoundary]
-  let found := adapters.filter (loaded.contains ·)
+  let found := loaded.filter fun name => name.getRoot == `HydraMeteringLinux || adapters.contains name
   unless found.isEmpty do
     throwError "Portable modules imported platform adapters: {found}"

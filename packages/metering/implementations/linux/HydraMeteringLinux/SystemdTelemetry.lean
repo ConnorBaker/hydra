@@ -1,7 +1,7 @@
 module
 
 public import HydraMetering.PhaseSampler
-import HydraMetering.CgroupV2
+import HydraMeteringLinux.CgroupV2
 
 /-! Read-only Linux telemetry for a systemd service. The caller supplies an
 exact unit and trusted local manager and cgroup mount. The manager must give

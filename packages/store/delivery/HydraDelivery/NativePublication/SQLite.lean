@@ -3,7 +3,7 @@ module
 public import HydraDelivery.NativePublication
 import all HydraDelivery.NativePublication
 import HydraCompletionSql.Codec
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 
 /-! Persist the publication reference beside the original SQLite native
 result. Read and commit each check the terminal grant and exact receipt. -/

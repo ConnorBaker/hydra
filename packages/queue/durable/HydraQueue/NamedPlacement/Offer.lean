@@ -5,7 +5,7 @@ public import HydraCompletionApi.ResourceReservation.Json
 public import HydraNixReportApi.Report
 import HydraNix.DerivationEvidence
 import HydraWorker.LaunchDescriptor.Core
-import HydraQueue.DurableQueue.Capacity
+import HydraQueue.DurableQueue.Capacity.Descriptor
 
 /-! A direct build and an evaluator selection use the same worker descriptors
 and named resource demands. The enclosing registration retains their origin. -/

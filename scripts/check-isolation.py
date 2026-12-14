@@ -166,10 +166,12 @@ def module_path(graph, name):
 
 
 def check_component_imports(graph, roots, libraries):
+    completion_sql = ("hydra-lib-completion-sql", "hydra-lib-completion-sqlite")
     sql = (
-        "hydra-lib-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-sql",
+        "hydra-lib-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
     )
     worker_providers = (
+        "hydra-lib-worker-filesystem",
         "hydra-lib-worker-server", "hydra-lib-nix-execution", "hydra-lib-store",
         "hydra-lib-worker-recovery-sqlite", *sql,
     )
@@ -190,10 +192,11 @@ def check_component_imports(graph, roots, libraries):
         "HydraNix.Iets", "HydraNix.IetsContext",
     )
     named_sweep_providers = (
+        "hydra-lib-worker-filesystem",
         "hydra-lib-completion", *sql, "hydra-lib-transport",
         "hydra-lib-evaluation-rpc",
         "HydraEvaluation.JournalAuthority.SQLite",
-        "HydraEvaluation.PostgresJournal",
+        "hydra-lib-evaluation-postgres",
         "HydraEvaluation.SQLiteJournal",
         "hydra-lib-nix-execution", "hydra-lib-worker-recovery-postgres",
         "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
@@ -203,20 +206,25 @@ def check_component_imports(graph, roots, libraries):
     )
     registry_peers = (
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-transport",
-        "hydra-lib-completion", "hydra-lib-completion-sql",
+        "hydra-lib-completion", *completion_sql,
     )
     boundaries = {
+        "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
+        "hydra-lib-worker": ("hydra-lib-worker-filesystem",),
         "hydra-lib-sql": (
-            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", "hydra-lib-completion-sql",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite", *completion_sql,
             "hydra-lib-completion", "hydra-lib-completion-api",
         ),
         "hydra-lib-sql-postgres": (
-            "hydra-lib-sql-sqlite", "hydra-lib-completion-sql", "hydra-lib-completion", "hydra-lib-completion-api",
+            "hydra-lib-sql-sqlite", *completion_sql, "hydra-lib-completion", "hydra-lib-completion-api",
         ),
         "hydra-lib-sql-sqlite": (
-            "hydra-lib-sql-postgres", "hydra-lib-completion-sql", "hydra-lib-completion", "hydra-lib-completion-api",
+            "hydra-lib-sql-postgres", *completion_sql, "hydra-lib-completion", "hydra-lib-completion-api",
         ),
-        "HydraCompletionSql.Codec": ("hydra-lib-sql-postgres", "hydra-lib-sql-sqlite"),
+        "hydra-lib-completion-sql": (
+            "hydra-lib-completion", "hydra-lib-completion-sqlite", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+        ),
+        "hydra-lib-completion-sqlite": ("hydra-lib-completion", "hydra-lib-sql-postgres"),
         "HydraAdmission.PostgresGrantProposalJournal": ("hydra-lib-completion",),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
@@ -226,6 +234,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-evaluation", "hydra-lib-evaluation-rpc",
         ),
         "HydraRegistry.RealizationHandoff": ("hydra-lib-ingestion",),
+        "HydraQueue.NamedPlacement.Offer": ("hydra-lib-completion", *sql),
         "HydraQueue.NamedEvaluationConsumer": named_sweep_providers,
         "HydraQueue.NamedRealizationConsumer": named_sweep_providers,
         "HydraDirectory.ExecutorDirectory.Named": (
@@ -250,9 +259,12 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
         "Hydra": ("hydra-lib-queue-rpc",),
+        "hydra-lib-queue": ("hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc"),
         "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "hydra-lib-queue-rpc": ("HydraQueue.BuildIngress.SQLite", "hydra-lib-queue-laws", *sql),
+        "HydraQueueRpc.BuildIngress*": ("HydraQueueRpc.Planning.WorkerLocality", "hydra-lib-worker-rpc"),
+        "HydraQueueRpc.Planning.WorkerLocality": ("HydraQueueRpc.BuildIngress*",),
         "HydraQueueRpc.BuildIngress.Receive": ("HydraQueueRpc.BuildIngress",),
         "hydra-build-ingress": (
             "HydraQueueRpc.BuildIngress.Receive", "hydra-lib-queue-laws",
@@ -264,7 +276,7 @@ def check_component_imports(graph, roots, libraries):
             "HydraForecast.RecordingForecast*",
             "HydraWorker.WorkerDispatch*",
             "hydra-lib-evaluation",
-            "hydra-lib-metering",
+            "hydra-lib-metering", "hydra-lib-metering-linux",
         ),
         "hydra-lean-evaluator": realization_adapters,
         "hydra-postgres-promote": (
@@ -272,9 +284,9 @@ def check_component_imports(graph, roots, libraries):
             "HydraCompletion.Postgres.Launch", "HydraCompletion.Postgres.Publication",
             "HydraCompletion.ReservedPostgres",
         ),
-        "hydra-scheduler": evaluator_server,
+        "hydra-scheduler": (*evaluator_server, "hydra-lib-metering-linux"),
         "hydra-trigger-registry": (
-            "hydra-lib-completion", "hydra-lib-completion-sql", "HydraRegistry.SelectedIntent",
+            "hydra-lib-completion", *completion_sql, "HydraRegistry.SelectedIntent",
         ),
         "hydra-web-gateway": (
             "HydraEvaluationRpc.Grpc", "HydraEvaluationRpc.Grpc.Start",
@@ -282,13 +294,21 @@ def check_component_imports(graph, roots, libraries):
         ),
         "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
         "HydraEvaluationShards.ParallelEvaluation": evaluator_server,
-        "HydraEvaluationShards.ParallelEvaluation.Grpc": evaluator_server,
+        "hydra-lib-evaluation": ("hydra-lib-evaluation-postgres",),
+        "hydra-lib-evaluation-shard-grpc": evaluator_server,
+        "hydra-lib-evaluation-shards": (
+            "hydra-lib-admission", "hydra-lib-evaluation-shard-grpc",
+            "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-postgres",
+        ),
+        "hydra-lib-evaluation-postgres": (
+            "hydra-lib-evaluation", "hydra-lib-evaluation-rpc", "hydra-lib-evaluation-shards",
+        ),
         "hydra-phase-forecast": (
             "HydraPlacement.Model",
             "HydraPlacement.Placement*",
             "HydraPlacement.Snapshot",
-            "hydra-lib-completion", "hydra-lib-completion-sql", "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
-            "HydraForecast.PhaseTelemetry.Advice",
+            "hydra-lib-completion", *completion_sql, "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+            "HydraForecast.PhaseTelemetry.Advice", "hydra-lib-metering-linux",
         ),
         "hydra-phase-collect": (
             "hydra-lib-placement", "hydra-lib-placement-api",
@@ -300,8 +320,12 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", *registry_storage,
         ),
         "hydra-lib-directory-api": (
-            "hydra-lib-directory", "hydra-lib-queue", *sql, "hydra-lib-worker-rpc",
+            "hydra-lib-directory", "hydra-lib-directory-memory", "hydra-lib-queue", *sql, "hydra-lib-worker-rpc",
         ),
+        "hydra-lib-directory-memory": (
+            "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
+        ),
+        "hydra-lib-directory": ("hydra-lib-directory-memory",),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "hydra-lib-registry": (
             "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
@@ -321,7 +345,7 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-postgres": (
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
         ),
-        "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport"),
+        "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport", "hydra-lib-metering-linux"),
     }
 
     # Resolve both sides of every rule against the current Lake workspace.
@@ -538,7 +562,7 @@ def check(base):
     config = tomllib.loads((base / placement / "lakefile.toml").read_text())
     pin = next(req for req in config["require"] if req["name"] == "mathlib")
     fixture = module_path(graph, "HydraCompletionSession")
-    replica = module_path(graph, "HydraStore.DerivationReplica.SQLite")
+    replica = module_path(graph, "HydraStoreReplicaSQLite.Registry")
     footprint = module_path(graph, "HydraStore.DerivationFootprint")
     private = "hydra-scheduler-highs"
     service = Path(roots[private]).with_name("lakefile.toml")
@@ -614,7 +638,7 @@ def check(base):
             if name in ("forecast-math", "direct-math"):
                 require(file.with_name("lakefile.toml"), pin)
             if name == "sqlite-math":
-                require(tree / libraries["hydra-lib-store"] / "lakefile.toml", pin)
+                require(tree / libraries["hydra-lib-store-replica-sqlite"] / "lakefile.toml", pin)
             updated = imports(tree)
             if updated == (tree / manifest).read_bytes():
                 raise SystemExit(f"{name}: import graph did not change")

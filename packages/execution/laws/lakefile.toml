@@ -37,7 +37,7 @@ path = "../../evaluation/ingestion"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "../../metering"
+path = "../../metering/core"
 
 [[require]]
 name = "hydra-lib-placement"

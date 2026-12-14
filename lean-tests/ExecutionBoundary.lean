@@ -1,5 +1,5 @@
 import HydraWorkerRecoverySQLite.Recovery
-import HydraWorker.ExecutionBoundary
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerLaws.SupervisedExecution
 import HydraCompletion.ReservedSQLite

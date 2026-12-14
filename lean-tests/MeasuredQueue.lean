@@ -1,6 +1,6 @@
 import HydraWorkerRecoverySQLite.Recovery
-import HydraMetering.SystemdTelemetry
-import HydraWorker.ExecutionBoundary
+import HydraMeteringLinux.SystemdTelemetry
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNixExecution.ExecutionAuthority
 import HydraNixExecution.LaunchDescriptor
 import HydraWorker.LaunchDescriptor.NamedCapacity

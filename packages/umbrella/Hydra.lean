@@ -12,7 +12,7 @@ public import HydraWorkerLaws.ExecutionAuthority.Origin
 public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 public import HydraWorkerLaws.ExecutionAuthority.Report
 public import HydraWorkerLaws.ExecutionAuthority.Retirement
-public import HydraWorker.ExecutionBoundary
+public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraWorkerServer.Grpc.Completion
 public import HydraNixExecution.LaunchDescriptor
 public import HydraNixExecution.LaunchScope
@@ -48,7 +48,7 @@ public import HydraCompletion.ReservedSQLite.Retirement
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraCompletion.ResourceReservedSQLite
 public import HydraCompletion.SQLite
-public import HydraCompletionSql.SQLiteEvidence
+public import HydraCompletionSQLite.Evidence
 public import HydraCompletion.SQLiteManagedRetention
 public import HydraDirect.Controller
 public import HydraAdmission.AdmissionLoop
@@ -64,7 +64,7 @@ public import HydraDirectory.ExecutorDirectory.Admission
 public import HydraDirectory.ExecutorDirectory.Command
 public import HydraElasticityLaws.ExecutorDirectory.Drain
 public import HydraDirectory.ExecutorDirectory.Kubernetes
-public import HydraDirectory.ExecutorDirectory.Memory
+public import HydraDirectoryMemory.ExecutorDirectory.Memory
 public import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 public import HydraDirectory.ExecutorDirectory.Named
 public import HydraDirectoryApi.ExecutorDirectory.Observation
@@ -121,7 +121,7 @@ public import HydraPlacementLaws.Planning.Measured.Trace
 public import HydraPlanning.Planning.LocalityFile
 public import HydraPlanning.Planning.RecordingFile
 public import HydraPlanning.Planning.Scope
-public import HydraPlanning.Planning.SystemdBaseline
+public import HydraPlanningSystemd.SystemdBaseline
 public import HydraQueue.Planning.WorkerLocality
 public import HydraQueueLaws.Planning.WorkerLocality.Alignment
 public import HydraQueue.Planning.WorkerLocality.Grouped
@@ -226,7 +226,7 @@ public import HydraEvaluation.ManagedIets.Telemetry
 public import HydraEvaluation.NixEvalJobs
 public import HydraNix.Outputs
 public import HydraEvaluation.PhaseTelemetry
-public import HydraEvaluation.PostgresJournal
+public import HydraEvaluationPostgres.Journal
 public import HydraEvaluation.Prelaunch
 public import HydraEvaluationLaws.Profiles.ManagedObservation
 public import HydraEvaluationApi.Remote
@@ -328,7 +328,7 @@ public import HydraStore.DerivationFootprint
 public import HydraStore.DerivationReplica
 public import HydraStoreLaws.ArtifactTransfer
 public import HydraStoreLaws.DerivationReplica.Advertised
-public import HydraStore.DerivationReplica.SQLite
+public import HydraStoreReplicaSQLite.Registry
 public import HydraStore.NamedReceipt
 public import HydraStore.NamedReceipt.Handoff
 public import HydraDelivery.Store.NamedReceipt.Receiver
@@ -352,5 +352,5 @@ public import HydraMetering.PhaseAlignment
 public import HydraMetering.PhaseProjection
 public import HydraMetering.PhaseRecording
 public import HydraMetering.ProfileCharge
-public import HydraMetering.SystemdTelemetry
+public import HydraMeteringLinux.SystemdTelemetry
 public import HydraWebLaws.Jobsets.LocalObservation

@@ -80,7 +80,7 @@ import HydraEvaluation.JournalAuthority.SQLite
 import HydraEvaluation.ManagedIets
 import HydraEvaluation.ManagedIets.Detached
 import HydraEvaluation.NixEvalJobs
-import HydraEvaluation.PostgresJournal
+import HydraEvaluationPostgres.Journal
 import HydraEvaluation.Prelaunch
 import HydraEvaluation.Profiles
 import HydraEvaluationLaws.Profiles.Attribution

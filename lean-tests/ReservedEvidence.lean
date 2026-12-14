@@ -1,5 +1,5 @@
 import HydraCompletion.ReservedSQLite
-import HydraCompletionSql.SQLiteEvidence
+import HydraCompletionSQLite.Evidence
 import HydraDelivery.RetainedPublication
 import HydraAdmission.SharedRealization
 import HydraExecutionLaws.ReservedEvidence

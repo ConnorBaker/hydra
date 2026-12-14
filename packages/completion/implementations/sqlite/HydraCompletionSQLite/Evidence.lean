@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.Evidence
-import HydraCompletionSql.SQLiteEvidence.History
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.Evidence.History
+import HydraCompletionSQLite.History
 
 /-! Evidence-bearing completion in its own SQLite history. The installed
 assignment authorizes the transition that records both terminal status and

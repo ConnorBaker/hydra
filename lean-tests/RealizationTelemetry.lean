@@ -1,6 +1,6 @@
 import HydraForecast.HeldLoad
 import HydraNixExecution.RealizationTelemetry
-import HydraPlanning.Planning.SystemdBaseline
+import HydraPlanningSystemd.SystemdBaseline
 
 open Hydra.Controller.Planning
 

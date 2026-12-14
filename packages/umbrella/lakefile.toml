@@ -21,8 +21,8 @@ name = "hydra-lib-completion-api"
 path = "../completion/api"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../completion/implementations/sql"
+name = "hydra-lib-completion-sqlite"
+path = "../completion/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-delivery"
@@ -34,11 +34,15 @@ path = "../jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "../directory/implementations"
+path = "../directory/implementations/named"
 
 [[require]]
 name = "hydra-lib-directory-api"
 path = "../directory/api"
+
+[[require]]
+name = "hydra-lib-directory-memory"
+path = "../directory/implementations/memory"
 
 [[require]]
 name = "hydra-lib-elasticity"
@@ -59,6 +63,10 @@ path = "../evaluation/api"
 [[require]]
 name = "hydra-lib-evaluation-laws"
 path = "../evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-postgres"
+path = "../evaluation/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-evaluation-rpc"
@@ -86,7 +94,11 @@ path = "../jobset/api"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "../metering"
+path = "../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../metering/implementations/linux"
 
 [[require]]
 name = "hydra-lib-nix"
@@ -123,6 +135,10 @@ path = "../placement/session"
 [[require]]
 name = "hydra-lib-planning"
 path = "../planning/measurement"
+
+[[require]]
+name = "hydra-lib-planning-systemd"
+path = "../planning/implementations/systemd"
 
 [[require]]
 name = "hydra-lib-queue"
@@ -165,12 +181,20 @@ name = "hydra-lib-store-laws"
 path = "../store/laws"
 
 [[require]]
+name = "hydra-lib-store-replica-sqlite"
+path = "../store/implementations/replica/sqlite"
+
+[[require]]
 name = "hydra-lib-web-laws"
 path = "../web/laws"
 
 [[require]]
 name = "hydra-lib-worker"
 path = "../worker/core"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "../worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-laws"

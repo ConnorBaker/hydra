@@ -1,3 +1,4 @@
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRecoverySQLite.Recovery
 import HydraTransport.Grpc
 import HydraWorkerRecovery.WorkerInstance
@@ -13,7 +14,7 @@ import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraStore.DerivationFootprint
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Grpc

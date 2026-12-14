@@ -8,7 +8,7 @@ import HydraWorker.ReservationScope.Core
 import HydraCompletionApi.Execution
 import HydraCompletionApi.Reserved
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteEvidence
+import HydraCompletionSQLite.Evidence
 import HydraDirect.Controller
 import HydraQueue.DurableQueue
 import HydraQueue.DurableQueue.Capacity

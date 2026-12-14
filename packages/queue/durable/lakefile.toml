@@ -26,6 +26,10 @@ name = "hydra-lib-completion-sql"
 path = "../../completion/implementations/sql"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../../evaluation/runtime"
 
@@ -43,7 +47,7 @@ path = "../../evaluation/ingestion"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "../../metering"
+path = "../../metering/core"
 
 [[require]]
 name = "hydra-lib-nix"
@@ -96,10 +100,6 @@ path = "../../worker/recovery/core"
 [[require]]
 name = "hydra-lib-worker-recovery-sqlite"
 path = "../../worker/implementations/recovery/sqlite"
-
-[[require]]
-name = "hydra-lib-worker-rpc"
-path = "../../worker/implementations/grpc"
 
 [[lean_lib]]
 globs = [ "HydraQueue.+" ]

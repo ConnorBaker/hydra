@@ -12,7 +12,7 @@ import HydraRegistryStorage.RealizationRegistration
 import all HydraRegistrySQLite.RealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 import HydraNix.Nix.Path
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlSQLite.Client
 

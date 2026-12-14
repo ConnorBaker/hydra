@@ -18,7 +18,7 @@ path = "../forecast"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "../../metering"
+path = "../../metering/core"
 
 [[lean_lib]]
 globs = [ "HydraPlanning.+" ]

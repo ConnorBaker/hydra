@@ -64,6 +64,10 @@ name = "hydra-lib-completion-sql"
 path = "packages/completion/implementations/sql"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "packages/completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-delivery"
 path = "packages/store/delivery"
 
@@ -73,11 +77,15 @@ path = "packages/jobset/direct"
 
 [[require]]
 name = "hydra-lib-directory"
-path = "packages/directory/implementations"
+path = "packages/directory/implementations/named"
 
 [[require]]
 name = "hydra-lib-directory-api"
 path = "packages/directory/api"
+
+[[require]]
+name = "hydra-lib-directory-memory"
+path = "packages/directory/implementations/memory"
 
 [[require]]
 name = "hydra-lib-elasticity"
@@ -100,8 +108,16 @@ name = "hydra-lib-evaluation-laws"
 path = "packages/evaluation/laws"
 
 [[require]]
+name = "hydra-lib-evaluation-postgres"
+path = "packages/evaluation/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "packages/evaluation/grpc"
+
+[[require]]
+name = "hydra-lib-evaluation-shard-grpc"
+path = "packages/evaluation/implementations/shard-grpc"
 
 [[require]]
 name = "hydra-lib-evaluation-shards"
@@ -133,7 +149,11 @@ path = "packages/nix/implementations/managed-build"
 
 [[require]]
 name = "hydra-lib-metering"
-path = "packages/metering"
+path = "packages/metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "packages/metering/implementations/linux"
 
 [[require]]
 name = "hydra-lib-nix"
@@ -190,6 +210,10 @@ path = "packages/placement/session"
 [[require]]
 name = "hydra-lib-planning"
 path = "packages/planning/measurement"
+
+[[require]]
+name = "hydra-lib-planning-systemd"
+path = "packages/planning/implementations/systemd"
 
 [[require]]
 name = "hydra-lib-queue"
@@ -264,8 +288,12 @@ name = "hydra-lib-store-laws"
 path = "packages/store/laws"
 
 [[require]]
+name = "hydra-lib-store-replica-sqlite"
+path = "packages/store/implementations/replica/sqlite"
+
+[[require]]
 name = "hydra-lib-transport"
-path = "packages/protocol/grpc"
+path = "packages/protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-web"
@@ -282,6 +310,10 @@ path = "packages/web/local"
 [[require]]
 name = "hydra-lib-worker"
 path = "packages/worker/core"
+
+[[require]]
+name = "hydra-lib-worker-filesystem"
+path = "packages/worker/implementations/filesystem"
 
 [[require]]
 name = "hydra-lib-worker-laws"

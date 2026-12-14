@@ -2,7 +2,7 @@ module
 
 public import HydraCompletion.PromotionRoute.Store
 import HydraCompletion.PromotionRoute.SqlObservation
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import Lean.Data.Json
 

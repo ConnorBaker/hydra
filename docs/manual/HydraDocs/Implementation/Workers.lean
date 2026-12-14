@@ -12,7 +12,7 @@ import HydraWorkerLaws.ExecutionAuthority.Origin
 import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import HydraWorkerLaws.ExecutionAuthority.Retirement
 import HydraWorkerLaws.ExecutionAuthority.Terminal
-import HydraWorker.ExecutionBoundary
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
 import HydraWorkerServer.Grpc.Completion
 import HydraWorkerServer.Grpc
@@ -47,7 +47,7 @@ import HydraWorkerRecovery.WorkerInstance
 import HydraCompletionApi.Reserved
 import HydraCompletion.Postgres.Launch
 import HydraCompletion.ResourceReservedSQLite
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraAdmission.AdmissionLoop
 import HydraAdmission.AdmissionReport
@@ -73,7 +73,7 @@ import HydraElasticity.Planning.Baseline.Relay.Core
 import HydraElasticity.Planning.Baseline.Relay.File
 import HydraElasticityLaws.Planning.Baseline.Relay.Pressure
 import HydraElasticityLaws.Planning.Baseline.Relay.Publication
-import HydraPlanning.Planning.SystemdBaseline
+import HydraPlanningSystemd.SystemdBaseline
 import HydraAdmission.RetiringAdmission
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration

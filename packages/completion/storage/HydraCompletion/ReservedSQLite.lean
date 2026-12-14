@@ -1,8 +1,8 @@
 module
 
 public import HydraCompletionApi.ReservedEvidence
-import HydraCompletionSql.SQLiteEvidence.History
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.Evidence.History
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 
 /-! Atomic unit-slot grants in a local SQLite ledger. This history has its own

@@ -9,7 +9,7 @@ import all HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmission.EvaluationEnrollment
-import HydraCompletionSql.SQLiteHistory
+import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import HydraSqlSQLite.Client
 

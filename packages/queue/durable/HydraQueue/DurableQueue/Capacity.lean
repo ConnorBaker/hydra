@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionApi.ResourceReservation.Json
+public import HydraQueue.DurableQueue.Capacity.Descriptor
 public import HydraAdmission.LiveAdmission
 import HydraCompletion.ResourceReservedSQLite
 import HydraSqlSQLite.Client
@@ -12,15 +12,8 @@ Planning reads those demands in the same order as the committed loads. -/
 namespace Hydra.Controller.DurableQueue.Capacity
 
 open Hydra.Completion
-open Hydra.Completion.ResourceReservation (Binding Charge Limit)
+open Hydra.Completion.ResourceReservation (Binding)
 open Lean (Json fromJson?)
-
-/-- The resource accounting contract for a dedicated queue ledger. -/
-public inductive Mode where
-  /-- Each assignment holds one unit of the named pool. -/
-  | unit (slots : Nat)
-  /-- Every assignment holds its declared vector until exact settlement. -/
-  | named (limits : Array Limit)
 
 public def Mode.requestsTable : Mode → String
   | .unit _ => "hydra_reserved_requests"
@@ -61,23 +54,6 @@ public def Mode.bind (mode : Mode) (sqlite ledger : System.FilePath) : IO Unit :
     COMMIT;"
   unless status == mode.name do
     throw (IO.userError "the scheduler ledger belongs to a different capacity mode")
-
-/-- Recover the old unit descriptor or bind the exact named demand to it.
-The named mode requires an explicit demand array for every placement. -/
-public def Mode.descriptor (mode : Mode) (offer : Json) : Except String String := do
-  let work ← offer.getObjValAs? String "descriptor"
-  let encoded ← match mode with
-    | .unit _ =>
-      if (← offer.getObj?).contains "demand" then
-        throw "named demand requires a named-capacity queue"
-      else pure work
-    | .named limits => do
-      let demand ← offer.getObjValAs? (Array Charge) "demand"
-      unless demand.all (fun charge => limits.any (·.name == charge.name)) do
-        throw "placement charges an undeclared resource"
-      Binding.encode ⟨work, demand⟩
-  if encoded.utf8ByteSize > 16384 then throw "placement descriptor exceeds the supported size"
-  return encoded
 
 private def parsePlacement (mode : Mode) (json : Json) :
     Except String (LiveAdmission.Placement UInt64 UInt64 String) :=

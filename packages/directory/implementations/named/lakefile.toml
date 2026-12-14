@@ -6,39 +6,39 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-admission"
-path = "../../admission/core"
+path = "../../../admission/core"
 
 [[require]]
 name = "hydra-lib-directory-api"
-path = "../api"
+path = "../../api"
 
 [[require]]
 name = "hydra-lib-elasticity"
-path = "../../elasticity/core"
+path = "../../../elasticity/core"
 
 [[require]]
 name = "hydra-lib-evaluation"
-path = "../../evaluation/runtime"
+path = "../../../evaluation/runtime"
 
 [[require]]
 name = "hydra-lib-foundation"
-path = "../../foundation"
+path = "../../../foundation"
 
 [[require]]
 name = "hydra-lib-queue"
-path = "../../queue/durable"
+path = "../../../queue/durable"
 
 [[require]]
 name = "hydra-lib-sql"
-path = "../../sql/core"
+path = "../../../sql/core"
 
 [[require]]
 name = "hydra-lib-sql-postgres"
-path = "../../sql/implementations/postgres"
+path = "../../../sql/implementations/postgres"
 
 [[require]]
 name = "hydra-lib-worker"
-path = "../../worker/core"
+path = "../../../worker/core"
 
 [[lean_lib]]
 globs = [ "HydraDirectory.+" ]

@@ -24,7 +24,7 @@ path = "../../../jobset/api"
 
 [[require]]
 name = "hydra-lib-transport"
-path = "../../../protocol/grpc"
+path = "../../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"
