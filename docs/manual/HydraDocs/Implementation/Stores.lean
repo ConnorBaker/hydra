@@ -33,6 +33,7 @@ import HydraStoreLaws.PublicationEvidence.Capture
 import HydraStoreLaws.PublicationRecovery
 import HydraStoreLaws.PublicationRefinement
 import HydraStoreLaws.PublicationRefinement.Joint
+import HydraStoreLaws.PublicationRefinement.Joint.Projection
 import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
@@ -419,6 +420,10 @@ Given a checked selection from one terminal bundle and a successful Nix capture,
 Separate receipts for distinct `out` and `dev` cannot complete the exchange even under one label. An accepted joint capture with coherent origin and destination views transfers both roots and their dependencies.
 
 Swapping names can preserve the root set. The request fixes their mapping. Authenticate both messages, bind the receipt to its capture and establish simultaneous availability. An observation label alone cannot establish simultaneity. An old receipt may pass after GC. Later use requires {bpref "nix-publication-recovery"}[fresh evidence or continued protection].
+:::
+
+:::theorem "joint-capture-projections" (parent := "retained-publication-implementation") (uses := "joint-capture-transfer, named-output-set-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.capture_projections, Hydra.Store.PublicationRefinement.Joint.conflicting_rows")
+A coherent receiving capture of the entire selection supplies a certificate for each job. Each selected root needs a closed binding whose rows match both the merged capture and that job’s origin. Restrict the roots and rows to those bindings. Every projected certificate describes the same receiving view. Conflicting metadata at a shared address prevents the merge even when root identities agree.
 :::
 
 ## Store assumptions still to establish

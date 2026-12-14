@@ -22,7 +22,10 @@ public structure Bundle where
   storeDir : System.FilePath
   /-- The built derivation's absolute store path. -/
   derivationPath : String
-  /-- The reported subset of the derivation's named outputs. -/
+  /-- Paths reported together by Nix, before any restriction to one
+  requested output. This observation does not authorize copying siblings. -/
+  reportedOutputs : Array (String × String)
+  /-- The subset of the report selected for use. -/
   outputs : Array (String × String)
 
 private def storeBasename? (storeDir : System.FilePath) (path : String) : Option String := do
@@ -64,7 +67,8 @@ private def readOutputPaths (storeDir : System.FilePath) (document : Document)
 
 private def observeOutputs (client : Nix.Client) (storeDir : System.FilePath)
     (document : Document) (derivationPath : String) (report : Json) : Except String Bundle :=
-  Bundle.mk client storeDir derivationPath <$> readOutputPaths storeDir document derivationPath report
+  (fun outputs => Bundle.mk client storeDir derivationPath outputs outputs) <$>
+    readOutputPaths storeDir document derivationPath report
 
 private theorem observeOutputs_scope {client : Nix.Client} {storeDir : System.FilePath}
     {document : Document} {derivationPath : String} {report : Json} {bundle : Bundle}
@@ -115,6 +119,14 @@ path. The build may have produced other declared outputs. -/
 public def Bundle.selectOutput? (bundle : Bundle) (name : String) : Option (String × Bundle) := do
   let path ← bundle.output? name
   return (path, { bundle with outputs := #[(name, path)] })
+
+/-- Restricting the usable outputs preserves the original joint observation. -/
+public theorem Bundle.selectOutput_report {bundle selected : Bundle} {name path : String}
+    (selection : bundle.selectOutput? name = some (path, selected)) :
+    selected.reportedOutputs = bundle.reportedOutputs := by
+  cases observed : bundle.output? name <;> simp [Bundle.selectOutput?, observed] at selection
+  obtain ⟨_, rfl⟩ := selection
+  rfl
 
 /-- Projection to a requested output retains precisely its reported binding
 and preserves the original derivation and store scope. -/

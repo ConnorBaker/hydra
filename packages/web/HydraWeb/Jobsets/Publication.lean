@@ -89,15 +89,72 @@ public def Gateway.acquire (gateway : Gateway) (key : Key) (admission : Admissio
     IO (Option (Dispatch UInt64 UInt64 String)) :=
   gateway.completion.assign key (descriptor admission)
 
+/-- Evidence attached to a reserved preparation. The selector identifies
+the worker observation, which can differ from the evaluator's store.
+Only the selected output has a verified NAR identity in this observation. -/
+public structure Origin where
+  version : Nat
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  claimant : UInt64
+  assignment : Nat
+  descriptor : String
+  workerStore : String
+  observation : String
+  outputs : Array (String × String)
+  path : String
+  narHash : String
+  narSize : Nat
+  deriving FromJson, ToJson
+
+/-- Check the exact winning assignment and transferred artifact. The
+unprojected report must have distinct names and contain the selected
+path exactly once. The observation tag identifies a single capture. -/
+@[expose] public def Origin.supports (origin : Origin) (key : Key) (winner : Dispatch UInt64 UInt64 String)
+    (output : String) (root : PublicationEvidence.Artifact) : Prop :=
+  origin.version = 1 ∧ (⟨origin.request, origin.generation⟩ : Key) = key ∧
+    ⟨origin.operation, origin.claimant, origin.assignment, origin.descriptor⟩ = winner ∧
+    ⟨origin.path, origin.narHash, origin.narSize⟩ = root ∧
+    origin.observation ≠ "" ∧
+    (Std.HashSet.ofArray (origin.outputs.map Prod.fst)).size = origin.outputs.size ∧
+    origin.outputs.filter (·.1 == output) = #[(output, root.path)]
+
+public instance (origin : Origin) (key : Key) (winner : Dispatch UInt64 UInt64 String)
+    (output : String) (root : PublicationEvidence.Artifact) :
+    Decidable (origin.supports key winner output root) := by
+  unfold Origin.supports
+  infer_instance
+
+/-- An attached observation cannot support two different winning
+assignments or two different artifacts for this output. -/
+public theorem Origin.supports_unique {origin : Origin} {key winner winner' output root root'}
+    (first : origin.supports key winner output root)
+    (second : origin.supports key winner' output root') :
+    winner = winner' ∧ root = root' := by
+  obtain ⟨_, _, dispatch, artifact, _⟩ := first
+  obtain ⟨_, _, dispatch', artifact', _⟩ := second
+  exact ⟨dispatch.symm.trans dispatch', artifact.symm.trans artifact'⟩
+
 private def Destination.transfer (destination : Destination) (admission : Admission)
-    (realized : ObservedRealization admission) : IO PublicationEvidence.Receipt := do
+    (realized : ObservedRealization admission) :
+    IO ((root : PublicationEvidence.Artifact) ×
+      VerifiedTransfer.Receipt realized.bundle admission.selection.output root) := do
   let bundle := realized.bundle
   let tag ← observation
   let origin : PublicationEvidence.Scope := ⟨bundle.client.store, tag, destination.tools.storeDir⟩
   let receiving : PublicationEvidence.Scope := ⟨destination.config.destination, tag, destination.tools.storeDir⟩
-  let ⟨_, transferred⟩ ← VerifiedTransfer.copyObserved bundle admission.selection.output destination.tools.nix
+  VerifiedTransfer.copyObserved bundle admission.selection.output destination.tools.nix
     origin (destination.config.client destination.tools) receiving
-  return transferred.destination
+
+private def Destination.reserved (destination : Destination) :
+    RetainedPublication.Retention Work (PublicationEvidence.Receipt × Origin) ByteArray Retention.Retained where
+  prepared := destination.retention.prepared
+  observe := destination.retention.observe
+  prepare key dispatch publication := do
+    let name := RetainedPublication.nixKey destination.config.authority.toUInt64 key dispatch.operation
+    let retained ← destination.registry.ensure name publication.1 (some (toJson publication.2).compress)
+    return retained.handle.reference
 
 /-- Prepare a guarded success proposal from an exact reserved launch and
 returned realization. Check the report attribution before copying or pinning.
@@ -106,9 +163,16 @@ public def Destination.propose (destination : Destination)
     (lease : SharedRealization.Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray))
     (origin : String) (ordinal : Nat) (admission : Admission)
     (realized : ObservedRealization admission) : IO (Option (Evidenced.Decision ByteArray)) :=
-  PublicationDispatch.propose destination.retention lease.key lease.dispatch
-    (describe origin ordinal admission)
-    (some <$> destination.transfer admission realized)
+  PublicationDispatch.propose destination.reserved lease.key lease.dispatch
+    (describe origin ordinal admission) do
+      let ⟨root, transfer⟩ ← destination.transfer admission realized
+      let source : Origin := ⟨1, lease.key.request, lease.key.generation, lease.dispatch.operation,
+        lease.dispatch.claimant, lease.dispatch.assignment, lease.dispatch.descriptor,
+        transfer.origin.selector, transfer.origin.scope.observation, realized.bundle.reportedOutputs,
+        root.path, root.narHash, root.narSize⟩
+      unless source.supports lease.key lease.dispatch admission.selection.output root do
+        throw (IO.userError "the original build report does not identify the transferred output")
+      return some (transfer.destination, source)
 
 /-- Recover the original guarded decision or resume an exact retained
 preparation without launching work. The pool supplies the dispatch for the
@@ -144,7 +208,9 @@ private def Gateway.finish (gateway : Gateway) (key : Key) (admission : Admissio
 /-- Transfer and retain the exact accepted realization, then propose success. -/
 public def Gateway.complete (gateway : Gateway) (key : Key) (admission : Admission)
     (realized : ObservedRealization admission) : IO (Option String) :=
-  gateway.finish key admission (some (gateway.destination.transfer admission realized))
+  gateway.finish key admission (some do
+    let ⟨_, transfer⟩ ← gateway.destination.transfer admission realized
+    return transfer.destination)
 
 /-- Recover a previously prepared publication. This path never calls the
 worker or starts a transfer when the preparation is absent. -/
@@ -183,8 +249,9 @@ public def Destination.name (destination : Destination) : String := destination.
 
 /-- Both SQLite gateways grant only operation zero. Require the canonical
 reference of each distinct work item before observing any roots. -/
-public def Destination.captureSelected (destination : Destination)
-    (references : Array (Key × ByteArray)) : IO (Option PublicationEvidence.Receipt) := do
+public def Destination.captureSelectedOrigins (destination : Destination)
+    (references : Array (Key × ByteArray)) :
+    IO (Option (PublicationEvidence.Receipt × Array (Option Origin))) := do
   let mut handles := #[]
   let mut seen : Std.HashSet String := {}
   for (key, reference) in references do
@@ -193,7 +260,18 @@ public def Destination.captureSelected (destination : Destination)
     if seen.contains owned.val.key then return none
     seen := seen.insert owned.val.key
     handles := handles.push owned.val
-  destination.registry.observeSelected handles (← observation)
+  let some (capture, attachments) ← destination.registry.observeSelectedWithAttachments handles (← observation)
+    | return none
+  let origins ← attachments.mapM fun attachment => attachment.mapM fun raw => do
+    let source : Origin ← IO.ofExcept (Json.parse raw >>= fromJson?)
+    unless (toJson source).compress == raw do throw (IO.userError "invalid publication origin encoding")
+    return source
+  return some (capture, origins)
+
+/-- Observe the destination without using any recorded origin to certify a build. -/
+public def Destination.captureSelected (destination : Destination)
+    (references : Array (Key × ByteArray)) : IO (Option PublicationEvidence.Receipt) := do
+  return (← destination.captureSelectedOrigins references).map Prod.fst
 
 /-- Observe the unreserved gateway's completion and publication. -/
 public def Gateway.read (gateway : Gateway) (key : Key) :

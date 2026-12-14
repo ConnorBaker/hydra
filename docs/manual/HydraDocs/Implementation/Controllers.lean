@@ -724,7 +724,11 @@ The gateway must still obtain and authenticate the report, bundle and captures. 
 :::definition "reserved-selection-publication" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check, durable-run-verdict, gateway-retained-publication") (lean := "Hydra.Web.Jobsets.Publication.Destination.readSelected, Hydra.Web.Jobsets.Publication.display_supported")
 The reserved SQLite gateway reads the original selection and its request keys from protected history. For each key it checks the winning dispatch and its retention reference. The receiving registry compares the retained closures in one joint capture. The display preserves the order and historical status of every row. It exposes current paths only when the entire selection passes.
 
-The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. Availability at the receiver can be checked even when the artifacts originated from separate builds. A single admitted source interpretation per job still requires separate evidence.
+The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. The {bpref "joint-capture-projections"}[projection theorem] supplies per-job certificates from a common capture under explicit origin and coverage premises.
+:::
+
+:::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
+A new reserved preparation retains the worker’s original reported paths and verified artifact identity for the selected output, bound to the winning grant. A later read checks this binding against the current receiving capture. For one segmented job it requires agreement on every overlapping reported name, including unselected outputs. A conflict leaves the historical decisions visible and withholds current paths. Legacy receipts continue to supply destination evidence. Agreement among reports leaves the existence of one admitted origin interpretation open.
 :::
 
 :::theorem "displayed-path-swap" (parent := "jobset-web-implementation") (uses := "displayed-bundle-check") (lean := "Hydra.Web.Jobsets.PublicationReads.swapped_paths")

@@ -131,6 +131,9 @@ private structure Binding where
   identity : String
   rootPaths : Array String
   entries : Array Row
+  /-- Optional opaque evidence, fixed with the closure under the same lock.
+  Existing bindings have no such field. -/
+  attachment? : Option String
   deriving FromJson, ToJson, DecidableEq
 
 private def Binding.handle (binding : Binding) : Handle :=
@@ -237,7 +240,10 @@ private partial def retireLink (path : System.FilePath) : IO Unit := do
 
 private def readBinding (registry : Registry) (key : String) : IO (Option Binding) := do
   let some raw ← absentOr (IO.FS.readFile (registry.bindingPath key)) | return none
-  let binding : Binding ← IO.ofExcept ((Json.parse raw).bind fromJson?)
+  let json ← IO.ofExcept (Json.parse raw)
+  if let .ok value := json.getObjVal? "attachment" then
+    let _ ← IO.ofExcept value.getStr?
+  let binding : Binding ← IO.ofExcept (fromJson? json)
   unless binding.key == key && binding.destination == registry.destination &&
       binding.selector == registry.client.store && binding.directory == registry.directory.toString &&
       binding.storeDir == registry.storeDir.toString && validIdentity binding.identity &&
@@ -323,14 +329,15 @@ private def finish (registry : Registry) (handle : Handle) (binding : Binding)
   receipt handle binding observed
 
 private def prepareBinding (registry : Registry) (key : String)
-    (evidence : PublicationEvidence.Receipt) (keep : Binding → PublicationEvidence.Receipt → IO α) :
+    (evidence : PublicationEvidence.Receipt) (attachment : Option String)
+    (keep : Binding → PublicationEvidence.Receipt → IO α) :
     IO α := do
   requireKey key
   unless evidence.scope.destination == registry.destination &&
       evidence.scope.storeDir == registry.storeDir && evidence.selector == registry.client.store do
     throw (IO.userError "publication evidence is for a different retention destination")
   let binding : Binding := ⟨key, registry.destination, registry.directory.toString,
-    registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path, rows evidence.table⟩
+    registry.client.store, registry.storeDir.toString, "", evidence.roots.map Artifact.path, rows evidence.table, attachment⟩
   registry.withLock do
     let existing ← readBinding registry key
     unless existing.all (fun previous => previous == { binding with identity := previous.identity }) do
@@ -350,14 +357,15 @@ installing roots. A separate authority may register this reference before
 allowing any physical pin. -/
 public def Registry.reserve (registry : Registry) (key : String)
     (evidence : PublicationEvidence.Receipt) : IO Handle :=
-  prepareBinding registry key evidence fun binding _ => pure binding.handle
+  prepareBinding registry key evidence none fun binding _ => pure binding.handle
 
 /-- Verify the original exact closure before preparing a binding. Then install
 its indirect roots and verify it again. After uncertain IO, retry with the
-same key and closure. A conflicting binding or tombstone refuses the pin. -/
-public def Registry.ensure (registry : Registry) (key : String) (evidence : PublicationEvidence.Receipt) :
-    IO Retained :=
-  prepareBinding registry key evidence fun binding before =>
+same key, closure and optional evidence. A conflicting binding or tombstone
+refuses the pin. -/
+public def Registry.ensure (registry : Registry) (key : String) (evidence : PublicationEvidence.Receipt)
+    (attachment : Option String := none) : IO Retained :=
+  prepareBinding registry key evidence attachment fun binding before =>
     finish registry binding.handle binding before
 
 /-- Recover a previously prepared reference, including a released one.
@@ -394,11 +402,12 @@ complete on its own and agree on shared dependencies. A successful result
 is one capture of all selected roots, subject to the same store coherence
 premise as a single capture. The lock excludes cooperating releases only
 until this operation returns. -/
-public def Registry.observeSelected (registry : Registry) (handles : Array Handle)
-    (observation : String) : IO (Option PublicationEvidence.Receipt) := do
+public def Registry.observeSelectedWithAttachments (registry : Registry) (handles : Array Handle)
+    (observation : String) : IO (Option (PublicationEvidence.Receipt × Array (Option String))) := do
   if handles.isEmpty then return none
   registry.withLock do
     let mut roots := #[]
+    let mut attachments := #[]
     let mut expected : Table := {}
     for handle in handles do
       registry.checkHandle handle
@@ -412,8 +421,14 @@ public def Registry.observeSelected (registry : Registry) (handles : Array Handl
         | some previous => unless previous == metadata do return none
         | none => expected := expected.insert address metadata
       roots := roots.push root
+      attachments := attachments.push binding.attachment?
     let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
-    return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected))
+    return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected), attachments)
+
+/-- Observe the selected closures without interpreting caller evidence. -/
+public def Registry.observeSelected (registry : Registry) (handles : Array Handle)
+    (observation : String) : IO (Option PublicationEvidence.Receipt) := do
+  return (← registry.observeSelectedWithAttachments handles observation).map Prod.fst
 
 /-- Verify a durable reference at a fresh observation. -/
 public def Registry.observeReference (registry : Registry) (reference : ByteArray)

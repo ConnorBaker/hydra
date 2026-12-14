@@ -118,20 +118,53 @@ public theorem display_supported {destination requests history receipt builds}
     rw [Array.getElem_zipWith]
   · contradiction
 
+/-- Check every reported path against one mapping for each segmented job
+name, including overlaps on outputs that were not selected for transfer. -/
+public def compatiblePaths (paths : Array ((List String × String) × String)) : Bool :=
+  let all := Std.HashMap.ofArray paths
+  paths.all fun (name, path) => all[name]? == some path
+
+/-- Two observations in a compatible family agree wherever both give
+a path. Agreement alone cannot establish one physical realization. -/
+public theorem compatiblePaths_agree {paths : Array ((List String × String) × String)}
+    (compatible : compatiblePaths paths = true) {name first second}
+    (left : (name, first) ∈ paths) (right : (name, second) ∈ paths) :
+    first = second := by
+  unfold compatiblePaths at compatible
+  rw [← Array.all_toList, List.all_eq_true] at compatible
+  have a := eq_of_beq (compatible (name, first) (by simpa using left))
+  have b := eq_of_beq (compatible (name, second) (by simpa using right))
+  exact Option.some.inj (a.symm.trans b)
+
 private def Destination.captureWinners (destination : Destination) (pool : EvidencedPool)
     (rows : Array (Request × Evidenced.Observation ByteArray)) :
     IO (Option PublicationEvidence.Receipt) := do
   let mut references := #[]
+  let mut grants := #[]
   for (request, status) in rows do
     let .terminal (.succeeded reference) := status | return none
     let some winner ← pool.terminalDispatch request.key request.work.encode | return none
     unless request.work.matches winner.descriptor do return none
     references := references.push (request.key, reference)
-  destination.captureSelected references
+    grants := grants.push (request, winner)
+  let some (capture, origins) ← destination.captureSelectedOrigins references | return none
+  unless grants.size == capture.roots.size && grants.size == origins.size do return none
+  let mut paths := #[]
+  for (request, winner) in grants, root in capture.roots, origin in origins do
+    -- A legacy binding still contributes its selected receiving path.
+    let name := request.work.name
+    paths := paths.push ((name, request.work.output), root.path)
+    if let some source := origin then
+      unless source.supports request.key winner request.work.output root do return none
+      for (output, path) in source.outputs do
+        paths := paths.push ((name, output), path)
+  return if compatiblePaths paths then some capture else none
 
 /-- Read the historical decision of each registered request. Only disclose
 paths when the entire original inventory has winning grants for those reports
-and a joint receiving observation. A failed publication read cannot change
+and a joint receiving observation. Every available build report must agree
+with its winning dispatch, selected artifact and overlapping paths. Legacy
+bindings provide destination evidence only. A failed read cannot change
 historical success. This requires an immutable registration and completion
 history in one protected SQLite authority. In particular, the caller must
 supply the registered key for this attempt. The same descriptor can be

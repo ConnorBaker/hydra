@@ -124,7 +124,7 @@ private def openReserved (sqlite nix nixStore directory : System.FilePath) :
 
 private def other : Key := ⟨43, 0⟩
 
-private def registerWork (sqlite database : System.FilePath) (admission : Admission) : IO Unit := do
+private def registerWork (sqlite database : System.FilePath) (jobset : Jobset) (admission : Admission) : IO Unit := do
   let registrations ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let service ← openDurable #[jobset] registrations
     (fun _ => pure { profile := "fixture", journalSource := .empty })
@@ -133,11 +133,12 @@ private def registerWork (sqlite database : System.FilePath) (admission : Admiss
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite database 0 last
   let evidence := (Json.mkObj [("derivationPath", toJson admission.job.drvPath),
     ("outputs", toJson admission.job.outputs)]).compress.toUTF8
-  for selection in jobset.selections, ordinal in [:jobset.selections.size] do
+  for selection in jobset.selections, index in [:jobset.selections.size] do
+    let ordinal := if selection.name == admission.selection.name then 0 else index
     let .registered registered ← intents.ensure
         ⟨⟨run.attempt, selection.name, selection.output⟩, ordinal, evidence⟩
       | throw (IO.userError "fixture realization registration failed")
-    require (registered == if ordinal == 0 then key else second) "fixture resolved a different generation"
+    require (registered == if index == 0 then key else second) "fixture resolved a different generation"
 
 private def recordReserved (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
@@ -150,7 +151,7 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
     ("ordinal", toJson (0 : Nat)), ("name", toJson admission.selection.name),
     ("output", toJson admission.selection.output), ("reportedPath", toJson (some root))]).compress
   require (description == original) "the typed gate changed the retained descriptor's format"
-  registerWork sqlite (directory / "gateway.sqlite") admission
+  registerWork sqlite (directory / "gateway.sqlite") jobset admission
   let .acquired lease ← pool.acquire key description
     | throw (IO.userError "fresh guarded launch was denied")
   let otherRoot ← addArtifact tools "builtins.toFile \"elsewhere\" \"different build\""
@@ -174,7 +175,8 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
   let .full ← pool.acquire other "another request"
     | throw (IO.userError "preparing retention released the original slot")
 
-private def checkHttp (curl : System.FilePath) (url : String) (path : Option String) : IO Unit := do
+private def checkHttp (curl : System.FilePath) (url : String) (jobset : Jobset)
+    (paths : Option (Array String)) : IO Unit := do
   let raw ← IO.Process.run {
     cmd := curl.toString
     args := #["--noproxy", "*", "--fail", "--silent", "--show-error", "--max-time", "10", url] }
@@ -183,8 +185,10 @@ private def checkHttp (curl : System.FilePath) (url : String) (path : Option Str
     let detail ← payload.getObjVal? "jobset"
     let latest ← detail.getObjVal? "latest"
     latest.getObjValAs? (Array Json) "builds"
-  require (builds.size == jobset.selections.size) "HTTP lost an accepted selection"
-  for build in builds, selection in jobset.selections do
+  require (builds.size == jobset.selections.size && paths.all (·.size == builds.size))
+    "HTTP lost an accepted selection or received the wrong path inventory"
+  for build in builds, selection in jobset.selections, i in [:builds.size] do
+    let path := paths.bind (·[i]?)
     let shown ← IO.ofExcept (build.getObjValAs? Hydra.Jobset.Selection "selection")
     let status ← IO.ofExcept (build.getObjValAs? String "status")
     let actualPath ← IO.ofExcept (build.getObjValAs? (Option String) "outputPath")
@@ -238,6 +242,104 @@ private def publishSibling (tools : Tools) (destination : Publication.Destinatio
   checkIncomplete destination pool #[first, { next with work.ordinal := 2 }] "changed report ordinal"
   checkIncomplete destination pool #[{ first with key := second }, { next with key }] "swapped grants"
 
+private def withHttp (tools : Tools) (config : Publication.Config) (sqlite directory : System.FilePath)
+    (jobset : Jobset) (check : String → IO Unit) : IO Unit := do
+  let service ← openRemoteService { tools, jobsets := #[jobset] } {
+    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
+    profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
+    registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
+    reservations := some { pool := "realization", slots := 1 }
+    publication := some config
+  }
+  Hydra.Web.Http.withServer service 0 fun server => do
+    let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
+    let url := s!"http://127.0.0.1:{address.port}/api/v1/jobsets/fixture/publication"
+    check url
+
+private def named : Jobset :=
+  { jobset with selections := #[⟨["job"], "out"⟩, ⟨["job"], "dev"⟩] }
+
+private def namedAdmission (selection : Hydra.Jobset.Selection) : Admission :=
+  ⟨⟨1, "fixture", #[]⟩, ⟨selection.name, selection.output⟩,
+    ⟨"/nix/store/fixture.drv", #[("out", none), ("dev", none), ("doc", none), ("man", none)]⟩⟩
+
+private inductive Reports where
+  | agree
+  | split
+  | swapped
+  deriving BEq
+
+private def recordNamed (sqlite nix nixStore directory : System.FilePath) (reports : Reports) : IO Unit := do
+  IO.FS.createDirAll directory
+  let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
+  registerWork sqlite (directory / "gateway.sqlite") named (namedAdmission ⟨["job"], "out"⟩)
+  let root ← addArtifact tools "builtins.toFile \"root\" \"runtime\""
+  let dev ← addArtifact tools "builtins.toFile \"dev\" \"headers\""
+  let doc ← addArtifact tools "builtins.toFile \"doc\" \"docs\""
+  let man ← addArtifact tools "builtins.toFile \"man\" \"manual\""
+  IO.FS.writeFile (directory / "paths") (toJson #[root, dev]).compress
+  let document : Hydra.Evaluator.DerivationJson.Document := ⟨#[
+    ("fixture.drv", ⟨"fixture", #[("out", .deferred), ("dev", .deferred),
+      ("doc", .deferred), ("man", .deferred)], #[], #[]⟩)]⟩
+  -- Both grants select identical paths across cases. In split reports neither
+  -- worker saw that pair. Swapping unselected names preserves the set of paths.
+  for selection in named.selections, owner in #[key, second] do
+    let admission := namedAdmission selection
+    let work := Publication.describe tools.store 0 admission
+    let .acquired lease ← pool.acquire owner work.encode
+      | throw (IO.userError "the named output did not receive a fresh grant")
+    let (outPath, devPath, docPath, manPath) := match reports, selection.output with
+      | .split, "out" => (root, doc, dev, man)
+      | .split, _ => (man, dev, doc, root)
+      | .swapped, "out" => (root, dev, man, doc)
+      | _, _ => (root, dev, doc, man)
+    let report := toJson #[Json.mkObj [("drvPath", toJson admission.job.drvPath),
+      ("outputs", Json.mkObj [("out", toJson outPath), ("dev", toJson devPath),
+        ("doc", toJson docPath), ("man", toJson manPath)])]]
+    let bundle ← IO.ofExcept (Realization.observeBuild ⟨tools.nixStore, tools.store⟩ tools.storeDir
+      document admission.job.drvPath report.compress)
+    let some (_, selected) := bundle.selectOutput? selection.output
+      | throw (IO.userError "the named output was missing from the worker report")
+    let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok selected) }
+    let .ok accepted ← runtime.observeBundle admission
+      | throw (IO.userError "the selected output did not match its individual report")
+    let some (.succeeded reference) ← destination.propose lease tools.store 0 admission accepted
+      | throw (IO.userError "the selected output was not retained")
+    require (← lease.complete (.succeeded reference)) "the named output did not complete"
+
+private def reopenNamed (sqlite nix nixStore directory curl : System.FilePath) (reports : Reports) : IO Unit := do
+  let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
+  let (_, config) ← openFixture sqlite nix nixStore directory
+  let paths : Array String ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "paths")) >>= fromJson?)
+  require (paths.size == 2) "the fixture must check both selected roots"
+  for owner in #[key, second], path in paths do
+    checkSurvivor destination pool owner path
+  withHttp tools config sqlite directory named fun url => do
+    checkHttp curl url named (if reports == .agree then some paths else none)
+
+-- The two aliases share one artifact. Replace only the first grant's
+-- attribution, leaving both roots and the committed references untouched.
+private def checkAttribution (curl : System.FilePath) (url root : String)
+    (firstLink secondLink : System.FilePath) : IO Unit := do
+  let path := firstLink.withExtension "json"
+  let raw ← IO.FS.readFile path
+  let binding ← IO.ofExcept (Json.parse raw)
+  let sibling ← IO.ofExcept (Json.parse (← IO.FS.readFile (secondLink.withExtension "json")))
+  let attachment ← IO.ofExcept (sibling.getObjVal? "attachment")
+  let origin ← IO.ofExcept (binding.getObjValAs? String "attachment" >>= Json.parse)
+  let assignment ← IO.ofExcept (origin.getObjValAs? Nat "assignment")
+  let changed := (origin.setObjVal! "assignment" (toJson (assignment + 1))).compress
+  try
+    for invalid in #[attachment, toJson changed, Json.null] do
+      IO.FS.writeFile path (binding.setObjVal! "attachment" invalid).compress
+      checkHttp curl url jobset none
+    -- A legacy record has no field at all. Keep the original destination read.
+    let fields ← IO.ofExcept binding.getObj?
+    IO.FS.writeFile path (Json.obj (fields.erase "attachment")).compress
+    checkHttp curl url jobset (some #[root, root])
+  finally
+    IO.FS.writeFile path raw
+
 private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
   let expected := Publication.describe tools.store 0 (admissionFor (← IO.FS.readFile (directory / "root-path")))
@@ -259,21 +361,13 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
   publishSibling tools destination pool config root
   let #[secondLink] := (← links directory).filter (· != firstLink)
     | throw (IO.userError "expected a separate root for the second grant")
-  let service ← openRemoteService { tools, jobsets := #[jobset] } {
-    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
-    profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
-    registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
-    reservations := some { pool := "realization", slots := 1 }
-    publication := some config
-  }
-  Hydra.Web.Http.withServer service 0 fun server => do
-    let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
-    let url := s!"http://127.0.0.1:{address.port}/api/v1/jobsets/fixture/publication"
-    checkHttp curl url (some root)
+  withHttp tools config sqlite directory jobset fun url => do
+    checkHttp curl url jobset (some #[root, root])
+    checkAttribution curl url root firstLink secondLink
     -- Neither singleton observation may certify the pair, even across successive requests.
     IO.FS.removeFile secondLink
     checkSurvivor destination pool key root
-    checkHttp curl url none
+    checkHttp curl url jobset none
     IO.FS.removeFile firstLink
     -- Re-register the indirect root because Nix can prune dangling GC links during a read.
     discard <| IO.Process.run {
@@ -281,7 +375,7 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
       args := #["--store", config.store, "--realise", "--add-root", secondLink.toString,
         "--indirect", "--", root] }
     checkSurvivor destination pool second root
-    checkHttp curl url none
+    checkHttp curl url jobset none
   let (.terminal .succeeded, some (current, none)) ← destination.read pool.read key
     | throw (IO.userError "the combined read confused historical success and current retention")
   require (!current.retained && current.destination == "publication")
@@ -290,12 +384,21 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
 
 def main : List String → IO Unit
   | ["reopen-reserved", sqlite, nix, nixStore, directory, curl] =>
-    do reopenReserved sqlite nix nixStore (← IO.FS.realPath directory) curl
+    do
+      let directory ← IO.FS.realPath directory
+      reopenNamed sqlite nix nixStore (directory / "agree") curl .agree
+      reopenNamed sqlite nix nixStore (directory / "split") curl .split
+      reopenNamed sqlite nix nixStore (directory / "swapped") curl .swapped
+      reopenReserved sqlite nix nixStore directory curl
   | [mode, sqlite, nix, nixStore, directory] => do
     let directory ← IO.FS.realPath directory
     match mode with
     | "record" => record sqlite nix nixStore directory
     | "reopen" => reopen sqlite nix nixStore directory
-    | "record-reserved" => recordReserved sqlite nix nixStore directory
+    | "record-reserved" =>
+      recordNamed sqlite nix nixStore (directory / "agree") .agree
+      recordNamed sqlite nix nixStore (directory / "split") .split
+      recordNamed sqlite nix nixStore (directory / "swapped") .swapped
+      recordReserved sqlite nix nixStore directory
     | _ => throw (IO.userError "unknown retained gateway fixture phase")
   | _ => throw (IO.userError "expected MODE SQLITE NIX NIX-STORE DIRECTORY [CURL]")

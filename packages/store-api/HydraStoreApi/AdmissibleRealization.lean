@@ -80,6 +80,59 @@ public theorem restrict_admissibleResults
       restricted
   exact ⟨interpretation, accepted, terminal, resolved, supplies⟩
 
+/-- A family of partial observations has a common extension exactly when
+every two reports agree where both supply an output. Extension alone places
+no acceptance requirements on the combined interpretation. -/
+public theorem Interpretation.exists_extension_iff_agree {Index : Type*}
+    (reports : Index → Interpretation Derivation Name Artifact) :
+    (∃ combined, ∀ i, (reports i).Extends combined) ↔
+      ∀ i j d, Set.EqOn ((reports i).output d) ((reports j).output d)
+        {name | ((reports i).output d name).isSome ∧ ((reports j).output d name).isSome} := by
+  simp only [Interpretation.extends_iff]
+  classical
+  constructor
+  · rintro ⟨combined, extendsAll⟩ i j d name ⟨left, right⟩
+    obtain ⟨a, ha⟩ := Option.isSome_iff_exists.mp left
+    obtain ⟨b, hb⟩ := Option.isSome_iff_exists.mp right
+    exact ha.trans (((extendsAll i d name a ha).symm.trans (extendsAll j d name b hb)).trans hb.symm)
+  · intro agree
+    let merged (d : Derivation) (name : Name) :=
+      if h : ∃ i, ((reports i).output d name).isSome then
+        (reports h.choose).output d name
+      else none
+    refine ⟨fun d => some (merged d), ?_⟩
+    intro i d name artifact seen
+    have present := Option.isSome_iff_exists.mpr ⟨artifact, seen⟩
+    have found : ∃ j, ((reports j).output d name).isSome := ⟨i, present⟩
+    rw [Interpretation.output_eq]
+    change merged d name = some artifact
+    rw [show merged d name = (reports found.choose).output d name from dite_eq_left found]
+    exact (agree found.choose i d (x := name) ⟨found.choose_spec, present⟩).trans seen
+
+/-- Each singleton report comes from a complete admitted witness. The
+reports combine consistently, but the policy allows only witnesses whose
+two outputs agree, so the combined answer is inadmissible. -/
+public theorem compatible_reports_without_joint_answer :
+    let reports : Bool → Interpretation Unit Bool Bool :=
+      fun i _ => some fun name => if name = i then some i else none
+    let allowed : Demand Unit (Interpretation Unit Bool Bool) :=
+      fun _ => Set.range fun i : Bool => fun _ : Unit => some fun _ : Bool => some i
+    (∃ combined, ∀ i, (reports i).Extends combined) ∧
+      (∀ i, (fun _ => i) ∈ admissibleResults allowed (fun _ => none) () [] {i} ∅) ∧
+      (fun name => name.val) ∉ admissibleResults allowed (fun _ => none) () [] Set.univ ∅ := by
+  intro reports allowed
+  refine ⟨(Interpretation.exists_extension_iff_agree reports).mpr ?_, ?_, ?_⟩
+  · intro i j d name both
+    simp [reports, Interpretation.output_eq] at both
+    rw [← both.1, ← both.2]
+  · intro i
+    refine ⟨_, ⟨i, rfl⟩, (), Interpretation.resolveChain_nil .., ?_⟩
+    intro name
+    simp [Interpretation.output_eq]
+  · rintro ⟨_, ⟨i, rfl⟩, terminal, _, supplies⟩
+    have impossible := supplies ⟨!i, Set.mem_univ _⟩
+    cases i <;> simp [Interpretation.output_eq] at impossible
+
 /-- Usability of an admissible answer's artifacts in one destination
 observation is equivalent to publication under a witness for that answer. -/
 public theorem admissibleResults_usable_iff {Destination Observation : Type*}

@@ -19,6 +19,7 @@ import HydraMetering.ProviderUsage
 import HydraExecutionLaws.PublicationRetention
 import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
+import HydraStoreApi.AdmissibleRealization
 import HydraAuthority.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
 import HydraExecutionLaws.SuccessfulDispatch
@@ -470,6 +471,10 @@ For admissible pairs `P`, equality `P = π₁ P × π₂ P` holds iff every reco
 
 :::theorem "mixed-output-counterexample" (parent := "realization") (lean := "Hydra.Realization.independent_projections_can_add_outcomes")
 Two distinct diagonal pairs yield a mixed pair in the product of projections that neither witness supplies.
+:::
+
+:::theorem "compatible-output-observations" (parent := "realization") (uses := "independent-output-queries") (lean := "Hydra.Realization.Interpretation.exists_extension_iff_agree, Hydra.Realization.compatible_reports_without_joint_answer")
+Partial output observations have a common extension exactly when they agree wherever both define an output for the same derivation. An extension can lie outside the admissible set. Two admitted total interpretations can each supply one reported name, while no admitted interpretation supplies their combination.
 :::
 
 ## Following a generated derivation
