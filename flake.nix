@@ -487,6 +487,10 @@
             inherit pkgs;
             inherit (programs) hydra-managed-build;
           };
+          hydra-nixpkgs-release = import ./examples/nixpkgs-release {
+            inherit pkgs;
+            inherit (packages.${system}) hydra-local;
+          };
           hydra-compare-releases = import ./scripts/compare-releases.nix {
             inherit pkgs;
             inherit (hydraComponents) nix-eval-jobs;

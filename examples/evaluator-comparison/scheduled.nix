@@ -3,9 +3,10 @@
   pkgs,
   gateway,
   evaluator,
+  state ? "../../_out/scheduled-comparison",
+  systems ? [ "builtin" ],
 }:
 let
-  state = "../../_out/scheduled-comparison";
   ledger = "${state}/ledger.sqlite";
   registrations = "${state}/registry.sqlite";
   pool = {
@@ -68,7 +69,7 @@ let
       database = ledger;
       durableLaunches = true;
       inherit (placement) claimant;
-      # The fixed greeting uses only a synchronous built-in builder.
+      # Use only with a trusted daemon whose successful return covers this work.
       trustDirectSuccess = true;
     };
     launchScopes = [
@@ -77,7 +78,7 @@ let
         originStore = "daemon";
         inherit (placement) targetStore;
         storeDir = "/nix/store";
-        systems = [ "builtin" ];
+        inherit systems;
       }
     ];
   };

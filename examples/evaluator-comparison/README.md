@@ -10,6 +10,7 @@ web examples does not measure relative evaluator speed.
 | Observe separate evaluation and build slots | [Scheduled run](#run-the-comparison-through-the-scheduler) | 3002 |
 | Let the planner choose an evaluator | [Two evaluator services](#offer-both-jobsets-to-two-evaluator-services) | 3002 |
 | Let HiGHS choose evaluators and builders | [Two builders](#offer-two-builders-to-highs) | 3002 |
+| Schedule selected Nixpkgs builds | [Two release revisions](../nixpkgs-release/README.md) | 3002 |
 | Collect reports and timings on pinned inputs | [Nixpkgs releases](#compare-full-nixpkgs-releases) | No UI |
 
 ## Prepare the checkout
