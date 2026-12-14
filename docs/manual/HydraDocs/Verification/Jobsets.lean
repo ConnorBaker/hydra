@@ -157,6 +157,7 @@ Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator proc
   * Switching managed `nix-eval-jobs` to Iets, then changing only input NAR size, affects only fresh triggers. Replay preserves executable and binding. Synthetic metadata exercises no closure verification.
 * * `StagedInput.lean`, protected SQLite, direct and managed profiles for both providers, detached capture without systemd
   * Missing, duplicate or unrelated routes and changed source identities fail before admission.
+  * A detached replay under a wrong or omitted journal identity fails before creating a handoff.
 * * Missing transfer tools after admission
   * Seal a generic staging diagnostic with no reports. Changing only the cache route recovers that attempt. Changed operation or input identity conflicts.
 :::

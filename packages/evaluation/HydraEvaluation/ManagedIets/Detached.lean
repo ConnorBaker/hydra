@@ -143,14 +143,14 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider prepare
   return (request.attempt, result)
 
-/-- Confirm an exact existing binding, or submit a fresh transient owner and
-wait for its authoritative begin reply. No journal mutation precedes the
+/-- Check for replay at the same SQLite path and authority sent to the
+transient owner. On a miss, submit that owner and wait for its authoritative
+begin reply. No journal mutation precedes the
 handoff. A wait failure leaves that service and its possible effect intact.
 The operator can observe one managed profile on a protected journal.
 Observation settings travel only in the private handoff and play no part
 in the source binding or a decision to replay an existing attempt. -/
 public def Authority.start (authority : Authority)
-    (reader : Reader ByteArray ByteArray ByteArray)
     (publication : Option DerivationPublication.Config := none)
     (journalAuthority : Option JournalAuthority.Id := none)
     (telemetry : Option Telemetry.Config := none)
@@ -163,12 +163,8 @@ public def Authority.start (authority : Authority)
     let request : Handoff := ⟨authority, attempt.invocation, attempt.number, profile,
       executable, operation.data.map UInt8.toNat, ← freshNonce, publication,
       journalAuthority.map Subtype.val, selected, route⟩
-    match ← reader.readPage attempt 0 1 with
-    | .page page =>
-      unless page.attempt == attempt do throw (IO.userError "managed capture journal returned another attempt")
-      return if page.source == request.source then .replayed else .conflict
-    | .offsetAhead _ | .expired _ => throw (IO.userError "cannot inspect the original managed capture")
-    | .unknown => pure ()
+    if let some source ← SQLiteJournal.readBeginSource authority.sqlite authority.database journalAuthority attempt then
+      return if source == request.source then .replayed else .conflict
     discard <| IO.ofExcept (profile.prepareInput route)
     let wire := (toJson request).compress
     writeHandoff request.file wire

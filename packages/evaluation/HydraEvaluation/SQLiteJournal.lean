@@ -202,6 +202,16 @@ private def readPage (executable database : System.FilePath) (authority : Option
     return .page ⟨attempt, ← parseHex source, start, ← parsePageRows rows start maxCount, terminal⟩
   | _, _ => throw invalid
 
+/-- Inspect a prior begin without admitting a producer. Check the requested
+authority (or absence of enrollment) in the same transaction as the page.
+Only a missing attempt permits proceeding to a separate, competing begin. -/
+public def readBeginSource (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt) : IO (Option ByteArray) := do
+  match ← readPage executable database authority false attempt 0 1 with
+  | .page page => return some page.source
+  | .unknown => return none
+  | .offsetAhead _ | .expired _ => throw (IO.userError "cannot inspect the original managed capture")
+
 -- Keep payloads out of the window. SQLite needs only lengths and row IDs
 -- to choose a prefix. Emit every ordinal so omissions cannot hide a gap.
 private def boundedQuery (attempt : Attempt) (start limit budget : Nat) : String :=

@@ -128,7 +128,7 @@ private def serve (file bind : String) : IO Unit := do
     let authority : ManagedIets.Detached.Authority :=
       ⟨⟨settings.directory, ⟨systemdRun⟩, ← IO.appPath⟩, sqlite, config.journal⟩
     authority.validate
-    pure (authority.start journal.reader (publication := config.derivationPublication)
+    pure (authority.start (publication := config.derivationPublication)
       (journalAuthority := identity) (telemetry := settings.telemetry) (inputStaging := config.inputStaging.getD #[]))
   let worker ← Profiles.openService journal iets config.profiles reportCapture
     (controlledScratch := config.controlledScratch) (managedIets := managedIets)

@@ -98,7 +98,7 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
     let done ← IO.Promise.new (α := Option Profiles.CaptureResult)
     let worker ← Profiles.openService journal iets #[p] (inputStaging := routes)
       (observeCapture := fun _ result => done.resolve (some result))
-      (managedIets := some (authority.start journal.reader (journalAuthority := some id)
+      (managedIets := some (authority.start (journalAuthority := some id)
         (inputStaging := routes)))
     return (worker, done.result?)
   for routes in [#[], #[route, route], #[{ route with profile := "other" }]] do
@@ -147,6 +147,18 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
   let .ok .existing ← retry.start request (some binding) (some token)
     | throw (IO.userError "exact staged retry did not recover the admitted attempt")
   if managed then
+    -- The attempt and binding match. Neither a different authority nor an
+    -- unqualified open may replay it or submit a new capture.
+    let handoffs : IO (Array String) := do
+      let files := (← dir.readDir).map (·.fileName)
+      return (files.filter (·.endsWith ".capture.json")).qsort (· < ·)
+    let before ← handoffs
+    let otherId ← JournalAuthority.fresh
+    for expected in [some otherId, none] do
+      let start := authority.start (journalAuthority := expected) (inputStaging := #[route])
+      let result ← (start request.attempt profile executable token).toBaseIO
+      check (!result.isOk) "detached replay accepted the wrong journal authority"
+      check ((← handoffs) == before) "authority failure submitted a detached capture"
     let .ok .existing ← detached authority id request profile executable (some route)
       | throw (IO.userError "a second managed owner repeated capture")
   else

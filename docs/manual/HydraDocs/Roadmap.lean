@@ -317,3 +317,5 @@ Keep Lean orchestration independent of platform supervision, telemetry and trans
 ## Safety and progress
 
 Keeping an uncertain attempt charged can remain safe indefinitely. {bpref "replicated-jobset-service"}[Service] requires restored authorities, fair retries and accessible eligible capacity. The {bpref "paged-first-fit-progress"}[selection] and {bpref "bounded-prepared-grant-progress"}[grant retry] bounds require opportunities during visits. Capacity available only {bpref "missed-page-budget"}[between visits] permits starvation. Verify progress of the original request after recovery.
+
+For an {bpref "headless-named-realization-consumer"}[unused retired grant], interrupt the controller after retirement. Restore the compatible worker route and resume from a second controller. Require release of exactly the retired hold, zero starts for that grant and admission of fresh work when the released capacity suffices. Permanent route loss needs a settlement path with equivalent evidence.

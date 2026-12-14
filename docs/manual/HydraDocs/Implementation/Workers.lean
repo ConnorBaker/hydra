@@ -344,6 +344,8 @@ A returned page contains the target request, generation and operation. The order
 Provision the launch journal and reservation identity before admission. First activation requires no holds. Read lineage and active scope together before opening both handles. Match their histories and pin page and cursor. Each SQLite send checks both values transactionally and carries the original scope. Local unused retirement checks scope at write. Workers check history, scope and claimant. Local and delegated direct claims check charges transactionally. Decision and release need separate evidence. `trustDirectSuccess` requires success to cover all physical work. Worker loss after claim can strand charges.
 
 {bpref "held-grant-rounds"}[Held rounds] revisit charged work. {bpref "bounded-registration-pages"}[Registration cuts] cover fresh admission only. Publication requires separate evidence.
+
+The named consumer can record unused retirement before the old worker route responds. Settlement still depends on that route. In a two-slot SQLite probe, three attempts to advance a superseded grant with an unavailable worker left its unused permission retired. A stale claim failed, both holds stayed charged, and admission refused a fresh one-slot grant.
 :::
 
 :::definition "worker-activity-read" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer, grpc-method-lookup") (lean := "Hydra.Agent.ExecutionAuthority.NixSelection.run, Hydra.Agent.ActivityCache.Cache.record, Hydra.Agent.Grpc.Activities.register, Hydra.Web.Jobsets.NamedResult.Result.withActivities, Hydra.Web.Jobsets.NamedResult.Result.withActivities_preserves")

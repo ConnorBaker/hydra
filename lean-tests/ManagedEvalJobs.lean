@@ -74,7 +74,7 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
   let owner : ManagedIets.Detached.Authority := ⟨⟨root, systemd, worker⟩, sqlite, root / "journal.sqlite"⟩
   owner.validate
   let journal ← SQLiteJournal.openJournal owner.sqlite owner.database
-  let start := owner.start journal.reader (some publication)
+  let start := owner.start (some publication)
   let args := #["--workers", "2"]
   let profile : Profiles.Profile := ⟨"jobs", source.toString, args,
     ← IetsDurableEvaluator.bindingDescriptor true (some exe)⟩
