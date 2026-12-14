@@ -167,6 +167,15 @@ def check_component_imports(graph):
         "packages/store-api/HydraStoreApi/Realization.lean",
         "packages/store/HydraStore/VerifiedTransfer.lean",
     )
+    named_sweep_providers = (
+        "packages/completion/", "packages/sql/", "packages/transport/",
+        "packages/evaluation-rpc/",
+        "packages/evaluation/HydraEvaluation/JournalAuthority/SQLite.lean",
+        "packages/evaluation/HydraEvaluation/PostgresJournal.lean",
+        "packages/evaluation/HydraEvaluation/SQLiteJournal.lean",
+        "packages/nix-execution/", "packages/worker-recovery-postgres/",
+        "packages/worker-recovery-sqlite/", "packages/worker-rpc/", "packages/worker-server/",
+    ) + realization_adapters
     boundaries = {
         "packages/worker-rpc/HydraWorkerRpc/Grpc.lean": worker_providers,
         "packages/worker-rpc/HydraWorkerRpc/Grpc/RouteCheck.lean": worker_providers,
@@ -174,6 +183,8 @@ def check_component_imports(graph):
         "packages/registry/HydraRegistry/EvaluationWork.lean": (
             "packages/evaluation/", "packages/evaluation-rpc/",
         ),
+        "packages/queue/HydraQueue/NamedEvaluationConsumer.lean": named_sweep_providers,
+        "packages/queue/HydraQueue/NamedRealizationConsumer.lean": named_sweep_providers,
         "packages/directory/HydraDirectory/ExecutorDirectory/Named.lean": (
             "packages/queue/HydraQueue/DurableQueue.lean", "packages/sql/",
         ),
