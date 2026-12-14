@@ -386,4 +386,35 @@ public theorem pending_not_existing (seen : worker.StartRead handle s .pending)
     obtain ⟨_, _, _, done⟩ := atomic_bind posted
     cases done
 
+/-- Action presence at the second, locked Start read. The preflight
+check can already have failed before this read. -/
+public def StartAction (worker : Worker UInt64 UInt64 String Output Decision)
+    (handle : DispatchHandle) (s : Token) (present : Bool) : Prop :=
+  ∀ ready rows u i row, sample worker handle s ready rows u →
+    findExact rows handle = some (i, row) → row.action.isSome = present
+
+/-- An active retry reports an existing action precisely when the local
+entry has one. The preflight result does not affect this reply. -/
+public theorem active_retry {present : Bool} {result : StartResult}
+    (ok : worker.start handle s = .ok result t)
+    (seen : worker.StartRead handle s .active) (kept : worker.StartAction handle s present) :
+    result = if present then .existing else .unavailable := by
+  unfold start at ok
+  obtain ⟨_, a, verify, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨ready, b, eligible, body⟩ := EST.bind_ok.mp rest
+  obtain ⟨_, locked, _⟩ := atomic_ok body
+  obtain ⟨rows, u, got, branch⟩ := atomic_bind locked
+  obtain ⟨_, _, _, _, row, read, found, phase⟩ := seen
+  have action := kept _ _ _ _ _ read found
+  obtain ⟨_, _, check, checked, get⟩ := read
+  rw [verify] at check
+  cases check
+  rw [eligible] at checked
+  cases checked
+  rw [read_ok got] at get
+  cases get
+  rw [found] at branch
+  subst present
+  cases act : row.action <;> simp [phase, act, Phase.start] at branch ⊢ <;> cases branch <;> rfl
+
 end Hydra.Agent.ExecutionAuthority.Worker

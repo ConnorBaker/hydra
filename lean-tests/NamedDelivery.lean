@@ -1,12 +1,13 @@
+import HydraStore.ArtifactTransfer
 import HydraStore.NamedReceipt
 
 /- Exercise the production worker receipt and receiver against isolated local
-stores. The driver controls the HTTP cache and authenticates the fixture input. -/
+stores. The driver controls the cache and daemon sockets and authenticates the fixture input. -/
 
 open Hydra.Store
 
 def main (args : List String) : IO Unit := do
-  let [nix, store, localStore, directory, mode, source, token] := args
+  let nix :: store :: localStore :: directory :: mode :: source :: token :: extra := args
     | throw (IO.userError "expected NIX NIX-STORE STORE REGISTRY ACTION SOURCE TOKEN")
   let client : Nix.Client := ⟨store, localStore⟩
   if mode == "joint" then
@@ -29,10 +30,29 @@ def main (args : List String) : IO Unit := do
       let (_, observed) ← PublicationEvidence.captureAt nix client ⟨"local", "worker", "/nix/store"⟩ source
       let key := "named-" ++ String.ofList (List.replicate 64 '0') ++ "-" ++ token ++ "-0"
       registry.ensure key observed
-    | "receiver" => do
+    | _ => do
       let json ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
       let claim ← IO.ofExcept (NamedReceipt.decode json token)
-      let (registry, _) ← Retention.openLocal nix client directory claim.destination "/nix/store"
-      pure (← NamedReceipt.receive claim registry ⟨store, source⟩).retained
-    | _ => throw (IO.userError "unexpected fixture action")
+      if mode == "stage" then
+        let receipt ← VerifiedTransfer.copyArtifact nix ⟨store, source⟩ ⟨"local", "origin", "/nix/store"⟩
+          client ⟨claim.destination, "stage", "/nix/store"⟩ claim.root
+        unless PublicationEvidence.sameObservation claim.table receipt.destination.table do
+          throw (IO.userError "staged closure differs from the worker claim")
+        return
+      let (registry, release) ← Retention.openLocal nix client directory claim.destination "/nix/store"
+      if mode == "receiver" then
+        pure (← NamedReceipt.receive claim registry ⟨store, source⟩).retained
+      else
+        let live := (← NamedReceipt.observe claim registry source).retained
+        match mode, extra with
+        | "observe", [] => pure live
+        | "handoff", [workerStore, workerDirectory] =>
+          let (_, authority) ← Retention.openLocal nix ⟨store, workerStore⟩ workerDirectory "local" "/nix/store"
+          registry.withRetained claim.key live do
+            unless ← authority.release claim.source do throw (IO.userError "missing worker binding")
+          pure live
+        | "release", [] =>
+          unless ← release.release live.handle do throw (IO.userError "missing receiver binding")
+          return
+        | _, _ => throw (IO.userError "unexpected fixture action")
   IO.println (← IO.ofExcept (NamedReceipt.encode retained)).compress

@@ -298,6 +298,7 @@ public import HydraWorker.Protocol.WorkerControl.Exchange
 public import HydraWorker.Protocol.WorkerControl.Scoped
 public import HydraDirect.Scheduler
 public import HydraPlacementLaws.Admission
+public import HydraPlacementLaws.Admission.Dispatch
 public import HydraPlacement.BudgetSelection
 public import HydraPlacement.CommonDimensions
 public import HydraForecast.ForecastGuard

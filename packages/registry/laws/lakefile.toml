@@ -74,6 +74,10 @@ path = "../grpc"
 name = "hydra-lib-sessions"
 path = "../../protocol/sessions"
 
+[[require]]
+name = "hydra-lib-transport"
+path = "../../protocol/grpc"
+
 [[lean_lib]]
 globs = [ "HydraRegistryLaws.+" ]
 name  = "HydraRegistryLaws"

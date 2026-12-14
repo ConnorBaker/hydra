@@ -2,9 +2,11 @@
 
 import json
 from pathlib import Path
+import runpy
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 
 RELEASE = """
@@ -52,6 +54,46 @@ def read(path):
     return json.loads(path.read_text())
 
 
+def check_costs(directory, config, release, driver):
+    costs = read(directory / 'comparison/costs.json')
+    assert costs['revision'] == config['revisions'][release]['rev']
+    runs = costs['runs']
+    for name, measured in runs.items():
+        status = read(directory / name / 'status.json')
+        meter = status['usage']
+        assert measured == dict(wallSeconds=status['elapsed'], maxRssKiB=meter['maxRssKiB'],
+                                cpuSeconds=meter['userSeconds'] + meter['systemSeconds'])
+    assert [p['order'] for p in costs['pairs']] == [
+        ['1-iets', '2-nix-eval-jobs'], ['3-nix-eval-jobs', '4-iets']]
+    for pair in costs['pairs']:
+        a, b = sorted(pair['order'], key=lambda name: name.endswith('nix-eval-jobs'))
+        for key in ('wallSeconds', 'cpuSeconds', 'maxRssKiB'):
+            assert pair['ietsMinusNixEvalJobs'][key] == runs[a][key] - runs[b][key]
+
+    measure = runpy.run_path(driver)['matched_costs']
+    args = SimpleNamespace(workers=1, max_memory_size=256, timeout=10)
+    status = directory / '1-iets/status.json'
+    saved = status.read_bytes()
+
+    def changed(**fields):
+        status.write_text(json.dumps({**json.loads(saved), **fields}))
+        return measure(directory, config, config['revisions'][release], args)
+
+    try:
+        assert changed(position=4) is None
+        assert changed(exit=124, complete=False) is None
+        argv = read(status)['argv']
+        argv[argv.index('--workers') + 1] = '2'
+        assert changed(argv=argv) is None
+        unmetered = changed(usage=None)
+        assert unmetered['pairs'][0]['ietsMinusNixEvalJobs']['cpuSeconds'] is None
+        assert unmetered['pairs'][0]['ietsMinusNixEvalJobs']['maxRssKiB'] is None
+        zero = changed(usage=dict(userSeconds=0, systemSeconds=0))
+        assert zero['runs']['1-iets']['cpuSeconds'] == 0
+    finally:
+        status.write_bytes(saved)
+
+
 def check(root, mode, expected):
     driver, comparator, iets, nej, meter, timeout = sys.argv[1:]
     root.mkdir()
@@ -93,6 +135,16 @@ def check(root, mode, expected):
         assert not summary['invalid'] and len(summary['pairs']) == 6
         assert summary['mismatch'] == (mode == 'mismatch')
         assert summary['incomplete'] == (mode == 'partial')
+        if mode == 'clean':
+            check_costs(directory, config, release, driver)
+            if release == 'later':
+                delta = summary['revisionChanges']
+                assert delta['common'] == 7
+                change, = delta['changes']
+                assert change['attrPath'] == ['a.b'] and change['outputNames'] == ['out']
+                assert change['fields'] == ['drvPath', 'outputs']
+        else:
+            assert read(directory / 'comparison/costs.json') is None
         for pos, name in enumerate(['iets', 'nix-eval-jobs', 'nix-eval-jobs', 'iets'], 1):
             provider, _, _, args = calls[4 * i + pos - 1]
             assert provider == name

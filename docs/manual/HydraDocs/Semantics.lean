@@ -31,6 +31,7 @@ import HydraMetering.UsageWindow
 import HydraNotifications.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
+import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -1257,6 +1258,12 @@ Between cycles, preserve the caller state and this operation’s grant record. R
 Recurring readiness and recurring replies alone permit starvation. If another allocation occupies the sole slot on every observed cycle and no submission reaches the authority on the intervening free cycles, the same call can stay pending forever without a receipt.
 :::
 
+:::theorem "watched-dispatch-decision" (parent := "planning-and-progress") (uses := "paged-grant-recovery-window, atomic-reservation-and-grant") (lean := "Hydra.CausalAdmission.Retry.first_grant, Hydra.CausalAdmission.Preserves.live, Hydra.CausalAdmission.Retry.live, Hydra.CausalAdmission.Continuing, Hydra.CausalAdmission.Polls.decision, Hydra.CausalAdmission.Retry.decision, Hydra.CausalAdmission.missed_report")
+Track the recovered grant through complete authority event batches. Exact retries, grants for different keys and disjoint releases preserve its dispatch and hold. If the dispatch would remain current and pending forever, require arbitrarily late service contacts and eventually continuous policy-accepted report availability for that dispatch. A matching contact then commits its terminal decision and preserves the hold. Service may stop after the decision.
+
+Recurring reports and recurring contacts can miss each other forever. The counterexample alternates them while the same dispatch stays live. Deployment must supply complete events, faithful reports and the stated service assumptions. Physical execution and release have separate premises.
+:::
+
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")
 At each tick observe enabledness, visit and evaluation finish for one candidate. A causal policy agrees on equal prefixes through that tick. A prompt policy selects every enabled visit. An idle caller prepares exactly that call for the next tick on a selected enabled visit and stays idle otherwise.
 :::
@@ -1281,7 +1288,7 @@ Wait out temporary ineligibility or withdraw the operation permanently. Unavaila
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "grant-retry-window, watched-dispatch-decision, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

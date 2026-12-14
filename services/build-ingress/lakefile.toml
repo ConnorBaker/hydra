@@ -23,6 +23,10 @@ name = "hydra-lib-queue"
 path = "../../packages/queue/durable"
 
 [[require]]
+name = "hydra-lib-sessions"
+path = "../../packages/protocol/sessions"
+
+[[require]]
 name = "hydra-lib-transport"
 path = "../../packages/protocol/grpc"
 

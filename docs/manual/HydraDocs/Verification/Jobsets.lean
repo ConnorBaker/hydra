@@ -218,7 +218,7 @@ tag := "managed-publication-checks"
 
 `nix build -L --no-link .#checks.x86_64-linux.managed-iets-evaluator` runs `NativeWorkerGateway.py --managed-published`. Managed Iets instantiates through the guest daemon and waits after reporting. The separate `--published` regression scripts its report.
 
-Iets and the direct worker share a store. The receiving store trusts the worker key and uses a separate physical root with the same logical `/nix/store`. Interrupt the gateway three times on one guest, preserving its SQLite histories.
+Iets and the direct worker share a store. The receiving store trusts the worker key and uses a separate physical root with the same logical `/nix/store`. Submit the packaged Perl form and retain its trigger token and the run identity reported after redirect. Match that invocation to the evaluation grant and managed launch, the selected report, the realization grant and the claimed worker launch. Interrupt the gateway three times on one guest, preserving the SQLite histories.
 
 :::table +header
 * * Interruption or action
@@ -228,11 +228,11 @@ Iets and the direct worker share a store. The receiving store trusts the worker 
 * * Withhold the worker’s reply after it records success. Kill the gateway before publication. Stop the worker but keep its store available.
   * The receiving store initially lacks the output and its dependency. The replacement {bpref "native-retained-publication"}[publishes the closure] and records the retention reference.
 * * Kill the gateway after publication commits but before querying status. Delete the source output, then restart the gateway.
-  * While Iets waits, the new gateway displays the retained path for the same run. The retention reference is unchanged. NAR hashes, sizes and references match the original closure. Both files are readable.
+  * While Iets waits, the reopened UI displays the retained path on the exact run page. The publication record and retention reference match the run’s winning worker result. NAR hashes, sizes and references match the original closure. Both files are readable.
 * * Release Iets and replay the trigger after success.
   * The same run seals with one producer launch and one worker `nix build`. The direct slot stays charged.
 * * Remove the destination GC root.
-  * A fresh gateway reports success with `retained` false and hides the path. Output bytes remain readable. The success receipt and publication reference persist.
+  * A fresh gateway reports success with `retained` false and the reopened UI hides the path. Output bytes remain readable. The success receipt and publication reference persist.
 :::
 
 The reserved SQLite {bpref "reserved-selection-publication"}[selection check] also runs in `lean-laws`. It publishes two registered jobs with the same store path through separate grants. Removing either root independently leaves the other output verifiable in isolation. The HTTP view preserves both success decisions and withholds both current paths. The fixture also rejects a foreign grant, a changed citation, an incomplete selection and a mismatched destination.
@@ -329,8 +329,8 @@ tag := "local-scheduled-checks"
   * Distinct invocations share derivation and output paths. Each selection retires one launch claim and releases all holds. Restart and replay preserve histories. A claim cannot establish a Nix rebuild.
 * * Two-service initializer, pinned templates and `--provision-journal` without bundle execution
   * One journal per service. Each serves both jobsets in the configuration. Launcher configuration checks run before launch.
-* * `lean-local-test.py` substitutes children and health probes.
-  * Exercise reversed file order and mismatched authorities and routes. Losing evaluator one during the second health check stops both children before site startup.
+* * `lean-local-test.py` substitutes health probes and also starts a real child.
+  * Exercise reversed file order and mismatched authorities and routes. Losing evaluator one during the second health check stops both children before site startup. The package check also observes an exited child twice before reaping and verifies actual process-group signaling for one group leader on Linux.
 * * Both {ref "local-planner-deployment"}[supervised planners], evaluator and worker unreachable
   * Pausing before submission permits registration but no grant by deadline. Resume allows admission. Removing the queue’s planner endpoint after validation permits inline admission during the pause. Role files must stay private and stable.
 :::

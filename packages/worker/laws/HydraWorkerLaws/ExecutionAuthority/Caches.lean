@@ -188,6 +188,138 @@ public theorem unanswered {p : Phase} {rest : List Event}
   exact ⟨by simp [unanswered], Event.handoff ran fresh, fun n =>
     no_second_start (projection (fun _ => False) (Continuous.take tail n)).1⟩
 
+private theorem next_read {p q : Phase} {middle suffix : List Event} {read : Event}
+    (history : Continuous worker o p (middle ++ read :: suffix))
+    (unchanged : ∀ a ∈ middle, a.action.command = .observe ∨ ∃ r, a.action = .bind false r)
+    (observed : read.action = .observe q) : q = p ∧ read.Ran worker o := by
+  induction middle with
+  | nil =>
+    have same := history.2.1
+    rw [observed] at same
+    exact ⟨same, history.1⟩
+  | cons head rest ih =>
+    obtain ⟨_, before, tail⟩ := history
+    have after : head.action.after = head.action.before := by
+      rcases unchanged head (by simp) with obs | ⟨r, bound⟩
+      · cases h : head.action <;> rw [h] at obs <;> first | rfl | cases obs
+      · rw [bound]; rfl
+    rw [after, before] at tail
+    exact ih tail (fun a h => unchanged a (List.mem_cons_of_mem _ h))
+
+/-- The controller lost the reply to a completed Start at pending. If only
+observations and exact rebinds intervene at that cache, a delivered active
+phase identifies the hidden handoff. Pending identifies local unavailability,
+which leaves the shared claim and other workers' actions undetermined. -/
+public theorem uncertain_start {middle suffix : List Event} {read : Event}
+    {result : StartResult} {p : Phase}
+    (history : Continuous worker o .pending (e :: (middle ++ read :: suffix)))
+    (lost : e.delivered = false) (attempt : e.action = .start .pending result)
+    (unchanged : ∀ a ∈ middle, a.action.command = .observe ∨ ∃ r, a.action = .bind false r)
+    (heard : read.delivered = true) (observed : read.action = .observe p) :
+    e ≠ read ∧ (∃ value, worker.observe o.2 read.input = .ok (some value) read.output ∧
+      value.phase = p) ∧
+    ((p = .active ∧ result = .started ∧
+      ∃ u v, worker.Acquired o.2 u v ∧ worker.Handoff o.2 e.input u v e.output) ∨
+      (p = .pending ∧ result = .unavailable)) := by
+  obtain ⟨ran, _, tail⟩ := history
+  obtain ⟨phase, readRan⟩ := next_read tail unchanged observed
+  rw [attempt] at phase
+  obtain ⟨_, _, observation⟩ := readRan
+  rw [observed] at observation
+  refine ⟨(by rintro rfl; rw [lost] at heard; contradiction), observation, ?_⟩
+  cases result with
+  | started => exact .inl ⟨phase, rfl, Event.handoff ran attempt⟩
+  | unavailable => exact .inr ⟨phase, rfl⟩
+  | existing =>
+    obtain ⟨_, _, result⟩ := ran
+    rw [attempt] at result
+    exact (Worker.pending_not_existing result.2 _ result.1).elim
+
+/-- The phase projection cannot distinguish the two active retry replies.
+A restored binding may lack the local task that a fresh Start installed. -/
+public theorem retry_projection :
+    let fresh := Action.start .active .existing
+    let restored := Action.start .active .unavailable
+    fresh ≠ restored ∧ fresh.before = restored.before ∧
+      fresh.command = restored.command ∧ fresh.after = restored.after ∧
+      Step False restored.before restored.command restored.after :=
+  ⟨(by intro h; cases h), rfl, rfl, rfl, .started .active⟩
+
+/-- Read continuity for an active interval. Exclude replacement insertions
+and require that later locked Start reads preserve the presence or absence
+of the task from the initial write. This is narrower than task identity and
+makes no claim about completion, managed results or physical liveness. -/
+@[expose] public def RetainsAction (worker : Worker UInt64 UInt64 String Output Decision)
+    (o : Origin) (present : Bool) (events : List Event) : Prop :=
+  ∀ e ∈ events, match e.action with
+    | .start .. => worker.StartAction o.2 e.input present
+    | .bind inserted _ => inserted = false
+    | .observe _ => True
+
+/-- Exact local responses, independent of which ones reached the caller.
+A phase read can include historical evidence or no result at all. -/
+@[expose] public def ActiveReplies (present : Bool) (events : List Event) : Prop :=
+  ∀ e ∈ events, e.action = .observe .active ∨ e.action = .bind false .active ∨
+    e.action = .start .active (if present then .existing else .unavailable)
+
+private theorem active_replies {events : List Event} {present : Bool}
+    (history : Continuous worker o .active events)
+    (kept : RetainsAction worker o present events) : ActiveReplies present events := by
+  induction events with
+  | nil => simp [ActiveReplies]
+  | cons head rest ih =>
+    obtain ⟨⟨_, _, ran⟩, before, tail⟩ := history
+    have read := kept head (by simp)
+    have first : head.action = .observe .active ∨ head.action = .bind false .active ∨
+        head.action = .start .active (if present then .existing else .unavailable) := by
+      cases h : head.action with
+      | observe p => exact .inl (by rw [h] at before; rw [show p = .active from before])
+      | bind inserted p =>
+        rw [h] at read before
+        have same : inserted = false := read
+        subst inserted
+        exact .inr (.inl (by rw [show p = .active from before]))
+      | start p result =>
+        rw [h] at read before ran
+        have same : p = .active := before
+        subst p
+        exact .inr (.inr (by rw [Worker.active_retry ran.1 ran.2 read]))
+    have after : head.action.after = .active := by
+      rcases first with obs | bound | start
+      · rw [obs]; rfl
+      · rw [bound]; rfl
+      · rw [start]; split <;> rfl
+    rw [after] at tail
+    intro e mem
+    rcases List.mem_cons.mp mem with rfl | later
+    · exact first
+    · exact ih tail (fun e h => kept e (List.mem_cons_of_mem _ h)) e later
+
+/-- A completed fresh Start whose reply was lost still installed a task.
+All completed retries in the same active interval report existing, even
+when their preflight checks return false. No assumption of delivery for the suffix. -/
+public theorem unanswered_retries {rest : List Event}
+    (history : Continuous worker o .pending (e :: rest))
+    (lost : e.delivered = false) (fresh : e.action = .start .pending .started)
+    (kept : RetainsAction worker o true rest) :
+    e ∉ (e :: rest).filter (·.delivered) ∧
+    (∃ u v, worker.Acquired o.2 u v ∧ worker.Handoff o.2 e.input u v e.output) ∧
+    ActiveReplies true rest := by
+  obtain ⟨ran, _, tail⟩ := history
+  rw [fresh] at tail
+  exact ⟨by simp [lost], Event.handoff ran fresh, active_replies tail kept⟩
+
+/-- Inserting an active binding from recovery writes no local task.
+Its retries are unavailable without implying absence of historical success. -/
+public theorem restored_retries {rest : List Event}
+    (history : Continuous worker o .active (e :: rest))
+    (restored : e.action = .bind true .active)
+    (kept : RetainsAction worker o false rest) :
+    worker.Attachment o.2 e.input e.output true .active ∧ ActiveReplies false rest := by
+  obtain ⟨⟨_, _, ran⟩, _, tail⟩ := history
+  rw [restored] at ran tail
+  exact ⟨ran.2.1, active_replies tail kept⟩
+
 open Hydra.Agent.Recovery (Permission)
 
 /-- The claim needs accounting even after retirement disables new work. -/

@@ -387,7 +387,7 @@ Protect the full prefix immediately after appending, in a separate step. At ever
 Retaining the old log and adding an invented row can satisfy the general promotion guard. Requiring a replica prefix excludes that row when no issued command accounts for its attempt.
 :::
 
-:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, native-registration-transfer, native-registry-distinct, native-registry-page, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip") (tags := "open-obligation")
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-gateway-protocol") (uses := "native-trigger-registry, native-registration-transfer, native-registry-distinct, native-registry-page, native-registry-inventory-invocation, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip") (tags := "open-obligation")
 *Open obligation.* Relate the {bpref "native-registration-handler"}[handler], {bpref "native-registry-distinct"}[checked reads] and {bpref "native-registry-page"}[page projection] to one committed history per scope. Match each {bpref "native-registration-transfer"}[received registration] to its handler and each append to a preceding invocation and backend attempt despite reply loss. For {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order per owner across scopes. {bpref "registration-order-fork"}[Independent explanations] can disagree. Justify serialization, fencing, protection before launch and the applied prefix behind each routed read. Match each consumed response body to that read at the serving replica. Scopes may use different snapshots. Delayed replies, outages and oversized responses must yield no conflicting observation or false empty page.
 :::
 
@@ -410,6 +410,8 @@ After a cut, a registered observation recovers the receipt for the saved submiss
 
 :::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered")
 Pair the decoded answer with the service invocation in the configured scope. A successful Submit establishes the correlated answer. A successful SQLite Observe also establishes agreement with any expected key for a registered reply. Absence and key mismatch remain distinct. The native handlers have separate proofs of their registered method, scoped invocation and encoder result.
+
+The native Submit receipt checker validates the entire echoed request and all four result alternatives, including the full two-part registration key. With successful unary status and the response paired to the exact Submit invocation, the checker returns that invocation’s result. The serialized Observe reply and durable history across calls remain separate obligations.
 :::
 
 :::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, selection-registration-interface") (tags := "open-obligation")
@@ -1293,6 +1295,10 @@ For one journaled cache and dispatch origin, record successful Bind, Start on ca
 The synchronous endpoints admit that sequence with the same phases. Ordering and delivery flags are external. Adjacent IO states need no linkage.
 
 A fresh Start with a lost reply acquired the claim and handed off the action. If it comes first, no subsequent continuous prefix re-enables fresh Start. Interruptions inside handlers require a separate account of durable effects.
+:::
+
+:::theorem "worker-cache-uncertain-start" (parent := "worker-control-protocol") (uses := "worker-cache-traces, worker-cache-start") (lean := "Hydra.Agent.ExecutionAuthority.Caches.retry_projection, Hydra.Agent.ExecutionAuthority.Caches.unanswered_retries, Hydra.Agent.ExecutionAuthority.Caches.restored_retries, Hydra.Agent.ExecutionAuthority.Caches.uncertain_start")
+Follow one continuous cache after a completed pending Start whose reply is unavailable to the caller. Allow only observations and exact cached rebinds until a later phase observation. Active identifies a completed handoff. Pending identifies local unavailability and leaves the shared claim open. With retained task presence at each locked retry, an active retry reports existing. A restored active entry without its original task may report unavailable.
 :::
 
 :::theorem "worker-shared-start" (parent := "worker-control-protocol") (uses := "worker-cache-traces") (lean := "Hydra.Agent.ExecutionAuthority.Caches.consumed, Hydra.Agent.ExecutionAuthority.Caches.Shared, Hydra.Agent.ExecutionAuthority.Caches.Shared.excludes, Hydra.Agent.ExecutionAuthority.Caches.Shared.unique_start, Hydra.Agent.ExecutionAuthority.Caches.Shared.stale_pending")

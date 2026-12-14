@@ -223,6 +223,8 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Only its own archive.
 * * Interrupted download for the next output
   * Receive part of its archive and lose the connection. The receiver has neither the selected path nor its retention record or root. Collect both private stores and check the source and previously retained receiver closure. Retry the same claim, receive the complete archive and verify the closure offline.
+* * Signed cache and two local daemon endpoints
+  * Reject an untrusted cache signature. Cut the trusted compressed response or the selected NAR entering the receiving Unix socket. Retry the same artifact. Check the receiving closure, release the protected source separately and collect it, then recheck and release the receiving root under its own authority. The byte counts describe different stages of the two transfers.
 * * Another registry on same store after prerequisite archive removal
   * Zero archive bytes. A cold store fails.
 * * Changed dependency metadata or corrupt local bytes
@@ -338,6 +340,8 @@ Rates need not persist through planning. Relative speed and safe physical capaci
   * Keep A.
 * * Clock rollback, expiry or ledger move during comparison
   * Discard change.
+* * Replace one meter between aligned readings
+  * An old reply echo stops before coverage. With a fresh echo, mixed incarnations, stale binding, missing CPU or a reset keep the exact first plan under both coverage policies. Matching replacement readings with a measured zero delta permit a second planner call and select B.
 :::
 
 ## Replan while an assignment remains charged

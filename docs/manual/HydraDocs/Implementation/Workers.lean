@@ -606,7 +606,7 @@ With pinned ledger identity the projection covers Observe, Start, Observe and Co
 
 Separate interpreter IO boundaries imply neither worker order nor persistence. Completion read and guard need a common history.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-cache-traces, worker-shared-start, worker-retirement-observation, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 

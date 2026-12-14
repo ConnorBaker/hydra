@@ -1,5 +1,6 @@
 import HydraWeb.Jobsets.Sharded
 import HydraEvaluationLaws.Remote.Poll
+import HydraEvaluationLaws.Remote.PageHistory
 import HydraFoundation.EST
 
 /-! A relocated listener can confirm one journal page without answering Start.
@@ -220,5 +221,58 @@ theorem distinct_histories (s : Token) :
       reattach (journal first) ⟨1, 0⟩ "source".toUTF8 s = .ok (.ok .observed) s ∧
       reattach (journal second) ⟨1, 0⟩ "source".toUTF8 s = .ok (.ok .observed) s := by
   exact ⟨"a".toUTF8, "b".toUTF8, by decide, rfl, rfl⟩
+
+
+section History
+
+open Remote.PageHistory
+open Grpc.ReportRanges.History (Snapshot)
+variable {state : Hydra.AuthorityPromotion.State Entry} {opening : Profiles.Opening}
+
+/-- A successful relocated probe returns a page from an extension of the
+original protected snapshot, provided the deployed reader serves that lineage.
+It reports the marker at this read. Its one-row limit hides any longer suffix. -/
+theorem protected_opening {prior : Snapshot}
+    (covered : Covered state attempt prior)
+    (provider : Probe state reader attempt s)
+    (run : reattach reader attempt source s = .ok (.ok opening) t) :
+    opening = .observed ∧ source = prior.source ∧
+      ∃ page snap, reader.readPage attempt 0 1 s = .ok (.page page) t ∧
+        Accepts (.initial attempt source) 1 page ∧ Served state attempt snap ∧
+        Extends prior snap ∧ page.terminal = snap.terminal ∧
+        page.reports.toList.map (·.report) = snap.rows.take 1 ∧
+        (page.reports.isEmpty ↔ snap.rows = []) := by
+  obtain ⟨kind, page, call, _, same, accepted, _⟩ := observed run
+  obtain ⟨snap, served, bind, rows, marker⟩ := provider _ _ call
+  have ext := monotone covered served
+  refine ⟨kind, same.symm.trans (bind.trans ext.source), page, snap, call, accepted, served,
+    ext, marker, rows, ?_⟩
+  have empty := congrArg (fun xs => xs = []) rows
+  simpa [List.take_eq_nil_iff] using Iff.of_eq empty
+
+/-- A previously polled byte prefix still occurs in order in the snapshot
+behind the moved probe. The calls use independent IO states. The watermark
+must cover each cited row. A completed replay with a separately protected
+seal determines the entire journal. -/
+theorem opening_after_replay
+    {first last : Remote.Cursor ByteArray ByteArray ByteArray}
+    {initial final : Token} {rows : List (Journal.ReportAt ByteArray)}
+    (calls : Remote.Poll.Calls first initial rows last final)
+    (protectedRows : ProtectedReplay state first rows)
+    (provider : Probe state reader first.attempt s)
+    (run : reattach reader first.attempt first.source s = .ok (.ok opening) t) :
+    ∃ page snap, reader.readPage first.attempt 0 1 s = .ok (.page page) t ∧
+      Served state first.attempt snap ∧ page.terminal = snap.terminal ∧
+      page.reports.toList.map (·.report) = snap.rows.take 1 ∧
+      last.received.toList <+: snap.rows ∧
+      ∀ outcome, last.outcome = some outcome →
+        (∃ original, Covered state first.attempt original ∧ original.terminal = last.terminal) →
+        last.received.toList = snap.rows ∧ snap.outcome = some outcome := by
+  obtain ⟨_, prior, _⟩ := protectedRows.resumed
+  obtain ⟨_, _, page, snap, read, _, served, _, terminal, firstRow, _⟩ := protected_opening prior provider run
+  exact ⟨page, snap, read, served, terminal, firstRow, (replay_prefix calls protectedRows served).2,
+    fun _ done sealAt => replay_complete calls protectedRows done sealAt served⟩
+
+end History
 
 end Hydra.Web.Jobsets.Sharded

@@ -202,7 +202,40 @@ def compare(left, right, runs, log):
     return dict(pair=[left, right], counts=counts, mismatch=mismatch)
 
 
-def main(directory):
+def revision_changes(earlier, current, revision):
+    # Within each release all four streams agreed on these fields. Reopen
+    # only one stream and check that it is the one previously compared.
+    previous = decode((earlier / "comparison/summary.json").read_bytes())
+    if not previous["agrees"]:
+        return None
+    name = RUNS[0]
+    before, info = read_run(earlier / name, lambda **entry: None)
+    if (info != previous["runs"][name] or not info["complete"] or info["invalid"]
+            or info["revision"] == revision):
+        return None
+    changes = []
+    for key in sorted(before.keys() | current.keys()):
+        old, new = before.get(key), current.get(key)
+        if old is None or new is None:
+            changes.append(dict(attrPath=key, fields=["added" if old is None else "removed"]))
+            continue
+        fields = []
+        for field, a, b in (("system", old.system, new.system), ("fatal", old.fatal, new.fatal),
+                            ("drvPath", old.drv, new.drv), ("outputs", old.outputs, new.outputs)):
+            if a != b:
+                fields.append(field)
+        if fields:
+            change = dict(attrPath=key, fields=fields, lines=[old.line, new.line])
+            if "outputs" in fields:
+                a, b = old.outputs or {}, new.outputs or {}
+                change["outputNames"] = sorted(k for k in a.keys() | b.keys()
+                                               if k not in a or k not in b or a[k] != b[k])
+            changes.append(change)
+    return dict(earlier=info["revision"], later=revision, run=name,
+                common=len(before.keys() & current.keys()), changes=changes)
+
+
+def main(directory, earlier=None):
     output = directory / "comparison"
     output.mkdir(exist_ok=True)
     with (output / "differences.jsonl").open("w") as stream:
@@ -224,6 +257,8 @@ def main(directory):
     code = 1 if invalid or mismatch else 2 if incomplete else 0
     result = dict(runs=summaries, pairs=pairs, invalid=invalid, incomplete=incomplete,
                   mismatch=mismatch, agrees=code == 0, exit=code)
+    if earlier and code == 0:
+        result["revisionChanges"] = revision_changes(earlier, runs[RUNS[0]][0], summaries[RUNS[0]]["revision"])
     (output / "summary.json").write_text(json.dumps(result, indent=2) + "\n")
     return code
 
@@ -231,4 +266,6 @@ def main(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    raise SystemExit(main(parser.parse_args().directory))
+    parser.add_argument("--earlier", type=Path, help="previously compared release directory")
+    args = parser.parse_args()
+    raise SystemExit(main(args.directory, args.earlier))

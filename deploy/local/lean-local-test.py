@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import sys
 from tempfile import TemporaryDirectory
+import time
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -242,5 +244,36 @@ def check(root):
         raise AssertionError("launcher disregarded evaluator exit")
 
 
+def check_process_group(root):
+    # Exercise the host's real session, signal and wait semantics without a listener.
+    supervisor = launcher["Supervisor"](root, {})
+    child = """
+import signal, time
+signal.signal(signal.SIGTERM, signal.SIG_DFL)
+open("ready", "w").close()
+time.sleep(15)
+"""
+    try:
+        supervisor.start("probe", [sys.executable, "-I", "-c", child], (root / "ready").exists)
+        _, process = supervisor.children[0]
+        assert os.getpgid(process.pid) == process.pid
+        with patch("os.killpg", wraps=os.killpg) as signal_group:
+            supervisor.signal_group(process, signal.SIGTERM)
+        signal_group.assert_called_once_with(process.pid, signal.SIGTERM)
+        deadline = time.monotonic() + 5
+        while supervisor.exit_status(process) is None:
+            if time.monotonic() >= deadline:
+                raise AssertionError("probe did not exit on group SIGTERM")
+            time.sleep(0.01)
+        # Observing exit must leave the leader waitable until the final group signal.
+        status = supervisor.exit_status(process)
+        assert status.si_code == os.CLD_KILLED and status.si_status == signal.SIGTERM
+    finally:
+        supervisor.close()
+    assert process.returncode == -signal.SIGTERM
+
+
 with TemporaryDirectory() as directory:
-    check(Path(directory).resolve())
+    root = Path(directory).resolve()
+    check(root)
+    check_process_group(root)

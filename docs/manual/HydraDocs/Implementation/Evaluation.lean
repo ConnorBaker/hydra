@@ -103,6 +103,7 @@ import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.ShardConfig
 import HydraWeb.Jobsets.Sharded
 import HydraWebLaws.Jobsets.ShardReattachment
+import HydraEvaluationLaws.Remote.PageHistory
 import HydraEvaluationLaws.Remote.Replay
 import VersoBlueprint
 import VersoManual
@@ -638,13 +639,17 @@ Existing encodings keep address and parallelism. New triggers record current rou
 A successful moved opening matches the exact request and attributed binding, passes the supplied guard, and gets its evidence from one checked page exchange. A matching empty page with no seal still supplies that observation. Unknown attempts leave the session unavailable, and interrupted reads preserve its cursor for retry. A malformed response can complete the raw exchange and fail the page checks. For the same attempt and expected source, readers producing the same decoded reply give the same opening result when their IO states are hidden. Different histories can each pass the opening probe, so deployments still need continuity evidence.
 :::
 
+:::theorem "protected-shard-page-history" (parent := "shard-discovery-implementation") (uses := "web-shard-page-opening, runtime-page-delivery") (lean := "Hydra.Evaluator.Remote.PageHistory.served_iff, Hydra.Evaluator.Remote.PageHistory.monotone, Hydra.Evaluator.Remote.PageHistory.missing_seal, Hydra.Evaluator.Remote.PageHistory.replay_prefix, Hydra.Evaluator.Remote.PageHistory.replay_complete, Hydra.Web.Jobsets.Sharded.protected_opening, Hydra.Web.Jobsets.Sharded.opening_after_replay")
+Interpret each raw observation as a read of one served snapshot for the exact attempt and source. At a common protected cut, replay preserves every previously covered report byte in order across promotion. If the terminal marker is covered too, completion preserves the exact journal and outcome. The actual moved opening can be paired with a first-page view of that logical snapshot. A copied journal that agrees on page zero can still diverge on a later row, so the probe needs independent evidence for the history it serves.
+:::
+
 :::definition "web-mixed-shard-orchestration" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, iets-mixed-profile-admission, iets-mixed-inventory-observations, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency") (lean := "Hydra.Web.Jobsets.ShardConfig.Plan, Hydra.Controller.ParallelEvaluation.readerFor, Hydra.Controller.ParallelEvaluation.Row.report?, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Evaluator.IetsInventoryJournal.checkStructure")
 Optional static `inventoryRowLimit` selects mixed profiles. Paging and settlement count every row. Callbacks and positive rereads preserve physical ordinals across inventories. Recovery retains mode, token, profile and grant. Absence of the option preserves ordinary encoding.
 
 Closure checks each journal, overlapping inventories, descendant branches and retained positive paths. Contradiction blocks certification while preserving positives and registrations. Web lookup leaves unreported names unknown.
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, durable-shard-runtime-refinement") (tags := "open-obligation")
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, protected-shard-page-history, durable-shard-runtime-refinement") (tags := "open-obligation")
 *Open obligation.* Relate gateway retries, partition claims and evaluator calls to exact parent and child histories. Placement stays fixed per run. {bpref "shared-shard-evaluator-admission"}[Shared admission] accounts for admitted producers. Dynamic replacement needs fencing and accounting for prior and overlapping work. Settlement requires whole-attempt execution evidence.
 :::
 

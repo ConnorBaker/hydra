@@ -1,16 +1,21 @@
-"""Count archive response bodies separately from Nix cache metadata."""
+"""Exercise one interrupted output transfer over signed HTTP and two private Nix daemons."""
 from collections import Counter
+from contextlib import contextmanager
 from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 import json
 import os
 from pathlib import Path
+from select import select
+import socket
+from socketserver import BaseRequestHandler, ThreadingUnixStreamServer
 import subprocess
 import sys
 import threading
+import time
 
 lean, fixture, nix, store, root = map(Path, sys.argv[1:])
-root.mkdir()
+root.mkdir(mode=0o700)
 cache = root / "cache"
 source = f"local?root={root}/worker"
 target = f"local?root={root}/receiver"
@@ -28,9 +33,9 @@ def invoke(*args, data=None, failure=None):
     assert run.returncode and failure in run.stderr, (run.returncode, run.stderr)
 
 
-def client(location, registry, action, path, token, **kwargs):
+def client(location, registry, action, path, token, *extra, **kwargs):
     return invoke(lean, "-DwarningAsError=true", "--run", fixture, nix, store, location,
-                  root / registry, action, path, token, **kwargs)
+                  root / registry, action, path, token, *extra, **kwargs)
 
 
 def publish(label, number):
@@ -46,7 +51,14 @@ one, first = publish("first", 1)
 two, second = publish("second", 2)
 shared, = first["closure"].keys() & second["closure"].keys()
 assert set(first["closure"]) == {one, shared} and set(second["closure"]) == {two, shared}
-invoke(nix, "copy", "--from", source, "--to", cache.as_uri(), one, two)
+key = root / "test-key"
+key.write_text(invoke(nix, "key", "generate-secret", "--key-name", "fixture-1"))
+public = invoke(nix, "key", "convert-secret-to-public", data=key.read_text())
+invoke(nix, "copy", "--from", source, "--to", f"{cache.as_uri()}?secret-key={key}", one, two)
+# A content address alone can satisfy Nix trust even with --sigs-needed.
+# Omit that optional field to force verification of the signed fingerprint.
+for info in cache.glob("*.narinfo"):
+    info.write_text("".join(line for line in info.read_text().splitlines(True) if not line.startswith("CA:")))
 
 
 def archive(path):
@@ -108,6 +120,9 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
     endpoint = f"http://127.0.0.1:{server.server_port}"
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
+        os.environ["NIX_CONFIG"] += "\ntrusted-public-keys ="
+        receive("untrusted", first, [], failure="is untrusted")
+        os.environ["NIX_CONFIG"] += f"\ntrusted-public-keys = {public}"
         wrong = json.loads(json.dumps(first))
         wrong["closure"][shared]["narSize"] += 1
         receive("mismatch", wrong, [], failure="advertised Nix closure differs")
@@ -158,3 +173,132 @@ assert confirmed["reference"] == retried["reference"] and confirmed["tag"] != re
 replayed = receive("cold", first, [])
 assert pinned["reference"] == replayed["reference"] and pinned["tag"] != replayed["tag"]
 receive("offline", first, [], dest=f"local?root={root}/empty", failure="path-info")
+
+
+def absent(location, path):
+    invoke(nix, "--store", location, "path-info", path, failure="is not valid")
+
+
+def handoff(dest, registry, claim, reply, foreign):
+    def check(mode, reference, *extra, **kwargs):
+        return client(dest, registry, mode, reference, claim["reference"], *extra,
+                      data=json.dumps(claim), **kwargs)
+
+    # Only a fresh, exact observation in this registry can authorize source release.
+    check("handoff", foreign, source, root / "worker-pins", failure="destination retention reference mismatch")
+    invoke(store, "--store", source, "--gc")
+    invoke(store, "--store", source, "--verify-path", two, shared)
+    ref = reply["reference"]
+    binding, = (root / registry).glob("*.json")
+    original = binding.read_bytes()
+    before = json.loads(check("handoff", ref, source, root / "worker-pins"))
+    invoke(store, "--store", source, "--gc")
+    absent(source, two)
+    invoke(store, "--store", dest, "--gc")
+    fresh = json.loads(check("observe", ref))
+    assert fresh["reference"] == ref and fresh["tag"] != before["tag"]
+    assert fresh["closure"] == claim["closure"] and fresh["roots"] == claim["roots"]
+    check("release", ref)
+    assert binding.read_bytes() == original and not binding.with_suffix(".root-0").is_symlink()
+    check("observe", ref, failure="destination retention is not active")
+    invoke(store, "--store", dest, "--gc")
+    absent(dest, two)
+
+
+handoff(target, "shared", second, confirmed, pinned["reference"])
+
+
+@contextmanager
+def daemon(name):
+    path = root / f"{name}.sock"
+    command = [nix, "daemon", "--store", f"local?root={root / name}", "--socket-path", path]
+    with (root / f"{name}.log").open("wb") as log, subprocess.Popen(command, stderr=log) as process:
+        try:
+            for _ in range(100):
+                if path.is_socket():
+                    break
+                assert process.poll() is None, name
+                time.sleep(0.05)
+            else:
+                raise TimeoutError(name)
+            yield path
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+
+
+# A Unix store client reads the source's colocated files. Interrupt the
+# serialized NAR on its way into the receiving daemon, after the handshake.
+class Relay(BaseRequestHandler):
+    def handle(self):
+        upload = bytearray()
+        cut = interrupt
+        with socket.socket(socket.AF_UNIX) as upstream:
+            upstream.connect(str(receiver))
+            while True:
+                ready, _, _ = select([self.request, upstream], [], [], 20)
+                if not ready:
+                    raise TimeoutError("idle daemon connection")
+                for sender in ready:
+                    data = sender.recv(65536)
+                    if not data:
+                        return
+                    if sender is upstream:
+                        self.request.sendall(data)
+                        continue
+                    start = len(upload)
+                    upload.extend(data)
+                    if len(upload) > 1024 * 1024:
+                        raise ValueError("daemon request budget exceeded")
+                    if cut and (offset := upload.find(prefix)) >= 0:
+                        upstream.sendall(data[:offset + len(prefix) - start])
+                        forwarded.append(prefix)
+                        return
+                    upstream.sendall(data)
+                    forwarded.extend([raw] * upload.count(raw, max(0, start - len(raw) + 1)))
+
+
+# Recreate the same output after collection under a different worker key.
+new_path, direct = publish("second", 3)
+assert new_path == two and direct["closure"] == second["closure"]
+assert direct["roots"] == second["roots"] and direct["reference"] != second["reference"]
+raw = subprocess.check_output([nix, "--store", source, "store", "dump-path", two], timeout=10)
+assert len(raw) == direct["closure"][two]["narSize"] < 65536
+marker = b"output-second "
+prefix = raw[:raw.index(marker) + len(marker)]
+assert marker in prefix and len(prefix) < len(raw)
+destination = f"local?root={root}/direct"
+relay = root / "relay.sock"
+forwarded = []
+with daemon("worker") as worker, daemon("direct") as receiver, ThreadingUnixStreamServer(str(relay), Relay) as server:
+    origin = f"unix://{worker}?root={root}/worker"
+    recipient = f"unix://{relay}?root={root}/direct"
+    interrupt = False
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        for cut in [True, False]:
+            # Match the signed-cache case with the prerequisite already present.
+            invoke(nix, "copy", "--from", origin, "--to", recipient, shared)
+            absent(recipient, two)
+            forwarded.clear()
+            interrupt = cut
+            client(recipient, "direct-pins", "stage", origin, direct["reference"], data=json.dumps(direct),
+                   failure="nix copy" if interrupt else None)
+            if interrupt:
+                assert forwarded == [prefix], forwarded
+                absent(destination, two)
+                assert not (root / "direct-pins").exists()
+                invoke(store, "--store", destination, "--gc")
+                invoke(store, "--store", source, "--gc")
+                invoke(store, "--store", source, "--verify-path", two, shared)
+            else:
+                assert forwarded == [raw], forwarded
+                invoke(nix, "--store", recipient, "store", "verify", "--recursive", "--", two)
+            print(f"receiver relay forwarded {len(forwarded[0])} NAR bytes for {two}", flush=True)
+        # Retention is a local operation on that daemon's backing store.
+        received = json.loads(client(destination, "direct-pins", "receiver", origin, direct["reference"],
+                                     data=json.dumps(direct)))
+    finally:
+        server.shutdown()
+
+handoff(destination, "direct-pins", direct, received, confirmed["reference"])

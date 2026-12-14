@@ -10,6 +10,7 @@ before success. This alone cannot establish exhaustive release coverage.
 
 import argparse
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -76,14 +77,18 @@ def usage(path):
         return None
 
 
+def measured_command(config, args, stats, argv):
+    return [
+        config["timeout"], "--kill-after=10s", f"{args.timeout}s",
+        config["time"], "-q", "-f", "%U %S %M", "-o", str(stats), *argv,
+    ]
+
+
 def run(directory, config, pin, provider, index, args):
     directory.mkdir()
     stats = directory / "stats"
     argv = command(config, pin, provider, args)
-    wrapped = [
-        config["timeout"], "--kill-after=10s", f"{args.timeout}s",
-        config["time"], "-q", "-f", "%U %S %M", "-o", str(stats), *argv,
-    ]
+    wrapped = measured_command(config, args, stats, argv)
     status = {
         "revision": pin["rev"], "provider": provider, "position": index, "argv": argv,
         "command": wrapped, "exit": None, "complete": False, "elapsed": None, "usage": None,
@@ -121,6 +126,45 @@ def run(directory, config, pin, provider, index, args):
           file=sys.stderr, flush=True)
 
 
+def measurement(value):
+    return value if type(value) in (int, float) and value >= 0 and math.isfinite(value) else None
+
+
+def matched_costs(directory, config, pin, args):
+    """Compare adjacent runs in each order. Missing meters never become zero."""
+    summary = json.loads((directory / "comparison/summary.json").read_text())
+    if not summary["agrees"]:
+        return None
+    runs = {}
+    for index, provider in enumerate(ORDER, 1):
+        name = f"{index}-{provider}"
+        path = directory / name
+        status = json.loads((path / "status.json").read_text())
+        argv = command(config, pin, provider, args)
+        if (status.get("complete") is not True or status.get("exit") != 0
+                or status.get("provider") != provider or status.get("revision") != pin["rev"]
+                or status.get("position") != index or status.get("argv") != argv
+                or status.get("command") != measured_command(config, args, path / "stats", argv)):
+            return None
+        meter = status.get("usage")
+        if not isinstance(meter, dict):
+            meter = {}
+        user = measurement(meter.get("userSeconds"))
+        system = measurement(meter.get("systemSeconds"))
+        runs[name] = dict(wallSeconds=measurement(status.get("elapsed")),
+                          cpuSeconds=None if user is None or system is None else user + system,
+                          maxRssKiB=measurement(meter.get("maxRssKiB")))
+    pairs = []
+    first, second, third, fourth = runs
+    for order, a, b in (([first, second], first, second), ([third, fourth], fourth, third)):
+        delta = {}
+        for key, x in runs[a].items():
+            y = runs[b][key]
+            delta[key] = None if x is None or y is None else x - y
+        pairs.append(dict(order=order, ietsMinusNixEvalJobs=delta))
+    return dict(revision=pin["rev"], runs=runs, pairs=pairs)
+
+
 def experiment(config, args):
     releases = ("earlier", "later") if args.release == "both" else (args.release,)
     for name in ("iets", "nixEvalJobs", "time", "timeout", "comparator"):
@@ -146,8 +190,14 @@ def experiment(config, args):
         pin = config["revisions"][release]
         for i, provider in enumerate(ORDER, 1):
             run(directory / f"{i}-{provider}", config, pin, provider, i, args)
-        comparison = subprocess.run([sys.executable, "-I", config["comparator"], directory])
+        compare = [sys.executable, "-I", config["comparator"], directory]
+        if release == "later" and codes.get("earlier") == 0:
+            compare.extend(["--earlier", output / "earlier"])
+        comparison = subprocess.run(compare)
         codes[release] = comparison.returncode
+        if comparison.returncode in (0, 1, 2) and (directory / "comparison/summary.json").is_file():
+            costs = matched_costs(directory, config, pin, args) if comparison.returncode == 0 else None
+            write_json(directory / "comparison/costs.json", costs)
         print(f"{release} comparison exit={comparison.returncode} {directory / 'comparison/summary.json'}",
               file=sys.stderr, flush=True)
     write_json(output / "results.json", codes)

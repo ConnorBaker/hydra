@@ -314,6 +314,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" invocation_ranges
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} seed \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
+    echo "Checking SQLite and PostgreSQL realization registration against the handoff model"
+    "$pg_bin/createdb" realization_recovery
+    PGDATABASE=realization_recovery check_lean --run ${./RealizationRegistryRecovery.lean} seed \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
@@ -321,6 +325,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} recover \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
+    PGDATABASE=realization_recovery check_lean --run ${./RealizationRegistryRecovery.lean} recover \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
     check_pg_publication pg-commit
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart

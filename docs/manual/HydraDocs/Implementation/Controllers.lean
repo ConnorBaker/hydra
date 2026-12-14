@@ -19,6 +19,7 @@ import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryLaws.JobsetRunRegistry.GrpcObservation
+import HydraRegistryLaws.JobsetRunRegistry.GrpcInventory
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
@@ -516,6 +517,10 @@ Increasing invocation IDs alone allow two entries for one trigger. Uniqueness st
 A successful native page read returns the rows decoded from the body consumed by that call, with distinct triggers and invocations and within the capped limit. For any proposed snapshot, the submitted query and attributed reply form a projected exchange exactly when that body decodes to the snapshot’s page for this query.
 
 The caller retains the original limit. Replacing it by the capped limit leaves the body observation unchanged at the same initial IO state. Two different cursors can also return identical empty pages.
+:::
+
+:::theorem "native-registry-inventory-invocation" (parent := "jobset-web-implementation") (uses := "native-registry-distinct, grpc-method-lookup, jobset-registry-read-agreement") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.Exchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.Exchange.projected, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.latest_same_body, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Inventory.latest_omits_earlier")
+Pair the consumed reply with the installed Inventory handler, supply a faithful codec, and assume the provider returns a permutation of one retained snapshot for the scope. The client returns that presentation, and its projected exchange accounts for every binding at that cut. Latest and Inventory can use identical request bytes. A latest-only answer can pass distinctness while omitting earlier rows. Method attribution and completeness of the provider’s observation supply separate evidence.
 :::
 
 :::theorem "native-registration-handler" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.Grpc.Admitted, Hydra.Controller.JobsetRunRegistry.Grpc.registerHandler_eq, Hydra.Controller.JobsetRunRegistry.Grpc.registrationResponse, Hydra.Controller.JobsetRunRegistry.GrpcObservation.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.unavailable, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Issued, Hydra.Controller.JobsetRunRegistry.GrpcObservation.incompatible, Hydra.Controller.JobsetRunRegistry.GrpcObservation.origin, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Corresponds, Hydra.Controller.JobsetRunRegistry.GrpcObservation.replayed")

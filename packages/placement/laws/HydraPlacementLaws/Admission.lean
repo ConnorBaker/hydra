@@ -146,10 +146,12 @@ public structure Retry (s : Snapshot) (p : Plan) (x : Selection) (c : Candidate)
 /-- A contact in the protected interval forces an opportunity by its end.
 If the operation was recorded before recovery, its earlier first opportunity
 already suffices. The later observation gives the caller the exact receipt. -/
-public theorem Retry.outcome {states : ωSequence (Focus R)} {contacts : ωSequence Contact}
+public theorem Retry.first_grant {states : ωSequence (Focus R)} {contacts : ωSequence Contact}
     {resume service response : Nat} (retry : Retry s p x c states contacts resume service response)
     (planned : s.plan = .ok p) (chosen : x ∈ p.selected) :
-    ∃ t, t ≤ resume + service ∧ contacts t ≠ .unavailable ∧ Admitted (states t).authority c ∧
+    ∃ t, t ≤ resume + service ∧ contacts t ≠ .unavailable ∧
+      (states t).caller = .pending c.call ∧ (states t).record c.call = none ∧
+      Admitted (states t).authority c ∧
       (states (resume + service + response + 1)).caller = .settled c.call (.granted 0) ∧
       (states (resume + service + response + 1)).record c.call = some ⟨c.call.request, .granted 0⟩ := by
   obtain ⟨u, lo, hi, sent⟩ := retry.contact
@@ -164,10 +166,23 @@ public theorem Retry.outcome {states : ωSequence (Focus R)} {contacts : ωSeque
   have w : Window states contacts c 0 (resume + service + response) :=
     ⟨retry.fresh, retry.steps, ⟨t, Nat.zero_le _, by omega, found⟩,
       fun k _ bound _ => retry.current k bound⟩
-  obtain ⟨first, _, _, reached, earlier, admitted, accepted, known⟩ := w.outcome retry.pending
+  obtain ⟨first, low, high, reached, earlier, admitted, accepted, known⟩ := w.outcome retry.pending
+  obtain ⟨pending, fresh⟩ := wait_until retry.steps retry.pending retry.fresh low high earlier
   have firstLe : first ≤ t := le_of_not_gt (fun lt => earlier t (Nat.zero_le _) lt found)
   obtain ⟨last, lower, upper, heard⟩ := retry.heard
-  exact ⟨first, by omega, reached.1, admitted, known.mpr ⟨last, by omega, upper, heard⟩, accepted.1⟩
+  exact ⟨first, by omega, reached.1, pending, fresh, admitted,
+    known.mpr ⟨last, by omega, upper, heard⟩, accepted.1⟩
+
+/-- Project the admission and eventual receipt without retaining the state
+immediately before the first successful submission. -/
+public theorem Retry.outcome {states : ωSequence (Focus R)} {contacts : ωSequence Contact}
+    {resume service response : Nat} (retry : Retry s p x c states contacts resume service response)
+    (planned : s.plan = .ok p) (chosen : x ∈ p.selected) :
+    ∃ t, t ≤ resume + service ∧ contacts t ≠ .unavailable ∧ Admitted (states t).authority c ∧
+      (states (resume + service + response + 1)).caller = .settled c.call (.granted 0) ∧
+      (states (resume + service + response + 1)).record c.call = some ⟨c.call.request, .granted 0⟩ := by
+  obtain ⟨t, hi, sent, _, _, result⟩ := retry.first_grant planned chosen
+  exact ⟨t, hi, sent, result⟩
 
 /-- Count committed turns from the restored cursor on an append-only source.
 At the first visit to this realization, assume the deployment maps the chosen

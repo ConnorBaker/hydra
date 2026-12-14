@@ -60,19 +60,27 @@ private def policy : Policy where
 
 private def check (label : String) (offers : Batch) (ledger : Option LedgerLineage)
     (provider : Policy) (effect : PhaseAdvice.Effect := .unavailable)
-    (during : Option (IO Unit) := none) : IO Unit := do
+    (during : Option (IO Unit) := none)
+    (coverage : Option (RecordingForecast.Coverage × Array RecordingForecast.Refusal) := none) :
+    IO Unit := do
   let seen ← IO.mkRef (#[] : Array Snapshot)
   let outcomes ← IO.mkRef (#[] : Array (Option PhaseAdvice.Effect))
+  let refusals ← IO.mkRef (#[] : Array RecordingForecast.Refusal)
   let planner := fun (snapshot : Snapshot) => do
     seen.modify (·.push snapshot)
     if (← seen.get).size == 2 then
       if let some act := during then act
     return snapshot.plan
-  let compare := Measured.refine provider ledger "pool" planner
+  let compare := match coverage with
+    | none => Measured.refine provider ledger "pool" planner
+    | some (mode, _) => Measured.refineWithCoverage mode
+        (fun reason => refusals.modify (·.push reason)) provider ledger "pool" planner
   let observe : Planning.Observer Operation Owner Work String :=
     fun row => outcomes.modify (·.push row.phaseAdvice)
   let .ok #[call] ← Planning.candidates offers planner (some observe) (some compare)
     | throw (IO.userError s!"{label}: expected one bound proposal")
+  if let some (mode, reasons) := coverage then
+    expect ((← refusals.get) == reasons) s!"{label}: wrong coverage refusal for {repr mode}"
   let some expected := offers.callFor "1/0" (if effect == .changed then "b" else "a")
     | throw (IO.userError "missing fixture binding")
   let plans ← seen.get
@@ -171,6 +179,42 @@ private def checkCoverage (offers : Batch) (ledger : LedgerLineage) : IO Unit :=
         (offers.snapshot.validate plan).isOk)
         s!"unexpected coverage decision for {repr gap}, strict={strict}, default={mode.isNone}"
 
+-- The second controller sees the same hard offers. A fresh challenge can
+-- still carry a broken interval or an intact pair for the previous meter.
+open RecordingForecast (Coverage Refusal) in
+private def checkReplacement (offers : Batch) (ledger : LedgerLineage) (old : Scope.Tag) : IO Unit := do
+  let prior := { sample "B" 0 with first.cpuUsec := some 17, last.cpuUsec := some 17 }
+  let replacement := "replacement-B"
+  let current := { prior with
+    meter.incarnation := replacement
+    first.incarnation := replacement
+    last.incarnation := replacement }
+  let replaced : Policy := { policy with prepare := fun targets => do
+    let (config, history) ← policy.prepare targets
+    let bindings := config.plan.bindings.map fun b =>
+      if b.expected.worker == "B" then { b with expected.incarnation := replacement } else b
+    return ({ config with plan.bindings := bindings }, history) }
+  for mode in [Coverage.common, .complete] do
+    let run := fun (label : String) (reading : HeldLoad.Sample) (replay : Bool)
+        (effect : PhaseAdvice.Effect) (reasons : Array Refusal) => do
+      let fetched ← IO.mkRef false
+      let provider := { replaced with fetch := fun tag => do
+        fetched.set (tag.nonce != old.nonce && tag.domain == old.domain &&
+          tag.ledger == old.ledger && tag.pool == old.pool)
+        return (if replay then old else tag, #[sample "A" 500, reading]) }
+      check label offers ledger provider effect (coverage := some (mode, reasons))
+      expect (← fetched.get) s!"{label}: expected a fresh challenge on the same ledger and pool"
+    let mixed := { current with first.incarnation := prior.meter.incarnation }
+    run "old challenge" mixed true .unavailable #[]
+    run "replacement between readings" mixed false .unavailable #[.noCommon]
+    run "previous meter" prior false .unavailable #[.noCommon]
+    run "previous meter label" { current with meter := prior.meter } false .unavailable #[.noCommon]
+    run "relabeled old pair" { prior with meter := current.meter } false .unavailable #[.noCommon]
+    run "changed final reading" { current with last := prior.last } false .unavailable #[.noCommon]
+    run "missing counter" { current with last.cpuUsec := none } false .unavailable #[.noCommon]
+    run "reset counter" { current with last.cpuUsec := some 16 } false .unavailable #[.noCommon]
+    run "zero delta after replacement" current false .changed #[]
+
 private def lineage (sqlite db : System.FilePath) : IO LedgerLineage := do
   let some id := (← ReservedSQLite.openStore sqlite db "pool" 1).lineage
     | throw (IO.userError "missing SQLite lineage")
@@ -197,6 +241,7 @@ private def fixture (sqlite dir : System.FilePath) : IO Unit := do
     old.pool == "pool" && old.nonce.size == 32) "incorrect observation scope"
   check "reply before handoff" two replica { policy with fetch := fun _ => pure (old, load) }
   check "fresh after handoff" two replica policy .changed
+  checkReplacement two replica old
   let retry (p : Policy) := check "unavailable" two replica p
   for alter in [fun (t : Scope.Tag) => { t with ledger := other.identity },
       fun t => { t with pool := "different" }, fun t => { t with domain := "different" }] do

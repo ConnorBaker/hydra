@@ -2,7 +2,10 @@ import Batteries.Tactic.OpenPrivate
 import HydraFoundation.EST
 import HydraFoundation.Hex
 import HydraQueue.BuildIngress.SQLite
+import HydraSessions.AuthorityCall.Reply
 import HydraTransport.Grpc
+import HydraTransport.Grpc.Reply
+import HydraTransport.Grpc.Varint
 import Grpc.Health
 import Proto
 
@@ -104,6 +107,108 @@ private def decodeRequest (decode : Array Field → Except String α) (bytes : B
   return (← decodeIdentity (← required fs 1), ← decode fs)
 
 private def echo (input : ByteArray) := encodeBytes ByteArray.empty 1 input
+
+open Hydra.Transport.Grpc
+
+/-- Read the two explicit uint64 fields emitted by keyBytes. The caller
+checks the entire payload again, including the length and the exact echo. -/
+private def parseReceipt : List UInt8 → Option Result
+  | [26, 0] => some .conflict
+  | [34, 0] => some .exhausted
+  | [42, 0] => some .rejected
+  | 18 :: _ :: 8 :: rest => do
+    let some (request, 16 :: tail) := Varint.read rest | none
+    let some (generation, []) := Varint.read tail | none
+    return .registered ⟨request, generation⟩
+  | _ => none
+
+/-- Check a native Submit reply against the exact retained input. Two
+uint64 fields occupy at most 22 bytes plus the wrapper tag and length. -/
+def decodeReceipt (input payload : ByteArray) : Option Result := do
+  guard (input.size ≤ maxRequestBytes)
+  let prefixBytes := echo input
+  guard (payload.size ≤ prefixBytes.size + 24)
+  let result ← parseReceipt (payload.extract prefixBytes.size payload.size).data.toList
+  guard (payload = receipt prefixBytes result)
+  return result
+
+/-- Use after the transport has checked unary cardinality and trailers.
+An unsuccessful status never supplies a receipt. -/
+def acceptReceipt (input : ByteArray) (reply : Grpc.CallResult) : Option Result :=
+  if reply.status.code == .ok then decodeReceipt input reply.message else none
+
+private theorem digit (n : Nat) (h : n < 128) : Varint.digits n.toUInt64 = [n.toUInt8] := by
+  have low : n.toUInt64 < 128 := UInt64.lt_iff_toNat_lt.mpr (by
+    change n % 2^64 < 128
+    omega)
+  unfold Varint.digits
+  rw [encodeVarint, dite_eq_left low]
+  simp
+
+private theorem key_digits (key : Key) :
+    (keyBytes key).data.toList =
+      8 :: Varint.digits key.request ++ (16 :: Varint.digits key.generation) := by
+  simp only [keyBytes, number, encodeKey, Varint.encoded]
+  rw [digit _ (by decide : ((1 : Nat) <<< 3) + WireType.varint.toNat < 128),
+    digit _ (by decide : ((2 : Nat) <<< 3) + WireType.varint.toNat < 128)]
+  simp [WireType.toNat]
+
+private theorem key_size (key : Key) : (keyBytes key).size ≤ 22 := by
+  have eq := congrArg List.length (key_digits key)
+  simp at eq
+  have := Varint.length_digits key.request
+  have := Varint.length_digits key.generation
+  omega
+
+private theorem suffix (acc : ByteArray) (tag : Nat) (small : tag < 16)
+    (bytes : ByteArray) (fits : bytes.size ≤ 22) :
+    (encodeBytes acc tag bytes).data.toList =
+      acc.data.toList ++ (((tag <<< 3) + 2).toUInt8 :: bytes.size.toUInt8 :: bytes.data.toList) := by
+  have low : (tag <<< 3) + 2 < 128 := by
+    rw [Nat.shiftLeft_eq]
+    omega
+  simp only [encodeBytes, encodeKey, Bytes.Pool.pushBytes, ByteArray.data_append,
+    Array.toList_append, Varint.encoded, show WireType.lengthDelimited.toNat = 2 from rfl,
+    digit _ low, digit _ (by omega : bytes.size < 128)]
+  simp
+
+private theorem parsed (acc : ByteArray) (result : Result) :
+    (receipt acc result).size ≤ acc.size + 24 ∧
+      parseReceipt ((receipt acc result).data.toList.drop acc.size) = some result := by
+  have cancel (xs : List UInt8) : (acc.data.toList ++ xs).drop acc.size = xs := by simp
+  have bounded (tag : Nat) (small : tag < 16) (bytes : ByteArray) (fits : bytes.size ≤ 22) :
+      (encodeBytes acc tag bytes).size ≤ acc.size + 24 := by
+    have eq := congrArg List.length (suffix acc tag small bytes fits)
+    simp at eq
+    omega
+  cases result with
+  | registered key =>
+    refine ⟨bounded 2 (by decide) _ (key_size key), ?_⟩
+    rw [receipt, suffix _ 2 (by decide) _ (key_size key)]
+    rw [cancel, key_digits]
+    change parseReceipt (18 :: _ :: 8 :: (Varint.digits key.request ++
+      (16 :: Varint.digits key.generation))) = _
+    have last := Varint.read_digits key.generation []
+    rw [List.append_nil] at last
+    simp [parseReceipt, Varint.read_digits, last]
+  | conflict | exhausted | rejected =>
+    unfold receipt
+    refine ⟨bounded _ (by decide) _ (by decide), ?_⟩
+    rw [suffix _ _ (by decide) _ (by decide)]
+    rw [cancel]
+    rfl
+
+/-- All four native outcomes, with no bound on either key field beyond UInt64. -/
+theorem decodeReceipt_iff {input payload : ByteArray} {result : Result} :
+    decodeReceipt input payload = some result ↔
+      input.size ≤ maxRequestBytes ∧ payload = receipt (echo input) result := by
+  constructor
+  · intro accepted
+    simp [decodeReceipt, guard, Option.bind_eq_some_iff] at accepted
+    exact ⟨accepted.1, accepted.2.2.2⟩
+  · rintro ⟨fits, rfl⟩
+    obtain ⟨bound, read⟩ := parsed (echo input) result
+    simp [decodeReceipt, fits, bound, read, guard, List.extract, List.take_of_length_le]
 
 private def handle (scope : Scope) (decode : Array Field → Except String α)
     (operation : Identity → α → IO β) (encode : ByteArray → β → IO ByteArray) :
@@ -267,6 +372,60 @@ theorem submit_failed {input : ByteArray} {id : Identity} {build : Build} {e : I
     Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] ByteArray.empty
       (.unavailable "build ingress operation unconfirmed") a b :=
   submit_route.mpr (unavailable fits parsed same (Hydra.EST.bind_error.mpr (.inl failed)))
+
+/-- The retained input and response bytes name one scoped Submit result.
+No claim is made here about persistence or who may use the scope. -/
+def Returned (scope : Scope) (service : Service) (a b : World)
+    (result : Result) (input payload : ByteArray) : Prop :=
+  payload = receipt (echo input) result ∧
+    ∃ id build, decodeRequest submission input = .ok (id, build) ∧
+      Invoked scope service.submit id build result a b
+
+/-- Pair the retained request with the first message of this invocation,
+and its returned bytes and status with the checked native response. The
+service forces a singleton input and the caller recovers the exact result.
+The network must supply the pairing, even when two attempts send equal bytes. -/
+theorem submit_received {input : ByteArray} {limit : Nat} {response : H2.Response}
+    {reply : Grpc.CallResult} {s t : World}
+    (received : unaryResult limit response s = .ok reply t)
+    (sent : messages[0]? = some input)
+    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages
+      reply.message reply.status a b)
+    (good : reply.status.code = .ok)
+    (old : Hydra.Protocol.AuthorityCall.Value ByteArray ByteArray) :
+    messages = #[input] ∧ ∃ result,
+      acceptReceipt input reply = some result ∧
+      Returned scope service a b result input reply.message ∧
+      ∃ bytes, Decoded limit response bytes s t ∧
+        Hydra.Protocol.AuthorityCall.Answered (Returned scope service a b result)
+          input old [bytes] reply.message := by
+  obtain ⟨bytes, id, build, result, rfl, fits, decoded, invoked, encoded⟩ := submit_ok ran good
+  have same : bytes = input := Option.some.inj sent
+  subst bytes
+  have called : Returned scope service a b result input reply.message :=
+    ⟨encoded, id, build, decoded, invoked⟩
+  refine ⟨rfl, result, ?_, called, (unaryResult_answered _ _ _ received good).mpr called⟩
+  rw [acceptReceipt, ite_eq_left ((status_ok_iff _).mpr good)]
+  exact decodeReceipt_iff.mpr ⟨fits, encoded⟩
+
+/-- If the caller accepts, its typed result is the one returned by the
+paired invocation. Failure statuses cannot yield an application refusal. -/
+theorem accepted_result {input : ByteArray} {reply : Grpc.CallResult} {result : Result}
+    (sent : messages[0]? = some input)
+    (ran : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" messages
+      reply.message reply.status a b)
+    (accepted : acceptReceipt input reply = some result) :
+    Returned scope service a b result input reply.message := by
+  unfold acceptReceipt at accepted
+  split at accepted
+  · rename_i good
+    obtain ⟨bytes, id, build, actual, rfl, fits, decoded, invoked, encoded⟩ :=
+      submit_ok ran (status_ok_iff _ |>.mp good)
+    have same : bytes = input := Option.some.inj sent
+    subst bytes
+    cases (decodeReceipt_iff.mpr ⟨fits, encoded⟩).symm.trans accepted
+    exact ⟨encoded, id, build, decoded, invoked⟩
+  · cases accepted
 
 end Hydra.Controller.BuildIngress.Native
 

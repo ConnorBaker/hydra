@@ -50,7 +50,9 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
 * * `reports.jsonl`, `stderr`, `status.json`
   * Per-run streams, command, status, elapsed seconds and available GNU time measurements. Maximum resident size cannot establish the combined worker peak.
 * * `comparison/summary.json`
-  * All six pairs per revision
+  * All six pairs per revision. When both revisions agree internally, the later summary also lists changes from the earlier revision by segmented name in `revisionChanges`.
+* * `comparison/costs.json`
+  * Measured runs and two ordered pairs. A failed or incomplete comparison produces `null`, as does a mismatch with the planned provider, revision, position, arguments or timed command.
 * * `comparison/differences.jsonl`
   * Individual discrepancies
 :::
@@ -68,9 +70,49 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
 
 Order is immaterial. Wording and warning differences are recorded separately. `evaluator-comparison` uses `ReleaseComparison.py` on small expressions to substitute null for a known path and interrupt a stream. A surviving writer would block the next invocation's file lock.
 
+## Compare costs in both orders
+
+Read `pairs` in each revision's `costs.json`. Positions 1 and 2 put Iets first. Positions 3 and 4 put it second. Each `ietsMinusNixEvalJobs` entry subtracts the other evaluator's measurement from Iets's, regardless of order. Wall time covers the timed command. CPU is user plus system time from GNU time. A missing reading leaves its difference `null`. A measured zero remains zero.
+
+Keep the two orders separate. The second pair may benefit from pages loaded during the first. The driver disables the Iets tracing and IR caches and allocates fresh cache directories. It does not reset the host page cache or Nix store. To compare worker budgets, run the same command in another new directory with only `--workers` changed. To isolate warmth, repeat each budget with the same initial store and a separately controlled page cache. Run order alone cannot identify a cold or warm cache.
+
+These are evaluation-only measurements. The driver does not measure first usable report time, physical build start, aggregate peak memory or transfer volume. The {ref "scheduled-cross-host-checks"}[scheduled comparisons] exercise evaluation and realization separately.
+
 ## Read the comparison results and limits
 
 All six serial comparisons per revision agreed on jobs and diagnostic status. All four runs shared 18 distinct stderr warning lines. Warning attachments varied between `nix-eval-jobs` runs.
+
+The eight archived streams used four workers and the 1280 memory setting. Other builds ran on the host. The differences below describe this trial only. Maximum RSS is the largest individual process reading in KiB.
+
+:::table +header
+* * Revision
+  * First evaluator in pair
+  * Wall seconds, Iets minus `nix-eval-jobs`
+  * CPU seconds, same direction
+  * Maximum RSS difference
+* * `cb426f0cdcff`
+  * Iets
+  * −99.94
+  * −378.54
+  * −94,708
+* * `cb426f0cdcff`
+  * `nix-eval-jobs`
+  * −73.99
+  * −275.42
+  * −282,080
+* * `c8885d2a398f`
+  * Iets
+  * −150.40
+  * −546.30
+  * −96,724
+* * `c8885d2a398f`
+  * `nix-eval-jobs`
+  * −79.08
+  * −308.84
+  * −259,496
+:::
+
+Both revisions reported the same 83,739 segmented names. Six derivations changed, for `ivm.x86_64-linux`, `manual`, `metrics`, `release-checks`, `tarball` and `tested`. Their `out` paths and the `raw` path of `metrics` changed. The driver reopens one agreed stream from the earlier revision and checks its recorded digest before comparing it to the corresponding later stream. A stale earlier stream leaves the revision comparison unavailable.
 
 :::table +header
 * * Revision
