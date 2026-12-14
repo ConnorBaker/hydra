@@ -28,24 +28,29 @@ retried at that position by a store client. Capture itself stops on
 an append error. Intervening work need not be observed. -/
 public inductive Writes (state : State Entry) (store : BytesStore) (attempt : Attempt)
     (source : ByteArray) (initial : Token) : List ByteArray → Option ByteArray → Token → Prop where
+  /-- Create the attempt and protect its source binding before counting appends. -/
   | begin {t} (fresh : store.begin attempt source initial = .ok .created t)
       (bound : Covered state attempt ⟨source, [], none⟩) : Writes state store attempt source initial [] none t
+  /-- Acknowledge the next ordinal once, including replay after an uncertain append. -/
   | append {rows s t bytes receipt}
       (prior : Writes state store attempt source initial rows none s)
       (returned : store.append attempt rows.length bytes s = .ok receipt t)
       (accepted : receipt = .appended ∨ receipt = .replayed)
       (stored : ∃ snap, Covered state attempt snap ∧ snap.rows[rows.length]? = some bytes) :
       Writes state store attempt source initial (rows ++ [bytes]) none t
+  /-- Acknowledge a protected terminal marker at the current count. -/
   | finish {rows s t outcome receipt}
       (prior : Writes state store attempt source initial rows none s)
       (returned : store.seal attempt ⟨rows.length, outcome⟩ s = .ok receipt t)
       (accepted : receipt = .sealed ∨ receipt = .replayed)
       (marker : ∃ snap, Covered state attempt snap ∧ snap.terminal = some ⟨rows.length, outcome⟩) :
       Writes state store attempt source initial rows (some outcome) t
+  /-- An append error leaves the acknowledged count and rows unchanged. -/
   | lost {rows s t bytes cause}
       (prior : Writes state store attempt source initial rows none s)
       (cut : store.append attempt rows.length bytes s = .error cause t) :
       Writes state store attempt source initial rows none t
+  /-- An intervening successful action preserves the recorded acknowledgements. -/
   | between {rows s t} {action : IO Unit}
       (prior : Writes state store attempt source initial rows none s)
       (ran : action s = .ok () t) : Writes state store attempt source initial rows none t
@@ -96,7 +101,9 @@ requiring the witness to be the physical serving snapshot. -/
 page returned. Readers, limits and visible seals may vary. -/
 public inductive Reads (state : State Entry) (first : BytesCursor) (initial : Token) :
     List (ReportAt ByteArray) → BytesCursor → Token → Prop where
+  /-- Start at the supplied cursor with no newly received rows. -/
   | start : Reads state first initial [] first initial
+  /-- Advance by the actual rows and cursor from one successful active poll. -/
   | step {rows cursor s t limit} {reader : Reader ByteArray ByteArray ByteArray}
       {p : Progress ByteArray ByteArray ByteArray}
       (prior : Reads state first initial rows cursor s) (active : cursor.outcome = none)
@@ -104,10 +111,12 @@ public inductive Reads (state : State Entry) (first : BytesCursor) (initial : To
       (storage : ∀ raw, reader.readPage cursor.attempt cursor.next limit s = .ok (.page raw) t →
         CoveredPage state raw) :
       Reads state first initial (rows ++ p.reports.toList) p.cursor t
+  /-- A failed poll leaves the recorded rows and cursor available for retry. -/
   | retry {rows cursor s t limit cause} {reader : Reader ByteArray ByteArray ByteArray}
       (prior : Reads state first initial rows cursor s)
       (cut : poll reader cursor limit s = .error cause t) :
       Reads state first initial rows cursor t
+  /-- An intervening successful action preserves the reader's observations. -/
   | between {rows cursor s t} {action : IO Unit}
       (prior : Reads state first initial rows cursor s) (ran : action s = .ok () t) :
       Reads state first initial rows cursor t

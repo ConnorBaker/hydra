@@ -292,7 +292,9 @@ public theorem taskless_completion {launcher : Native} {original : Adapter}
 authority history. Once present, the execution identity persists. A later
 row can differ in quiescence evidence. Other transactions may intervene. -/
 public structure ClaimHistory where
+  /-- Permission for the exact dispatch at each authority transaction cut. -/
   row : Nat → Option ManagedPermission
+  /-- A later cut retains a permission with the same execution identity. -/
   retains : ∀ n p, row n = some p →
     ∃ q, row (n + 1) = some q ∧ q.identity = p.identity
 
@@ -357,8 +359,10 @@ public structure ClaimHistory.Reflects (history : ClaimHistory)
     (journal : ManagedJournal UInt64 UInt64 String) (h : DispatchHandle)
     (launcher : Native) (c d : Token) (original : Adapter)
     (worker : Native) (s : Token) (i j : Nat) : Prop where
+  /-- The observed handoff acquires the permission at the indicated cut. -/
   claim : ∀ u v, journal.claim h.key h.dispatch (original.identity h) u = .ok .acquired v →
     launcher.Handoff h c u v d → history.Fresh i (original.identity h)
+  /-- The observed read returns the permission at the indicated cut. -/
   read : ∀ z y p x, worker.AtSample h s z y →
     journal.read h.key h.dispatch y = .ok (some p) x → history.row j = some p
 
