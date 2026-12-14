@@ -336,6 +336,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     echo "Checking disjoint SQLite and PostgreSQL registry allocations across restart"
     "$pg_bin/createdb" invocation_ranges_used
     "$pg_bin/createdb" invocation_ranges
+    "$pg_bin/createdb" trigger_alternative
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} seed \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     echo "Checking SQLite and PostgreSQL realization registration against the handoff model"
