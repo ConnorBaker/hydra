@@ -8,6 +8,10 @@ warningAsError = true
 name = "hydra-lib-forecast"
 path = "../../packages/planning/forecast"
 
+[[require]]
+name = "hydra-lib-forecast-profiles"
+path = "../../packages/planning/implementations/profile-files"
+
 [[lean_exe]]
 moreLinkArgs = [ "-lleanshared", "-lLake_shared" ]
 name         = "hydra-phase-forecast"

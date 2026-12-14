@@ -14,10 +14,6 @@ name = "hydra-lib-admission"
 path = "../../admission/core"
 
 [[require]]
-name = "hydra-lib-authority"
-path = "../../execution/authority"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
 

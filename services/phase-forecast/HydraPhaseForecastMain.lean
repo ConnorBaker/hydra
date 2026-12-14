@@ -1,4 +1,4 @@
-import HydraForecast.PhaseTelemetry
+import HydraForecastProfiles.PhaseTelemetry
 import HydraForecast.RecordingForecast.Coverage
 
 open Hydra.Scheduler.PhaseTelemetry

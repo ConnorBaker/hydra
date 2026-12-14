@@ -5,7 +5,7 @@ import all HydraRegistryLaws.ReportMaterialization.Runtime
 import all HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
-import all HydraAuthority.RealizationRegistration
+import all HydraExecutionLaws.RealizationRegistration
 
 /-! Check full realization inventories in increasing request order, as
 returned by the SQL registries. The generic registry interface does not

@@ -1,10 +1,10 @@
 module
 
-public import HydraAuthority.RealizationRegistration
+public import HydraExecutionLaws.RealizationRegistration
 public import HydraEvaluationApi.Journal
 public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 public import HydraWorkerServer.Grpc.Completion
-import all HydraAuthority.RealizationRegistration
+import all HydraExecutionLaws.RealizationRegistration
 import all HydraCompletionApi.EvidencedCompletion
 import all HydraEvaluationApi.Journal
 import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory

@@ -24,10 +24,6 @@ name = "hydra-lib-admission"
 path = "../../admission/core"
 
 [[require]]
-name = "hydra-lib-authority"
-path = "../../execution/authority"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
@@ -46,6 +42,10 @@ path = "../../evaluation/api"
 [[require]]
 name = "hydra-lib-evaluation-laws"
 path = "../../evaluation/laws"
+
+[[require]]
+name = "hydra-lib-execution-laws"
+path = "../../execution/laws"
 
 [[require]]
 name = "hydra-lib-forecast"

@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluationLaws.Protocol.EvaluationPages
-public import HydraAuthority.RealizationRegistration
+public import HydraExecutionLaws.RealizationRegistration
 
 /-!
 A consumer can checkpoint an accepted page after it has accounted for every

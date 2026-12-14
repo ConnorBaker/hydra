@@ -3,7 +3,7 @@ module
 public import HydraIngestion.EvaluationIngestion
 public import HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraIngestion.EvaluationIngestion
-import all HydraAuthority.RealizationRegistration
+import all HydraExecutionLaws.RealizationRegistration
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 

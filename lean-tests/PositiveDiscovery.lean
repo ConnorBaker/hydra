@@ -1,4 +1,4 @@
-import HydraAuthority.RealizationRegistration
+import HydraExecutionLaws.RealizationRegistration
 import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraEvaluation.ReportRanges.Reader
 import HydraQueueLaws.ReportMaterialization.Derivation

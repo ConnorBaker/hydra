@@ -1,6 +1,6 @@
 module
 
-public import HydraAuthority.RealizationRegistration
+public import HydraExecutionLaws.RealizationRegistration
 public import Mathlib.Logic.Relation
 
 /-!

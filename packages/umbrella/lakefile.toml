@@ -117,6 +117,10 @@ name = "hydra-lib-forecast"
 path = "../planning/forecast"
 
 [[require]]
+name = "hydra-lib-forecast-profiles"
+path = "../planning/implementations/profile-files"
+
+[[require]]
 name = "hydra-lib-ingestion"
 path = "../evaluation/ingestion"
 

@@ -133,6 +133,30 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
 * Show the public command in its help and examples. Reserve `-unwrapped` selectors for the underlying service build. When a wrapper selects a backend or provisions tools, describe that choice at the selector and keep the service's wire identity available to its callers.
 * Treat existing imports, declarations, JSON keys, and protobuf names as compatibility boundaries. Add a canonical name when the owning responsibility changes and migrate callers that use the new name. Keep Blueprint anchors stable and make the visible titles and diagram captions describe the observations established by their evidence.
 
+### Trace a placement proposal
+%%%
+tag := "placement-source-map"
+%%%
+
+The manual groups claims by the question they answer. The source tree groups code by responsibility. Follow one proposal through `packages/placement/`. Each path below names a package relative to that directory.
+
+:::table +header
+* * Question
+  * Package and Lean module
+* * Semantics — Which allocations are {bpref "placement-feasibility"}[feasible]?
+  * `engine/` · `HydraPlacement.Model`
+* * Interface — What {bpref "placement-snapshot-interface"}[snapshot and plan] can a caller exchange?
+  * `api/` · `HydraPlacementApi.Snapshot.Basic`
+* * Protocol — When can the {bpref "snapshot-placement-exchange"}[caller accept a reply]?
+  * `session/` · `HydraPlacementSession.Protocol.Placement`
+* * Implementation — How does {bpref "grpc-snapshot-planner"}[gRPC carry the proposal]?
+  * `implementations/grpc/` · `HydraPlacementRpc.Grpc`
+* * Conformance — Does {bpref "unary-placement-client"}[client success imply an accepted trace]?
+  * `implementations/grpc-laws/` · `HydraPlacementRpcLaws.Grpc.Unary`
+:::
+
+For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler.Grpc.nativeServer` through `HydraPlacementRpc.Grpc`. The entry point `services/scheduler/HydraSchedulerMain.lean` supplies first fit. `services/scheduler-highs/HydraSchedulerHighsMain.lean` supplies the {bpref "highs-snapshot-advice"}[HiGHS planner] from `implementations/highs/` to the same server. The {ref "admission-interface"}[grant authority] decides whether to reserve capacity.
+
 ### Find a source directory
 
 :::table +header
@@ -144,8 +168,6 @@ The registry has two caller contracts. `api` binds a trigger to its original eva
   * `packages/admission/core/` for proposals, `packages/queue/core/` for queue mechanics, `packages/queue/implementations/nix/` for Nix eligibility and locality, and `packages/queue/implementations/sqlite/` for the stored queue
 * * Trace a shared protocol
   * `packages/protocol/sessions/` for role interactions and `packages/protocol/implementations/grpc/` for the shared transport
-* * Follow a planner call
-  * `packages/placement/session/` for the exchange and `packages/placement/implementations/grpc/` for gRPC
 * * Choose completion storage
   * `packages/completion/implementations/` for SQLite, PostgreSQL and route selection
 * * Connect the executor directory
@@ -195,7 +217,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * Direct build ingress and evaluation materialization share `HydraQueueNix.NamedPlacement.Offer` for validating demand and encoding offers. On Observe, ingress decodes stored placements through `HydraQueue.DurableQueue.Capacity.Placements` and checks the winning assignment against its grant receipt in the pinned ledger. A Submit retry checks the frozen registration. The scheduler composes the queue configuration with its planning and dispatch procedures.
 * `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
 * The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. `elasticity/implementations/grpc` holds the generated client, transport relay and response decoding. The core relay handles measurements independently of the transport.
-* The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
+* `planning/implementations/profile-files` reads native phase profiles and Tribuchet SQLite archives. `planning/forecast` projects those profiles and reads aligned recording files independently of SQL. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
 * `admission/core` owns admission decisions and the grant proposal journal interface. Under `admission/implementations/`, `postgres` and `sqlite` implement that journal. The SQLite package also opens shared realization pools.
 
 `worker` owns the named authority exchange and its execution projection. `worker-recovery` defines worker identity and the direct launch capability. Its provider packages implement SQLite recovery or PostgreSQL service selection and managed journal access.

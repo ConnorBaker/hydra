@@ -6,7 +6,7 @@ import all HydraQueueLaws.ReportMaterialization.Streaming.Pass
 import all HydraRegistryLaws.ReportMaterialization.Interrupted
 import all HydraRegistryLaws.PositiveDiscovery
 import all HydraEvaluation.Remote
-import all HydraAuthority.RealizationRegistration
+import all HydraExecutionLaws.RealizationRegistration
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
 
 /-! A restarted open pass may stop before or beyond an old checkpoint.

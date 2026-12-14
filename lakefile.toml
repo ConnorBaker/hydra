@@ -188,6 +188,10 @@ name = "hydra-lib-forecast"
 path = "packages/planning/forecast"
 
 [[require]]
+name = "hydra-lib-forecast-profiles"
+path = "packages/planning/implementations/profile-files"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "packages/foundation"
 

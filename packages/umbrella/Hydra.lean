@@ -317,7 +317,7 @@ public import HydraForecast.Locality.Grouped
 public import HydraPlacementLaws.Locality.Grouped.Cost
 public import HydraPlacementLaws.Locality.Grouped.Coverage
 public import HydraForecast.PhaseAdvice
-public import HydraForecast.PhaseTelemetry
+public import HydraForecastProfiles.PhaseTelemetry
 public import HydraPlacement.Placement
 public import HydraPlacementLaws.PlacementComposition
 public import HydraPlacementLaws.Placement.Refinement

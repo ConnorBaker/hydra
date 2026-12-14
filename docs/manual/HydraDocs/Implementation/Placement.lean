@@ -86,7 +86,7 @@ import HydraForecast.Locality.Grouped
 import HydraPlacementLaws.Locality.Grouped.Cost
 import HydraPlacementLaws.Locality.Grouped.Coverage
 import HydraForecast.PhaseAdvice
-import HydraForecast.PhaseTelemetry
+import HydraForecastProfiles.PhaseTelemetry
 import HydraPlacement.Placement
 import HydraPlacementLaws.Placement.Refinement
 import HydraPlacement.Placement.Validation

@@ -68,7 +68,7 @@ public import HydraExecutionLaws.PublishedRelease
 public import HydraStoreApi.Realization
 public import HydraExecutionLaws.RealizationAcceptance
 public import HydraIngestion.RealizationHandoff
-public import HydraAuthority.RealizationRegistration
+public import HydraExecutionLaws.RealizationRegistration
 public import HydraExecutionLaws.Release
 public import HydraExecutionLaws.ReleaseRetention
 public import HydraIngestion.ReportReordering

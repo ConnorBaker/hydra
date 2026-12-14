@@ -21,7 +21,7 @@ import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraStoreApi.AdmissibleRealization
-import HydraAuthority.RealizationRegistration
+import HydraExecutionLaws.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
 import HydraExecutionLaws.SuccessfulDispatch
 import HydraIngestion.ReportReordering

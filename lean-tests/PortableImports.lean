@@ -6,7 +6,7 @@ import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Profiles
 import HydraEvaluation.Usage
 import HydraForecast.HeldLoad
-import HydraForecast.PhaseTelemetry
+import HydraForecastProfiles.PhaseTelemetry
 import HydraForecast.RecordingForecast
 
 /- Check the full import closure, including private dependencies. Importing

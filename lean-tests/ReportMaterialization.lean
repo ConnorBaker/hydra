@@ -1,4 +1,4 @@
-import HydraAuthority.RealizationRegistration
+import HydraExecutionLaws.RealizationRegistration
 import HydraRegistryLaws.RemoteJobset
 
 /- Run with `lake env lean --run lean-tests/ReportMaterialization.lean`. -/

@@ -429,6 +429,7 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-queue-sqlite", "hydra-lib-elasticity", *sql, "hydra-lib-worker-rpc",
         ),
         "hydra-lib-directory": ("hydra-lib-directory-memory",),
+        "hydra-lib-authority": ("hydra-lib-registry-realization-api", "hydra-lib-execution-laws"),
         "hydra-lib-notifications": ("hydra-lib-authority",),
         "HydraWeb.Jobsets.Durable": registry_adapters,
         "HydraWeb.Jobsets.DurableEvaluator": registry_adapters,
@@ -466,6 +467,7 @@ def check_component_imports(graph, roots, libraries):
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
         ),
         "hydra-lib-elasticity": ("hydra-lib-elasticity-rpc", "hydra-lib-transport"),
+        "hydra-lib-forecast": ("hydra-lib-forecast-profiles", *sql),
         "hydra-lib-planning": ("hydra-lib-elasticity", "hydra-lib-transport", "hydra-lib-metering-linux"),
     }
 

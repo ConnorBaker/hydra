@@ -27,10 +27,6 @@ name = "hydra-lib-ingestion"
 path = "../../evaluation/ingestion"
 
 [[require]]
-name = "hydra-lib-registry-realization-api"
-path = "../../registry/realization-api"
-
-[[require]]
 name = "hydra-lib-store-api"
 path = "../../store/api"
 

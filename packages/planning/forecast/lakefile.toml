@@ -16,10 +16,6 @@ path = "../../placement/engine"
 name = "hydra-lib-placement-api"
 path = "../../placement/api"
 
-[[require]]
-name = "hydra-lib-sql"
-path = "../../sql/core"
-
 [[lean_lib]]
 globs = [ "HydraForecast.+" ]
 name  = "HydraForecast"

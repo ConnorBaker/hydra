@@ -8,7 +8,7 @@ import all HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import all HydraRegistryLaws.Protocol.JobsetRegistration.Service
 import all HydraRegistryLaws.Protocol.JobsetRegistration
 import all HydraEvaluationLaws.Protocol.ReportMaterialization
-import all HydraAuthority.RealizationRegistration
+import all HydraExecutionLaws.RealizationRegistration
 
 /-!
 # From a scoped registration to a selected realization

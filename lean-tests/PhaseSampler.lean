@@ -1,6 +1,6 @@
 import HydraMetering.PhaseRecording
 import HydraEvaluation.PhaseTelemetry
-import HydraForecast.PhaseTelemetry
+import HydraForecastProfiles.PhaseTelemetry
 
 open Lean Hydra.Usage.PhaseSampler
 open Hydra.Usage.PhaseProfile (Scope RetainedProfile)
