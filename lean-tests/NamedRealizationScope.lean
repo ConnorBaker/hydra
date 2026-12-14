@@ -1,3 +1,7 @@
+import Std.Sync.Mutex
+import HydraQueueSQLite.DurableQueue
+import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
@@ -41,6 +45,83 @@ private def run (cmd : String) (args : Array String) : IO Unit := do
   let result ← IO.Process.output { cmd, args }
   unless result.exitCode == 0 do throw (IO.userError result.stderr)
 
+-- The two scopes register identical selected work on different attempts.
+-- Named admission has no subscriber withdrawal. Inject a terminal decision
+-- on one key at the authority and observe a real held sweep over both.
+private def scopedCancellation (sql dir : System.FilePath) (inner outer : String) : IO Unit := do
+  let source := dir / "registrations"
+  let db := dir / "scoped"
+  let config := dir / "scoped.json"
+  let routes := #[Json.mkObj [("claimant", toJson "4"), ("host", toJson "127.0.0.1"), ("port", toJson 1)]]
+  let fields := Json.mkObj [("sqlite", toJson sql), ("registrations", toJson source),
+    ("ledger", toJson db), ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
+    ("evaluationScopes", .arr #[]), ("realizationWorkers", toJson routes)]
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sql source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sql source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let offer := Json.mkObj [("id", toJson "one"), ("worker", toJson "builder"),
+    ("operation", toJson "8"), ("claimant", toJson "4"), ("descriptor", toJson inner),
+    ("demand", toJson (#[⟨"cpu", 1⟩] : Array ResourceReservation.Charge))]
+  let enrollment := (Json.mkObj [("placements", toJson #[offer])]).compress.toUTF8
+  let register := fun (scope : String) => do
+    let submit := registry.ensure scope.toUTF8 "same".toUTF8 ByteArray.empty ByteArray.empty
+    let .accepted run ← submit | throw (IO.userError "missing scoped trigger")
+    let .replayed retry ← submit | throw (IO.userError "same trigger was not replayed")
+    expect (retry.attempt == run.attempt) "trigger retry changed attempt"
+    let .registered key ← jobs.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, enrollment⟩
+      | throw (IO.userError "missing scoped realization")
+    return (run.attempt, key)
+  let (first, stale) ← register "left"
+  let (second, live) ← register "right"
+  expect (first != second && stale != live) "independent scopes aliased"
+  IO.FS.writeFile config fields.compress
+  discard <| DurableQueue.runFile config true
+  let store ← ResourceReservedSQLite.openStore sql db "fixture" limits
+  let authority := store.authority
+  let some d ← authority.dispatch live | throw (IO.userError "missing sibling grant")
+  let checkPair := do
+    let held ← authority.held
+    expect (d.operation == 8 && d.claimant == 4 && d.assignment == 0 && d.descriptor == outer &&
+      (← authority.dispatch stale) == some d && (← authority.dispatch live) == some d &&
+      held.size == 2 && held.contains (stale, 0) && held.contains (live, 0) &&
+      (← store.capacity).map (·.held) == #[2]) "expected two identical, separately charged grants"
+  checkPair
+  let row := Json.mkObj [("request", toJson (toString stale.request)),
+    ("generation", toJson (toString stale.generation)), ("operation", toJson "8"),
+    ("claimant", toJson "4"), ("descriptor", toJson outer)]
+  IO.FS.writeFile config (fields.setObjVal! "withdrawals" (toJson #[row])).compress
+  let .error cause ← (DurableQueue.runFile config true).toBaseIO
+    | throw (IO.userError "named queue consumed a unit-mode withdrawal")
+  expect (cause.toString.contains "without unit slots or retirement policy") "wrong policy refusal"
+  checkPair
+  IO.FS.writeFile config fields.compress
+  let scope ← ReservationScope.readNamedSQLite sql db
+  let journal ← Recovery.openNamedSQLite sql db authority.lineage (some scope)
+  let .acquired ← journal.claim live d | throw (IO.userError "missing sibling claim")
+  let .committed ← authority.resolve stale 4 0 .cancelled | throw (IO.userError "missing cancellation")
+  expect ((← store.capacity).map (·.held) == #[2]) "logical cancellation freed a charge"
+  let commands ← Std.Mutex.new (#[] : Array (String × Control.DispatchHandle × Control.Command))
+  let worker : WorkerDispatch.ScopedTransport := ⟨fun pin handle command => do
+    commands.atomically (modify (·.push (pin, handle, command)))
+    unless pin == scope && handle == ⟨live, d⟩ do return .error .scopeRejected
+    match command with
+    | .bind => return .ok (.binding .bound)
+    | .observe => return .ok (.observation (some ⟨.active, some (.error ())⟩))
+    | _ => return .error .scopeRejected⟩
+  let sweep := runFile config DurableQueue.firstRealization DurableQueue.lastRealization true (fun _ => worker)
+  let .error failure ← sweep.toBaseIO | throw (IO.userError "local failure yielded a clean sweep")
+  expect (failure.toString.contains "realization pass had unavailable observations" &&
+    (← commands.atomically get) == #[(scope, ⟨live, d⟩, .bind), (scope, ⟨live, d⟩, .observe)]) "unexpected worker command or sweep result"
+  let .retiredUnused ← journal.read stale d | throw (IO.userError "missing unused tombstone")
+  let .refused ← journal.claim stale d | throw (IO.userError "cancelled launch claimed")
+  let .claimed ← journal.read live d | throw (IO.userError "sibling launch changed")
+  let .pending ← authority.read live | throw (IO.userError "local failure resolved sibling")
+  let some pin := authority.lineage | throw (IO.userError "missing lineage")
+  let again ← Recovery.settleUnusedNamedSQLite sql db pin scope stale d
+  expect (!again && (← authority.read stale) == .terminal .cancelled &&
+    (← authority.dispatch live) == some d && (← authority.held) == #[(live, 0)] &&
+    (← store.capacity).map (·.held) == #[1]) "unused settlement or local failure crossed keys"
+
 def main (args : List String) : IO Unit := do
   let [sql, bash, link, root] := args | throw (IO.userError "expected SQLITE BASH LN DIRECTORY")
   let dir : System.FilePath := root
@@ -51,6 +132,7 @@ def main (args : List String) : IO Unit := do
   let inner ← IO.ofExcept (LaunchDescriptor.encode
     ⟨"test", "/nix/store/demo.drv", "out", some "/nix/store/demo", some "/nix/store", some "local", some "local"⟩)
   let outer ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
+  scopedCancellation sql dir inner outer
   let call : Call := ⟨⟨1, 1⟩, 8, ⟨4, none, outer⟩⟩
   let (a, journalA, id) ← prepare sql db call
   let (b, journalB, second) ← prepare sql other call

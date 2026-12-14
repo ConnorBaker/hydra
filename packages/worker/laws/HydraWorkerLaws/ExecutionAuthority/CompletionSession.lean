@@ -95,11 +95,9 @@ public def completed (state : Ledger) (key : Key) :
   let dispatch := GrantRecovery.Dispatch.mk op record.request.claimant assignment record.request.descriptor
   return .completed ⟨key, dispatch⟩ decision
 
-/-- A pending dispatch and a successful guard in the same history fix the
-entire terminal session. The same guarded retry confirms without mutation. -/
-public theorem confirmed {first : Ledger}
-    (pending : first.authority.pendingDispatch h.key = some h.dispatch)
-    (prefixSteps : Relation.ReflTransGen Step first s)
+private theorem confirmed_from_grant {first : GrantRecovery.State UInt64 UInt64 String}
+    (pending : first.pendingDispatch h.key = some h.dispatch)
+    (prefixSteps : Relation.ReflTransGen GrantRecovery.State.Step first s.authority)
     (positive : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment
       (.succeeded bytes)).1 = .committed ∨ (s.resolve h.key h.dispatch.claimant
       h.dispatch.assignment (.succeeded bytes)).1 = .alreadyCommitted)
@@ -109,10 +107,10 @@ public theorem confirmed {first : Ledger}
       t.read h.key = .terminal (.succeeded bytes) ∧
       t.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) =
         (.alreadyCommitted, t) := by
-  have assigned := first.authority.pending_dispatch_authority h.key pending
+  have assigned := first.pending_dispatch_authority h.key pending
   obtain ⟨decided, _⟩ := Worker.Report.keep (accepted positive) (grants suffix)
-  have history := grants ((prefixSteps.tail (.resolve s h.key h.dispatch.claimant
-    h.dispatch.assignment (.succeeded bytes))).trans suffix)
+  have history := prefixSteps.trans (grants (suffix.head
+    (.resolve s h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes))))
   have latest := same_latest history (k := h.key) (by
     simp [assignmentCount, assigned, decided, Authorized.Entry.assignment])
   have seen := retained suffix (positive_read positive)
@@ -135,6 +133,22 @@ public theorem confirmed {first : Ledger}
   · simp [completed, seen, latest, kept, granted, decided, Evidenced.Decision.status, guard]
   · simp [Evidenced.Decision.status, GrantRecovery.State.resolve, decided,
       GrantRecovery.State.currentRecord, latest, kept, granted, Authorized.State.resolve]
+
+/-- A pending dispatch and a successful guard in the same history fix the
+entire terminal session. The same guarded retry confirms without mutation. -/
+public theorem confirmed {first : Ledger}
+    (pending : first.authority.pendingDispatch h.key = some h.dispatch)
+    (prefixSteps : Relation.ReflTransGen Step first s)
+    (positive : (s.resolve h.key h.dispatch.claimant h.dispatch.assignment
+      (.succeeded bytes)).1 = .committed ∨ (s.resolve h.key h.dispatch.claimant
+      h.dispatch.assignment (.succeeded bytes)).1 = .alreadyCommitted)
+    (suffix : Relation.ReflTransGen Step
+      (s.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes)).2 t) :
+    completed t h.key = some (.completed h (.succeeded bytes)) ∧
+      t.read h.key = .terminal (.succeeded bytes) ∧
+      t.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded bytes) =
+        (.alreadyCommitted, t) :=
+  confirmed_from_grant pending (grants prefixSteps) positive suffix
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Store" => EvidenceStore UInt64 UInt64 String ByteArray

@@ -1,6 +1,7 @@
 import Cslib.Languages.Mech.Choreography.Basic
 import HydraWorkerLaws.ExecutionAuthority.Caches
 import HydraWorkerLaws.ExecutionAuthority.CompletionSession
+import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
@@ -1209,7 +1210,13 @@ Assume one history explains the observed dispatch, the worker’s guarded succes
 Two histories can reuse generation, claimant and assignment for different work. The guard can then succeed for the wrong dispatch even when the bytes agree. The adapter must justify the common history and the evidence policy.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut") (tags := "open-obligation")
+:::theorem "recovered-evidenced-session" (parent := "protocols") (uses := "evidenced-worker-session, recovered-worker-report") (lean := "Hydra.Agent.ExecutionAuthority.CompletionHistory.recovered_session, Hydra.Agent.ExecutionAuthority.CompletionHistory.same_receipt_after_takeover")
+Suppose the grant lookup reflects a reachable cut. Place the worker’s installed guard and a later read after that lookup in the same evidenced history. If the worker proposes success on the recovered handle and the guard commits or confirms it, the terminal session retains that handle and the read returns those bytes. Both grant and decision replay unchanged. This covers recovery after a hidden commit with no pending dispatch.
+
+A successor can commit identical bytes while the original grant receipt remains visible. The original guard retry then returns `stale`. An agreeing retry establishes neither the identity of the first writer nor the validity of its evidence.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut") (tags := "open-obligation")
 *Open obligation.* Correlate each authenticated call, identity and receipt with one request and result history across cuts, retries, conflicts and replacement. Show recovery of the durable grant and terminal answer under the persistence, notification and transport assumptions. Prove eventual dispatch and response separately for live services and retrying participants.
 :::
 

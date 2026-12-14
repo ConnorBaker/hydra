@@ -687,6 +687,8 @@ The same VM interrupts the packaged scheduler after an unused retirement commits
   * Two independent SQLite ledgers, only one tracking launches. Redirect scope setup, activation, authority discovery or enabled read individually. Each mismatch stops startup with both dumps unchanged. Correct configurations start. Untracked launchers and writable copies remain outside coverage.
 * * `NamedRealizationScope.lean`
   * Controlled transport, identical dispatches in separate histories, one resolved. Reject crossed journal, changed assignment or path swap after scope read. Match scope at Bind and Observe. Changing after Bind blocks Observe and local retirement. Original binding retires unused permission only in terminal history.
+* * {bpref "shared-work-cancellation"}[Cancellation] across jobset scopes in `NamedRealizationScope.lean`
+  * Replay the same trigger in each scope. Identical realization offers receive separate grants and charges. Named admission rejects a unit-mode withdrawal. Cancel one key directly at the authority. Both charges remain until the held sweep retires the unused launch and releases just its charge. Only the sibling receives Bind and Observe. Its local error leaves it pending, claimed and charged. This tests independent grants. Sharing a launch and authorizing subscriber withdrawal remain open.
 * * {bpref "controller-worker-dispatch"}[Native controller]
   * Distinct loopback channels. Drop validated Start, completion and settlement replies. Reopen SQLite ledger and caller journal. Recover grant and replay completion and settlement with one launch. Controlled local result without separate trusted quiescence leaves charge and sends no settlement.
 * * `WorkerDispatch.lean`

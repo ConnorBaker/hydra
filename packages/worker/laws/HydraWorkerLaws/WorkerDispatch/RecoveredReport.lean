@@ -2,8 +2,11 @@ module
 
 public import HydraWorker.WorkerDispatch.Grant
 public import HydraWorkerLaws.ExecutionAuthority.ReportCut
+public import HydraWorkerLaws.ExecutionAuthority.CompletionSession
+public import HydraCompletionApi.ReservedEvidence
 import all HydraWorkerLaws.ExecutionAuthority.CompletionSession
 import all HydraWorkerLaws.WorkerDispatch.Interval
+import all HydraCompletionApi.Reserved
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 
@@ -93,7 +96,8 @@ variable {s t : Ledger} {call : GrantProposal.Call UInt64 UInt64 String}
 /-- Interpret a successful read-only recovery at a supplied reachable cut.
 The original dispatch can be explained in the past. The exact grant can
 still replay in every extension, even if it no longer permits a decision. -/
-public theorem recovered_issue
+public theorem recovered_issue {Decision Read : Type}
+    {store : ReservedStore UInt64 UInt64 String Decision Read}
     (recovered : recover store call x = .ok (.granted g) y)
     (reflects : ∀ answer, store.lookupGrantReceipt call.key call.operation call.request x =
       .ok answer y → s.lookupGrantReceipt call.key call.operation call.request = answer)
@@ -197,3 +201,80 @@ public theorem same_guard_different_dispatch :
     contradiction
 
 end Hydra.Controller.WorkerDispatch
+
+namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
+
+open Hydra.Completion Hydra.Controller.WorkerDispatch Relation
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- Recover from the receipt alone, including after a hidden commit.
+The adapter places the lookup, the installed worker guard and the read
+in order in one evidenced history. The guard may confirm a prior decision.
+There is no requirement that dispatch be pending at lookup time. -/
+public theorem recovered_session {Output : Type}
+    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {worker : Worker UInt64 UInt64 String Output (Evidenced.Decision ByteArray)}
+    {call : GrantProposal.Call UInt64 UInt64 String} {g : Grant}
+    {classify : Except IO.Error Output → IO (Option (Evidenced.Decision ByteArray))}
+    {bytes : ByteArray} {result : Authorized.ResolveResult}
+    {answer : Evidenced.Observation ByteArray} {a b c d e f : Token} {lookup cut : Ledger}
+    (uses : worker.UsesExecutionAt g.handle store.execution)
+    (recovered : recover store call a = .ok (.granted g) b)
+    (proposal : worker.complete g.handle classify c = .ok (.proposed (.succeeded bytes) (.ok result)) d)
+    (positive : result = .committed ∨ result = .alreadyCommitted)
+    (read : store.read g.handle.key e = .ok answer f)
+    (reachable : ReflTransGen Step Evidenced.State.empty lookup)
+    (reflects : ∀ reply, store.lookupGrantReceipt call.key call.operation call.request a =
+      .ok reply b → lookup.authority.lookupGrantReceipt call.key call.operation call.request = reply)
+    (aligned : ∀ u, store.resolve g.handle.key g.handle.dispatch.claimant
+      g.handle.dispatch.assignment (.succeeded bytes) u = .ok result d →
+      store.read g.handle.key e = .ok answer f →
+      ∃ before : Ledger,
+        let guard := before.resolve g.handle.key g.handle.dispatch.claimant
+          g.handle.dispatch.assignment (.succeeded bytes)
+        ReflTransGen Step lookup before ∧ guard.1 = result ∧
+        ReflTransGen Step guard.2 cut ∧ cut.read g.handle.key = answer) :
+    answer = .terminal (.succeeded bytes) ∧
+    completed cut g.handle.key = some (.completed g.handle (.succeeded bytes)) ∧
+    cut.resolve g.handle.key g.handle.dispatch.claimant g.handle.dispatch.assignment
+      (.succeeded bytes) = (.alreadyCommitted, cut) ∧
+    cut.authority.grant call.key call.operation call.request =
+      (.recorded (.granted g.handle.dispatch.assignment), cut.authority) := by
+  obtain ⟨⟨_, _, _, pending, prior⟩, replay⟩ :=
+    recovered_issue recovered reflects (grants reachable)
+  obtain ⟨_, _, _, u, _, _, _, _, guard⟩ := Worker.complete_proposed proposal
+  obtain ⟨before, path, receipt, suffix, observed⟩ := aligned u (guard.call_at uses) read
+  rw [← receipt] at positive
+  obtain ⟨phase, recorded, retry⟩ :=
+    confirmed_from_grant pending (prior.trans (grants path)) positive suffix
+  have history := (path.tail (.resolve before g.handle.key g.handle.dispatch.claimant
+    g.handle.dispatch.assignment (.succeeded bytes))).trans suffix
+  exact ⟨observed.symm.trans recorded, phase, retry, replay _ (grants history)⟩
+
+/-- The original grant and success bytes can both be visible with no
+pending dispatch even when a successor committed the decision. Only the
+first history confirms the original assignment on retry. -/
+public theorem same_receipt_after_takeover (bytes : ByteArray) :
+    let k : Key := ⟨5, 1⟩
+    let request : GrantRecovery.Request UInt64 String := ⟨2, none, "compile"⟩
+    let initial := (((Evidenced.State.empty : Ledger).reserve k).grant k 13 request).2
+    let original := (initial.resolve k 2 0 (.succeeded bytes)).2
+    let successor := (initial.grant k 14 ⟨2, some 0, "compile"⟩).2
+    let later := (successor.resolve k 2 1 (.succeeded bytes)).2
+    original.authority.lookupGrantReceipt k 13 request = some (.recorded (.granted 0)) ∧
+    later.authority.lookupGrantReceipt k 13 request = some (.recorded (.granted 0)) ∧
+    original.authority.pendingDispatch k = none ∧ later.authority.pendingDispatch k = none ∧
+    original.read k = .terminal (.succeeded bytes) ∧ later.read k = .terminal (.succeeded bytes) ∧
+    (original.resolve k 2 0 (.succeeded bytes)).1 = .alreadyCommitted ∧
+    (later.resolve k 2 0 (.succeeded bytes)).1 = .stale ∧
+    completed original k ≠ completed later k := by
+  intro k request initial original successor later
+  refine ⟨rfl, rfl, rfl, rfl, rfl, rfl, ?_, rfl, ?_⟩
+  · rw [original.resolve_replay k 2 0 (.succeeded bytes) rfl rfl]
+  · intro same
+    change some (Hydra.Protocol.CompletionSession.Phase.completed
+      (⟨k, ⟨13, 2, 0, "compile"⟩⟩ : Control.DispatchHandle) (Evidenced.Decision.succeeded bytes)) =
+      some (.completed ⟨k, ⟨14, 2, 1, "compile"⟩⟩ (.succeeded bytes)) at same
+    cases same
+
+end Hydra.Agent.ExecutionAuthority.CompletionHistory
