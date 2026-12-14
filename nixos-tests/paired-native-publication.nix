@@ -97,6 +97,7 @@ in
   nodes.right = guest;
   testScript = ''
     import json
+    from datetime import timedelta
 
     def observe(guest, backend):
         guest.start()
