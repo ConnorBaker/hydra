@@ -1,7 +1,7 @@
 module
 
 public import HydraNotifications.Notifications
-public import HydraAuthority.KeyedUpdate
+public import HydraNotifications.Notifications.KeyedUpdate
 import all HydraNotifications.Notifications
 import Mathlib.Data.List.Nodup
 

@@ -49,7 +49,6 @@ public import HydraExecutionLaws.JobPublication.Reads
 public import HydraExecutionLaws.JobPublication.Retained
 public import HydraExecutionLaws.JobPublication.Substitution
 public import HydraExecutionLaws.JointExecution
-public import HydraAuthority.KeyedUpdate
 public import HydraIngestion.MembershipHistory
 public import HydraExecutionLaws.ObservationKeys
 public import HydraExecutionLaws.Persistence

@@ -28,6 +28,7 @@ import HydraExecutionLaws.StandingObligation
 import HydraMetering.UsageHistory
 import HydraMetering.UsageRefresh
 import HydraMetering.UsageWindow
+import HydraNotifications.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacement.BudgetSelection

@@ -169,7 +169,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 * PostgreSQL registry, admission and discovery adapters use `HydraSql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
-* `notifications` owns build-decision messages and subscriber verification. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
+* `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
 * The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. The elasticity relay owns its gRPC adapter. Planning needs no transport package.
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
 

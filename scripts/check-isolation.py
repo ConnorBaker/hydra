@@ -261,6 +261,7 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-directory-api": (
             "hydra-lib-directory", "hydra-lib-queue", "hydra-lib-sql", "hydra-lib-worker-rpc",
         ),
+        "hydra-lib-notifications": ("hydra-lib-authority",),
         "hydra-lib-registry": (
             "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", "hydra-lib-registry-sql",
             "hydra-lib-completion", "hydra-lib-sql", "hydra-lib-transport",
