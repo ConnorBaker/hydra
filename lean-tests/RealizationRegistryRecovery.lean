@@ -14,7 +14,7 @@ private abbrev Store := Registry Hydra.Evaluator.Journal.Attempt (List String) S
 private abbrev Model := State Hydra.Evaluator.Journal.Attempt (List String) String ByteArray
 private abbrev Rows := Array (SelectedIntent × Key)
 
-private def first := UInt64.size - 3
+private def first := UInt64.size - 4
 private def last := (UInt64.size - 1).toUInt64
 
 private def left : SelectedIntent :=
@@ -57,14 +57,16 @@ private def exercise (provider : String) (store : Store) (seed : Bool) : IO Unit
   inventory provider store initial
   if seed then return
 
-  -- A changed ordinal must conflict without consuming the last allocation.
+  -- A changed ordinal must conflict without consuming an allocation. A new
+  -- output of the same report gets its own key despite equal evidence.
   -- After exhaustion the original receipt still takes precedence.
   let changed := { left with ordinal := left.ordinal + 1 }
   let fresh := { left with origin := { left.origin with attempt := ⟨last, 2⟩ } }
   let extra := { left with origin := { left.origin with selection := "dev" } }
+  let exhausted := { fresh with origin := { fresh.origin with selection := "dev" } }
   let mut state := two
   let mut rows := initial
-  for intent in #[changed, fresh, extra, { left with evidence := left.evidence.push 0 },
+  for intent in #[changed, extra, fresh, exhausted, { left with evidence := left.evidence.push 0 },
       changed, left, right, fresh] do
     let (expected, next) := state.ensure UInt64.size intent
     let actual ← store.ensure intent

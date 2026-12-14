@@ -42,11 +42,12 @@ tag := "check-promotion"
 `completion-failover` passed on three guests with PostgreSQL 17 and the freshly compiled Lean verifier.
 
 1. Pause standby replay and stop its receiver. The controller’s evaluation journal seal waits in `SyncRep` without reply. Resuming reception permits acknowledgement before replay.
-2. Power off the primary. Require an unavailable endpoint and received WAL beyond the replay position. Resume replay and promote manually.
-3. Fresh processes recover exact dispatches at both scopes, replay grant and terminal replies, replace a grant and commit a guarded resolution.
-4. Compare sealed source, report, count and terminal bytes. Identical seal replays, changed outcome conflicts and append fails. An open attempt preserves binding and report and accepts a second report and seal.
+2. Hold back the successful `psql` reply to a completion resolve. A second client observes the terminal decision, the pending sibling generation and the unknown unrelated request. Kill the resolver before it receives the reply. Confirm that the standby has received the writer’s flushed WAL while replay remains paused.
+3. Power off the primary. Require an unavailable endpoint and received WAL beyond the replay position. Resume replay and promote manually. An independent process reads the same decisions before retrying. The matching retry returns `alreadyCommitted`, the changed outcome conflicts, and the two decisions remain stable as fresh work is admitted.
+4. Fresh processes recover exact dispatches at both scopes, replay grant and terminal replies, replace a grant and commit a guarded resolution.
+5. Compare sealed source, report, count and terminal bytes. Identical seal replays, changed outcome conflicts and append fails. An open attempt preserves binding and report and accepts a second report and seal.
 
-The check covers one writer failure and one tagged seal. The law assumes a protected acknowledged prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. Selection, authentication, restart fencing and general {bpref "database-failover-refinement"}[correspondence] remain open.
+The check covers one writer failure, an observed decision whose resolver lost the reply, and one tagged seal. The law assumes a protected prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. Selection, authentication, restart fencing and general {bpref "database-failover-refinement"}[correspondence] remain open.
 
 ## Change the active SQL route
 

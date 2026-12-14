@@ -55,14 +55,18 @@ private def checkConcurrentResolution (store : Store) : IO Unit := do
       throw (IO.userError s!"expected one commit and one conflict, got {repr (leftResult, rightResult)}")
   expect "concurrent decision matches the winning resolve" (← store.read contested) (.terminal winner)
 
-private def recover (store : Store) : IO Unit := do
-  expect "recover unacknowledged terminal commit" (← store.read completed) (.terminal .succeeded)
+private def checkExposed (store : Store) : IO Unit := do
+  expect "read unacknowledged terminal commit" (← store.read completed) (.terminal .succeeded)
   expect "other generation remains pending" (← store.read otherGeneration) .pending
   expect "unrelated request remains unknown" (← store.read unrelated) .unknown
+  expect "fresh contest key remains unknown" (← store.read contested) .unknown
+
+private def recover (store : Store) : IO Unit := do
+  checkExposed store
   expect "same terminal retry" (← store.resolve completed .succeeded) .alreadyCommitted
   expect "different terminal retry" (← store.resolve completed .failed) .conflict
   store.reserve completed
-  expect "terminal decision survives retries" (← store.read completed) (.terminal .succeeded)
+  checkExposed store
   checkConcurrentResolution store
 
 private def initializeGuarded (store : GuardedStore) : IO Unit := do
@@ -432,6 +436,8 @@ public def main : List String → IO Unit
     prepare (← Postgres.openStore ⟨executable⟩) ⟨marker⟩ ⟨gate⟩
   | ["prepare", "sqlite", executable, database, marker, gate] => do
     prepare (← SQLite.openStore ⟨executable⟩ ⟨database⟩) ⟨marker⟩ ⟨gate⟩
+  | ["observe", "postgres", executable] => do
+    checkExposed (← Postgres.openStore ⟨executable⟩)
   | ["recover", "postgres", executable] => do
     recover (← Postgres.openStore ⟨executable⟩)
   | ["recover", "sqlite", executable, database] => do

@@ -591,8 +591,10 @@ One-time publication pairs one allowed realization of all selected names, includ
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
-:::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe")
+:::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment")
 The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The link to the authorized grant and the coherence of an observation across calls require further evidence.
+
+The native publisher’s fresh acceptance records the reference from its capture. Historical replay checks the recorded binding. A receiver can release the root between the fresh capture and the reply, so availability at a later use needs its own evidence.
 :::
 
 ## Retention through use

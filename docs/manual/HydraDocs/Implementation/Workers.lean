@@ -35,6 +35,7 @@ import HydraWorkerLaws.NixExecutionBoundary.Retirement
 import HydraWorkerLaws.ExecutionAuthority.ReportCut
 import HydraWorkerLaws.NixExecutionBoundary.Joined
 import HydraWorkerLaws.NixExecutionBoundary.Positive
+import HydraWorkerLaws.NixExecutionBoundary.Replay
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -99,6 +100,7 @@ import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
 import HydraWorkerLaws.WorkerDispatch.Interval
+import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraQueueLaws.WorkerDispatch.GrpcObservation
 import HydraWorker.WorkerDispatch.Observation
 import HydraPlacementRpc.Grpc
@@ -393,6 +395,14 @@ The winner must be the recovered dispatch. The execution history holds the assig
 
 The {bpref "assignment-grant-recovery"}[deployment obligation] includes justifying these observations across replacement. Workers still check launch permission at use.
 
+:::theorem "recovered-worker-report" (parent := "queue-admission-implementation") (uses := "worker-dispatch-observation, grant-receipt-replay, worker-report-authority-cut") (lean := "Hydra.Completion.GrantRecovery.State.issued_of_record, Hydra.Controller.WorkerDispatch.recovered_issue, Hydra.Controller.WorkerDispatch.recovered_report, Hydra.Controller.WorkerDispatch.same_guard_different_dispatch")
+Suppose a worker recovers a grant and the lookup reflects a receipt at a cut reachable from empty. An explaining history has a cut at or before recovery with both the complete original request and its pending dispatch. Every extension replays that comparison without changing authority.
+
+For an ordinary report on that handle at a later cut in the same history, the guard returns `committed` iff the full dispatch is still pending at the guard. It returns `stale` iff a newer assignment has taken over, including one that has already resolved.
+
+Two histories from empty can agree on the generation, claimant and assignment yet differ in operation and descriptor. The second guard can commit using those three fields from the first. Deployment must justify the common order, caller authentication and report policy. Receipt recovery alone supplies no current launch permission.
+:::
+
 :::theorem "named-queue-pin-observation" (parent := "queue-admission-implementation") (uses := "headless-named-realization-consumer") (lean := "Hydra.Controller.DurableQueue.Pins.decode, Hydra.Controller.DurableQueue.Pins.decode_ok")
 Acceptance entails distinct valid registration role IDs matching the ordered ledger binding. History and scope come from one valid row. A supplied source pin must equal scope. Substituting a different history fails.
 :::
@@ -629,7 +639,7 @@ Separate interpreter IO boundaries imply neither worker order nor persistence. C
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, worker-reply-session, worker-refusal-attribution")
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution")
 *Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
@@ -817,6 +827,12 @@ The traces expose successful calls and matching identities. Establish chronology
 Place the fresh Start claim and the permission read for a taskless positive proposal in one authority history for the exact dispatch. The claim fills an empty row. The read returns the row at its position. Later rows preserve the execution identity and may change quiescence evidence.
 
 The acquisition position is unique and precedes the read. The launcher and recovery adapter agree on the execution identity. Erasing the row permits an earlier read and a later fresh claim with the same identity. The deployment must justify the transaction positions. Handler return order and physical execution require separate evidence.
+:::
+
+:::theorem "nix-taskless-replay" (parent := "worker-control-implementation") (uses := "nix-positive-taskless-recovery, evidenced-worker-session, worker-native-completion, worker-completion-history") (lean := "Hydra.Agent.NixExecutionBoundary.replay_iff, Hydra.Agent.NixExecutionBoundary.taskless_replay, Hydra.Agent.NixExecutionBoundary.replay_after_takeover")
+Take an evidenced completion whose initial read returns pending. The worker has no local task, recovers through the configured Nix adapter and returns `committed`. Require one authority history explaining the issued dispatch, the installed guard call and a later read. The receipt ties the recovered bundle to the terminal session for the full dispatch. The later read retains exactly those bytes.
+
+Suppose the receipt decodes back to itself. A replacement interpreter using that terminal read for the same key returns `alreadyCommitted` exactly for the original handle and evidence echo, even after loss of the first reply. A fresh proposal can also race with another writer. A successor that commits the old grant’s receipt can produce `alreadyCommitted` for the old handle on a historical read, while a retry through the old guard returns `stale`. Historical replay alone leaves writer attribution open.
 :::
 
 # Scaling a pool of named workers

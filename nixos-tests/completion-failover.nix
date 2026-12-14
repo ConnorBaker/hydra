@@ -10,6 +10,17 @@ let
   databaseName = "hydra_completion";
   replicationUser = "hydra_replication";
   standbyName = "hydra_standby";
+  # Suppress only the first successful resolution. psql has already
+  # completed COMMIT, but the Lean store has received no result.
+  holdResolution = pkgs.writeShellScript "hold-resolution-reply" ''
+    set -eu
+    result=$("${postgresql}/bin/psql" "$@")
+    if [[ "$result" == committed ]]; then
+      printf '%s\n' "$result" > /run/resolution.committed
+      IFS= read -r _ < /run/resolution.gate
+    fi
+    printf '%s\n' "$result"
+  '';
   postgresNode =
     { lib, ... }:
     {
@@ -89,11 +100,11 @@ in
     def wait_for_query(node, statement, *, deadline=timeout):
         node.wait_until_succeeds(f'test "$({admin_command(statement)})" = t', timeout=deadline)
 
-    def history_command(host, subject, *args):
+    def history_command(host, subject, *args, client=None):
         return [
             "${pkgs.coreutils}/bin/env", f"PGHOST={host}", "PGDATABASE=${databaseName}",
             "PGUSER=${databaseName}", "PGCONNECT_TIMEOUT=5",
-            "${pkgs.lib.getExe leanPrograms.hydra-check-completion-history}", subject, "postgres", f"{pg}/psql", *args,
+            "${pkgs.lib.getExe leanPrograms.hydra-check-completion-history}", subject, "postgres", client or f"{pg}/psql", *args,
         ]
 
     with subtest("Start an independent named synchronous standby"):
@@ -170,6 +181,32 @@ in
             f'test "$(cat {seal_reply})" = "evaluator journal seal acknowledged"', timeout=seal_deadline,
         )
 
+    with subtest("Expose a committed decision to a second client while the resolver still has no reply"):
+        unit = "hydra-resolution.service"
+        controller.succeed("${pkgs.coreutils}/bin/mkfifo /run/resolution.gate")
+        controller.succeed(shlex.join([
+            "${pkgs.systemd}/bin/systemd-run", f"--unit={unit}", "--property=Type=exec",
+            "--property=RuntimeMaxSec=120s", "--property=StandardOutput=append:/run/resolution.reply",
+            *history_command("primary", "prepare", "/run/resolution.seen", gate, client="${holdResolution}"),
+        ]), timeout=timeout)
+        controller.wait_until_succeeds('test "$(cat /run/resolution.committed)" = committed', timeout=timeout)
+        controller.succeed(shlex.join(history_command("primary", "observe")), timeout=timeout)
+        no_reply = "test ! -e /run/resolution.seen && test ! -s /run/resolution.reply"
+        controller.succeed(f"systemctl is-active --quiet {unit} && {no_reply}", timeout=timeout)
+        controller.succeed(f"systemctl kill --kill-whom=all --signal=SIGKILL {unit}", timeout=timeout)
+        controller.wait_until_succeeds(
+            f"systemctl is-failed --quiet {unit} && "
+            f'test "$(systemctl show --property=ExecMainStatus --value {unit})" = 9 && {no_reply}',
+            timeout=timeout,
+        )
+        # Bound the observed decision by a flushed prefix on the standby
+        # while the old replay position is still held.
+        flushed = admin(primary, "SELECT pg_current_wal_flush_lsn()")
+        wait_for_query(replica, (
+            f"SELECT pg_last_wal_replay_lsn() < '{flushed}'::pg_lsn AND "
+            f"pg_last_wal_receive_lsn() >= '{flushed}'::pg_lsn"
+        ))
+
     with subtest("Fence the old writer and read the acknowledged state on the promoted standby"):
         primary.crash()
         controller.fail(f"{pg}/pg_isready --host=primary --timeout=2", timeout=timeout)
@@ -179,6 +216,7 @@ in
         assert admin(replica, "SELECT pg_promote(true, 30)") == "t"
         assert admin(replica, "SELECT pg_is_in_recovery()") == "f"
         assert admin(replica, "SHOW synchronous_standby_names") == ""
+        controller.succeed(shlex.join(history_command("replica", "recover")), timeout=timeout)
         controller.succeed(shlex.join(history_command("replica", "discovery", "resume")), timeout=timeout)
         controller.succeed(shlex.join(history_command("replica", "report-journal", "resume")), timeout=timeout)
   '';

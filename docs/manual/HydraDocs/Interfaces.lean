@@ -682,7 +682,7 @@ Authenticate the proposal, associate calls with occurrences, preserve comparison
 For a pending generation, return the current grant and descriptor only while the current assignment is held. Establish this equivalence under concurrency and covered failures.
 :::
 
-:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, recovered-dispatch-interval")
+:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, recovered-dispatch-interval, recovered-worker-report")
 *Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Relate separate reads to the {bpref "recovered-dispatch-interval"}[same grant interval]. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
 :::
 
@@ -690,7 +690,7 @@ For a pending generation, return the current grant and descriptor only while the
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut")
+:::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
 :::
 

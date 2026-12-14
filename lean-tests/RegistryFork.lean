@@ -22,6 +22,24 @@ private def lastRequestId (sqlite dir : System.FilePath) : IO Unit := do
   unless (Inventory.check top top (rows ++ rows)).isNone do
     throw (IO.userError "accepted an identical inventory row twice")
 
+private def sameOriginFork (sqlite dir : System.FilePath) : IO Unit := do
+  let file := dir / "before-use.sqlite"
+  let copy := dir / "copied-before-use.sqlite"
+  let left ← openRegistration sqlite file 3 9
+  IO.FS.writeBinFile copy (← IO.FS.readBinFile file)
+  let right ← openRegistration sqlite copy 3 9
+  let item : SelectedIntent := ⟨⟨⟨1, 1⟩, ["x"], "out"⟩, 0, "job".toUTF8⟩
+  let changed := { item with ordinal := item.ordinal + 1, evidence := item.evidence.push 0 }
+  let .registered key ← left.ensure item | throw (IO.userError "original registration failed")
+  let .conflict ← left.ensure changed | throw (IO.userError "accepted changed evidence on replay")
+  let .registered copiedKey ← right.ensure changed | throw (IO.userError "copied registration failed")
+  let before ← left.observe
+  let after ← right.observe
+  unless key == ⟨3, 0⟩ && key == copiedKey && before == #[(item, key)] && after == #[(changed, key)] &&
+      (Inventory.check 3 9 before).isSome && (Inventory.check 3 9 after).isSome &&
+      !(Inventory.continues 3 9 before after) do
+    throw (IO.userError "same origin and key masked a changed protected binding")
+
 def main (args : List String) : IO Unit := do
   let [executable, scratch] := args
     | throw (IO.userError "expected SQLite and a fresh scratch directory")
@@ -92,4 +110,5 @@ def main (args : List String) : IO Unit := do
       !(Inventory.continues 3 9 committed divergent) && !(Inventory.continues 3 9 committed extended) do
     throw (IO.userError "failed to distinguish the common prefix from the hidden commit")
   lastRequestId sqlite dir
+  sameOriginFork sqlite dir
   IO.println "lost registration replay, SQLite rollback and divergent history controls passed"

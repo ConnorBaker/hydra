@@ -1,0 +1,131 @@
+import Batteries.Tactic.OpenPrivate
+import HydraWorkerLaws.NixExecutionBoundary.Positive
+import HydraWorkerLaws.ExecutionAuthority.CompletionSession
+import HydraWorkerServer.Grpc
+import HydraFoundation.EST
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Hydra.Completion Hydra.Agent.ExecutionAuthority Hydra.Agent.Recovery
+open Hydra.Agent.Control (DispatchHandle Evidence)
+open Hydra.Agent.Grpc (InterpretedCompletion interpreted_completion)
+open CompletionHistory
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Native" => Worker UInt64 UInt64 String Store.Realization.Bundle (Evidenced.Decision ByteArray)
+local notation "Reader" => Key → IO (Evidenced.Observation ByteArray)
+
+variable {worker : Native} {h : DispatchHandle} {echo : Evidence} {s t : Token}
+    {nix : System.FilePath} {read : Reader}
+
+open private Hydra.Agent.Grpc.interpret Hydra.Agent.Grpc.completeEvidenced from HydraWorkerServer.Grpc
+open private Hydra.Agent.NixExecutionBoundary.readback Hydra.Agent.NixExecutionBoundary.recovered
+  from HydraWorkerLaws.NixExecutionBoundary.Positive
+
+/-- A terminal read binds the replay reply to the full original dispatch,
+the named evidence and the actual end of that read. This assumes a
+successful round trip only for the one receipt under consideration. -/
+theorem replay_iff {receipt : NativeResult.Receipt h} {other : DispatchHandle} {finish : Token}
+    (decoded : NativeResult.read h receipt.encode = some receipt)
+    (seen : read other.key s = .ok (.terminal (.succeeded receipt.encode)) t) :
+    InterpretedCompletion worker read nix other echo .alreadyCommitted s finish ↔
+      other = h ∧ echo = receipt.result.evidence ∧ finish = t := by
+  constructor
+  · intro returned
+    obtain ⟨got, same, branch⟩ := interpreted_completion returned (.inr rfl)
+    rcases branch with ⟨_, historical, checked⟩ | ⟨history, _, observed, allowed, _⟩
+    · rw [seen] at historical
+      obtain ⟨bytes, state⟩ := EST.Out.ok.inj historical
+      have eq := Evidenced.Decision.succeeded.inj (Evidenced.Observation.terminal.inj bytes)
+      obtain ⟨binding, result⟩ := Hydra.Agent.Grpc.Completion.read_unique checked (eq ▸ decoded)
+      exact ⟨binding, same.symm.trans (congrArg NativeResult.Result.evidence result), state.symm⟩
+    · rw [seen] at observed
+      cases observed
+      rcases allowed with impossible | impossible | impossible <;> cases impossible
+  · rintro ⟨rfl, rfl, rfl⟩
+    simp only [InterpretedCompletion, Hydra.Agent.Grpc.interpret]
+    change (Hydra.Agent.Grpc.completeEvidenced worker read nix other receipt.result.evidence >>=
+      fun x => pure (.completion x : Control.Reply)) s = _
+    refine Hydra.EST.bind_ok.mpr ⟨.decided .alreadyCommitted, finish, ?_, rfl⟩
+    unfold Hydra.Agent.Grpc.completeEvidenced
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, seen, ?_⟩
+    simp only [decoded, ↓reduceIte]
+    rfl
+
+/-- From the writer's interpreted request through a later historical
+replay. The authority must explain this invocation's grant, guard and
+later read in one history. The read immediately before the taskless
+observation is supplied separately. Only the replay equivalence needs
+the codec premise. A reply can be lost after the writer returns.
+Physical origin, current store contents and settlement remain separate. -/
+theorem taskless_replay {config : Configuration} {resolve : String → IO NixSelection}
+    {protect : Bool} {adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
+    {launches : Recovery.Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
+    {store : EvidenceStore UInt64 UInt64 String ByteArray} {cut : Ledger}
+    {a b c d u e f : Token} {answer : Evidenced.Observation ByteArray}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (uses : worker.UsesExecutionAt h store.execution)
+    (issued : store.dispatch h.key c = .ok (some h.dispatch) d)
+    (pending : store.read h.key s = .ok .pending u)
+    (empty : Taskless worker h u)
+    (committed : InterpretedCompletion worker store.read nix h echo .committed s t)
+    (later : store.read h.key e = .ok answer f)
+    (project : ∀ phase bundle v (receipt : NativeResult.Receipt h) w,
+      worker.observe h u = .ok (some ⟨phase, some (.ok bundle)⟩) v →
+      NativeResult.capture nix h echo bundle v = .ok (some receipt) w →
+      Explains store h receipt.encode .committed answer c d w t e f cut) :
+    ∃ (receipt : NativeResult.Receipt h), ∃ phase bundle z y v w,
+      receipt.result.evidence = echo ∧
+      worker.observe h u = .ok (some ⟨phase, some (.ok bundle)⟩) v ∧ worker.AtSample h u z y ∧
+      Readback config resolve protect b journal h (adapter.identity h) bundle y v ∧
+      NativeResult.capture nix h echo bundle v = .ok (some receipt) w ∧
+      store.resolve h.key h.dispatch.claimant h.dispatch.assignment
+        (.succeeded receipt.encode) w = .ok .committed t ∧
+      completed cut h.key = some (.completed h (.succeeded receipt.encode)) ∧
+      answer = .terminal (.succeeded receipt.encode) ∧
+      (NativeResult.read h receipt.encode = some receipt →
+        ∀ (replacement : Native) bin (other : DispatchHandle) evidence finish, other.key = h.key →
+          (InterpretedCompletion replacement store.read bin other evidence .alreadyCommitted e finish ↔
+            other = h ∧ evidence = echo ∧ finish = f)) := by
+  obtain ⟨receipt, same, branch⟩ := interpreted_completion committed (.inl rfl)
+  rcases branch with ⟨impossible, _⟩ | ⟨_, _, seen, _, phase, bundle, v, w, obs, _, _, capture, guard⟩
+  · cases impossible
+  rw [pending] at seen
+  cases seen
+  obtain ⟨z, y, sample, got⟩ := Hydra.Agent.NixExecutionBoundary.recovered empty obs
+  have saved := Hydra.Agent.NixExecutionBoundary.readback opened route got
+  have resolved := guard.call_at uses
+  obtain ⟨_, _, dispatch, steps, accepted, suffix, atRead⟩ :=
+    project phase bundle v receipt w obs capture issued resolved later
+  obtain ⟨session, retained, _⟩ := confirmed dispatch steps (.inl accepted) suffix
+  have terminal := atRead.symm.trans retained
+  refine ⟨receipt, phase, bundle, z, y, v, w, same, obs, sample, saved, capture, resolved,
+    session, terminal, ?_⟩
+  intro decoded replacement bin other evidence finish key
+  subst answer
+  rw [retained] at later
+  rw [← key] at later
+  exact same ▸ replay_iff decoded later
+
+/-- The terminal reader alone cannot identify which grant wrote the
+receipt. A successor can commit bytes that decode under the old grant.
+Replaying through the reader then succeeds while the old guard is stale. -/
+theorem replay_after_takeover (descriptor : String)
+    (receipt : NativeResult.Receipt ⟨⟨42, 1⟩, ⟨7, 8, 0, descriptor⟩⟩)
+    (decoded : NativeResult.read _ receipt.encode = some receipt)
+    (replacement : Native) (bin : System.FilePath) (start : Token) :
+    let h : DispatchHandle := ⟨⟨42, 1⟩, ⟨7, 8, 0, descriptor⟩⟩
+    let issued := (((Evidenced.State.empty : Ledger).reserve h.key).grant h.key 7
+      ⟨8, none, descriptor⟩).2
+    let next := (issued.grant h.key 9 ⟨8, some 0, descriptor⟩).2
+    let written := next.resolve h.key 8 1 (.succeeded receipt.encode)
+    issued.authority.pendingDispatch h.key = some h.dispatch ∧ written.1 = .committed ∧
+      (written.2.resolve h.key 8 0 (.succeeded receipt.encode)).1 = .stale ∧
+      InterpretedCompletion replacement (fun k => pure (written.2.read k)) bin h
+        receipt.result.evidence .alreadyCommitted start start := by
+  intro h issued next written
+  refine ⟨rfl, rfl, rfl, ?_⟩
+  exact (replay_iff decoded rfl).mpr ⟨rfl, rfl, rfl⟩
+
+end Hydra.Agent.NixExecutionBoundary

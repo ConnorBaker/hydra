@@ -67,8 +67,20 @@ name = "hydra-lib-registry-api"
 path = "../api"
 
 [[require]]
+name = "hydra-lib-registry-postgres"
+path = "../implementations/storage/postgres"
+
+[[require]]
 name = "hydra-lib-registry-rpc"
 path = "../implementations/grpc"
+
+[[require]]
+name = "hydra-lib-registry-sqlite"
+path = "../implementations/storage/sqlite"
+
+[[require]]
+name = "hydra-lib-registry-storage"
+path = "../implementations/storage/common"
 
 [[require]]
 name = "hydra-lib-sessions"

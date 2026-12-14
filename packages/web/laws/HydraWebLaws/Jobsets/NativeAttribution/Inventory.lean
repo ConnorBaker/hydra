@@ -2,6 +2,7 @@ import Batteries.Tactic.OpenPrivate
 import HydraWeb.Jobsets.Remote
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraFoundation.EST
+import HydraRegistryLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution
 
 /-! Match each historical build to the registration passed to the direct
@@ -25,36 +26,8 @@ open private Stores.worker in RemoteService.readUnreserved
 local notation "Token" => ST.Internal.Void IO.RealWorld
 variable {service : RemoteService} {s t : Token}
 
-local instance : LawfulMonad IO := LawfulMonad.mk' _
-  (by
-    intro α x
-    funext w
-    change EST.bind x (fun a => EST.pure a) w = _
-    unfold EST.bind; cases x w <;> rfl)
-  (by intros; rfl)
-  (by
-    intro α β γ x f g
-    funext w
-    change EST.bind (EST.bind x f) g w = EST.bind x (fun a => EST.bind (f a) g) w
-    unfold EST.bind; cases x w <;> rfl)
-
-private theorem mapped {α β : Type} {f : α → IO β} {xs : Array α} {ys : Array β}
-    (h : xs.mapM f s = .ok ys t) :
-    List.Forall₂ (fun x y => ∃ a b, f x a = .ok y b) xs.toList ys.toList := by
-  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at h
-  obtain ⟨items, _, done, h⟩ := Hydra.EST.bind_ok.mp h
-  cases h
-  rw [List.toList_toArray]
-  clear h
-  generalize xs.toList = inputs at *
-  induction inputs generalizing s items with
-  | nil => rw [List.mapM_nil] at done; cases done; exact .nil
-  | cons x xs ih =>
-    rw [List.mapM_cons] at done
-    obtain ⟨y, u, first, tail⟩ := Hydra.EST.bind_ok.mp done
-    obtain ⟨_, _, rest, tail⟩ := Hydra.EST.bind_ok.mp tail
-    cases tail
-    exact .cons ⟨s, u, first⟩ (ih _ rest)
+open scoped Hydra.Controller.RealizationInventory
+open Hydra.Controller.RealizationInventory (mapped Reflects)
 
 private theorem joined {observed : Option RunObservation} {started deadline : Nat}
     {rows : List (SelectedIntent × Key)} {pending : List (Nat → BaseIO Build)} {builds : List Build}
@@ -171,7 +144,7 @@ theorem Seen.read_item {a : Controller.JobsetRunRegistry.Allocation} {cut : Cut}
     {observed : Option RunObservation} {all : Array (SelectedIntent × Key)} {receipt : DurableReceipt}
     {row : SelectedIntent × Key} {build : Build}
     (seen : Seen a cut x) (shown : ReadRow service observed all receipt row build)
-    (reflected : ∀ r ∈ all, cut.intents.bindings r.1.origin = some ⟨r.1.ordinal, r.1.evidence, r.2⟩)
+    (reflected : Reflects cut.intents all)
     (run : receipt.attempt = x.run.attempt)
     (selected : build.selection = ⟨x.name, x.output⟩) :
     row = (⟨x.origin, x.ordinal, x.evidence⟩, x.handle.key) ∧

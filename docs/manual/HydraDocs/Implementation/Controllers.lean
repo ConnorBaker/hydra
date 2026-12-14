@@ -66,6 +66,7 @@ import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
+import HydraRegistryLaws.RealizationInventory.Sql
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
@@ -826,10 +827,22 @@ When the dynamic native branch of `readUnreserved` returns publication details a
 A terminal read reflected in the attributed history identifies the same dispatch and artifact. The reader takes an intent and key. Changing only the segmented name can leave the path unchanged. The caller must establish the inventory association and connect the decoded evidence to the original report. Physical launch, rendering and retention after this observation remain separate obligations.
 :::
 
+:::theorem "native-publication-acknowledgment" (parent := "jobset-web-implementation") (uses := "native-retained-publication, named-receipt-active-retry, publication-capture-calls, native-advertised-artifact") (lean := "Hydra.Controller.NativePublication.Destination.targets, Hydra.Controller.NativePublication.Journal.accepted, Hydra.Controller.NativePublication.Journal.names, Hydra.Controller.NativePublication.publish_exact, Hydra.Controller.NativePublication.read_publish_lineage")
+A successful native publish either reads a recorded reference and checks its binding, or captures the root in the configured receiving registry and submits that same reference to the publication journal. When publish immediately follows the successful terminal read, the journal’s domain and identity match the pinned lineage of the completion store.
+
+The recorded-reference path checks the historical binding. The capture path witnesses retention at its receiving observation. A release can succeed between the capture and journal commit. The deployment must establish physical identity across recovery and retention for any promised later use.
+:::
+
 :::theorem "native-history-inventory" (parent := "jobset-web-implementation") (uses := "jobset-history-lookup, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.history, Hydra.Web.Jobsets.NativeAttribution.Seen.read_item")
 With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to `readUnreserved` at the corresponding build position. Both traversals preserve order and duplicates, even while accounting is pending.
 
 A faulty inventory can pair a same-attempt row with another run’s key and display that run’s path. Require each observed row’s ordinal, evidence and key to match the protected registry binding for its attempt, segmented job name and output. A matching build then uses the original intent and key, even when different jobs have identical evidence. The caller must still establish inventory completeness and agreement with the trigger history.
+:::
+
+:::theorem "sql-realization-inventory-reflection" (parent := "jobset-web-implementation") (uses := "native-history-inventory") (lean := "Hydra.Controller.RealizationInventory.postgres_read, Hydra.Controller.RealizationInventory.sqlite_read, Hydra.Controller.RealizationInventory.Registered.retained, Hydra.Controller.RealizationInventory.reflected, Hydra.Controller.RealizationInventory.Reflects.later")
+The SQLite observer reads the file resolved when the registry opens. The PostgreSQL observer submits the inventory query in read-only mode to its transaction port. Relate each emitted line to faithful field encodings of a committed registration in one protected history. Every decoded row then agrees with the binding retained for its attempt, segmented job name and output, including after conflicting retries. A commit can supply the binding even when its receipt was lost.
+
+A database opened from a pre-registration copy can allocate the same key for the same origin with different evidence and ordinal. The provider must establish which protected history supplied the rows. The result covers rows actually returned, including an empty inventory or repeated rows. Missing rows leave coverage open.
 :::
 
 :::definition "postgres-native-publication" (parent := "jobset-web-implementation") (uses := "native-retained-publication, postgres-routed-launch-authority") (lean := "Hydra.Completion.Postgres.Evidence.openPool, Hydra.Completion.Postgres.Evidence.Pool.store, Hydra.Completion.Postgres.Evidence.Pool.readPublication, Hydra.Completion.Postgres.Evidence.Pool.commitPublication, Hydra.Controller.NativePublication.Postgres.openJournal")

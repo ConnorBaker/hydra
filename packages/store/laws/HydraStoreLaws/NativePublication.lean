@@ -1,6 +1,10 @@
 module
 
 public import HydraDelivery.NativePublication
+public import HydraStoreLaws.NamedReceipt.Recovery
+import all HydraDelivery.RetainedPublication
+import all HydraStore.Retention
+import all Init.System.IO
 import all HydraCompletionApi.AuthorizedCompletion
 import all Init.System.ST
 import all HydraDelivery.NativePublication
@@ -11,13 +15,11 @@ namespace Hydra.Controller.NativePublication
 open Hydra.Agent Hydra.Completion Hydra.Controller.WorkerDispatch
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
-/-- A successful read threads the world through the terminal authority,
-terminal bytes and original grant lookup. The assignment, decoded handle
-and receipt determined by those calls survive the opaque wrapper. -/
-public theorem readCompleted_exact {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
     {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
     {s t : Token} {status : Observation} {result : Completed}
     (h : readCompleted store call s = .ok (status, some result) t) :
+    ((box Success).get result).lineage = store.lineage ∧
     status = .terminal .succeeded ∧ ∃ assignment bytes u v,
       store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
       store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
@@ -57,12 +59,190 @@ public theorem readCompleted_exact {store : ReservedEvidenceStore UInt64 UInt64 
     change EST.Out.ok (_, some ((box Success).wrap ⟨store.lineage, grant.handle, receipt⟩)) z =
       EST.Out.ok (status, some result) t at h
     cases h
-    refine ⟨rfl, assignment, bytes, u, v, ha, hr, look, ?_, ?_⟩
+    refine ⟨?_, rfl, assignment, bytes, u, v, ha, hr, look, ?_, ?_⟩
+    · rw [Box.get_wrap]
     · unfold Completed.handle
       rw [Box.get_wrap]
       exact eq
     · unfold Completed.receipt Completed.handle
       rw [Box.get_wrap]
       exact read
+
+/-- A successful read threads the world through the terminal authority,
+terminal bytes and original grant lookup. The assignment, decoded handle
+and receipt determined by those calls survive the opaque wrapper. -/
+public theorem readCompleted_exact {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {s t : Token} {status : Observation} {result : Completed}
+    (h : readCompleted store call s = .ok (status, some result) t) :
+    status = .terminal .succeeded ∧ ∃ assignment bytes u v,
+      store.authority call.key s = .ok (.terminal assignment .succeeded) u ∧
+      store.read call.key u = .ok (.terminal (.succeeded bytes)) v ∧
+      store.lookupGrantReceipt call.key call.operation call.request v =
+        .ok (some (.recorded (.granted assignment))) t ∧
+      result.handle = ⟨call.key, ⟨call.operation, call.request.claimant, assignment, call.request.descriptor⟩⟩ ∧
+      NativeResult.read result.handle bytes = some result.receipt :=
+  (completed h).2
+
+open Hydra.Store
+variable {journal : Journal} {destination : Destination} {result : Completed}
+  {reference : ByteArray} {s t : Token}
+
+private theorem proposed {work : IO (Option P)}
+    {retention : RetainedPublication.Retention W P ByteArray C} {key : Key} {dispatch : W}
+    (h : RetainedPublication.propose retention key dispatch work s =
+      .ok (some (.succeeded reference)) t) :
+    ∃ u current, retention.observe reference u = .ok (some current) t := by
+  unfold RetainedPublication.propose at h
+  obtain ⟨prepared, u, _, h⟩ := Hydra.EST.bind_ok.mp h
+  cases prepared
+  · cases h
+  · unfold RetainedPublication.accept at h
+    obtain ⟨current, _, checked, h⟩ := Hydra.EST.bind_ok.mp h
+    cases current
+    · cases h
+    · cases h
+      exact ⟨_, _, checked⟩
+
+private theorem observed {current : Current destination result}
+    (h : destination.observeReference result reference s = .ok (some current) t) :
+    let registry := destination.data.registry
+    current.retained.handle.reference = reference ∧
+    current.retained.handle.key = destination.operationKey result ∧
+    ∃ tag u, registry.observeReference reference tag u = .ok (.retained current.retained) t ∧
+      ∃ a b, PublicationEvidence.capture registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
+        (some current.retained.original) a = .ok current.retained.observation b := by
+  unfold Destination.observeReference at h
+  obtain ⟨handle, _, decoded, h⟩ := Hydra.EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  rename_i checked
+  obtain ⟨tag, u, _, h⟩ := Hydra.EST.bind_ok.mp h
+  obtain ⟨reply, v, live, h⟩ := Hydra.EST.bind_ok.mp h
+  cases reply <;> try cases h
+  rename_i retained
+  dsimp only at h
+  split at h
+  case isFalse => cases h
+  rename_i root
+  cases h
+  have observed : destination.data.registry.observeReference reference tag u =
+      .ok (.retained retained) t := by
+    unfold Retention.Registry.observeReference
+    unfold IO.ofExcept at decoded ⊢
+    cases he : Retention.Handle.decodeReference reference <;> rw [he] at decoded
+    · cases decoded
+    · cases decoded
+      exact live
+  obtain ⟨decoded', capture⟩ := NamedReceipt.Handoff.active_capture observed
+  have same : handle = retained.handle := by
+    unfold IO.ofExcept at decoded
+    rw [decoded'] at decoded
+    cases decoded
+    rfl
+  simp only [Current.retained, Box.get_wrap]
+  rw [same, Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at checked
+  rw [← root]
+  exact ⟨checked.1, checked.2, tag, u, observed, capture⟩
+
+/-- Read-only identification of the configured receiving registry and
+dispatch key without providing an operation to open a registry. -/
+public def Destination.targets (destination : Destination) (result : Completed)
+    (registry : Retention.Registry) (key : String) : Prop :=
+  destination.data.registry = registry ∧ destination.operationKey result = key
+
+/-- The configured journal accepted this exact reference for this result.
+The deployment supplies the meaning of an adapter's positive reply. -/
+public def Journal.accepted (journal : Journal) (result : Completed)
+    (reference : ByteArray) (s t : Token) : Prop :=
+  ((box Adapter).get journal).commit result reference s = .ok true t
+
+/-- Successful publication either checked a historical binding or obtained
+a current receiving observation before the journal accepted the same
+reference. The latter includes recovery of interrupted preparations and
+concurrent commits. Neither branch ensures retention at reply time. -/
+public theorem publish_exact (h : publish journal destination result s = .ok true t) :
+    ∃ registry key ref v, destination.targets result registry key ∧
+      result.receipt.result.storeDir = registry.storeDir.toString ∧
+      ((journal.read result s = .ok (some ref) v ∧
+        registry.matchesReference key ref #[result.receipt.result.artifact] v = .ok true t) ∨
+       (journal.read result s = .ok none v ∧
+        ∃ (current : Current destination result) (tag : String) (x y : Token),
+          current.retained.handle.reference = ref ∧ current.retained.handle.key = key ∧
+          registry.observeReference ref tag x = .ok (.retained current.retained) y ∧
+          (∃ a b, PublicationEvidence.capture registry.nix registry.client
+            ⟨registry.destination, tag, registry.storeDir⟩ #[result.receipt.result.artifact]
+            (some current.retained.original) a = .ok current.retained.observation b) ∧
+          journal.accepted result ref y t)) := by
+  unfold publish at h
+  obtain ⟨_, start, policy, h⟩ := Hydra.EST.bind_ok.mp h
+  have : start = s := by
+    unfold Journal.checkDestination at policy
+    cases binding : ((box Adapter).get journal).destinationBinding <;> rw [binding] at policy
+    · cases policy
+      rfl
+    · dsimp only at policy
+      split at policy <;> cases policy
+      rfl
+  subst start
+  obtain ⟨_, u, checked, h⟩ := Hydra.EST.bind_ok.mp h
+  have scope : u = s ∧ result.receipt.result.storeDir = destination.data.registry.storeDir.toString := by
+    unfold Destination.checkNamespace at checked
+    split at checked
+    · cases checked
+      exact ⟨rfl, eq_of_beq (by assumption)⟩
+    · cases checked
+  obtain ⟨same, scope⟩ := scope
+  subst u
+  obtain ⟨prior, v, read, h⟩ := Hydra.EST.bind_ok.mp h
+  cases prior with
+  | some ref =>
+    obtain ⟨matched, _, found, h⟩ := Hydra.EST.bind_ok.mp h
+    cases matched
+    · cases h
+    · cases h
+      exact ⟨_, _, ref, v, ⟨rfl, rfl⟩, scope, .inl ⟨read, found⟩⟩
+  | none =>
+    obtain ⟨proposal, y, attempted, h⟩ := Hydra.EST.bind_ok.mp h
+    cases proposal
+    · cases h
+    rename_i decision
+    cases decision <;> try cases h
+    rename_i ref
+    obtain ⟨_, current, seen⟩ := proposed attempted
+    obtain ⟨pinned, key, tag, x, observed, captured⟩ := observed seen
+    exact ⟨_, _, ref, v, ⟨rfl, rfl⟩, scope,
+      .inr ⟨read, current, tag, x, y, pinned, key, observed, captured, h⟩⟩
+
+/-- Compare the two stable names on the journal. Equality of physical
+ledgers across time is a separate deployment premise. -/
+public def Journal.names (journal : Journal) (domain identity : String) : Prop :=
+  let lineage := ((box Adapter).get journal).lineage
+  lineage.domain = domain ∧ lineage.identity = identity
+
+/-- Either publication path after the terminal read requires a pinned
+ledger whose domain and identity match the publication journal. -/
+public theorem read_publish_lineage
+    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {status : Observation} {u : Token}
+    (read : readCompleted store call s = .ok (status, some result) u)
+    (ack : publish journal destination result u = .ok true t) :
+    ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
+  obtain ⟨_, _, _, _, _, _, branch⟩ := publish_exact ack
+  have found : ∃ prior v, journal.read result u = .ok prior v := by
+    rcases branch with ⟨r, _⟩ | ⟨r, _⟩ <;> exact ⟨_, _, r⟩
+  obtain ⟨prior, v, found⟩ := found
+  unfold Journal.read at found
+  rw [(completed read).1] at found
+  cases h : store.lineage <;> rw [h] at found
+  · cases found
+  · dsimp only at found
+    split at found
+    · rename_i ok
+      rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ok
+      exact ⟨_, rfl, ok.1.symm, ok.2.symm⟩
+    · cases found
 
 end Hydra.Controller.NativePublication

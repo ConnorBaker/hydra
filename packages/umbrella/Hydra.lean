@@ -192,6 +192,7 @@ public import HydraElasticity.WarmPool.SQLite.Inspection
 public import HydraElasticity.WarmPool.Verified
 public import HydraWorker.WorkerDispatch
 public import HydraWorkerLaws.WorkerDispatch.Interval
+public import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 public import HydraQueue.WorkerDispatch.Projected
 public import HydraExecutionLaws.Denotation
 public import HydraEvaluationApi.Backend
