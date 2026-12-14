@@ -263,6 +263,22 @@ def fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, di
             "storeDir": str(store_root), "derivationPath": drv, "outputName": "out", "outputPath": output,
         }],
     }
+
+    # Reject conflicting connection settings before opening either ledger.
+    fixed = {"service": "worker", "serviceFile": str(work / "worker.conf")}
+    for options, message in (
+        ({"postgres": fixed}, "ledger.postgres requires ledger.backend postgres"),
+        ({"backend": "sqlite", "postgres": fixed}, "ledger.postgres requires ledger.backend postgres"),
+        ({"backend": "postgres", "durableLaunches": False}, "ledger.database requires a SQLite worker ledger"),
+    ):
+        ledger = worker_config["ledger"] | options
+        target = work / "mixed-ledger.json"
+        target.write_text(json.dumps(worker_config | {"ledger": ledger}))
+        result = subprocess.run([worker, target, f"127.0.0.1:{worker_port}"], env=environment,
+                                capture_output=True, text=True, timeout=5)
+        assert result.returncode != 0 and message in result.stderr, result
+        assert not database.exists()
+
     evaluator_config = {
         "sqlite": sqlite, "iets": str(producer), "journal": str(work / "evaluation.sqlite"),
         "profiles": [{"key": "evaluation", "source": str(generated)}],
