@@ -93,7 +93,7 @@ import HydraEvaluationShards.ShardPlanner
 import HydraEvaluation.Usage
 import HydraEvaluation.Usage.Execution
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
-import HydraStore.VerifiedTransfer
+import HydraStore.ArtifactTransfer
 import HydraTransport.Grpc
 import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.DurableEvaluator
@@ -324,7 +324,7 @@ Unstarted recovery requires the original worker profile and authority route. Sha
 
 ## Staging the evaluator’s inputs
 
-:::definition "evaluator-input-staging" (parent := "journal-evaluator-implementation") (uses := "durable-jobset-evaluator-adapter, nix-publication-capture") (lean := "Hydra.Evaluator.InputStaging.Artifact, Hydra.Evaluator.InputStaging.Artifact.validate, Hydra.Evaluator.InputStaging.Route, Hydra.Evaluator.InputStaging.Route.stage, Hydra.Evaluator.Profiles.Profile.inputArtifact?, Hydra.Evaluator.Profiles.Profile.prepareInput, Hydra.Evaluator.Profiles.openService, Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.Detached.execute, Hydra.Store.VerifiedTransfer.copyArtifact, Hydra.Store.VerifiedTransfer.ArtifactReceipt")
+:::definition "evaluator-input-staging" (parent := "journal-evaluator-implementation") (uses := "durable-jobset-evaluator-adapter, nix-verified-artifact-transfer") (lean := "Hydra.Evaluator.InputStaging.Artifact, Hydra.Evaluator.InputStaging.Artifact.validate, Hydra.Evaluator.InputStaging.Route, Hydra.Evaluator.InputStaging.Route.stage, Hydra.Evaluator.Profiles.Profile.inputArtifact?, Hydra.Evaluator.Profiles.Profile.prepareInput, Hydra.Evaluator.Profiles.openService, Hydra.Evaluator.Profiles.Service.start, Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.Detached.execute")
 Single-producer Iets and `nix-eval-jobs` profiles, direct or managed, bind one exact `/nix/store` root, SHA-256 NAR hash and positive byte size via gateway `inputArtifact` and matching worker descriptor. Worker `inputStaging` selects cache and Nix tools outside that binding.
 
 Only a bound, token-bearing Start with fresh begin permits staging. Before launch, verify the cache closure even on warm hits, copy through Nix to the evaluator daemon and compare receiving metadata. Failure may leave files. Recorded preparation rejection has zero reports. Replay skips transfer. Retry requires another attempt.

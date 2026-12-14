@@ -1,7 +1,7 @@
 module
 
 public import Lean.Data.Json
-import HydraStore.VerifiedTransfer
+import HydraStore.ArtifactTransfer
 
 /-! The accepted profile supplies the input identity. The current evaluator
 supplies the transport and checks the closure in its own daemon before use. -/

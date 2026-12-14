@@ -38,6 +38,7 @@ import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
 import HydraStore.Retention
+import HydraStore.ArtifactTransfer
 import HydraStore.VerifiedTransfer
 import VersoBlueprint
 import VersoManual
@@ -186,7 +187,11 @@ SQLite binds a primary and store namespace. First recording checks the primary a
 
 ## Transferring selected outputs
 
-:::theorem "nix-verified-output-transfer" (parent := "nix-store-backend") (uses := "nix-output-transfer, nix-publication-capture") (lean := "Hydra.Store.VerifiedTransfer.copy, Hydra.Store.VerifiedTransfer.Receipt.confirms, Hydra.Store.VerifiedTransfer.Receipt.metadata_eq")
+:::theorem "nix-verified-artifact-transfer" (parent := "nix-store-backend") (uses := "nix-publication-capture") (lean := "Hydra.Store.VerifiedTransfer.copyArtifact, Hydra.Store.VerifiedTransfer.ArtifactReceipt, Hydra.Store.VerifiedTransfer.ArtifactReceipt.metadata_eq, Hydra.Store.VerifiedTransfer.ArtifactReceipt.usable")
+Given one independently identified root, capture its origin closure, request the copy and verify the receiving closure. A receipt establishes matching metadata by address and usability in a coherent receiving observation. Evaluator input staging uses this operation. Continued availability requires retention.
+:::
+
+:::theorem "nix-verified-output-transfer" (parent := "nix-store-backend") (uses := "nix-output-transfer, nix-verified-artifact-transfer") (lean := "Hydra.Store.VerifiedTransfer.copy, Hydra.Store.VerifiedTransfer.Receipt.confirms, Hydra.Store.VerifiedTransfer.Receipt.metadata_eq")
 Given the expected NAR identity, the adapter checks the bundle, captures the verified origin closure, copies via Nix and verifies the receiver against that table. The receipt preserves the selected binding and per-address metadata. Coherent captures establish destination usability at capture. A path alone cannot supply the expected identity.
 :::
 

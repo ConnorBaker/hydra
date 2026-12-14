@@ -4,7 +4,7 @@ public import HydraNixExecution.NativeResult
 public import HydraCompletionApi.ReservedEvidence
 public import HydraDelivery.RetainedPublication
 public import HydraWorker.WorkerDispatch
-import HydraStore.VerifiedTransfer
+import HydraStore.ArtifactTransfer
 
 /-! Publish an already completed native realization while preserving its
 historical result. Current artifact retention requires a separate check. -/

@@ -1,7 +1,6 @@
 module
 
 public import HydraStore.Retention
-public import HydraStore.VerifiedTransfer
 import Lean.Data.Json.FromToJson.Basic
 
 /-!

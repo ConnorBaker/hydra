@@ -9,7 +9,7 @@ import HydraWorker.ExecutionBoundary
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
-import HydraStore.VerifiedTransfer
+import HydraStore.ArtifactTransfer
 import HydraStoreLaws.PublicationRecovery
 
 /-! A protected, synthetic joined report in a real named SQLite history.

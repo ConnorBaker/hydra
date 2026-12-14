@@ -162,6 +162,11 @@ def check_component_imports(graph):
         "packages/worker-server/", "packages/nix-execution/", "packages/store/",
         "packages/worker-recovery-sqlite/", "packages/sql/",
     )
+    realization_adapters = (
+        "packages/nix/HydraNix/Realization.lean",
+        "packages/store-api/HydraStoreApi/Realization.lean",
+        "packages/store/HydraStore/VerifiedTransfer.lean",
+    )
     boundaries = {
         "packages/worker-rpc/HydraWorkerRpc/Grpc.lean": worker_providers,
         "packages/worker-rpc/HydraWorkerRpc/Grpc/RouteCheck.lean": worker_providers,
@@ -182,6 +187,9 @@ def check_component_imports(graph):
         "packages/completion/HydraCompletion/PromotionRoute/Store.lean": ("packages/sql/",),
         "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean": ("packages/sql/",),
         "packages/forecast/HydraForecast/HeldLoad.lean": ("packages/sql/",),
+        "packages/store/HydraStore/ArtifactTransfer.lean": realization_adapters,
+        "packages/store/HydraStore/NamedReceipt.lean": realization_adapters,
+        "services/lean-evaluator/HydraEvaluatorMain.lean": realization_adapters,
     }
     component_roots = {
         "packages/admission/": ("packages/admission-rpc/", "packages/evaluation-rpc/"),
