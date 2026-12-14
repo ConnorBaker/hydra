@@ -3,9 +3,9 @@ import HydraQueue.ReportMaterialization.Core
 import HydraRegistryLaws.ReportMaterialization.Inventory
 
 open Hydra.Completion (Key)
-open Hydra.Controller.SQLiteRealizationRegistration
+open Hydra.Controller.SQLiteRealizationRegistration (byKey lastRequest openRegistration)
 open Hydra.Controller.ReportMaterialization
-open Hydra.Controller.RealizationHandoff
+open Hydra.Controller.RealizationHandoff (Registry SelectedIntent)
 open Hydra.Evaluator.Journal
 
 private def lastRequestId (sqlite dir : System.FilePath) : IO Unit := do
