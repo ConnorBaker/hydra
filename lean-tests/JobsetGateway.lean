@@ -259,7 +259,8 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     throw (IO.userError "accepted a malformed reconciliation mode")
   let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
     { database := some "/route", scope := "scope", writers := #[] }
-  for config in [legacy, { active with registry := .sqlite "/local" none },
+  IO.ofExcept ({ planned with registry := .sqlite "/local" none } : RemoteConfig).checkHeadless
+  for config in [legacy,
       { active with registry := .postgres none none none },
       { active with registry := .postgres none none (some routed) },
       { active with evaluator := none }, { active with evaluationAdmission := none },

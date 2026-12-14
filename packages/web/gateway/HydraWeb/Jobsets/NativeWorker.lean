@@ -108,6 +108,23 @@ def Config.evidenceBinding (config : Config) (tools : Tools) (pool : String) (sl
   ]
   (Json.mkObj (route ++ (publication.map fun binding => ("publication", toJson binding)).toList)).compress.toUTF8
 
+/-- All issuers sharing a worker ledger must agree on who may grant work. -/
+inductive Policy where
+  | direct
+  | headless
+  | planned
+
+/-- Preserve previous direct and fixed PostgreSQL bytes. A planned authority
+rejects issuers that would bypass its proposals. -/
+def Policy.binding (policy : Policy) (route : ByteArray) : ByteArray :=
+  let worker := toJson (Hydra.Hex.encode route)
+  match policy with
+  | .direct => route
+  | .headless => (Json.mkObj [("headlessReconciliation", .bool true), ("worker", worker)]).compress.toUTF8
+  | .planned =>
+    (Json.mkObj [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
+      ("worker", worker)]).compress.toUTF8
+
 private def Endpoint.valid (endpoint : Endpoint) : Bool :=
   (Std.Net.IPv4Addr.ofString endpoint.host).isSome && 0 < endpoint.port && endpoint.port < UInt16.size
 
@@ -222,14 +239,14 @@ def openWith (store : ReservedStore) (config : Config) (tools : Tools) (scope : 
 /-- Initialize the local SQLite reservation and launch journals before
 admission. The configured worker uses this same protected database. -/
 def openSQLite (sqlite database : System.FilePath) (pool : String) (slots : UInt64)
-    (config : Config) (tools : Tools) : IO Pool := do
+    (config : Config) (tools : Tools) (policy : Policy := .direct) : IO Pool := do
   config.validate tools
   if config.dynamicScope.isSome then
     let store ← ReservedSQLite.openEvidenceStore sqlite database pool slots
     discard <| Hydra.Agent.Recovery.openEvidenceSQLite sqlite database
     let destination ← config.publication.mapM (NativePublication.openDestination tools.nix tools.nixStore tools.storeDir)
     let scope ← SQLiteMode.bindEvidencedWorker sqlite database
-      (config.evidenceBinding tools pool slots (destination.map NativePublication.Destination.binding))
+      (policy.binding (config.evidenceBinding tools pool slots (destination.map NativePublication.Destination.binding)))
     let publication ← destination.mapM fun receiving => do
       return (⟨← NativePublication.SQLite.openJournal sqlite database, receiving⟩ : Publication)
     return ⟨.inr store, config, tools, clientFor config (some scope), publication⟩
@@ -265,7 +282,7 @@ structure ManagedPostgres where
 the logical route so each transaction selects its own current writer. -/
 def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
     (route : Option RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
-    (config : Config) (tools : Tools) : IO ManagedPostgres := do
+    (config : Config) (tools : Tools) (admission : Policy := .direct) : IO ManagedPostgres := do
   config.validate tools
   let some scope := config.dynamicScope | throw (IO.userError "expected a dynamicScope")
   unless scope.originStore == "local" && scope.targetStore == "local" && tools.storeDir.toString == "/nix/store" do
@@ -285,7 +302,7 @@ def prepareEvidencePostgres (service : Option RecoveryPostgres.Service)
     ("managedPostgres", toJson (Hydra.Hex.encode route)),
     ("domain", toJson lineage.domain), ("identity", toJson lineage.identity)
   ]).compress.toUTF8
-  return ⟨managed, binding, policy, destination, config, tools, policy.transaction execute⟩
+  return ⟨managed, admission.binding binding, policy, destination, config, tools, policy.transaction execute⟩
 
 /-- The activation transaction binds the worker, ledger and destination
 alongside evaluator admission before a scoped client or publication journal

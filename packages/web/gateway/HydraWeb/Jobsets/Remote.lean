@@ -21,6 +21,7 @@ import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraRegistryColocated.JobsetRunRegistry.ColocatedSQLite
 import HydraAdmissionPostgres.GrantProposalJournal
+import HydraAdmissionSQLite.GrantProposalJournal
 import HydraAdmissionSQLite.SharedRealization
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -111,7 +112,7 @@ structure RemoteConfig where
   namedQueue : Option NamedQueue.Config := none
   /-- Publish winning grant identifiers and their reservation flags in catalog pages. -/
   readGrants : Bool := false
-  /-- Separate registration and reads from the controllers polling PostgreSQL. -/
+  /-- Separate registration and reads from the controllers polling the registry. -/
   headlessReconciliation : Bool := false
   /-- Issue native realization grants only through the shared admission journal. -/
   plannedRealization : Bool := false
@@ -149,21 +150,22 @@ instance : FromJson RemoteConfig where
 def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
   remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
-/-- The separate controller requires a fixed PostgreSQL service and both
+/-- The separate controller requires a fixed registry and both
 reservation authorities. Common startup checks validate profile bindings,
 limits and endpoints before opening the stores. -/
 def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
   unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
-  let .postgres _ (some _) none := remote.registry
-    | throw "headlessReconciliation requires a fixed PostgreSQL service"
+  match remote.registry with
+  | .sqlite .. | .postgres _ (some _) none => pure ()
+  | _ => throw "headlessReconciliation requires SQLite or a fixed PostgreSQL service"
   let some worker := remote.realizationWorker
     | throw "headlessReconciliation requires a native realizationWorker"
   unless remote.evaluator.isSome && remote.evaluationAdmission.isSome && remote.reservations.isSome &&
       remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
-      remote.shards.isEmpty && remote.shardReplayReports.isNone && !worker.profiles.isEmpty &&
-      worker.dynamicScope.isNone && worker.movableEndpoint != some true &&
-      worker.previousEndpoint.isNone && worker.publication.isNone do
-    throw "headlessReconciliation requires evaluationAdmission and reserved fixed-profile realization"
+      remote.shards.isEmpty && remote.shardReplayReports.isNone && worker.movableEndpoint != some true &&
+      worker.previousEndpoint.isNone && (if worker.dynamicScope.isSome then worker.profiles.isEmpty
+        else !worker.profiles.isEmpty && worker.publication.isNone) do
+    throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
 
 /-- A headless gateway registers and reads. Only the separate controller
 may initiate reconciliation. The ordinary gateway keeps both wake paths. -/
@@ -214,21 +216,21 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
 
-/-- Preserve existing bytes for both direct modes. A planned authority must
-reject an issuer that can bypass the shared proposal journal. -/
-private def workerBinding (headless planned : Bool) (route : ByteArray) : ByteArray :=
-  let worker := toJson (Hydra.Hex.encode route)
-  if planned then
-    (Json.mkObj [("headlessReconciliation", .bool true), ("plannedRealization", .bool true),
-      ("worker", worker)]).compress.toUTF8
-  else if headless then
-    (Json.mkObj [("headlessReconciliation", .bool true), ("worker", worker)]).compress.toUTF8
-  else route
+private def openAdmission (planner : Option NativeAdmission.Planner)
+    (reservations : Option RemoteReservations) (worker : Option NativeWorker.Pool)
+    (openJournal : String → IO (GrantProposalJournal.Journal UInt64 UInt64 String)) :
+    IO (Option NativeAdmission.Controller) :=
+  planner.mapM fun plan => do
+    let (some pool, some native) := (reservations, worker)
+      | throw (IO.userError "planned realization requires a reserved native worker")
+    let journal ← openJournal ("native-realization/" ++ pool.pool)
+    NativeAdmission.openWith journal pool.pool pool.slots native plan
 
 private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
-    (worker : Option NativeWorker.Config) (managedEvaluation scheduled headless planned readGrants : Bool)
+    (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
+    (policy : NativeWorker.Policy) (readGrants : Bool)
     (planner : Option NativeAdmission.Planner) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
@@ -245,9 +247,11 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
-        SQLiteMode.bind sqlite database (.nativeWorker (worker.binding tools))
-      let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none, none⟩
+        SQLiteMode.bind sqlite database (.nativeWorker (policy.binding (worker.binding tools)))
+      let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools policy
+      let admission ← openAdmission planner reservations (some native)
+        (SQLiteGrantProposalJournal.openJournal sqlite database)
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, admission, none⟩
     match reservations, publication with
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
@@ -284,7 +288,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let managed ← (worker.filter (·.dynamicScope.isSome)).mapM fun config => do
       let some declared := reservations
         | throw (IO.userError "dynamicScope requires a reservation pool")
-      NativeWorker.prepareEvidencePostgres service route declared.pool declared.slots.toUInt64 config tools
+      NativeWorker.prepareEvidencePostgres service route declared.pool declared.slots.toUInt64 config tools policy
     let execute := match managed, route, service with
       | some prepared, _, _ => prepared.execute
       | none, some route, _ => route.transaction
@@ -297,7 +301,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres prepared evaluationPolicy
       let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
         evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, none, some catalog⟩
+      let admission ← openAdmission planner reservations (some native) (PostgresGrantProposalJournal.openWith execute)
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, admission, some catalog⟩
     let native ← worker.mapM fun worker => do
       let some declared := reservations
         | throw (IO.userError "native worker dispatch requires a reservation pool")
@@ -307,14 +312,10 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let some service := service
         | throw (IO.userError "native PostgreSQL realization requires an explicit registry service")
       NativeWorker.openPostgres service declared.pool declared.slots.toUInt64 worker tools
-    let binding := worker.map fun config => workerBinding headless planned (config.binding tools)
+    let binding := worker.map fun config => policy.binding (config.binding tools)
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
       (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
-    let admission ← planner.mapM fun plan => do
-      let (some pool, some worker) := (reservations, native)
-        | throw (IO.userError "planned realization requires a reserved native worker")
-      let journal ← PostgresGrantProposalJournal.openWith execute ("native-realization/" ++ pool.pool)
-      NativeAdmission.openWith journal pool.pool pool.slots worker plan
+    let admission ← openAdmission planner reservations native (PostgresGrantProposalJournal.openWith execute)
     let catalog := do
       let worker ← native
       let declared ← reservations
@@ -1101,9 +1102,10 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     | some (sqlite, database, _) =>
       ({ remote with registry := .sqlite database (some sqlite) }, some (sqlite, database))
   let evaluation := remote.evaluationAdmission.map (·, authorities)
+  let policy : NativeWorker.Policy := if remote.plannedRealization then .planned
+    else if remote.headlessReconciliation then .headless else .direct
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
-    remote.realizationWorker managedEvaluation remote.namedQueue.isSome remote.headlessReconciliation
-    remote.plannedRealization remote.readGrants planner
+    remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants planner
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }

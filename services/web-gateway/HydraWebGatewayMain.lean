@@ -10,7 +10,7 @@ private def usage := String.intercalate "\n" [
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
   "       hydra-web-gateway --provision-notifications ABSOLUTE_DATABASE",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
-  "Requires PostgreSQL, evaluator admission and a fixed native worker with reservations.",
+  "Requires SQLite or a fixed PostgreSQL service, evaluator admission and a reserved fixed worker route.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
 
 private inductive Gateway where

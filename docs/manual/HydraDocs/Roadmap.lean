@@ -320,7 +320,7 @@ An unreachable writer requires {bpref "partition-promotion-cut"}[independent fen
 
 The {bpref "finite-backend-substitution"}[finite result] covers a modeled client. Compare deployed alternatives under identical failures including lost replies after effects. Replace notification hints with authoritative reads and receipts fixed. Require progress even without hints.
 
-The native admission controller takes a proposal journal through its interface. A paired fixture exercises the same controller with SQLite and PostgreSQL and checks a lost grant reply, recovery of the original grant, and a changed dispatch descriptor. The configured `plannedRealization` route currently opens only a fixed PostgreSQL service and uses status-only worker completion. The remaining deployment check must run one jobset through planned admission, worker execution and receiving-store publication on both backends.
+The native admission controller takes a proposal journal through its interface. A paired fixture exercises the same controller with SQLite and PostgreSQL and checks a lost grant reply, recovery of the original grant, and a changed dispatch descriptor. The configured `plannedRealization` route accepts SQLite and fixed PostgreSQL with status-only or evidenced completion. The remaining paired deployment check runs one jobset through planned admission, worker execution and receiving-store publication on both backends.
 
 Keep Lean orchestration independent of platform supervision, telemetry and transport. Repeat {ref "distribution-study"}[provider checks] on real Darwin hardware including missing measurements. Identify capabilities requiring remote providers.
 
