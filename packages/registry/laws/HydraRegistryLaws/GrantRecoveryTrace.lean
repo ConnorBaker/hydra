@@ -58,11 +58,13 @@ private theorem run_at (store : ReservedStore Op Worker Work) (call : Call Op Wo
     let r := ReservationGrantTrace.run store call s
     ((store.grant call.key call.operation call.request).toBaseIO s =
       ⟨r.val.result, r.state⟩) ∧
-      r.val.retries = #[] ∧ (ReservationGrantTrace.data r.val).store = store := by
-  let raw := (store.grant call.key call.operation call.request).toBaseIO s
-  let packed : Run call := (ReservationGrantTrace.representation call).2 ⟨store, #[], raw.val⟩
+      r.val.retries = #[] ∧
+      (ReservationGrantTrace.data r.val).action = store.grant call.key call.operation call.request := by
+  let action := store.grant call.key call.operation call.request
+  let raw := action.toBaseIO s
+  let packed : Run call := (ReservationGrantTrace.representation call).2 ⟨action, #[], raw.val⟩
   change raw = ⟨packed.result, raw.state⟩ ∧ packed.retries = #[] ∧
-    (ReservationGrantTrace.data packed).store = store
+    (ReservationGrantTrace.data packed).action = action
   simp only [Run.result, Run.retries, ReservationGrantTrace.data, packed, Equiv.symm_apply_apply]
   exact ⟨trivial,trivial,trivial⟩
 
@@ -141,22 +143,23 @@ public theorem retry_at {s' t' : Token} {answer : GrantRecovery.Result}
       second.retries = #[.uncertain e] ∧ second.result = .ok (.grant answer) ∧
       second.events = [.call c, .transportCut c, .call c, .response c (.grant answer)] ∧
       second.phase = .answered c answer ∧ ∀ z, second.retry z = ⟨none, z⟩ := by
-  obtain ⟨spec, retries, store⟩ := run_at (reserving a) c u
+  obtain ⟨spec, retries, origin⟩ := run_at (reserving a) c u
   unfold EIO.toBaseIO at spec
   rw [cut] at spec
   obtain ⟨ans, _⟩ := ST.Out.mk.inj spec
+  let action := (reserving a).grant c.key c.operation c.request
   let second : Run c := (ReservationGrantTrace.representation c).2
-    ⟨reserving a, #[.uncertain e], .ok (.grant answer)⟩
+    ⟨action, #[.uncertain e], .ok (.grant answer)⟩
   have saved : second.retries = #[.uncertain e] := by
     simp [second, Run.retries, ReservationGrantTrace.data]
   have result : second.result = .ok (.grant answer) := by
     simp [second, Run.result, ReservationGrantTrace.data]
   refine ⟨second, ?_, saved, result, ?_, ?_, ?_⟩
-  · simp only [Run.retry, ← ans, store, retries]
-    let raw := ((reserving a).grant c.key c.operation c.request).toBaseIO s'
+  · simp only [Run.retry, ← ans, origin, retries]
+    let raw := action.toBaseIO s'
     change (⟨some ((ReservationGrantTrace.representation c).2
-      ⟨reserving a, #[.uncertain e], raw.val⟩), raw.state⟩ : ST.Out IO.RealWorld (Option (Run c))) = _
-    unfold raw EIO.toBaseIO
+      ⟨action, #[.uncertain e], raw.val⟩), raw.state⟩ : ST.Out IO.RealWorld (Option (Run c))) = _
+    unfold raw action EIO.toBaseIO
     rw [reply]
   · rw [Run.events, saved, result]
     rfl
