@@ -43,6 +43,14 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let h ← claimed 0
   let row : Activity := { kind := .build, subject := "demo", closed := true }
   let rows := #[row, { row with closed := false }, row]
+  let some encoded := NamedObservation.encode scope h evidence (some rows)
+    | throw (IO.userError "could not encode observation")
+  let replay := NamedObservation.readUsing (fun _ _ => pure (some encoded))
+  refused "replayed bytes from another scope" (replay foreignScope h)
+  refused "replayed bytes from another claimant" (replay scope { h with dispatch.claimant := 20 })
+  let failedLookup := NamedObservation.readUsing (fun _ _ => throw (IO.userError "lookup failed"))
+  let .error error ← (failedLookup scope h).toBaseIO | throw (IO.userError "ignored lookup failure")
+  unless error.toString == "lookup failed" do throw error
   refused "other scope" (write sqlite db lineage foreignScope h evidence (some rows))
   refused "changed descriptor" (put { h with dispatch.descriptor := "other" } evidence none)
   put h evidence (some rows)
@@ -77,6 +85,8 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   discard <| SQLiteHistory.query sqlite db
     "UPDATE hydra_resource_worker_observations SET reply = X'01' WHERE generation = '0';"
   refused "malformed reply" (get h)
+  discard <| SQLiteHistory.query sqlite db "DROP TABLE hydra_resource_worker_observations;"
+  refused "missing observation table" (get missed)
 
 def main (args : List String) : IO Unit := do
   let [sqlite, directory] := args | throw (IO.userError "expected SQLITE DIRECTORY")

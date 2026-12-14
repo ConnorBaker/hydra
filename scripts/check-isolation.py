@@ -176,6 +176,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.VerifiedTransfer",
     )
     evaluator_server = (
+        "HydraEvaluationRpc.Grpc",
         "HydraEvaluationRpc.Grpc.Start",
         "HydraEvaluation.Capture",
         "HydraEvaluation.IetsInventoryJournal",
@@ -201,6 +202,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraAdmission.PostgresGrantProposalJournal": ("hydra-lib-completion",),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
+        "HydraWorkerRpc.NamedObservation": worker_providers,
         "HydraWorkerRpc.WorkerDispatch.Grpc": worker_providers,
         "HydraRegistry.EvaluationWork": (
             "hydra-lib-evaluation", "hydra-lib-evaluation-rpc",
@@ -229,6 +231,12 @@ def check_component_imports(graph, roots, libraries):
         "HydraForecast.HeldLoad": ("hydra-lib-sql",),
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
+        "hydra-build-ingress": (
+            "HydraQueue.NamedEvaluationMaterialization*",
+            "HydraQueue.ReportMaterialization*",
+            "HydraEvaluation.IetsInventoryJournal.Reader",
+            "HydraEvaluation.IetsJournal.Reader",
+        ),
         "hydra-lean-evaluator": realization_adapters,
         "hydra-postgres-promote": (
             "hydra-lib-worker-recovery-postgres", "HydraCompletion.Postgres", "HydraCompletion.Postgres.Evidence",
@@ -238,8 +246,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-scheduler": evaluator_server,
         "hydra-trigger-registry": ("hydra-lib-completion",),
         "hydra-web-gateway": (
-            "HydraEvaluationRpc.Grpc.Start",
+            "HydraEvaluationRpc.Grpc", "HydraEvaluationRpc.Grpc.Start",
+            "hydra-lib-worker-server",
         ),
+        "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
         "HydraEvaluationShards.ParallelEvaluation": evaluator_server,
         "HydraEvaluationShards.ParallelEvaluation.Grpc": evaluator_server,
         "hydra-phase-forecast": (
@@ -500,8 +510,10 @@ def check(base):
         "service-comment": (service, set()),
         "verifier-options": ("lakefile.toml", {verifier}),
         "package-options": (placement / "lakefile.toml", placement_users),
-        "observation": (module_path(graph, "HydraWorkerServer.NamedObservationSQLite"),
+        "observation": (module_path(graph, "HydraWorkerRpc.NamedObservation"),
                         {"hydra-web-gateway", "hydra-worker"}),
+        "observation-writer": (module_path(graph, "HydraWorkerServer.NamedObservationSQLite"),
+                               {"hydra-worker"}),
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
             {"hydra-build-ingress", "hydra-check-managed-nix-evidence", "hydra-headless-register",

@@ -29,10 +29,7 @@ def write (sqlite database : System.FilePath) (lineage : LedgerLineage) (scope :
 retired claim. Only a clean miss returns none. A missing table, lock failure,
 wrong identity or malformed payload leaves the observation unavailable. -/
 def read (sqlite database : System.FilePath) (lineage : LedgerLineage) (scope : String)
-    (h : DispatchHandle) : IO (Option (Evidence × Option (Array Activity))) := do
-  let some (request, reply) ← Recovery.DirectObservation.read sqlite database lineage scope h
-    | return none
-  let some found := NamedObservation.decode scope h request reply | throw invalid
-  return some found
+    (h : DispatchHandle) : IO (Option (Evidence × Option (Array Activity))) :=
+  NamedObservation.readUsing (Recovery.DirectObservation.read sqlite database lineage) scope h
 
 end Hydra.Agent.NamedObservationSQLite

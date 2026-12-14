@@ -4,7 +4,7 @@ import HydraSql.Sql
 import HydraCompletion.SQLite
 import HydraQueue.ReportMaterialization
 import HydraRegistrySql.SQLiteRealizationRegistration
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.SQLiteJournal
 

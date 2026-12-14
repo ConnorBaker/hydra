@@ -36,6 +36,15 @@ def decode (scope : String) (handle : DispatchHandle) (request : ByteArray)
   let rows ← reply.mapM (decodeReply q)
   return (q.evidence, rows)
 
+/-- Only a clean miss permits a live query. Propagate lookup failures and
+reject bytes that do not match the requested scope and dispatch. -/
+def readUsing (load : String → DispatchHandle → IO (Option (ByteArray × Option ByteArray)))
+    (scope : String) (h : DispatchHandle) : IO (Option (Evidence × Option Rows)) := do
+  let some (request, reply) ← load scope h | return none
+  let some found := decode scope h request reply
+    | throw (IO.userError "inconsistent named worker observation")
+  return some found
+
 private theorem unpack {q : Query} {rows : Rows} {bytes : ByteArray}
     (packed : pack q rows = some bytes) : decodeReply q bytes = some rows := by
   simp [pack, guard, Bind.bind, pure, Option.bind_eq_some_iff] at packed

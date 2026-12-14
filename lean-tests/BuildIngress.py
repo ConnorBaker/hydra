@@ -64,7 +64,9 @@ def exercise(headless, tools, executable, stack):
         # Keep the reply only for the test oracle. Recovery has just the original identity.
         first = client.Submit(request, timeout=10)
 
-    with start(targets) as client:
+    # A replacement policy cannot rewrite the placement of a replayed request.
+    revised = [target | dict(placements=[placement | dict(operation="43")]) for target in targets]
+    with start(revised) as client:
         check_scope(client.Observe, lambda other: wire.ObserveRequest(identity=other))
         other = wire.ObserveRequest(identity=wire.Identity(**scope, token="run-2/out"))
         assert client.Observe(other, timeout=10) == wire.ObserveReply(query=other, absent=wire.Marker())
@@ -84,6 +86,7 @@ def exercise(headless, tools, executable, stack):
             assert client.Observe(wrong, timeout=10) == wire.ObserveReply(query=wrong, key_mismatch=wire.Marker())
 
         receipt = headless.admit(job, str(key.request))
+        assert receipt["operation"] == placement["operation"], receipt
         query.expected_key.CopyFrom(key)
         registration.decision = wire.Registration.UNDECIDED
         registration.grant.CopyFrom(wire.Grant(operation=int(receipt["operation"]), assignment=receipt["assignment"],

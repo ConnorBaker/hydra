@@ -1,6 +1,6 @@
 import Grpc
 import HydraRegistry.StandingEvaluation
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluation.IetsJournal
 import HydraEvaluation.Remote
 import HydraEvaluation.SQLiteJournal

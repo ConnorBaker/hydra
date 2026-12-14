@@ -3,7 +3,7 @@ import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraEvaluationShards.ShardAuthority.IetsCoverage
 import HydraEvaluationShards.ShardAuthority.IetsRun
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Start.Client
 
 /-! Run a fixed partition from a retained web trigger. The named positives
 of that trigger determine which work can enter realization. -/

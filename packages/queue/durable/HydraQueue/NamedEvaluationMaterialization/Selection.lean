@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletionApi.ResourceReservation
+public import HydraQueue.NamedPlacement
 public import HydraNixReportApi.Report
 
 /-! An evaluator's configured rules determine which positive answers
@@ -9,25 +9,7 @@ attributed producer before applying them. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization
 
-open Hydra.Completion.ResourceReservation (Charge)
 open Hydra.Evaluator
-
-/-- A configured alternative for a selected realization. -/
-public structure Placement where
-  /-- Stable identifier within this realization request. -/
-  id : String
-  /-- The eligible worker named to the planner. -/
-  worker : String
-  /-- The trusted operation identity for attaching this placement. -/
-  operation : UInt64
-  /-- The authorized claimant. -/
-  claimant : UInt64
-  /-- The worker profile that interprets this exact realization. -/
-  profile : String
-  /-- The target store configured for this placement. -/
-  targetStore : String
-  /-- The placement's exact named demand. -/
-  demand : Array Charge
 
 /-- Select one output at an exact segmented name in a provisioned stream. -/
 public structure Rule where

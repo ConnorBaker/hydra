@@ -2,16 +2,13 @@ module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
-import HydraCompletionApi.ResourceReservation.Json
-import HydraWorker.LaunchDescriptor.Core
+public import HydraQueue.NamedPlacement.Offer
 import HydraSql.Sql
-import HydraQueue.DurableQueue.Capacity
 import HydraQueue.DurableQueue.SQLiteCursor
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedEvaluationMaterialization.SQLite
 import HydraQueue.ReportMaterialization
 import HydraRegistrySql.SQLiteRealizationRegistration
-import HydraNix.DerivationEvidence
 import HydraRegistrySql.SQLiteJobsetRunRegistry
 
 /-! Materialize selected positive answers in a headless evaluation stream.
@@ -30,7 +27,7 @@ open Lean (FromJson Json ToJson toJson)
 
 public section
 
-deriving instance FromJson, ToJson for Placement, Rule
+deriving instance FromJson, ToJson for Rule
 
 end
 
@@ -45,29 +42,8 @@ public structure Config where
 private abbrev Registry := RealizationHandoff.Registry Attempt (List String) String ByteArray
 private abbrev Accepted := ReportMaterialization.AcceptedReport GrantCall ByteArray String
 
-private def validStore (value : String) : Bool :=
-  !value.trimAscii.isEmpty && !value.startsWith "-" && !value.startsWith "ssh://" &&
-    !value.startsWith "ssh-ng://"
-
 private def rulesFor (rules : Array Rule) (work : Descriptor) : Array Rule :=
   rules.filter fun rule => rule.authority == work.authority && rule.profile == work.profile
-
-private def encodeOffer (limits : Array Limit) (rule : Rule) (job : Iets.Job)
-    (placement : Placement) : Except String Json := do
-  let selected ← DerivationEvidence.request rule.storeDir job rule.output
-  let work ← Hydra.Agent.LaunchDescriptor.encode {
-    profile := placement.profile
-    derivationPath := job.drvPath
-    outputName := rule.output
-    outputPath := selected.reportedPath
-    storeDir := some rule.storeDir
-    originStore := some rule.originStore
-    targetStore := some placement.targetStore }
-  let offer := Json.mkObj [("id", toJson placement.id), ("worker", toJson placement.worker),
-    ("operation", toJson (toString placement.operation)), ("claimant", toJson (toString placement.claimant)),
-    ("descriptor", toJson work), ("demand", toJson placement.demand)]
-  discard <| (DurableQueue.Capacity.Mode.named limits).descriptor offer
-  return offer
 
 private def validation (limits : Array Limit) (config : Config) : Except String Unit := do
   let identities := config.selections.toList.map fun rule =>
@@ -78,26 +54,16 @@ private def validation (limits : Array Limit) (config : Config) : Except String 
   unless 0 < reportPage && reportPage ≤ 256 do
     throw "headless reportPage must be in 1 through 256"
   for rule in config.selections do
-    unless !rule.authority.trimAscii.isEmpty && Profiles.validKey rule.profile &&
-        validStore rule.originStore && !rule.placements.isEmpty do
+    unless !rule.authority.trimAscii.isEmpty && Profiles.validKey rule.profile do
       throw "headless report selection requires an authority, profile, provisioned origin, and placements"
-    let ids := rule.placements.toList.map (·.id)
-    let operations := rule.placements.toList.map (·.operation)
-    unless ids.eraseDups.length == ids.length && operations.eraseDups.length == operations.length do
-      throw "headless report placements require distinct ids and operations"
-    let job : Iets.Job := ⟨(System.FilePath.mk rule.storeDir / "selection.drv").toString,
-      #[(rule.output, none)]⟩
-    for placement in rule.placements do
-      unless !placement.id.trimAscii.isEmpty && !placement.worker.trimAscii.isEmpty &&
-          validStore placement.targetStore do
-        throw "headless report placements require a named worker and provisioned target"
-      discard <| encodeOffer limits rule job placement
+    NamedPlacement.validate limits rule.storeDir rule.originStore rule.output rule.placements
 
 private def evidence (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
     (report : Accepted) (selection : String) : Except String ByteArray := do
   let some rule := rules.find? (fun rule => rule.name == report.name && rule.output == selection)
     | throw "the selected output has no retained placement rule"
-  let placements ← rule.placements.mapM (encodeOffer limits rule report.job)
+  let placements ← rule.placements.mapM
+    (NamedPlacement.encodeOffer limits rule.storeDir rule.originStore rule.output report.job)
   let reference := Json.mkObj [
     ("authority", toJson report.source.provenance),
     ("invocation", toJson (toString report.attempt.invocation)),

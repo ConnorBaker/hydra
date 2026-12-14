@@ -112,10 +112,6 @@ path = "../../worker/recovery/sqlite"
 name = "hydra-lib-worker-rpc"
 path = "../../worker/grpc"
 
-[[require]]
-name = "hydra-lib-worker-server"
-path = "../../worker/server"
-
 [[lean_lib]]
 globs = [ "HydraWeb.+" ]
 name  = "HydraWeb"

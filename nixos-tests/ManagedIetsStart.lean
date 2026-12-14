@@ -1,5 +1,5 @@
-import HydraEvaluationRpc.Grpc
-import HydraEvaluationRpc.Grpc.Start
+import HydraEvaluationRpc.Grpc.Client
+import HydraEvaluationRpc.Grpc.Start.Client
 
 open Lean Hydra.Evaluator
 

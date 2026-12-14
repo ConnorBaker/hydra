@@ -1,7 +1,7 @@
 import HydraEvaluationShards.ParallelEvaluation
 import HydraAdmission.RemoteEvaluationWork
 import HydraEvaluationRpc.Grpc.Start.Client
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Client
 
 namespace Hydra.Controller.ParallelEvaluation
 

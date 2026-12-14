@@ -1,4 +1,4 @@
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationRpc.Grpc.Start
 
 open Hydra.Evaluator Std.Async Std.Net

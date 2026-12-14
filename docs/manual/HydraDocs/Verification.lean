@@ -164,11 +164,12 @@ A local Lake `require` resolves its `path` relative to the `lakefile.toml` that 
 Review the module and declaration at each edge. For example, `HydraWorkerLaws.WorkerDispatch.Interval` takes a named reservation interface from `HydraCompletionApi.ResourceReservation`. The SQLite adapter can implement that interface and import the JSON codec separately. Realization eligibility uses the route types directly. Production composition and proofs about a particular adapter can use provider modules when they need the provider’s behavior. Reexported declarations and instances can still pull dependencies into a module’s closure.
 
 * `evaluation-api` owns the journal, provider interface and generic capture and page validation. Run registration can consume those operations independently of an evaluator implementation.
-* Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. The scheduler imports the Start client. The evaluator listener supplies the handler and profile execution.
+* Iets report decoding and retained journal reads live apart from process launch and capture. The generic named evaluation consumer imports the readers. Admission and shard coordination import `HydraEvaluationRpc.Grpc.Client` for remote page reads and the Start client for remote launch. The evaluator listener supplies page handlers and profile execution.
 * `registry-api` and `registry` define registry operations and admission-facing logic. Build `hydra-lib-registry-rpc` for protobuf/gRPC with an injected registry, `hydra-lib-registry-sql` for the SQLite and PostgreSQL implementations, and `hydra-lib-registry-colocated` for the composition used by the attached gateway.
 * PostgreSQL registry, admission and discovery adapters use `HydraSql.Postgres` to run each transaction with a fixed client configuration. Routed completion resolves the writer and holds the promotion gate through the transaction.
 * `completion-api` owns evidence-bearing reservations and managed retention. The `hydra-lean-completion-interface` output includes those contracts for external Lean clients.
 * `queue` owns the request number ranges used by the SQLite deployment. Directory routing reads the shared range module independently of the SQLite scheduler loop.
+* Direct build ingress and evaluation materialization share `HydraQueue.NamedPlacement.Offer` for validating placement demand and encoding offers. Build ingress verifies the saved offer against its registration when replaying a request.
 * `notifications` owns build-decision messages, subscriber verification and the keyed-update lemma used by receipt refinement. `notifications-sqlite` implements roster and journal storage. The gateway supplies projection and polling.
 * The baseline collector uses measurement and meter types directly. Forecasting and placement are separate consumers of this data. The elasticity relay owns its gRPC adapter. Planning needs no transport package.
 * The forecast generator reads telemetry and produces the projection. Placement imports the advice conversion separately. Registration adapters and proposal journals share bounded SQL decoding. The selected-intent type comes from the registry contract.
@@ -178,6 +179,8 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 `HydraCompletion.PromotionRoute.Provider` opens the route ledger using its SQLite or PostgreSQL adapter. The promotion command imports that provider. Worker recovery uses the same route configuration when it selects a writer for launch and evidence operations.
 
 `worker-rpc` implements the wire exchange. `worker-server` connects it to Nix execution and the concrete observation backends. A client can import the codec and route checks independently of the server. Production launch and completion proofs can import the interpreter they describe.
+
+The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 
 ## Trace a flake target
 

@@ -1,5 +1,6 @@
-import HydraWorkerServer.NamedObservationSQLite
+import HydraWorkerRpc.NamedObservation
 import HydraWorkerRecoverySQLite.Recovery
+import HydraWorkerRecoverySQLite.Recovery.DirectObservation
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletion.ResourceReservedSQLite
 import HydraQueue.DurableQueue.RequestRange
@@ -274,7 +275,8 @@ private def openResults (sqlite database : System.FilePath) (store : ReservedSto
       let h : Agent.Control.DispatchHandle := ⟨q.key, dispatch⟩
       if retained then
         if (← IO.monoMsNow) ≥ deadline then return none
-        if let some (ev, rows) ← Agent.NamedObservationSQLite.read sqlite database lineage scope h then
+        if let some (ev, rows) ← Agent.NamedObservation.readUsing
+            (Agent.Recovery.DirectObservation.read sqlite database lineage) scope h then
           return NamedResult.recorded q h ev (if activities then rows else none)
       let untilMs := min deadline (← route.deadline)
       NamedResult.probe q scope h (WorkerDispatch.ScopedTransport.viaGrpc

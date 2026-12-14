@@ -5,7 +5,7 @@ public import Lean.Data.Json
 import all HydraQueue.DurableQueue
 import all HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
-import all HydraQueue.NamedEvaluationMaterialization
+import HydraQueue.NamedPlacement.Offer
 import HydraRegistrySql.RegistrationSql
 import all HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
@@ -23,14 +23,13 @@ namespace Hydra.Controller.BuildIngress.SQLite
 open Hydra.Completion
 open Hydra.Completion.ResourceReservation (Limit)
 open Lean (Json FromJson ToJson fromJson? toJson)
-open NamedEvaluationMaterialization (Placement Rule)
 
 deriving instance FromJson, ToJson for Build
 
 private structure Target where
   build : Build
   originStore : String
-  placements : Array Placement
+  placements : Array NamedPlacement
   deriving FromJson, ToJson
 
 private def validText (s : String) : Bool :=
@@ -51,10 +50,10 @@ private def evidence (limits : Array Limit) (target : Target) : Except String By
     unless [placement.worker, placement.id, placement.profile, placement.targetStore].all validText &&
         placement.demand.all (fun charge => validText charge.name) do
       throw "invalid worker placement text"
-  let rule : Rule := ⟨b.source, "direct", [], b.outputName, target.originStore, b.storeDir, target.placements⟩
-  NamedEvaluationMaterialization.validation limits ⟨#[rule], none⟩
+  NamedPlacement.validate limits b.storeDir target.originStore b.outputName target.placements
   let job : Evaluator.Iets.Job := ⟨b.derivationPath, #[(b.outputName, b.expectedPath)]⟩
-  let offers ← target.placements.mapM (NamedEvaluationMaterialization.encodeOffer limits rule job)
+  let offers ← target.placements.mapM
+    (NamedPlacement.encodeOffer limits b.storeDir target.originStore b.outputName job)
   return (Json.mkObj [("directBuild", toJson target), ("placements", toJson offers)]).compress.toUTF8
 
 private def readTarget (limits : Array Limit) (json : Json) : Except String (Build × ByteArray) := do
