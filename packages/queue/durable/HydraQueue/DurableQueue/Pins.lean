@@ -1,7 +1,8 @@
 module
 
-public import HydraQueue.DurableQueue
-public import HydraQueue.NamedRealizationConsumer
+public import HydraQueue.DurableQueue.Config
+public import HydraWorkerRecovery.ReservationIdentity
+public import HydraWorker.ReservationScope.Core
 import all HydraCompletion.ResourceReservedSQLite
 import HydraSql.Sql
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -48,7 +49,7 @@ private def ledger (pool : String) (limits : Array ResourceReservation.Limit) : 
 
 /-- Correlate the observed source and ledger. A source pin names the
 worker scope, which differs in purpose from the permanent grant history. -/
-public def decode (registrations observation : String) : Option NamedRealizationConsumer.Identity := do
+public def decode (registrations observation : String) : Option Hydra.Agent.ReservationIdentity := do
   let [evaluation, realization, pin] := registrations.splitOn ":" | none
   let [binding, row] := observation.splitOn "\n" | none
   let [history, scope] := row.splitOn ":" | none
@@ -61,7 +62,7 @@ public def decode (registrations observation : String) : Option NamedRealization
 same ledger row. The registration binding must match and any supplied
 source pin must name that scope. -/
 public theorem decode_ok {registrations observation : String}
-    {identity : NamedRealizationConsumer.Identity} (ok : decode registrations observation = some identity) :
+    {identity : Hydra.Agent.ReservationIdentity} (ok : decode registrations observation = some identity) :
     ∃ evaluation realization pin row,
       registrations.splitOn ":" = [evaluation, realization, pin] ∧
       observation.splitOn "\n" = [evaluation ++ ":" ++ realization, row] ∧
@@ -85,7 +86,7 @@ public theorem decode_ok {registrations observation : String}
 
 /-- Read the initialized named queue's retained identity using two
 read-only SQLite connections. This does not run a reconciliation pass. -/
-public def read (config : Config) : IO NamedRealizationConsumer.Identity := do
+public def read (config : Config) : IO Hydra.Agent.ReservationIdentity := do
   let some limits := config.resourceLimits
     | throw (IO.userError "named-pins requires a named capacity queue")
   IO.ofExcept (ResourceReservedSQLite.validateLimits config.pool limits)

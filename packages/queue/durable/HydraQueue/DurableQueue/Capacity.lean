@@ -79,6 +79,23 @@ public def Mode.descriptor (mode : Mode) (offer : Json) : Except String String :
   if encoded.utf8ByteSize > 16384 then throw "placement descriptor exceeds the supported size"
   return encoded
 
+private def parsePlacement (mode : Mode) (json : Json) :
+    Except String (LiveAdmission.Placement UInt64 UInt64 String) :=
+  return ⟨← json.getObjValAs? String "id", ← json.getObjValAs? String "worker",
+    ← json.getObjValAs? UInt64 "operation", ← json.getObjValAs? UInt64 "claimant", ← mode.descriptor json⟩
+
+/-- Recover the original ordered worker offers, including named resource charges.
+The caller handles any evaluator expansion or report citation checks. -/
+public def Mode.decodePlacements (mode : Mode) (json : Json) :
+    Except String (Array (LiveAdmission.Placement UInt64 UInt64 String)) := do
+  let rows ← (← json.getObjValAs? (Array Json) "placements").mapM (parsePlacement mode)
+  unless rows.all (fun row => !row.id.trimAscii.isEmpty && !row.worker.trimAscii.isEmpty) do
+    throw "expected named worker alternatives"
+  unless (rows.toList.map (·.id)).eraseDups.length == rows.size &&
+      (rows.toList.map (·.operation)).eraseDups.length == rows.size do
+    throw "alternative and operation identities must be distinct within one registration"
+  return rows
+
 /-- Read the live named limits and align each frozen exact descriptor's
 charges to those names. An omitted declaration of a configured dimension has
 zero charge. The reservation writer checks these named charges at commit. -/

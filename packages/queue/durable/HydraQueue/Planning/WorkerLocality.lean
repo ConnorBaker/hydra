@@ -1,5 +1,6 @@
 module
 
+public import HydraQueue.Planning.WorkerLocality.Config
 public import HydraQueue.DurableQueue.RealizationEligibility
 public import HydraPlanning.Planning
 public import HydraForecast.Locality
@@ -18,14 +19,6 @@ open Hydra.Scheduler Hydra.Completion
 open Hydra.Controller.DurableQueue.RealizationEligibility
 open Hydra.Controller.NamedRealizationConsumer (Route)
 open Hydra.GrantProposal (Call)
-
-/-- Bounds for one optional comparison, including its observations. -/
-public structure Config where
-  /-- Exclusive age limit from the start of the comparison. -/
-  timeoutMs : Nat
-  /-- Maximum number of alternatives across all selected requests. -/
-  maxOffers : Nat
-  deriving Lean.FromJson
 
 /-- Observe the worker behind this claimant, scope and exact grant input.
 The adapter correlates each reply with a fresh call and enforces the

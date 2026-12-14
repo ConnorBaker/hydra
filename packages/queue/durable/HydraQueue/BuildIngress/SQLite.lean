@@ -2,7 +2,9 @@ module
 
 public import HydraQueue.BuildIngress
 public import Lean.Data.Json
-import all HydraQueue.DurableQueue
+import HydraQueue.DurableQueue.Capacity
+import HydraQueue.DurableQueue.Config
+import HydraQueue.DurableQueue.RequestRange
 import all HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
 import HydraQueue.NamedPlacement.Offer
@@ -83,7 +85,7 @@ private def name (id : Identity) : List String :=
 
 -- A single indexed origin lookup, including the registration pin. No other
 -- build's evidence is read. A missing or changed source fails even on a miss.
-private def lookup (db : Backend) (id : Identity) : IO (Option (Build × Key × ByteArray)) := do
+private def lookup (db : Backend) (id : Identity) : IO (Option (Build × Key × Json)) := do
   unless id.toScope == db.scope && !id.token.trimAscii.isEmpty do throw invalid
   let pins ← DurableQueue.Pins.read db.queue
   unless pins.history == id.history && pins.scope == id.scope do throw invalid
@@ -101,9 +103,10 @@ private def lookup (db : Backend) (id : Identity) : IO (Option (Build × Key × 
       (String.intercalate "\n" rows) | throw invalid
   unless intent.ordinal == 0 && key.request >= DurableQueue.firstRealization do throw invalid
   let some text := String.fromUTF8? intent.evidence | throw invalid
-  let target : Target ← IO.ofExcept (Json.parse text >>= (·.getObjValAs? Target "directBuild"))
+  let json ← IO.ofExcept (Json.parse text)
+  let target : Target ← IO.ofExcept (json.getObjValAs? Target "directBuild")
   unless (← IO.ofExcept (evidence db.limits target)) == intent.evidence do throw invalid
-  return some (target.build, key, intent.evidence)
+  return some (target.build, key, json)
 
 private def submit (db : Backend) (approved : Array (Build × ByteArray)) (id : Identity)
     (build : Build) : IO Result := do
@@ -128,9 +131,11 @@ private def winner (_ : Key) (entry : Authorized.Entry) (row : String) :
 
 private def observe (db : Backend) (id : Identity) (expected : Option Key) :
     IO BuildIngress.Observation := do
-  let some (build, key, bytes) ← lookup db id | return .absent
+  let some (build, key, json) ← lookup db id | return .absent
   if expected.any (· != key) then return .keyMismatch
-  let offers ← DurableQueue.placements (.named db.limits) bytes
+  -- Only the stored registration, checked byte for byte by lookup, can
+  -- supply requests for the winning grant. Never use today's approved list.
+  let offers ← IO.ofExcept ((DurableQueue.Capacity.Mode.named db.limits).decodePlacements json)
   let requests := offers.map fun offer =>
     ((), offer.operation, GrantRecovery.Request.mk offer.claimant none offer.descriptor)
   let lineage := SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger

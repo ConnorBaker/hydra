@@ -232,10 +232,15 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.ArtifactTransfer": realization_adapters,
         "HydraStore.NamedReceipt": realization_adapters,
         "hydra-build-ingress": (
+            "HydraQueue.DurableQueue",
             "HydraQueue.NamedEvaluationMaterialization*",
+            "HydraQueue.NamedRealizationConsumer",
+            "HydraQueue.Planning.WorkerLocality",
             "HydraQueue.ReportMaterialization*",
-            "HydraEvaluation.IetsInventoryJournal.Reader",
-            "HydraEvaluation.IetsJournal.Reader",
+            "HydraForecast.RecordingForecast*",
+            "HydraWorker.WorkerDispatch*",
+            "hydra-lib-evaluation",
+            "hydra-lib-metering",
         ),
         "hydra-lean-evaluator": realization_adapters,
         "hydra-postgres-promote": (
@@ -516,7 +521,7 @@ def check(base):
                                {"hydra-worker"}),
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
-            {"hydra-build-ingress", "hydra-check-managed-nix-evidence", "hydra-headless-register",
+            {"hydra-check-managed-nix-evidence", "hydra-headless-register",
              "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
         ),
         "forecast-local": (roots[forecast], {forecast}),
@@ -525,7 +530,7 @@ def check(base):
         "forecast-remove": (roots[forecast], {forecast}),
         "former-reader": (
             module_path(graph, "HydraForecast.RecordingForecast.Coverage"),
-            {"hydra-scheduler", "hydra-worker", "hydra-headless-register", "hydra-build-ingress"},
+            {"hydra-scheduler", "hydra-worker", "hydra-headless-register"},
         ),
         "forecast-api": (footprint, {"hydra-worker", forecast}),
         "sqlite-local": (replica, {"hydra-run"}),
