@@ -821,6 +821,10 @@ Replay both triggers at the reopened gateway. At the second grant, check that `w
 
 Interrupt the controller after a failed charge write and again after a failed receipt write. Recovery must preserve the proposal and exact assignment. After retirement, both hosts must offer the same fresh generation before the next grant uses the released slot.
 
+*Planned publication on one guest.* `postgres-planned-evidenced-worker-gateway` uses managed Iets and Nix against fixed PostgreSQL. Empty plans leave the selected request uncharged. The planner then selects the exact generation once. After write interruptions and replacement of the controller and worker, the reconciler recovers the original proposal and publishes its evidenced output with the planner offline. Both gateways replay the trigger and hide the output after its receiving root disappears.
+
+The SQLite `NativeWorkerGateway.py --planned-published` fixture exercises planned realization before the evaluator seals. It recovers publication after a lost worker reply and planner shutdown. Unmanaged worker capacity stays charged until authoritative retirement. The two fixtures use different jobsets and failure cuts.
+
 *Writer promotion on three guests.* In `postgres-routed-worker-gateway`, run the primary, direct standby and Hydra on separate guests. Withhold the route between receipt and replay of the protected WAL on the standby. Reject stale admission at the former writer, replay the WAL and promote the standby.
 
 Both gateways must recover the trigger receipt. The worker must finish the original build using its retained state. The successor records the result and releases the charge while the former writer retains the claim.
