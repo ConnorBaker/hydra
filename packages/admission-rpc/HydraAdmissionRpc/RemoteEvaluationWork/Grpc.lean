@@ -1,5 +1,5 @@
 import HydraAdmission.RemoteEvaluationWork
-import HydraEvaluationRpc.Grpc.Start
+import HydraEvaluationRpc.Grpc.Start.Client
 import HydraEvaluationRpc.Grpc
 
 namespace Hydra.Controller.RemoteEvaluationWork

@@ -167,18 +167,25 @@ def check_component_imports(graph):
         "packages/store-api/HydraStoreApi/Realization.lean",
         "packages/store/HydraStore/VerifiedTransfer.lean",
     )
+    evaluator_server = (
+        "packages/evaluation-rpc/HydraEvaluationRpc/Grpc/Start.lean",
+        "packages/evaluation/HydraEvaluation/Capture.lean",
+        "packages/evaluation/HydraEvaluation/IetsInventoryJournal.lean",
+        "packages/evaluation/HydraEvaluation/IetsInventoryLive.lean",
+        "packages/evaluation/HydraEvaluation/IetsJournal.lean",
+        "packages/evaluation/HydraEvaluation/InputStaging.lean",
+        "packages/evaluation/HydraEvaluation/Profiles.lean",
+        "packages/nix/HydraNix/Iets.lean", "packages/nix/HydraNix/IetsContext.lean",
+    )
     named_sweep_providers = (
         "packages/completion/", "packages/sql/", "packages/transport/",
         "packages/evaluation-rpc/",
-        "packages/evaluation/HydraEvaluation/IetsInventoryJournal.lean",
-        "packages/evaluation/HydraEvaluation/IetsJournal.lean",
         "packages/evaluation/HydraEvaluation/JournalAuthority/SQLite.lean",
         "packages/evaluation/HydraEvaluation/PostgresJournal.lean",
         "packages/evaluation/HydraEvaluation/SQLiteJournal.lean",
-        "packages/nix/HydraNix/Iets.lean", "packages/nix/HydraNix/IetsContext.lean",
         "packages/nix-execution/", "packages/worker-recovery-postgres/",
         "packages/worker-recovery-sqlite/", "packages/worker-rpc/", "packages/worker-server/",
-    ) + realization_adapters
+    ) + realization_adapters + evaluator_server
     boundaries = {
         "packages/worker-rpc/HydraWorkerRpc/Grpc.lean": worker_providers,
         "packages/worker-rpc/HydraWorkerRpc/Grpc/RouteCheck.lean": worker_providers,
@@ -204,6 +211,7 @@ def check_component_imports(graph):
         "packages/store/HydraStore/ArtifactTransfer.lean": realization_adapters,
         "packages/store/HydraStore/NamedReceipt.lean": realization_adapters,
         "services/lean-evaluator/HydraEvaluatorMain.lean": realization_adapters,
+        "services/scheduler/HydraSchedulerMain.lean": evaluator_server,
         "services/phase-collect/HydraPhaseCollectMain.lean": (
             "packages/placement/", "packages/placement-api/",
             "packages/forecast/HydraForecast/HeldLoad.lean",
