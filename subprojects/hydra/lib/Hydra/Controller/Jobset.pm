@@ -276,6 +276,9 @@ sub _gatewayRun {
 sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     my ($self, $c, $epoch, $id) = @_;
     my $run = $self->_gatewayRun($c, $epoch, $id);
+    my $restart = $c->flash->{gatewayRestart};
+    $c->stash->{gatewayRestart} = $restart
+        if $restart && $restart->{target} eq $c->stash->{gatewayRunUrl};
     $c->stash->{template} = 'jobset-gateway-run.tt';
     $self->status_ok($c, entity => $run);
 }
@@ -379,6 +382,9 @@ sub jobset_GET {
         $c->stash->{gatewayJobset} = $jobset;
         $self->_gatewayView($c, $jobset->{epoch}, $jobset->{latest});
         $c->stash->{gatewayTriggerId} = create_uuid_string() if $jobset->{enabled};
+        $c->stash->{gatewayRestartId} = create_uuid_string()
+            if $jobset->{enabled} && $jobset->{restartEnabled} && $jobset->{epoch}
+            && $jobset->{latest} && $jobset->{latest}{id};
         return $self->status_ok($c, entity => $jobset);
     }
 
@@ -404,18 +410,40 @@ sub jobset_POST {
         error($c, "This method is unavailable for the jobset.", 405);
     }
 
-    my $triggerId = $c->req->body_parameters->{triggerId};
+    my $body = $c->req->body_parameters;
+    my $query = $c->req->query_parameters;
+    my $triggerId = $body->{triggerId};
+    my $parent;
+    # Never turn an incomplete restart into an ordinary evaluation.
+    if (exists $body->{restart} || exists $body->{restartId}
+        || exists $query->{restart} || exists $query->{restartId}) {
+        $parent = _historyHandle($c, $body->{restart});
+        badRequest($c, 'Use the restart form on the jobset page.')
+            unless !keys %$query && keys %$body == 2 && defined $body->{restartId}
+            && Hydra::Helper::JobsetGateway::valid_restart_parent($parent);
+        $triggerId = $body->{restartId};
+    }
     badRequest($c, 'This evaluation request has an invalid trigger identity.')
         if defined $triggerId && (ref $triggerId
             || $triggerId !~ /\A[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\z/i);
-    my $outcome = $self->gatewayRequest($c, sub { $_[0]->trigger_jobset(@$name, 0, $triggerId) });
+    my $outcome = $self->gatewayRequest($c, sub { $_[0]->trigger_jobset(@$name, 0, $triggerId, $parent) });
     notFound($c, "This jobset doesn't exist.") if $outcome->{status} eq 'unknown';
     error($c, 'Evaluation is disabled for this jobset.', 409) if $outcome->{status} eq 'disabled';
+    error($c, 'This restart is unavailable. Check the original run and current jobset configuration.', 409)
+        if $parent && $outcome->{status} eq 'conflict';
     error($c, 'This trigger identity already belongs to a different evaluation request.', 409)
         if $outcome->{status} eq 'conflict';
     badRequest($c, 'Open the jobset page and submit its evaluation form.') if $outcome->{status} eq 'invalid_id';
     error($c, 'The jobset service has exhausted its run identifiers.', 503) if $outcome->{status} eq 'exhausted';
     my $run = $outcome->{runId};
+    if ($parent) {
+        my $target = $self->gatewayJobsetUrl($c, @$name, 'run', $outcome->{epoch}, $run);
+        $c->flash->{gatewayRestart} = {
+            target => "$target", id => $parent->{id}, replayed => $outcome->{replayed} ? 1 : 0,
+            url => $self->gatewayJobsetUrl($c, @$name, 'run', @$parent{qw(epoch id)})->as_string,
+        };
+        return $c->response->redirect($target, 303);
+    }
     if ($outcome->{status} eq 'registered') {
         $c->flash->{successMsg} = $outcome->{replayed}
             ? "This request was already registered as run $run."

@@ -1,0 +1,76 @@
+# HARNESS-NO-PRELOAD
+use strict;
+use warnings;
+use File::Temp qw(tempdir);
+use Test::More;
+use HTTP::Request::Common qw(GET POST);
+use HTTP::Response;
+use JSON::MaybeXS qw(encode_json);
+
+BEGIN {
+    $ENV{HYDRA_DATA} = tempdir(CLEANUP => 1);
+    mkdir "$ENV{HYDRA_DATA}/www" or die $!;
+    delete $ENV{HYDRA_WEB_PUBLIC_ORIGIN};
+    $ENV{HYDRA_JOBSET_GATEWAY_ONLY} = 1;
+    $ENV{HYDRA_JOBSET_GATEWAY_ENDPOINT} = 'http://localhost';
+}
+use Catalyst::Test 'Hydra';
+
+my ($yes, $no) = (JSON::MaybeXS::true, JSON::MaybeXS::false);
+my $url = 'http://localhost/jobset/Version%25201/ci';
+my $scope = {project => 'Version%201', name => 'ci'};
+my $run = {source => 'src', status => 'pending', builds => [], evaluation => {status => 'pending'}};
+my $jobset = {%$scope, enabled => $yes, source => 'src', selections => [],
+              latest => {%$run, id => 7}, epoch => '123'};
+my $receipt = {accepted => $yes, durable => $yes, replayed => $no, epoch => '456', runId => 9};
+my @writes;
+no warnings 'redefine';
+local *Hydra::Helper::JobsetGateway::_request = sub {
+    my ($self, $method, $path, $body) = @_;
+    if ($method eq 'POST') {
+        push @writes, [$path, $body];
+        return HTTP::Response->new($receipt->{code} ? 409 : 202, '', [], encode_json($receipt));
+    }
+    my $reply = $path =~ m{/runs/(\d+)/(\d+)\z}
+        ? {%$scope, epoch => "$1", selections => [], run => {%$run, id => 0 + $2}}
+        : {jobset => $jobset};
+    return HTTP::Response->new(200, '', [], encode_json($reply));
+};
+
+for my $change ({}, {restartEnabled => $no}, {restartEnabled => $yes, enabled => $no},
+                {restartEnabled => $yes, epoch => undef}, {restartEnabled => $yes, latest => undef}) {
+    local @$jobset{keys %$change} = values %$change;
+    my $page = request(GET $url);
+    is($page->code, 200, 'jobset still readable');
+    unlike($page->decoded_content, qr/name="restartId"/, 'no unavailable restart');
+}
+$jobset->{restartEnabled} = $yes;
+my $html = request(GET $url)->decoded_content;
+my ($token) = $html =~ /name="restartId"\s+value="([0-9a-f-]{36})"/;
+ok($token, 'restart has its own request identity');
+like($html, qr/name="restart"\s+value="123-7"/, 'restart pins the displayed run');
+my $form = [restart => '123-7', restartId => $token];
+is(request(POST $url, $form)->code, 403, 'requires same origin');
+is(request(POST "$url?restart=123-7", Referer => $url)->code, 400, 'no query restart');
+for my $fields ([restart => '123-7'], [restartId => $token], [@$form, triggerId => $token],
+                [@$form, restart => '123-8'], [restart => '123-0', restartId => $token],
+                [restart => '123-18446744073709551616', restartId => $token],
+                [restart => '123-7', restartId => 'invalid']) {
+    is(request(POST $url, Referer => $url, Content => $fields)->code, 400, 'invalid restart');
+}
+is_deeply(\@writes, [], 'no fallback to ordinary evaluation');
+for my $replayed ($no, $yes) {
+    $receipt->{replayed} = $replayed;
+    my $response = request(POST $url, Referer => $url, Content => $form);
+    is($response->code, 303, 'redirect to the registered run');
+    is($response->header('Location'), "$url/run/456/9", 'new run has its own epoch');
+    is_deeply(shift @writes, ['/api/v1/jobsets/Version%25201/ci/restart',
+        {force => $no, triggerId => $token, epoch => '123', runId => 7}], 'exact parent and stable request');
+    my $page = request(GET "$url/run/456/9", Cookie => $response->header('Set-Cookie'));
+    like($page->decoded_content, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'original remains linked');
+    like($page->decoded_content, qr/already registered as run 9/, 'replay identified') if $replayed;
+}
+$receipt = {code => 'trigger_conflict'};
+is(request(POST $url, Referer => $url, Content => $form)->code, 409, 'no alternative');
+is(scalar @writes, 1, 'no retries after refusal');
+done_testing;

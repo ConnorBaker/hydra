@@ -71,6 +71,19 @@ public structure LaunchBinding where
   producer : ProducerBinding
   deriving FromJson, ToJson, BEq
 
+-- Preserve the original Boolean request byte for byte. A linked restart
+-- is a disjoint submission even for a gateway which only knows Booleans.
+private structure Submission where
+  force : Bool
+  restart : Option Restart
+
+private instance : FromJson Submission where
+  fromJson? json := do
+    if let .bool force := json then return ⟨force, none⟩
+    let restart : Restart ← fromJson? json
+    unless restart.valid && json == toJson restart do throw "invalid retained restart"
+    return ⟨restart.force, some restart⟩
+
 /-- The exact committed trigger and attempt returned by the registry. -/
 public structure DurableReceipt where
   private mk ::
@@ -79,7 +92,12 @@ public structure DurableReceipt where
   force : Bool
   attempt : Attempt
   binding : LaunchBinding
+  restart : Option Restart
   deriving BEq
+
+/-- Recover the exact submission used for the registry comparison. -/
+public def DurableReceipt.request (run : DurableReceipt) : ByteArray :=
+  (run.restart.elim (toJson run.force) toJson).compress.toUTF8
 
 /-- Outcomes of attempting to register one explicit trigger identity. -/
 public inductive DurableRegistration where
@@ -105,7 +123,8 @@ private def decode [FromJson α] (bytes : ByteArray) : IO α := do
 
 private def receipt (scope : Scope) (triggerId : String)
     (run : JobsetRunRegistry.Run ByteArray ByteArray) : IO DurableReceipt := do
-  return ⟨scope, triggerId, ← decode run.request, run.attempt, ← decode run.binding⟩
+  let request : Submission ← decode run.request
+  return ⟨scope, triggerId, request.force, run.attempt, ← decode run.binding, request.restart⟩
 
 private def readReceipt (scope : Scope) (entry : ByteArray × JobsetRunRegistry.Run ByteArray ByteArray) :
     IO DurableReceipt := do
@@ -197,5 +216,64 @@ public def DurableReceipt.selectedOutputs (run : DurableReceipt) (name : List St
     Array String :=
   (run.binding.selections.filter fun selection => selection.name == name &&
     outputs.contains selection.output).map (·.output)
+
+/-- Recover the retained registration at the exact public link. Gaps and stale
+epochs cannot select a different parent. No producer is contacted. -/
+private def DurableService.parent (service : DurableService) (scope : Scope) (request : Restart) :
+    IO (Option DurableReceipt) := do
+  unless request.valid do return none
+  let rows ← service.inventoryPage scope (request.runId - 1).toUInt64 1
+  return rows[0]?.filter fun row =>
+    row.attempt.invocation.toNat == request.runId &&
+      row.binding.producer.historyEpoch == some request.epoch
+
+/-- Match registered inputs, including ordered selections and exact profile
+bytes. A path can name mutable content. Reproducing a revision additionally
+requires the operator to preserve that source and evaluation environment. -/
+public def LaunchBinding.canRestart (old fresh : LaunchBinding) : Bool :=
+  old.source == fresh.source && old.arguments == fresh.arguments && old.selections == fresh.selections &&
+    old.producer.profile == fresh.producer.profile && old.producer.journalSource == fresh.producer.journalSource &&
+    old.producer.shards.isNone && fresh.producer.shards.isNone &&
+    fresh.producer.operation.isSome && old.producer.operation != fresh.producer.operation &&
+    fresh.producer.historyEpoch.isSome && old.producer.historyEpoch != fresh.producer.historyEpoch
+
+private def restarted (scope : Scope) (token : String) (request : Restart)
+    (run : JobsetRunRegistry.Run ByteArray ByteArray) (replayed : Bool) : IO RestartResult := do
+  if run.request != encode request then return .conflict
+  let retained ← receipt scope token run
+  let some epoch := retained.binding.producer.historyEpoch
+    | throw (IO.userError "missing restart history epoch")
+  unless retained.restart == some request && request.runId < run.attempt.invocation.toNat &&
+      request.epoch != epoch do throw (IO.userError "invalid retained restart link")
+  return .registered run.attempt.invocation.toNat epoch replayed
+
+/-- Register independent work using the current policy for an exact parent.
+An exact replay observes only the original immutable submission. A fresh
+request must pass both the jobset policy and the scheduler's enrollment
+check. Registration never withdraws or settles the parent's work. -/
+public def DurableService.restart (service : DurableService)
+    (enroll : DurableReceipt → ProducerBinding → IO (Option DurableService))
+    (project name token : String) (request : Restart) : IO RestartResult := do
+  unless request.valid && !token.trimAscii.isEmpty do return .conflict
+  let scope := (project, name)
+  if let some previous ← service.registry.lookup (encode scope) token.toUTF8 then
+    return ← restarted scope token request previous true
+  let some jobset := service.jobsets.find? (fun jobset => (jobset.project, jobset.name) == scope)
+    | return .unknown
+  if !jobset.enabled && !request.force then return .disabled
+  let some parent ← service.parent scope request | return .conflict
+  let producer ← service.resolve jobset
+  let fresh : LaunchBinding := ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩
+  unless parent.binding.canRestart fresh do return .conflict
+  let some selected ← enroll parent producer | return .conflict
+  let candidate ← IO.ofExcept (selected.candidate fresh)
+  match ← service.registry.ensure (encode scope) token.toUTF8 (encode request) candidate with
+  | .accepted run =>
+    unless run.binding == candidate && run.request == encode request do
+      throw (IO.userError "fresh restart differs from submission")
+    restarted scope token request run false
+  | .replayed run => restarted scope token request run true
+  | .conflict => return .conflict
+  | .exhausted => return .exhausted
 
 end Hydra.Web.Jobsets

@@ -1235,9 +1235,13 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO α �
   let catalog : CatalogQuery → IO CatalogResult ← match service.stores.catalog with
     | none => pure fun _ => pure CatalogResult.unsupported
     | some read => do pure (read service.targets (← freshEpoch true))
+  -- Preserve replay even when the current roster has no suitable destination.
+  let restart := service.scheduled.bind fun scheduled =>
+    service.remote.namedQueue.map fun queue => scheduled.restart queue service.durable
   service.remote.withGateway service.durable service.list service.read
     (fun run => service.reconcile run) poll fun gateway =>
       use { gateway with
+        restart
         catalog
         operations := service.operations evaluators
         steps := service.steps

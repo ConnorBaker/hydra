@@ -555,7 +555,7 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime)
     service.history, service.run, service.historyPage,
     (do return { mode := .local, topology := runtime.topology,
                  machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps, service.jobPage, logReader.map service.log, service.catalog⟩
+    service.steps, service.jobPage, logReader.map service.log, service.catalog, none⟩
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

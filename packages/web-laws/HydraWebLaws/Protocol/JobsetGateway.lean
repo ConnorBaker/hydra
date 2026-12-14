@@ -220,6 +220,9 @@ require an explicit identity. Authorization and history remain separate. -/
 public def admissible : Observes
   | .trigger _ _ _ identity, .observed (.registered ..) =>
     identity.any (fun id => !id.trimAscii.isEmpty) = true
+  | .restart _ _ token r, .observed (.registered id epoch _) =>
+    (!token.trimAscii.isEmpty && r.valid && r.runId < id && id < UInt64.size &&
+      !epoch.trimAscii.isEmpty && epoch != r.epoch) = true
   | _, _ => True
 
 /-- Every checked service response admits a projected exchange under
@@ -235,6 +238,10 @@ public theorem checked_exchange (enabled : Bool) (request : Command) (raw : Serv
   cases request with
   | list | operations | steps | catalog => trivial
   | read | history | historyPage | jobPage | run | log => trivial
+  | restart p n token r =>
+    cases raw <;> try exact True.intro
+    simp only [checkReply, checkedRestart]
+    split <;> simp_all [admissible]
   | trigger project name force identity =>
     cases raw <;> try exact True.intro
     by_cases h : identity.any (fun id => !id.trimAscii.isEmpty) = true <;>

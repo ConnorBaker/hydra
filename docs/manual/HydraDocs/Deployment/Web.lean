@@ -78,6 +78,8 @@ In the *Status* menu, *Jobset status* distinguishes *No run* from *Unavailable*.
 
 Choose *Run history* or *Browse across runs* for {bpref "jobset-catalog-exchange"}[work across jobsets]. Registrations appear in descending ID order. Filters apply to one page, so use *Older runs* when available even after an empty result. Progress can change between pages. If a page expires, reopen *Run history*.
 
+Scheduled jobsets offer {bpref "scheduled-linked-restart"}[*Request restart as a new run*]. Use it with another protected evaluator already configured for the queue and its materialization policy. The gateway checks the selected run, excludes its journal and registers a new invocation. It keeps the old run, admitted work and capacity charges. Sufficient remaining capacity is required for the new run to start. Preserve the source contents and evaluation environment to reproduce the original revision.
+
 In direct runs, *Running* means the gateway observed a start and still awaits a result. Scheduled work can be assigned while pending. Assignment alone cannot establish that execution began. A registry alone reports no progress.
 
 Classic browser bookmarks `/queue`, `/evals` and `/all` open *Queue*, *Latest evaluations* and *Latest builds*. Builds can be unfinished. `/project/P/all` and `/jobset/P/J/all` keep their scope. `/jobset/P/J/evals` opens evaluation history. Use these links without query parameters for HTML only.

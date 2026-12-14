@@ -59,6 +59,7 @@ rejects('list and detail together', $list, 200, {jobsets => $rows, jobset => $de
 rejects('partial list', $list, 206, {jobsets => $rows});
 is_deeply(reply($read, 200, {jobset => $detail}), $detail, 'explicitly no run');
 rejects('partial detail', $read, 206, {jobset => $detail});
+rejects('restart capability must be boolean', $read, 200, {jobset => {%$detail, restartEnabled => 'false'}});
 rejects('other key', $read, 200, {jobset => {%$detail, project => 'q'}});
 rejects('summary as detail', $read, 200, {jobset => $rows->[0]});
 rejects('incomplete run', $read, 200, {jobset => {%$detail, latest => {id => 1}}});
@@ -550,6 +551,14 @@ rejects('failed trigger', $trigger, 500, {error => 'gateway request failed'});
 
 my $joined = {accepted => $yes, runId => 7, reused => $yes};
 my $registered = {accepted => $yes, runId => 7, durable => $yes, replayed => $yes};
+my $restart = sub { $gateway->trigger_jobset('p', 'j', 0, 'request', {epoch => '10', id => '5'}) };
+rejects('restart needs a durable registration', $restart, 202, {%$joined, epoch => '11'});
+rejects('restart needs an epoch', $restart, 202, $registered);
+rejects('restart cannot keep the parent epoch', $restart, 202, {%$registered, epoch => '10'});
+rejects('restart cannot reuse the parent ID', $restart, 202, {%$registered, epoch => '11', runId => 5});
+is_deeply(reply($restart, 202, {%$registered, epoch => '11'}),
+    {status => 'registered', runId => 7, epoch => '11', replayed => $yes}, 'restart replay');
+is(encode_json([@{$request[2]}{qw(epoch runId)}]), '["10",5]', 'wire types for the parent handle');
 is_deeply(reply($trigger, 202, $joined), {status => 'accepted', runId => 7, reused => $yes},
     'local join with token');
 is_deeply(reply($anonymous, 202, {%$joined, reused => $no}),

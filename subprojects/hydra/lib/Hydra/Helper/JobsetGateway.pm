@@ -338,6 +338,7 @@ sub read_jobset {
     die "Jobset gateway returned an incomplete jobset\n"
         unless exists $jobset->{latest} && _string($jobset->{source})
         && (!exists $jobset->{logsEnabled} || is_bool($jobset->{logsEnabled}))
+        && (!exists $jobset->{restartEnabled} || is_bool($jobset->{restartEnabled}))
         && (!defined $jobset->{epoch} || _epoch($jobset->{epoch}))
         && ref $jobset->{selections} eq 'ARRAY';
     _check_selections($jobset->{selections});
@@ -596,6 +597,12 @@ sub _uint64_string {
     return _decimal_string($value) && compare_ids($value, '18446744073709551615') <= 0;
 }
 
+sub valid_restart_parent {
+    my ($parent) = @_;
+    return _record($parent, qw(epoch id)) && _epoch($parent->{epoch})
+        && _uint64_string($parent->{id}) && $parent->{id} ne '0';
+}
+
 sub _catalog_work {
     my ($work, $source) = @_;
     my $has_grant = $source eq 'scheduled' && _record($work, qw(status assigned request grant));
@@ -764,13 +771,21 @@ sub operations {
 }
 
 sub trigger_jobset {
-    my ($self, $project, $name, $force, $trigger_id) = @_;
+    my ($self, $project, $name, $force, $trigger_id, $parent) = @_;
     # A transport error can leave the trigger's outcome unconfirmed.
     my $body = {
         force => ($force ? JSON::MaybeXS::true : JSON::MaybeXS::false),
     };
     $body->{triggerId} = $trigger_id if defined $trigger_id;
-    my $response = $self->_request('POST', _jobset_path($project, $name) . '/trigger', $body);
+    my $command = '/trigger';
+    if (defined $parent) {
+        die "Invalid restart request\n" unless !$force && _nonblank_string($trigger_id)
+            && valid_restart_parent($parent);
+        $command = '/restart';
+        $body->{epoch} = $parent->{epoch};
+        $body->{runId} = 0 + $parent->{id};
+    }
+    my $response = $self->_request('POST', _jobset_path($project, $name) . $command, $body);
     my $status = $response->code;
     if ($status == 400 || $status == 404 || $status == 409 || $status == 503) {
         my $error = _json_object($response);
@@ -787,12 +802,16 @@ sub trigger_jobset {
     die "Jobset gateway returned an invalid trigger receipt\n"
         unless is_bool($result->{accepted}) && $result->{accepted}
         && _nat($result->{runId});
+    die "Jobset gateway returned an invalid restart receipt\n"
+        if defined $parent && (!exists $result->{durable} || !_epoch($result->{epoch})
+            || $result->{epoch} eq $parent->{epoch} || compare_ids($result->{runId}, $parent->{id}) <= 0);
     if (exists $result->{durable}) {
         die "Jobset gateway returned an invalid durable trigger receipt\n"
             unless defined $trigger_id && !ref $trigger_id && $trigger_id =~ /[^\t\n\r ]/
             && !exists $result->{reused}
             && is_bool($result->{durable}) && $result->{durable} && is_bool($result->{replayed});
-        return {status => 'registered', runId => $result->{runId}, replayed => $result->{replayed}};
+        return {status => 'registered', runId => $result->{runId}, replayed => $result->{replayed},
+            (defined $parent ? (epoch => $result->{epoch}) : ())};
     }
     die "Jobset gateway returned an invalid local trigger receipt\n"
         unless !exists $result->{replayed} && is_bool($result->{reused});

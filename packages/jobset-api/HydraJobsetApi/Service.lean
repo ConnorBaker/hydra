@@ -870,6 +870,26 @@ public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool := Id.ru
   return page.next.all fun cursor =>
     page.runs.size == query.limit && cursor.scope == page.scope && some cursor.id == previous
 
+/-- A fresh evaluation linked to an exact retained registration. The occurrence
+identity belongs to the new run. A replay resubmits this entire request. -/
+public structure Restart where
+  epoch : String
+  runId : Nat
+  force : Bool
+  deriving FromJson, ToJson, BEq
+
+/-- A stale or missing public link cannot select an invocation by number alone. -/
+public def Restart.valid (parent : Restart) : Bool :=
+  !parent.epoch.trimAscii.isEmpty && 0 < parent.runId && parent.runId < UInt64.size
+
+/-- A linked registration supplies its own stable public history key. -/
+public inductive RestartResult where
+  | unknown
+  | disabled
+  | conflict
+  | exhausted
+  | registered (runId : Nat) (epoch : String) (replayed : Bool)
+
 /-- A decoded command for the configured jobset scope. -/
 public inductive Command where
   /-- List configured jobsets in this scope. -/
@@ -894,6 +914,8 @@ public inductive Command where
   | run (project name epoch : String) (runId : Nat)
   /-- Trigger one exact jobset with the supplied force request. -/
   | trigger (project name : String) (force : Bool) (triggerId : Option String := none)
+  /-- Register independent work after observing a retained scheduled run. -/
+  | restart (project name token : String) (request : Restart)
 
 /-- Callables for one configured jobset scope. The caller establishes
 authorization for a trigger. I/O failure can leave its effect uncertain.
@@ -929,6 +951,9 @@ public structure Service where
 
   /-- Read one page of admission history with available work observations. -/
   catalog : CatalogQuery → IO CatalogResult := fun _ => pure .unsupported
+
+  /-- Optional scheduled restart. The caller must authorize the new trigger. -/
+  restart : Option (String → String → String → Restart → IO RestartResult) := none
 
 /-- Capability alone says nothing about whether a particular log exists. -/
 public def Service.logsEnabled (service : Service) : Bool :=

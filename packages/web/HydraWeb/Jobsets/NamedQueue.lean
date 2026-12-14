@@ -134,6 +134,55 @@ def enroll (config : Config) (service : DurableService) : DurableService :=
   service.withField field value fun json => do
     discard <| offers config json ⟨DurableQueue.firstRealization - 1, 0⟩
 
+/-- Exclude the original grant's authority even if placement order changed.
+A single placement takes its authority from the freshly resolved producer. -/
+def restartSchedule (schedule : EvaluationEnrollment.Schedule) (previous : String)
+    (fresh : ProducerBinding) : Option EvaluationEnrollment.Schedule := do
+  match schedule with
+  | .single _ =>
+    let authority ← fresh.authority
+    guard (Evaluator.JournalAuthority.valid authority && authority != previous)
+    return schedule
+  | .alternatives first others =>
+    let next :: rest := (first :: others.toList).filter (·.authority != previous) | none
+    return .alternatives next rest.toArray
+
+/-- Every accepted roster restart retains exactly the ordered alternatives
+whose journal differs from the parent's. -/
+theorem restartSchedule_alternatives (first : EvaluationEnrollment.Alternative) (others : Array EvaluationEnrollment.Alternative)
+    (previous : String) (fresh : ProducerBinding) (next : EvaluationEnrollment.Alternative) (rest : Array EvaluationEnrollment.Alternative) :
+    restartSchedule (.alternatives first others) previous fresh = some (.alternatives next rest) ↔
+      (first :: others.toList).filter (·.authority != previous) = next :: rest.toList := by
+  unfold restartSchedule
+  dsimp only
+  cases h : (first :: others.toList).filter (·.authority != previous) with
+  | nil => simp
+  | cons head tail => simp [← Array.toList_inj]
+
+/-- A single target requires a protected authority distinct from the parent. -/
+theorem restartSchedule_single (placement : EvaluationEnrollment.Placement) (previous : String)
+    (fresh : ProducerBinding) :
+    restartSchedule (.single placement) previous fresh = some (.single placement) ↔
+      ∃ authority, fresh.authority = some authority ∧
+        Evaluator.JournalAuthority.valid authority ∧ authority ≠ previous := by
+  unfold restartSchedule
+  cases h : fresh.authority with
+  | none => simp
+  | some authority =>
+    simp [guard]
+    split <;> simp_all
+    assumption
+
+/-- A fresh scheduled evaluation needs a positively identified parent grant.
+Read the retained enrollment and citations without consulting the old journal.
+Only the new invocation can consume the new offer set. -/
+def Gateway.restart (gateway : Gateway) (config : Config) (service : DurableService) :
+    String → String → String → Restart → IO RestartResult :=
+  service.restart fun parent fresh => do
+    let some (grant, _) ← gateway.evaluation parent | return none
+    let some schedule := restartSchedule config.evaluation grant.authority fresh | return none
+    return some (NamedQueue.enroll { config with evaluation := schedule } service)
+
 /-- Recover the offers for this registered trigger, independently of current policy. -/
 def registeredOffers (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (config : Config) (run : DurableReceipt) : IO (Array EvaluationEnrollment.GrantOffer) := do
@@ -141,7 +190,7 @@ def registeredOffers (registry : JobsetRunRegistry.Registry ByteArray ByteArray 
     | throw (IO.userError "missing scheduled evaluator enrollment")
   let json ← IO.ofExcept (parse registered.binding)
   let retained : LaunchBinding ← IO.ofExcept (fromJson? json)
-  unless registered.attempt == run.attempt && registered.request == (toJson run.force).compress.toUTF8 &&
+  unless registered.attempt == run.attempt && registered.request == run.request &&
       retained == run.binding do
     throw (IO.userError "scheduled registration does not match this trigger")
   IO.ofExcept (offers config json run.attempt)

@@ -8,7 +8,7 @@ HTTP gateway and its session semantics. -/
 namespace Hydra.Protocol.JobsetGateway
 
 open Hydra.Jobset (Command Summary Operations StepSummary CatalogQuery CatalogResult
-  LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Service)
+  LogKey BuildLog Detail History HistoryResult HistoryCursor JobResult RunDetail TriggerResult Restart RestartResult Service)
 
 /-- Check a returned page against the scoped request. Only a continuation
 can report that the original upper bound has expired. -/
@@ -57,6 +57,7 @@ public abbrev Reply : Command → Type
   | .run p n epoch id => Option ({ d : RunDetail // d.project = p ∧ d.name = n ∧
       d.epoch = epoch ∧ d.run.id = id ∧ ¬epoch.trimAscii.isEmpty = true } × Bool)
   | .trigger _ _ _ _ => TriggerResult
+  | .restart .. => RestartResult
 
 /-- The observable result of a call when the authority sends a reply. -/
 public inductive Result (command : Command) where
@@ -116,6 +117,18 @@ public abbrev ServiceReply : Command → Type
   | .jobPage .. => JobResult
   | .run .. => Option RunDetail
   | .trigger .. => TriggerResult
+  | .restart .. => RestartResult
+
+/-- A restart can acknowledge only a durable, distinct invocation. -/
+public def checkedRestart (project name token : String) (request : Restart)
+    (answer : RestartResult) : Result (.restart project name token request) :=
+  match answer with
+  | .registered run epoch replayed =>
+    if !token.trimAscii.isEmpty && request.valid && request.runId < run && run < UInt64.size &&
+        !epoch.trimAscii.isEmpty && epoch != request.epoch then
+      .observed (.registered run epoch replayed)
+    else .unavailable
+  | other => .observed other
 
 /-- Interpret one service response at the original decoded command. -/
 public def checkReply (enabled : Bool) : (request : Command) → ServiceReply request → Result request
@@ -135,6 +148,7 @@ public def checkReply (enabled : Bool) : (request : Command) → ServiceReply re
     if h : jobPageMatches p n job cursor limit raw then .observed ⟨raw, h⟩ else .unavailable
   | .run p n epoch id, detail => checkedRun enabled p n epoch id detail
   | .trigger project name force identity, answer => checkedTrigger project name force identity answer
+  | .restart p n token r, answer => checkedRestart p n token r answer
 
 /-- Select the service action with the complete decoded command. -/
 public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
@@ -149,6 +163,9 @@ public def invoke (service : Service) : (c : Command) → IO (ServiceReply c)
   | .jobPage p n job cursor limit => service.jobPage p n job cursor limit
   | .run p n epoch id => service.run p n epoch id
   | .trigger p n f k => service.trigger p n f k
+  | .restart p n token r => match service.restart with
+    | none => pure .conflict
+    | some submit => submit p n token r
 
 /-- Check the service result before delivery. A reporting failure after a
 service exception leaves the response unavailable. -/

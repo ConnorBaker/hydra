@@ -42,7 +42,29 @@ private def hasJsonBody (request : Request Body.Stream) : Bool :=
     let mediaType := (value.value.splitOn ";").headD ""
     mediaType.trimAscii.toString.toLower == "application/json"
 
-private def trigger (service : Jobset.Service) (project name : String)
+private def restart (service : Jobset.Service) (project name : String) (identity : Option String)
+    (payload : Json) : ContextAsync (Response Body.Full) := do
+  let some token := identity
+    | errorResponse .badRequest "a restart requires triggerId" (code := some "trigger_id_required")
+  let .ok parent := fromJson? (α := Jobset.Restart) payload
+    | errorResponse .badRequest "expected a parent epoch and runId" (code := some "invalid_run")
+  unless parent.valid do
+    return ← errorResponse .badRequest "invalid restart parent" (code := some "invalid_run")
+  let .observed answer ← dispatch service (.restart project name token parent)
+    | unavailable
+  match answer with
+  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
+  | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
+  | .conflict =>
+    errorResponse .conflict "restart conflicts with the retained request or available placements"
+      (code := some "trigger_conflict")
+  | .exhausted =>
+    errorResponse .serviceUnavailable "run identity allocation is exhausted" (code := some "run_identity_exhausted")
+  | .registered runId epoch replayed =>
+    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+      ("epoch", toJson epoch), ("durable", toJson true), ("replayed", toJson replayed)])
+
+private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
     (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
   unless hasJsonBody request do
     return ← errorResponse .unsupportedMediaType "expected an application/json body"
@@ -59,6 +81,9 @@ private def trigger (service : Jobset.Service) (project name : String)
     | .ok _ => .error ()
   let .ok identity := identity
     | errorResponse .badRequest "expected a nonblank triggerId string" (code := some "invalid_trigger_id")
+  if linked then return ← restart service project name identity payload
+  if (payload.getObjVal? "epoch").isOk || (payload.getObjVal? "runId").isOk then
+    return ← errorResponse .badRequest "use the restart route for a parent run" (code := some "invalid_run")
   let .observed answer ← dispatch service (.trigger project name force identity)
     | unavailable
   match answer with
@@ -185,7 +210,10 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", project, name], .get =>
     let .observed answer ← dispatch service (.read project name) | unavailable
     match answer with
-    | some jobset => jsonResponse .ok (Json.mkObj [("jobset", withLogFlag jobset.2 (toJson jobset.1.val))])
+    | some jobset =>
+      let detail := withLogFlag jobset.2 (toJson jobset.1.val)
+      let detail := if service.restart.isSome then detail.setObjVal! "restartEnabled" (toJson true) else detail
+      jsonResponse .ok (Json.mkObj [("jobset", detail)])
     | none => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
   | #["api", "v1", "jobsets", project, name, "runs"], .get =>
     let .observed answer ← dispatch service (.history project name) | unavailable
@@ -219,7 +247,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection, step], .get =>
     logRequest service p n epoch id selection (some step)
   | #["api", "v1", "jobsets", project, name, "trigger"], .post =>
-    trigger service project name request
+    trigger service project name false request
+  | #["api", "v1", "jobsets", project, name, "restart"], .post =>
+    trigger service project name true request
   | #["api", "v1", "catalog", "page", _, "first"], _
   | #["api", "v1", "catalog", "page", _, _, _], _
   | #["api", "v1", "operations"], _ | #["api", "v1", "steps"], _
@@ -235,6 +265,7 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _], _
   | #["api", "v1", "jobsets", _, _, "runs", "page", _, _, _, _], _ =>
     errorResponse .methodNotAllowed "expected GET" (some "GET")
+  | #["api", "v1", "jobsets", _, _, "restart"], _
   | #["api", "v1", "jobsets", _, _, "trigger"], _ =>
     errorResponse .methodNotAllowed "expected POST" (some "POST")
   | _, _ => errorResponse .notFound "unknown route"

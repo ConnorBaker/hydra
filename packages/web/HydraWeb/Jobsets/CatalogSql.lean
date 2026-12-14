@@ -17,7 +17,7 @@ public def parseRun (scope : Scope) (encoded : String) : IO (DurableReceipt × B
   let some entry ← Controller.JobsetRunRegistrySql.parseLatest encoded
     | throw (IO.userError "missing catalog registration")
   let run ← readReceipt scope entry
-  unless entry.2.request == (Lean.toJson run.force).compress.toUTF8 do
+  unless entry.2.request == run.request do
     throw (IO.userError "unexpected catalog submission")
   return (run, entry.2.binding)
 

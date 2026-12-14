@@ -7,6 +7,12 @@
     <a [% HTML.attributes(href => gatewayJobsetUrl) %]>[% HTML.escape(name) %]</a>
   </div>
   <div class="gateway-results">
+    [% IF gatewayRestart %]
+      <div class="alert alert-success">
+        Restart of <a [% HTML.attributes(href => gatewayRestart.url) %]>run [% HTML.escape(gatewayRestart.id) %]</a>
+        [% IF gatewayRestart.replayed %]already [% END %]registered as run [% HTML.escape(run.id) %].
+      </div>
+    [% END %]
     <p><a [% HTML.attributes(href => gatewayHistoryUrl) %]>Evaluation history</a></p>
     [% INCLUDE "jobset-gateway-results.tt" showSource=1 %]
     [% IF gatewaySelections.size %]

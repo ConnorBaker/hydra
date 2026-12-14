@@ -13,7 +13,7 @@ import sys
 
 
 def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, nix_store, bash, system, directory,
-            native=False, *, competition=None, alternate=None):
+            native=False, *, competition=None, alternate=None, restart=False):
     common = runpy.run_path(helpers)
     stop, wait_for, request = common["stop"], common["wait_for"], common["request"]
     work = Path(directory).resolve(strict=True)
@@ -78,6 +78,9 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
     inputs = {"source": str(source), "evaluationArgs": ["--impure", "--workers", "1", "--no-instantiate"]}
     journal, ledger, registrations = work / "journal.sqlite", work / "ledger.sqlite", work / "registrations.sqlite"
     shared = {"pool": "queue", "resourceLimits": [{"name": "eval", "maximum": 1}, {"name": "build", "maximum": 1}]}
+    if restart:
+        shared["resourceLimits"][0]["maximum"] = 2
+
     def evaluator_settings(database, protected):
         profile = inputs | {"key": "jobs"}
         if alternate:
@@ -116,6 +119,15 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                             "profile": "builder", "targetStore": store, "demand": [{"name": "build", "units": 1}]}]}]},
         "realizationWorkers": [{"host": "127.0.0.1", "port": builder, "claimant": "19"}],
     }
+    if restart:
+        # Materialization fixes its selection policy before the first report.
+        # Provision the spare authority now but keep its journal offline.
+        fresh = evaluator_settings(work / "successor.sqlite", True)
+        successor = fresh["prelaunchAuthority"]
+        assert successor != authority
+        queue["evaluators"].append(queue["evaluators"][0] | {"authority": successor})
+        rules = queue["materialization"]["selections"]
+        rules.append(rules[0] | {"authority": successor})
     if competition:
         backup = evaluator_settings(work / "backup.sqlite", True)
         if alternate:
@@ -263,19 +275,22 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         def registrations_snapshot():
             return rows(registrations, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
 
-        def trigger(port, *, force=False):
+        def exchange(port, path, data, expected):
             # A failed first response may still have committed the run. Never
             # retry here, since a successful replay could hide that failure.
-            data = json.dumps({"triggerId": "browser-token", "force": force})
             with closing(HTTPConnection("127.0.0.1", port, timeout=4)) as client:
-                client.request("POST", "/api/v1/jobsets/demo/native/trigger", data, {"Content-Type": "application/json"})
+                client.request("POST" if data is not None else "GET", "/api/v1/jobsets/demo/native/" + path,
+                               json.dumps(data) if data is not None else None, {"Content-Type": "application/json"})
                 response = client.getresponse()
                 body = response.read()
-            if response.status != (409 if force else 202):
+            if response.status != expected:
                 label = "gateway" if port == web else "replacement"
                 log = (work / f"{label}.log").read_text()[-1500:]
                 raise AssertionError((label, data, response.status, body, registrations_snapshot(), log))
             return json.loads(body)
+
+        def trigger(port, *, force=False):
+            return exchange(port, "trigger", {"triggerId": "browser-token", "force": force}, 409 if force else 202)
 
         stack.callback(cleanup)
         assert not registrations_snapshot()
@@ -297,7 +312,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         scheduled["evaluationPlacement"]["operation"] = "999"
         scheduled["resultWorkers"] = [queue["realizationWorkers"][0] | {"timeoutMs": 1000}]
         scheduled["readActivities"] = True
-        start(gateway, config, replacement, "replacement")
+        frontend = start(gateway, config, replacement, "replacement")
         assert registrations_snapshot() == retained
         assert trigger(replacement) == replay
         assert registrations_snapshot() == retained
@@ -335,8 +350,9 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         wait_for(succeeded, "charged worker completed the early output")
         assert output.read_text() == "realized"
         assert rows(journal, state) == [("1", 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
-        def check_result(run, observed, *, trace=False):
-            assert run["id"] == 1, run
+
+        def check_result(run, observed, *, trace=False, invocation=1):
+            assert run["id"] == invocation, run
             (result,) = run["builds"]
             assert result["status"] == "succeeded" and result["selection"] == selection, result
             assert result["derivationPath"] == drv and result["reportedPath"] == str(output), result
@@ -356,6 +372,150 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         pending = latest()
         assert pending["status"] == "pending" and pending["evaluation"]["status"] == "pending", pending
         check_result(pending, True, trace=True)
+
+        def restart_after_loss():
+            """Keep the admitted prefix and charge while a separate invocation rebuilds the same output."""
+            def snapshot():
+                return {table: set(rows(db, f"SELECT * FROM hydra_{table}")) for db, tables in (
+                    (registrations, ["jobset_runs", "realization_intents"]),
+                    (ledger, ["resource_reserved_requests", "resource_reserved_grants", "resource_reserved_charges",
+                              "resource_worker_launches", "queue_report_rows", "queue_report_cursor"]),
+                ) for table in tables}
+
+            original = snapshot()
+            epoch = request(replacement)["jobset"]["epoch"]
+            assert epoch == launch["producer"]["historyEpoch"]
+            command = {"triggerId": "retry", "force": False, "epoch": epoch, "runId": 1}
+            # Changing the placement operation alone still targets the old journal.
+            assert exchange(replacement, "restart", command, 409)["code"] == "trigger_conflict"
+            stop(frontend)
+            stop(agent)
+            listener.kill()
+            listener.wait(timeout=10)
+            # The blocked Iets reader can outlive its listener. Give the
+            # successor a separate pipe even though its profile is identical.
+            wait_for(lambda: release(tail), "orphaned Iets sibling released")
+            tail.unlink()
+            os.mkfifo(tail)
+            journal.unlink()
+            for suffix in ("-wal", "-shm", "-journal"):
+                Path(str(journal) + suffix).unlink(missing_ok=True)
+            subprocess.run([nix_store, "--store", store, "--delete", output], env=env, check=True, timeout=15)
+            (work / "build.ready").unlink()
+            assert not output.exists()
+
+            new_journal = Path(fresh["journal"])
+            serve(fresh, "successor")
+            assert not rows(new_journal, "SELECT * FROM hydra_eval_attempts")
+            remote = config["remote"]
+            remote["retainedEvaluators"] = [route]
+            remote["evaluator"]["authority"] = successor
+            start(worker, worker_settings, builder, "cold-worker")
+
+            def conflict(body, path="restart"):
+                assert exchange(web, path, body, 409)["code"] == "trigger_conflict"
+
+            def prior():
+                run = exchange(web, f"runs/{epoch}/1", None, 200)["run"]
+                assert run["id"] == 1 and run["source"] == str(source), run
+                assert run["evaluation"]["status"] == "pending", run
+                assert "wrong evaluator authority" in run["evaluation"]["message"], run
+                check_result(run, False)
+                return run
+
+            changed = config["jobsets"][0] | {"selections": [selection | {"name": ["tail"]}]}
+            other = start(gateway, config | {"jobsets": [changed]}, web, "changed")
+            conflict(command)
+            stop(other)
+            cold = start(gateway, config, web, "cold")
+            previous = prior()
+            assert trigger(web) == replay
+            conflict(command | {"epoch": "20" if epoch != "20" else "21"})
+            conflict(command | {"runId": 2})
+            conflict(command | {"triggerId": "browser-token"})
+            assert snapshot() == original
+            response = exchange(web, "restart", command, 202)
+            assert response == created | {"runId": 2, "epoch": response["epoch"]}
+            stop(cold)
+            start(gateway, config, web, "reopened")
+            assert exchange(web, "restart", command, 202) == response | {"replayed": True}
+            conflict(command | {"force": True})
+            conflict(command | {"epoch": response["epoch"], "runId": 2})
+            conflict({"triggerId": "retry", "force": False}, "trigger")
+            assert request(web)["jobset"]["latest"]["id"] == 2
+            first_row, second_row = sorted(registrations_snapshot())
+            assert [first_row] == retained and second_row[:3] == (2, scope, b"retry")
+            assert json.loads(second_row[3]) == {"epoch": epoch, "runId": 1, "force": False}
+            fresh_launch = json.loads(second_row[4])
+            for key in ("source", "arguments", "selections"):
+                assert fresh_launch[key] == launch[key]
+            fresh_producer = fresh_launch["producer"]
+            assert response["epoch"] == fresh_producer["historyEpoch"] != epoch
+            assert fresh_producer["authority"] == successor
+            assert fresh_producer["journalSource"] == launch["producer"]["journalSource"]
+            assert fresh_producer["operation"] != launch["producer"]["operation"]
+            assert not rows(new_journal, "SELECT * FROM hydra_eval_attempts")
+            once("reconcile")
+            assert rows(ledger, claims) == [("17", 1), ("29", 0), ("999", 1)]
+
+            def advance():
+                # The old authority still fails on each sweep.
+                result = subprocess.run([scheduler, "execute-evaluations", schedule, "--once"],
+                                        capture_output=True, text=True, timeout=15, env=env)
+                assert result.returncode > 0 and "wrong evaluator authority" in result.stderr, result
+                assert "held evaluation 1:0:17:" in result.stderr and "evaluation reports 1:0:17:" in result.stderr
+
+            advance()
+            wait_for(lambda: release(tail), "successor Iets sibling released")
+            sealed = "SELECT invocation,number,source,next_ordinal,outcome FROM hydra_eval_attempts"
+            binding = b"\0hydra.jobset-operation.v1" + bytes(fresh_producer["operation"] + fresh_producer["journalSource"])
+            wait_for(lambda: rows(new_journal, sealed) == [("2", "0", binding, "2", b'"completed"')], "successor sealed")
+            advance()
+            cursor = "SELECT next_ordinal,report_count FROM hydra_queue_report_cursor WHERE request_id='2'"
+            if rows(ledger, cursor) != [("2", "2")]:
+                advance()
+            assert rows(ledger, cursor) == [("2", "2")]
+            once("reconcile")
+            once("execute-realizations")
+            wait_for((work / "build.ready").exists, "successor Nix build")
+            wait_for(lambda: release(build), "successor Nix builder released")
+
+            def done():
+                once("execute-realizations")
+                run = request(web)["jobset"]["latest"]
+                return run if run["status"] == "succeeded" else None
+
+            result = wait_for(done, "successor evaluation and build accounted")
+            assert result["id"] == 2 and result["source"] == str(source)
+            assert result["evaluation"]["status"] == "succeeded" and output.read_text() == "realized"
+            check_result(result, True, trace=True, invocation=2)
+            assert exchange(web, f"runs/{response['epoch']}/2", None, 200)["run"] == result
+            assert prior() == previous
+            final = snapshot()
+            assert all(original[key] <= final[key] for key in original)
+            assert rows(ledger, claims) == [("17", 1), ("29", 0), ("29", 0), ("999", 0)]
+            assert len(final["resource_worker_launches"]) == 2
+            intents = "SELECT request_id,evidence FROM hydra_realization_intents ORDER BY invocation"
+            first, second = rows(registrations, intents)
+            citation = json.loads(second[1])["headlessReport"]
+            assert citation["authority"] == successor and citation["binding"] == binding.hex()
+            assert (citation["invocation"], citation["operation"], citation["assignment"]) == ("2", "999", "0")
+            assert final["resource_reserved_charges"] == {
+                ("1", "0", "17", b"eval", 1), ("2", "0", "999", b"eval", 1),
+                (str(2**63 + first[0]), "0", "29", b"build", 1), (str(2**63 + second[0]), "0", "29", b"build", 1),
+            }
+            assert trigger(web) == replay
+            assert exchange(web, "restart", command, 202) == response | {"replayed": True}
+            once("reconcile")
+            advance()
+            once("execute-realizations")
+            assert snapshot() == final
+            assert rows(new_journal, sealed) == [("2", "0", binding, "2", b'"completed"')]
+            assert request(web)["jobset"]["latest"] == result
+
+        if restart:
+            return restart_after_loss()
+
         wait_for(lambda: release(tail), "Iets sibling released")
         wait_for(lambda: rows(journal, state) == [("2", 0)], "sealed Iets journal")
         # Change only the listener behind the gateway's existing address.
@@ -467,4 +627,7 @@ if __name__ == "__main__":
     native = Path(sys.argv[-1]) / "native"
     native.mkdir()
     fixture(*sys.argv[1:-1], native, native=True)
+    recovery = Path(sys.argv[-1]) / "restart"
+    recovery.mkdir()
+    fixture(*sys.argv[1:-1], recovery, restart=True)
     fixture(*sys.argv[1:])

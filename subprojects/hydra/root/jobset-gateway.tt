@@ -29,6 +29,14 @@
       [% IF run %]
         [% IF gatewayRunUrl %]<a class="float-right" [% HTML.attributes(href => gatewayRunUrl) %]>View run</a>[% END %]
         <h3>Run [% HTML.escape(run.id) %]</h3>
+        [% IF gatewayRestartId %]
+          <form method="post" class="mb-3" [% HTML.attributes(action => gatewayJobsetUrl) %]>
+            <input type="hidden" name="restart" [% HTML.attributes(value => gatewayJobset.epoch _ '-' _ run.id) %]>
+            <input type="hidden" name="restartId" [% HTML.attributes(value => gatewayRestartId) %]>
+            <button type="submit" class="btn btn-outline-secondary">Request restart as a new run</button>
+            <small class="form-text text-muted">Hydra evaluates the source again and leaves this run intact.</small>
+          </form>
+        [% END %]
         [% INCLUDE "jobset-gateway-results.tt" %]
       [% ELSE %]
         <p>No run is available for this jobset.</p>

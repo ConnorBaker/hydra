@@ -53,6 +53,8 @@ tag := "check-browser-replay"
 
 The callback check covers one process and establishes no scheduling progress.
 
+`NamedQueueGateway.py` sends HTTP restart requests after deleting the open parent journal. It checks the prior report and hold, rejects stale and conflicting requests and admits a fresh evaluation on a preconfigured alternate journal. The selected artifact is built anew. Exact retry after gateway replacement returns the original child. The Perl restart test checks form submission and redirects against a scripted gateway.
+
 ## Follow a form through the local launcher
 
 :::table +header
