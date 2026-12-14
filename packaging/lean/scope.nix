@@ -30,14 +30,15 @@ let
       lean_lib = [ (removeAttrs target [ "srcDir" ]) ];
     };
   }) (builtins.filter (lib: lib.srcDir == "nixos-tests") workspace.root.lean_lib);
-  libraries = builtins.filter (pkg: lib.hasPrefix "packages/" pkg.path) workspace.packages ++ support;
+  libraries = workspace.libraries ++ support;
   owns =
     pkg: file:
     lib.hasPrefix "${pkg.path}/" file
     && lib.any (
       target: graph.${file}.module == target.name || lib.hasPrefix "${target.name}." graph.${file}.module
     ) pkg.config.lean_lib;
-  owner = file: lib.findFirst (pkg: owns pkg file) null libraries;
+  # Share lookups across applications while keeping unrelated package configs lazy.
+  owners = lib.mapAttrs (file: _: lib.findFirst (pkg: owns pkg file) null libraries) graph;
   # Choose one version of every library for a process, including diamond
   # dependencies. Two programs with identical slices reuse Nix outputs.
   plan =
@@ -45,8 +46,8 @@ let
     let
       selected = workspace.selectImports graph roots;
       providers = external selected.external;
-      owned = lib.groupBy (file: (owner file).name) (
-        builtins.filter (file: owner file != null) selected.files
+      owned = lib.groupBy (file: owners.${file}.name) (
+        builtins.filter (file: owners.${file} != null) selected.files
       );
       selectedLibraries = builtins.filter (pkg: owned ? ${pkg.name}) libraries;
       libs = lib.listToAttrs (
@@ -60,7 +61,7 @@ let
             lib.concatMap (
               file:
               let
-                dep = owner file;
+                dep = owners.${file};
               in
               lib.optional (dep != null && dep.name != pkg.name) dep.name
             ) (lib.concatMap (file: graph.${file}.local) sources)
@@ -107,7 +108,7 @@ let
               };
             };
         in
-        recipe pkg target (builtins.filter (file: owner file == null) selected.files);
+        recipe pkg target (builtins.filter (file: owners.${file} == null) selected.files);
     };
   targetFile = target: "${target.srcDir}/${lib.replaceStrings [ "." ] [ "/" ] target.root}.lean";
   select = roots: removeAttrs (plan roots) [ "program" ];

@@ -11,7 +11,7 @@ let
   root = ../../.;
   # Blueprint reads the imported modules again to publish their source pages.
   imports = workspace.selectImports workspace.graph [ "HydraDocsMain.lean" ];
-  libraries = builtins.filter (pkg: lib.hasPrefix "packages/" pkg.path) workspace.packages;
+  inherit (workspace) libraries;
   # Lake needs the declared package graph to resolve imports, even when
   # the manual reads only some of a library's modules.
   source = lib.fileset.toSource {
@@ -53,7 +53,7 @@ let
     config = builtins.removeAttrs lake [ "lean_exe" ] // {
       defaultTargets = [ "HydraDocs" ];
       lean_lib = builtins.filter (target: target.name == "HydraDocs") lake.lean_lib;
-      require = builtins.filter (dep: !(dep ? path) || lib.hasPrefix "packages/" dep.path) lake.require;
+      require = workspace.libraryRequirements;
     };
   };
   compiler = {

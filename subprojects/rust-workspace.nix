@@ -61,6 +61,8 @@ let
     ];
   };
 
+  nativeTools = needsProto: [ pkg-config ] ++ lib.optional needsProto protobuf;
+
   commonArgs = {
     inherit src;
     pname = "hydra-rust-workspace";
@@ -68,10 +70,7 @@ let
     strictDeps = true;
     __structuredAttrs = true;
 
-    nativeBuildInputs = [
-      pkg-config
-      protobuf
-    ];
+    nativeBuildInputs = nativeTools true;
 
     buildInputs = [
       rust-jemalloc-sys
@@ -144,7 +143,7 @@ let
       ++ lib.optionals testRoot (paths (section.dev-dependencies or { }))
     ) ([ manifest ] ++ builtins.attrValues (manifest.target or { }));
 
-  componentSource =
+  componentArgs =
     {
       crate,
       testRoot ? false,
@@ -161,36 +160,38 @@ let
           operator = localDeps;
         }
       );
+      needsProto = lib.elem ./crates/proto members;
     in
-    lib.fileset.toSource {
-      root = ../.;
-      fileset = lib.fileset.unions (
-        [
-          ../Cargo.toml
-          ../Cargo.lock
-          config
-          queries
-        ]
-        ++ lib.optional (lib.elem ./crates/proto members) schemas
-        ++ lib.optional (lib.elem ./crates/test-utils members) ./hydra/sql/hydra.sql
-        ++ lib.concatMap (dir: [
-          (dir + "/Cargo.toml")
-          (sources (dir + "/src"))
-          (lib.fileset.maybeMissing (dir + "/build.rs"))
-          (lib.fileset.maybeMissing (dir + "/sqlx.toml"))
-        ]) members
-      );
+    {
+      nativeBuildInputs = nativeTools needsProto;
+      src = lib.fileset.toSource {
+        root = ../.;
+        fileset = lib.fileset.unions (
+          [
+            ../Cargo.toml
+            ../Cargo.lock
+            config
+            queries
+          ]
+          ++ lib.optional needsProto schemas
+          ++ lib.optional (lib.elem ./crates/test-utils members) ./hydra/sql/hydra.sql
+          ++ lib.concatMap (dir: [
+            (dir + "/Cargo.toml")
+            (sources (dir + "/src"))
+            (lib.fileset.maybeMissing (dir + "/build.rs"))
+            (lib.fileset.maybeMissing (dir + "/sqlx.toml"))
+          ]) members
+        );
+      };
+      postPatch = ''
+        cp -r --update=none ${dummySrc}/subprojects .
+      '';
     };
 
   # Cargo still needs targets for every manifest in the workspace. Reuse
   # Crane's dependency skeleton for members outside the selected target's closure.
   dummySrc = craneLib.mkDummySrc commonArgs;
-  componentArgs = args: {
-    src = componentSource args;
-    postPatch = ''
-      cp -r --update=none ${dummySrc}/subprojects .
-    '';
-  };
+
   buildHydraBinary =
     { crate, meta }:
     let

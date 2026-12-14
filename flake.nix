@@ -632,9 +632,7 @@
           lean = pkgs.mkShell {
             # Plain Lake builds do not add library roots to Lean's source
             # search path. Blueprint resolves declarations at elaboration.
-            LEAN_SRC_PATH = pkgs.lib.concatMapStringsSep ":" (pkg: pkg.path) (
-              builtins.filter (pkg: pkgs.lib.hasPrefix "packages/" pkg.path) workspace.packages
-            );
+            LEAN_SRC_PATH = pkgs.lib.concatMapStringsSep ":" (pkg: pkg.path) workspace.libraries;
             HYDRA_GRAPH_ASSETS = import ./docs/manual/graph-assets.nix { inherit pkgs; };
             packages = [
               leanToolchain

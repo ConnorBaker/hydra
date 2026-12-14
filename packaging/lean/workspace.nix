@@ -129,6 +129,8 @@ assert lib.assertMsg (
     externalImports
     selectImports
     ;
+  libraries = builtins.filter library packages;
+  libraryRequirements = builtins.filter (dep: !(dep ? path) || library dep) root.require;
   graph = builtins.fromJSON (builtins.readFile ../lean-imports.json);
   programs = builtins.attrValues services;
 }

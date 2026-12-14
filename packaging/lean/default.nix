@@ -39,7 +39,7 @@ let
         files = builtins.filter (lib.hasPrefix "${pkg.path}/") (builtins.attrNames graph);
       in
       lib.nameValuePair pkg.name (scope.select files).libraries.${pkg.name}
-    ) (builtins.filter (pkg: lib.hasPrefix "packages/" pkg.path) workspace.packages)
+    ) workspace.libraries
   );
   programs = lib.mapAttrs (_: scope.program) workspace.services;
   fromDirectory =

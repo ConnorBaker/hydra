@@ -11,9 +11,9 @@ let
   # Only library packages contribute client modules. Lake sees the selected
   # targets together in one projected project, each at its own source root.
   libraries = lib.listToAttrs (
-    map (p: lib.nameValuePair p.path (map (target: target // { srcDir = p.path; }) p.config.lean_lib)) (
-      lib.filter (p: lib.hasPrefix "packages/" p.path) workspace.packages
-    )
+    map (
+      p: lib.nameValuePair p.path (map (target: target // { srcDir = p.path; }) p.config.lean_lib)
+    ) workspace.libraries
   );
   owner = file: lib.concatStringsSep "/" (lib.take 2 (lib.splitString "/" file));
   library = lib.filterAttrs (file: _: builtins.hasAttr (owner file) libraries) workspace.graph;
