@@ -128,6 +128,23 @@ def check_scheduler(root, remote, queue):
     scheduler_routes(queue, "realizationWorkers")
 
 
+def check_evaluator_authorities(remote, queue):
+    # Both services validate all configured routes, including those outside current placements.
+    routes = scheduler_routes(queue, "evaluators") if queue is not None else []
+    if isinstance(remote, dict):
+        if remote.get("evaluator") is not None:
+            routes.append(remote["evaluator"])
+        retained = remote.get("retainedEvaluators", [])
+        if not isinstance(retained, list):
+            raise DeploymentError("remote.retainedEvaluators requires an array")
+        routes.extend(retained)
+    for route in routes:
+        authority = object_value(route, "evaluator route").get("authority")
+        # Match Lean's trimAscii without changing the identity used for routing.
+        if not isinstance(authority, str) or not authority.strip(" \t\r\n"):
+            raise DeploymentError("each evaluator route requires a nonblank authority")
+
+
 def evaluation_routes(remote, queue):
     named = remote["namedQueue"]
     primary = object_value(remote.get("evaluator"), "gateway remote.evaluator")
@@ -136,10 +153,7 @@ def evaluation_routes(remote, queue):
         placements = named["evaluationPlacements"]
         if "evaluationPlacement" in named or not isinstance(placements, list) or not placements:
             raise DeploymentError("configure only a nonempty namedQueue.evaluationPlacements array")
-        retained = remote.get("retainedEvaluators", [])
-        if not isinstance(retained, list):
-            raise DeploymentError("remote.retainedEvaluators requires an array")
-        routes = [primary] + [object_value(item, "retained evaluator") for item in retained]
+        routes = [primary] + remote.get("retainedEvaluators", [])
     else:
         placement = object_value(named.get("evaluationPlacement"), "namedQueue.evaluationPlacement")
         placements = [placement | {"authority": primary.get("authority")}]
@@ -479,6 +493,7 @@ def run(deployment, web, evaluator, worker, probe, scheduler, highs):
             remote["namedQueue"]["schedulerRoster"] = {field: queue[field] for field in fields}
             copies["scheduler"] = queue
             copies["gateway"] = gateway_config
+    check_evaluator_authorities(configured, queue)
     producers = bundled_evaluators(root, config, remote, queue)
     ports.extend(number for _, number in producers)
     workers = bundled_workers(root, config, remote, queue, copies)

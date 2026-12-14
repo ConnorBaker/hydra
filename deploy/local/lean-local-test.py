@@ -134,11 +134,19 @@ def check(root):
     for wrong in (dict(claimant="7"), dict(enablePrelaunch=False), dict(port=50110)):
         reject(evaluators=[routes[0], routes[1] | wrong])
 
-    # Agreement on a malformed reserved authority cannot authorize a single route.
-    invalid = dict(authority="hydra-journal-v1:bad")
+    # Matching gateway and scheduler labels can still be invalid authorities.
     single = dict(**capacity, ledger="ledger", evaluationPlacement=dict(claimant="7"))
-    reject(settings=local | dict(scheduler="queue"), evaluators=[routes[0] | invalid],
-           gateway=dict(registry=registry, namedQueue=single, evaluator=primary | invalid))
+    for authority, prelaunch in [("hydra-journal-v1:bad", True), (" \t\r\n", False)]:
+        endpoint = primary | dict(authority=authority)
+        route = endpoint | dict(claimant="7", enablePrelaunch=prelaunch)
+        reject(settings=local | dict(scheduler="queue"), evaluators=[route],
+               gateway=dict(registry=registry, namedQueue=single, evaluator=endpoint))
+    reject(evaluators=routes + [routes[0] | dict(authority=" ")])
+    reject(settings=local, gateway=dict(retainedEvaluators=[primary | dict(authority="\t")]))
+    # Lean's trimAscii leaves other whitespace intact, including vertical tab.
+    legacy = primary | dict(authority="\v")
+    start(local | dict(scheduler="queue"), evaluators=[legacy | dict(claimant="7")],
+          gateway=dict(registry=registry, namedQueue=single, evaluator=legacy))
 
     # The file order differs from the offers. Each waits on its own endpoint.
     expected = [
