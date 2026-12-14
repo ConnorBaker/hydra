@@ -1,4 +1,4 @@
-import HydraEvaluation.Usage
+import HydraEvaluationLinux.Usage
 
 open Hydra.Evaluator.Usage
 

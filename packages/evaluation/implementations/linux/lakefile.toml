@@ -1,0 +1,21 @@
+defaultTargets = [ "HydraEvaluationLinux" ]
+name           = "hydra-lib-evaluation-linux"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../runtime"
+
+[[require]]
+name = "hydra-lib-metering"
+path = "../../../metering/core"
+
+[[require]]
+name = "hydra-lib-metering-linux"
+path = "../../../metering/implementations/linux"
+
+[[lean_lib]]
+globs = [ "HydraEvaluationLinux.+" ]
+name  = "HydraEvaluationLinux"

@@ -4,6 +4,7 @@ import HydraAdmission.RemoteEvaluationWork
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Profiles
+import HydraEvaluation.Usage
 import HydraForecast.HeldLoad
 import HydraForecast.PhaseTelemetry
 import HydraForecast.RecordingForecast
@@ -14,8 +15,8 @@ open Lean
 
 run_meta do
   let loaded := (← getEnv).header.moduleNames
-  let adapters := [`HydraEvaluation.ManagedIets, `HydraEvaluation.ManagedIets.Telemetry,
-    `HydraNixExecution.NixExecutionBoundary]
-  let found := loaded.filter fun name => name.getRoot == `HydraMeteringLinux || adapters.contains name
+  let found := loaded.filter fun name =>
+    name.getRoot == `HydraMeteringLinux || name.getRoot == `HydraEvaluationLinux ||
+      name == `HydraNixExecution.NixExecutionBoundary
   unless found.isEmpty do
     throwError "Portable modules imported platform adapters: {found}"

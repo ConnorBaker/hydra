@@ -40,10 +40,10 @@ import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Group
 import HydraQueueLaws.Planning.WorkerLocality.Trace
 import HydraElasticity.WarmPool.Command
-import HydraEvaluation.ManagedIets
+import HydraEvaluationLinux.ManagedIets
 import HydraEvaluation.ManagedIets.Descriptor
-import HydraEvaluation.ManagedIets.Detached
-import HydraEvaluation.ManagedIets.Telemetry
+import HydraEvaluationLinux.ManagedIets.Detached
+import HydraEvaluationLinux.ManagedIets.Telemetry
 import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Usage.Execution
 import HydraFoundation.Injective

@@ -181,6 +181,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraStore.VerifiedTransfer",
     )
     evaluator_server = (
+        "hydra-lib-evaluation-linux",
         "HydraEvaluationRpc.Grpc",
         "HydraEvaluationRpc.Grpc.Start",
         "HydraEvaluation.Capture",
@@ -253,7 +254,9 @@ def check_component_imports(graph, roots, libraries):
         "HydraNotifications.Notifications.BuildDecisions": (
             "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),
-        "HydraCompletion.PromotionRoute.Store": sql,
+        "hydra-lib-completion-promotion": ("hydra-lib-completion", "hydra-lib-completion-laws", *sql),
+        "hydra-lib-completion-laws": ("hydra-lib-completion", *sql),
+        "hydra-lib-completion": ("hydra-lib-completion-laws",),
         "HydraForecast.RecordingForecast.Coverage": sql,
         "HydraForecast.HeldLoad": sql,
         "HydraStore.ArtifactTransfer": realization_adapters,
@@ -294,7 +297,10 @@ def check_component_imports(graph, roots, libraries):
         ),
         "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
         "HydraEvaluationShards.ParallelEvaluation": evaluator_server,
-        "hydra-lib-evaluation": ("hydra-lib-evaluation-postgres",),
+        "hydra-lib-evaluation-api": ("hydra-lib-evaluation-linux", "hydra-lib-metering-linux"),
+        "hydra-lib-evaluation": (
+            "hydra-lib-evaluation-postgres", "hydra-lib-evaluation-linux", "hydra-lib-metering-linux",
+        ),
         "hydra-lib-evaluation-shard-grpc": evaluator_server,
         "hydra-lib-evaluation-shards": (
             "hydra-lib-admission", "hydra-lib-evaluation-shard-grpc",

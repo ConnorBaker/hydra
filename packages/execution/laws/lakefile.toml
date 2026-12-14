@@ -24,12 +24,16 @@ name = "hydra-lib-authority"
 path = "../authority"
 
 [[require]]
-name = "hydra-lib-completion"
-path = "../../completion/storage"
-
-[[require]]
 name = "hydra-lib-completion-api"
 path = "../../completion/api"
+
+[[require]]
+name = "hydra-lib-completion-laws"
+path = "../../completion/laws"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "../../completion/promotion"
 
 [[require]]
 name = "hydra-lib-ingestion"

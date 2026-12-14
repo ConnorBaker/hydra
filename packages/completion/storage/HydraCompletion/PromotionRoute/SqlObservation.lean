@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.PromotionRoute.Store
+public import HydraCompletionPromotion.Route
 import HydraCompletionSql.Codec
 import Lean.Data.Json
 

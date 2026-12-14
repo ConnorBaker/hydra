@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.PromotionRoute.Store
+public import HydraCompletionPromotion.Route
 import HydraCompletion.PromotionRoute.SqlObservation
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec

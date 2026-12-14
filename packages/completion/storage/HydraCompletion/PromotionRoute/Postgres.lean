@@ -1,7 +1,7 @@
 module
 
 public import HydraSqlPostgres.Transaction
-public import HydraCompletion.PromotionRoute.Store
+public import HydraCompletionPromotion.Route
 import HydraCompletion.PromotionRoute.SqlObservation
 import HydraCompletionSql.Codec
 import Lean.Data.Json

@@ -3,7 +3,7 @@ import HydraCompletion.RecoverableRows
 import HydraCompletion.Postgres.RecoverableResolution
 import HydraCompletionApi.GrantRecovery.Assignment
 import HydraCompletion.PromotionRoute.SQLite
-import HydraCompletion.PromotionRoute.Spec
+import HydraCompletionLaws.PromotionRoute
 import HydraCompletion.ReservedPostgres
 import HydraCompletion.ReservedSQLite
 import HydraCompletion.ReservedSQLite.Retirement

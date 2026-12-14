@@ -14,6 +14,10 @@ name = "hydra-lib-evaluation"
 path = "../../packages/evaluation/runtime"
 
 [[require]]
+name = "hydra-lib-evaluation-linux"
+path = "../../packages/evaluation/implementations/linux"
+
+[[require]]
 name = "hydra-lib-evaluation-rpc"
 path = "../../packages/evaluation/grpc"
 

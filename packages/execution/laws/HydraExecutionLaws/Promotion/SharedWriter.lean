@@ -1,8 +1,8 @@
 module
 
-public import HydraCompletion.PromotionRefinement
+public import HydraCompletionLaws.PromotionRefinement
 public import Mathlib.Data.List.Perm.Basic
-import all HydraCompletion.Promotion
+import all HydraCompletionPromotion.Coordinator
 import all HydraAuthority.AuthorityHandoff
 
 /-!

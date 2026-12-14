@@ -34,10 +34,11 @@ public import HydraCompletionApi.Execution
 public import HydraCompletionApi.ManagedRetention
 public import HydraCompletion.Postgres
 public import HydraCompletion.Postgres.Promotion
-public import HydraCompletion.Promotion
+public import HydraCompletionPromotion.Coordinator
 public import HydraExecutionLaws.Promotion.PartitionFence
 public import HydraExecutionLaws.Promotion.SharedWriter
-public import HydraCompletion.PromotionRefinement
+public import HydraCompletionLaws.PromotionRefinement
+public import HydraCompletionLaws.PromotionRoute
 public import HydraCompletion.PromotionRoute.Postgres
 public import HydraCompletion.PromotionRoute.SQLite
 public import HydraCompletionApi.Reserved
@@ -221,8 +222,8 @@ public import HydraEvaluation.InputStaging
 public import HydraEvaluationApi.Journal
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.JournalAuthority.SQLite
-public import HydraEvaluation.ManagedIets
-public import HydraEvaluation.ManagedIets.Telemetry
+public import HydraEvaluationLinux.ManagedIets
+public import HydraEvaluationLinux.ManagedIets.Telemetry
 public import HydraEvaluation.NixEvalJobs
 public import HydraNix.Outputs
 public import HydraEvaluation.PhaseTelemetry
@@ -235,7 +236,7 @@ public import HydraIngestion.ReportStream
 public import HydraEvaluation.SQLiteJournal
 public import HydraEvaluation.IetsGeometry
 public import HydraEvaluationShards.ShardPlanner
-public import HydraEvaluation.Usage
+public import HydraEvaluationLinux.Usage
 public import HydraJobsetApi.ActivityObservation
 public import HydraEvaluationLaws.Protocol.AsyncEvaluationStart
 public import HydraSessions.AuthorityCall

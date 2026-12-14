@@ -1,7 +1,7 @@
 module
 
-public import HydraCompletion.Promotion
-import all HydraCompletion.Promotion
+public import HydraCompletionPromotion.Coordinator
+import all HydraCompletionPromotion.Coordinator
 
 /-!
 # Promotion when the old writer is unreachable

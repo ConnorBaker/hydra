@@ -1,7 +1,7 @@
 import HydraEvaluation.DerivationPublication.Repair.SQLite
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
-import HydraEvaluation.ManagedIets.Detached
+import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluation.SQLiteJournal
 import HydraEvaluation.JournalAuthority.SQLite
 import Grpc.Health

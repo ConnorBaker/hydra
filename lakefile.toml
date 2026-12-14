@@ -60,6 +60,14 @@ name = "hydra-lib-completion-api"
 path = "packages/completion/api"
 
 [[require]]
+name = "hydra-lib-completion-laws"
+path = "packages/completion/laws"
+
+[[require]]
+name = "hydra-lib-completion-promotion"
+path = "packages/completion/promotion"
+
+[[require]]
 name = "hydra-lib-completion-sql"
 path = "packages/completion/implementations/sql"
 
@@ -106,6 +114,10 @@ path = "packages/evaluation/api"
 [[require]]
 name = "hydra-lib-evaluation-laws"
 path = "packages/evaluation/laws"
+
+[[require]]
+name = "hydra-lib-evaluation-linux"
+path = "packages/evaluation/implementations/linux"
 
 [[require]]
 name = "hydra-lib-evaluation-postgres"

@@ -77,8 +77,8 @@ import HydraEvaluation.InputStaging
 import HydraEvaluationApi.Journal
 import HydraEvaluation.JournalAuthority
 import HydraEvaluation.JournalAuthority.SQLite
-import HydraEvaluation.ManagedIets
-import HydraEvaluation.ManagedIets.Detached
+import HydraEvaluationLinux.ManagedIets
+import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluation.NixEvalJobs
 import HydraEvaluationPostgres.Journal
 import HydraEvaluation.Prelaunch
@@ -90,7 +90,7 @@ import HydraEvaluation.Remote
 import HydraEvaluationLaws.Remote.Poll
 import HydraEvaluation.SQLiteJournal
 import HydraEvaluationShards.ShardPlanner
-import HydraEvaluation.Usage
+import HydraEvaluationLinux.Usage
 import HydraEvaluation.Usage.Execution
 import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraStore.ArtifactTransfer

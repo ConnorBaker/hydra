@@ -1,6 +1,6 @@
 module
 
-public import HydraCompletion.Promotion
+public import HydraCompletionPromotion.Coordinator
 import HydraCompletionSql.Codec
 
 /-!

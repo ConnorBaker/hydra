@@ -1,6 +1,6 @@
 module
 
-public import HydraEvaluation.ManagedIets
+public import HydraEvaluationLinux.ManagedIets
 public import HydraEvaluation.Profiles
 public import HydraEvaluation.JournalAuthority
 public import HydraEvaluation.DerivationPublication

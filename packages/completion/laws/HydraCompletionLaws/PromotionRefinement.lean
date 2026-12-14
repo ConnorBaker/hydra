@@ -1,8 +1,8 @@
 module
 
-public import HydraCompletion.Promotion
+public import HydraCompletionPromotion.Coordinator
 public import HydraAuthority.AuthorityHandoff
-import all HydraCompletion.Promotion
+import all HydraCompletionPromotion.Coordinator
 import all HydraAuthority.AuthorityHandoff
 
 /-!

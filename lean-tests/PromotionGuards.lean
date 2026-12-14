@@ -1,4 +1,4 @@
-import HydraCompletion.Promotion
+import HydraCompletionPromotion.Coordinator
 
 open Hydra.Completion.Promotion
 

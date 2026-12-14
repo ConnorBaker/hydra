@@ -1,0 +1,38 @@
+module
+
+public import HydraEvaluation.Usage
+import HydraMeteringLinux.CgroupV2
+
+/-! A resource observation belongs to one physical execution of an
+evaluation attempt. The Linux cgroup v2 adapter reads cumulative CPU and peak
+charged memory after the scope is empty. Discovery reports and these observations
+are independent. -/
+
+namespace Hydra.Evaluator.Usage
+
+open Hydra.Usage.CgroupV2 (counter readCounter)
+
+private def requireEmpty (directory : System.FilePath) : IO (Except String Unit) := do
+  match ← readCounter (directory / "cgroup.events") (counter "populated") with
+  | .ok 0 => return .ok ()
+  | .ok 1 => return .error "evaluation cgroup still has running processes"
+  | .ok _ => return .error "invalid evaluation cgroup population"
+  | .error reason => return .error reason
+
+/-- Read a finished execution in a dedicated Linux cgroup v2. The caller
+provisions a fresh scope before launch, confines the process and its children,
+keeps the directory allocated and stable throughout the read, and prevents
+further process admission. The population checks reject visible live processes.
+An empty group alone supplies neither execution identity nor attribution. -/
+public def observeLinuxCgroup (execution : Execution) (directory : System.FilePath) :
+    IO (Except String Observation) := do
+  if let .error reason ← requireEmpty directory then return .error reason
+  let cpuMicros ← readCounter (directory / "cpu.stat") (counter "usage_usec")
+  let peakMemoryBytes ← readCounter (directory / "memory.peak") fun contents =>
+    match contents.trimAscii.toNat? with
+    | some bytes => .ok bytes
+    | none => .error "invalid memory.peak value"
+  if let .error reason ← requireEmpty directory then return .error reason
+  return .ok ⟨execution, cpuMicros, peakMemoryBytes⟩
+
+end Hydra.Evaluator.Usage

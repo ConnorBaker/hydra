@@ -1,6 +1,6 @@
 import HydraWeb.Jobsets.Remote
 import HydraEvaluation.InputStaging
-import HydraEvaluation.ManagedIets.Detached
+import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluation.JournalAuthority.SQLite
 import HydraEvaluation.SQLiteJournal
 

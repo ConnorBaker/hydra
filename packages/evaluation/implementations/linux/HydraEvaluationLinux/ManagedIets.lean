@@ -2,7 +2,7 @@ module
 
 public import HydraEvaluation.IetsJournal
 public import HydraEvaluation.ManagedIets.Descriptor
-public import HydraEvaluation.ManagedIets.Telemetry
+public import HydraEvaluationLinux.ManagedIets.Telemetry
 
 /-! A Linux systemd execution boundary for a local evaluator process tree.
 The manager supplies the whole-cgroup observation. The producer owns its report

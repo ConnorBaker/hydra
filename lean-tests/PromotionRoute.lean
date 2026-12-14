@@ -1,5 +1,6 @@
 import HydraCompletion.PromotionRoute.SQLite
 import HydraCompletion.PromotionRoute.Postgres
+import HydraCompletionLaws.PromotionRoute
 
 open Hydra.Completion.Promotion
 open Hydra.Completion.PromotionRoute (State Store View)
