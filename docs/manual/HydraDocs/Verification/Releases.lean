@@ -25,9 +25,11 @@ tag := "scheduled-nixpkgs-releases"
 
 On x86-64 Linux, run `nix run .#hydra-nixpkgs-release`. Submit the earlier and later jobsets from the web UI on port 3002. Both bounded runs returned eight reports and completed the same seven selected outputs through the scheduler. The outputs were already cached. The tarball report changed across revisions and created no realization entry. Run `nix run .#hydra-nixpkgs-release -- --check` while the services are up to check the two latest runs.
 
-Use `--full` with a separate state directory to remove the discovery filter and keep the same seven build selections. The bounded runs verify the scheduled deployment. The unfiltered matrix covers full evaluation with instantiation disabled.
+Use `--full` to remove the discovery filter and keep the seven selections in a separate state directory. This mode instantiates derivations with only `x86_64-linux` in `supportedSystems` and import from derivation disabled. A run at Hydra revision `297792e5` on 14 December 2026 showed three distinct stages.
 
-During a full-mode run of the earlier revision, `coreutils.x86_64-linux.out` succeeded and its realization grant was released. A subsequent read of that evaluator attempt still found an open journal with 44,409 reports. The evaluator later sealed with 83,739 reports matching the archived unfiltered Iets run by segmented name and report projection.
+* *Streaming.* On the earlier revision, `coreutils.x86_64-linux.out` succeeded and its realization grant was released. A subsequent read still found the evaluator journal open with 44,409 reports.
+* *Sealed journals.* Each evaluator attempt sealed with 83,739 reports. Segmented names, systems, derivations, named output maps and diagnostic severity matched the archived unfiltered Iets results for that revision.
+* *Web results.* Both jobsets succeeded with the same seven selected outputs, already cached. Both evaluation grants and all 14 realization grants had been released. At 22:58:02 UTC, `--check` passed. Just before the check, the scheduler had copied 40,989 reports for the earlier revision and 27,691 for the later one. At 22:58:08 UTC the counts were 41,149 and 27,851. Both durable copies were still incomplete.
 
 # Traverse the unfiltered release
 

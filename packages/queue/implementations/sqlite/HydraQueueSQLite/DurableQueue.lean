@@ -2,6 +2,7 @@ module
 
 public import HydraAdmission.LiveAdmission
 public import HydraQueueSQLite.DurableQueue.Config
+public import HydraQueue.DurableQueue.PinnedRoutes
 public import HydraQueue.DurableQueue.RequestRange
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
@@ -326,12 +327,6 @@ private def requireOrdinary (sqlite ledger : System.FilePath) : IO Unit := do
     "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'hydra_reserved_retirements');"
   unless enabled == "0" do
     throw (IO.userError "this ledger requires retirement-aware admission; configure withdrawals (possibly [])")
-
-/-- Bind a route reader to the exact named ledger and activation observed
-when the directory was opened. -/
-public structure PinnedRoutes where
-  identity : NamedRealizationConsumer.Identity
-  read : IO (LiveAdmission.Routes UInt64 UInt64 String)
 
 /-- Observe registrations on startup and after periodic wakes. A run's
 binding and a realization intent's evidence carry the trusted immutable
