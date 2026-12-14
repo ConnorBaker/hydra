@@ -12,7 +12,7 @@ namespace Hydra.Controller.NativePublication.Postgres
 
 open Hydra.Completion
 open Hydra.Completion.Postgres.Evidence (Pool)
-open Hydra.Completion.Postgres.Publication (Target authorize)
+open Hydra.Completion.Postgres.Publication (Target)
 
 private def target (destination : Destination) (result : Completed) : IO Target := do
   let some lineage := ((box Success).get result).lineage
@@ -23,12 +23,12 @@ private def target (destination : Destination) (result : Completed) : IO Target 
 each ledger its own authority namespace in any shared root directory.
 Historical success and a committed link do not imply a live GC root. -/
 public def openJournal (pool : Pool) (destination : Destination) : IO Journal := do
-  let lineage ← pool.openPublication (authorize destination.binding)
+  let lineage ← pool.openPublication (Hydra.Completion.Postgres.Publication.authorize destination.binding)
   let read := fun result => do
-    pool.readPublication (authorize (← target destination result))
+    pool.readPublication (Hydra.Completion.Postgres.Publication.authorize (← target destination result))
   -- Only the private journal callback receives a verified reference.
   let commit := fun result reference => do
-    pool.commitPublication (authorize ⟨← target destination result, reference⟩)
+    pool.commitPublication (Hydra.Completion.Postgres.Publication.authorize ⟨← target destination result, reference⟩)
   return Journal.openAdapter lineage read commit (some destination.binding)
 
 end Hydra.Controller.NativePublication.Postgres
