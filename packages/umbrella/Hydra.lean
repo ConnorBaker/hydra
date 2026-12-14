@@ -108,6 +108,7 @@ public import HydraNotifications.Notifications.Refinement
 public import HydraNotifications.Notifications.Runtime
 public import HydraNotifications.Notifications.Subscribers
 public import HydraNotifications.Notifications.Subscribers.Recovery
+public import HydraNotificationsPostgres.Postgres
 public import HydraNotificationsSQLite.SQLite
 public import HydraNotificationsSQLite.BuildDecisions
 public import HydraEvaluationShards.ParallelEvaluation

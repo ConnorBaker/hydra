@@ -177,6 +177,10 @@ name = "hydra-lib-notifications"
 path = "../notifications/core"
 
 [[require]]
+name = "hydra-lib-notifications-postgres"
+path = "../notifications/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-notifications-sqlite"
 path = "../notifications/implementations/sqlite"
 
