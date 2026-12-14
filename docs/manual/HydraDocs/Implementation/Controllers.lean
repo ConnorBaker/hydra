@@ -503,7 +503,7 @@ For the captured work, authorization returns a submission result exactly when a 
 
 A controller matches registered intents to retained selections by invocation, attempt number, segmented job name and output in its configured jobsets. It offers at most one launch descriptor per matching realization. The gateway supplies the same proposal journal interface over SQLite or PostgreSQL. The materializer must bind each report to the right attempt. The worker route and selection must remain valid through grant. When a dynamic dispatch lacks a recorded grant, the controller prepares the selected input before submission. An exact receipt permits recovery after source loss. A failed plan selects no fresh work. Previously prepared calls can still recover or retry.
 
-In the PostgreSQL test, two controllers select different requests for the last slot. One holds it. The other proposal stays pending until the first unused dispatch retires and releases capacity.
+In the paired controller fixture, two controllers on each backend select different requests for the last slot. One holds it. The other proposal stays pending until the first unused dispatch retires and releases capacity.
 
 :::theorem "planned-realization-step" (parent := "jobset-web-implementation") (uses := "native-realization-admission, native-planned-grant-recovery") (lean := "Hydra.Web.Jobsets.RemoteConfig.advanceWorker, Hydra.Web.Jobsets.RemoteConfig.planned_step")
 In planned mode the native worker step completes exactly when `advanceGranted` returns true with the same final I/O state.
