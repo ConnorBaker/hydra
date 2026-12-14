@@ -139,6 +139,9 @@ def selection(work, grant, run, intent, evaluator, profile, sealed):
 def check_launch(ledger, authority, grant, settled):
     scope, occurrence = ledger.execution(grant, settled)
     assert scope == (authority / "boundary.json").read_text() and occurrence == grant["request"] + "-0-0"
+    pool = ledger.row("hydra_reserved_evidenced_lineage", "hydra_reserved_evidenced.slot_pool")
+    identity = pool["identity"].hex() if ledger.sqlite else pool["lineage"].replace("-", "")
+    assert json.loads((authority / "ledger.json").read_bytes()) == [scope, ["hydra_reserved_evidenced", identity]]
     decision, = authority.glob("*.decision")
     joined, = authority.glob("*.quiescence")
     assert decision.stem == joined.stem == occurrence
@@ -208,7 +211,9 @@ def run(settings, backend, cleanup):
     executor = start("worker", "worker", worker, "127.0.0.1:20070", port=20070)
     scheduler = start("scheduler", "scheduler", "127.0.0.1:20080", port=20080)
     oracle = start("oracle", "oracle", work, "127.0.0.1:20081", port=20081)
-    proxy = cleanup.enter_context(DropWorkerReply(20070, lambda _: ledger.completion()))
+    armed = threading.Event()
+    armed.set()
+    proxy = cleanup.enter_context(DropWorkerReply(20070, lambda _: armed.is_set() and ledger.completion(), port=20071))
     proxy.disconnect.clear()
     threading.Thread(target=proxy.serve_forever, daemon=True).start()
     cleanup.callback(proxy.shutdown)
@@ -255,6 +260,7 @@ def run(settings, backend, cleanup):
     assert proxy.cut.wait(timeout=60), "no worker response after commit"
     issuer.kill()
     issuer.wait(timeout=5)
+    armed.clear()
     proxy.disconnect.set()
     for process in (listener, scheduler, oracle, executor):
         stop(process)
