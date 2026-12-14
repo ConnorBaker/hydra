@@ -195,6 +195,15 @@ private structure ReservedPublication where
   pool : SharedRealization.Pool
     (Hydra.Completion.Evidenced.Decision ByteArray) (Hydra.Completion.Evidenced.Observation ByteArray)
 
+private structure NativeDriver where
+  advance : Key → Iets.Job → String → IO Unit
+  admission : Option NativeAdmission.Controller
+
+private inductive Reconciliation where
+  | detached
+  | active (advance : NativeWorker.Pool → Key → Iets.Job → String → IO Unit)
+      (planner : Option NativeAdmission.Planner)
+
 private structure Stores where
   triggers : TriggerRegistry
   intents : IntentRegistry
@@ -203,8 +212,8 @@ private structure Stores where
   publication : Option Publication.Gateway
   reservedPublication : Option ReservedPublication
   evaluation : Option EvaluationAdmission.Pool
-  worker : Option NativeWorker.Pool
-  admission : Option NativeAdmission.Controller
+  worker : Option NativeWorker.Observer
+  driver : Option NativeDriver
   catalog : Option (Array Jobset → String → CatalogQuery → IO CatalogResult) := none
 
 private def pinnedTool (executable : Option System.FilePath) (environment : String) : IO System.FilePath := do
@@ -216,22 +225,26 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
 
-private def openAdmission (planner : Option NativeAdmission.Planner)
+/-- Open the proposal journal only for the planned controller. A detached
+listener still checks the persistent policy during store bootstrap. -/
+private def openDriver (role : Reconciliation)
     (reservations : Option RemoteReservations) (worker : Option NativeWorker.Pool)
     (openJournal : String → IO (GrantProposalJournal.Journal UInt64 UInt64 String)) :
-    IO (Option NativeAdmission.Controller) :=
-  planner.mapM fun plan => do
+    IO (Option NativeDriver) := do
+  let .active advance planner := role | return none
+  let admission ← planner.mapM fun plan => do
     let (some pool, some native) := (reservations, worker)
       | throw (IO.userError "planned realization requires a reserved native worker")
     let journal ← openJournal ("native-realization/" ++ pool.pool)
     NativeAdmission.openWith journal pool.pool pool.slots native plan
+  return worker.map fun pool => ⟨advance pool, admission⟩
 
 private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
     (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
     (policy : NativeWorker.Policy) (readGrants : Bool)
-    (planner : Option NativeAdmission.Planner) : IO Stores := do
+    (role : Reconciliation) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
   | .sqlite database executable =>
@@ -249,9 +262,9 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
         SQLiteMode.bind sqlite database (.nativeWorker (policy.binding (worker.binding tools)))
       let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools policy
-      let admission ← openAdmission planner reservations (some native)
+      let driver ← openDriver role reservations (some native)
         (SQLiteGrantProposalJournal.openJournal sqlite database)
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, admission, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, none⟩
     match reservations, publication with
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
@@ -301,8 +314,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let (native, binding, evidence, evaluation) ← NativeWorker.openEvidencePostgres prepared evaluationPolicy
       let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
         evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
-      let admission ← openAdmission planner reservations (some native) (PostgresGrantProposalJournal.openWith execute)
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native, admission, some catalog⟩
+      let driver ← openDriver role reservations (some native) (PostgresGrantProposalJournal.openWith execute)
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, some catalog⟩
     let native ← worker.mapM fun worker => do
       let some declared := reservations
         | throw (IO.userError "native worker dispatch requires a reservation pool")
@@ -315,14 +328,14 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let binding := worker.map fun config => policy.binding (config.binding tools)
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
       (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
-    let admission ← openAdmission planner reservations native (PostgresGrantProposalJournal.openWith execute)
+    let driver ← openDriver role reservations native (PostgresGrantProposalJournal.openWith execute)
     let catalog := do
       let worker ← native
       let declared ← reservations
       let policy ← binding
       return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
         declared.pool declared.slots (readGrants := readGrants)
-    return ⟨triggers, intents, completion, none, none, none, evaluation, native, admission, catalog⟩
+    return ⟨triggers, intents, completion, none, none, none, evaluation, native.map (·.observer), driver, catalog⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
@@ -561,11 +574,13 @@ theorem RemoteConfig.planned_step {remote : RemoteConfig} (planned : remote.plan
 
 private def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     (intent : SelectedIntent) (key : Key) : IO Bool := do
-  if let some worker := service.stores.worker then
+  if service.stores.worker.isSome then
+    let some driver := service.stores.driver
+      | throw (IO.userError "native realization requires the reconciliation controller")
     let evidence ← WorkEvidence.decode intent
     if ← IO.checkCanceled then return false
     service.observeBuild run key do
-      service.remote.advanceWorker worker key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
+      driver.advance key ⟨evidence.derivationPath, evidence.outputs⟩ intent.origin.selection
       return none
     return true
   if let some publication := service.stores.reservedPublication then
@@ -576,6 +591,16 @@ private def RemoteService.build (service : RemoteService) (run : DurableReceipt)
     service.buildUnreserved run intent key
     return true
   | some pool => service.buildShared pool run intent key
+
+/-- A detached native reader cannot fall through to local execution,
+even if a caller attempts to dispatch registered work through it. -/
+theorem RemoteService.detached_build (service : RemoteService) (run : DurableReceipt)
+    (intent : SelectedIntent) (key : Key) (native : service.stores.worker.isSome)
+    (detached : service.stores.driver = none) :
+    service.build run intent key =
+      throw (IO.userError "native realization requires the reconciliation controller") := by
+  simp [build, native, detached]
+  rfl
 
 private def RemoteService.recordAccounting (service : RemoteService) (run : DurableReceipt)
     (source : ByteArray) (marker : Terminal EvaluationOutcome) (retained : Array (SelectedIntent × Key)) : BaseIO Unit :=
@@ -1005,7 +1030,7 @@ private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator
 
 private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallback : Option String) (direct : Option Config)
-    (planner : Option NativeAdmission.Planner := none) : IO RemoteService := do
+    (role : Reconciliation) : IO RemoteService := do
   if remote.plannedRealization && !remote.headlessReconciliation then
     throw (IO.userError "plannedRealization requires headlessReconciliation")
   if remote.headlessReconciliation then
@@ -1105,7 +1130,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let policy : NativeWorker.Policy := if remote.plannedRealization then .planned
     else if remote.headlessReconciliation then .headless else .direct
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
-    remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants planner
+    remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants role
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
@@ -1273,11 +1298,22 @@ private def RemoteService.withGateway (service : RemoteService) (poll : IO α �
 binding for evaluation is the path on the producer host. -/
 def openScheduledService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallbackIets : Option String) : IO Hydra.Jobset.Service := do
-  let service ← configureRemoteService jobsets remote fallbackIets none
+  let service ← configureRemoteService jobsets remote fallbackIets none .detached
   service.withGateway id pure
 
+private def RemoteConfig.listenerRole (remote : RemoteConfig) : Reconciliation :=
+  if remote.headlessReconciliation then .detached else .active remote.advanceWorker none
+
+/-- Both registry adapters use this constructor after checking their
+persistent worker policy. A separate listener receives neither a native
+advance operation nor an admission controller, even on the first open. -/
+theorem RemoteConfig.headless_driver (remote : RemoteConfig)
+    (separate : remote.headlessReconciliation = true) (worker journal) :
+    openDriver remote.listenerRole remote.reservations worker journal = pure none := by
+  simp [listenerRole, separate, openDriver]
+
 private def openDirect (config : Config) (remote : RemoteConfig) : IO RemoteService :=
-  configureRemoteService config.jobsets remote (some config.tools.iets) (some config)
+  configureRemoteService config.jobsets remote (some config.tools.iets) (some config) remote.listenerRole
 
 /-- A configured remote evaluator with durable triggers and guarded early realization. -/
 def openRemoteService (config : Config) (remote : RemoteConfig) : IO Hydra.Jobset.Service := do
@@ -1319,8 +1355,8 @@ def withReconciliation (config : Config) (remote : RemoteConfig) (use : IO α)
       remote.plannedRealization == planner.isSome do
     throw (IO.userError "plannedRealization and the controller realizationPlanner must be enabled together")
   let service ← configureRemoteService config.jobsets remote (some config.tools.iets)
-    (some { config with realizationPlanner := none }) planner
-  let some controller := service.stores.admission | return ← service.withPolling use
+    (some { config with realizationPlanner := none }) (.active remote.advanceWorker planner)
+  let some controller := service.stores.driver.bind (·.admission) | return ← service.withPolling use
   service.withAdmission controller use
 
 end Hydra.Web.Jobsets

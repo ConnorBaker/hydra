@@ -88,7 +88,7 @@ private theorem same (x y : Attempt) : (x == y) = true ↔ x = y := by
 
 private theorem worker_selection {observed : Option RunObservation} {row : SelectedIntent × Key}
     {build : Build} {pool : NativeWorker.Pool}
-    (worker : Stores.worker (RemoteService.stores service) = some pool)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (read : RemoteService.readUnreserved service observed row.1 row.2 s = .ok build t) :
     build.selection = ⟨row.1.origin.name, row.1.origin.selection⟩ := by
   unfold RemoteService.readUnreserved at read
@@ -115,7 +115,7 @@ theorem history {project jobset epoch : String} {id : Nat} {detail : RunDetail}
     {pool : NativeWorker.Pool}
     (direct : RemoteService.scheduled service = none)
     (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (read : (RemoteService.durable service).readHistory (RemoteService.targets service)
       (RemoteService.readRun service) project jobset epoch id s = .ok (some detail) t) :
     ∃ rows r receipt shown all observed u v,

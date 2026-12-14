@@ -95,7 +95,7 @@ theorem trigger_retained {first front : Jobset.Service} {old current : Port}
       (RemoteService.targets service) (RemoteService.readRun service))
     (direct : RemoteService.scheduled service = none)
     (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
     (returned : dispatch front (.run p n epoch id) a = .ok (.observed (some (answer, logs))) c)
     (atIndex : answer.val.run.builds[i]? = some build)

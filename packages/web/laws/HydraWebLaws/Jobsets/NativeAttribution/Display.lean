@@ -96,7 +96,7 @@ open Hydra.Jobset (Build)
 variable {service : Hydra.Web.Jobsets.RemoteService} {observed : Option Hydra.Web.Jobsets.RunObservation}
   {intent : SelectedIntent} {build : Build}
 private theorem native
-    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool)
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
     (read : Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :
     ∃ evidence u history realized,
@@ -148,7 +148,7 @@ private theorem selected {expected : LaunchDescriptor.Expected}
 protected inventory must still associate them. The receipt comparison
 uses a round trip only for the descriptor encoded on this call. -/
 theorem published
-    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool)
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
     (read : Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path) :

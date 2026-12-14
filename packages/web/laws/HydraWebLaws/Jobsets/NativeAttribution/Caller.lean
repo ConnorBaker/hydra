@@ -69,7 +69,7 @@ theorem caller_commit {first front : Jobset.Service} {old current : Port}
       (RemoteService.targets service) (RemoteService.readRun service))
     (direct : RemoteService.scheduled service = none)
     (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
-    (worker : Stores.worker (RemoteService.stores service) = some pool)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
     (returned : [.request, .response (.observed (some (answer, logs)))] ∈
       callerTraces (replies front nextReport a) (.run p n epoch id))

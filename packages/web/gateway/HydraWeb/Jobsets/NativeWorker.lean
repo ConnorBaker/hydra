@@ -443,6 +443,13 @@ def Pool.observePublication (pool : Pool) (key : Key) (job : Iets.Job) (output :
     | .error _ => (none, some "Current retention verification failed")
   return (history, result, some (⟨publication.destination.name, root.isSome, message⟩, root))
 
+/-- A historical reader has no launch, grant or retirement operations. -/
+structure Observer where
+  observePublication : Key → Iets.Job → String →
+    IO (Observation × Option Realized × Option (Hydra.Jobset.Publication × Option String))
+
+def Pool.observer (pool : Pool) : Observer := ⟨pool.observePublication⟩
+
 /-- Advance the exact current held grant and re-read it before proposing a
 worker result. A committed successor or terminal decision permits seeking
 retirement of the recovered grant, including while the successor is pending.

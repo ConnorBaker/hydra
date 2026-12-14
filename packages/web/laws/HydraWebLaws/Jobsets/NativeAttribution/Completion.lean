@@ -68,7 +68,7 @@ theorem advertised_commit
     {writer : Native} {reader : Reader} {cut : Ledger}
     {nix : System.FilePath} {h : NativeResult.Dispatch} {echo : Control.Evidence} {a b s t : Token}
     (called : InterpretedCompletion writer reader nix h echo .committed a b)
-    (worker : Stores.worker (RemoteService.stores service) = some pool)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
     (dynamic : (Pool.config pool).dynamicScope = some scope)
     (read : RemoteService.readUnreserved service observed intent h.key s = .ok build t)
     (publication : build.publication = some info) (advertised : build.outputPath = some path)
