@@ -4,6 +4,8 @@ public import HydraMetering.PhaseSampler
 public import HydraMetering.EvaluationCost
 public import Mathlib.Data.List.Chain
 import all HydraMetering.PhaseSampler
+import all Init.System.IO
+import all Init.System.ST
 
 /-!
 Which totals do consecutive sampler observations justify? Fix one execution,
@@ -15,6 +17,39 @@ Attribution and fidelity of the provider are external premises.
 namespace Hydra.Usage.PhaseAccounting
 
 open PhaseSampler PhaseProfile
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- After attribution validation, a positive sampling budget admits an initial read.
+If it fails, returns nothing or reports another incarnation, collection returns
+no profile at that read's final state, for any choice of wait action. -/
+public theorem collect_first_unavailable (source : Source) (limit : Nat) (wait : IO Unit)
+    {s t : Token} (positive : 0 < limit)
+    (valid : validateAttribution source.execution source.incarnation source.worker
+      source.workKey (some source.scope) = .ok ())
+    (lost : source.read s = .ok none t ∨ (∃ e, source.read s = .error e t) ∨
+      ∃ r, source.read s = .ok (some r) t ∧ r.incarnation ≠ source.incarnation) :
+    collect source limit wait s = .ok ⟨none, .sourceUnavailable⟩ t := by
+  have bound : source.readBound s = .ok none t := by
+    unfold Source.readBound
+    have run (k : Except IO.Error (Option Reading) → IO (Option Reading)) :
+        ((liftM source.read.toBaseIO : IO _) >>= k) s =
+          k (source.read.toBaseIO s).val (source.read.toBaseIO s).state := rfl
+    rw [run]
+    unfold EIO.toBaseIO
+    rcases lost with absent | ⟨e, failed⟩ | ⟨r, changed, ne⟩
+    · rw [absent]
+      rfl
+    · rw [failed]
+      rfl
+    · rw [changed]
+      simp only [Option.filter, beq_iff_eq, ne, ↓reduceIte]
+      rfl
+  simp only [collect, beq_iff_eq, Nat.ne_of_gt positive, ↓reduceIte, valid]
+  change EST.bind source.readBound _ s = _
+  unfold EST.bind
+  rw [bound]
+  rfl
 
 /-- The sampler advanced from the initial reading through the entire tail
 to the final reading, producing precisely these points in order. -/

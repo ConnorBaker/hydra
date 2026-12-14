@@ -559,6 +559,12 @@ The adapter binds journal authority, invocation, attempt and physical execution.
 Missing readings, read errors or incarnation changes end sampling at the last complete interval. Wait errors propagate. Present nondecreasing counters give CPU deltas. Otherwise the increment remains unknown. End gauges supply memory and runnable demand, missing intervening bursts. Iets wall time and arena totals cannot reconstruct intervals.
 :::
 
+:::theorem "first-phase-reading-loss" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.collect_first_unavailable")
+Suppose the sample limit is positive and the source passes `validateAttribution`. If the first read fails, returns no reading or reports a different incarnation, the collector returns `sourceUnavailable` with no profile at the end of that read, for any wait action. The provider must still establish that its readings belong to the claimed physical execution.
+
+`lean-tests/PhaseSampler.lean` checks all three cases with a wait action that would throw. Two readings from the expected incarnation with advancing time and no counters still yield an interval with unavailable measurements. A read error after one complete interval preserves that interval.
+:::
+
 :::theorem "consecutive-phase-accounting" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.PhaseAccounting.Chain, Hydra.Usage.PhaseAccounting.Chain.append, Hydra.Usage.PhaseAccounting.Chain.comparable, Hydra.Usage.PhaseAccounting.exists_chain_iff, Hydra.Usage.PhaseAccounting.Chain.elapsed, Hydra.Usage.PhaseAccounting.Advances, Hydra.Usage.PhaseAccounting.cpuTotal, Hydra.Usage.PhaseAccounting.Chain.cpu_exact, Hydra.Usage.PhaseAccounting.Chain.cpu_delta, Hydra.Usage.PhaseAccounting.cpuTotal_append, Hydra.Usage.PhaseAccounting.Chain.cpu_gap")
 A nonempty reading sequence forms a chain iff adjacent incarnations agree and clocks strictly advance. One reading yields no interval. Chains compose at a shared reading. Durations sum to elapsed time even across CPU gaps.
 

@@ -22,10 +22,21 @@ private def checkLegacy : IO Unit := do
     let parsed : Except String RetainedProfile := fromJson? (json.setObjVal! "kind" invalid)
     expect (!parsed.isOk) "an invalid work kind must not decode as a realization"
 
-private def checkReadErrors (source : Source) : IO Unit := do
+private def checkSourceLoss (source : Source) : IO Unit := do
   let failed : IO (Option Reading) := throw (IO.userError "meter disconnected")
   let wait : IO Unit := throw (IO.userError "caller stopped sampling")
-  let initial ← (collect { source with read := failed } 3 wait).toBaseIO
+  let replaced : Reading := ⟨source.incarnation ++ "-new", 0, some 0, none, none⟩
+  for read in [failed, pure none, pure (some replaced)] do
+    let ⟨none, .sourceUnavailable⟩ ← collect { source with read } 3 wait
+      | throw (IO.userError "first read loss must stop without waiting or producing a profile")
+  -- A missing counter is distinct from a missing reading.
+  let clock ← IO.mkRef (0 : Nat)
+  let unmeasured := { source with read := do
+    return some ⟨source.incarnation, ← clock.get, none, none, none⟩ }
+  let ⟨some sample, .sampleLimit⟩ ← collect unmeasured 1 (clock.set 10)
+    | throw (IO.userError "missing counters erased an observed interval")
+  let #[⟨10, none, none, none⟩] := sample.points
+    | throw (IO.userError "missing counters must remain unavailable")
   let index ← IO.mkRef (0 : Nat)
   let interrupted := { source with read := do
     let i ← index.get
@@ -39,8 +50,6 @@ private def checkReadErrors (source : Source) : IO Unit := do
   let .error error := caller | throw (IO.userError "sampler swallowed a caller error")
   expect (error.toString == "caller stopped sampling" && (← index.get) == 1)
     "a wait error must propagate before another read"
-  let .ok ⟨none, .sourceUnavailable⟩ := initial
-    | throw (IO.userError "first read failure must stop without waiting or producing a profile")
   let .ok ⟨some profile, .sourceUnavailable⟩ := partialResult
     | throw (IO.userError "a later read failure must preserve the prefix")
   let #[point] := profile.points | throw (IO.userError "expected one complete interval")
@@ -128,7 +137,7 @@ def main (args : List String) : IO Unit := do
   next.set 0
   let evaluation := Hydra.Evaluator.PhaseTelemetry.source
     ⟨"journal", ⟨42, 7⟩, "physical-start"⟩ "first" "worker-a" "eval-class" scope .running source.read
-  checkReadErrors evaluation
+  checkSourceLoss evaluation
   let missing ← collect { evaluation with scope := { scope with identity := " " } } 8 (pure ())
   expect (missing.profile.isNone && missing.stopped == .sourceUnavailable && (← next.get) == 0)
     "an unidentified scope cannot supply attributed readings"
