@@ -408,7 +408,7 @@ def check(base):
         "forecast-remove": (roots[forecast], {forecast}),
         "former-reader": (
             "packages/forecast/HydraForecast/RecordingForecast/Coverage.lean",
-            {"hydra-scheduler", "hydra-web-gateway", "hydra-worker", "hydra-headless-register", "hydra-build-ingress"},
+            {"hydra-scheduler", "hydra-worker", "hydra-headless-register", "hydra-build-ingress"},
         ),
         "forecast-api": (footprint, {"hydra-worker", forecast}),
         "sqlite-local": (replica, {"hydra-run"}),
