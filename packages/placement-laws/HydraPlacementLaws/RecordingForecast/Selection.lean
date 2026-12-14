@@ -1,9 +1,11 @@
 module
 
+public import HydraForecast.PhaseTelemetry.Advice
 public import HydraForecast.RecordingForecast
 import all HydraMetering.PhaseRecording
 import all HydraMetering.PhaseProfile
 import all HydraForecast.RecordingForecast
+import all HydraForecast.PhaseTelemetry.Advice
 import all HydraForecast.PhaseTelemetry.Projection
 import HydraPlacement.CommonDimensions
 

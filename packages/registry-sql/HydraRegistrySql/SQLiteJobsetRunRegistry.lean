@@ -136,6 +136,13 @@ private def lookup (executable database : System.FilePath) (access : Access) (sc
     WHERE scope = {blob scope} AND trigger = {blob trigger};"
   parseLookup (← transaction executable database access false sql)
 
+/-- Observe a trigger in an already provisioned history without initializing
+the database or schema. A missing trigger returns none. An unavailable
+history or a failed query raises an I/O error. -/
+public def lookupExisting (executable database : System.FilePath) (scope trigger : ByteArray) :
+    IO (Option (Run ByteArray ByteArray)) :=
+  lookup executable database .reader scope trigger
+
 private def latest (executable database : System.FilePath) (access : Access) (scope : ByteArray) :
     IO (Option (ByteArray × Run ByteArray ByteArray)) := do
   let sql := s!"SELECT {entryColumns}

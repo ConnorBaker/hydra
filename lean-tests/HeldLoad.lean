@@ -1,4 +1,5 @@
 import HydraForecast.HeldLoad
+import HydraForecast.PhaseTelemetry.Advice
 
 open Hydra.Scheduler Hydra.Scheduler.HeldLoad
 open Hydra.Usage.PhaseRecording

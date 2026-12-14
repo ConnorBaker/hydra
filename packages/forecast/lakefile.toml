@@ -13,6 +13,10 @@ name = "hydra-lib-placement"
 path = "../placement"
 
 [[require]]
+name = "hydra-lib-placement-api"
+path = "../placement-api"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../sql"
 

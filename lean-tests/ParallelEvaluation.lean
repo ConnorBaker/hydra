@@ -1,4 +1,5 @@
 import HydraEvaluationShards.ParallelEvaluation
+import HydraEvaluation.Profiles
 import Std.Sync.Mutex
 
 /- Run with lake env lean --run lean-tests/ParallelEvaluation.lean. -/

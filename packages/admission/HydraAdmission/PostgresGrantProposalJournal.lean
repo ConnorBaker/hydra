@@ -3,7 +3,7 @@ module
 public import HydraAdmission.GrantProposalJournal
 public import HydraCompletion.Postgres
 import HydraSql.Sql
-import HydraRegistrySql.RegistrationSql
+import HydraSql.Identifier
 
 /-! Exact preparation and receipt recovery for callers sharing one PostgreSQL
 writer. Grants and slot charges remain in the configured authority. -/
@@ -57,7 +57,7 @@ private def parseEntry (row : String) : IO State := do
     let some value := stamp.toNat? | throw invalid
     pure (some value)
   let some descriptor := Sql.decodeBlob hex >>= String.fromUTF8? | throw invalid
-  let decode := RegistrationSql.decodeUInt64
+  let decode := Sql.decodeUInt64
   let call : Call := ⟨⟨← decode request, ← decode generation⟩, ← decode operation,
     ⟨← decode claimant, expected, descriptor⟩⟩
   if receipt.isEmpty then return .pending call
@@ -131,7 +131,7 @@ descriptor each admit up to 16384 UTF-8 bytes. -/
 public def openWith (execute : Postgres.Transaction) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
   let name ← Sql.encodeDispatchDescriptor scope
-  let id ← RegistrationSql.decodeUInt64 (← execute (initializeScope name) false)
+  let id ← Sql.decodeUInt64 (← execute (initializeScope name) false)
   return {
     prepare := prepare execute id
     lookup := lookup execute id

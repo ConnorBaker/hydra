@@ -1,7 +1,7 @@
 import HydraFoundation.EST
 import HydraQueue.ReportMaterialization
-import HydraEvaluationRpc.Grpc
-import HydraEvaluationRpc.Grpc.Start
+import HydraEvaluationRpc.Grpc.Endpoint
+import HydraEvaluation.Profiles
 import HydraEvaluation.InputStaging
 import HydraWeb.Jobsets.DurableEvaluator
 import HydraWeb.Jobsets.EvaluationAdmission

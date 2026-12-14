@@ -3,7 +3,8 @@ module
 public import HydraCompletionApi.Reserved
 public import HydraCompletion.Postgres
 import all HydraCompletion.Postgres
-import all HydraSql.Sql
+import HydraSql.Identifier
+import HydraSql.Sql
 
 /-! One durable unit-slot pool on the configured PostgreSQL writer. Its
 recoverable authority has a dedicated schema. The pool retains a tag for each

@@ -1,7 +1,7 @@
 module
 
-public import HydraAuthority.RealizationRegistration
-public import HydraEvaluationApi.Journal
+public import HydraRegistry.SelectedIntent
+import HydraSql.Identifier
 import Lean.Data.Json
 
 /-! Lossless arguments and results for the SQL registration adapters. -/
@@ -10,7 +10,7 @@ namespace Hydra.Controller.RegistrationSql
 
 open Hydra.Realization.Registration
 
-public abbrev SelectedIntent := Intent Hydra.Evaluator.Journal.Attempt (List String) String ByteArray
+public abbrev SelectedIntent := RealizationHandoff.SelectedIntent
 
 private def hexDigit (digit : Nat) : Char :=
   if digit < 10 then Char.ofNat ('0'.toNat + digit) else Char.ofNat ('a'.toNat + (digit - 10))
@@ -53,10 +53,8 @@ private def decodeNat (digits : String) : IO Nat := do
   return value
 
 /-- Decode a bounded identifier without wrapping. -/
-public def decodeUInt64 (digits : String) : IO UInt64 := do
-  let value ← decodeNat digits
-  if fits : value < UInt64.size then return UInt64.ofNatLT value fits
-  throw (IO.userError "identifier exceeds UInt64 in SQL realization registry")
+public def decodeUInt64 (digits : String) : IO UInt64 :=
+  Hydra.Completion.Sql.decodeUInt64 digits
 
 /-- The SQL engines return a stable request, conflict, or exhausted namespace. -/
 public def decodeResult (decodeRequest : String → IO UInt64) (answer : String) :

@@ -114,6 +114,7 @@ public import HydraElasticity.Planning.Baseline.Relay.Core
 public import HydraElasticity.Planning.Baseline.Relay.File
 public import HydraElasticityLaws.Planning.Baseline.Relay.Pressure
 public import HydraPlanning.Planning.Measured
+public import HydraForecast.PhaseTelemetry.Advice
 public import HydraPlacementLaws.Planning.Measured.Trace
 public import HydraPlanning.Planning.LocalityFile
 public import HydraPlanning.Planning.RecordingFile

@@ -1,7 +1,8 @@
 module
 
 public import HydraEvaluation.IetsGeometry
-public import HydraEvaluation.Profiles
+public import HydraEvaluation.Profiles.Binding
+public import HydraEvaluation.IetsInventoryJournal.Reader
 import Init.Data.Array.QSort
 import Std.Data.HashSet.Basic
 import Std.Sync.Mutex

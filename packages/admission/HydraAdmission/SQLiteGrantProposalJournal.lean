@@ -3,7 +3,7 @@ module
 public import HydraAdmission.GrantProposalJournal
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
-import HydraRegistrySql.RegistrationSql
+import HydraSql.Identifier
 import Lean.Data.Json
 
 /-! Exact caller-side preparation and receipt recovery in a dedicated SQLite
@@ -44,7 +44,7 @@ SELECT json_array(request_id, generation, operation, claimant, expected,
 
 private def decodeUInt64 (json : Json) : IO UInt64 := do
   let digits : String ← IO.ofExcept (fromJson? json)
-  RegistrationSql.decodeUInt64 digits
+  Sql.decodeUInt64 digits
 
 private def parseEntry (row : String) : IO State := do
   let fields ← IO.ofExcept (Json.parse row >>= Json.getArr?)

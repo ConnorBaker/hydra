@@ -52,7 +52,7 @@ system check selects the same work named by that citation. The caller must
 supply the registration of the actual key and authenticate its evidence. -/
 public theorem Policy.cited {first : UInt64} (policy : Policy)
     {call : Hydra.GrantProposal.Call UInt64 UInt64 String} {s t : Token}
-    {intent : RegistrationSql.SelectedIntent} {report : Citation}
+    {intent : RealizationHandoff.SelectedIntent} {report : Citation}
     {offers : Array (LiveAdmission.Placement UInt64 UInt64 String)}
     (realization : ¬call.key.request < first)
     (enrolled : hasExactOffer (RealizationEnrollment.filter intent (some report) offers) call = true)

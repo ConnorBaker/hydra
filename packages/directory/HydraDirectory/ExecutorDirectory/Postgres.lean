@@ -5,7 +5,7 @@ public import HydraCompletion.Postgres
 import all HydraDirectoryApi.ExecutorDirectory
 import HydraWorker.ReservationScope.Core
 import HydraFoundation.Hex
-import HydraRegistrySql.RegistrationSql
+import HydraSql.Identifier
 
 /-! Persistent executor routes for a named reservation history. Provision a
 dedicated directory once. Every operation checks the pin in its transaction.
@@ -109,7 +109,7 @@ private def read (execute : Transaction) (id : Identity) (verify : String) : IO 
   let mut entries : Std.HashMap Role (Nat × Option (Entry Address)) := {}
   for row in rows.splitOn "\n" do
     let [claim, journal, rev, worker, host, port, drain] := row.splitOn ":" | throw invalid
-    let claimant ← RegistrationSql.decodeUInt64 claim
+    let claimant ← Hydra.Completion.Sql.decodeUInt64 claim
     let some revision := rev.toNat? | throw invalid
     let role ← if journal.isEmpty then pure (.realization claimant : Role)
       else pure (.evaluation claimant (← text journal))

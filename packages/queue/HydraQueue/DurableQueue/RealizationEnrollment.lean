@@ -2,7 +2,7 @@ module
 
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraAdmission.LiveAdmission
-public import HydraRegistrySql.RegistrationSql
+public import HydraRegistry.SelectedIntent
 
 /-! Relate registered named launch alternatives to the selection that
 owns the completion key, before planning and during proposal recovery. -/
@@ -10,7 +10,7 @@ owns the completion key, before planning and during proposal recovery. -/
 namespace Hydra.Controller.DurableQueue
 
 open Hydra.Agent.LaunchDescriptor
-open Hydra.Controller.RegistrationSql (SelectedIntent)
+open Hydra.Controller.RealizationHandoff (SelectedIntent)
 open Lean (Json FromJson fromJson?)
 
 local notation "Offer" => LiveAdmission.Placement UInt64 UInt64 String

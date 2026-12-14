@@ -6,6 +6,7 @@ import all HydraQueue.DurableQueue
 import all HydraQueue.DurableQueue.Pins
 import HydraQueue.DurableQueue.SQLiteIdentity
 import all HydraQueue.NamedEvaluationMaterialization
+import HydraRegistrySql.RegistrationSql
 import all HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.ResourceReservedSQLite
 import HydraNix.Nix.Path

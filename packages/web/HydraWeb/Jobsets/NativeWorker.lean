@@ -8,7 +8,7 @@ import HydraCompletion.ReservedSQLite
 import HydraDelivery.NativePublication.SQLite
 import HydraDelivery.NativePublication.Postgres
 import HydraWorkerRpc.WorkerDispatch.Grpc
-import HydraEvaluationRpc.Grpc.Endpoint
+import HydraTransport.Grpc
 import HydraWebLocal.Jobsets
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.PostgresMode
@@ -200,10 +200,14 @@ def openWithClient (store : ReservedStore) (config : Config) (tools : Tools) (cl
   return ⟨.inl store, config, tools, client, none⟩
 
 private def clientFor (config : Config) (scope : Option String) : Client :=
-  let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨config.host, config.port.toUInt16, 5000⟩
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨config.host, config.port.toUInt16, 5000⟩
   Client.viaGrpc (fun service method payload => do
     let deadline ← endpoint.deadline
-    endpoint.callBefore deadline service method payload) (scope.getD "")
+    let some address := Hydra.Transport.Grpc.ipv4Address? endpoint.host
+      | throw (IO.userError "expected an IPv4 worker address")
+    -- Preserve the worker's host-only HTTP authority and literal IPv4 route.
+    Hydra.Transport.Grpc.callBefore endpoint.host ⟨address, endpoint.port⟩ deadline
+      service method payload) (scope.getD "")
 
 /-- Connect one status-only reservation authority to the configured native
 worker. The worker and gateway must observe the same pool. Only the worker

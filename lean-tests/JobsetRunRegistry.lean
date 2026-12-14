@@ -16,7 +16,11 @@ private def require (condition : Bool) (message : String) : IO Unit := do
   unless condition do throw (IO.userError message)
 
 private def record (sqlite database : System.FilePath) : IO Unit := do
+  let lookup := SQLiteJobsetRunRegistry.lookupExisting sqlite database scope trigger
+  let .error _ ← lookup.toBaseIO | throw (IO.userError "unavailable history looked empty")
+  require (!(← database.pathExists)) "trigger lookup created the missing database"
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
+  require (← lookup.map Option.isNone) "unregistered trigger has a binding"
   let journal ← SQLiteJournal.openJournal sqlite database
   let .accepted run ← registry.ensure scope trigger request binding
     | throw (IO.userError "fresh trigger was not accepted")
@@ -32,9 +36,13 @@ private def record (sqlite database : System.FilePath) : IO Unit := do
   require (evidence.terminal.reportCount == 1) "expected the report count at the seal"
 
 private def recover (sqlite database : System.FilePath) : IO Unit := do
+  let some saved ← SQLiteJobsetRunRegistry.lookupExisting sqlite database scope trigger
+    | throw (IO.userError "missing trigger in the retained history")
   let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let journal ← SQLiteJournal.openJournal sqlite database
   let some bound ← registry.lookup scope trigger | throw (IO.userError "committed trigger was lost")
+  require (bound.attempt == saved.attempt && bound.binding == saved.binding && bound.request == saved.request)
+    "opening the registry changed the observed trigger"
   let .replayed original ← registry.ensure scope trigger request "new resolution candidate".toUTF8
     | throw (IO.userError "exact trigger retry did not replay")
   require (bound.attempt == original.attempt && original.attempt == ⟨1, 0⟩ &&

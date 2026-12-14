@@ -25,7 +25,7 @@ import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraRegistrySql.SQLiteRealizationRegistration
 import HydraCompletion.Postgres
 import HydraCompletion.SQLite
-import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Endpoint
 
 /-! Compose the configured remote evaluator and the durable realization path.
 An optional shared reservation pool accounts for issued realization calls

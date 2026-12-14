@@ -309,7 +309,7 @@ private def selectRemote (config : Config) (openRemote : Option OpenRemotePlanne
 
 private def placements (mode : Capacity.Mode) (binding : ByteArray)
     (evaluation : Option Hydra.Evaluator.Journal.Attempt := none)
-    (intent : Option RegistrationSql.SelectedIntent := none) : IO (Array Placement) := do
+    (intent : Option RealizationHandoff.SelectedIntent := none) : IO (Array Placement) := do
   let decoded : Except String (Array Placement) := do
     let some text := String.fromUTF8? binding | throw "expected UTF-8 enrollment"
     let json ← Json.parse text
@@ -332,7 +332,7 @@ private def placements (mode : Capacity.Mode) (binding : ByteArray)
     return #[]
 
 -- Inventory, paged scans and pending grant recovery use the same selection.
-private def realizationPlacements (mode : Capacity.Mode) (intent : RegistrationSql.SelectedIntent) :
+private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHandoff.SelectedIntent) :
     IO (Array Placement) :=
   placements mode intent.evidence (intent := some intent)
 

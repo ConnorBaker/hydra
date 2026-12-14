@@ -3,6 +3,7 @@ module
 public import HydraPlanning.Planning.Scope
 public import HydraCompletionApi.Reserved
 public import HydraForecast.HeldLoad
+public import HydraForecast.PhaseTelemetry.Advice
 public import HydraForecast.RecordingForecast.Coverage
 
 /-! Stage one placement comparison from a fresh population observation.

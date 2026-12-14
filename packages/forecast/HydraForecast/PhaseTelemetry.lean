@@ -1,7 +1,7 @@
 module
 
 public import HydraForecast.PhaseTelemetry.Projection
-import HydraSql.Sql
+import HydraSql.Batch
 import Std.Time
 
 /-! Acquire historical profiles from native files or a Tribuchet archive

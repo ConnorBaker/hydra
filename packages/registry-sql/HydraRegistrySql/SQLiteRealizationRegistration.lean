@@ -1,7 +1,7 @@
 module
 
 public import HydraRegistry.RealizationHandoff
-public import HydraEvaluationApi.Journal
+public import HydraRegistry.SelectedIntent
 import HydraRegistrySql.RegistrationSql
 import HydraSql.SQLiteHistory
 import HydraSql.Sql
@@ -15,8 +15,7 @@ namespace Hydra.Controller.SQLiteRealizationRegistration
 open Hydra.Controller.RegistrationSql
 
 /-- The accepted realization enrollment recovered from this registry. -/
-public abbrev SelectedIntent :=
-  Hydra.Realization.Registration.Intent Hydra.Evaluator.Journal.Attempt (List String) String ByteArray
+public abbrev SelectedIntent := RealizationHandoff.SelectedIntent
 
 private def schema : String := r#"
 PRAGMA journal_mode = DELETE;

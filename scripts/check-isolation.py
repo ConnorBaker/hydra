@@ -193,6 +193,7 @@ def check_component_imports(graph):
         "packages/registry/HydraRegistry/EvaluationWork.lean": (
             "packages/evaluation/", "packages/evaluation-rpc/",
         ),
+        "packages/registry/HydraRegistry/RealizationHandoff.lean": ("packages/ingestion/",),
         "packages/queue/HydraQueue/NamedEvaluationConsumer.lean": named_sweep_providers,
         "packages/queue/HydraQueue/NamedRealizationConsumer.lean": named_sweep_providers,
         "packages/directory/HydraDirectory/ExecutorDirectory/Named.lean": (
@@ -201,6 +202,12 @@ def check_component_imports(graph):
         "packages/directory/HydraDirectory/ExecutorDirectory/Kubernetes.lean": (
             "packages/directory/HydraDirectory/ExecutorDirectory/Postgres.lean",
             "packages/queue/", "packages/sql/",
+        ),
+        "packages/directory/HydraDirectory/ExecutorDirectory/Postgres.lean": (
+            "packages/registry-sql/",
+        ),
+        "packages/queue/HydraQueue/DurableQueue/RealizationEnrollment.lean": (
+            "packages/registry-sql/",
         ),
         "packages/notifications/HydraNotifications/Notifications/BuildDecisions.lean": (
             "packages/notifications-sqlite/", "packages/sql/", "packages/web/",
@@ -212,6 +219,18 @@ def check_component_imports(graph):
         "packages/store/HydraStore/NamedReceipt.lean": realization_adapters,
         "services/lean-evaluator/HydraEvaluatorMain.lean": realization_adapters,
         "services/scheduler/HydraSchedulerMain.lean": evaluator_server,
+        "services/web-gateway/HydraWebMain.lean": (
+            "packages/evaluation-rpc/HydraEvaluationRpc/Grpc/Start.lean",
+        ),
+        "packages/evaluation-shards/HydraEvaluationShards/ParallelEvaluation.lean": evaluator_server,
+        "packages/evaluation-shards/HydraEvaluationShards/ParallelEvaluation/Grpc.lean": evaluator_server,
+        "services/phase-forecast/HydraPhaseForecastMain.lean": (
+            "packages/placement/HydraPlacement/Model.lean",
+            "packages/placement/HydraPlacement/Placement",
+            "packages/placement/HydraPlacement/Snapshot.lean",
+            "packages/completion/", "packages/sql/HydraSql/Sql.lean",
+            "packages/forecast/HydraForecast/PhaseTelemetry/Advice.lean",
+        ),
         "services/phase-collect/HydraPhaseCollectMain.lean": (
             "packages/placement/", "packages/placement-api/",
             "packages/forecast/HydraForecast/HeldLoad.lean",
@@ -220,7 +239,9 @@ def check_component_imports(graph):
         ),
     }
     component_roots = {
-        "packages/admission/": ("packages/admission-rpc/", "packages/evaluation-rpc/"),
+        "packages/admission/": (
+            "packages/admission-rpc/", "packages/evaluation-rpc/", "packages/registry-sql/",
+        ),
         "packages/directory-api/": (
             "packages/directory/", "packages/queue/", "packages/sql/", "packages/worker-rpc/",
         ),

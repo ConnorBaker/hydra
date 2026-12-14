@@ -13,6 +13,8 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraStoreLaws.NamedDelivery.Issue.Delivery
 import HydraDelivery.NamedDelivery.SQLite.Registration
+import HydraQueue.DurableQueue.SQLiteSelection
+import HydraRegistrySql.SQLiteJobsetRunRegistry
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.NamedRetention
 import HydraDelivery.RetainedPublication
@@ -323,8 +325,8 @@ Decoder acceptance implies canonical answer bytes and a successful controller ch
 Replay against the original request passes under the same byte limit. Deployment must supply a fresh challenge, trusted channel and evidence of the receiver’s observation.
 :::
 
-:::definition "named-delivery-registration" (parent := "retained-publication-implementation") (uses := "web-named-queue, named-report-checkpoint, named-queue-pin-observation") (lean := "Hydra.Controller.NamedDelivery.SQLite.Registration.read")
-The SQLite issuer resolves project, jobset and trigger, checks the invocation and selects one intent by job segments and output. It requires a pinned source, matching history, worker scope and limits, and one evaluation grant matching an enrolled alternative. The producer must use the registered attempt.
+:::definition "named-delivery-registration" (parent := "retained-publication-implementation") (uses := "web-named-queue, named-report-checkpoint, named-queue-pin-observation") (lean := "Hydra.Controller.NamedDelivery.SQLite.Registration.read, Hydra.Controller.DurableQueue.SQLiteSelection.Selection, Hydra.Controller.DurableQueue.SQLiteSelection.read, Hydra.Controller.SQLiteJobsetRunRegistry.lookupExisting")
+The SQLite issuer reads a checked selection from the queue adapter. The adapter resolves the existing project, jobset and trigger without provisioning registry state. It checks the invocation and selects one intent by job segments and output. It requires a pinned source, matching history, worker scope and limits, and one evaluation grant matching an enrolled alternative. The producer must use the registered attempt.
 
 The first checkpointed answer for that name must be positive at the cited ordinal with exactly one selected output entry. Reconstructed evidence from grant, answer and retained policy must match the registration bytewise, including worker offers. Later reports cannot substitute. Retry early registrations after checkpoint advancement. No evaluator seal is required.
 

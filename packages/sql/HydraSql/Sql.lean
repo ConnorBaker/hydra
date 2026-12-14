@@ -2,10 +2,10 @@ module
 
 public import HydraCompletionApi.Completion
 public import HydraCompletionApi.GrantRecovery
-public import Init.System.IO
-import HydraFoundation.Hex
+public import HydraSql.Batch
+import HydraSql.Identifier
 
-/-! Encoding and command execution shared by the local SQL CLI adapters. -/
+/-! Completion and grant codecs shared by the local SQL CLI adapters. -/
 
 namespace Hydra.Completion
 namespace Sql
@@ -60,14 +60,6 @@ public def parseAuthorizedResolveResult : String → IO Authorized.ResolveResult
 public def assignmentLiteral (assignment : Option Authorized.Assignment) : String :=
   assignment.elim "NULL" fun value => s!"'{value}'"
 
-/-- Recover bytes from the lowercase hexadecimal representation emitted by SQL. -/
-public def decodeBlob (encoded : String) : Option ByteArray :=
-  Hex.decode encoded
-
-/-- Encode bytes for use in a hexadecimal SQL blob literal. -/
-public def encodeBlob (bytes : ByteArray) : String :=
-  Hex.encode bytes
-
 /-- Encode exact UTF-8 bytes, including embedded NUL, as a bounded SQL CLI argument. -/
 public def encodeDispatchDescriptor (descriptor : String) : IO String := do
   let bytes := descriptor.toUTF8
@@ -89,10 +81,6 @@ public def parseGrantResult : String → IO GrantRecovery.Result
 public def parseGrantReceiptLookup (answer : String) : IO (Option GrantRecovery.Result) := do
   if answer == "unrecorded" then return none
   return some (← parseGrantResult answer)
-
-private def parseUInt64 (decimal : String) : Option UInt64 := do
-  let value ← decimal.toNat?
-  if value < UInt64.size then some value.toUInt64 else none
 
 /-- Decode the keys emitted by one current-dispatch snapshot query. -/
 public def parseDispatchKeys (answer : String) : IO (Array Key) := do
@@ -125,43 +113,6 @@ public def parseDispatch (answer : String) :
   match decodeDispatch answer with
   | some dispatch => return some dispatch
   | none => throw (IO.userError "unexpected recoverable dispatch from SQL adapter")
-
-private def runBatch (args : IO.Process.SpawnArgs)
-    (input : Option String) (rejectStderr : Bool) : IO String := do
-  let result ← IO.Process.output args input
-  if result.exitCode != 0 then
-    throw (IO.userError s!"{args.cmd} exited with status {result.exitCode}\n{result.stderr}")
-  if rejectStderr && !result.stderr.trimAscii.isEmpty then
-    throw (IO.userError s!"{args.cmd} reported an uncertain SQL operation\n{result.stderr}")
-  return result.stdout.trimAscii.toString
-
-/-- Run a batch client with an explicit process configuration. -/
-public def runConfigured (args : IO.Process.SpawnArgs) (rejectStderr : Bool := false) :
-    IO String :=
-  runBatch args none rejectStderr
-
-/-- Send a batch to a configured client's standard input. -/
-public def runConfiguredInput (args : IO.Process.SpawnArgs) (input : String)
-    (rejectStderr : Bool := false) : IO String :=
-  runBatch args (some input) rejectStderr
-
-/-- Run a batch client and interpret output only after its successful exit.
-Some backends also need to treat warnings as an uncertain operation outcome. -/
-public def run (executable : System.FilePath) (args : Array String)
-    (rejectStderr : Bool := false) : IO String :=
-  runConfigured { cmd := executable.toString, args } rejectStderr
-
-/-- Send the command to a batch client's standard input. Read its output and
-errors while writing the command, and apply the same exit checks as `run`. -/
-public def runInput (executable : System.FilePath) (args : Array String) (input : String)
-    (rejectStderr : Bool := false) : IO String :=
-  runConfiguredInput { cmd := executable.toString, args } input rejectStderr
-
-/-- Run a read-only SQLite batch against an existing database. Ignore the
-user's startup file and reject warnings as well as unsuccessful exits. -/
-public def readOnlySQLite (sqlite file : System.FilePath) (sql : String) : IO String :=
-  Sql.runInput sqlite #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
-    "-cmd", ".timeout 5000", "-ifexists", "-readonly", "--", file.toString] sql (rejectStderr := true)
 
 end Sql
 end Hydra.Completion

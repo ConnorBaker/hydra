@@ -111,7 +111,7 @@ public theorem cell_eq_some_iff (c : Config) (samples : Array Sample) (budget : 
         o.binding.cutUsec + (c.plan.originMs - c.plan.cutMs) * 1000 +
           (i + 1) * c.slotUsec ≤ o.lastUsec + o.binding.persistUsec ∧ o.value = v := by
   by_cases hi : i < c.slots
-  · cases h : observe c.plan samples budget <;> simp [held, hi, h, predict, ite_eq_iff, and_assoc]
+  · cases h : observe c.plan samples budget <;> simp [held, hi, h, predict, and_assoc]
   · simp [held, hi]
 
 /-- A supported slot implies the same prediction at every earlier slot. -/
