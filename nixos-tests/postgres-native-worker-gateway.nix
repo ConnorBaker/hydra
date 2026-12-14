@@ -74,7 +74,7 @@ let
     ''}
   '';
   driver =
-    if headless || (routed && !evidenced) then
+    if headless || (routed && !evidenced && !externalRoute) then
       ../lean-tests/PostgresNativeWorkerGateway.py
     else
       let
@@ -328,7 +328,8 @@ in
           machine.wait_until_succeeds("test -f ${state}/crash-old-writer-ready", timeout=timedelta(seconds=100))
           primary.crash()
           machine.succeed("touch ${state}/crash-old-writer-done")
-          machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=120))
+          # Both jobsets must finish on the promoted writer before the old host returns.
+          machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))
           primary.start()
           primary.wait_for_unit("postgresql.service")
           machine.succeed("touch ${state}/restart-old-writer-done")

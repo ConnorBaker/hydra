@@ -1,5 +1,6 @@
-"""Observe competition in the one-guest fixed-writer gateway fixture."""
+"""Observe jobsets sharing one managed worker on a fixed or promoted writer."""
 
+import json
 import shlex
 
 
@@ -67,3 +68,21 @@ def check_reuse(query, schema, invocation, request):
     assert query("SELECT previous, successor, held, state, convert_from(evidence, 'UTF8') FROM public.reuse") == (
         f"{previous}|{request}|f|retired-claimed|whole-action-joined")
     assert query(f"SELECT request_id FROM {schema}.slot_grants WHERE held") == str(request)
+
+
+def paired_executions(query, schema, original):
+    # Read all six relations in one snapshot. Each must contain exactly the
+    # two executions, including any rows an inner join would otherwise hide.
+    invocation = original[0]["invocation"]
+    request = original[1]["request_id"]
+    tables = json.loads(query(f"""
+        SELECT json_build_array(
+          (SELECT json_agg(r ORDER BY invocation = {invocation} DESC) FROM hydra_jobset_run_registry.runs r),
+          (SELECT json_agg(b ORDER BY invocation = {invocation} DESC) FROM hydra_realization_registration.bindings b),
+          (SELECT json_agg(q ORDER BY request_id = {request} DESC) FROM {schema}.recoverable_requests q),
+          (SELECT json_agg(g ORDER BY request_id = {request} DESC) FROM {schema}.recoverable_grants g),
+          (SELECT json_agg(s ORDER BY request_id = {request} DESC) FROM {schema}.slot_grants s),
+          (SELECT json_agg(l ORDER BY request_id = {request} DESC) FROM {schema}.launches l))
+    """))
+    first, second = zip(*tables, strict=True)
+    return list(first), list(second)

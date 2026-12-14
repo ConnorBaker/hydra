@@ -315,9 +315,9 @@ def execution_snapshot(query):
     return rows
 
 
-def check_held(rows, invocation, profile):
+def check_held(rows, invocation, profile, trigger=TRIGGER):
     run, intent, request, grant, slot, launch = rows
-    assert bytes.fromhex(run["trigger_id"][2:]).decode() == TRIGGER["triggerId"]
+    assert bytes.fromhex(run["trigger_id"][2:]).decode() == trigger["triggerId"]
     assert run["invocation"] == intent["invocation"] == int(invocation)
     assert json.loads(bytes.fromhex(intent["name"][2:])) == ["job"]
     assert bytes.fromhex(intent["selection"][2:]).decode() == profile["outputName"]
@@ -332,6 +332,14 @@ def check_held(rows, invocation, profile):
     occurrence = "-".join(str(grant[key]) for key in ("request_id", "generation", "assignment"))
     assert bytes.fromhex(launch["occurrence"][2:]).decode() == occurrence
     return occurrence
+
+
+def settled_execution(held):
+    run, intent, request, grant, slot, launch = held
+    return [
+        run, intent, request | {"state": "succeeded"}, grant, slot | {"held": False},
+        launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()},
+    ]
 
 
 class RoutedPostgres:
@@ -510,12 +518,14 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                  signing_key, public], env=environment)
         environment["NIX_CONFIG"] += f"extra-trusted-public-keys = {public.read_text().strip()}\n"
     wrapped_nix = instrument(work, bash, nix, "nix", dispatch_log, signing_key)
-    compete = not headless and not routed and not EVIDENCED
+    external = cut == "external-route-authority"
+    compete = not headless and not EVIDENCED and (not routed or external)
+    gate_timeout = 210 if external else 150 if compete else 100
     builder = (
         "set -eu\n"
         '"$coreutils/bin/mkfifo" "$PWD/release"\n'
         'exec 4<> "$PWD/release"\n'
-        f"IFS= read -r -t {150 if compete else 100} release <&4\n"
+        f"IFS= read -r -t {gate_timeout} release <&4\n"
         'test "$release" = release\n'
         "printf '%s\\n' 'managed build after gateway loss' > \"$out\"\n"
     )
@@ -758,6 +768,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 held = execution_snapshot(query)
                 occurrence = check_held(held, invocation, profiles[0])
                 assert locate_build(occurrence) == (pid, marker)
+                if external:
+                    original_claim = query(claim_query)
             if EVIDENCED:
                 handoff = evidence.check_dispatch(query, worker_port, worker, environment, systemctl,
                                                   occurrence, held[3], checked)
@@ -793,10 +805,23 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert query(evaluation_query) == f"{invocation}:false"
         replay = http(second_port, trigger=True)
         assert replay["durable"] and replay["replayed"] and str(replay["runId"]) == invocation, replay
+
+        def reopen_gateway():
+            replacement = gateway_at(first_port, "gateway-reopened")
+            same = http(first_port, trigger=True)
+            assert same == replay, (same, replay)
+            if EVIDENCED or external:
+                assert execution_snapshot(query) == held, "gateway replay changed the held execution"
+            return replacement
+
+        if external:
+            # Use the original HTTP address again while the old writer is still offline.
+            reopened = reopen_gateway()
         if compete:
             capacity.observe_reuse(query, LAUNCH_SCHEMA)
             other_trigger = TRIGGER | {"triggerId": "competing"}
-            receipt = http(second_port, True, other_trigger, route=other_route)
+            submit_port, replay_port = (first_port, second_port) if external else (second_port, first_port)
+            receipt = http(submit_port, True, other_trigger, route=other_route)
             next_run = int(receipt["runId"])
             assert receipt["durable"] and not receipt["replayed"] and next_run != int(invocation)
             request = capacity.wait_for_refusal(work, query, LAUNCH_SCHEMA, next_run, until)
@@ -804,13 +829,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert locate_build() == (pid, marker) and len(log_entries(dispatch_log)) == 1
             assert not Path(output).exists() and not Path(other_output).exists()
 
-        reopened = gateway_at(first_port, "gateway-reopened")
-        same = http(first_port, trigger=True)
-        assert same == replay, (same, replay)
-        if EVIDENCED or (routed and routed.external):
-            assert execution_snapshot(query) == held, "gateway replay changed the held execution"
+        if not external:
+            reopened = reopen_gateway()
         if compete:
-            repeated = http(first_port, True, other_trigger, route=other_route)
+            repeated = http(replay_port, True, other_trigger, route=other_route)
             assert repeated["durable"] and repeated["replayed"] and int(repeated["runId"]) == next_run
         if detached:
             pid, marker = await_builder(occurrence)
@@ -851,6 +873,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             del ordinary["remote"]["realizationWorker"]
             expect_mode_conflict("ordinary-mode", ordinary, "ordinary")
 
+        if external:
+            grants = [f"{invocation}:false", f"{next_run}:false"]
+            until(lambda: sorted(query(evaluation_query).splitlines()) == sorted(grants),
+                  "both promoted evaluation grants to settle")
+            assert query(claim_query) == original_claim, "competing jobset launched before the original joined"
+            assert locate_build(occurrence) == (pid, marker) and len(log_entries(dispatch_log)) == 1
+            assert not Path(other_output).exists()
         until(lambda: release_builder(marker), "the original Nix builder to accept release")
         expected_content = "managed build after gateway loss\n"
 
@@ -885,6 +914,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert other_pid != pid and not Path(other_output).exists()
             capacity.check_reuse(query, LAUNCH_SCHEMA, invocation, request)
             assert query(winner + f" WHERE b.invocation = {invocation}") == original
+            if external:
+                prior, competing = capacity.paired_executions(query, LAUNCH_SCHEMA, held)
+                assert prior == settled_execution(held)
+                assert check_held(competing, next_run, profiles[1], other_trigger) == occurrence
             until(lambda: release_builder(other_marker), "the second builder to accept release")
 
         until(lambda: settled_state().splitlines() == ["false:retired-claimed:whole-action-joined"] * count,
@@ -981,15 +1014,15 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             # The second command can reuse the cached output.
             assert len(log_entries(dispatch_log)) == 2 and log_entries(producer_log) == ["launched"] * 2
             assert local.poll() is None and managed_worker.poll() is None
-        if routed and routed.external:
-            run, intent, request, grant, slot, launch = held
-            completed = [
-                run, intent, request | {"state": "succeeded"}, grant, slot | {"held": False},
-                launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()},
-            ]
-            assert execution_snapshot(query) == completed, "settlement changed the original binding or occurrence"
+        if external:
+            completed = settled_execution(held), settled_execution(competing)
+            assert capacity.paired_executions(query, LAUNCH_SCHEMA, held) == completed
         if routed:
             routed.assert_old_writer_untouched()
+            if external:
+                # The old writer is reachable again but never saw the second jobset.
+                assert http(second_port, trigger=True) == replay
+                assert http(first_port, True, other_trigger, route=other_route) == repeated
             if EVIDENCED or routed.external:
                 def old_query(sql):
                     return routed.admin("primary", sql)
@@ -997,7 +1030,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert execution_snapshot(old_query) == held
                 if EVIDENCED:
                     assert not evidence.releases(old_query) and not evidence.publication(old_query)
-                assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
+                    assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
+                else:
+                    assert capacity.paired_executions(query, LAUNCH_SCHEMA, held) == completed
         if detached:
             assert query(claim_query) == original_claim, "settlement changed the original claim"
 
