@@ -43,6 +43,7 @@ import HydraEvaluationLaws.ShardAuthority.Replacement
 import HydraEvaluationShardSQLite.Replacement
 import HydraEvaluationShardSQLite.ReplayCheckpoint
 import HydraEvaluationShardSQLite.Registry
+import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraEvaluationShardLaws.ShardAuthority.ReportRefinement
 import HydraEvaluationShardSQLite.Sealing
 import HydraEvaluation.Capture
@@ -554,6 +555,12 @@ SQLite batches ≥64 KiB use stdin with unchanged connection and exit checks. Li
 
 :::definition "sqlite-shard-positive-receipts" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-frontier, canonical-shard-report-citation") (lean := "Hydra.Controller.ShardAuthority.Ledger.Report, Hydra.Controller.ShardAuthority.Ledger.Registry.acceptReport, Hydra.Controller.ShardAuthority.Ledger.Registry.reports")
 Fresh positives require current scope, assignment and validated ordinal. Store the physical receipt and first citation per segmented name. Historical replay recovers that citation across reassignment. Compatible replacements preserve it. Conflicting facts are refused.
+:::
+
+:::theorem "sqlite-recorded-shard-check" (parent := "shard-discovery-implementation") (uses := "checked-shard-citation, sqlite-shard-positive-receipts") (lean := "Hydra.Controller.ShardAuthority.Refinement.ReportCall.installed, Hydra.Controller.ShardAuthority.Refinement.ReportCall.recorded, Hydra.Controller.ShardAuthority.Refinement.ReportCall.replay")
+Opening the Iets controller installs the SQLite report port. Assume that receipt lookup cannot return a fresh recording and that the write cannot return one without a checked scope. A fresh recording then requires a lookup miss, a successful journal check on the submitted report and a write call with that scope. The check concerns the submitted report. The returned first citation may come from another producer. Durable commit and the live assignment comparison still need storage evidence.
+
+A prior receipt bypasses verification. In the replacement test a wrong-source check yields an unauthorized reply in isolation. The same check yields a replay if another controller records the exact receipt during the read.
 :::
 
 :::definition "shard-report-realization-materialization" (parent := "shard-discovery-implementation") (uses := "sqlite-shard-positive-receipts, remote-evaluation-chunks, realization-registration-replay") (lean := "Hydra.Controller.ShardAuthority.Materialize.workerIdentity, Hydra.Controller.ShardAuthority.Materialize.checkReport, Hydra.Controller.ShardAuthority.Materialize.accept, Hydra.Controller.ShardAuthority.Materialize.intentFor, Hydra.Controller.ShardAuthority.Materialize.reconcile")
