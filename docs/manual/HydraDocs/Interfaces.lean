@@ -26,6 +26,7 @@ import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
 import HydraExecutionLaws.BackendSubstitution.Ports
 import HydraExecutionLaws.CompletionContext
+import HydraExecutionLaws.GrantAuthorization.Release
 import HydraExecutionLaws.InvocationHistory
 import HydraAuthority.InvocationNamespace
 import HydraExecutionLaws.JobPublication.Substitution
@@ -845,6 +846,14 @@ A client reads once and exposes only the reply. Generation 0 of request 7 is pen
 Consolidating a retry and reordering an unrelated reservation can shorten the journal while preserving all scoped reads. Prefix extension fails. Conversely, preserving a terminal entry while dropping a rejected first receipt changes one query answer.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "release-then-grant" (parent := "backend-correctness") (uses := "live-grant-history, atomic-reservation-and-grant") (lean := "Hydra.GrantAuthorization.ReleaseProbe, Hydra.GrantAuthorization.afterRelease, Hydra.GrantAuthorization.afterRelease_eq, Hydra.GrantAuthorization.afterRelease_eq_iff")
+Compare two full pools with the same slot limit and one unit charged per allocation. Fix one grant request for a new allocation outside both held sets. For each identity in scope, start from the original snapshots, release that identity and immediately submit the same request. Observe only the grant reply. The operation must be fresh in both histories. Both policies must admit the request after release and both assignment comparisons must yield the same assignment.
+
+The replies agree for every such client exactly when the held sets agree on the tested identities. If release removes a hold, the grant succeeds. Otherwise the pool remains full and refuses the reservation.
+
+For example, both three-slot pools hold the current attempts for A and B. The remaining slot holds superseded attempt 0 of A in one pool and superseded attempt 1 in the other. Releasing attempt 0 makes room for C only in the first pool. Matching assignments, grant receipts and total charges alone miss this difference. The caller must justify settlement independently.
+:::
+
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, release-then-grant, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
