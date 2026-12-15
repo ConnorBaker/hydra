@@ -70,6 +70,67 @@ section Recovery
 local notation "Row" => Occurrence Id Destination Payload
 local notation "Ledger" => State Id Destination Payload Receipt
 
+/-- At a pending key, only the matching occurrence can supply a receipt.
+All copies propose the same value. Entries with earlier receipts stay put. -/
+private theorem batch_entry (receiptFor : Row → Option Receipt)
+    (initial : Ledger) (rows : List Row) (id : Id) :
+    rows.foldl (acceptVerified receiptFor) initial id =
+      match initial id with
+      | some ⟨binding, none⟩ =>
+        let row : Row := ⟨id, binding⟩
+        some ⟨binding, if row ∈ rows then receiptFor row else none⟩
+      | prior => prior := by
+  induction rows generalizing initial with
+  | nil =>
+    rw [List.foldl_nil]
+    cases initial id with
+    | none => rfl
+    | some entry => cases entry with | mk _ prior => cases prior <;> simp
+  | cons row rest ih =>
+    rw [List.foldl_cons, ih]
+    obtain ⟨key, binding⟩ := row
+    by_cases same : id = key
+    · subst key
+      cases found : initial id with
+      | none =>
+        cases offer : receiptFor ⟨id, binding⟩ <;>
+          simp [acceptVerified, offer, State.acknowledge, found]
+      | some entry =>
+        obtain ⟨stored, prior⟩ := entry
+        by_cases good : stored = binding
+        · subst stored
+          cases prior <;> cases offer : receiptFor ⟨id, binding⟩ <;>
+            simp [acceptVerified, offer, State.acknowledge, found]
+        · cases prior <;> cases offer : receiptFor ⟨id, binding⟩ <;>
+            simp [acceptVerified, offer, State.acknowledge, found, good]
+    · rw [acceptVerified_local, Function.update_of_ne same]
+      simp [same]
+
+/-- Two batches leave identical bindings and exact receipts precisely
+when they offer the same optional receipt for every initially pending
+occurrence. An omitted occurrence offers none. Each batch fixes its own
+receipt function. This compares final states only. -/
+public theorem verified_batch_eq_iff (initial : Ledger)
+    (left right : Row → Option Receipt) (xs ys : List Row) :
+    xs.foldl (acceptVerified left) initial = ys.foldl (acceptVerified right) initial ↔
+      ∀ row ∈ initial.journal.pending,
+        (if row ∈ xs then left row else none) = (if row ∈ ys then right row else none) := by
+  constructor
+  · intro eq row pending
+    obtain ⟨id, binding⟩ := row
+    have found : initial id = some ⟨binding, none⟩ := (initial.mem_pending_iff _).mp pending
+    simpa only [batch_entry, found, Option.some.injEq, Entry.mk.injEq, true_and]
+      using congrFun eq id
+  · intro agree
+    funext id
+    rw [batch_entry, batch_entry]
+    cases found : initial id with
+    | none => rfl
+    | some entry =>
+      obtain ⟨binding, _ | receipt⟩ := entry
+      · simp only [agree ⟨id, binding⟩ ((initial.mem_pending_iff _).mpr found)]
+      · rfl
+
 variable (receipt : Occurrence Id Destination Payload → Receipt)
 
 local notation "accept" => acceptVerified (fun row => some (receipt row))

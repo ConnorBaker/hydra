@@ -1341,8 +1341,11 @@ For a fixed occurrence identity, two model states have the same entry exactly wh
 Equal occurrence and acknowledgement sets can hide different first receipts. The {ref "check-notification-inbox"}[SQLite fixture] loses the admission reply, then compares two inboxes through the generic receiver interface. Both have empty pending inventories at the consumer and confirm the same admission to the publisher. Retrying the consumer’s first receipt replays in the original and conflicts in the substitute, with either absent or repeated hints. The fixture explicitly selects a different history. Resuming the original pinned identity would reject that substitution.
 :::
 
-:::theorem "notification-hint-journal-refinement" (parent := "recoverable-dispatch-implementation") (uses := "notification-reconciliation-runner, independent-notification-orders") (lean := "Hydra.Controller.Notifications.verified_batch_perm, Hydra.Controller.Notifications.hint_order_preserves_journal, Hydra.Controller.Notifications.conflicting_receipts_are_order_sensitive")
-For unique inventory keys and fixed receipt evidence per row, reference journal bindings and receipts are invariant under ordering and missing, duplicate or stale hints. With conflicting receipts, order matters because the first accepted receipt persists.
+:::theorem "notification-hint-journal-refinement" (parent := "recoverable-dispatch-implementation") (uses := "notification-reconciliation-runner, independent-notification-orders") (lean := "Hydra.Controller.Notifications.verified_batch_eq_iff, Hydra.Controller.Notifications.verified_batch_perm, Hydra.Controller.Notifications.hint_order_preserves_journal, Hydra.Controller.Notifications.conflicting_receipts_are_order_sensitive")
+Compare two batches starting from the same state. Each fixes its own optional receipt for every occurrence. The final entries agree exactly when each initially pending occurrence gets the same offer in both batches. Omitting that occurrence counts as offering no receipt. Even with repeated keys, only the matching binding can acquire a receipt.
+
+This criterion compares final entries. Repeating a successful acknowledgement can change the reply from `recorded` to `replayed`. The inventory contract still requires one row per pending key. With unique keys and fixed evidence, missing, duplicate or stale hints preserve the final entries.
+
 Three orders with two supplied receipts and one missing receipt agree. A receiver generating receipts by global contact order breaks the premise and changes the journal. Backend effects and failures need separate correspondence.
 :::
 
