@@ -65,7 +65,7 @@ A separate replay from identical SQLite snapshots compared 15 `--once` runs with
 
 ## Reading a sealed release journal
 
-The SQLite report reader fills the requested page from the remaining ordinals of the current decimal width, then from longer ordinals. Both index seeks share the transaction that reads the seal and applies the original byte budget. On the earlier archived release journal, both queries produced the same SHA-256 digest over the concatenated output of 2,617 requests for 32 rows each. In one local run, executing the batch in the pinned SQLite CLI and hashing the output took 6.99 seconds with the original query and 0.93 seconds with the two seeks.
+The bounded SQLite reader used for evaluator RPCs fills the requested page from the remaining ordinals of the current decimal width, then from longer ordinals. Both index seeks share the transaction that reads the seal and applies the original byte budget. On the earlier archived release journal, both queries produced the same SHA-256 digest over the concatenated output of 2,617 requests for 32 rows each. In one local run, executing the batch in the pinned SQLite CLI and hashing the output took 6.99 seconds with the original query and 0.93 seconds with the two seeks.
 
 The web accounting path keeps 32 rows per request. In a 65-row loopback control, a conflicting report at ordinal 7 caused rejection before the malformed row at ordinal 40 was read. At width 256, the page decode reached both rows and accounting returned retryable pending. Wider pages preserved successful accounting on the healthy journal, while changing which failure the caller saw.
 
