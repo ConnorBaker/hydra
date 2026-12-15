@@ -682,10 +682,14 @@ Authenticate the proposal, associate calls with occurrences, preserve comparison
 
 ## Which grant retries survive every handoff?
 
-:::theorem "protected-replay-criterion" (parent := "completion-contracts") (uses := "grant-receipt-replay, authority-handoff-history") (lean := "Hydra.AuthorityHandoff.protected_replay_iff")
+:::theorem "protected-replay-criterion" (parent := "completion-contracts") (uses := "grant-receipt-replay, authority-handoff-history") (lean := "Hydra.AuthorityHandoff.protected_replay_iff, Hydra.AuthorityHandoff.replay_iff_changed_expectation, Hydra.AuthorityHandoff.protected_replay_replies_iff, Hydra.AuthorityHandoff.repeated_refusal_without_record")
 Fix a generation, operation and exact request at a fenced cut. The protected journal returns a given recorded grant or refusal on lookup if and only if every snapshot eligible for authorization in every continuation of the handoff model returns that receipt on retry without changing the recovered state.
 
 Every such snapshot extends the protected prefix. Conversely, the model permits a successor that serves exactly that prefix. A missing comparison there would make the retry write a new record.
+
+There is an equivalent test using only modeled replies. At every such snapshot, inserting the retry before any finite continuation adds exactly the original reply and preserves all subsequent replies. At a single snapshot, check that the retry returns the specified receipt. One hypothetical follow-up then suffices. Keep the operation, claimant and descriptor and change the expected assignment. Compare its reply with and without the retry from that same snapshot. If the record was absent, the retry creates it and turns the follow-up from a fresh comparison into a conflict. This comparison concerns two continuations of the same state. It does not require a client to change a live request.
+
+A reservation with no comparison illustrates the omission. Expect assignment zero when none has been granted. Two identical calls both return rejection. A follow-up expecting no assignment now conflicts, but would have won assignment zero directly from the reservation.
 :::
 
 :::theorem "fresh-comparison-same-reply" (parent := "completion-contracts") (uses := "authority-handoff-history") (lean := "Hydra.AuthorityHandoff.same_reply_fresh_comparison")

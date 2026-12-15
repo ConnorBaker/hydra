@@ -59,6 +59,81 @@ public theorem protected_replay_iff (before : Writer) (closed : before.admission
       rw [same] at actual
       exact congrArg some (Prod.mk.inj actual).1.symm
 
+/-- A single hypothetical follow-up using another expected assignment
+distinguishes a state-preserving replay from a fresh comparison. -/
+public theorem replay_iff_changed_expectation
+    (state : GrantRecovery.State Operation Claimant Descriptor)
+    (expected : Option Authorized.Assignment) (changed : expected ≠ request.expected) :
+    let follow : Journal.Command Operation Claimant Descriptor :=
+      .grant key operation { request with expected }
+    state.grant key operation request = (.recorded receipt, state) ↔
+      Journal.repliesFrom state [.grant key operation request, follow] =
+        .grant (.recorded receipt) :: Journal.repliesFrom state [follow] := by
+  intro follow
+  constructor
+  · intro same
+    simp only [Journal.repliesFrom, Journal.Command.run, same, Prod.map, id_eq]
+  · intro pair
+    let alternative := { request with expected }
+    have different : alternative ≠ request := fun eq => changed (congrArg Request.expected eq)
+    unfold follow at pair
+    simp only [Journal.repliesFrom, Journal.Command.run, Prod.map, id_eq, List.cons.injEq,
+      Journal.Reply.grant.injEq] at pair
+    cases saved : state.records (key, operation) with
+    | some record =>
+      exact Prod.ext pair.1 (by simp [GrantRecovery.State.grant, saved])
+    | none =>
+      have stored := state.fresh_grant_record key operation request saved
+      have conflict := GrantRecovery.State.conflict _ key operation (request := alternative)
+        stored rfl different
+      have fresh := congrArg Prod.fst (state.fresh_grant_refines key operation alternative saved)
+      simp only at fresh
+      rw [conflict, fresh] at pair
+      cases pair.2.1
+
+private theorem replay_iff_replies (state : GrantRecovery.State Operation Claimant Descriptor) :
+    state.grant key operation request = (.recorded receipt, state) ↔
+    ∀ rest : Log, Journal.repliesFrom state (.grant key operation request :: rest) =
+      .grant (.recorded receipt) :: Journal.repliesFrom state rest := by
+  constructor
+  · intro same rest
+    simp only [Journal.repliesFrom, Journal.Command.run, same, Prod.map, id_eq]
+  · intro replies
+    let expected := match request.expected with | none => some 0 | some _ => none
+    have changed : expected ≠ request.expected := by
+      cases h : request.expected <;> simp [expected, h]
+    exact (replay_iff_changed_expectation key operation request receipt state expected changed).mpr
+      (replies _)
+
+/-- Detect a protected comparison using command replies alone. Inserting
+the retry before any finite continuation adds exactly the original reply
+and leaves the remaining replies unchanged. -/
+public theorem protected_replay_replies_iff (before : Writer) (closed : before.admission = .fenced) :
+    (Journal.recover before.authority.protectedLog).lookupGrantReceipt key operation request =
+      some (.recorded receipt) ↔
+    ∀ (after : Writer) (epoch : Nat) (snapshot : Log),
+      Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step before after →
+      after.CanAuthorize epoch snapshot →
+      ∀ rest : Log, Journal.repliesFrom snapshot.recover (.grant key operation request :: rest) =
+        .grant (.recorded receipt) :: Journal.repliesFrom snapshot.recover rest := by
+  rw [protected_replay_iff key operation request receipt before closed]
+  simp only [replay_iff_replies]
+
+/-- A fresh refusal and its identical retry can both match the original
+refusal. Changing the expectation distinguishes a new comparison from
+the replay of a retained one. -/
+public theorem repeated_refusal_without_record :
+    let key : Key := ⟨0, 0⟩
+    let request : Request Unit Unit := ⟨(), some 0, ()⟩
+    let cut : Journal Unit Unit Unit := [.reserve key]
+    let retry : Journal.Command Unit Unit Unit := .grant key () request
+    let changed : Journal.Command Unit Unit Unit := .grant key () { request with expected := none }
+    cut.recover.lookupGrantReceipt key () request = none ∧
+      Journal.repliesFrom cut.recover [retry, retry, changed] =
+        [.grant (.recorded .rejected), .grant (.recorded .rejected), .grant .conflict] ∧
+      Journal.repliesFrom cut.recover [changed] = [.grant (.recorded (.granted 0))] :=
+  ⟨rfl, rfl, rfl⟩
+
 /-- Recurring joint opportunities suffice even when epochs change between
 attempts. This describes the comparison at the authorized cut. Transport
 and eventual delivery of its reply are separate premises. -/
