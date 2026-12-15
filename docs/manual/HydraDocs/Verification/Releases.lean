@@ -188,4 +188,15 @@ On 15 December 2026, a full trial at `70dde5a9` explicitly set `SHELL` to the pi
 
 In all four ordered pairs Iets finished the traversal sooner and `nix-eval-jobs` reached the `hello` line’s final byte sooner. On the later pin with `nix-eval-jobs` first, its `hello` window was 33.226–33.237 seconds and it finished in 106.41 seconds. Iets reached the same job in 34.692–34.703 seconds and finished in 35.95 seconds. The bounds round outwards. Host load varied. The windows measure when the report became available in the raw output file. Physical build start was outside this trial.
 
+### Physical build start with two capacity settings
+
+A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
+
+Host `/proc/uptime` readings bracketed physical launch between the Nix wrapper and the first command of the sandboxed Bash builder. The builder wrote its reading and output path to the derivation log. Bounds relative to submission allow one 10 ms tick at each end. In the first run, launch fell within 1,610–1,960 ms and seal visibility within 5,550–5,590 ms.
+
+* With separate slots, all four runs had a Nix-valid output before a fresh journal read found one report and no seal.
+* With one shared slot, all four intents appeared before seal while evaluation alone held capacity. Every wrapper read the clock after the seal was visible. The first ledger read after gateway success still found each realization grant held.
+
+All eight launches retired and all 16 grants were released. These observations cover local queue execution and use one finite workload. The progress obligations for continuing arrivals and outages remain open.
+
 Agreement leaves discovery coverage uncertified. These runs exercised neither nonempty aggregate membership nor release realization. Paired scheduled tests cover paths first learned at build time.

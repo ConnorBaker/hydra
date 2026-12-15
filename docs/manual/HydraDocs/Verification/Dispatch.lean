@@ -750,12 +750,12 @@ The same VM interrupts the packaged scheduler after an unused retirement commits
 tag := "check-paired-held-visits"
 %%%
 
-`NamedRealizationScope.lean` accepts five jobset triggers through the SQLite registry, registers one realization directly for each attempt and runs named admission. Start with holds A and B. Add C, D and E before calls two, four and seven respectively. Reopen the realization consumer for each one-row pass. Check the worker scope, full handle, Bind and Observe, then the saved tuple and upper request bound. A stale revision cannot overwrite the first saved page.
+In the first nine visits, `NamedRealizationScope.lean` accepts five jobset triggers through the SQLite registry, registers one realization directly for each attempt and runs named admission. Start with holds A and B. Add C, D and E before calls two, four and seven respectively. Reopen the realization consumer for each one-row pass. Check the worker scope, full handle, Bind and Observe, then the saved tuple and upper request bound. A stale revision cannot overwrite the first saved page.
 
 * With cursor updates, the visits are `A B | A B C | A B C D`. The three cuts end at B, C and D. The controlled transport answers Observe on even calls. Calls three and six begin {bpref "sqlite-held-pairs"}[matching prefixes] for A and C. Both miss service in the second round and receive an active observation in the third.
-* Suppress updates after the first marker. Every later comparison reports a loss without a competing winner. The remaining eight visits all concern B. Four return a successful observation.
+* Suppress updates after the first marker. Every later comparison reports a loss without a competing winner. The remaining eight visits in this first segment all concern B. Four return a successful observation.
 
-Both traces finish with the same five grants still pending and charged. This checks finite polling with controlled replies. It supplies no worker result or guarantee of continued service.
+At turn nine both traces hold five pending grants. Add F before turn ten. Then retain a controlled result for A and admit G. The advancing consumer visits B through F before returning to A on turn sixteen. It submits the exact report and the SQLite authority commits. When the marker stays at A, the consumer keeps visiting B and A stays pending. Register H and check both histories through turn eighteen. Both keep seven charges. B through G stay pending, H has no dispatch, and A’s launch stays claimed. The controlled worker reports active during retirement. The fixture checks finite polling, decision and charge retention with controlled replies.
 
 ## Match worker scope and reject stale replies
 

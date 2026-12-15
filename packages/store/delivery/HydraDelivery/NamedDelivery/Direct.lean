@@ -25,7 +25,7 @@ public structure Selection where
   offers : Array Issue.Offer
   /-- The winning assignment and its original offer. -/
   winner : Issue.Winner
-  /-- The independently configured receiver and store directory. -/
+  /-- The independently configured receiver and retention registry directory. -/
   target : Issue.Target
   /-- The operator-selected reference to the retained source. -/
   source : String
