@@ -60,6 +60,89 @@ The Nix exit status can be nonzero even when the manager succeeds. -/
     (Json.parse output.stdout >>= fromJson?) = .ok observed ∧
     observed.unit = unit ∧ observed.exitCode < UInt32.size
 
+/-- The local Nix child requested by the helper, including all routing and
+isolation options. Its environment comes from the helper process. -/
+@[expose] public def localBuild (nix : System.FilePath) (installable : String)
+    (mode : BuildMode) (link : Option System.FilePath) : IO.Process.SpawnArgs where
+  cmd := nix.toString
+  args := #[
+    "--store", "local",
+    "--option", "experimental-features",
+    if mode == .floating then "nix-command ca-derivations" else "nix-command",
+    "--option", "plugin-files", "",
+    "--option", "builders", "",
+    "--option", "substitute", "false",
+    "--option", "substituters", "",
+    "--option", "sandbox", "true",
+    "--option", "sandbox-fallback", "false",
+    "--option", "sandbox-paths", "",
+    "--option", "extra-sandbox-paths", "",
+    "--option", "allowed-impure-host-deps", "",
+    "--option", "pre-build-hook", "",
+    "--option", "post-build-hook", "",
+    "--option", "diff-hook", "",
+    "--option", "use-cgroups", "false",
+    "--option", "build-users-group", "nixbld"
+  ] ++ #["build"] ++
+    (match link with | none => #["--no-link"] | some path => #["--out-link", path.toString]) ++
+    #["--json", "--", installable]
+
+/-- A returned helper report gives the child status and stdout, even on
+failure. Neither observation counts descendants or fences delayed starts. -/
+public theorem buildCommand_child {nix : System.FilePath} {unit installable : String}
+    {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
+    (run : buildCommand nix unit installable mode link s = .ok observed t) :
+    nix.isAbsolute ∧ (∀ path ∈ link, path.isAbsolute) ∧ ∃ child,
+      IO.Process.output (localBuild nix installable mode link) none s = .ok child t ∧
+      observed = ⟨unit, child.exitCode.toNat, child.stdout⟩ := by
+  unfold buildCommand at run
+  split at run
+  case isFalse => cases run
+  rename_i absolute
+  refine ⟨absolute, ?_⟩
+  cases link with
+  | none =>
+    obtain ⟨_, _, prepared, rest⟩ := Hydra.EST.bind_ok.mp run
+    cases prepared
+    obtain ⟨child, _, call, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    exact ⟨by simp, child, call, rfl⟩
+  | some path =>
+    dsimp only at run
+    split at run
+    case isFalse => cases run
+    rename_i rooted
+    obtain ⟨_, _, prepared, rest⟩ := Hydra.EST.bind_ok.mp run
+    cases prepared
+    obtain ⟨child, _, call, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    exact ⟨by simpa using rooted, child, call, rfl⟩
+
+/-- The deployment links a manager interval to the actual selected helper
+invocation that supplied its decoded result. Keep that link through the
+child call. Changing only the service name leaves the child command unchanged. -/
+public theorem ManagerReply.child {config : Configuration} {unit installable : String}
+    {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
+    (manager : ManagerReply config unit installable mode link observed s t)
+    (linked : IO.Process.SpawnArgs → CommandExit → Token → Token → Token → Token → Prop)
+    (supplies : let args := buildArguments config.nix unit installable mode link
+      ∀ output, IO.Process.output (buildService config.systemdRun (buildProgram config) unit args)
+        none s = .ok output t → output.exitCode = 0 →
+        (Json.parse output.stdout >>= fromJson?) = .ok observed →
+        ∃ a b action, linked (buildService config.systemdRun (buildProgram config) unit args)
+          observed s t a b ∧ buildHelper? args.toList = some action ∧ action a = .ok observed b) :
+    let args := buildArguments config.nix unit installable mode link
+    ∃ a b child, linked (buildService config.systemdRun (buildProgram config) unit args)
+      observed s t a b ∧
+      IO.Process.output (localBuild config.nix installable mode link) none a = .ok child b ∧
+      observed = ⟨unit, child.exitCode.toNat, child.stdout⟩ := by
+  obtain ⟨output, selected, run, zero, decoded, _⟩ := manager
+  obtain ⟨a, b, action, paired, chosen, returned⟩ := supplies output run zero decoded
+  rw [selected] at chosen
+  cases chosen
+  obtain ⟨child, call, result⟩ := (buildCommand_child returned).2.2
+  exact ⟨a, b, child, paired, call, result⟩
+
 private theorem manager_reply {handoff : Handoff} {installable : String} {mode : BuildMode}
     {link : Option System.FilePath} {observed : CommandExit} {s t : Token}
     (ok : handoff.joinBuild installable mode link s = .ok observed t) :

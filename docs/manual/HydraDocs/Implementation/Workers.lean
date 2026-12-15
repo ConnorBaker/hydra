@@ -860,6 +860,18 @@ When the detached `execute` entry point returns `completed`, the configured mana
 *Counterexample.* Within one boundary, keep request, generation and assignment fixed. Changing operation, claimant and descriptor leaves the build unit name unchanged. Matching the unit cannot authenticate the invocation. The provider must establish that the manager ran the designated helper, waited for the entire group and covered any delegated work. A completed execution alone supplies no settlement receipt.
 :::
 
+:::theorem "managed-nix-child" (parent := "worker-control-implementation") (uses := "managed-nix-service-report") (lean := "Hydra.Agent.NixExecutionBoundary.localBuild, Hydra.Agent.NixExecutionBoundary.buildCommand_child, Hydra.Agent.NixExecutionBoundary.ManagerReply.child")
+Suppose the manager reply came from the selected helper invocation. In all four combinations of build mode and output root, the helper requested the configured executable through `IO.Process.output` with the local store, empty builders and substituters, substitution disabled, empty build hooks, sandboxing without fallback and Nix cgroup management disabled. Its reply carries the child’s exit code and stdout. Changing only the unit name leaves the child command unchanged. Pairing requires evidence linking the manager command and reply to the helper invocation.
+
+These options constrain the request. The provider must establish that Nix honored them, that every descendant remained covered and that no delayed start escaped the fence.
+:::
+
+:::proof "managed-nix-child"
+Follow the helper dispatch and invert the successful process call. A nonzero child status can also produce a report.
+
+*Counterexample.* In `ManagedNixHandover.lean`, replace Nix with a command that leaves a descendant with redirected streams. Omit the service manager. The helper returns zero status and captured stdout. Only then signal the descendant to write a marker. Interrupt the action without recording a join. After reopening, the local gate still refuses a repeat launch and supplies no quiescence receipt.
+:::
+
 :::theorem "managed-nix-retirement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, worker-retirement-observation, remote-executor-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.Observed, Hydra.Agent.NixExecutionBoundary.Observed.classify, Hydra.Agent.NixExecutionBoundary.observed_of_retire, Hydra.Agent.NixExecutionBoundary.observed_of_open, Hydra.Agent.NixExecutionBoundary.Issued, Hydra.Agent.NixExecutionBoundary.Logged, Hydra.Agent.NixExecutionBoundary.confirmed, Hydra.Agent.NixExecutionBoundary.confirmed_quiet, Hydra.Agent.NixExecutionBoundary.unissued")
 For managed pending-to-quiescent `confirmQuiescence` with fresh evidence, the journal reports a claim and accepts the adapter receipt. Prior receipts require independent attribution to that adapter, handle and identity. An arbitrary journal string can pass the read check.
 

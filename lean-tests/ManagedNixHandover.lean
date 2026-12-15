@@ -56,6 +56,52 @@ private def build (nix tool : System.FilePath) (store bash system : String)
 private def collect (client : Nix.Client) : IO Unit := do
   discard <| checked client.executable client.store #["--gc"]
 
+-- A successful helper can return while the child command’s
+-- descendants can still act. This control deliberately omits the manager.
+private def delayedChild (root : System.FilePath) (bash : String) : IO Unit := do
+  let boundary ← Boundary.openNew (root / "unjoined")
+  let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "unjoined"⟩⟩
+  let tool := root / "delayed-nix"
+  let resume := tool.addExtension "resume"
+  let marker := tool.addExtension "later"
+  IO.FS.writeFile tool <| s!"#!{bash}\n" ++ r#"
+set -eu
+(
+  for ((i=0; i<1000; i++)); do
+    if [[ -e "$0.resume" ]]; then
+      printf late > "$0.later"
+      exit 0
+    fi
+    sleep 0.02
+  done
+  exit 1
+) </dev/null >/dev/null 2>&1 &
+printf '[]'
+"#
+  IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
+  let attempt : IO Unit := do
+    let reply ← buildCommand tool (buildUnitName (boundary.identity binding)) "example.drv^out"
+    require (reply.exitCode == 0 && reply.report == "[]") "the command did not return success"
+    require (!(← marker.pathExists)) "the delayed child ran before its signal"
+    require ((← boundary.retire binding).isNone) "helper success supplied a join"
+    IO.FS.writeFile resume ""
+    for _ in [:1000] do
+      if ← marker.pathExists then break
+      IO.sleep 20
+    require (← marker.pathExists) "no descendant acted after command exit"
+    throw (IO.userError "no manager join")
+  try
+    match ← (boundary.run binding attempt).toBaseIO with
+    | .error (.userError "no manager join") => pure ()
+    | .error error => throw error
+    | .ok _ => throw (IO.userError "expected an interrupted join")
+    let reopened ← Boundary.reopen (root / "unjoined")
+    require ((← reopened.retire binding).isNone) "the interrupted join became quiescent"
+    require ((← reopened.run binding (throw (IO.userError "second launch") : IO Unit)).isNone)
+      "the interrupted join allowed another launch"
+  finally
+    IO.FS.writeFile resume ""
+
 def main (args : List String) : IO Unit := do
   let [nixPath, nixStore, bash, system, directory] := args
     | throw (IO.userError "expected NIX NIX-STORE BASH SYSTEM PRIVATE-DIRECTORY")
@@ -63,6 +109,7 @@ def main (args : List String) : IO Unit := do
     require (path.startsWith "/" && path.toList.all fun c => c.isAlphanum || "/_.-".contains c)
       "expected simple absolute fixture paths"
   let root := System.FilePath.mk directory
+  delayedChild root bash
   let nix := System.FilePath.mk nixPath
   let storeDir := root / "store"
   let store := s!"local?store={storeDir}&state={root / "state"}&log={root / "log"}"
