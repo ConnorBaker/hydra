@@ -34,6 +34,7 @@ import HydraNotifications.Notifications.KeyedUpdate
 import HydraAuthority.WorkerExecution
 import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
+import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
@@ -1360,6 +1361,14 @@ For a perpetually pending dispatch, supply old and fresh cuts from one history o
 If arbitrarily late service windows cover those revisits and an acceptable report remains available, the recovered grant reaches a terminal policy decision while its reservation stays held. In two alternating one-key pages, service that stops just before the bound can always miss the target despite a retained report.
 :::
 
+:::theorem "framed-polling-progress" (parent := "planning-and-progress") (uses := "watched-dispatch-decision, held-page-dispatch-decision") (lean := "Hydra.CausalAdmission.FramedPolls, Hydra.CausalAdmission.Polls.framed, Hydra.CausalAdmission.other_decision_live, Hydra.CausalAdmission.FramedPolls.joint, Hydra.CausalAdmission.FramedPolls.decision, Hydra.CausalAdmission.FramedPolls.finite_decisions")
+Start with a fixed finite roster of live dispatches at assignment zero on one authority. Serialize decisions for distinct keys. Each successful poll applies its exact guarded transition. On a miss the next cut must preserve the watched grant record, pending dispatch, reservation context and allocation membership. The independent grant and release batches above suffice. A guarded decision for another key also preserves these facts.
+
+For each dispatch that would stay pending throughout, require arbitrarily late contacts and eventually continuous availability of policy-accepted evidence. The dispatches can receive service on different turns. Beyond some finite cut each has a past commit that left its reservation unchanged at that step.
+
+The cuts alone cannot rule out release and reuse between samples. Deployment must account for intervening events. Later persistence requires a protected history. Physical settlement and a bound on waiting time remain separate obligations.
+:::
+
 :::theorem "held-decision-persistence" (parent := "planning-and-progress") (uses := "held-page-dispatch-decision, recoverable-completion-store, concurrent-grant-history") (lean := "Hydra.CausalAdmission.live_binding, Hydra.CausalAdmission.Held.Ordered, Hydra.CausalAdmission.Held.Recorded, Hydra.CausalAdmission.Held.Ordered.persistent, Hydra.CausalAdmission.Held.Recorded.replay, Hydra.CausalAdmission.Held.stable_decision, Hydra.CausalAdmission.Held.rollback")
 After the watched grant at assignment zero reaches a terminal decision, require each successive sampled completion state to extend the previous one by valid grant and resolution steps. Every later sample preserves the terminal decision, original grant record and last operation. Retrying the same grant returns its receipt. Retrying resolution with the same outcome returns `alreadyCommitted`. Pending dispatch stays absent.
 
@@ -1416,7 +1425,7 @@ Without selection the page bound forces a visit with room. Without a joint oppor
 In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, sqlite-held-pairs, named-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, sqlite-held-service, sqlite-held-pairs, named-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

@@ -235,8 +235,31 @@ variable {run : ωSequence (Scope R)} {reached : ωSequence Bool}
   {intervening : ωSequence Batch}
   {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
 
-private theorem Polls.live_until {ctx : Context R}
-    (steps : Polls accept c run reached report intervening)
+/-- Polling on one serialized authority. A proposal for a live dispatch
+applies the actual guarded transition. Otherwise its receipt, pending
+dispatch, charge context and allocations survive to the next cut.
+This comparison alone cannot exclude release and reuse between cuts. -/
+@[expose] public def FramedPolls (accept : Work → Outcome → Bool) (c : Candidate)
+    (run : ωSequence (Scope R)) (reached : ωSequence Bool)
+    (report : ωSequence (Candidate → Option Outcome)) : Prop :=
+  ∀ t ctx, Live ctx c.call 0 (run t) →
+    match attempt accept c (run t) (reached t) (report t) with
+    | some (_, next) => run (t+1) = next
+    | none => Live ctx c.call 0 (run (t+1))
+
+/-- Complete batches of independent grants and releases supply the frame. -/
+public theorem Polls.framed (steps : Polls accept c run reached report intervening) :
+    FramedPolls accept c run reached report := by
+  intro t ctx live
+  have h := steps t live.2.1
+  generalize attempt accept c (run t) (reached t) (report t) = result at h ⊢
+  cases result with
+  | none => exact Preserves.live h live
+  | some pair => cases pair; exact h
+
+omit [Fintype R] in
+private theorem FramedPolls.live_until {ctx : Context R}
+    (steps : FramedPolls accept c run reached report)
     (live : Live ctx c.call 0 (run 0)) (t : Nat)
     (missed : ∀ k, k < t → ¬ (reached k = true ∧ ∃ o, report k c = some o ∧ accept c.work o = true)) :
     Live ctx c.call 0 (run t) := by
@@ -244,7 +267,7 @@ private theorem Polls.live_until {ctx : Context R}
   | zero => exact live
   | succ k ih =>
     have prev := ih (fun u lt => missed u (by omega))
-    have unchanged := steps k prev.2.1
+    have unchanged := steps k ctx prev
     have skip : attempt accept c (run k) (reached k) (report k) = none := by
       by_cases hit : reached k = true
       · cases got : report k c with
@@ -255,12 +278,13 @@ private theorem Polls.live_until {ctx : Context R}
           simp [attempt, got, decideJob, denied]
       · simp [attempt, hit]
     rw [skip] at unchanged
-    exact Preserves.live unchanged prev
+    exact unchanged
 
+omit [Fintype R] in
 /-- The first simultaneous contact and acceptable observation commits a
 decision. The authority still holds the exact allocation after the commit. -/
-public theorem Polls.decision {ctx : Context R}
-    (steps : Polls accept c run reached report intervening)
+public theorem FramedPolls.decision {ctx : Context R}
+    (steps : FramedPolls accept c run reached report)
     (live : Live ctx c.call 0 (run 0))
     (joint : ∃ t, reached t = true ∧ ∃ o, report t c = some o ∧ accept c.work o = true) :
     ∃ t o, reached t = true ∧ report t c = some o ∧ accept c.work o = true ∧
@@ -274,7 +298,7 @@ public theorem Polls.decision {ctx : Context R}
   obtain ⟨hit, o, got, ok⟩ := Nat.find_spec joint
   have dispatch : (run t).completion.pendingDispatch c.key =
       some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ := current.2.1
-  have applied := steps t dispatch
+  have applied := steps t ctx current
   have poll : attempt accept c (run t) (reached t) (report t) = decideJob accept (run t) c o := by
     simp [attempt, t, hit, got]
   rw [poll] at applied
@@ -288,6 +312,19 @@ public theorem Polls.decision {ctx : Context R}
     obtain ⟨_, _, rfl, held, terminal⟩ := decision_safe answer
     exact ⟨t, o, hit, got, ok, current, poll.trans answer, terminal, held⟩
 
+/-- The first simultaneous contact and acceptable observation commits a
+decision. The authority still holds the exact allocation after the commit. -/
+public theorem Polls.decision {ctx : Context R}
+    (steps : Polls accept c run reached report intervening)
+    (live : Live ctx c.call 0 (run 0))
+    (joint : ∃ t, reached t = true ∧ ∃ o, report t c = some o ∧ accept c.work o = true) :
+    ∃ t o, reached t = true ∧ report t c = some o ∧ accept c.work o = true ∧
+      Live ctx c.call 0 (run t) ∧
+      attempt accept c (run t) (reached t) (report t) = some (.committed, run (t+1)) ∧
+      (run (t+1)).completion.authority c.key = .terminal 0 o ∧
+      (run (t+1)).reservation = (run t).reservation :=
+  steps.framed.decision live joint
+
 /-- Continuing service is required only for a dispatch that stays current.
 An exact report identifies the worker. The policy judges the outcome for
 the work and may accept a terminal failure. -/
@@ -298,6 +335,19 @@ the work and may accept a terminal failure. -/
     some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩) →
     (∃ᶠ t in atTop, reached t = true) ∧
     (∀ᶠ t in atTop, ∃ o, report t c = some o ∧ accept c.work o = true)
+
+omit [Fintype R] in
+/-- Without a joint observation the dispatch would stay pending, so
+continuing service would eventually supply such an observation. -/
+public theorem FramedPolls.joint {ctx : Context R}
+    (steps : FramedPolls accept c run reached report)
+    (live : Live ctx c.call 0 (run 0))
+    (continuing : Continuing accept c run reached report) :
+    ∃ t, reached t = true ∧ ∃ o, report t c = some o ∧ accept c.work o = true := by
+  by_contra absent
+  obtain ⟨fair, evidence⟩ := continuing fun t =>
+    (steps.live_until live t (fun k _ found => absent ⟨k, found⟩)).2.1
+  exact absent (fair.and_eventually evidence).exists
 
 /-- Continue the recovered operation at its actual final authority. A
 perpetually current dispatch would receive arbitrarily late polls and
@@ -323,11 +373,8 @@ public theorem Retry.decision {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.S
   have live : Live (states first).authority.reservation.context c.call 0 (run 0) := by
     rw [handoff]
     exact held _ (by omega) le_rfl
-  refine ⟨known, first, early, admitted, live, steps.decision live ?_⟩
-  by_contra absent
-  obtain ⟨fair, evidence⟩ := continuing fun t =>
-    (steps.live_until live t (fun k _ found => absent ⟨k, found⟩)).2.1
-  exact absent (fair.and_eventually evidence).exists
+  exact ⟨known, first, early, admitted, live,
+    steps.decision live (steps.framed.joint live continuing)⟩
 
 /-- Recurring reports can miss every contact. The same live assignment
 remains pending forever even though the policy accepts the reported outcome
@@ -507,12 +554,9 @@ public theorem recurring_decision {n : Nat} {i : Fin (n+1)} {snapshots : Nat →
   have live : Live (states g).authority.reservation.context (candidate t a).call 0 (run 0) := by
     rw [handoff]
     exact held _ (Nat.lt_succ_of_le seen.1) le_rfl
-  refine ⟨t, first, p, planned, a, offered, chosen, rfl, rfl, retry.pending,
-    g, v, admitted, seen, grant, receipt, handoff, steps.decision live ?_⟩
-  by_contra absent
-  obtain ⟨fair, evidence⟩ := continuing fun j =>
-    (steps.live_until live j (fun k _ found => absent ⟨k, found⟩)).2.1
-  exact absent (fair.and_eventually evidence).exists
+  exact ⟨t, first, p, planned, a, offered, chosen, rfl, rfl, retry.pending,
+    g, v, admitted, seen, grant, receipt, handoff,
+    steps.decision live (steps.framed.joint live continuing)⟩
 
 open Snapshot in
 /-- Extend the one-slot stale-budget example to a focused retry history.
