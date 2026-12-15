@@ -612,7 +612,7 @@ def check_delivered_run(transfer, runs, phase):
         host.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
         host.wait_until_succeeds(second[2], timeout=timeout)
 
-    retained = phase == "confirmed"
+    retained = phase in ("confirmed", "receiver-reopened")
     selection = {"name": selected["job"], "output": selected["output"]}
     destination = transfer.order["receiver"]
     expected = original | {"builds": [build.copy() for build in original["builds"]]}
@@ -688,8 +688,7 @@ for host, remote, destination, name, address, client in (
     if live:
         host.succeed("systemctl stop " + " ".join(f"live-{driver}" for driver in drivers))
     replay_original(host, remote, first, replay)
-    # Settled replies live in the original managed worker. A replacement
-    # reconciles unsettled holds only. Defer worker loss on the browser leg.
+    # Check the original process before testing a replacement on the browser leg.
     browser = (first, replay) if pending_delivery is not None else None
     if browser is not None:
         instance = f"systemctl show {builder['unit']} -p InvocationID --value"
@@ -752,6 +751,8 @@ for host, remote, destination, name, address, client in (
             assert historical["status"] == historical["evaluation"]["status"] == "succeeded", historical
             result = results[name, "one"]
             check_builds(historical, 1, result["reports"], result["realized"], online=False)
+            assert replay_snapshot(host, remote) == replay[-1]
+            transfer.recover_worker(browser, instance, original_worker)
             assert replay_snapshot(host, remote) == replay[-1]
             remote.shutdown()
     finish_receiver(host, destination, client, deliveries, name)

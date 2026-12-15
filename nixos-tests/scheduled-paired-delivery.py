@@ -135,15 +135,17 @@ class RemoteDelivery:
             dest.succeed("umask 077; " + shlex.join(["printf", "%s", exported]) + f" > {path}")
             assert dest.succeed(f"cat {path}") == exported
             configure(dest, listener, endpoint | {"directory": directory, "cache": source})
-            dest.succeed(shlex.join([
-                "systemd-run", f"--unit={unit}", "--service-type=exec", "/run/current-system/sw/bin/env",
+            command = [
+                "--service-type=exec", "/run/current-system/sw/bin/env",
                 f"NIX_CONFIG=extra-trusted-public-keys = {public}", tools["worker"],
                 "--serve-named-receiver", listener, path,
-            ]))
+            ]
+            dest.succeed(shlex.join(["systemd-run", f"--unit={unit}", *command]))
             dest.wait_for_open_port(endpoint["port"], addr=self.address, timeout=timeout)
+            return command
 
         configure(host, sender, self.sender)
-        listen("delivery", order, raw, route)
+        self.listener = listen("delivery", order, raw, route)
         # Complete the first real upload, then interrupt the caller before
         # installation. The worker package intentionally clears PATH.
         script = f"""#!/bin/sh
@@ -453,3 +455,33 @@ fi
         assert self.snapshot() == self.history
         check_handover(host, self.row)
         print(f"Timer recovered {self.row.output} without reissuing or republishing", flush=True)
+
+    def recover_worker(self, browser, instance, original_worker):
+        # Reopen the same managed SQLite authority with an empty process cache.
+        host, dest = self.host, self.dest
+        paths = [self.ack, self.ack + ".publication", self.sibling_ack, self.sibling_ack + ".publication",
+                 f"{boundary}/worker.json", f"{state}/gateway.json"]
+        digest = shlex.join(["sha256sum", *paths])
+        saved = host.succeed(digest)
+        worker = json.loads(host.succeed(f"cat {boundary}/worker.json"))
+        assert worker["managedNix"] and worker["ledger"]["backend"] == "named-sqlite"
+        assert worker["ledger"]["database"] == ledger and worker["ledger"]["durableLaunches"]
+        queue = json.loads(host.succeed(f"cat {state}/gateway.json"))["remote"]["namedQueue"]
+        assert queue["resultWorkers"] == workers and not queue.get("readRetainedObservations")
+        host.succeed(f"systemctl start {builder['unit']}", timeout=timeout)
+        host.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
+        replacement = host.succeed(instance).strip()
+        assert replacement and replacement != original_worker
+        check_delivered_run(self, browser, "worker-restarted")
+
+        # Reuse the provisioned order and trust key. Leave the sibling offline.
+        dest.succeed(shlex.join(["systemd-run", "--unit=delivery-readback", *self.listener]))
+        dest.wait_for_open_port(self.sender["port"], addr=self.address, timeout=timeout)
+        check_delivered_run(self, browser, "receiver-reopened")
+        assert host.succeed(instance).strip() == replacement
+        assert host.succeed(digest) == saved
+        assert dest.succeed(f"cat {self.record}") == self.prior
+        self.check_calls(2)
+        assert self.snapshot() == self.history
+        dest.succeed("systemctl stop delivery-readback", timeout=timeout)
+        host.succeed(f"systemctl stop {builder['unit']}", timeout=timeout)

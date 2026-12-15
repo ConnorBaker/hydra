@@ -451,8 +451,10 @@ Keep the second evaluator guest available with its evaluator and cache services 
 * After the timer confirms the selected order, require {bpref "named-publication-read"}[current retention] only for its output. The other job has the same dotted spelling.
 * Stop both listeners. Both worker results must remain visible without a receiving claim. The latest run and the recorded grants, launches, reports and build log must remain unchanged.
 * Stop the worker. Both the latest and original runs must still succeed with their evaluator literals, without worker paths or publication.
+* Start a new invocation of the same managed worker service against its original SQLite ledger. Leave both listeners down and direct retained observations disabled. Require both historical worker paths to return without publication.
+* Reopen only the first receiver with its original order and trust key. Require the {bpref "scheduled-publication-observation"}[historical display] to regain exactly the first receiving claim. Compare both ACKs, their protected associations, the receiver record and the worker and gateway configurations before and after recovery. The publisher must still have exactly two calls.
 
-A managed worker restart exposed a distinct gap at `e3fb2334`. The original run still succeeded and its selected artifacts were retained, but both worker results were absent. The replacement starts with no local entries. Its sweep visits unsettled bindings, and observation requires a local entry before attempting result recovery. The {bpref "scheduled-publication-observation"}[scheduled receiving read] therefore had no worker result to enrich.
+At `e3fb2334`, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
 
 ## Checking the delivery adapter in isolation
 
