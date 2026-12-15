@@ -97,11 +97,14 @@ nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.retained-publicatio
 
 This Linux check runs the same `NativeWorkerGateway.py --published` case as `lean-laws`. It exercises the {bpref "web-dynamic-worker-realization"}[native worker route] with the packaged gateway, evaluator and worker, local SQLite, private Nix stores and a synthetic producer gated after one report.
 
+This fixture submits one job at a time with one evaluator slot. At producer entry and immediately before each Nix build, the scripts record the sole pending grant holding a slot. The worker grant must also have a claimed launch. Compare those records with the registered operation, journal source, report, selected derivation and output, terminal receipt and original grant. Check that each evaluator slot is released. These samples rely on serialized submissions.
+
 1. Withhold the worker reply after SQLite records success. Kill gateway and stop worker. Require absence of publication row, managed root and receiving file.
 2. Before producer release, the replacement gateway must show success and retained path while run and evaluation remain pending. Compare NAR hashes, sizes and references for both paths across stores. Read received output and referenced input.
 3. After seal, trigger replay recovers the original run with one producer invocation, success receipt and build invocation each. Deleting source output preserves publication. Removing the destination root and reopening hides the path while success and readable bytes persist. Direct execution leaves descendant shutdown unverified.
 4. Submit a third run that reports the same output and bytes as the first. Compare each run’s registration, grant, execution and independent retention record. Stop the replacement worker, delete the recreated source output and reopen the gateway. Replay of the first token preserves its original run and the third stays latest. The first run hides the path after losing its own root, while the third still shows the same path under its own retention. Crossing their epoch and run identifiers returns no run.
 5. Give the first run the third run’s live retention reference without changing the terminal receipts. Its history must now report verification failure and hide the path. The third run must keep its path. Restore the first reference and require unconfirmed retention again. Compare both receiving files and the recursive closure with the original observation.
+6. Keep the third root live and replace both stored copies of its receipt with the first receipt in one SQLite transaction. The third historical GET must still show success, with unconfirmed retention and no worker or path. Restore both copies, replay the third trigger and check that the original run shows the same worker and path. Neither replay may add a launch.
 
 # Change retention authorities and routes
 
