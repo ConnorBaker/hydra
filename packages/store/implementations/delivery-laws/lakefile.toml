@@ -5,6 +5,11 @@ name           = "hydra-lib-delivery-laws"
 warningAsError = true
 
 [[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
 name = "hydra-lib-completion-api"
 path = "../../../completion/api"
 

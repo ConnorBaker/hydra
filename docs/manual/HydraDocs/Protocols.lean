@@ -1776,6 +1776,10 @@ Probe refusal ends the attempt even if publication and installation could succee
 
 A retry can trigger another upload. The law covers direct controller calls and leaves callback effects open.
 
+:::theorem "named-delivery-effect-translation" (parent := "protocols") (uses := "named-delivery-session") (lean := "Hydra.Protocol.NamedDelivery.map_perform, Hydra.Protocol.NamedDelivery.map_perform_iff")
+A CSLib `IsMonadHom` interpreter translates a whole attempt by translating the phase-indexed sends and the publication callback. The proof uses preservation of `pure` and `bind`. For an IO interpretation, returning a given answer between two world tokens is equivalent to the corresponding conversation of those mapped callbacks.
+:::
+
 The {bpref "named-delivery-handler"}[receiver adapter] checks the request. A matching {bpref "named-delivery-echo"}[reply] still needs evidence of the receiver’s observation.
 
 :::theorem "named-delivery-retention" (parent := "protocols") (uses := "named-delivery-session, receipt-retention-retry") (lean := "Hydra.Protocol.NamedDelivery.lookup, Hydra.Protocol.NamedDelivery.receiving_iff, Hydra.Protocol.NamedDelivery.handoff")

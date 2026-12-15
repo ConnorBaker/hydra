@@ -1,5 +1,6 @@
 module
 
+public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraSessions.ReceiptHandoff.Retention
 import all HydraDelivery.NamedDelivery.Core
@@ -98,6 +99,34 @@ public theorem perform_iff (only : Bool) :
       rcases h with direct | ⟨u, v, need, push, received⟩
       · exact ⟨_, _, direct, rfl⟩
       · exact ⟨_, _, need, bind_ok.mpr ⟨(), v, push, bind_ok.mpr ⟨_, _, received, rfl⟩⟩⟩
+
+/-- Translating a complete attempt agrees with translating its callbacks.
+The same phase-indexed answers determine whether publication is needed. -/
+public theorem map_perform {m n : Type → Type} [Monad m] [Monad n]
+    (f : ∀ {α}, m α → n α) (h : Cslib.IsMonadHom m n f)
+    (send : (p : Phase) → m (Response A p)) (publish : m Unit) (only : Bool) :
+    f (perform send publish only) =
+      perform (fun p => f (send p)) (f publish) only := by
+  cases only <;> simp only [perform, Bool.false_eq_true, ite_false, ite_true, h.map_bind]
+  all_goals
+    congr 1
+    funext reply
+    cases reply <;> simp only [h.map_pure, h.map_bind]
+  congr 1
+  funext _
+  congr 1
+  funext reply
+  cases reply <;> exact h.map_pure _
+
+/-- An interpreter preserving monadic operations exposes the same successful
+conversation at the given IO worlds. The provider must still justify each
+callback, including the binding of acknowledgements to the original order. -/
+public theorem map_perform_iff {m : Type → Type} [Monad m]
+    (f : ∀ {α}, m α → IO α) (h : Cslib.IsMonadHom m IO f)
+    (send : (p : Phase) → m (Response A p)) (publish : m Unit) (only : Bool) :
+    f (perform send publish only) s = .ok answer t ↔
+      Conversation (fun p => f (send p)) (f publish) only answer s t := by
+  rw [map_perform f h, perform_iff]
 
 private theorem ofExcept_ok {x : Except String A} {a : A} :
     (IO.ofExcept x) s = .ok a t ↔ x = .ok a ∧ s = t := by
