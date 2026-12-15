@@ -29,6 +29,7 @@ import HydraExecutionLaws.CompletionContext
 import HydraExecutionLaws.GrantAuthorization.Handoff
 import HydraExecutionLaws.GrantAuthorization.History
 import HydraExecutionLaws.GrantAuthorization.Release
+import HydraExecutionLaws.GrantAuthorization.Replay
 import HydraExecutionLaws.InvocationHistory
 import HydraAuthority.InvocationNamespace
 import HydraExecutionLaws.JobPublication.Substitution
@@ -679,6 +680,24 @@ Given a current pending assignment and an explanation of the whole serving histo
 Authenticate the proposal, associate calls with occurrences, preserve comparisons and justify served reads. Capacity refusal precedes comparison. Interruption or local preparation alone leaves commitment uncertain.
 :::
 
+## Which grant retries survive every handoff?
+
+:::theorem "protected-replay-criterion" (parent := "completion-contracts") (uses := "grant-receipt-replay, authority-handoff-history") (lean := "Hydra.AuthorityHandoff.protected_replay_iff")
+Fix a generation, operation and exact request at a fenced cut. The protected journal returns a given recorded grant or refusal on lookup if and only if every authorized snapshot in every continuation of the handoff model returns that receipt on retry without changing the recovered state.
+
+Every such snapshot extends the protected prefix. Conversely, the model permits a successor that serves exactly that prefix. A missing comparison there would make the retry write a new record.
+:::
+
+:::theorem "fresh-comparison-same-reply" (parent := "completion-contracts") (uses := "authority-handoff-history") (lean := "Hydra.AuthorityHandoff.same_reply_fresh_comparison")
+A writer applied a grant but protected only the reservation. A successor serves the protected prefix and finds no grant receipt. Retrying yields assignment zero again and changes the successor’s state.
+:::
+
+:::theorem "recurring-grant-replay" (parent := "completion-contracts") (uses := "protected-replay-criterion") (lean := "Hydra.AuthorityHandoff.recurring_replay")
+Follow one handoff history sampled across finite intervals. Suppose a fenced cut protects the receipt and arbitrarily late retry attempts coincide with authorization of the very snapshot and epoch they use. At arbitrarily late such attempts, the epoch exceeds the fenced one and replay yields the protected receipt without changing state. Different attempts can use different successors.
+
+The premise requires joint opportunities. The result concerns the comparison at that cut. Delivery, current launch permission and the hold on capacity require separate evidence.
+:::
+
 ## Open obligations for grants and terminal decisions
 
 :::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract") (tags := "open-obligation")
@@ -687,8 +706,8 @@ Authenticate the proposal, associate calls with occurrences, preserve comparison
 For a pending generation, return the current grant and descriptor only while the current assignment is held. Establish this equivalence under concurrency and covered failures.
 :::
 
-:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, interrupted-grant-handoff, postgres-dispatch-after-close, postgres-replay-after-close, recovered-dispatch-interval, named-start-grant-interval, recovered-worker-report")
-*Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Relate separate reads to the {bpref "recovered-dispatch-interval"}[same grant interval]. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
+:::proof "assignment-grant-recovery" (uses := "protected-replay-criterion, fresh-comparison-same-reply, recurring-grant-replay, grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, interrupted-grant-handoff, postgres-dispatch-after-close, postgres-replay-after-close, recovered-dispatch-interval, named-start-grant-interval, recovered-worker-report")
+*Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Establish {bpref "protected-replay-criterion"}[protection at the fence] and justify {bpref "recurring-grant-replay"}[joint retry opportunities] for any promised progress. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Relate separate reads to the {bpref "recovered-dispatch-interval"}[same grant interval]. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
