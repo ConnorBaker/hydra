@@ -60,6 +60,19 @@ public theorem Restricts.trans (first : provider.Restricts rules middle interim)
   obtain ⟨out, fail⟩ := second.2.2 a (eq.trans first.1)
   exact ⟨fun r h ok => (pos r h ok).elim (out r), fun r h => fail r (neg r h)⟩
 
+/-- One-sided restriction preserves every withdrawal, including refusal.
+This part of the request can therefore be substituted throughout a replay
+even though the provider may abstain on a completion. -/
+public theorem Restricts.withdraw_eq (h : provider.Restricts rules original policy) :
+    provider.withdraw = original.withdraw := by
+  obtain ⟨key, owner, _⟩ := h
+  funext k p active
+  have same : provider.authorizesWithdrawal k p ↔ original.authorizesWithdrawal k p := by
+    simp [authorizesWithdrawal, key, owner]
+  by_cases allowed : provider.authorizesWithdrawal k p
+  · simp [withdraw, allowed, same.mp allowed]
+  · simp [withdraw, allowed, mt same.mpr allowed]
+
 variable [DecidableEq Claimant] [DecidableEq Reference]
 
 private theorem receipt_iff (r : Request Principal Intent Time)
@@ -106,12 +119,7 @@ public theorem noExtra_iff :
   · intro h
     constructor
     · intro key owner active
-      have same : provider.authorizesWithdrawal key owner ↔
-          original.authorizesWithdrawal key owner := by
-        simp [authorizesWithdrawal, h.1, h.2.1]
-      by_cases allowed : provider.authorizesWithdrawal key owner
-      · simp [withdraw, allowed, same.mp allowed]
-      · simp [withdraw, allowed, mt same.mpr allowed]
+      rw [h.withdraw_eq]
     · intro a o op desc state
       by_cases ok : provider.admits rules a o
       · have yes : original.admits policy a o := by

@@ -934,7 +934,17 @@ Compare the execution key and its exact initial dispatch at the interruption eff
 Two groups can have the same prepared call, subscriber keys and occurrences. The first owner asks to withdraw both generations and a delayed receipt pays the first. With separate owners the second generation survives. With a common owner both withdrawals succeed. Even the full dispatch and phase cannot distinguish those cases. In the latter case permitted revocation disables a pending start or puts active work into stopping. Both retain the charge.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-interruption, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+## Replaying subscriber withdrawals
+
+:::theorem "shared-withdrawal-replay" (parent := "standing-policies") (uses := "closed-shared-interruption, request-policy-substitution") (lean := "Hydra.SharedAdmission.Ledger.withdrawal_trace, Hydra.SharedAdmission.Ledger.withdrawal_needs_reasons, Hydra.RequestResolution.Request.Restricts.withdraw_eq")
+At the interruption effect, fix the journal, time, sharing relation and receipts. Before replaying the withdrawals, match every live reason for this execution in both directions. For each registered generation the request at its key must name that key and its registered owner.
+
+Replay any finite list of generation and principal pairs against the ledger and the requests, including retries and refusals. The binding stays fixed and the remaining reasons still match exactly. For the same permission and current binding the interruption agrees with reconciliation in every phase. A provider satisfying the one-sided request restriction preserves the entire withdrawal operation even when it can abstain on a completion.
+
+Compare two subscribers with neither paid against the same group with only the second paid. The initial interruption agrees in every phase. After the first withdraws, the unpaid sibling keeps active work running in one history. In the other, permitted interruption starts stopping the work. Saving only whether any reason remains loses this distinction.
+:::
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-withdrawal-replay, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

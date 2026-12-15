@@ -286,4 +286,95 @@ public theorem owner_matters :
 
 end Interruption
 
+section Withdrawals
+
+open RequestResolution (Request)
+
+variable {Intent Time : Type*} [DecidableEq P] [DecidableEq I] [DecidableEq W] [DecidableEq D]
+
+/-- Compare the ledger and the original subscriber requests on the same
+withdrawals, including denials and retries. Only registered owners need to
+agree. Check the initial correspondence against the receipts, service
+windows and sharing relation at the effect. The fold changes none of them. -/
+public theorem withdrawal_trace {Work : Type}
+    (requests : Key → Request P Intent Time)
+    (owners : ∀ s ∈ ledger.members, (requests s.key).authorizesWithdrawal s.key s.owner)
+    (policy : Policy O Work) (journal : Delivery.Journal (Key × O)) (now : Nat)
+    (active : Set Key) (work : Work)
+    (cut : ∀ r, r ∈ ledger.reasons receipts ↔ r ∈ liveReasons policy journal now active work)
+    (commands : List (Key × P)) (allowed : Bool) :
+    let current := commands.foldl (fun l c => l.withdraw c.1 c.2) ledger
+    let remaining := commands.foldl (fun a c => (requests c.1).withdraw c.1 c.2 a) active
+    current.binding = ledger.binding ∧
+      (∀ r, r ∈ current.reasons receipts ↔ r ∈ liveReasons policy journal now remaining work) ∧
+      ∀ phase, current.interrupt receipts ledger.binding allowed phase =
+        reconcile (allowed = true) (owing policy journal now) remaining work phase := by
+  intro current remaining
+  let related := fun (l : Ledger P O I W D) (a : Set Key) =>
+    l.binding = ledger.binding ∧ l.members = ledger.members ∧
+      ∀ r, r ∈ l.reasons receipts ↔ r ∈ liveReasons policy journal now a work
+  have correct : related current remaining := by
+    apply List.foldl_rel (r := related) (l := commands)
+      (f := fun l c => l.withdraw c.1 c.2)
+      (g := fun a c => (requests c.1).withdraw c.1 c.2 a)
+      (a := ledger) (b := active) ⟨rfl, rfl, cut⟩
+    rintro ⟨k,p⟩ _ l a ⟨bound,members,live⟩
+    refine ⟨?_, ?_, ?_⟩
+    · unfold withdraw
+      split <;> exact bound
+    · unfold withdraw
+      split <;> exact members
+    · intro r
+      by_cases known : ∃ s ∈ l.members, s.key = k ∧ s.owner = p
+      · obtain ⟨s, hs, rfl, rfl⟩ := known
+        have auth := owners s (members ▸ hs)
+        rw [l.withdraw_iff receipts s hs, live]
+        simp [RequestResolution.Request.withdraw, auth, liveReasons, and_assoc, and_left_comm, and_comm]
+      · push Not at known
+        rw [l.refused k p (fun s hs pair => known s hs pair.1 pair.2), live]
+        by_cases auth : (requests k).authorizesWithdrawal k p
+        · have different : r ∈ liveReasons policy journal now a work → r.1 ≠ k := by
+            intro keep eq
+            obtain ⟨s, hs, key⟩ := List.mem_map.mp (List.mem_filter.mp ((live r).mpr keep)).1
+            have sk : s.key = k := (congrArg Prod.fst key).trans eq
+            have own := (owners s (members ▸ hs)).2
+            rw [sk] at own
+            exact known s hs sk (own.trans auth.2.symm)
+          simp only [RequestResolution.Request.withdraw, auth, ↓reduceIte, liveReasons,
+            Set.mem_ofPred_eq, Set.mem_sdiff, Set.mem_singleton_iff]
+          exact ⟨fun h => ⟨⟨h.1, different h⟩, h.2⟩, fun h => ⟨h.1.1,h.2⟩⟩
+        · rw [RequestResolution.Request.withdrawal_without_authority _ _ _ _ auth]
+  obtain ⟨bound, _, live⟩ := correct
+  refine ⟨bound, live, ?_⟩
+  rw [← bound]
+  apply (current.interrupt_iff receipts policy journal now remaining work allowed).mpr
+  intro _
+  simp only [List.eq_nil_iff_forall_not_mem, Set.eq_empty_iff_forall_notMem, live]
+
+/-- A live flag is enough for the immediate decision but cannot be replayed
+through even one withdrawal. Paying only the sibling beforehand changes
+the result after the command while leaving the initial decision equal. -/
+public theorem withdrawal_needs_reasons :
+    let call : Call UInt64 UInt64 String := ⟨⟨17, 0⟩, 13, ⟨2, none, "build"⟩⟩
+    let a : Subscriber Bool Unit := ⟨⟨5, 1⟩, false, ()⟩
+    let b : Subscriber Bool Unit := ⟨⟨5, 2⟩, true, ()⟩
+    let initial := (register call [(a, call), (b, call)]).get (by decide +revert)
+    let paid := [(b.key, b.occurrence)]
+    let after := initial.withdraw a.key a.owner
+    (∀ phase, initial.interrupt [] initial.binding true phase =
+      initial.interrupt paid initial.binding true phase) ∧
+    after.reasons [] = [(b.key, ())] ∧ after.reasons paid = [] ∧
+    after.interrupt [] initial.binding true .active = .active ∧
+    after.interrupt paid initial.binding true .active = .stopping := by
+  intro call a b initial paid after
+  have both : initial.reasons [] = [(a.key, ()), (b.key, ())] := rfl
+  have one : initial.reasons paid = [(a.key, ())] := rfl
+  have live : after.reasons [] = [(b.key, ())] := rfl
+  have gone : after.reasons paid = [] := rfl
+  have same : after.binding = initial.binding := rfl
+  exact ⟨by simp [interrupt, both, one], live, gone,
+    by simp [interrupt, live], by simp [interrupt, gone, same, Phase.advance]⟩
+
+end Withdrawals
+
 end Hydra.SharedAdmission.Ledger
