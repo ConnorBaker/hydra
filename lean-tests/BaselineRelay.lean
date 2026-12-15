@@ -188,15 +188,67 @@ private def exercise (sqlite dir : System.FilePath) : IO Unit := do
     throw (IO.userError "lost response")
   check (lost.isNone && saved == (← contents)) "failed read changed the file"
   deliver none false
-  discard <| step seen none .waiting
+  -- Run one serial lane across a lost provider reply. The simulated set
+  -- applies before throwing. The next successful set keeps its old version.
+  let writes ← IO.mkRef #[]
+  let replica : Provider := { provider with
+    set := fun who version desired => do
+      let calls ← writes.get
+      writes.set (calls.push (who, version, desired))
+      if calls.size == 1 then return
+      provider.set who version desired
+      if calls.isEmpty then throw (IO.userError "lost replica reply") }
+  let turn := Fleet.turn pool 60000 fun link target mark => do
+    let some (_, reader) := sources link.standby | throw (IO.userError "lost pressure reader")
+    checkPressure pool reader link target (some (now - 100000)) mark
+  let state : Fleet.State := ⟨⟨worker, "standby", replica, some rule⟩, none, seen⟩
+  let (waiting, none, .ok .waiting) ← turn state | throw (IO.userError "missing idle interval")
+  check (waiting.idle.isSome && waiting.seen == seen) "wrong initial pressure state"
   let standby ← IO.ofExcept (WorkerInstance.parse "standby-1")
   view.modify fun v => { v with serving := some standby, version := v.version ++ "+" }
+  let before := (← view.get).version
+  check (← view.get).desired "missing earlier warm request"
   deliver (some fresh) true
-  let seen ← step seen (some 501) .activated
+  let (failed, some 501, .error _) ← turn waiting | throw (IO.userError "missing lost reply")
+  let written := before ++ "+"
+  let uncertain ← view.get
+  check (failed.idle.isNone && failed.seen == fresh.last.clockUsec &&
+    (← writes.get) == #[(20, before, true)] && uncertain.version == written &&
+    uncertain.desired && uncertain.serving == some standby &&
+    (← pool.observe 20) == ⟨false, none, 0⟩) "lost write reset pressure or opened gate"
+  let ignored := fun state expected => do
+    check ((← readHot) == some expected) "expected a decodable pressure sample"
+    let (next, none, .ok .waiting) ← turn state | throw (IO.userError "reused pressure")
+    check (next.seen == fresh.last.clockUsec && (← writes.get).size == 1 &&
+      (← pool.observe 20) == ⟨false, none, 0⟩) "rejected sample advanced state"
+    return next
+  let retried ← ignored failed fresh
+  let later := pair 5 502
+  -- Replace the file outside the relay to exercise the scaler's own
+  -- guards. Both samples have a newer elapsed end and post-start UTC.
+  let other := {later with meter := {meter with clockId := "other"}}
+  IO.FS.writeFile sample other.encode.compress
+  let crossed ← ignored retried other
+  let expired := {later with lastAtMs := now - 90000}
+  IO.FS.writeFile sample expired.encode.compress
+  let stale ← ignored crossed expired
+  IO.FS.writeFile sample fresh.encode.compress
+  deliver (some later) true
+  let (warming, some 502, .ok .warming) ← turn stale | throw (IO.userError "unchanged version opened gate")
+  check (warming.seen == later.last.clockUsec && (← pool.observe 20) == ⟨false, none, 0⟩)
+    "unchanged provider version admitted the standby"
+  let latest := pair 6 503
+  deliver (some latest) true
+  let (active, some 503, .ok .activated) ← turn warming | throw (IO.userError "missing activation")
+  check (active.seen == latest.last.clockUsec && (← view.get).version == written ++ "+" &&
+    (← writes.get) == #[(20, before, true), (20, written, true), (20, written, true)])
+    "activation did not fence the uncertain write"
   check ((← pool.observe 20) == ⟨false, some standby, 0⟩) "missing prewarm or invented a grant"
   reserve ledger 20
   deliver none false
-  discard <| step seen none .running
+  let (running, none, .ok .running) ← turn active | throw (IO.userError "lost hard demand")
+  check (running.seen == active.seen && !(← pool.observe 19).openForLaunch &&
+    (← writes.get).size == 3) "pressure changed the source gate or repeated activation"
   check ((← ledger.held).size == 2) "lost a charge"
 
 def main (args : List String) : IO Unit := do

@@ -260,7 +260,9 @@ tag := "warm-pressure-checks"
 
 * Fresh challenges preserve the pair. A foreign challenge fails decoding. The file remains absent for a wrong population or boot, missing or reset counter, future time, stale endpoint or overlong interval. Reject mixed-case reserved names but accept shorter or nonhex lookalikes.
 * Preserve the original pair. For a fixed charged source, start and watermark, read 500 milli-threads then consume a replacement zero without a signal. Neither replay with a newer UTC stamp nor elapsed progress with older UTC replaces zero.
-* A high reading consumed before a source grant cannot warm the standby afterward. Fresh pressure requests a replica with the gate closed. A lost reply and sampling failure preserve the file. The next accepted reading and simulated readiness admit the standby before its grant. Subsequent failure preserves both charges. The source gate stays closed.
+* A high reading consumed before a source grant cannot warm the standby afterward. Fresh pressure requests a replica with the gate closed. A lost baseline reply and sampling failure preserve the file.
+* Carry the {bpref "warm-pool-fleet-turn"}[worker state] through a simulated write that reasserts the existing replica request, changes the provider version and loses its reply. The turn clears idle evidence and retains the 501 milli-thread sample’s elapsed endpoint. Even with a ready standby, replay leaves its launch gate closed. Replace the file outside the relay with two decodable readings at a newer endpoint. One changes the clock identity and the other exceeds the persistence horizon. Neither moves the watermark or requests another write.
+* Restore the prior file and publish the valid reading at that same newer endpoint. The simulated provider acknowledges the request without changing its version. The gate stays closed. A later sample and a changed version admit the ready standby before its grant. After the grant, a sampling failure leaves both charges in place. The source gate stays closed.
 
 Population samples establish neither execution nor quiescence. Explicit writer turns exclude network, independent scheduling and host measurement.
 
