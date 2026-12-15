@@ -547,6 +547,14 @@ The caller supplies the citation and trusted histories. The theorem places no ti
 Preserve sender file, receiver order, registry and release markers. Lost history can conceal release. Control store identities, cache route, per-key locks and atomic replacement. Protect the source through confirmation. Neither command releases roots.
 :::
 
+:::theorem "named-delivery-push" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session") (lean := "Hydra.Store.Retention.lawfulArtifactBEq, Hydra.Controller.NamedDelivery.Command.Pushed, Hydra.Controller.NamedDelivery.Command.publish_checked, Hydra.Controller.NamedDelivery.Command.delivered_with_push")
+Consider the worker’s {bpref "named-delivery-session"}[delivery session] without a saved reference, with its two tool lookups supplied as actions. A returned report comes from a confirming probe or a confirming installation. On the installation branch the probe requested publication before the worker resolved either tool.
+
+A successful {bpref "named-delivery-command"}[publisher call] checked the local store descriptor and observed the exact source reference in the configured registry. Its sole root matched the selected path, NAR hash and size. The observed metadata matched the order at every address. The configured publisher ran with `push` and that path, setting `NIX_REMOTE` to `local` and `PATH` to the Nix executable’s parent directory. The process returned exit code zero.
+
+A no-op executable can return zero with those arguments. Installation still needs a checked reply. The caller must protect the source after the observation, authenticate the receiver and establish what the executable and cache actually did.
+:::
+
 :::theorem "named-delivery-restart" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Issue.ReadConfirmation, Hydra.Controller.NamedDelivery.Issue.restart_pinned")
 On a successful observation-only restart the sender read a state file whose order compared equal to the requested order. It checked the saved report and passed that exact reference to {bpref "named-delivery-session"}[delivery]. An unconfirmed state cannot start an unpinned transfer on this path.
 :::

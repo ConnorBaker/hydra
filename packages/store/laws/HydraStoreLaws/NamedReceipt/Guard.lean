@@ -17,9 +17,12 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {s t : World} {registry : Registry} {key : String} {retained : Retained}
   {handoff : IO Unit}
 
-local instance : LawfulBEq Artifact where
+/-- Artifact equality checks path, NAR hash and size together. -/
+public theorem lawfulArtifactBEq : LawfulBEq Artifact where
   rfl := by intro a; cases a; simp [BEq.beq, instBEqArtifact.beq]
   eq_of_beq := by intro a b h; cases a; cases b; simpa [BEq.beq, instBEqArtifact.beq] using h
+
+attribute [local instance] lawfulArtifactBEq
 
 private theorem finally_ok {α : Type} {x : IO α} {cleanup : IO Unit} {a : α}
     (ok : tryFinally x cleanup s = .ok a t) : ∃ u, x s = .ok a u ∧ cleanup u = .ok () t := by

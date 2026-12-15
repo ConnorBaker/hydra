@@ -2,5 +2,5 @@
 
 mkLeanLibrary {
   src = ./.;
-  meta.description = "SQLite and PostgreSQL realization inventory observation laws";
+  meta.description = "SQL realization inventory and jobset registration laws";
 }

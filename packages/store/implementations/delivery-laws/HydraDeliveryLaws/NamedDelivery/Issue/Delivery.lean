@@ -304,3 +304,113 @@ public theorem restart_release {state : System.FilePath} {call : Call} {publish 
     exact capture
 
 end Hydra.Controller.NamedDelivery.Issue
+
+namespace Hydra.Controller.NamedDelivery.Command
+
+open Store
+attribute [local instance] Retention.lawfulArtifactBEq
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The local source check and process result for one selected order.
+The registry lock need not cover the push. -/
+public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
+    (s t : Token) : Prop :=
+  ∃ claim name work registry authority current u v bin pushed,
+    order.check = .ok claim ∧
+    Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor = .ok (name, work) ∧
+    work.targetStore = some "local" ∧ work.storeDir = some "/nix/store" ∧
+    claim.source.directory = config.directory ∧
+    (System.FilePath.mk config.publisher).isAbsolute = true ∧
+    config.publisher.contains '\x00' = false ∧
+    (System.FilePath.mk config.directory).isAbsolute = true ∧
+    config.directory.contains '\x00' = false ∧
+    Retention.openLocal nix ⟨nixStore, "local"⟩ ⟨config.directory⟩ "local" "/nix/store" s =
+      .ok (registry, authority) u ∧
+    registry.observeReference order.source.toUTF8 "publish" u = .ok (.retained current) v ∧
+    current.handle.reference = order.source.toUTF8 ∧
+    current.observation.roots = #[claim.root] ∧
+    (∀ path : String, current.observation.table[path]? = claim.table[path]?) ∧
+    nix.parent = some bin ∧
+    (IO.Process.output {
+      cmd := config.publisher, args := #["push", claim.root.path]
+      env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] } : IO IO.Process.Output)
+        v = .ok pushed t ∧ pushed.exitCode = 0
+
+variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : Token}
+
+public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
+    Pushed config nix nixStore order s t := by
+  unfold publish at ok
+  obtain ⟨claim, start, localOk, rest⟩ := EST.bind_ok.mp ok
+  unfold localClaim at localOk
+  obtain ⟨selected, _, decoded, localOk⟩ := EST.bind_ok.mp localOk
+  unfold IO.ofExcept at decoded
+  cases checked : order.check with
+  | error => rw [checked] at decoded; cases decoded
+  | ok =>
+    rw [checked] at decoded
+    cases decoded
+    obtain ⟨_, _, descriptor, localOk⟩ := EST.bind_ok.mp localOk
+    unfold IO.ofExcept at descriptor
+    cases interpreted : Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor <;>
+      rw [interpreted] at descriptor <;> cases descriptor
+    dsimp only at localOk
+    split at localOk
+    case isFalse => cases localOk
+    rename_i localStore
+    simp only [Bool.and_eq_true, beq_iff_eq] at localStore
+    cases localOk
+    dsimp only at rest
+    split at rest
+    case isFalse => cases rest
+    rename_i valid
+    obtain ⟨⟨registry, authority⟩, u, opened, rest⟩ := EST.bind_ok.mp rest
+    obtain ⟨observation, v, observed, rest⟩ := EST.bind_ok.mp rest
+    cases observation <;> try cases rest
+    rename_i current
+    dsimp only at rest
+    split at rest
+    case isFalse => cases rest
+    rename_i matched
+    cases parent : nix.parent with
+    | none => rw [parent] at rest; cases rest
+    | some bin =>
+      rw [parent] at rest
+      obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp rest
+      split at rest
+      case isFalse => cases rest
+      rename_i exited
+      cases rest
+      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched exited
+      exact ⟨_, _, _, _, _, _, u, v, bin, pushed, checked, interpreted, localStore.1,
+        localStore.2, valid.2, valid.1.1.1.1,
+        valid.1.1.1.2, valid.1.1.2, valid.1.2, opened, observed, matched.1.1,
+        matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2, parent, ran, exited⟩
+
+open Protocol.NamedDelivery in
+/-- With no saved reference, the worker resolves the tool paths and
+publishes only on the installation branch of a successful session. -/
+public theorem delivered_with_push {call : Call} {json : Lean.Json}
+    {getNix getStore : IO System.FilePath}
+    (done : deliver order none call (fun selected => do
+        let nix ← getNix
+        let nixStore ← getStore
+        publish config nix nixStore selected) s = .ok json t) :
+    ∃ (session : Session) (ack : Ack session),
+      prepare order none = .ok session ∧ ack.json = json ∧
+      (session.send call .probe s = .ok (.confirmed ack) t ∨
+        ∃ u v a b nix nixStore, session.send call .probe s = .ok .need u ∧
+          getNix u = .ok nix a ∧ getStore a = .ok nixStore b ∧
+          Pushed config nix nixStore order b v ∧
+          session.send call .install v = .ok (.confirmed ack) t) := by
+  obtain ⟨session, ack, prepared, report, selected, pending, conversation⟩ := delivered done
+  simp only [Conversation, selected, pending, Option.isSome_none, Bool.false_eq_true,
+    ↓reduceIte, exchange_iff, terminal] at conversation
+  refine ⟨session, ack, prepared, report, ?_⟩
+  rcases conversation with hit | ⟨u, v, need, staged, installed⟩
+  · exact .inl hit
+  · obtain ⟨nix, a, first, rest⟩ := EST.bind_ok.mp staged
+    obtain ⟨nixStore, b, second, pushed⟩ := EST.bind_ok.mp rest
+    exact .inr ⟨u, v, a, b, nix, nixStore, need, first, second, publish_checked pushed, installed⟩
+
+end Hydra.Controller.NamedDelivery.Command
