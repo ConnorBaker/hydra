@@ -263,7 +263,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-evaluation-sqlite-laws": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "hydra-lib-store": ("hydra-lib-store-replica-sqlite", *sql),
         "hydra-lib-store-laws": ("hydra-lib-delivery", "hydra-lib-delivery-laws", "hydra-lib-nix-execution"),
-        "hydra-lib-delivery": ("hydra-lib-store-laws", "hydra-lib-delivery-laws"),
+        "hydra-lib-delivery": ("hydra-lib-store-laws", "hydra-lib-delivery-laws", "hydra-lib-delivery-sqlite"),
+        "HydraDelivery.NamedDelivery.Direct*": (
+            "hydra-lib-delivery-sqlite", "hydra-lib-queue-sqlite", "hydra-lib-transport", *sql,
+        ),
         "hydra-lib-worker-laws": (
             "hydra-lib-worker-filesystem", "hydra-lib-worker-rpc", "hydra-lib-worker-server",
             "hydra-lib-worker-rpc-laws", "hydra-lib-transport",
