@@ -120,6 +120,53 @@ def decodeAnswer (limit : Nat) (input payload : ByteArray) : Option Observation 
   guard (heard = input)
   outcome rest
 
+/-- Send these exact Observe bytes for a previously registered submission.
+The reply reader checks the echo, including the scoped token and both key fields. -/
+def expectationQuery (id : Identity) (key : Key) : ByteArray :=
+  let scope := encodeString (encodeString ByteArray.empty 1 id.authority) 2 id.history
+  let identity := encodeString (encodeString scope 3 id.scope) 4 id.token
+  encodeBytes (encodeBytes ByteArray.empty 1 identity) 2 (keyBytes key)
+
+/-- An approved path to check after a successful decision. The grant retains
+its separate charge observation. Neither the worker's realized path nor
+current availability at any store follows from this reply. -/
+structure CheckedExpectation where
+  identity : Identity
+  key : Key
+  build : Build
+  grant : Grant
+  expectedPath : String
+
+/-- Use a trusted service and a retained submission and receipt. A missing
+expectation also covers incomplete reads and outputs whose path was omitted.
+Keep the full Observe reply to distinguish these cases. -/
+def acceptExpectation (limit : Nat) (id : Identity) (key : Key) (saved : Build)
+    (reply : Grpc.CallResult) : Option CheckedExpectation :=
+  if let .ok := reply.status.code then
+    match saved.expectedPath, decodeAnswer limit (expectationQuery id key) reply.message with
+    | some path, some (.registered found build (.terminal .succeeded) (some grant)) =>
+      if found = key ∧ build = saved ∧ saved.destination = none then some ⟨id, key, saved, grant, path⟩ else none
+    | _, _ => none
+  else none
+
+/-- The status and decoded grant can be used with the separate service
+correspondence and history premises of `Native.observe_success`. -/
+theorem acceptExpectation_iff {limit : Nat} {id : Identity} {key : Key} {saved : Build}
+    {reply : Grpc.CallResult} {result : CheckedExpectation} :
+    acceptExpectation limit id key saved reply = some result ↔
+      reply.status.code = .ok ∧ saved.destination = none ∧
+      saved.expectedPath = some result.expectedPath ∧
+      result.identity = id ∧ result.key = key ∧ result.build = saved ∧
+      decodeAnswer limit (expectationQuery id key) reply.message =
+        some (.registered key saved (.terminal .succeeded) (some result.grant)) := by
+  cases result
+  unfold acceptExpectation
+  split
+  · split
+    · split <;> simp_all <;> grind
+    · simp_all
+  · simp_all
+
 end Observe
 
 end Hydra.Controller.BuildIngress.Native

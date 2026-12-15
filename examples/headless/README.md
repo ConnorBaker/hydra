@@ -68,6 +68,21 @@ build returns the original registration. A different build for that token
 conflicts. On timeout, retry or call `Observe` with the token and expected
 key when known. Observe the decision and slot charge independently.
 
-This service reports registration, decision, and grant observations. It
-rejects a supplied delivery destination. For a broader delivery exchange,
-see the proposed [submission](proposal/submit.json) and [observation](proposal/observed.json).
+### Check a candidate output path
+
+For a build with an approved `expected_path`, a Lean CI client can use
+[`Hydra.Controller.BuildIngress.Native.Observe`](../../packages/queue/implementations/grpc/HydraQueueRpc/BuildIngress/Receive.lean).
+Send the bytes from `expectationQuery id key` to `Observe`. Pass the
+bounded unary reply to `acceptExpectation limit id key saved reply`, where
+`saved` is the original build and `limit` is the reply size limit in bytes.
+The reader checks the gRPC status, exact query echo, full key and build,
+and requires a successful decision with a grant. The charge may still be held.
+
+The returned `expectedPath` comes from the approved request. Verify the
+actual output and its closure at the receiving store before announcing
+availability. If the reader returns `none`, inspect the original reply.
+Even a successful build can lack an expected path.
+
+The service rejects a supplied delivery destination. For a broader delivery
+exchange, see the proposed [submission](proposal/submit.json) and
+[observation](proposal/observed.json).
