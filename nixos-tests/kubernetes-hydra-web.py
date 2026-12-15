@@ -282,7 +282,7 @@ class Browser:
     def latest(self):
         return postgres_eventually(self._latest_once, "latest run", self.timeout.total_seconds())
 
-    def completed_history(self, epoch, invocation):
+    def historical_run(self, epoch, invocation, *, status):
         url = f"{self.url}/run/{epoch}/{invocation}"
 
         def observed():
@@ -291,8 +291,8 @@ class Browser:
                 return None
             run = json.loads(body)
             assert type(run["id"]) is int and run["id"] == invocation, run
-            assert run["status"] in ("pending", "succeeded"), run
-            return run if run["status"] == "succeeded" else None
+            assert run["status"] in ("pending", status), run
+            return run if run["status"] == status else None
 
         return postgres_eventually(observed, f"historical run {epoch}/{invocation}", self.timeout.total_seconds())
 

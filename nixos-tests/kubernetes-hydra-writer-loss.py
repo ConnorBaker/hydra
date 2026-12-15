@@ -120,8 +120,13 @@ def writer_history(pod, *, both=False):
     return [recovering, runs, bindings, *original_rows, *fresh_rows]
 
 
-def check_pending_selection():
-    run = browser.latest()
+def settled_view(run):
+    (build,) = run["builds"]
+    result = tuple(build[key] for key in ("selection", "status", "worker", "derivationPath", "outputPath"))
+    return run["id"], run["source"], run["status"], run["evaluation"]["status"], result
+
+
+def check_pending_selection(run):
     assert run["id"] == second["invocation"] and run["status"] == "pending", run
     assert run["evaluation"]["status"] == "succeeded", run
     (build,) = run["builds"]
@@ -131,7 +136,7 @@ def check_pending_selection():
 
 
 def check_latest():
-    check_pending_selection()
+    check_pending_selection(browser.latest())
     host.succeed(f"test $(systemctl show --property=ActiveState --value {unit}) = inactive")
     assert host.succeed(f"cat {settings['state']}/build-invocations").splitlines() == [identity[1]]
     assert writer_history(after[0]) == admitted
@@ -162,6 +167,11 @@ with subtest("Admit a fresh selection on the promoted writer with the settled wo
     assert second["invocation"] > receipt["invocation"] and bytes.fromhex(second["trigger_id"][2:]).decode() == fresh
     assert new["invocation"] == second["invocation"] and new["request_id"] != grant["request"]
     assert all(new[key] == old[key] for key in ("name", "selection", "evidence"))
+    first_epoch, second_epoch = (
+        json.loads(bytes.fromhex(row["binding"][2:]))["producer"]["historyEpoch"]
+        for row in (first, second)
+    )
+    assert first_epoch != second_epoch, (first_epoch, second_epoch)
     check_fresh_report(second, new, terminal=False)
     release_evaluator(kube4, timeout, live["name"])
     browser.wait_for_evaluation(second["invocation"])
@@ -206,7 +216,13 @@ def check_completed():
     check_rebuilt()
 
 
-with subtest("Restore worker capacity and rebuild the fresh selection from an absent output"):
+def check_absent_output():
+    check_latest()
+    assert _worker_invalid(host, settings, derivation, output) == {output}
+    host.succeed(f"test ! -e {quote(output)} && test ! -L {quote(output)}")
+
+
+with subtest("Read the original success and pending successor while the worker output is absent"):
     state = settings["state"]
     derivation = live["realization"]["derivationPath"]
     output = live["realization"]["outputPath"]
@@ -218,8 +234,19 @@ with subtest("Restore worker capacity and rebuild the fresh selection from an ab
     host.succeed(join([settings["nixStore"], "--store", "local", "--delete", output]))
     host.succeed(f"mv {state}/descendant {state}/first-descendant && "
                  f"mv {state}/descendant-joined {state}/first-descendant-joined")
-    check_latest()
-    assert _worker_invalid(host, settings, derivation, output) == {output}
+    # The original result records the winner independently of current store contents.
+    check_absent_output()
+    prior = browser.historical_run(first_epoch, first["invocation"], status="succeeded")
+    assert settled_view(prior) == settled_view(original_view), prior
+    pending = browser.historical_run(second_epoch, second["invocation"], status="pending")
+    check_pending_selection(pending)
+    assert pending["source"] == live["evaluator"]["source"], pending
+    assert pending["builds"][0].get("worker") is None, pending
+    assert all(run["builds"][0].get("publication") is None for run in (prior, pending))
+    check_absent_output()
+
+
+with subtest("Restore worker capacity and rebuild the fresh selection from an absent output"):
     host.succeed(f"test ! -e {quote(output)} && systemctl start {unit}")
     host.wait_for_open_port(settings["port"], timeout=timeout)
     host.wait_until_succeeds(f"test -s {state}/descendant && test -f {quote(output)}", timeout=timeout)
@@ -233,7 +260,7 @@ with subtest("Restore worker capacity and rebuild the fresh selection from an ab
     commands = host.succeed(f"cat {state}/build-invocations").splitlines()
     assert len(commands) == 2 and commands[0] == identity[1]
     check_rebuilt()
-    check_pending_selection()
+    check_pending_selection(browser.latest())
     assert fresh_execution() == held
 
 
@@ -260,22 +287,11 @@ with subtest("Join the second occurrence and replay both tokens against both ret
                         "both completed executions on the rejoined standby")
 
 
-def settled_view(run):
-    (build,) = run["builds"]
-    result = tuple(build[key] for key in ("selection", "status", "worker", "derivationPath", "outputPath"))
-    return run["id"], run["source"], run["status"], run["evaluation"]["status"], result
-
-
 with subtest("Read both historical run results with distinct issuance and equal outputs"):
     fresh_view = browser.wait_for_result(second["invocation"], evaluation="succeeded")
-    first_epoch, second_epoch = (
-        json.loads(bytes.fromhex(row["binding"][2:]))["producer"]["historyEpoch"]
-        for row in (first, second)
-    )
-    assert first_epoch != second_epoch, (first_epoch, second_epoch)
     for epoch, wrong_epoch, expected in ((first_epoch, second_epoch, original_view),
                                          (second_epoch, first_epoch, fresh_view)):
-        historical = browser.completed_history(epoch, expected["id"])
+        historical = browser.historical_run(epoch, expected["id"], status="succeeded")
         assert settled_view(historical) == settled_view(expected), (historical, expected)
         browser.reject_history(wrong_epoch, expected["id"])
     assert fresh_view["id"] != original_view["id"]
