@@ -386,7 +386,9 @@ At `9a08c8d9`, a fresh account (UID 2142) ran the {ref "local-scheduled-comparis
 
 At `17092426`, QEMU booted the same Alpine minirootfs with a fixture init and Nixpkgs Linux 6.18.66. A per-boot nonce and a boot ID distinct from the host identified the guest. It had two CPUs, 3 GiB of RAM, `vm.overcommit_memory=1`, loopback only and the same fresh-account and offline store setup. The seed excluded the greeting. The restart below preserved the accepted Iets binding. The fresh trigger used `nix-eval-jobs` and matched both the derivation and output paths. This tests a separate kernel boot. An installed Alpine system with its distribution kernel and services remains untested.
 
-Start in a fresh checkout with a trusted daemon. Keep both profiles and their report selection rules from the first launch. The ledger pins those rules. Copy the configuration so the gateway can change independently.
+A separately booted NixOS guest repeated the test at the same revision with an empty home for UID 2142. The system Nix 2.35.6 daemon reported the account as untrusted. Sandboxing was enabled and substitution disabled. The store contained the pinned inputs and applications but lacked the greeting. Both providers matched the Alpine derivation, output and greeting bytes. The account owned the scheduler and jobset state. This example uses Nix’s built-in `buildenv` builder.
+
+Start in a fresh checkout with access to a Nix daemon. Keep both profiles and their report selection rules from the first launch. The ledger pins those rules. Copy the configuration so the gateway can change independently.
 
 ```
 umask 077

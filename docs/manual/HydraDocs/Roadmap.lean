@@ -270,7 +270,7 @@ htmlSplit := .never
 
 ## Make the local workflow repeatable
 
-* *Tested.* A fresh account in a {ref "alpine-scheduled-replay"}[separately booted Alpine guest] kept the accepted provider across restart and used the replacement for a new trigger. The guest used a preloaded Nix store. Repeat the {ref "local-scheduled-comparison"}[scheduled greeting] with a fresh account on independently booted NixOS.
+* *Tested.* Fresh accounts on {ref "alpine-scheduled-replay"}[separately booted Alpine and NixOS guests] ran the {ref "local-scheduled-comparison"}[scheduled greeting] with preloaded Nix stores. Replay kept the accepted provider across restart. A new trigger used the replacement and returned the same derivation and output paths.
 * Expose diagnostics, pending reasons and publication evidence per run through the Perl UI’s commands. Share one build across two requests, withdraw one reason and test {bpref "notification-subscriber-recovery"}[independent acknowledgements] after replacement.
 * Release availability requires {bpref "release-policy-correspondence"}[complete inventory and a joint destination observation].
 
