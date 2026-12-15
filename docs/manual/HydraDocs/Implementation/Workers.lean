@@ -12,6 +12,7 @@ import HydraWorker.ExecutionAuthority.Observation
 import HydraWorkerLaws.ExecutionAuthority.Origin
 import HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import HydraWorkerLaws.ExecutionAuthority.Retirement
+import HydraWorkerLaws.ExecutionAuthority.Settlement
 import HydraWorkerLaws.ExecutionAuthority.Terminal
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc
@@ -103,6 +104,7 @@ import HydraElasticity.WarmPool.Verified
 import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
+import HydraQueueLaws.WorkerDispatch.Retirement
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraQueueLaws.WorkerDispatch.GrpcObservation
@@ -670,7 +672,21 @@ With pinned ledger identity the projection covers Observe, Start, Observe and Co
 
 Separate interpreter IO boundaries imply neither worker order nor persistence. Completion read and guard need a common history.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "worker-settlement-effect" (parent := "worker-control-implementation") (uses := "worker-retirement-observation, worker-control-session") (lean := "Hydra.Agent.ExecutionAuthority.Worker.SettlementGate, Hydra.Agent.ExecutionAuthority.Worker.SettlementEffect, Hydra.Agent.ExecutionAuthority.Worker.settlement_effect, Hydra.Agent.ExecutionAuthority.Worker.Released, Hydra.Agent.ExecutionAuthority.Worker.SettlementEffect.released_now, Hydra.Agent.ExecutionAuthority.Worker.ReleasesTo, Hydra.Agent.ExecutionAuthority.Worker.ReleasesTo.opened, Hydra.Agent.ExecutionAuthority.Worker.ReleasesTo.managed, Hydra.Agent.ExecutionAuthority.Worker.ReleasesTo.withLaunchCheck, Hydra.Agent.ExecutionAuthority.Worker.Released.at_ledger")
+A worker returning `settled` ran any configured ledger verification and found the exact handle under the cache lock. A settled entry returns false immediately. A quiescent entry passes any configured terminal failure check and calls release. Either Boolean return installs a settled entry before unlock.
+
+A true receipt identifies the release callback on the full handle and the session step from quiescent to settled. The ordinary and managed ledger constructors pass only the key and assignment to the ledger. The provider must preserve their meaning across replacements.
+:::
+
+:::theorem "worker-retirement-calls" (parent := "worker-control-implementation") (uses := "worker-settlement-effect, worker-advance-observation, grpc-worker-control") (lean := "Hydra.Controller.WorkerDispatch.GrpcHistory.BeforeSettlement, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_sent, Hydra.Controller.WorkerDispatch.GrpcHistory.interpreted_settlement, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_paired, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_cut, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_cut_released")
+When retirement returns a settlement response or reports a command failure at Settle, the client called its send adapter for Bind, Revoke, ConfirmQuiescence and Settle in order for the same handle. Confirmation reported quiescent or settled.
+
+Pair the last send with its evidenced interpreter invocation. A paired `settled` receipt identifies the worker’s cache action. For an unobserved reply, independent evidence of a paired positive invocation and the configured ledger identifies the successful ledger release. The client error alone leaves that effect unknown. Earlier replies still need independent attribution.
+:::
+
+In `lean-tests/WorkerDispatch.lean`, lose the positive settlement reply after SQLite releases the hold. Returning that same reply on retry passes the client check without another Settle invocation. A genuine retry reads the cached negative receipt. Interrupt the release callback just after SQLite commits instead and the retry calls release again, receiving false.
+
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-retirement-calls, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 

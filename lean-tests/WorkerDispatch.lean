@@ -417,9 +417,60 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
   if managed then IO.println "Stale managed workers recovered one confirmed settlement without relaunching"
   else IO.println "Overlapping worker caches reported active and pending under one consumed grant"
 
+-- Lose a settlement reply after the server returned or interrupt the
+-- release callback just after SQLite committed. Only the latter leaves
+-- the cache without a settled tombstone.
+private def settlementCut (sqlite database : System.FilePath) (interrupt : Bool) : IO Unit := do
+  let store ← ReservedSQLite.openEvidenceStore sqlite database "retirement" 1
+  store.reserve proposal.key
+  let .grant (.recorded (.granted _)) ← store.grant proposal.key proposal.operation proposal.request
+    | throw (IO.userError "missing settlement grant")
+  let .granted grant ← recover store proposal | throw (IO.userError "missing recovered settlement grant")
+  let calls ← IO.mkRef (#[] : Array Bool)
+  let counted := { store with release := fun key assignment => do
+    let released ← store.release key assignment
+    calls.modify (·.push released)
+    if interrupt && released then throw (IO.userError "lost ledger reply")
+    return released }
+  let worker ← openWorker counted (fun _ => throw (IO.userError "unexpected launch")) (fun _ => pure false)
+  let server := Hydra.Agent.Grpc.registerEvidenced _root_.Grpc.Server.empty worker store.read "/unused"
+    (· == proposal.request.descriptor)
+  withServer server fun port => do
+    let remembered ← IO.mkRef (none : Option Reply)
+    withClient port fun client => do
+      let first : Client := ⟨fun h command => do
+        let reply ← client.send h command
+        if command == .settle then
+          remembered.set reply.toOption
+          return .error (.unobserved (IO.userError "lost settlement reply"))
+        return reply⟩
+      let .error (.command .settle (.unobserved _)) ← first.retire grant
+        | throw (IO.userError "lost reply reported a retirement")
+    require ((← remembered.get).isNone == interrupt) "release interruption returned a settlement reply"
+    require ((← store.held).isEmpty && (← calls.get) == #[true])
+      "the lost reply did not follow a successful release"
+    let .granted retry ← recover store proposal | throw (IO.userError "lost the exact dispatch")
+    withClient port fun client => do
+      unless interrupt do
+        let some prior ← remembered.get | throw (IO.userError "missing native settlement receipt")
+        -- Returning the old reply hides the absence of a second server invocation.
+        let stale : Client := ⟨fun h command => do
+          if command == .settle then return .ok prior
+          client.send h command⟩
+        let .ok (.settlement (.settled true)) ← stale.retire retry
+          | throw (IO.userError "expected the old positive reply to fit the same grant")
+      for _ in [:2] do
+        let .ok (.settlement (.settled false)) ← client.retire retry
+          | throw (IO.userError "a retry reported a second release")
+      let expected := if interrupt then #[true, false] else #[true]
+      require ((← calls.get) == expected && (← store.held).isEmpty)
+        "cache hit and callback retry were confused"
+
 def main : List String → IO Unit
   | [sqlite, database] => do
     exercise sqlite database
+    settlementCut sqlite (database ++ ".worker-lost") false
+    settlementCut sqlite (database ++ ".worker-interrupted") true
     switchedLedger sqlite (database ++ ".worker-swap")
     overlappingCaches sqlite (database ++ ".worker-overlap") false
     overlappingCaches sqlite (database ++ ".worker-managed") true
