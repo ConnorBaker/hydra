@@ -3,6 +3,7 @@ import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.NamedPublication
 import HydraWebLaws.Jobsets.NamedPublication.History
 import HydraWebLaws.Jobsets.NamedPublication.Enrollment
+import HydraWebLaws.Jobsets.NamedPublication.Trigger
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraWorkerRpcLaws.NamedObservation.Replay
@@ -795,6 +796,14 @@ Pair an accepted durable trigger with the historical page and evaluator assignme
 Separately observe a protected `begin` on that attempt key and grant operation which reaches admission, replay or a Start error. Require faithful positive grant lookups at states that can extend to one common grant ledger state. The charged request belongs to the original roster and the dispatch checked before Start carries the assignment recovered by the GET. The selected authority equals the protected endpoint identity.
 
 To identify the evaluator inputs, check the proposal against the descriptor constructed from the original attempt, authority, profile, profile binding and producer operation. Under this compatibility condition Start uses those inputs and the work has the registered report source. The numeric grant operation and producer operation serve different roles. The association does not establish the chronology of separate calls, wire delivery, a new launch or which replay produced a report.
+:::
+
+:::theorem "scheduled-trigger-publication" (parent := "jobset-web-implementation") (uses := "native-browser-start, scheduled-publication-enrollment") (lean := "Hydra.Web.Jobsets.NamedPublication.trigger_publication")
+Pair the ordinary {bpref "native-browser-start"}[POST continuation] with the historical GET for the invocation it returned. Supply the submitted bytes, explicit token, durable trigger handler, protection point and a page served from that history. The gateways can differ. The successful GET encodes the exact run detail, including the original selections and the epoch checked by the reader, even if no build reports a publication.
+
+Each published row identifies a worker result and receiving observation at its index. If the scheduler lookup at the recovered input state also reflects a serving view of that history, the grant scan uses the original registration bytes. Apply {bpref "scheduled-publication-enrollment"}[the Start comparison] to that grant only with an independently observed dispatch and faithful grant history.
+
+The SQLite observer performs a third registry read immediately before the checkpoint read. The receiving request carries the JSON parsed from that lookup. To identify it with the original enrollment, establish continuity for this read too. Changing just the grant operation from 17 to 18 preserves the decoded launch but changes the roster returned for the same receipt. Request pairing, chronological order and physical retention remain separate obligations.
 :::
 
 :::definition "named-sqlite-observation" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-retained-observation") (lean := "Hydra.Agent.Recovery.DirectObservation.write, Hydra.Agent.Recovery.DirectObservation.read, Hydra.Agent.NamedObservation.readUsing")

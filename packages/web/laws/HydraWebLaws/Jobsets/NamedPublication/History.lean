@@ -273,8 +273,11 @@ theorem published_get {front : Hydra.Jobset.Service}
   rw [detail]
   exact atIndex
 
+open private registration from HydraWeb.Jobsets.NamedPublication
+
 /-- At the scheduled binding the selected key, grant, dispatched worker and
-observed receiving root agree with this displayed job and output. A reader
+observed receiving root agree with this displayed job and output. The
+reader receives JSON parsed from a separate registry lookup. A reader
 must still substantiate its reply from a protected delivery record. -/
 theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
     {lineage : LedgerLineage} {scope : String} {entry : SelectedIntent × Key}
@@ -299,14 +302,39 @@ theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath} {cfg 
           toString run.attempt.invocation, build.selection.name, build.selection.output⟩
         attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
         workerPath := some r.evidence.outputPath, registration := some raw } u = ⟨.observed root, v⟩ ∧
-      root.path = r.evidence.outputPath ∧ pub = ⟨cap.receiver, true, none⟩ := by
+      root.path = r.evidence.outputPath ∧ pub = ⟨cap.receiver, true, none⟩ ∧
+      ∃ retained text initial,
+        SQLiteJobsetRunRegistry.lookupExisting sqlite db
+          (Lean.toJson run.scope).compress.toUTF8 run.triggerId.toUTF8 initial = .ok (some retained) a ∧
+        String.fromUTF8? retained.binding = some text ∧ Lean.Json.parse text = .ok raw := by
   obtain ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, key, job, _, _, _, _, result,
     observation, _, _, selection, drv, path, _⟩ := seen
-  obtain ⟨_, _, _, _, _, _, _, _, root, _, read, same, cited, request, generation, _, time,
+  obtain ⟨_, _, _, _, _, _, _, _, root, registeredAt, read, same, cited, request, generation, _, time,
     answered, output, destination⟩ := read_confirmed observation
   rw [selection, drv]
-  exact ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
+  refine ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
     r.supported.2.1, job, rfl, path.trans (congrArg some output.symm), read, same, cited,
-    by rw [← key]; exact request, by rw [← key]; exact generation, time, answered, output, destination⟩
+    by rw [← key]; exact request, by rw [← key]; exact generation, time, answered, output, destination, ?_⟩
+
+  unfold registration at registeredAt
+  obtain ⟨retained, _, found, rest⟩ := Hydra.EST.bind_ok.mp registeredAt
+  cases retained with
+  | none => cases rest
+  | some row =>
+    dsimp only at rest
+    cases valid : String.fromUTF8? row.binding with
+    | none => rw [valid] at rest; cases rest
+    | some text =>
+      rw [valid] at rest
+      obtain ⟨_, _, parsed, rest⟩ := Hydra.EST.bind_ok.mp rest
+      obtain ⟨_, _, typed, rest⟩ := Hydra.EST.bind_ok.mp rest
+      have ok {α : Type} {x : Except String α} {y : α} {i j : World}
+          (h : IO.ofExcept x i = .ok y j) : x = .ok y ∧ i = j := by
+        cases x <;> cases h
+        exact ⟨rfl, rfl⟩
+      obtain ⟨json, rfl⟩ := ok parsed
+      obtain ⟨_, rfl⟩ := ok typed
+      split at rest <;> cases rest
+      exact ⟨row, text, _, found, valid, json⟩
 
 end Hydra.Web.Jobsets.NamedPublication
