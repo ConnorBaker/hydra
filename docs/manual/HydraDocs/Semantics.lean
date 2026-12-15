@@ -827,8 +827,16 @@ A fatal diagnostic at another name can invalidate a one-job release while the re
 Merged premises are the union of both projections. A common reference supports all merged claims and answers iff it supports each batch. An eligible first-batch selection survives iff the second adds no blocker. Transfer also requires absence of blockers in the reference. Unchecked pooling of two pending batches from different contexts can fabricate success.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "merge-release-evidence, release-eligibility-across-cuts, standing-release") (tags := "open-obligation")
-*Open obligation.* Establish the inventory independently of constituent edges. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
+:::theorem "release-manifest-scan" (parent := "standing-policies") (uses := "aggregate-judgments") (lean := "Hydra.Release.scan_names_iff, Hydra.Release.scan_published_iff, Hydra.Release.missing_constituent")
+Fix the expected source occurrence and effective inputs separately from the scan. Suppose the observed names are distinct, each belongs to the selected list and the lengths agree. Then the selection itself has no duplicates and only the order may differ. The release journal fixture in `nixos-tests/NixpkgsReleaseJournal.lean` checks those three conditions. A repeated name cannot stand in for a missing one.
+
+For a recorded result at that source, publication of the scanned names additionally requires exact agreement with the independent policy inventory, no fatal report and a jointly usable family of admissible answers. The scan alone supplies none of those guarantees.
+
+If a constituent and its edge both disappear, the surviving list can pass against itself. Whenever that smaller inventory gives success, testing the same manifest and evidence against a policy requiring the omitted name gives pending. Only the inventory comparison changes. The omitted name has not been added to the list checked for blockers.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release") (tags := "open-obligation")
+*Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
 ## Reconciliation and shared work

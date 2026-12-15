@@ -91,6 +91,70 @@ public theorem mem_published_iff (recorded : history invocation = some result)
       obtain ⟨job, member, admissible⟩ := members n
       exact ⟨job, (lookup _ _).mpr member, admissible, usable n⟩
 
+/-- The finite checks used by a release scan account for exactly the selected
+names. Distinct observed rows also rule out a duplicate in the selection. -/
+public theorem scan_names_iff (selected observed : List Name) :
+    (observed.length = selected.length ∧ observed.Nodup ∧ observed ⊆ selected) ↔
+      selected.Nodup ∧ observed.Perm selected := by
+  constructor
+  · rintro ⟨count, unique, included⟩
+    have perm := (List.subperm_of_subset unique included).perm_of_length_le count.ge
+    exact ⟨perm.nodup unique, perm⟩
+  · rintro ⟨unique, perm⟩
+    exact ⟨perm.length_eq, perm.symm.nodup unique, perm.subset⟩
+
+/-- Check a scan against a pinned source and an independent policy inventory.
+The observed names may arrive in any order. The admissible answers must be
+for this recorded result and usable together at the given destination.
+A reader must still justify how the scan and result were obtained. -/
+public theorem scan_published_iff [DecidableEq Name] (recorded : history invocation = some result)
+    (expected : Id × Key) (selected observed : List Name) :
+    ((result.source.id, result.source.effectiveInputs) = expected ∧
+      (observed.length = selected.length ∧ observed.Nodup ∧ observed ⊆ selected) ∧
+      (published history invocation result inventory fatal allowed root asDerivation
+        chain names destination facts recorded).display observed.toFinset = .succeeded) ↔
+      (result.source.id, result.source.effectiveInputs) = expected ∧
+      selected.Nodup ∧ observed.Perm selected ∧
+      (↑selected.toFinset : Set Name) = inventory ∧
+      (∀ n d, result.discovery.report n = some (.error d) → ¬ fatal n d) ∧
+      ∃ chosen : (n : selected.toFinset) → (names n.val) → Artifact,
+        (∀ n : selected.toFinset, ∃ job, result.discovery.lookup n.val = .present job ∧
+          chosen n ∈ Realization.admissibleResults (allowed result.source job) asDerivation
+            (root job) (chain n.val) (names n.val) facts) ∧
+        AddressedClosure.usable destination.references destination.resolve destination.accepted
+          (⋃ n : selected.toFinset, Set.range (chosen n)) := by
+  rw [scan_names_iff, and_assoc, View.display_succeeded_iff]
+  have same (p : observed.Perm selected) : observed.toFinset = selected.toFinset := by
+    ext n
+    simpa only [List.mem_toFinset] using p.mem_iff (a := n)
+  constructor
+  · rintro ⟨source, unique, perm, ok⟩
+    rw [same perm] at ok
+    obtain ⟨chosen, accepted⟩ := ok
+    rw [mem_published_iff] at accepted
+    exact ⟨source, unique, perm, accepted.1, accepted.2.1, chosen, accepted.2.2⟩
+  · rintro ⟨source, unique, perm, complete, good, chosen, members, usable⟩
+    refine ⟨source, unique, perm, ?_⟩
+    rw [same perm]
+    exact ⟨chosen, (mem_published_iff ..).mpr ⟨complete, good, members, usable⟩⟩
+
+/-- If a constituent and its edge both disappear, the surviving rows can
+pass against their own inventory. Keeping the same evidence and restoring
+an independently required name leaves that partial manifest pending. -/
+public theorem missing_constituent [DecidableEq Name] (recorded : history invocation = some result)
+    (observed : Finset Name) {missing : Name} (required : missing ∈ inventory)
+    (omitted : missing ∉ observed)
+    (mirrored : (published history invocation result ↑observed fatal allowed root asDerivation
+      chain names destination facts recorded).display observed = .succeeded) :
+    (published history invocation result inventory fatal allowed root asDerivation
+      chain names destination facts recorded).display observed = .pending := by
+  obtain ⟨_, prior⟩ := (View.display_succeeded_iff ..).mp mirrored
+  apply View.pending_of_open
+  · intro complete
+    change (↑observed : Set Name) = inventory at complete
+    exact omitted (complete.symm ▸ required : missing ∈ (↑observed : Set Name))
+  · exact prior.2.1
+
 /-- Two cuts of a destination each supply one of the requested artifacts.
 Both have empty reference lists. Neither cut can supply the pair. -/
 public theorem separate_destinations :
