@@ -130,6 +130,14 @@ After a writer closes, suppose this transaction reflects admission and the decod
 The {ref "check-promotion"}[physical handoff] exercises these conditions. The deployment must justify route and client identity, fencing, applied history, row decoding and slot accounting. The theorem concerns one dispatch read. A later receipt lookup or launch needs its own admission and evidence.
 :::
 
+:::theorem "postgres-replay-after-close" (parent := "sql-backend") (uses := "postgres-routed-launch-authority, authority-handoff-history, grant-receipt-replay") (lean := "Hydra.Agent.RecoveryPostgres.receiptTransaction, Hydra.Agent.RecoveryPostgres.receiptField, Hydra.Agent.RecoveryPostgres.replay_after_close, Hydra.Agent.RecoveryPostgres.same_offset_different_receipt")
+After closure, look up and retry a protected comparison on a locally routed pool. Supply the same generation, operation, claimant, expected assignment and descriptor within the 16 KiB limit. The first selected epoch is newer than the closed epoch. The second can advance again. Both calls return the original assignment or recorded rejection. Replay leaves the modeled completion state unchanged.
+
+Each call needs a successful scoped transaction on its selected client. Assume the corresponding admitted snapshots follow one handoff history that protects the lookup before retry. For each matching record, the SQL answer must encode its assignment as numeric text distinct from the status words or its rejection as `rejected`. The Lean proof checks the client commands and both decoders. The deployment must establish the snapshot and field correspondence, durability and physical slot accounting.
+
+Two journals of equal length can show the same replacement dispatch after ordering the original contenders differently. The same historical operation then returns a grant in one journal and rejection in the other. The {ref "check-promotion"}[physical handoff] checks both kinds of retained receipt at full capacity. Current {bpref "postgres-dispatch-after-close"}[dispatch] requires a separate observation.
+:::
+
 :::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client") (tags := "open-obligation")
 *Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
 :::

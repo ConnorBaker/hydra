@@ -52,6 +52,7 @@ private def original : GrantRecovery.Request UInt64 String :=
   ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩
 private def nextGrant : GrantRecovery.Dispatch UInt64 UInt64 String :=
   ⟨4, original.claimant, 1, original.descriptor⟩
+private def losingOperation : UInt64 := 5
 private def replacement := { original with expected := some 0 }
 
 private def identity : Hydra.Agent.Recovery.ExecutionIdentity := ⟨"fixture-boundary", "fixture-occurrence"⟩
@@ -113,6 +114,10 @@ private def replaceGrant (store : ReservedStore) : IO Unit := do
     throw (IO.userError "lost grant reply")
   let .error (.userError "lost grant reply") ← lost.toBaseIO
     | throw (IO.userError "did not lose the committed grant reply")
+  -- The same proposal under a fresh operation now loses its comparison.
+  -- Capacity remains for the later replacement.
+  let .grant (.recorded .rejected) ← store.grant adjacent losingOperation original
+    | throw (IO.userError "missing losing comparison")
   let .grant (.recorded (.granted 1)) ← store.grant adjacent nextGrant.operation replacement
     | throw (IO.userError "could not replace the unanswered grant")
 
@@ -161,6 +166,14 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   -- At full capacity the old receipt still replays. Only the new operation is current.
   let some (.recorded (.granted 0)) ← store.lookupGrantReceipt adjacent grant.dispatch.operation original
     | throw (IO.userError "missing unanswered grant")
+  let some (.recorded .rejected) ← store.lookupGrantReceipt adjacent losingOperation original
+    | throw (IO.userError "promotion omitted the losing comparison")
+  let .none ← store.lookupGrantReceipt other 1 ⟨9, none, "different output"⟩
+    | throw (IO.userError "quota refusal left a comparison receipt")
+  let .grant (.recorded .rejected) ← store.grant adjacent losingOperation original
+    | throw (IO.userError "full quota blocked replay of the losing comparison")
+  let .grant .conflict ← store.grant adjacent losingOperation { original with descriptor := "changed" }
+    | throw (IO.userError "the losing operation forgot its descriptor")
   let replay := store.grant adjacent grant.dispatch.operation original
   let .grant (.recorded (.granted 0)) ← replay | throw (IO.userError "lost historical replay")
   let some (.recorded (.granted 1)) ← store.lookupGrantReceipt adjacent nextGrant.operation replacement
@@ -197,6 +210,8 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
   requireEpochFence (store.authority grant.key)
   requireEpochFence (store.lookupGrantReceipt adjacent grant.dispatch.operation original)
   requireEpochFence (store.grant adjacent grant.dispatch.operation original)
+  requireEpochFence (store.lookupGrantReceipt adjacent losingOperation original)
+  requireEpochFence (store.grant adjacent losingOperation original)
   requireEpochFence (store.dispatch adjacent)
   requireEpochFence store.held
   requireEpochFence (RecoveryPostgres.readClaimWith cached pool slots grant.key grant.dispatch)

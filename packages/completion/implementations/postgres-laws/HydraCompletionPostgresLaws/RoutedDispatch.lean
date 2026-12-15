@@ -9,6 +9,7 @@ import all HydraAuthority.AuthorityHandoff
 import all HydraAuthority.CompletionJournal
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.GrantRecovery
+import all HydraCompletionSql.Codec
 import all HydraCompletionPostgres.Launch
 import all HydraCompletionPostgres.Reserved
 import all HydraCompletionPostgres.Store
@@ -56,9 +57,13 @@ private theorem pure_ok {α : Type} (x : α) (s : Token) :
 private theorem throw_error {α : Type} (e : IO.Error) (s : Token) :
     (throw e : IO α) s = .error e s := rfl
 
-private theorem dispatch_eq
+private theorem operations_eq
     (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
     (k : Key) :
+    store.lookupGrantReceipt = ReservedPostgres.lookupGrantReceipt
+      "hydra_reserved_launch_completion" (Postgres.routedTransaction scope locate) ∧
+    store.grant = ReservedPostgres.grant
+      "hydra_reserved_launch_completion" (Postgres.routedTransaction scope locate) ∧
     store.dispatch k =
       ((do
         let some (route, client) ← locate
@@ -76,7 +81,7 @@ private theorem dispatch_eq
   · simp only [pure_ok] at h
     cases h
     simp only [LaunchAuthority.transaction, LaunchAuthority.routed, Equiv.symm_apply_apply]
-    rfl
+    exact ⟨rfl, rfl, rfl⟩
   · obtain ⟨_, _, failed, _⟩ := Hydra.EST.bind_ok.mp h
     rw [throw_error] at failed
     contradiction
@@ -91,7 +96,7 @@ public theorem dispatch_returned_iff
       ∃ route client u text v, locate s = .ok (some (route, client)) u ∧
         dispatchTransaction scope route client k u = .ok text v ∧
         Sql.parseDispatch text v = .ok answer t := by
-  rw [dispatch_eq init]
+  rw [(operations_eq init k).2.2]
   erw [Hydra.EST.bind_ok]
   constructor
   · rintro ⟨text, v, h, parsed⟩
@@ -180,5 +185,144 @@ public theorem dispatch_after_close
     | some value =>
       obtain ⟨win, charged, _⟩ := (rows value).mp parsed
       exact (absent ((Option.some.inj (win.symm.trans latest)) ▸ charged)).elim
+
+local notation "Proposal" => GrantRecovery.Request UInt64 String
+
+/-- The two historical comparisons sent to a selected writer. Lookup only
+reads the record. Retrying calls the capacity-aware reservation function. -/
+@[expose] public def receiptTransaction (retry : Bool) (scope : String) (route : Promotion.Route)
+    (client : IO.Process.SpawnArgs) (key : Key) (operation : UInt64) (request : Proposal) : IO String :=
+  let table := "hydra_reserved_launch_completion"
+  let expected := Sql.assignmentLiteral request.expected
+  let descriptor := Hydra.Sql.encodeBlob request.descriptor.toUTF8
+  let g := "g"
+  let encoded := s!"decode('{descriptor}', 'hex')"
+  let classify := s!"CASE
+  WHEN {g}.claimant IS DISTINCT FROM {toString request.claimant} THEN 'claimant-mismatch'
+  WHEN {g}.expected IS DISTINCT FROM {expected}
+    OR {g}.descriptor IS DISTINCT FROM {encoded} THEN 'conflict'
+  ELSE COALESCE({g}.assignment::text, 'rejected')
+END"
+  let command := if retry then s!"SELECT {table}.reserve_slot_grant(
+    {key.request}, {key.generation}, {operation}, {request.claimant},
+    {expected}, decode('{descriptor}', 'hex'))"
+    else s!"SELECT COALESCE((
+    SELECT {classify} FROM {table}.recoverable_grants AS g
+    WHERE (g.request_id, g.generation, g.operation) = ({key.request}, {key.generation}, {operation})
+  ), 'unrecorded')"
+  Hydra.Sql.Postgres.transactionOn client
+    s!"SET LOCAL statement_timeout = '20s'; SET LOCAL lock_timeout = '10s';
+    {Postgres.Gate.admissionStatement scope route}
+    {command}" false
+
+/-- Field interpretation for an exact retained proposal, before either
+client decoder. A recorded refusal differs from a quota refusal. -/
+@[expose] public def receiptField : GrantRecovery.Receipt → String → Prop
+  | .rejected, text => text = "rejected"
+  | .granted n, text => text.toNat? = some n ∧
+      text ∉ ["unrecorded", "reservation-refused", "rejected", "claimant-mismatch", "conflict"]
+
+private theorem decoded {receipt : GrantRecovery.Receipt} {text : String}
+    (field : receiptField receipt text) (v : Token) :
+    Sql.parseGrantReceiptLookup text v = .ok (some (.recorded receipt)) v ∧
+    ((do
+      if text == "reservation-refused" then return .reservationRefused
+      return .grant (← Sql.parseGrantResult text)) : IO Hydra.ReservedGrant.Result) v =
+        .ok (.grant (.recorded receipt)) v := by
+  cases receipt with
+  | rejected => change text = "rejected" at field; subst text; exact ⟨rfl, rfl⟩
+  | granted n =>
+    simp only [receiptField, List.mem_cons, List.not_mem_nil, or_false, not_or] at field
+    obtain ⟨digits, unrecorded, quota, rejected, mismatch, conflict⟩ := field
+    have parsed : Sql.parseGrantResult text = pure (.recorded (.granted n)) := by
+      unfold Sql.parseGrantResult
+      split <;> first | contradiction | rw [digits]
+    simp only [Sql.parseGrantReceiptLookup, beq_iff_eq, unrecorded, quota, ↓reduceIte, parsed]
+    exact ⟨rfl, rfl⟩
+
+/-- A protected grant comparison is read and retried on a routed pool
+after closure. Each transaction supplies its own admitted writer snapshot and
+the SQL field for any matching stored proposal at that snapshot. Other
+commands or another handoff may intervene between lookup and retry. -/
+public theorem replay_after_close
+    (init : openWith (.routed scope locate) pool slots start = .ok (store, journal) opened)
+    {k : Key} {operation : UInt64} {request : Proposal} {receipt : GrantRecovery.Receipt}
+    (bounded : request.descriptor.toUTF8.size ≤ 16384)
+    {before reader writer : Writer} {seen current : Log}
+    (closed : before.admission = .fenced)
+    (saved : (Journal.recover before.authority.protectedLog).records (k, operation) =
+      some ⟨request, receipt⟩)
+    (history : Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step before reader)
+    {s a b c t : Token} {r w : Promotion.Route} {first second : IO.Process.SpawnArgs}
+    {observed repeated : String}
+    (selected : locate s = .ok (some (r, first)) a)
+    (lookup : receiptTransaction false scope r first k operation request a = .ok observed b)
+    (admit : reader.CanAuthorize r.epoch seen)
+    (row : ∀ answer, seen.recover.records (k, operation) = some ⟨request, answer⟩ →
+      receiptField answer observed)
+    (later : Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step
+      (reader.authorize r.epoch seen admit) writer)
+    (reselected : locate b = .ok (some (w, second)) c)
+    (retry : receiptTransaction true scope w second k operation request c = .ok repeated t)
+    (serve : writer.CanAuthorize w.epoch current)
+    (retained : ∀ answer, current.recover.records (k, operation) = some ⟨request, answer⟩ →
+      receiptField answer repeated) :
+    before.authority.writer.epoch < r.epoch ∧ r.epoch ≤ w.epoch ∧
+    before.authority.protectedLog <+: seen ∧ seen <+: current ∧
+    store.lookupGrantReceipt k operation request s = .ok (some (.recorded receipt)) b ∧
+    store.grant k operation request b = .ok (.grant (.recorded receipt)) t ∧
+    current.recover.grant k operation request = (.recorded receipt, current.recover) := by
+  have steps := Hydra.AuthorityHandoff.State.refines history
+  have earlier := Hydra.AuthorityPromotion.State.served_prefix_of_steps steps admit.2
+  have covered := Hydra.AuthorityHandoff.State.authorized_reply_survives admit later serve
+  have record : seen.recover.records (k, operation) = some ⟨request, receipt⟩ := by
+    obtain ⟨suffix, rfl⟩ := earlier
+    exact GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ suffix) saved
+  have kept : current.recover.records (k, operation) = some ⟨request, receipt⟩ := by
+    obtain ⟨suffix, rfl⟩ := covered
+    exact GrantRecovery.State.records_survive_steps (Journal.steps_of_append _ suffix) record
+  have encode : Sql.encodeDispatchDescriptor request.descriptor =
+      pure (Hydra.Sql.encodeBlob request.descriptor.toUTF8) := by
+    simp only [Sql.encodeDispatchDescriptor, gt_iff_lt, Nat.not_lt.mpr bounded, ↓reduceIte]
+  obtain ⟨readEq, grantEq, _⟩ := operations_eq init k
+  refine ⟨?_, ?_, earlier, covered, ?_, ?_, current.recover.replay _ _ _ _ kept⟩
+  · refine lt_of_le_of_ne ?_ fun same =>
+      Hydra.AuthorityHandoff.State.cached_route_fenced closed history (same.symm ▸ admit.1)
+    rw [admit.1.2]
+    exact (Hydra.AuthorityPromotion.State.preserves_of_steps steps).1
+  · rw [admit.1.2, serve.1.2]
+    exact (Hydra.AuthorityPromotion.State.preserves_of_steps
+      (Hydra.AuthorityHandoff.State.refines later)).1
+  · rw [readEq]
+    unfold ReservedPostgres.lookupGrantReceipt
+    rw [encode]
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, pure_ok _ _, ?_⟩
+    refine Hydra.EST.bind_ok.mpr ⟨observed, b, ?_, (decoded (row _ record) b).1⟩
+    exact Hydra.EST.bind_ok.mpr ⟨_, a, selected, lookup⟩
+  · rw [grantEq]
+    unfold ReservedPostgres.grant
+    rw [encode]
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, pure_ok _ _, ?_⟩
+    refine Hydra.EST.bind_ok.mpr ⟨repeated, t, ?_, (decoded (retained _ kept) t).2⟩
+    exact Hydra.EST.bind_ok.mpr ⟨_, c, reselected, retry⟩
+
+
+/-- Equal journal offsets and even identical current dispatches cannot
+replace a protected prefix. Reversing two contenders swaps the historical
+receipt while a subsequent replacement erases the visible difference. -/
+public theorem same_offset_different_receipt :
+    let k : Key := ⟨30, 1⟩
+    let request : Proposal := ⟨9, none, "work"⟩
+    let first : Journal.Command UInt64 UInt64 String := .grant k 3 request
+    let other : Journal.Command UInt64 UInt64 String := .grant k 5 request
+    let next : Journal.Command UInt64 UInt64 String := .grant k 4 { request with expected := some 0 }
+    let left : Log := [.reserve k, first, other, next]
+    let right : Log := [.reserve k, other, first, next]
+    left.length = right.length ∧
+    left.recover.pendingDispatch k = some ⟨4, 9, 1, "work"⟩ ∧
+    right.recover.pendingDispatch k = some ⟨4, 9, 1, "work"⟩ ∧
+    left.recover.lookupGrantReceipt k 5 request = some (.recorded .rejected) ∧
+    right.recover.lookupGrantReceipt k 5 request = some (.recorded (.granted 0)) := by
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
 
 end Hydra.Agent.RecoveryPostgres
