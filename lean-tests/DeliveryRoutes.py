@@ -122,6 +122,7 @@ def trial(label, directory, route, previous=None):
     link.rename(root / "detached")
     try:
         run(store, "--store", target, "--check-validity", path, dep)
+        deliver("restart", failure="uncaught exception: destination retention is not active")
         deliver("handoff", failure="uncaught exception: destination retention is not active")
     finally:
         (root / "detached").rename(link)
@@ -150,6 +151,11 @@ def trial(label, directory, route, previous=None):
         run(store, "--store", source, "--gc")
         assert run(store, "--store", source, "--check-validity", "--print-invalid", path, dep) == path
         assert not (root / "worker" / path[1:]).exists()
+        other.rename(root / "detached-sibling")
+        try:
+            deliver("sibling", evidence=sibling, failure="uncaught exception: inactive sibling")
+        finally:
+            (root / "detached-sibling").rename(other)
         live = json.loads(deliver("sibling", evidence=sibling))
         assert live["reference"] == sibling["reference"] and live["closure"] == sibling["closure"]
         # Neither source registry, source store nor transfer route is available on recovery.

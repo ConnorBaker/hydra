@@ -22,13 +22,16 @@ private def recover (nix store target directory worker : String)
   let (registry, _) ← Retention.openLocal nix ⟨store, target⟩ directory claim.destination "/nix/store"
   let call ← NamedReceipt.Receiver.openCallWith order registry fun _ _ _ =>
     throw (IO.userError "unexpected restart transfer")
-  let report ← Command.run order state true call fun _ =>
+  let observe := Command.run order state true call fun _ =>
     throw (IO.userError "unexpected restart publication")
-  if release then
+  let report ← if release then do
+    let report ← observe
     let (_, authority) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
     let result ← NamedReceipt.Handoff.recheck claim registry report
     registry.withRetained claim.key result.retained do
       unless ← authority.release claim.source do throw (IO.userError "missing issued source")
+    pure report
+  else observe
   IO.println report.compress
 
 def main (args : List String) : IO Unit := do
@@ -88,6 +91,13 @@ def main (args : List String) : IO Unit := do
       let some live ← active.get | throw (IO.userError "missing issued source")
       -- The receiving registry unlocks before staging. Do not nest the two locks here.
       origin.withRetained claim.source.key live do
+        IO.FS.withFile (origin.directory / ".lock") .append fun lock => do
+          if ← lock.tryLock then
+            lock.unlock
+            throw (IO.userError "source unlocked during transfer")
+        IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
+          unless ← lock.tryLock do throw (IO.userError "receiver locked during transfer")
+          lock.unlock
         NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
   let publish : Publish := fun _ => throw (IO.userError "unexpected publication")
