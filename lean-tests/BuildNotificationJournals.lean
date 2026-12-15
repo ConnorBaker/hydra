@@ -85,6 +85,63 @@ private def publish (sqlite database : System.FilePath) (history : String) : IO 
     request := key.request.toNat, generation := key.generation.toNat}
   return Subscribers.occurrence event subscriber ⟨["job"], "out", "success"⟩
 
+-- A quiescent copy preserves the sender identity and source roster.
+-- Both files can report a first acknowledgement of the same occurrence.
+private def copiedSender (sqlite root : System.FilePath) : IO Unit := do
+  let db := root / "source"
+  let original := root / "sender"
+  let copy := root / "copy"
+  let fresh := root / "fresh"
+  let inbox := root / "inbox"
+  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite db
+  let sender ← SQLite.provision sqlite original
+  let recipient ← SQLite.provision sqlite inbox
+  let roster := #[(subscriber, Pin.sqlite inbox recipient.identity)]
+  let history ← bindSource sqlite db (.sqlite original sender.identity) roster
+  let row ← publish sqlite db history
+  let sent : Ledger := sender.publisher (outboxScope history subscriber)
+  let received : Ledger := recipient.publisher inboxScope
+  let .recorded ← sent.record row | throw (IO.userError "expected fresh publication")
+  IO.FS.writeBinFile copy (← IO.FS.readBinFile original)
+  let unrelated ← SQLite.provision sqlite fresh
+  let .error _ ← (SQLite.resume sqlite fresh sender.identity).toBaseIO
+    | throw (IO.userError "new sender resumed under an old identity")
+  let .error _ ← (bindSource sqlite db (.sqlite fresh unrelated.identity) roster).toBaseIO
+    | throw (IO.userError "new sender replaced the original roster")
+  let processed := {row with binding := {row.binding with
+    payload := {row.binding.payload with decision := "processed"}}}
+  for (path, expected) in [(original, WriteResult.recorded), (copy, .replayed)] do
+    let config : BuildNotifications.Config := {
+      sender := .sqlite ⟨path, sender.identity⟩
+      subscribers := #[⟨subscriber, .sqlite ⟨inbox, recipient.identity⟩⟩] }
+    let (journal, #[route]) ← config.journals (some sqlite)
+      | throw (IO.userError "wrong subscriber roster")
+    unless (← bindSource sqlite db journal.pin #[(route.subscriber, route.inbox.pin)]) == history do
+      throw (IO.userError "copy changed the publisher namespace")
+    let ledger := (← journal.resume journal.pin.identity) (outboxScope history subscriber)
+    unless (← ledger.pending) == [row] do throw (IO.userError "lost the copied sender obligation")
+    let calls ← IO.mkRef #[]
+    let observed := {route with inbox := {route.inbox with resume := fun identity => do
+      let openLedger ← route.inbox.resume identity
+      return fun scope =>
+        let target := openLedger scope
+        {target with record := fun item => do
+          let result ← target.record item
+          calls.modify (·.push (item, result))
+          return result}}}
+    let [(key, .ok (.acknowledgement .recorded))] ← observed.sweep journal history
+      | throw (IO.userError "expected a first sender receipt on each branch")
+    unless key == row.id && (← calls.get) == #[(row, expected)] do
+      throw (IO.userError "unexpected inbox admission on copied sender")
+    if path == original then
+      let .recorded ← received.acknowledge row processed
+        | throw (IO.userError "missing consumer receipt")
+    unless (← received.lookup row.id) == some ⟨row.binding, some processed⟩ &&
+        (← ledger.lookup row.id) == some ⟨row.binding, some row⟩ &&
+        (← sent.lookup row.id) == some ⟨row.binding, some row⟩ do
+      throw (IO.userError "different retained receipts")
+    let [] ← route.sweep journal history | throw (IO.userError "settled branch retried")
+
 private def waitFor (check : IO Bool) : IO Unit := do
   for _ in [:100] do
     if ← check then return
@@ -137,6 +194,7 @@ def main (args : List String) : IO Unit := do
   projectionOrder
   copiedAssignment
   let [sqlite, dir] := args | throw (IO.userError "expected sqlite and the provisioned journals directory")
+  IO.FS.withTempDir fun root => copiedSender sqlite root
   let target : Hydra.Sql.Postgres.ServiceTarget := ⟨"notifications", dir ++ "/service.conf"⟩
   let service ← BuildNotifications.postgresService target
   let pg ← Postgres.resume service (← IO.FS.readFile (dir ++ "/postgres.identity"))

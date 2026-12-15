@@ -1151,6 +1151,14 @@ One checked example records the receipt and reopens to an empty sweep. Another r
 The {ref "check-notification-providers"}[journal fixture] checks a finite alternation and an interleaved replacement with all four SQLite and PostgreSQL sender and inbox pairings. A competing exact write yields a replay. A competing first receipt for a different occurrence yields a conflict and still removes the key from pending work. An empty sweep alone cannot establish settlement.
 :::
 
+:::theorem "build-decision-sender-continuity" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-service") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.recorded_settles")
+Once a gateway sweep reports a newly recorded sender acknowledgement, a later sweep must skip that key and retain the exact receipt if the reported write belongs to the sender history leading to the later inventory. Both visits require complete inventories with unique keys. This conclusion needs no further opportunity to contact the inbox.
+
+The {ref "check-notification-providers"}[journal fixture] deliberately violates this assumption. Copy a closed SQLite sender file while a build decision is pending. The registry rejects a fresh sender identity but accepts both copies under the original identity at different paths. Each copy reports a new sender acknowledgement. The shared inbox reports one admission and one replay and keeps its separate processing receipt. Both sender files end with the same receipt and empty pending inventories.
+
+The second write rules out a single continuing sender history. Deployment must exclude stale copies even when identity checks pass. The inbox observation establishes no count of consumer effects.
+:::
+
 :::theorem "build-decision-writers" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-service, build-decision-acknowledgement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.exact_receipt, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.sweep, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.Step, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.Canonical, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.empty, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.preserved, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.recurring, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.wrong_first")
 A scan can record a binding. Delivery through the gateway can acknowledge it after the guarded receiver verifies the receipt. Every positive verification requires the entire occurrence, including the destination and payload. Forcing each sender acknowledgement to use that occurrence as its receipt leaves the gateway sweep unchanged as an IO action, including error results. An error alone does not tell us whether the sender committed.
 
