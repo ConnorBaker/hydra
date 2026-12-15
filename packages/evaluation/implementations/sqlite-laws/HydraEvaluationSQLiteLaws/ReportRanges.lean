@@ -129,4 +129,83 @@ public theorem local_reads
     Reads ⟨none, attempt, ordinal, limit⟩ (reportChunks executable database) metadata start journal :=
   reads_at rows
 
+-- The open-source adapter issues its SELECT inline. The proof below
+-- checks this statement definitionally against the actual callback.
+private def openQuery (attempt : Journal.Attempt) (next offset limit budget : Nat) : String :=
+  s!"
+    SELECT coalesce((
+      SELECT CASE WHEN length(source) > {budget} THEN 'large'
+        ELSE length(source) || ':' || lower(hex(sha3(source,256))) || ':' ||
+          lower(hex(substr(source, {offset + 1}, {limit})))
+        END
+      FROM hydra_eval_attempts WHERE {attemptCondition attempt}
+        AND next_ordinal = '{next}' AND outcome IS NULL AND {offset} <= length(source)
+    ), 'absent');"
+
+/-- Fields from the same guarded transaction as the open-frontier check. -/
+public def OpenSelected (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Journal.Attempt) (ordinal offset limit budget : Nat) (fields : List String) : Prop :=
+  ∃ u v text, Returns (JournalAuthority.SQLite.transaction executable database authority
+    (openQuery attempt ordinal offset limit budget)) u text v ∧ text.splitOn ":" = fields
+
+/-- Raw storage premise at an open frontier. The authority-guarded read
+exposes no payload for absence or excess size. Each successful data row
+comes from one authentic applied snapshot, possibly at a different epoch.
+The decoder checks fingerprint encoding and width. No digest equality is used. -/
+@[expose] public def OpenRows (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal limit budget : Nat)
+    (start : State ByteArray) (journal : Snapshot → Prop) : Prop :=
+  ∀ offset fields, 0 < limit → offset + limit < 9223372036854775807 →
+    OpenSelected executable database authority attempt ordinal offset limit budget fields →
+    fields = ["absent"] ∨ fields = ["large"] ∨
+    ∃ snap size tag payload, journal snap ∧ Applied start snap ∧
+      snap.rows.length = ordinal ∧ snap.outcome = none ∧
+      fields = [size, tag, payload] ∧ size.toNat? = some snap.source.size ∧
+      Blob payload (snap.source.extract offset (offset + limit))
+
+/-- A successful callback is at the requested open frontier. Protection of
+the source alone fixes the advertised size and exact bytes across reads. -/
+public theorem protected_open_slice {source : ByteArray} {offset : Nat}
+    {u v : World} {c : Journal.OpenSourceChunk}
+    (rows : OpenRows executable database authority attempt ordinal limit metadata start journal)
+    (covered : [source] <+: start.protectedLog)
+    (ok : Returns (openSourceChunks executable database authority attempt ordinal offset limit metadata)
+      u (.chunk c) v) :
+    (∃ reports, journal ⟨source, reports, none⟩ ∧ reports.length = ordinal) ∧
+    c.sourceSize = source.size ∧ c.bytes = source.extract offset (offset + limit) := by
+  unfold openSourceChunks at ok
+  dsimp only at ok
+  split at ok
+  · rename_i within
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at within
+    obtain ⟨text, w, selected, received⟩ := returns_bind ok
+    rcases rows offset _ within.1 within.2 ⟨u, w, text, selected, rfl⟩ with missing | tooBig |
+      ⟨⟨actual, reports, outcome⟩, size, tag, payload, authentic, ⟨finish, epoch, steps, applied⟩,
+       count, opened, fields, len, data⟩
+    · rw [missing] at received
+      cases (returns_pure received).1
+    · rw [tooBig] at received
+      cases (returns_pure received).1
+    · have fixed := covered.trans (State.served_prefix_of_steps steps applied)
+      obtain ⟨tail, eq⟩ := fixed
+      change source :: tail = actual :: reports at eq
+      obtain ⟨rfl, rfl⟩ := List.cons.inj eq
+      change outcome = none at opened
+      subst outcome
+      refine ⟨⟨tail, authentic, count⟩, ?_⟩
+      unfold Blob at data
+      rw [fields] at received
+      simp only [parseOrdinal, len, io_bind] at received
+      obtain ⟨_, _, _, received⟩ := returns_bind received
+      simp only [io_bind, data] at received
+      split at received
+      · cases (returns_pure received).1
+        exact ⟨rfl, rfl⟩
+      · obtain ⟨_, _, thrown, _⟩ := returns_bind received
+        change EST.Out.error _ _ = EST.Out.ok _ _ at thrown
+        contradiction
+  · obtain ⟨_, _, thrown, _⟩ := returns_bind ok
+    change EST.Out.error _ _ = EST.Out.ok _ _ at thrown
+    contradiction
+
 end Hydra.Evaluator.SQLiteJournal

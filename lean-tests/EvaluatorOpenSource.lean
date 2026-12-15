@@ -123,6 +123,22 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
   let server := Grpc.registerTerminalChunks server (SQLiteJournal.terminalChunks sqlite db (some id)) (some id)
   let server := Grpc.registerRecordChunks server (SQLiteJournal.recordChunks sqlite db (some id)) (some id)
   let read := SQLiteJournal.openSourceChunks sqlite db (some id)
+  -- Same snapshot label and length, but the last callback violates the
+  -- stored slice contract. A source-bound cursor must refuse this page.
+  let changed := Grpc.registerOpenSourceChunks server (fun a n off limit budget => do
+    let result ← read a n off limit budget
+    if off != Grpc.maxPageBytes then return result
+    let .chunk c := result | throw (IO.userError "missing last source byte")
+    require (c.bytes.data == #[255]) "wrong stored source tail"
+    return .chunk { c with bytes := ⟨#[7]⟩ }) (some id)
+  withPeer changed fun ep => do
+    let .page p ← (Grpc.readerAtAuthority ep id).reader.readPage attempt 0 1
+      | throw (IO.userError "expected the altered source to pass range checks")
+    require (p.source == (binding.extract 0 Grpc.maxPageBytes).push 7 && p.start == 0 &&
+      p.reports.isEmpty && p.terminal.isNone) "wrong equal-length counterexample"
+    let cursor : Remote.Cursor ByteArray ByteArray ByteArray := .initial attempt binding
+    let .error .wrongSource := cursor.acceptPage p 1
+      | throw (IO.userError "expected rejection of the altered source")
   let expired := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ _ _ _ => pure (some (.expired 1))) (some id)
   withPeer (Grpc.registerOpenSourceChunks expired read (some id)) fun ep => do
     let .expired 1 ← (Grpc.readerAtAuthority ep id).reader.readPage attempt 0 1
