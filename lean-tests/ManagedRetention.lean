@@ -230,6 +230,39 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
     (← authority.completion.read later) = .terminal (.succeeded otherRef))
     "physical garbage collection changed historical completion"
 
+  -- Replace the drained registry and ledger between calls. Reuse even the
+  -- same owner and output. Only the immutable binding identity changes.
+  IO.FS.rename (directory / "pins") (directory / "retired-pins")
+  let (replacement, replacementRelease) ← Hydra.Store.Retention.openLocal nix client
+    (directory / "pins") scope.destination scope.storeDir
+  let fresh ← SQLiteManagedRetention.openStore sqlite (directory / "replacement.sqlite")
+  fresh.completion.reserve key
+  require ((← fresh.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
+    "replacement grant failed"
+  require ((← invoke #["eval", "--raw", "--expr", expression]) = path) "replacement path changed"
+  let same ← Hydra.Store.PublicationEvidence.capture nix client scope #[root] (some table)
+  let installed ← run fresh (nixPreparation replacement 10 (pure "replacement")) key
+    (fun _ _ => pure (some same))
+  let .resolutionAttempted _ next (.ok .committed) := installed.result |
+    throw (IO.userError "replacement did not commit")
+  let handle ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference next)
+  require (handle.key = original.key ∧ handle.directory = original.directory ∧
+    handle.destination = original.destination ∧ handle ≠ original) "expected a replacement binding"
+  require ((← fresh.acquire next holder) = .held) "replacement hold failed"
+  require ((← authority.retire reference) = .ready ⟨key, 1⟩) "original retirement lost its owner"
+  let .error (.userError "Nix release reference is missing from its authority") ←
+      (reclaim authority backend reference).toBaseIO |
+    throw (IO.userError "stale release did not reject the replacement identity")
+  let _ ← gc
+  let .retained _ ← replacement.observeReference next "after-replay" |
+    throw (IO.userError "stale release damaged the replacement")
+  let currentBackend := nixReleaser replacementRelease 10
+  require ((← reclaim fresh currentBackend next) = .consumersActive) "replacement lost its hold"
+  require (← fresh.endUse next holder) "replacement hold did not end"
+  require ((← reclaim fresh currentBackend next) = .ready ⟨key, 1⟩) "replacement release failed"
+  let _ ← gc
+  require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
+
 def main (args : List String) : IO Unit := do
   match args with
   | ["sql", sqlite, db] => sql sqlite db

@@ -258,6 +258,8 @@ Successful acknowledgement of reclamation and successful reinstall with the same
 
 In `ManagedRetention.lean`, a second hold protects a different root after the first reference is marked ready for release. That root reaches the first object through an intermediate path. Nix reports all three paths live after releasing the original and duplicate direct pins. Collection removes all three after the second hold ends and preserves both terminal references. The fixture covers one ordering in a local store. {bpref "retention-release-authority-refinement"}[The deployment obligation] quantifies over other holders and collection orders.
 
+The fixture then replaces the drained registry and opens an independent SQLite history. The directory, destination, namespace, dispatch and artifact match, but the new binding has a distinct identity. The old history still reports readiness. Its delayed release fails against the new binding, which survives collection under its own hold. Ending that hold and reclaiming through the new history permits collection. This tests exact binding comparison. If two histories share one binding, the old authority cannot see the other history’s holds. They must coordinate before release.
+
 ## Handing a named result to another store
 %%%
 tag := "named-result-handoff"
