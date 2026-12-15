@@ -377,8 +377,10 @@ Each page reads in increasing invocation order, starting after the previous page
 
 A cursor selects a range. It cannot establish what a caller has seen. An insertion behind the cursor can be missed, and deleting an intermediate registration can leave both the cursor and the upper handle unchanged. The provider must preserve the earlier scoped history.
 
-:::theorem "jobset-catalog-exchange" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog, jobset-gateway-endpoint") (lean := "Hydra.Protocol.JobsetGateway.catalogMatches, Hydra.Web.Http.Observation.catalog_exchange_iff")
-The projected endpoints can deliver a catalog result exactly when the reader returns that result for this query and the checks pass. Only a continuation can expire. An unsupported reader and a successful empty page give different replies.
+:::theorem "jobset-catalog-exchange" (parent := "jobset-web-implementation") (uses := "jobset-work-catalog, jobset-gateway-endpoint") (lean := "Hydra.Jobset.CatalogResult.matchesQuery, Hydra.Jobset.CatalogResult.v1Scopes, Hydra.Protocol.JobsetGateway.catalogMatches, Hydra.Protocol.JobsetGateway.catalogMatches_iff, Hydra.Web.Http.Observation.catalog_exchange_iff")
+The catalog comparison treats a lifetime as an opaque string. A page must match the requested scope on continuation, list positive invocation numbers in strictly decreasing order below the cursor, and respect the requested width and evidence checks. A next cursor must use the page’s scope and the last invocation number of a full page.
+
+The v1 gateway also requires canonical positive decimal scopes of at most 40 digits. An empty first page under scope `east` can pass the comparison and still fail the v1 check. The projected endpoints can deliver a catalog result exactly when the reader returns that result for this query and both checks pass. Only a continuation can expire. An unsupported reader and a successful empty page give different replies.
 :::
 
 A continuation rejects a page whose scope differs from the cursor’s. The provider must keep that token tied to one registration namespace. Within one scope the reader can observe a decision between requests. The order follows invocation numbers and says nothing about completion times.

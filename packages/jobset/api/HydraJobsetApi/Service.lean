@@ -846,14 +846,14 @@ public inductive CatalogResult where
   | page (value : Catalog)
   deriving Repr
 
-private def catalogScope (s : String) : Bool :=
+private def catalogScopeV1 (s : String) : Bool :=
   s.length ≤ 40 && s.toNat?.any fun n => 0 < n && toString n == s
 
-/-- Check the positive bound and decimal scope token. -/
+/-- The v1 cursor carries a positive bound and a canonical decimal lifetime. -/
 public def CatalogCursor.valid (cursor : CatalogCursor) : Bool :=
-  0 < cursor.id && catalogScope cursor.scope
+  0 < cursor.id && catalogScopeV1 cursor.scope
 
-/-- The semantic width is positive regardless of an adapter's maximum. -/
+/-- Check the v1 cursor before a read. Adapters may also bound the width. -/
 public def CatalogQuery.valid (query : CatalogQuery) : Bool :=
   0 < query.limit && query.before.all CatalogCursor.valid
 
@@ -866,10 +866,8 @@ private def Work.valid (work : Work) : CatalogSource → Bool
       (work.grant.isNone || work.assigned == some true ||
         work.status.any fun s => [.succeeded, .failed, .cancelled].contains s)
 
-/-- Check page boundaries and evidence shape. Only a provider can establish
-completeness, provenance and the stability of its registration scope. -/
-public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool := Id.run do
-  unless query.valid && catalogScope page.scope && page.runs.size ≤ query.limit &&
+private def Catalog.checkRows (page : Catalog) (query : CatalogQuery) : Bool := Id.run do
+  unless page.runs.size ≤ query.limit &&
       query.before.all (·.scope == page.scope) do return false
   let mut previous := query.before.map (·.id)
   for row in page.runs do
@@ -883,6 +881,26 @@ public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool := Id.ru
     previous := some row.handle.id
   return page.next.all fun cursor =>
     page.runs.size == query.limit && cursor.scope == page.scope && some cursor.id == previous
+
+/-- Compare a catalog observation with its request. Lifetimes are opaque
+strings compared exactly. A continuation names the last row of a full page.
+Only the provider can establish completeness and lifetime stability. -/
+public def CatalogResult.matchesQuery (answer : CatalogResult) (query : CatalogQuery) : Bool :=
+  0 < query.limit && query.before.all (0 < ·.id) && match answer with
+    | .unsupported => true
+    | .expired => query.before.isSome
+    | .page value => value.checkRows query
+
+/-- Check the v1 representation of the requested and returned lifetimes.
+Use with `matchesQuery`, which checks the next cursor against the page. -/
+public def CatalogResult.v1Scopes (answer : CatalogResult) (query : CatalogQuery) : Bool :=
+  query.before.all (catalogScopeV1 ·.scope) && match answer with
+    | .page value => catalogScopeV1 value.scope
+    | _ => true
+
+/-- A page suitable for the v1 gateway. -/
+public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool :=
+  query.valid && catalogScopeV1 page.scope && page.checkRows query
 
 /-- A fresh evaluation linked to an exact retained registration. The occurrence
 identity belongs to the new run. A replay resubmits this entire request. -/

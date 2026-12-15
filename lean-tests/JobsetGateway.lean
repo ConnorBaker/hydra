@@ -254,6 +254,19 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
                 attempt := some 0, evaluation := {}, builds := #[] }]
     next := some ⟨"17", 9⟩ }
   let tailPage := { catalog with runs := #[], next := none }
+  -- The logical comparison treats scopes as exact opaque identities.
+  -- The gateway additionally requires canonical v1 decimal tokens.
+  let opaquePage := { catalog with scope := "east", next := some ⟨"east", 9⟩ }
+  let compare := fun value query => (Hydra.Jobset.CatalogResult.page value).matchesQuery query
+  let resume : Hydra.Jobset.CatalogQuery := ⟨some ⟨"east", 10⟩, 1⟩
+  unless compare opaquePage resume && !opaquePage.valid resume &&
+      !compare opaquePage ⟨some ⟨"East", 10⟩, 1⟩ &&
+      !compare opaquePage ⟨some ⟨"east", 9⟩, 1⟩ &&
+      !compare { opaquePage with next := some ⟨"East", 9⟩ } resume &&
+      !compare { opaquePage with next := some ⟨"east", 8⟩ } resume &&
+      !compare opaquePage ⟨none, 2⟩ do
+    throw (IO.userError "catalog comparison changed the lifetime, order or continuation")
+  let longest := "1111111111111111111111111111111111111111"
   let reads ← IO.mkRef 0
   let service := { service with catalog := fun query => do
     reads.modify (· + 1)
@@ -261,6 +274,9 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     | none =>
       if query.limit == 1 then return .page catalog
       if query.limit == 2 then return .expired
+      if query.limit == 3 then return .page { tailPage with scope := "east" }
+      if query.limit == 4 then return .page { tailPage with scope := longest ++ "1" }
+      if query.limit == 5 then return .page { tailPage with scope := longest }
       return .unsupported
     | some cursor =>
       if cursor.scope == "16" then return .expired
@@ -275,6 +291,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       request path 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
     let fetch := fun (path : String) => request ("catalog/page/" ++ path)
     fetch "1/first" 200 (toJson catalog) #[]
+    fetch "5/first" 200 (toJson { tailPage with scope := longest }) #[]
     fetch "default/9/17" 200 (toJson tailPage) #[]
     fetch "1/9/16" 404 (Json.mkObj [("error", toJson "catalog cursor expired"),
       ("code", toJson "expired_catalog")]) #[]
@@ -282,12 +299,15 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       ("code", toJson "unsupported_catalog")]) #[]
     -- Expiring a first request, crossing scopes or repeating the boundary
     -- cannot be reported as an empty page or an expired continuation.
-    for path in ["2/first", "1/10/18", "1/9/17", "2/8/17"] do fetch path 500 failure #[]
-    for path in ["0/first", "257/first", "1/09/17", "1/9/017"] do
+    for path in ["2/first", "3/first", "4/first", "1/10/18", "1/9/17", "2/8/17"] do fetch path 500 failure #[]
+    let before ← reads.get
+    for path in ["0/first", "257/first", "1/09/17", "1/9/017", "1/9/%65ast",
+        "1/9/0", "1/9/" ++ longest ++ "1"] do
       fetch path 400 (Json.mkObj [("error", toJson "invalid catalog request"),
         ("code", toJson "invalid_catalog")]) #[]
     fetch "1/first" 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
-    unless (← reads.get) == 8 do throw (IO.userError "unexpected catalog request count")
+    unless before == 11 && (← reads.get) == before do
+      throw (IO.userError "unexpected catalog request count")
     request "operations" 200 (Json.mkObj [("operations", toJson status)]) #[]
     request "steps" 200 (Json.mkObj [("steps", Json.arr #[])]) #[]
     request "steps" 500 failure #[]

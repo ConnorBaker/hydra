@@ -1,6 +1,7 @@
 module
 
 public import HydraJobsetApi.Service
+import all HydraJobsetApi.Service
 
 /-! Command-indexed observations and the service invocation shared by the
 HTTP gateway and its session semantics. -/
@@ -33,13 +34,23 @@ public def logMatches (key : LogKey) (log : BuildLog) : Bool :=
   decide (log.key = key) && !log.source.trimAscii.isEmpty && !log.derivationPath.isEmpty &&
     log.text.utf8ByteSize ≤ 65536 && key.step.all (·.subject == log.derivationPath)
 
-/-- The unsupported reply differs from an empty page. Only a continuation
-can expire. Check page order and scope against this invocation. -/
+/-- The v1 gateway checks the decimal encoding in addition to the
+provider-independent catalog comparison. -/
 public def catalogMatches (query : CatalogQuery) (answer : CatalogResult) : Bool :=
-  query.valid && match answer with
-    | .unsupported => true
-    | .expired => query.before.isSome
-    | .page page => page.valid query
+  answer.v1Scopes query && answer.matchesQuery query
+
+/-- The split preserves the v1 query and reply checks. Only a continuation
+can expire. The unsupported reply remains distinct from an empty page. -/
+public theorem catalogMatches_iff (query : CatalogQuery) (answer : CatalogResult) :
+    catalogMatches query answer ↔ query.valid ∧
+      match answer with
+      | .unsupported => True
+      | .expired => query.before.isSome
+      | .page page => page.valid query := by
+  rcases query with ⟨before, limit⟩
+  cases before <;> cases answer <;>
+    simp [catalogMatches, CatalogResult.matchesQuery, CatalogResult.v1Scopes,
+      CatalogQuery.valid, Jobset.CatalogCursor.valid, Jobset.Catalog.valid] <;> grind
 
 /-- Operations advertised on a present jobset. An installed handler establishes
 neither authorization nor eligibility for a particular request. -/
