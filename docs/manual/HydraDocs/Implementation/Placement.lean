@@ -28,6 +28,7 @@ import HydraPlanning.Planning.LocalityFile
 import HydraPlanning.Planning.Measured
 import HydraForecast.PhaseTelemetry.Advice
 import HydraPlacementLaws.Planning.Measured.Trace
+import HydraPlacementLaws.Planning.RecordingFile.RetainedCpu
 import HydraPlacementLaws.Planning.RecordingFile.Trace
 import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
@@ -881,8 +882,8 @@ Each known slot uses two readings with the same incarnation identifier and incre
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Link the {bpref "retained-cpu-bound"}[checked replay] to the exact history and clocks used for each live comparison. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates") (tags := "open-obligation")
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Extend the {bpref "recording-planner-rates"}[fixed-grid replay] to metered baselines and establish when all required alternatives pass the diagnostic. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts
@@ -957,6 +958,14 @@ For the generated file report behind a placement change, recover the ordered seq
 With a metered baseline, the reader then reads a pair for each configured sample path in binding order. The next decision clock reading supplies the report cut. With a fixed grid, the configuration supplies that cut. The reader takes a system timestamp after reading the recordings, projects the report and only then calls the supplied clock.
 
 In `lean-tests/RecordingForecast.lean`, an extra missing file leaves A selected with advice unavailable and no decision clock call on either route. A decoded pair missing its CPU counter reaches the metered cut but still leaves A selected. A measured zero permits B. Overwriting B’s recording and sample as the clock is called still permits B from the earlier reads. Subsequent comparisons fail before the clock with either file malformed. The reads establish neither an atomic snapshot nor availability at an earlier cut.
+:::
+
+:::theorem "recording-planner-rates" (parent := "forecast-implementation") (uses := "recording-input-reads, retained-cpu-bound, measured-comparison-trace") (lean := "Hydra.Controller.Planning.RecordingFile.RetainedRates, Hydra.Controller.Planning.RecordingFile.changed_rates")
+When file advice changes the plan, recover the snapshot passed to the planner, its validated reply and the decision clock readings at acquisition and around that call. All three readings pass the generated report’s guard in order.
+
+For a fixed grid, replay `retainedCpu?` with the actual decoded rows, the wall timestamp taken after reading them, the parsed coverage policy and the acquisition reading. Each successful replay identifies that same planner input. Each slot’s rate is the alternative’s charge at its named CPU resource after the hard dimensions. The rates in milli-threads times slot width in microseconds sum to at least 1000 times the recorded CPU microseconds for the recovered scope.
+
+The bound concerns one alternative at a time. The planner need not choose it or run the diagnostic. In `lean-tests/RecordingForecast.lean`, delaying B by one microsecond drops the first slot on both workers. Common coverage still allows the switch to B, while full-span replay fails for both. The proof uses the rows from the original reads. Reopening the same paths later can yield different data.
 :::
 
 # Comparing worker stores
