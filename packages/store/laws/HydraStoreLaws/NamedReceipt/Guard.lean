@@ -103,9 +103,49 @@ public theorem Registry.withRetained_guarded
       validHandle, opened, enter, original, identity, checked, by rwa [← beq_iff_eq.mp same],
       table, live, by assumption, leave⟩
 
+/-- The release capability belongs to the registry provisioned with the
+given client and namespace. This says nothing about physical identity. -/
+public def ReleaseAuthority.Provisioned (authority : ReleaseAuthority) (registry : Registry)
+    (client : Nix.Client) (storeDir : System.FilePath) (destination : String) : Prop :=
+  authority.registry = registry ∧ registry.client = client ∧ registry.storeDir = storeDir ∧
+    registry.destination = destination
 
-/-- The exact release either observed a marker or recorded one before it
-retired the root names in that binding, still within the registry lock. -/
+/-- The releasing authority returned by opening a local registry uses the
+same registry and the supplied client and logical store directory. -/
+public theorem openLocal_release {nix directory storeDir : System.FilePath} {destination : String}
+    {client : Nix.Client} {authority : ReleaseAuthority}
+    (opened : openLocal nix client directory destination storeDir s = .ok (registry, authority) t) :
+    authority.Provisioned registry client storeDir destination := by
+  unfold openLocal at opened
+  split at opened
+  case isFalse => cases opened
+  obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+  obtain ⟨_, _, _, opened⟩ := EST.bind_ok.mp opened
+  split at opened <;> cases opened
+  exact ⟨rfl, rfl, rfl, rfl⟩
+
+private theorem checked_store {binding : Binding}
+    (ok : readBinding registry key s = .ok (some binding) t) :
+    binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString := by
+  unfold readBinding at ok
+  obtain ⟨raw, _, _, ok⟩ := EST.bind_ok.mp ok
+  cases raw
+  · cases ok
+  obtain ⟨json, _, _, ok⟩ := EST.bind_ok.mp ok
+  cases h : json.getObjVal? "attachment" <;> rw [h] at ok
+  case' ok => obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  all_goals
+    obtain ⟨decoded, _, _, ok⟩ := EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    rename_i valid
+    cases ok
+    simp only [Bool.and_eq_true, beq_iff_eq] at valid
+    grind
+
+/-- Under the registry lock, the exact binding matched the store selector and
+namespace before the release observed or recorded a marker and retired the
+root names. -/
 public def RecordedRelease (authority : ReleaseAuthority) (handle : Handle)
     (s t : World) : Prop :=
   let registry := authority.registry
@@ -115,6 +155,7 @@ public def RecordedRelease (authority : ReleaseAuthority) (handle : Handle)
     lock.lock true u = .ok () v ∧
     readBinding registry handle.key v = .ok (some binding) w ∧
     binding.handle = handle ∧
+    binding.selector = registry.client.store ∧ binding.storeDir = registry.storeDir.toString ∧
     (released registry handle.key w = .ok true x ∨
       ∃ q, released registry handle.key w = .ok false q ∧
         writeRecord (registry.tombstone handle.key) "" q = .ok () x) ∧
@@ -135,17 +176,19 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
   | none => cases body
   | some binding =>
     obtain ⟨original, identity⟩ := exact_binding read
+    obtain ⟨selector, namespaceEq⟩ := checked_store original
     obtain ⟨existsAlready, q, checked, body⟩ := EST.bind_ok.mp body
     cases existsAlready
     · obtain ⟨_, _, wrote, rest⟩ := EST.bind_ok.mp body
       obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp rest
       cases done
       exact ⟨lock, start, u, v, w, _, _, binding, validHandle, opened, enter, original,
-        identity, .inr ⟨q, checked, wrote⟩, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
+        identity, selector, namespaceEq, .inr ⟨q, checked, wrote⟩,
+        EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
     · obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp body
       cases done
       exact ⟨lock, start, u, v, w, _, _, binding, validHandle, opened, enter, original,
-        identity, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
+        identity, selector, namespaceEq, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
 
 private theorem lock_run {α : Type} {x : IO α} {a : α}
     {lock : IO.FS.Handle} {u v w : World}
@@ -160,6 +203,68 @@ private theorem lock_run {α : Type} {x : IO α} {a : α}
   conv => lhs; whnf
   rw [body]
   simp [leave]
+
+/-- A decoded binding under the worker lock has a different store selector.
+The trace requires the read to succeed and the lock to be released
+immediately afterward. Other binding fields may also conflict. -/
+public def SelectorConflict (authority : ReleaseAuthority) (handle : Handle)
+    (s t : World) : Prop :=
+  let registry := authority.registry
+  ∃ lock start u v w raw json, ∃ binding : Binding,
+    registry.checkHandle handle s = .ok () start ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.lock true u = .ok () v ∧
+    absentOr (IO.FS.readFile (registry.bindingPath handle.key)) v = .ok (some raw) w ∧
+    Lean.Json.parse raw = .ok json ∧
+    (∀ value, json.getObjVal? "attachment" = .ok value → ∃ text, value.getStr? = .ok text) ∧
+    Lean.fromJson? json = .ok binding ∧ binding.selector ≠ registry.client.store ∧
+    lock.unlock w = .ok () t
+
+private theorem lock_failure {α : Type} {x : IO α} {error : IO.Error}
+    {lock : IO.FS.Handle} {u v w : World}
+    (opened : IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u)
+    (enter : lock.lock true u = .ok () v) (body : x v = .error error w)
+    (leave : lock.unlock w = .ok () t) :
+    registry.withLock x s = .error error t := by
+  unfold Registry.withLock IO.FS.withFile
+  refine EST.bind_error.mpr (.inr ⟨_, _, opened, EST.bind_error.mpr (.inr ⟨_, _, enter, ?_⟩)⟩)
+  change (tryFinally' x (fun _ => lock.unlock) >>= fun r => pure r.1 : IO α) v = _
+  apply EST.bind_error.mpr
+  left
+  conv => lhs; whnf
+  rw [body]
+  simp [leave]
+
+/-- A selector mismatch is a hard error before either the marker check
+or retirement. It is distinct from a missing handle. -/
+public theorem ReleaseAuthority.release_conflict {authority : ReleaseAuthority} {handle : Handle}
+    (conflict : SelectorConflict authority handle s t) :
+    authority.release handle s =
+      .error (IO.userError "retention binding conflicts with the configured registry") t := by
+  obtain ⟨lock, start, u, v, w, raw, json, binding, checked, opened, enter, read,
+    parsed, attachment, decoded, different, leave⟩ := conflict
+  unfold release
+  refine EST.bind_error.mpr (.inr ⟨_, _, checked, ?_⟩)
+  apply lock_failure opened enter _ leave
+  apply EST.bind_error.mpr
+  left
+  unfold readForHandle
+  apply EST.bind_error.mpr
+  left
+  unfold readBinding
+  refine EST.bind_error.mpr (.inr ⟨_, _, read, ?_⟩)
+  simp only [parsed, IO.ofExcept]
+  refine EST.bind_error.mpr (.inr ⟨json, w, rfl, ?_⟩)
+  cases h : json.getObjVal? "attachment"
+  case' ok value =>
+    obtain ⟨text, valueOk⟩ := attachment value h
+    simp only [valueOk]
+    refine EST.bind_error.mpr (.inr ⟨text, w, rfl, ?_⟩)
+  all_goals
+    simp only [decoded]
+    refine EST.bind_error.mpr (.inr ⟨binding, w, rfl, ?_⟩)
+    simp [different]
+    rfl
 
 /-- The binding read inside this lock interval found no exact match.
 Unlock follows that read directly, without a tombstone or root operation. -/

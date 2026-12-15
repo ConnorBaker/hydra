@@ -433,8 +433,14 @@ Consider replacing a registry at the same directory after reply loss. Restoring 
 A provisioned receiver confirming an Observe for a pinned reference checks the exact provisioned order and emits the fresh, recursively captured closure for that reference. An existing saved confirmation still requires this capture. Release and collection can occur after capture and before the caller receives the reply.
 :::
 
-:::theorem "retention-lock-calls" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff, nix-retention-registry") (lean := "Hydra.Store.Retention.Registry.withRetained_guarded, Hydra.Store.Retention.ReleaseAuthority.release_recorded")
-A successful retained handoff acquires the registry lock, checks the exact binding, release marker and roots, runs the callback and unlocks. A release returning true reads or writes its marker and visits the registered names before unlocking. Physical exclusion requires cooperating callers, stable paths and shared access to the same lock file.
+:::theorem "retention-lock-calls" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff, nix-retention-registry") (lean := "Hydra.Store.Retention.Registry.withRetained_guarded, Hydra.Store.Retention.RecordedRelease, Hydra.Store.Retention.ReleaseAuthority.release_recorded")
+A successful retained handoff acquires the registry lock, checks the exact binding, release marker and roots, runs the callback and unlocks. A release returning true first matches the handle, store selector and logical store directory against the binding read under lock. It reads or writes its marker and visits the registered names before unlocking. Physical exclusion requires cooperating callers, stable paths and shared access to the same lock file.
+:::
+
+:::theorem "retention-release-selector" (parent := "retained-publication-implementation") (uses := "retention-lock-calls") (lean := "Hydra.Store.Retention.ReleaseAuthority.Provisioned, Hydra.Store.Retention.openLocal_release, Hydra.Store.Retention.SelectorConflict, Hydra.Store.Retention.ReleaseAuthority.release_conflict")
+Opening a local registry provisions the release authority with that registry’s client and namespace. Suppose the handle check and lock acquisition succeed, the binding and any attachment decode, and the stored selector differs from the client’s selector. With successful unlock immediately after the read, release raises a registry conflict before checking the marker or retiring roots. Other mismatches can raise the same error.
+
+Selectors compare as strings. Preserving the physical store and protecting the binding file remain deployment obligations.
 :::
 
 :::theorem "unmatched-retention-release" (parent := "retained-publication-implementation") (uses := "retention-lock-calls") (lean := "Hydra.Store.Retention.UnmatchedRelease, Hydra.Store.Retention.ReleaseAuthority.release_false_iff")
@@ -486,10 +492,10 @@ Preserve sender file, receiver order, registry and release markers. Lost history
 On a successful observation-only restart the sender read a state file whose order compared equal to the requested order. It checked the saved report and passed that exact reference to {bpref "named-delivery-session"}[delivery]. An unconfirmed state cannot start an unpinned transfer on this path.
 :::
 
-:::theorem "named-delivery-source-handoff" (parent := "retained-publication-implementation") (uses := "named-delivery-restart, issued-delivery-report, named-recheck-source-release, managed-retained-read") (lean := "Hydra.Controller.NamedDelivery.Issue.restart_release")
+:::theorem "named-delivery-source-handoff" (parent := "retained-publication-implementation") (uses := "named-delivery-restart, issued-delivery-report, named-recheck-source-release, managed-retained-read, retention-release-selector") (lean := "Hydra.Controller.NamedDelivery.Issue.restart_release")
 Start with a successfully assembled order and its checked claim. Consider a caller authorized to release that one source. After {bpref "named-delivery-restart"}[observing the saved reference], it opens the source authority at the claim’s directory, {bpref "named-recheck-source-release"}[rechecks the answer locally] and requests release inside the receiving guard.
 
-Success ties the saved report, returned report and live receiving handle to one reference. The {bpref "managed-retained-read"}[verified receiving read] matches the worker’s decoded root and metadata at every address. The release call addresses exactly the source reference used at issuance. It can be a successful retry.
+Success ties the saved report, returned report and live receiving handle to one reference. The {bpref "managed-retained-read"}[verified receiving read] matches the worker’s decoded root and metadata at every address. The release call addresses exactly the source reference used at issuance. Its {bpref "retention-release-selector"}[provisioned selector] and logical store directory match the source binding under lock, including on a successful retry.
 
 This composition requires access to both registries. The caller protects the issuance and sender files, authenticates the worker observation, preserves independent registry and store identities, and obtains release consent from other holders. The guard covers the local handoff. It gives no guarantee of later use or eventual collection.
 :::

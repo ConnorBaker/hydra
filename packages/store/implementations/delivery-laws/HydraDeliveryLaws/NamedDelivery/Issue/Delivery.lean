@@ -241,8 +241,9 @@ public theorem restart_pinned {state : System.FilePath} {call : Call} {publish :
 open Store.Retention Store.PublicationRefinement.Joint in
 /-- For the issued claim, replaying the protected confirmation and rechecking
 its answer under the local receiver pins the original receiving reference.
-Source release inside the guard addresses the exact worker handle. A positive
-reply can repeat an earlier release. This does not grant permission to release. -/
+Source release inside the guard matches the worker handle and the provisioned
+store selector. A positive reply can repeat an earlier release. This does
+not grant permission to release. -/
 public theorem restart_release {state : System.FilePath} {call : Call} {publish : Publish}
     {claim : Claim} {registry : Registry} {nix : System.FilePath} {client : Store.Nix.Client}
     {s v : World} {json : Json} {missing : IO.Error}
@@ -261,6 +262,7 @@ public theorem restart_release {state : System.FilePath} {call : Call} {publish 
       o.checkReport prior = .ok reference ∧ o.checkReport json = .ok reference ∧
       deliver o (some reference) call publish b = .ok json t ∧
       openLocal nix client claim.source.directory "local" "/nix/store" t = .ok (worker, authority) u ∧
+      authority.Provisioned worker client "/nix/store" "local" ∧
       Handoff.recheck claim registry json u = .ok result x ∧
       (Handoff.answer result).reference = reference.toUTF8 ∧
       decode w.retained source = .ok held ∧ held.root.path = w.path ∧
@@ -292,7 +294,7 @@ public theorem restart_release {state : System.FilePath} {call : Call} {publish 
   subst original
   refine ⟨claim.canonical.trans (congrArg String.toUTF8 canonical), prior, reference, a, b,
     t, u, worker, authority, held, result, x, y, read, before, checked, returned, opened,
-    observed, ?_, decoded, by rw [root, path],
+    openLocal_release opened, observed, ?_, decoded, by rw [root, path],
     by rw [root, result.roots], fun p => (rows p).symm.trans (result.metadata_eq p), ?_, guard⟩
   · rw [binding, ← eq]
     exact saved.canonical

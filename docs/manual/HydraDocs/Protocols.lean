@@ -490,8 +490,16 @@ Which placement explains a grant in a paired Observe reply? Suppose the earlier 
 The reply decoder alone accepts a syntactically valid unknown decision with a grant. A paired successful read rules this out because an unknown entry has no assignment. The page parser also leaves the winner row’s claimant unchecked. Relating the returned rows to actual grants requires faithful SQL reads of the full key and requests on the protected history. The charge flag can be false. Observing this receipt does not authorize another launch or attest to a worker phase or retained artifact.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, selection-registration-interface") (tags := "open-obligation")
-*Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
+:::theorem "build-ingress-successful-dispatch" (parent := "build-ingress-exchanges") (uses := "build-ingress-observed-grant, successful-dispatch-history, recovered-worker-report, reconciliation-winner") (lean := "Hydra.Controller.BuildIngress.Session.GrantPage, Hydra.Controller.BuildIngress.Session.Reflects, Hydra.Controller.BuildIngress.Session.SuccessfulOffer, Hydra.Controller.BuildIngress.Session.Compared.successful, Hydra.Controller.BuildIngress.Native.observe_success")
+Suppose the paired Observe reports success with a grant. Keep the same registration history as above. Require the decision entry and every indexed receipt lookup for the frozen offers to reflect one reachable grant ledger at one cut. Each lookup includes the claimant, no prior assignment and the exact descriptor.
+
+The ledger retains the request and grant. An earlier state had that dispatch pending. A replacement would increase the assignment, so the successful assignment still selects the original operation, claimant and descriptor. Every finite extension of this grant history selects that same dispatch for this key. The evidence it reads can still be absent.
+
+Independent ledgers can agree on the key, operation, claimant and assignment while selecting different descriptors. Matching those fields cannot establish the shared history.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
+*Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Show that the decision and indexed receipt reads reflect one reachable grant ledger. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
 :::
 
 # Discovery and early dispatch

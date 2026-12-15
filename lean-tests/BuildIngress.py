@@ -103,6 +103,22 @@ def exercise(headless, tools, executable, stack):
         assert terminal == wire.ObserveReply(query=query, registered=registration), terminal
         assert client.Submit(request, timeout=10) == replay
         assert job.held() == 0
+
+    # The same authorized build under a fresh token has its own binding.
+    sibling = wire.Identity(**scope, token="run-2/out")
+    with start(targets) as client:
+        second = wire.SubmitRequest(identity=sibling, build=build)
+        created = client.Submit(second, timeout=10)
+        assert created.HasField("registered") and created.registered != key, created
+    with start([]) as client:
+        check_scope(client.Observe, lambda other: wire.ObserveRequest(identity=other, expected_key=key))
+        for who, crossed in ((identity, created.registered), (sibling, key)):
+            wrong = wire.ObserveRequest(identity=who, expected_key=crossed)
+            assert client.Observe(wrong, timeout=10) == wire.ObserveReply(query=wrong, key_mismatch=wire.Marker())
+        pending = wire.ObserveRequest(identity=sibling, expected_key=created.registered)
+        unassigned = wire.Registration(key=created.registered, build=build, decision=wire.Registration.UNKNOWN)
+        assert client.Observe(pending, timeout=10) == wire.ObserveReply(query=pending, registered=unassigned)
+        assert client.Observe(query, timeout=10) == terminal
         print(f"Recovered request {key.request} and verified assignment {receipt['assignment']} after restart.")
 
 

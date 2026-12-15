@@ -186,6 +186,42 @@ theorem observe_grant
   | unknown => cases assignment
   | pending | terminal => intro impossible; cases impossible
 
+/-- A paired, accepted terminal success selects the originally issued
+dispatch when the binding and grant reads reflect their respective histories. -/
+theorem observe_success
+    {id : Identity} {expected : Option Key} {bytes : ByteArray}
+    {response : H2.Response} {limit : Nat} {p q : World}
+    {found : Key} {build : Build} {g : Grant}
+    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
+    (opened : SQLite.openService config u = .ok (scope, service) v)
+    (asked : decodeRequest query input = .ok (id, expected))
+    (received : unaryResult limit response p = .ok reply q)
+    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input]
+      reply.message reply.status a b)
+    (good : reply.status.code = .ok)
+    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
+    (accepted : Observe.decodeAnswer limit input reply.message =
+      some (.registered found build (.terminal .succeeded) (some g)))
+    (earlier : recorded cut (directIntent id bytes) key)
+    (observedAt : ∀ frozen, ObservedBy config scope service id build found frozen a →
+      recorded (history cut calls) (directIntent id frozen) found)
+    {ledger : Hydra.Completion.GrantRecovery.State UInt64 UInt64 String}
+    (reachable : Relation.ReflTransGen Hydra.Completion.GrantRecovery.State.Step .empty ledger)
+    (faithful : ∀ mid, Invoked scope service.observe id expected
+      (.registered key build (.terminal .succeeded) (some g)) a mid →
+      Reflects config scope service id build key bytes ledger a mid) :
+    Decoded limit response reply.message p q ∧ id.toScope = scope ∧ found = key ∧
+      (∀ k, expected = some k → k = key) ∧
+      ∃ mid entry offer,
+        Invoked scope service.observe id expected
+          (.registered key build (.terminal .succeeded) (some g)) a mid ∧
+        Compared config scope service id build key bytes entry g offer a mid ∧
+        offer.operation = g.operation ∧ SuccessfulOffer ledger key g offer := by
+  obtain ⟨frame, scopeEq, same, _, agrees, mid, entry, offer, invoked, checked, op, assignment, terminal⟩ :=
+    observe_grant opened asked received paired good bounded native accepted earlier observedAt
+  exact ⟨frame, scopeEq, same, agrees, mid, entry, offer, invoked, checked, op,
+    checked.successful op assignment terminal (faithful mid invoked) reachable⟩
+
 open DurableQueue (firstRealization lastRealization)
 
 /-- Two independent allocators can register the same scoped token at the

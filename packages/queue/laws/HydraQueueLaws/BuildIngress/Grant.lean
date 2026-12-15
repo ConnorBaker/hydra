@@ -7,6 +7,10 @@ public import HydraAdmission.LiveAdmission.Placement
 import all HydraQueueLaws.BuildIngress.SQLite
 import all HydraQueueSQLite.BuildIngress
 import all HydraCompletionSQLite.ResourceReserved
+public import HydraExecutionLaws.SuccessfulDispatch
+import all HydraExecutionLaws.SuccessfulDispatch
+import all HydraWorkerLaws.WorkerDispatch.RecoveredReport
+import all HydraCompletionApi.Completion
 import all HydraCompletionApi.GrantRecovery
 import all HydraCompletionApi.AuthorizedCompletion
 import all Init.System.IO
@@ -151,13 +155,12 @@ private theorem at_offer {g : Grant} {reads : List Output} {offers : Array Offer
     · simpa [ho, requestFor] using eq
     · exact (List.getElem?_eq_getElem hi).trans (congrArg some same)
 
-/-- The indexed placement and the corresponding receipt check in the same
-invocation. This records the SQLite page result, without assuming that its
-rows reflect one authorized history. -/
-public def Compared (config : Lean.Json) (scope : Scope) (service : Service)
+/-- The frozen placements and their complete decision page in one Observe call. -/
+public def GrantPage (config : Lean.Json) (scope : Scope) (service : Service)
     (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
-    (entry : Authorized.Entry) (g : Grant) (p : Offer) (a b : World) : Prop :=
-  ∃ db targets mid json offers evaluation realization suffix reads, ∃ i : Nat,
+    (entry : Authorized.Entry) (g : Grant) (offers : Array Offer) (reads : List Output)
+    (a b : World) : Prop :=
+  ∃ db targets mid json evaluation realization suffix,
     Configured config scope service db targets ∧
     SQLite.lookup db id a = .ok (some (build, key, json)) mid ∧ Stored db build json bytes ∧
     (DurableQueue.Capacity.Mode.named db.limits).decodePlacements json = .ok offers ∧
@@ -165,7 +168,16 @@ public def Compared (config : Lean.Json) (scope : Scope) (service : Service)
     ResourceReservedSQLite.decisionPage db.sqlite db.queue.ledger
       (SQLiteHistory.atIdentity "hydra_resource_reserved" id.history db.sqlite db.queue.ledger)
       id.scope (evaluation ++ ":" ++ realization) #[(key, offers.map requestFor)]
-      (some SQLite.winner) mid = .ok [(key, entry, some (some g), reads)] b ∧
+      (some SQLite.winner) mid = .ok [(key, entry, some (some g), reads)] b
+
+/-- The indexed placement and the corresponding receipt check in the same
+invocation. This records the SQLite page result, without assuming that its
+rows reflect one authorized history. -/
+public def Compared (config : Lean.Json) (scope : Scope) (service : Service)
+    (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
+    (entry : Authorized.Entry) (g : Grant) (p : Offer) (a b : World) : Prop :=
+  ∃ offers reads, ∃ i : Nat,
+    GrantPage config scope service id build key bytes entry g offers reads a b ∧
     offers[i]? = some p ∧
     reads[i]? = some ((), g.operation, some (GrantRecovery.Result.recorded (.granted g.assignment)))
 
@@ -209,9 +221,88 @@ public theorem grant_read {config scope service id expected key build decision g
       obtain ⟨p, _, opSame, i, ip, ir⟩ := at_offer (offers := offers) aligned hit
       obtain ⟨bytes, stored⟩ := stored_lookup lookup
       exact ⟨bytes, entry, p, ⟨db, targets, mid, opened, json, lookup, stored⟩,
-        ⟨db, targets, mid, json, offers, evaluation, realization, suffix, reads, i, opened,
-          lookup, stored, decode, source, pageRead, ip, ir⟩, opSame, assignment, rfl⟩
+        ⟨offers, reads, i, ⟨db, targets, mid, json, evaluation, realization, suffix, opened,
+          lookup, stored, decode, source, pageRead⟩, ip, ir⟩, opSame, assignment, rfl⟩
     · obtain ⟨_, _, thrown, _⟩ := Hydra.EST.bind_ok.mp more
       cases thrown
+
+local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
+
+/-- The authority and all indexed receipt reads reflect one cut of one ledger.
+No assumption about its latest operation or about artifact availability. -/
+@[expose] public def Reflects (config : Lean.Json) (scope : Scope) (service : Service)
+    (id : Identity) (build : Build) (key : Key) (bytes : ByteArray)
+    (ledger : Ledger) (a b : World) : Prop :=
+  ∀ entry g offers reads, GrantPage config scope service id build key bytes entry g offers reads a b →
+    ledger.authority key = entry ∧
+    reads = offers.toList.map fun p =>
+      ((), p.operation, ledger.lookupGrantReceipt key p.operation ⟨p.claimant, none, p.descriptor⟩)
+
+/-- The retained request, the issued dispatch and the selection for all later reads. -/
+@[expose] public def SuccessfulOffer (ledger : Ledger) (key : Key) (g : Grant) (p : Offer) : Prop :=
+  let req : GrantRecovery.Request UInt64 String := ⟨p.claimant, none, p.descriptor⟩
+  let d : GrantRecovery.Dispatch UInt64 UInt64 String :=
+    ⟨g.operation, p.claimant, g.assignment, p.descriptor⟩
+  ledger.records (key, g.operation) = some ⟨req, .granted g.assignment⟩ ∧
+    (∃ earlier, Relation.ReflTransGen GrantRecovery.State.Step .empty earlier ∧
+      earlier.pendingDispatch key = some d ∧
+      Relation.ReflTransGen GrantRecovery.State.Step earlier ledger) ∧
+    ∀ later, Relation.ReflTransGen GrantRecovery.State.Step ledger later →
+      later.successfulDispatch key = some d
+
+open GrantRecovery.State
+
+private theorem latest_pending {s : Ledger} {key : Key} {d : GrantRecovery.Dispatch UInt64 UInt64 String}
+    (found : s.pendingDispatch key = some d) : s.latest key = some d.operation := by
+  unfold pendingDispatch at found
+  split at found <;> try contradiction
+  rename_i n op record entry original
+  split at found <;> try contradiction
+  cases found
+  unfold currentRecord at original
+  split at original <;> try contradiction
+  rename_i operation first
+  simp at original
+  obtain ⟨_, rfl⟩ := original
+  exact first
+
+/-- A replacement grant increases the assignment. Hence a retained receipt
+matching the successful assignment still selects its original dispatch. -/
+public theorem Compared.successful {config scope service id build key bytes entry g offer a b}
+    {ledger : Ledger}
+    (comparison : Compared config scope service id build key bytes entry g offer a b)
+    (operation : offer.operation = g.operation)
+    (assigned : entry.assignment = some g.assignment)
+    (success : entry.observe = .terminal .succeeded)
+    (faithful : Reflects config scope service id build key bytes ledger a b)
+    (reachable : Relation.ReflTransGen GrantRecovery.State.Step .empty ledger) :
+    SuccessfulOffer ledger key g offer := by
+  unfold SuccessfulOffer
+  intro req d
+  obtain ⟨offers, reads, i, page, atOffer, atRead⟩ := comparison
+  obtain ⟨state, rows⟩ := faithful _ _ _ _ page
+  have hit : ledger.lookupGrantReceipt key g.operation req = some (.recorded (.granted g.assignment)) := by
+    rw [rows, List.getElem?_map, Array.getElem?_toList, atOffer] at atRead
+    simpa [operation, req] using atRead
+  have record := record_of_lookup hit
+  obtain ⟨earlier, prior, _, found, steps⟩ := issued_of_record reachable record
+  refine ⟨record, ⟨earlier, prior, found, steps⟩, ?_⟩
+  have won : ledger.authority key = .terminal g.assignment .succeeded := by
+    rw [state]
+    cases entry <;> cases success
+    cases assigned
+    rfl
+  have current : (earlier.authority key).assignment = some g.assignment := by
+    rw [earlier.pending_dispatch_authority key found]
+    rfl
+  obtain ⟨n, now, change⟩ := assignment_change steps current
+  rw [won] at now
+  have same : g.assignment = n := Option.some.inj now
+  subst n
+  have latest := (change.resolve_left (Nat.lt_irrefl _)).2.trans (latest_pending found)
+  have chosen : ledger.successfulDispatch key = some d := by
+    simp [successfulDispatch, won, currentRecord, latest, record, req, d]
+  obtain ⟨_, _, _, fixed⟩ := successful_of_steps reachable won
+  exact fun later path => (fixed later path).trans ((fixed ledger .refl).symm.trans chosen)
 
 end Hydra.Controller.BuildIngress.Session

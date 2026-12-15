@@ -70,9 +70,9 @@ for address, row in closure.items():
 def trial(label, directory, route, previous=None):
     os.environ["XDG_CACHE_HOME"] = str(root / label)
 
-    def deliver(mode, *args, evidence=claim, **kwargs):
+    def deliver(mode, *args, evidence=claim, worker_store=source, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", receiver, nix, store, target,
-                   pins, route, source, mode, *args, data=json.dumps(evidence), **kwargs)
+                   pins, route, worker_store, mode, *args, data=json.dumps(evidence), **kwargs)
 
     def check(action, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", worker, nix, store, target,
@@ -141,6 +141,17 @@ def trial(label, directory, route, previous=None):
         assert selected.is_symlink() and other.is_symlink() and not list(origin.glob("*.released"))
         run(store, "--store", source, "--gc")
         run(store, "--store", source, "--check-validity", path, dep)
+        # Both stores have the same closure. Keep the source handle and directory
+        # fixed and substitute only the selector supplied to the release authority.
+        run(store, "--store", target, "--check-validity", path, dep)
+        bindings = {file: file.read_bytes() for file in origin.glob("*.json")}
+        assert json.loads(bindings[selected.with_suffix(".json")])["selector"] == source
+        deliver("handoff", worker_store=target,
+                failure="uncaught exception: retention binding conflicts with the configured registry")
+        assert not list(origin.glob("*.released*"))
+        assert os.readlink(selected) == path and os.readlink(other) == dep
+        assert all(file.read_bytes() == original for file, original in bindings.items())
+        assert state.read_bytes() == saved
         # Reopen the protected sender, then replay release as after an uncertain reply.
         for _ in range(2):
             current = json.loads(deliver("handoff"))
