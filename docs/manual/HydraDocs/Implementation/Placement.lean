@@ -921,6 +921,16 @@ For an in-range CPU slot on the proposed worker, a successful estimate in milli-
 Removing eight microseconds with zero CPU use and 30 sampled bytes shifts a later interval into the first slot, now 500 milli-threads and 10 bytes. Halving the later interval doubles its rate at fixed work.
 :::
 
+:::theorem "pause-observation-limit" (parent := "forecast-implementation") (uses := "paused-forecast, paused-hold") (lean := "Hydra.Usage.Pause.indistinguishable_wait, Hydra.Usage.Pause.open_pause_endpoint")
+Even with both original readings, the elapsed profile cannot always distinguish a positive pause count from zero. A measured zero can cover an eligible wait or a suspension. Neither observation establishes whole-attempt quiescence.
+:::
+
+:::proof "pause-observation-limit"
+Keep the same CPU counter, 30 sampled bytes and ten elapsed microseconds. A pause meter can report zero throughout or record a five-microsecond suspension from time two to seven. Both endpoint pairs pass the checks with identical inputs to the scheduler. Any decision on those inputs returns the same answer.
+
+Now sample from five to fifteen. An aligned counter attributes two microseconds of suspension. A completed-pause counter returning the old total at five would attribute all five and still pass the checks. Withholding that reading leaves the split unavailable. The {ref "check-cpu-arbitration"}[managed build test] checks the freeze, retained slot and subsequent CPU progress separately.
+:::
+
 :::theorem "held-load-projection" (parent := "forecast-implementation") (uses := "aligned-recording-forecast, consecutive-phase-accounting, recorded-cpu-slots") (lean := "Hydra.Scheduler.HeldLoad.Plan, Hydra.Scheduler.HeldLoad.Binding, Hydra.Scheduler.HeldLoad.Sample, Hydra.Scheduler.HeldLoad.Config, Hydra.Scheduler.HeldLoad.observe, Hydra.Scheduler.HeldLoad.held, Hydra.Scheduler.HeldLoad.grid, Hydra.Scheduler.HeldLoad.cell_eq_some_iff, Hydra.Scheduler.HeldLoad.cell_measurement, Hydra.Scheduler.HeldLoad.cpu_zero_iff, Hydra.Scheduler.HeldLoad.held_prefix, Hydra.Scheduler.HeldLoad.held_of_observe_none, Hydra.Scheduler.HeldLoad.project")
 Competing load needs one meter binding and reading pair per worker. Duplicates or reused scope identities or incarnations across workers on one provider and clock give unknowns. {bpref "common-forecast-support"}[Common support] retains measured zero and removes incomplete keys across destinations.
 

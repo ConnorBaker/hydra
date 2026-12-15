@@ -9,7 +9,7 @@ import socket
 import sqlite3
 import subprocess
 import sys
-from time import monotonic, sleep
+from time import monotonic, monotonic_ns, sleep
 
 arbiter = "fixture-arbiter.service"
 occurrence = "41-0-0"
@@ -312,14 +312,16 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     assert not first.frozen() and not ordinary.frozen()
     second.challenge()
     before = [job.cpu() for job in jobs]
-    window = monotonic()
+    window = monotonic_ns()
     second.check_hold()
     assert int((second.path / "memory.current").read_text()) > 0
 
     def progress():
+        # Bracket the minimum span inside both sets of counter reads.
+        elapsed_ns = monotonic_ns() - window
         delta = [job.cpu() - initial for job, initial in zip(jobs, before, strict=True)]
         assert second.frozen() and delta[1] == 0, delta
-        if delta[0] > 0 and delta[2] > 0 and monotonic() - window >= 0.05:
+        if delta[0] > 0 and delta[2] > 0 and elapsed_ns >= 50_000_000:
             return delta
 
     delta = until(progress, 0.5, "unfrozen peers failed to advance")

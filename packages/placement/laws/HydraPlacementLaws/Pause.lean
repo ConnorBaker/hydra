@@ -104,6 +104,46 @@ public theorem compression_changes_forecast :
     cpu compressed = some 1000 ∧ next.cpuUsec = compressed.cpuUsec := by
   decide
 
+/-- A pause entirely inside the sample and an eligible wait can have the
+same CPU and memory observations. Even the original pair and full recorded
+profile cannot decide which split the independent pause meter supplies. -/
+public theorem indistinguishable_wait :
+    let read := fun t => Reading.mk "run" t (some 3) none (some 30)
+    let point := Point.mk 10 (some 0) none (some 30)
+    let profile : RetainedProfile :=
+      ⟨⟨"run", "worker", "job", 15⟩, ⟨"owner", "attempt", "run"⟩, #[point], some .elapsed,
+        some ⟨"meter", "group", .resourceGroup, some .charged⟩, .realization⟩
+    let idle := fun _ : Reading => some 0
+    let stopped := fun r : Reading =>
+      if r.clockUsec < 2 then some 0 else if r.clockUsec < 7 then none else some 5
+    interval (read 0) (read 10) = some point ∧
+    pointValue point .cpuMilli = some 0 ∧ pointValue point .memoryBytes = some 30 ∧
+    durations profile (read 0) (read 10) idle = some (0, 10) ∧
+    durations profile (read 0) (read 10) stopped = some (5, 5) ∧
+    ¬ ∃ infer : RetainedProfile → Reading → Reading → Bool,
+      ∀ meter ∈ [idle, stopped], ∀ paused eligible,
+        durations profile (read 0) (read 10) meter = some (paused, eligible) →
+          (infer profile (read 0) (read 10) = true ↔ 0 < paused) := by
+  intro read point profile idle stopped
+  refine ⟨rfl, by decide, rfl, rfl, rfl, ?_⟩
+  rintro ⟨infer, exact⟩
+  have wait := exact idle (by simp) 0 10 rfl
+  have pause := exact stopped (by simp) 5 5 rfl
+  exact (Nat.lt_irrefl 0) (wait.mp (pause.mpr (by decide)))
+
+/-- A pause spanning [2,7) only overlaps [5,15) for two microseconds.
+A completed-only meter reporting its old count at time five would pass
+the duration checks while charging all five. Withhold that endpoint. -/
+public theorem open_pause_endpoint (profile : RetainedProfile)
+    (elapsed : profile.clock = some .elapsed) :
+    let read := fun t => Reading.mk profile.citation.build t (some 0) none none
+    let split := durations profile (read 5) (read 15)
+    let aligned := fun r : Reading => some (min r.clockUsec 7 - 2)
+    let stale := fun r : Reading => some (if r.clockUsec < 7 then 0 else 5)
+    let withheld := fun r : Reading => if r.clockUsec < 7 then none else some 5
+    split aligned = some (2, 8) ∧ split stale = some (5, 5) ∧ split withheld = none := by
+  simp [durations, elapsed, guard]
+
 open Hydra.Protocol.WorkerControl.Managed
 open Hydra.WorkerRecovery
 
