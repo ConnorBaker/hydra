@@ -1,5 +1,6 @@
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
+import HydraExecutionLaws.JobPublication.Fencing
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
 import HydraCompletionPostgres.PromotionRoute

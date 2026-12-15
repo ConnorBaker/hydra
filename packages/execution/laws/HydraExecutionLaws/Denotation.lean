@@ -46,6 +46,7 @@ public import HydraExecutionLaws.JobsetFlow
 public import HydraAuthority.JobsetObservation
 public import HydraAuthority.JobsetRun
 public import HydraExecutionLaws.JobPublication
+public import HydraExecutionLaws.JobPublication.Fencing
 public import HydraExecutionLaws.JobPublication.Reads
 public import HydraExecutionLaws.JobPublication.Retained
 public import HydraExecutionLaws.JobPublication.Substitution
