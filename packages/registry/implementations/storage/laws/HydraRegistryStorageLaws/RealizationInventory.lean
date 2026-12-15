@@ -46,7 +46,8 @@ public theorem postgres_read {execute : Hydra.Sql.Postgres.Transaction}
   split at opened
   case isFalse => cases opened
   cases opened
-  exact Hydra.EST.bind_ok.mp read
+  simpa only [PostgresRealizationRegistration.selections, String.reduceAppend] using
+    Hydra.EST.bind_ok.mp read
 
 /-- SQLite biases the request identifiers into its signed integer range. -/
 public def sqliteKey : String → IO UInt64 := SQLiteRealizationRegistration.decodeRequest
