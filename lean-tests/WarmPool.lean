@@ -312,8 +312,62 @@ private def directoryPass (file : System.FilePath) (warm : Bool) : IO Unit := do
   let .conflict ← refresh withdrawing | throw (IO.userError "missed withdrawal")
   require (((← directory.read).lookup role).isNone) "resurrected worker"
 
+-- Use the exact grant and route across independent CLI enrollments. The
+-- old Pod's delayed request was serialized while the gate was closed.
+private def standby (file : System.FilePath) (phase : String) : IO Unit := do
+  let json ← IO.ofExcept (Lean.Json.parse (← IO.FS.readFile file))
+  let field := fun key => IO.ofExcept (json.getObjValAs? String key)
+  let sqlite := System.FilePath.mk (← field "sqlite")
+  let db := System.FilePath.mk (← field "ledger")
+  let route : NamedAuthority.Route := ⟨← field "history", ← field "scope", 20⟩
+  let store ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 2⟩]
+  let ledger := store.authority
+  let some pin := ledger.lineage | throw (IO.userError "missing standby lineage")
+  let inspect := ReservationScope.observePinnedSQLite sqlite db .named pin
+  let direct ← Recovery.openDirectNamedSQLite sqlite db pin route.scope (some 20)
+  let service := NamedAuthority.serve route inspect ledger direct
+  let old ← IO.ofExcept (WorkerInstance.parse "pod-builder-b-active-3")
+  let next ← IO.ofExcept (WorkerInstance.parse "pod-builder-b-active-5")
+  let key : Key := ⟨2, 0⟩
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"standby", #[⟨"cpu", 1⟩]⟩)
+  let request : GrantRecovery.Request UInt64 String := ⟨20, none, descriptor⟩
+  let h : DispatchHandle := ⟨key, ⟨8, 20, 0, descriptor⟩⟩
+  let delayed := db.addExtension "claim"
+  if phase == "queue" then
+    ledger.reserve key
+    let .grant (.recorded (.granted 0)) ← ledger.grant key 8 request
+      | throw (IO.userError "standby could not use remaining capacity")
+    let excess : Key := ⟨3, 0⟩
+    ledger.reserve excess
+    let .reservationRefused ← ledger.grant excess 9 request
+      | throw (IO.userError "overbooked standby capacity")
+    require (← ledger.lookupGrantReceipt excess 9 request).isNone "invented excess grant receipt"
+    IO.FS.writeBinFile delayed (claimRequest route h old 31)
+  let some (.recorded (.granted 0)) ← ledger.lookupGrantReceipt key 8 request
+    | throw (IO.userError "missing standby grant receipt")
+  require ((← ledger.dispatch key) == some h.dispatch &&
+    (← store.winnerWhileHeld key h.dispatch) == some h.dispatch) "standby lost charged winner"
+  let #[⟨"cpu", 2, 2⟩] ← store.capacity | throw (IO.userError "standby changed capacity")
+  let .claim .refused ← deliver service (claimRequest route h old 32)
+    | throw (IO.userError "old Pod consumed permission")
+  let .permission .unrecorded ← service route (.permission h)
+    | throw (IO.userError "premature standby claim")
+  if phase == "active" then
+    let bytes ← IO.FS.readBinFile delayed
+    require (bytes == claimRequest route h old 31) "delayed handle or route changed"
+    let .claim .refused ← deliver service bytes | throw (IO.userError "delayed claim acquired")
+    let .claim .acquired ← deliver service (claimRequest route h next 33)
+      | throw (IO.userError "activated Pod could not claim")
+    let .claim .alreadyClaimed ← deliver service (claimRequest route h next 34)
+      | throw (IO.userError "activated Pod acquired twice")
+  else
+    require (phase == "queue" || phase == "closed") "unexpected standby phase"
+    let .claim .refused ← deliver service (claimRequest route h next 35)
+      | throw (IO.userError "future Pod consumed permission before activation")
+
 def main (args : List String) : IO Unit := do
   match args with
+  | ["standby", file, phase] => standby file phase
   | ["directory", file, mode] => directoryPass file (mode == "warm")
   | [sqlite, db] => exercise sqlite db none
   | [sqlite, db, "seed"] => exercise sqlite db (some true)
