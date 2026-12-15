@@ -60,6 +60,37 @@ public theorem mem_prefixes_iff (admitted : Set History) (inputs : History → I
   · rintro ⟨h, legal, same, cuts⟩
     exact ⟨view h, ⟨h, ⟨legal, same⟩, rfl⟩, cuts t (List.prefix_refl _)⟩
 
+/-- Every finite prefix of the infinite stream of unit values is allowed by a history
+that terminates. All admitted histories are finite, with no common witness. -/
+public theorem finite_prefixes_without_stream :
+    let history (n : Nat) : Stream'.Seq Unit := List.replicate n ()
+    let persistent : Stream'.Seq Unit := .ofStream (fun _ => ())
+    (∀ n, persistent.take n ∈ prefixes (Set.range history)) ∧ persistent ∉ Set.range history := by
+  intro history persistent
+  have takeFinite (j n : Nat) :
+      (history j).take n = List.replicate (min n j) () := by
+    induction n generalizing j with
+    | zero => simp [Stream'.Seq.take]
+    | succ n ih =>
+      cases j with
+      | zero => simp [history, Stream'.Seq.take]
+      | succ j =>
+        change () :: (history j).take n = List.replicate (min (n + 1) (j + 1)) ()
+        simp [ih, Nat.succ_min_succ, List.replicate_succ]
+  have takeForever (n : Nat) : persistent.take n = List.replicate n () := by
+    induction n with
+    | zero => rfl
+    | succ n ih =>
+      change () :: persistent.take n = List.replicate (n + 1) ()
+      simp [ih, List.replicate_succ]
+  constructor
+  · intro n
+    refine ⟨history n, ⟨n, rfl⟩, ?_⟩
+    simp [takeFinite, takeForever]
+  · rintro ⟨j, equal⟩
+    have lengths := congrArg (fun s : Stream'.Seq Unit => (s.take (j + 1)).length) equal
+    simp [takeFinite, takeForever] at lengths
+
 open Cslib BackendSubstitution
 
 /-- Solve the joint public refinement condition for a shared backend.

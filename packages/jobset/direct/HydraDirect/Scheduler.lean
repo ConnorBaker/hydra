@@ -56,15 +56,8 @@ public theorem admit_iff (selection : Selection)
   have declares (reported : Iets.Job) :
       reported.outputs.any (fun entry => entry.1 == selection.output) = true ↔
         ∃ path, (selection.output, path) ∈ reported.outputs := by
-    rw [Array.any_eq_true]
-    constructor
-    · rintro ⟨index, bound, test⟩
-      have name := beq_iff_eq.mp test
-      refine ⟨reported.outputs[index].2, Array.mem_iff_getElem.mpr ⟨index, bound, ?_⟩⟩
-      exact Prod.ext name rfl
-    · rintro ⟨path, member⟩
-      obtain ⟨index, bound, entry⟩ := Array.mem_iff_getElem.mp member
-      exact ⟨index, bound, beq_iff_eq.mpr (congrArg Prod.fst entry)⟩
+    rw [Array.any_eq_true']
+    simp [Prod.exists]
   cases found : table.interpret.discovery.report selection.name with
   | none => simp [admit, found]
   | some answer =>

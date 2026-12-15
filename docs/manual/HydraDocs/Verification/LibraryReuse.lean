@@ -13,8 +13,22 @@ tag := "library-reuse-survey"
 
 This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces"}[interfaces] and {ref "protocols"}[exchanges] with declarations in the pinned Lean workspace. It covers the responsibility families identified by Lake and the claims attached to their Lean modules. We used Loogle to locate declarations, read their definitions and proofs, and checked proposed equivalences and counterexamples in Lean. Lean Beam checked local source and proof probes. The installed proof replacements are identified separately from equivalents checked during the survey. Adapter behavior still needs its own conformance evidence.
 
+# Results of the dependency and declaration review
+
+The source inventory at `a9c80975` enumerated 829 Lean modules across 108 libraries in `packages/` and 13 services. The comparisons below group findings by the contract each law supports. The conformance fixtures have their own {ref "verification"}[test record].
+
+* *Policy composition.* The {bpref "contextual-contract-adjunction"}[backend contract is a right adjoint] for a fixed client, starting state and observation map. `GaloisConnection.u_iInf` gives intersection of public rules directly. Independent projections can lose the common witness for {bpref "separate-charge-checks"}[joint observations].
+* *Demand and usage.* `ReaderT.bind` supplies the fixed fact context for dependent {bpref "compose-finite-evidence"}[demands]. Applicative composition applies to fixed requests. `List.foldl_hom` lifts a fixed interpretation over ordered updates. Provider charges still need {bpref "usage-provider-conservation"}[measured inputs and complete history].
+* *Report replay.* Bounded replay agrees with `Iter.take`, then `filterMap`, then a fold when the iterator enumerates the same raw journal. Applying the bound after filtering can inspect later records. `List.range'_append` describes ordinal progress over concatenated accepted segments, including resumed polling. Both comparisons fix the observed journal.
+* *Authority histories.* The CSLib history projection preserves each event’s operation, optional reply and reply-before-invocation order when calls with the same session label are strictly separated. An unanswered call can overlap a retry. Modeling a commit with a lost reply needs the {bpref "recover-committed-completion"}[retained decision].
+* *Planning.* `Finset.exists_max_image` gives an attainable maximum cardinality for a snapshot with a valid plan. Hall matching alone can pick distinct workers that share an exhausted quota. A solver’s status alone cannot certify the chosen plan.
+* *Indexed exchanges.* `LTS.IsSimulationMap.sim_trace` lifts an explicit step projection. `LTS.OmegaExecution.flatten_mTr` joins consecutive nonempty runs with matching endpoint states. The {bpref "finite-prefixes-without-stream"}[finite-cut counterexample] uses different witnesses for different cuts. Typed phases still require evidence for exact runtime argument and reply pairing.
+* *Wire adapters.* `PEquiv` fits codecs so long as both round trips hold on their accepted domains. Canonical encoding can identify raw records with different array order. Use a validated canonical domain and keep the route and instance evidence at the adapter.
+
+# Proof replacements and related checks
+
 :::table +header
-* * Checked reuse candidate
+* * Declaration
   * What the proof preserves
 * * `Cslib.LTS.IsSimulationMap.sim_trace` and `LTS.mapHom_mTr`
   * Authority-call projection. Explicitly map each concrete step, including erased work and state changes after a cut, then lift that map to finite traces.
@@ -26,6 +40,10 @@ This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces
   * Equality of metadata lookup from equality of ordered map entries. This uses the actual `TreeMap` comparison and preserves lookup, including missing keys.
 * * `List.traverse` and `List.max?`
   * Peak over all requested observations. An empty set of readings or a missing reading gives an absent result. A measured zero is present.
+* * `List.takeWhile_append_of_pos` and `Array.any_eq_true'`
+  * An exact registry page at the cut, and admission by a matching job output name. The page limit, cursor and named selection still appear in the statements.
+* * `SetRel.image_subset_iff`
+  * A single receiving observation contains the closure of every artifact in the assignment. A selected root can be present while a dependency is missing.
 :::
 
 # Authority, requests and registries

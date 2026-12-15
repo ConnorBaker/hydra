@@ -797,6 +797,10 @@ Fix a client, its initial state, a public projection and a set of permitted publ
 The contract is the greatest prefix-closed language satisfying the public constraint after synchronization. A backend from a fixed state meets every configured context exactly when its finite traces belong to the intersection of their contracts. A forbidden client trace with no shared action makes the contract empty.
 :::
 
+:::theorem "contextual-contract-adjunction" (parent := "backend-correctness") (uses := "backend-language, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.contextualView, Hydra.BackendSubstitution.contextualView_contract, Hydra.BackendSubstitution.contextualView_observations_connect, Hydra.BackendSubstitution.contract_iInter")
+The contextual view and contract form a Galois connection under language inclusion. Fix the client, initial state and publication map. The contextual view of a backend’s traces is exactly the connected system’s public language. Intersecting public rules gives the intersection of their contracts.
+:::
+
 :::theorem "separate-charge-checks" (parent := "backend-correctness") (uses := "backend-language, last-slot-history") (lean := "Hydra.BackendSubstitution.separate_charge_checks")
 After two unanswered calls for one slot, a backend announces held allocations at one cut. Every announcement sequence passes each caller’s check of its own allocation. No admissible order explains the announcement that both are held.
 :::

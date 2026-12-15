@@ -119,20 +119,20 @@ Neither side of a cut can change the request carried by a retry. -/
 public theorem project_trace {s t : AuthorityCall.World perform request}
     (trace : (network request).MTr s events t) :
     (caller request).MTr (phase s.2.phase) (events.filterMap id) (phase t.2.phase) := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih =>
-    cases first with
-    | send => exact .stepL ⟨.submit, rfl⟩ ih
-    | retry => exact .stepL ⟨.retry, rfl⟩ ih
-    | cutBefore | cutAfter => exact .stepL ⟨.cut, rfl⟩ ih
-    | apply | disconnected => exact ih
-    | deliver _ answer _ =>
-      cases answer with
-      | created => exact .stepL ⟨.created, rfl⟩ ih
-      | replayed => exact .stepL ⟨.replayed, rfl⟩ ih
-      | occupied => exact .stepL ⟨.occupied, rfl⟩ ih
-      | conflict => exact .stepL ⟨.conflict, rfl⟩ ih
+  have sim : (AuthorityCall.caller request (AuthorityCall.Supports perform request)).IsSimulationMap
+      (caller request) phase := by
+    rintro _ _ _ ⟨msg, rfl⟩
+    cases msg with
+    | request => exact ⟨.submit, rfl⟩
+    | transportCut => exact ⟨.cut, rfl⟩
+    | retry => exact ⟨.retry, rfl⟩
+    | response reply _ =>
+      cases reply with
+      | created => exact ⟨.created, rfl⟩
+      | replayed => exact ⟨.replayed, rfl⟩
+      | occupied => exact ⟨.occupied, rfl⟩
+      | conflict => exact ⟨.conflict, rfl⟩
+  exact sim.sim_trace (AuthorityCall.trace_projection trace)
 
 variable {before after : History} {answer : PrelaunchResult}
 

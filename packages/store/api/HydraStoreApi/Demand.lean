@@ -36,9 +36,7 @@ public theorem bind_eq_readerT {Fact A B : Type u}
   change bind demand next facts = (demand facts >>= fun value => next value facts)
   rw [Set.bind_def]
   ext result
-  rw [mem_bind, Set.mem_iUnion₂]
-  exact ⟨fun ⟨value, accepted, resultAccepted⟩ => ⟨value, accepted, resultAccepted⟩,
-    fun ⟨value, accepted, resultAccepted⟩ => ⟨value, accepted, resultAccepted⟩⟩
+  simp only [mem_bind, Set.mem_iUnion₂, exists_prop]
 
 /-- Apply a function to two independent demands in one evidence context.
 This is the binary applicative lift of ReaderT over the powerset monad. -/
@@ -88,9 +86,8 @@ public theorem residual_bind (demand : Demand Fact A) (next : A → Demand Fact 
     (accepted : Set Fact) :
     residual (bind demand next) accepted =
       bind (residual demand accepted) (fun value => residual (next value) accepted) := by
-  funext facts
-  ext result
-  simp only [residual_apply, mem_bind]
+  unfold residual bind
+  rfl
 
 end Demand
 end Hydra

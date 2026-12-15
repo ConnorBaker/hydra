@@ -143,7 +143,7 @@ tag := "operator-guide"
 tag := "reference"
 %%%
 
-{ref "terminology"}[Vocabulary] and {ref "blueprint-index"}[Blueprint notation] apply throughout. The {ref "design-review"}[design review], {ref "distribution-study"}[backend comparison] and {ref "service-store-background"}[original Hydra services] record the rationale for design choices.
+{ref "terminology"}[Vocabulary] and {ref "blueprint-index"}[Blueprint notation] apply throughout. The {ref "design-review"}[design review], {ref "distribution-study"}[backend comparison] and {ref "service-store-background"}[original Hydra services] record the rationale for design choices. The {ref "library-reuse-survey"}[Lean library survey] records reusable laws and their premises.
 
 {include 2 HydraDocs.Terminology}
 {include 2 HydraDocs.Review}

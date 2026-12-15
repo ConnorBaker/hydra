@@ -36,27 +36,14 @@ public theorem page_at_cut (key : Row → Key) (after cut : Key) (limit : Nat)
     (above : ∀ row ∈ newer, cut < key row) :
     (page key after limit (retained ++ newer)).takeWhile (fun row => decide (key row ≤ cut)) =
       page key after limit retained := by
-  rw [page, pending_append, List.take_append, List.takeWhile_append]
-  have left : ∀ row ∈ (pending key after retained).take limit, decide (key row ≤ cut) = true := by
-    intro row listed
-    exact decide_eq_true (below row ((List.mem_filter.mp (List.mem_of_mem_take listed)).1))
-  have right : ∀ row ∈ (pending key after newer).take (limit - (pending key after retained).length),
-      decide (key row ≤ cut) = false := by
-    intro row listed
-    exact decide_eq_false (not_le_of_gt (above row ((List.mem_filter.mp (List.mem_of_mem_take listed)).1)))
-  have keep : ((pending key after retained).take limit).takeWhile (fun row => decide (key row ≤ cut)) =
-      (pending key after retained).take limit := by
-    rw [List.takeWhile_eq_take_findIdx_not, List.findIdx_eq_length_of_false, List.take_length]
-    intro row listed
-    simp [left row listed]
-  have stop : ((pending key after newer).take (limit - (pending key after retained).length)).takeWhile
-      (fun row => decide (key row ≤ cut)) = [] := by
-    cases later : (pending key after newer).take (limit - (pending key after retained).length) with
-    | nil => rfl
-    | cons row rest =>
-      have outside := right row (by simp [later])
-      simp [outside]
-  simp [keep, stop, page]
+  unfold page pending
+  rw [← List.take_takeWhile, List.filter_append,
+    List.takeWhile_append_of_pos (fun r hr => decide_eq_true (below r (List.mem_filter.mp hr).1))]
+  cases e : newer.filter (fun r => decide (after < key r)) with
+  | nil => simp
+  | cons r tail =>
+    have hr : r ∈ newer := (List.mem_filter.mp (e.symm ▸ List.mem_cons_self)).1
+    simp [not_le_of_gt (above r hr)]
 
 /-- With a positive page limit, an empty page at the cut means that the
 original inventory has no remaining registration after this cursor. -/
