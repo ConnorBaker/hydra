@@ -2,6 +2,7 @@ module
 
 public import HydraNotifications.Notifications
 public import HydraNotificationsJson.Occurrence
+public import HydraNotificationsJson.Journal
 public import Lean.Data.Json
 public import HydraCompletionSql.Codec
 import HydraCompletionSQLite.History
@@ -12,9 +13,9 @@ by the caller. Receipt validation belongs to the caller. -/
 
 namespace Hydra.Controller.Notifications.SQLite
 
-open Hydra.Sql (encodeBlob decodeBlob runInput)
+open Hydra.Sql (encodeBlob runInput)
 open Hydra.Completion.SQLiteHistory
-open Lean (ToJson FromJson toJson fromJson? Json)
+open Lean (ToJson FromJson)
 
 /-- A handle to a particular notification history. Keep its identity outside
 the database for replacement. Copies and rollbacks still require fencing. -/
@@ -82,20 +83,9 @@ public def provision (executable database : System.FilePath) : IO History := do
 
 private def invalid := IO.userError "invalid SQLite notification journal observation"
 
-private def encode {α : Type} [ToJson α] (value : α) : String :=
-  encodeBlob (toJson value).compress.toUTF8
-
-private def decode {α : Type} [FromJson α] [ToJson α] (field : String) : IO α := do
-  let some bytes := decodeBlob field | throw invalid
-  let some text := String.fromUTF8? bytes | throw invalid
-  let .ok json := Json.parse text | throw invalid
-  let .ok value := fromJson? (α := α) json | throw invalid
-  unless encode value == field do throw invalid
-  return value
-
 private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (value : α) : IO String := do
-  let field := encode value
-  unless (← decode field) = value do
+  let field := JournalJson.encode value
+  unless (← JournalJson.decode invalid field) = value do
     throw (IO.userError "lossy SQLite notification encoding")
   return s!"X'{field}'"
 
@@ -153,10 +143,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
             CASE WHEN receipt IS NULL THEN '-' ELSE lower(hex(receipt)) END
           FROM hydra_notifications WHERE {slot}
         ), 'absent');"
-      if answer == "absent" then return none
-      let [dest, payload, receipt] := answer.splitOn ":" | throw invalid
-      let receipt ← if receipt == "-" then pure none else some <$> decode receipt
-      return some ⟨⟨← decode dest, ← decode payload⟩, receipt⟩
+      JournalJson.lookup invalid answer
     pending := do
       let pending := s!"scope = {scope} AND receipt IS NULL"
       let answer ← history.run s!"
@@ -169,7 +156,8 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
       unless count == toString rows.length do throw invalid
       rows.mapM fun line => do
         let [id, dest, payload] := line.splitOn "|" | throw invalid
-        return ⟨← decode id, ← decode dest, ← decode payload⟩
+        return ⟨← JournalJson.decode invalid id, ← JournalJson.decode invalid dest,
+          ← JournalJson.decode invalid payload⟩
   }
 
 open scoped Hydra.Controller.Notifications.OccurrenceJson

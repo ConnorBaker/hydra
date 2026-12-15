@@ -1205,13 +1205,19 @@ The legacy Perl notifier reads its PostgreSQL build and retry records. Ordinary 
 For build decisions, both journal adapters use the same version 1 JSON encoding for occurrence keys and receipts. The shared codec also defines the build decision scopes and ordered roster. The database adapters own transaction and journal identity checks. The compatibility fixture checks exact retained bytes, including labels outside the gateway’s emitted vocabulary.
 :::
 
-:::definition "sqlite-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner") (lean := "Hydra.Controller.Notifications.SQLite.provision, Hydra.Controller.Notifications.SQLite.resume, Hydra.Controller.Notifications.SQLite.History.store, Hydra.Controller.Notifications.SQLite.History.publisher")
+:::theorem "notification-lookup-codec" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract") (lean := "Hydra.Controller.Notifications.JournalJson.encode, Hydra.Controller.Notifications.JournalJson.decode, Hydra.Controller.Notifications.JournalJson.lookup, Hydra.Controller.Notifications.JournalJson.lookup_result")
+Fix the destination, payload and receipt codecs. Suppose the SQLite and PostgreSQL lookup commands return the same raw answer. The shared parser returns the same typed observation or raises each adapter’s designated error. In either case it leaves the IO state after the command unchanged.
+
+The parser distinguishes an absent key, a pending binding and a binding with a receipt. It checks any supplied receipt before the destination and payload. Each field must reproduce its original lowercase hexadecimal spelling when encoded again. The caller still checks that a receipt belongs to the occurrence. Database agreement, durable history and subsequent consumer effects require separate evidence.
+:::
+
+:::definition "sqlite-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner, notification-lookup-codec") (lean := "Hydra.Controller.Notifications.SQLite.provision, Hydra.Controller.Notifications.SQLite.resume, Hydra.Controller.Notifications.SQLite.History.store, Hydra.Controller.Notifications.SQLite.History.publisher")
 The SQLite adapter scopes an immutable binding and the first acknowledgement to a retained history. Provision the journal and its identity together and keep the identity for replacement. A complete pending read uses one transaction. Missing history causes refusal. Callers preserve codecs, routes and identities and exclude diverging copies or rollback.
 
 The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
-:::definition "postgres-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner") (lean := "Hydra.Controller.Notifications.Postgres.provision, Hydra.Controller.Notifications.Postgres.resume, Hydra.Controller.Notifications.Postgres.History.store, Hydra.Controller.Notifications.Postgres.History.publisher")
+:::definition "postgres-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner, notification-lookup-codec") (lean := "Hydra.Controller.Notifications.Postgres.provision, Hydra.Controller.Notifications.Postgres.resume, Hydra.Controller.Notifications.Postgres.History.store, Hydra.Controller.Notifications.Postgres.History.publisher")
 The PostgreSQL adapter keeps an immutable binding and first acknowledgement for each occurrence. It checks an externally provisioned journal identity at each transaction. The scope and occurrence identifier must fit the PostgreSQL index entry. Protect the history and fence stale copies independently of the identity check. The {ref "check-notification-providers"}[paired journal fixture] exchanges sender and inbox adapters and recovers both histories after PostgreSQL restarts.
 :::
 
