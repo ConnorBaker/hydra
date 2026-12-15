@@ -754,6 +754,8 @@ for host, remote, destination, name, address, client in (
             assert replay_snapshot(host, remote) == replay[-1]
             transfer.recover_worker(browser, instance, original_worker)
             assert replay_snapshot(host, remote) == replay[-1]
+            with subtest("Submit a cold approved build and replay its direct delivery with the worker offline"):
+                deliveries.append(direct_delivery(host, remote, destination, client, transfer))
             remote.shutdown()
     finish_receiver(host, destination, client, deliveries, name)
 

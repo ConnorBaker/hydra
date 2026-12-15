@@ -122,6 +122,7 @@ let
     done
     exec ${pkgs.nix}/bin/nix "$@"
   '';
+  directClient = import ./scheduled-headless.nix { inherit pkgs; };
   controller = {
     users.users = exampleUsers;
     imports = [
@@ -144,10 +145,16 @@ let
       lib.mkIf compareWake "!${state}/verified-base";
     # Keep tools needed after collection in the system closure. The
     # scheduled derivations and outputs enter the guest only at runtime.
-    system.extraDependencies = lib.optionals (paired || live) [
-      logBuilder
-      pkgs.sqlite.bin
-    ];
+    system.extraDependencies =
+      lib.optionals (paired || live) [
+        logBuilder
+        pkgs.sqlite.bin
+      ]
+      ++ lib.optionals (niks3 != null) [
+        directClient
+        leanPrograms.hydra-build-ingress
+        leanPrograms.hydra-scheduler
+      ];
     nix.settings = {
       # Retry the first missing narinfo when the HTTP view catches up.
       narinfo-cache-negative-ttl = 0;
@@ -353,6 +360,8 @@ in
           ;
         receiver = nodes.receiver.networking.primaryIPAddress;
         alternateReceiver = nodes.alternatereceiver.networking.primaryIPAddress;
+        ingress = if niks3 == null then "" else lib.getExe leanPrograms.hydra-build-ingress;
+        directClient = if niks3 == null then "" else toString directClient;
         outputCache = if niks3 == null then "file" else "niks3";
         python = "${pkgs.python3}/bin/python3";
         gateScript = "${./lease-gate.py}";
@@ -407,6 +416,7 @@ in
             (builtins.readFile ./scheduled-paired-output.py)
             (builtins.readFile ./scheduled-paired-delivery.py)
             (builtins.readFile ./scheduled-paired-retention.py)
+            (builtins.readFile ./scheduled-headless.py)
             (builtins.readFile ./scheduled-live-drivers.py)
             (builtins.readFile ./scheduled-paired-live.py)
             (builtins.readFile ./scheduled-jobset-comparison.py)
