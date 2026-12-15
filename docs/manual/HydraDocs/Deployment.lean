@@ -323,7 +323,7 @@ Scheduled or serverless processes can accept requests, reconcile and process res
 
 {bpref "selection-registration-interface"}[Registered intents] survive before first grant. Each {bpref "bounded-dispatch-reconciliation"}[Lean sweep] reads one granted inventory, rechecks each dispatch and limits its own concurrency. Two sweeps can start the same assignment despite one {bpref "unit-reserved-completion-store"}[hold per grant]. Ensure one launch or adoption per hold or charge each distinct start. Policy integration and eventual service across controller loss remain open.
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity") (tags := "open-obligation")
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement") (tags := "open-obligation")
 *Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
 :::
 

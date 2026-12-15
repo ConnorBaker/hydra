@@ -522,6 +522,14 @@ Place the lookup and guard in one reachable completion history. The exact dispat
 A scripted client can return the same commit while the ledger stays pending. Such a trace cannot have this interpretation. The deployment must justify task scheduling, peer identity, route admission, charge observations and ledger correspondence. The proof stops at the client advance. It requires neither a successful retirement nor a return from the containing sweep.
 :::
 
+:::theorem "named-held-retirement" (parent := "queue-admission-implementation") (uses := "named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.poll, Hydra.Controller.NamedRealizationConsumer.poll_ok_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.return_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.still_current, Hydra.Controller.NamedRealizationConsumer.Service.Visit.after_commit")
+Continue the {bpref "named-held-completion"}[ordinary completion exchange] through the SQLite task for that row. Apply the configured client lookup and both local checks to the original grant. After the active reply, read dispatch again. Observing the same assignment and full dispatch raises an error. If this read reflects the sampled successor of the served commit, no pending dispatch remains.
+
+The task returns successfully exactly when that second read succeeds with a different answer from the original dispatch and retirement on the checked client returns either `settled` with either Boolean or `unconfirmed` with a present phase. A task return alone establishes neither settlement nor a successful sweep.
+
+`NamedRealizationScope.lean` runs five SQLite sweeps with a scripted transport over one claimed handle. An invented commit leaves dispatch current and the sweep fails. A real resolution followed by an active phase succeeds with the charge held. On later visits a missing phase fails, an invented `settled false` succeeds without release, and journal retirement plus release removes the hold. Check scope, handle, command order, decision, launch journal and charge after each sweep. The script supplies worker replies without exercising a remote worker.
+:::
+
 :::theorem "named-held-service" (parent := "queue-admission-implementation") (uses := "sqlite-held-pairs, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Service.recorded")
 Start with a pending first assignment and its retained comparison. Count winning scan reads. Interpret the rows and {bpref "named-held-completion"}[served visits] in one extending history. Until a served visit, preserve that dispatch. This excludes independent cancellation, replacement and a hidden commit that removes the dispatch without a corresponding visit.
 

@@ -1,5 +1,6 @@
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraQueueLaws.NamedRealizationConsumer.Active
+import HydraQueueLaws.NamedRealizationConsumer.Poll
 import HydraQueueLaws.NamedRealizationConsumer.Selected
 import HydraWorkerServer.Grpc
 import HydraWorker.LaunchDescriptor.NamedCapacity
@@ -194,6 +195,67 @@ theorem Visit.confirmed {cut : State} (v : Visit s clients row)
     have replay := (recovered_issue v.recovered atCut.reflects reachable).2 last
       (atCut.intervening.trans ((ReflTransGen.single (.resolve _ _ _ _ _)).trans (atCut.later.trans path)))
     exact ⟨kept, by rwa [v.assignment] at replay⟩
+
+/-- The task through its second dispatch read. A served commit fixes the
+client reply. The checked client's subsequent retirement can still return
+a known phase without confirming settlement. -/
+theorem Visit.return_iff {cut : State} (v : Visit s clients row)
+    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (t : Token) :
+    poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release row.call
+      row.assignment v.start = .ok () t ↔
+      ∃ next u, v.ledger.store.authority.dispatch row.call.key v.returned = .ok next u ∧
+      next ≠ some (handle row).dispatch ∧
+      ((∃ flag, v.client.retire v.grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
+       (∃ phase, v.client.retire v.grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
+  obtain ⟨_, same, _, _, _, active, _⟩ := confirmed
+  have task := poll_ok_iff (t := t) v.via v.verifiedAtEntry v.recovered v.assignment v.charged
+    v.verified v.descriptor v.current active release
+  rw [v.picked]
+  rw [same] at task
+  exact task
+
+/-- A still-current second read raises even if the ordinary completion
+exchange returned a commit. No correspondence is assumed for this read. -/
+theorem Visit.still_current {cut : State} (v : Visit s clients row)
+    (confirmed : v.Confirmed cut connect) (release : Control.DispatchHandle → IO Unit) (u : Token)
+    (current : v.ledger.store.authority.dispatch row.call.key v.returned =
+      .ok (some (handle row).dispatch) u) :
+    ∃ err endAt, poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release
+      row.call row.assignment v.start = .error err endAt := by
+  cases run : poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release
+      row.call row.assignment v.start with
+  | error => exact ⟨_, _, rfl⟩
+  | ok _ t =>
+    obtain ⟨next, _, read, changed, _⟩ := (v.return_iff confirmed release t).mp run
+    rw [current] at read
+    cases read
+    exact (changed rfl).elim
+
+/-- If the second read reflects the sampled successor, the commit has
+removed the pending dispatch. The remaining test concerns only the
+retirement result. Neither alternative proves a physical release. -/
+theorem Visit.after_commit {cut : State} (v : Visit s clients row)
+    (atCut : v.AtCut before cut after)
+    (opened : s.config.clients connect = .ok clients)
+    (reachable : Path GrantRecovery.State.empty before)
+    (release : Control.DispatchHandle → IO Unit) (u t : Token)
+    (read : v.ledger.store.authority.dispatch row.call.key v.returned =
+      .ok (after.pendingDispatch row.call.key) u) :
+    after.pendingDispatch row.call.key = none ∧
+    (poll v.ledger s.exe s.config.ledger clients[row.call.request.claimant]? release row.call
+      row.assignment v.start = .ok () t ↔
+      (∃ flag, v.client.retire v.grant u = .ok (.ok (.settlement (.settled flag))) t) ∨
+      (∃ phase, v.client.retire v.grant u = .ok (.ok (.unconfirmed (some phase))) t)) := by
+  obtain ⟨confirmed, kept⟩ := v.confirmed atCut opened reachable
+  have closed := (kept after .refl).1
+  have absent : after.pendingDispatch row.call.key = none := by
+    cases pending : after.pendingDispatch row.call.key with
+    | none => rfl
+    | some d =>
+      have openKey := after.pending_dispatch_authority _ pending
+      rw [closed] at openKey
+      contradiction
+  exact ⟨absent, by rw [v.return_iff confirmed]; simp [read, absent]⟩
 
 /-- A client can claim a commit without changing the pending assignment.
 No interpretation of that reply as a served visit can leave the same

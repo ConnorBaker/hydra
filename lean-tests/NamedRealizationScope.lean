@@ -219,6 +219,64 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
     expect (held.contains (key, 0) && (← store.authority.dispatch key) == some dispatch)
       "a poll changed a grant or its hold"
 
+-- A real SQLite sweep with a controlled worker. Both false acknowledgements
+-- are deliberate. The consumer rereads dispatch after completion, but a
+-- positive retirement answer alone cannot establish the physical release.
+private inductive Response where
+  | falseCommit | active | absent | falseSettlement | release
+  deriving BEq, Repr
+
+private def retirement (sql dir : System.FilePath) (outer : String) : IO Unit := do
+  let db := dir / "retirement"
+  let cfg := dir / "retirement.json"
+  let call : Call := ⟨⟨1, 1⟩, 8, ⟨4, none, outer⟩⟩
+  let (store, journal, id) ← prepare sql db call
+  let some grant ← WorkerDispatch.current store.authority call.key | throw (IO.userError "missing dispatch")
+  let .acquired ← journal.claim call.key grant.handle.dispatch | throw (IO.userError "missing claim")
+  IO.FS.writeFile cfg (Json.mkObj [("sqlite", toJson sql.toString), ("ledger", toJson db.toString),
+    ("pool", toJson "fixture"), ("resourceLimits", toJson limits),
+    ("realizationWorkers", toJson #[Json.mkObj [("claimant", toJson "4"),
+      ("host", toJson "127.0.0.1"), ("port", toJson 1)]])]).compress
+  let evidence : Control.Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
+  let check := fun (mode : Response) (expected : Array Control.Command) => do
+    let seen ← Std.Mutex.new (#[] : Array Control.Command)
+    let worker : WorkerDispatch.ScopedTransport := ⟨fun scope h cmd => do
+      unless scope == id.scope && h == grant.handle do return .error .scopeRejected
+      seen.atomically (modify (·.push cmd))
+      match cmd with
+      | .bind => return .ok (.binding .bound)
+      | .observe => return .ok (.observation (some ⟨.active, some (.ok evidence)⟩))
+      | .complete _ =>
+        unless mode == .falseCommit do
+          let .ok .committed ← (store.authority.resolve h.key 4 0 .succeeded).toBaseIO
+            | return .error .scopeRejected
+        return .ok (.completion (.decided .committed))
+      | .revoke => return .ok (.phase (some .active))
+      | .confirmQuiescence => return .ok (.phase (match mode with
+          | .active => some .active | .absent => none | _ => some .quiescent))
+      | .settle =>
+        if mode == .falseSettlement then return .ok (.settlement (.settled false))
+        let .ok .claimed ← (journal.retire h.key h.dispatch).toBaseIO | return .error .scopeRejected
+        let .ok true ← (store.authority.release h.key h.dispatch.assignment).toBaseIO
+          | return .error .scopeRejected
+        return .ok (.settlement (.settled true))
+      | _ => return .error .scopeRejected⟩
+    let outcome ← (runFile cfg 0 100 true (fun _ => worker)).toBaseIO
+    expect (outcome.isOk == (mode != .absent && mode != .falseCommit) &&
+      (← seen.atomically get) == expected &&
+      (← store.authority.dispatch call.key).isSome == (mode == .falseCommit) &&
+      (← store.authority.read call.key) == (if mode == .falseCommit then .pending else .terminal .succeeded) &&
+      (← journal.read call.key grant.handle.dispatch) == (if mode == .release then .retiredClaimed else .claimed) &&
+      (← store.authority.held) == (if mode == .release then #[] else #[(call.key, 0)]))
+      s!"unexpected retirement observation for {repr mode}"
+  let complete : Array Control.Command := #[.bind, .observe, .complete evidence]
+  let retire : Array Control.Command := #[.bind, .revoke, .confirmQuiescence]
+  check .falseCommit complete
+  check .active (complete ++ retire)
+  check .absent retire
+  check .falseSettlement (retire.push .settle)
+  check .release (retire.push .settle)
+
 def main (args : List String) : IO Unit := do
   let [sql, bash, link, root] := args | throw (IO.userError "expected SQLITE BASH LN DIRECTORY")
   let dir : System.FilePath := root
@@ -229,6 +287,7 @@ def main (args : List String) : IO Unit := do
   let inner ← IO.ofExcept (LaunchDescriptor.encode
     ⟨"test", "/nix/store/demo.drv", "out", some "/nix/store/demo", some "/nix/store", some "local", some "local"⟩)
   let outer ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
+  retirement sql dir outer
   scopedCancellation sql dir inner outer
   passage sql (dir / "moving") inner outer false
   passage sql (dir / "stuck") inner outer true
