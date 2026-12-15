@@ -1379,7 +1379,7 @@ If no selection occurred through the bound, the whole page window would be avail
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
-* Account for competitors between observations. Show contact at the authority while capacity fits, receipt recovery and worker start.
+* Account for competitors between observations. Show contact at the authority while capacity fits, receipt recovery and worker start. The {ref "scheduler-capacity-on-visit"}[paired fixture] varies when capacity returns relative to one bounded visit.
 * Give concurrent fragments a common order preserving bundles. Distinguish expiry from fulfillment. Expiry can resolve a request with no available worker. Fulfillment requires an opportunity to run.
 :::
 

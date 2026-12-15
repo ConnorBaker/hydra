@@ -165,6 +165,109 @@ private def appendWhileDeferred (scheduler : String) (sqlite guard dir : System.
   expect ((← store.dispatch old).any (·.operation == 2) && (← store.dispatch firstAppend).isNone)
     "ongoing appends displaced the deferred realization after capacity returned"
 
+-- Match arrivals, one-row turns and resolutions across two histories.
+-- Move only the last release across the oldest realization's third visit.
+private def returningSlot (scheduler : String) (sqlite guard dir : System.FilePath)
+    (aligned : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let file := dir / "queue.json"
+  let pool := "returning"
+  let evals ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let .accepted run ← evals.ensure "jobs".toUTF8 "first".toUTF8 ByteArray.empty (enrollment 1)
+    | throw (IO.userError "missing initial evaluation")
+  let blocker : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let reals ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let append := fun (n : UInt64) => do
+    let .registered key ← reals.ensure ⟨⟨run.attempt, [toString n], "out"⟩, 0, enrollment n⟩
+      | throw (IO.userError "missing realization registration")
+    return key
+  let old ← append 2
+  let third ← append 3
+  IO.FS.writeFile file (Json.mkObj [("sqlite", toJson guard), ("registrations", toJson registrations),
+    ("ledger", toJson ledger), ("pool", toJson pool), ("slots", toJson (1 : Nat)),
+    ("evaluationScopes", toJson #["jobs"]), ("registrationPageSize", toJson (1 : Nat))]).compress
+  let store ← ReservedSQLite.openStore sqlite ledger pool 1
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let call := fun key (op : UInt64) =>
+    (⟨key, op, ⟨9, none, s!"payload {op}"⟩⟩ : Hydra.GrantProposal.Call UInt64 UInt64 String)
+  let granted := fun key op => do
+    let expected := call key op
+    let .settled saved (.granted 0) ← journal.lookup key op | throw (IO.userError "missing settlement")
+    let some (.recorded (.granted 0)) ← store.lookupGrantReceipt key op expected.request
+      | throw (IO.userError "missing matching grant receipt")
+    let some dispatch ← store.dispatch key | throw (IO.userError "missing winner")
+    expect (saved == expected && dispatch == ⟨op, 9, 0, expected.request.descriptor⟩ &&
+      (← store.held) == #[(key, 0)]) "grant changed its operation, assignment or charge"
+  let deferred := do
+    let .unknown ← store.authority old | throw (IO.userError "unexpected reservation for deferred work")
+    let .unprepared ← journal.lookup old 2 | throw (IO.userError "deferred request reached preparation")
+    expect ((← store.lookupGrantReceipt old 2 (call old 2).request).isNone &&
+      (← store.dispatch old).isNone) "deferred request acquired authority"
+  let finish := fun key => do
+    let .committed ← store.resolve key 9 0 .succeeded | throw (IO.userError "missing winner to resolve")
+    expect ((← store.held) == #[(key, 0)]) "resolution alone returned the slot"
+  let release := fun key => do
+    expect (← store.release key 0) "release failed"
+    expect (← store.held).isEmpty "release left the slot occupied"
+  let visit := fun (key cut : Key) => do
+    let some watched ← SQLiteRealizationRegistration.byKey sqlite registrations old
+      | throw (IO.userError "missing oldest realization")
+    let offers ← DurableQueue.placements (.unit 1) watched.evidence (intent := some watched)
+    expect (watched == ⟨⟨run.attempt, ["2"], "out"⟩, 0, enrollment 2⟩ &&
+      DurableQueue.hasExactOffer offers (call old 2)) "oldest realization or its offer changed"
+    invoke scheduler file
+    let observe ← DurableQueue.SQLiteCursor.openRegistrationPages sqlite ledger #["jobs"]
+    let some anchor := (← observe).after | throw (IO.userError "missing visit cursor")
+    let position ← IO.ofExcept (Json.parse anchor)
+    expect (position == Json.mkObj [("nextSource", toJson (0 : Nat)),
+      ("after", toJson #[blocker.request, key.request]), ("through", toJson #[blocker.request, cut.request])])
+      s!"wrong realization visit or upper bound: {anchor}"
+  -- Each realization visit follows one evaluation turn. The first cut ends at operation 3.
+  invoke scheduler file
+  granted blocker 1
+  finish blocker
+  visit old third
+  deferred
+  let fourth ← append 4
+  release blocker
+  invoke scheduler file
+  visit third third
+  granted third 3
+  finish third
+  -- The next cut now contains operations 2 through 5.
+  let fifth ← append 5
+  invoke scheduler file
+  visit old fifth
+  deferred
+  discard <| append 6
+  release third
+  invoke scheduler file
+  visit third fifth
+  deferred
+  discard <| append 7
+  invoke scheduler file
+  visit fourth fifth
+  granted fourth 4
+  finish fourth
+  discard <| append 8
+  invoke scheduler file
+  visit fifth fifth
+  deferred
+  -- The returning page starts at the same old key despite the later arrivals.
+  let ninth ← append 9
+  invoke scheduler file
+  expect ((← store.held) == #[(fourth, 0)]) "lost the last hold before the watched turn"
+  if aligned then release fourth
+  visit old ninth
+  if aligned then granted old 2
+  else
+    deferred
+    release fourth
+    deferred
+
 -- Full inventory can plan both classes together. When only one request
 -- fits, test lexical coverage on a fixed set and numeric page order separately.
 private def mixedWindow : IO Unit := do
@@ -377,7 +480,9 @@ def main (args : List String) : IO Unit := do
   scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
+  for aligned in [false, true] do
+    returningSlot scheduler sqlite guard (dir / (if aligned then "aligned" else "missed")) aligned
   paging scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "paging")
   mixedWindow
   wirePrefix scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "wire")
-  IO.println "bounded held, report and registration rounds, deferred revisit, legacy resume, exact proposal and wire prefix passed"
+  IO.println "bounded held, report and registration rounds, deferred revisit, returning slot, legacy resume, exact proposal and wire prefix passed"

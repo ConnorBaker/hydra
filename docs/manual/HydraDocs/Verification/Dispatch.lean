@@ -475,6 +475,20 @@ In `lean-laws`, `DurableQueue.lean` runs `hydra-scheduler reconcile queue.json -
 
 {bpref "bounded-registration-pages"}[Registration paging] rotates independent processes through two evaluation scopes and the realization registry. Recover pending proposals outside the page and observe later registrations. SQLite wrapper rejects unbounded reads. Under continuous appends a newer operation previously won returning capacity. Fixing the upper bound per pass revisits older deferred work given append-only histories, successful cursor advances and writers respecting the bound. When only one of two offers fits the remote byte budget, send the numeric prefix first. A later process resumes at the unsent offer.
 
+### Return capacity around a page visit
+%%%
+tag := "scheduler-capacity-on-visit"
+%%%
+
+`RegistrationPages.lean` runs two one-slot histories. Each uses fourteen cold `hydra-scheduler reconcile --once` calls, alternating evaluation and realization pages of one row. Append a realization between successive realization turns. Check the oldest realization’s binding and offer and compare the committed cursor with the expected row and round bound after every realization turn.
+
+The cursor crosses the oldest realization on turns one, three and seven of that source. After each of the first two crossings the fixture releases a terminal hold. A younger request wins each time. Resolve the second winner and move only its release across the seventh turn.
+
+* Release just before the turn. The oldest realization gets assignment zero, a matching journal entry and grant receipt, and the only hold.
+* Release just after the turn. The slot ends free and the oldest realization still has no preparation, reservation or dispatch.
+
+These finite histories illustrate the {bpref "missed-page-budget"}[need for capacity on a visit]. The fixture resolves and releases grants directly under one local authority. Worker start and progress through concurrent writer loss require separate evidence.
+
 Three instrumented SQLite passes control registration modification time. A change during empty scan lets the {bpref "registration-wake"}[hint] skip one delay. Timed scan still finds work without hints. Unrelated changes authorize nothing.
 
 ## Upload and validate a placement snapshot
