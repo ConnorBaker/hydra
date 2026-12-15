@@ -27,6 +27,7 @@ const previews = new Map(manifest.previews.map(p => [p.key, p]));
 const primary = new Map(manifest.nodes.map(n => [n.label, n.primaryKey]));
 const pages = new Map();
 const links = [];
+const obligationIndexes = [];
 let findBase, xref;
 
 // Verso emits double-quoted attributes. Decode HTML once, before URL resolution.
@@ -81,6 +82,9 @@ for (const file of fs.readdirSync(directory, { recursive: true })) {
   const page = new URL(name.split("/").map(encodeURIComponent).join("/"), site);
   const base = new URL(attribute(html.match(/<base\b[^>]*?\shref="([^"]*)"/)?.[1] ?? ""), page);
   if (!base.href.startsWith(site.href)) throw Error("Expected local base in " + name);
+  for (const [, tag, body] of html.matchAll(/<(ul|p) class="hydra-open-obligations">([\s\S]*?)<\/\1>/g)) {
+    obligationIndexes.push({ tag, body, base });
+  }
   if (name === "find/index.html") {
     findBase = base;
     // Check the redirect page's actual index, including names not used by this manual.
@@ -129,6 +133,37 @@ function checkLink({ label, href }, requireAnchor = true) {
 
 for (const link of links) checkLink(link, false);
 
+function checkObligationIndex() {
+  if (obligationIndexes.length !== 1) throw Error("Expected one rendered open obligation index");
+  const [{ tag, body, base }] = obligationIndexes;
+  const expected = new Map();
+  for (const key of primary.values()) {
+    const preview = previews.get(key);
+    if (preview?.tags.includes("open-obligation")) {
+      expected.set(preview.authoredLabel, new URL(preview.href, site).href);
+    }
+  }
+  if (expected.size === 0) {
+    if (tag !== "p" || !body.trim() || body.includes("<")) throw Error("Expected the empty obligation notice");
+    return 0;
+  }
+  if (tag !== "ul") throw Error("Expected a list of open obligations");
+  const row = /<li>\s*<a href="([^"]+)">([^<]+)<\/a>\s*<\/li>/g;
+  if (body.replace(row, "").trim()) throw Error("Malformed open obligation row");
+  let count = 0;
+  for (const [, href, text] of body.matchAll(row)) {
+    const label = attribute(text);
+    if (!expected.has(label)) throw Error(`Unexpected or duplicate open obligation ${label}`);
+    if (new URL(attribute(href), base).href !== expected.get(label)) {
+      throw Error(`Open obligation link disagrees with the primary preview for ${label}`);
+    }
+    expected.delete(label);
+    count++;
+  }
+  if (expected.size) throw Error(`Missing open obligations: ${[...expected.keys()].join(", ")}`);
+  return count;
+}
+
 const dependencies = new Map(manifest.nodes.map(({ label }) => [label, new Set()]));
 const rendered = new Set();
 for (const graph of manifest.graphs) {
@@ -160,4 +195,5 @@ function visit(label) {
 
 if (!dependencies.size) throw Error("Empty Blueprint");
 for (const label of dependencies.keys()) visit(label);
-console.log(`Checked Blueprint dependencies and links for ${checked.size} nodes and ${links.length} local reader links`);
+const open = checkObligationIndex();
+console.log(`Checked Blueprint dependencies and links for ${checked.size} nodes, ${links.length} local reader links and ${open} open obligations`);

@@ -89,7 +89,7 @@ Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The `lean-laws
 
 Nix prebuilds the patched `vbp` executable and the manual’s external Lean dependencies in `hydra-manual-tools`. Prose and CSS edits can reuse this build. Changing the set of external imports can invalidate it. To render `hydra-design-manual`, Lake uses a writable copy of the tools and builds the local modules reachable from `HydraDocsMain`. It may relink libraries.
 
-The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. A valid graph can still contain open specifications. Inspect the prose backlog and the prerequisite frontier of the guarantee under review.
+The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. It also checks that the checklist links each tagged open claim exactly once to its primary statement. Use that index to inspect the prerequisite frontier of a guarantee under review.
 
 ## Checking a Lean client
 %%%

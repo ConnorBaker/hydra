@@ -20,7 +20,7 @@ block_extension Block.openObligations where
     let some labels ← Informal.ExtensionDecode.report? (openLabels state)
       | return .empty
     if labels.isEmpty then
-      return .element "p" #[] (.text "No open Blueprint obligations.")
+      return .element "p" #[("class", "hydra-open-obligations")] (.text "No open Blueprint obligations.")
     let rows : Array Verso.Output.Html ← labels.mapM fun label => do
       let text := label.toString false
       let some href := Informal.TraversalIndex.Nodes.href? state label
