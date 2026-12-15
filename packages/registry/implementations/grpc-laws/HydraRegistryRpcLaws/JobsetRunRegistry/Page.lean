@@ -40,31 +40,53 @@ variable {authority scope body : ByteArray} {registry : ByteRegistry}
   {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : Token}
   {after : UInt64} {limit : Nat} {rows : Rows}
 
+/-- The installed Page callback can return a successful body exactly when
+the effective width fits, the provider answers this cursor, and encoding
+that entire answer succeeds. The callback returns the provider's world. -/
+theorem callback_ok_iff
+    (admitted : Admitted authority scope after limit) :
+    callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v ↔
+      registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = false ∧
+      ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
+        encodeReply authority scope Grpc.Result.observed found = .ok body := by
+  obtain ⟨size, named, decoded⟩ := admitted
+  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
+    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true]
+  have liftBind {α β} (x : BaseIO α) (k : α → IO β) :
+      (liftM x >>= k) u = k (x u).val (x u).state := rfl
+  simp only [execute, liftBind, EIO.toBaseIO]
+  cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) with
+  | true =>
+    simp only [ite_true, Bool.true_eq_false, false_and, iff_false]
+    intro impossible
+    cases impossible
+  | false =>
+    simp only [Bool.false_eq_true, ite_false, true_and]
+    erw [EST.bind_apply]
+    cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
+    | error e w =>
+      constructor
+      · intro impossible; cases impossible
+      · rintro ⟨_, impossible, _⟩; cases impossible
+    | ok answer w =>
+      have runPure {α} (a : α) (z : Token) : (pure a : IO α) z = .ok a z := rfl
+      simp only [runPure]
+      constructor
+      · intro sent
+        cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
+          rw [encoded] at sent <;> cases sent
+        exact ⟨_, rfl, encoded⟩
+      · rintro ⟨found, same, encoded⟩
+        cases same
+        rw [encoded]
+        rfl
+
 theorem invoked
     (admitted : Admitted authority scope after limit)
     (sent : callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v) :
     ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
       encodeReply authority scope Grpc.Result.observed found = .ok body := by
-  obtain ⟨size, named, decoded⟩ := admitted
-  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
-    ite_false, decoded, named, beq_self_eq_true, Bool.not_false, Bool.and_self, ite_true] at sent
-  have liftBind {α β} (x : BaseIO α) (k : α → IO β) :
-      (liftM x >>= k) u = k (x u).val (x u).state := rfl
-  simp only [execute, liftBind, EIO.toBaseIO] at sent
-  by_cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = true
-  · rw [ite_eq_left exceeds] at sent
-    cases sent
-  rw [ite_eq_right exceeds] at sent
-  erw [EST.bind_apply] at sent
-  cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
-  | error e w => rw [port] at sent; cases sent
-  | ok answer w =>
-    rw [port] at sent
-    have runPure {α} (a : α) (z : Token) : (pure a : IO α) z = .ok a z := rfl
-    simp only [runPure] at sent
-    cases encoded : encodeReply authority scope Grpc.Result.observed answer <;>
-      rw [encoded] at sent <;> cases sent
-    exact ⟨_, rfl, encoded⟩
+  exact ((callback_ok_iff admitted).mp sent).2
 
 /-- Pair this invocation with the body consumed by this call and require
 faithful decoding of its successful reply. The body alone omits the cursor. -/
@@ -106,6 +128,29 @@ theorem Exchange.projected
       registry.page scope after (min limit Grpc.maxPageSize) u = .ok (observe view (.page scope after (min limit Grpc.maxPageSize))) v := by
   rw [exchange.provider got]
   simpa only [EST.Out.ok.injEq, and_true] using projected_page view scope after limit old rows
+
+/-- An empty reply means a zero request or no remaining registrations
+in this applied cut. Each returned row has a matching invocation. -/
+theorem Exchange.at_cut {calls : List Invocation}
+    (cuts : ∀ sc, Promotion.Cut (Issued authority calls) sc)
+    (exchange : Exchange authority scope after limit registry endpoint resolve u v s)
+    (got : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t)
+    (served : registry.page scope after (min limit Grpc.maxPageSize) u =
+      .ok (observe (Promotion.snapshot cuts) (.page scope after (min limit Grpc.maxPageSize))) v) :
+    (rows = #[] ↔ limit = 0 ∨ ∀ row ∈ (cuts scope).rows, invocation row ≤ after.toNat) ∧
+    ∀ row ∈ rows,
+      Issued authority calls ⟨⟨(scope, row.1), row.2.request⟩, row.2.binding⟩ row.2.attempt := by
+  have same := (EST.Out.ok.inj ((exchange.provider got).symm.trans served)).1
+  rw [same, observe, Recovery.page]
+  have width : min limit Grpc.maxPageSize = 0 ↔ limit = 0 := by
+    unfold Grpc.maxPageSize
+    omega
+  constructor
+  · simp [← Array.toList_inj, List.take_eq_nil_iff, width,
+      Recovery.pending, List.filter_eq_nil_iff, Promotion.snapshot]
+  · intro row mem
+    have selected := List.mem_of_mem_take (by simpa only [List.mem_toArray] using mem)
+    exact (cuts scope).origin (List.mem_filter.mp selected).1
 
 /-- Protect the whole prefix through the next row. If the provider serves
 the page of an applied cut, a successful one-row continuation must return
