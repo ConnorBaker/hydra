@@ -358,6 +358,7 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
+          nixos-ha-browser = import ./examples/nixos-ha/browser/test.nix { hydra = self; };
           scheduled-jobset-release-live = hydraJobs.nixosTests.scheduled-jobset-release-live.${system};
           scheduled-jobset-release = hydraJobs.nixosTests.scheduled-jobset-release.${system};
           scheduled-jobset-comparison-highs =
