@@ -257,12 +257,13 @@ in
       // lib.optionalAttrs directory {
         psql = "${nodes.kube2.services.postgresql.package}/bin/psql";
       }
-      // lib.optionalAttrs (!browser && !pressure) {
-        # The demand test probes the replaced worker's old assignment from kube2.
+      // lib.optionalAttrs (!transfer && !pressure) {
+        # Probe replacement workers through their fixed Services from kube2.
         grpcurl = lib.getExe pkgs.grpcurl;
         authorityProto = toString (
           pkgs.linkFarm "hydra-warm-authority-proto" {
-            "authority.proto" = ../packages/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
+            "authority.proto" =
+              ../packages/worker/implementations/grpc/HydraWorkerRpc/NamedAuthority/authority.proto;
             "control.proto" = ../packages/worker/implementations/grpc/HydraWorkerRpc/Grpc/control.proto;
           }
         );
