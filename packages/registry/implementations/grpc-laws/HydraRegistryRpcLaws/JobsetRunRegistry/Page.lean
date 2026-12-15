@@ -173,6 +173,73 @@ theorem Exchange.retained {calls : List Invocation}
   have port : registry.page scope (cursor prior) 1 u = .ok rows v := exchange.provider got
   exact ⟨(EST.Out.ok.inj (port.symm.trans served)).1, (cuts scope).origin (kept.subset (by simp))⟩
 
+/-- The accepted port call fixes a possible append at a represented writer
+cut, even without delivery. The installed callback can still refuse to
+encode the result. Protection of that append is a separate step. -/
+theorem commit_of_accepted {calls : List Invocation} {i : Invocation} {trigger submission binding : ByteArray}
+    {before : AuthorityPromotion.State (ByteArray × Run ByteArray ByteArray)} {epoch : Nat}
+    {run : Run ByteArray ByteArray} {writer} {finish : Token}
+    (member : i ∈ calls)
+    (request : Grpc.Admitted authority i.bytes scope trigger submission binding)
+    (port : i.registry.ensure scope trigger submission binding i.start =
+      .ok (.accepted run) finish)
+    (adapter : Corresponds i.registry i.start writer ⟨⟨(scope, trigger), submission⟩, binding⟩)
+    (represented : Promotion.Represents writer scope before.writer.observation)
+    (fence : epoch = before.writer.epoch)
+    (positive : 0 < invocation (trigger, run))
+    (later : ∀ previous ∈ before.writer.observation, invocation previous < invocation (trigger, run)) :
+    run.request = submission ∧ run.binding = binding ∧
+    Promotion.Commit (Issued authority calls) scope before epoch (trigger, run) ∧
+    ∃ handler, Hydra.Transport.Grpc.Routes.lookup (Inventory.listener authority i.registry)
+      "/hydra.registry.v1.JobsetRunRegistry/Register" = some (.clientStream handler) ∧
+      handler #[i.bytes] i.start =
+        .ok (Grpc.registrationResponse authority scope trigger (.ok (.accepted run))) finish := by
+  have accepted := adapter _ _ port
+  have stored : (⟨submission, binding, run.attempt⟩ : Run ByteArray ByteArray) = run := by
+    simp [Service.perform, Authority.perform] at accepted
+    split at accepted <;> split at accepted <;> simp_all
+    subst run
+    rfl
+  have issued : Issued authority calls ⟨⟨(scope, trigger), submission⟩, binding⟩ run.attempt := by
+    refine ⟨i, member, request, ?_⟩
+    intro answer last result
+    have eq := (EST.Out.ok.inj (result.symm.trans port)).1
+    exact eq.trans (congrArg _ stored.symm)
+  refine ⟨congrArg Run.request stored.symm, congrArg Run.binding stored.symm,
+    ⟨fence, ⟨_, writer, issued, rfl, represented, accepted⟩, positive, later⟩,
+    oneRequest (Grpc.registerHandler authority i.registry), rfl, ?_⟩
+  obtain ⟨_, _, effect, response⟩ := GrpcObservation.invoked (i := i) request
+  unfold EIO.toBaseIO at effect
+  rw [port] at effect
+  cases effect
+  exact response
+
+/-- A paired Page and Register retry can use different listeners. Their
+providers must serve the protected prefix and represent the active writer
+of the same history, respectively. -/
+theorem Exchange.protected_retry {calls : List Invocation} {before epoch}
+    {trigger candidate : ByteArray} {run : Run ByteArray ByteArray}
+    (commit : Promotion.Commit (Issued authority calls) scope before epoch (trigger, run))
+    (cuts : ∀ sc, Promotion.Cut (Issued authority calls) sc)
+    (steps : Relation.ReflTransGen (Promotion.Step (Issued authority calls) scope)
+      commit.protectedState (cuts scope).active)
+    (exchange : Exchange authority scope (cursor before.writer.observation) 1 registry endpoint resolve u v s)
+    (got : (Grpc.client authority endpoint resolve).page scope (cursor before.writer.observation) 1 s =
+      .ok rows t)
+    (served : registry.page scope (cursor before.writer.observation) 1 u =
+      .ok (observe (Promotion.snapshot cuts) (.page scope (cursor before.writer.observation) 1)) v)
+    {replacement} (active : Promotion.Represents replacement scope (cuts scope).active.writer.observation)
+    {j : Invocation} {route : IO Grpc.Endpoint} {resolver : AddressResolver} {x y : Token}
+    (retry : RegisterExchange authority ⟨⟨(scope, trigger), run.request⟩, candidate⟩ j route resolver x y)
+    (adapter : Corresponds j.registry j.start replacement ⟨⟨(scope, trigger), run.request⟩, candidate⟩) :
+    rows = #[(trigger, run)] ∧
+    (Grpc.client authority route resolver).ensure scope trigger run.request candidate x =
+      .ok (.replayed run) y := by
+  have kept := Promotion.protected_replay commit cuts steps replacement active candidate
+  have seen : registry.page scope (cursor before.writer.observation) 1 u = .ok rows v := exchange.provider got
+  exact ⟨(EST.Out.ok.inj (seen.symm.trans served)).1.trans kept.2.2.1,
+    (retry.client adapter).trans (congrArg (fun p => EST.Out.ok p.1 y) kept.2.2.2.1)⟩
+
 private def history (scope a b binding : ByteArray) (apart : a ≠ b) : View :=
   let first : Entry := (a, ⟨a, binding, ⟨1, 0⟩⟩)
   let last : Entry := (b, ⟨b, b, ⟨2, 0⟩⟩)

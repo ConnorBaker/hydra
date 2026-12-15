@@ -172,6 +172,38 @@ private def checkHistory (client : RPC) (first original fresh : Receipt) : IO Un
     "tail page or zero limit returned a run"
   checkLatest client fresh
 
+-- A second database can reproduce the cursor, allocated attempt and Latest
+-- under the same authority while retaining a different binding in between.
+private def independentHistory (tool executable directory : System.FilePath)
+    (initial durable fresh : Receipt) : IO Unit := do
+  let port ← freePort
+  let config := directory / "independent.json"
+  IO.FS.writeFile config (configFor "sqlite" tool (directory / "independent.sqlite")).compress
+  let listener ← IO.Process.spawn {
+    cmd := executable.toString
+    args := #[config.toString, s!"127.0.0.1:{port}"] }
+  try
+    let client := openAt port
+    waitFor "opening an independent registry" ((·.isNone) <$> client.lookup scope trigger)
+    let .accepted first ← client.ensure scope trigger submission binding
+      | throw (IO.userError "independent registry did not start empty")
+    require (sameRun first initial) "independent history did not reproduce the first cursor"
+    let .accepted other ← client.ensure scope cutTrigger submission candidate
+      | throw (IO.userError "independent registry did not accept the alternate binding")
+    let .accepted _ ← client.ensure scope freshTrigger freshSubmission candidate
+      | throw (IO.userError "independent registry did not advance")
+    checkLatest client fresh
+    let #[(key, row)] ← client.page scope initial.attempt.invocation 1
+      | throw (IO.userError "independent registry lost the middle row")
+    let .replayed replay ← client.ensure scope cutTrigger submission candidate
+      | throw (IO.userError "independent registry did not replay its own row")
+    require (key == cutTrigger && sameRun row other && sameRun row replay &&
+      row.attempt == durable.attempt && row.request == durable.request &&
+      row.binding == candidate && row.binding != durable.binding)
+      "matching invocation and latest receipt failed to expose the different history"
+  finally
+    stop listener
+
 private def exercise (backend : String) (tool locator executable interpreter fixture directory : System.FilePath) :
     IO Unit := do
   let firstPort ← freePort
@@ -238,6 +270,7 @@ private def exercise (backend : String) (tool locator executable interpreter fix
         | throw (IO.userError "an unrelated scope shared the trigger")
       require (elsewhere.attempt != recovered.attempt) "different scopes shared the durable invocation"
       checkHistory client initial durable fresh
+      if backend == "sqlite" then independentHistory tool executable directory initial durable fresh
       let wrong := JobsetRunRegistry.Grpc.client "wrong authority".toUTF8 (pure ⟨"127.0.0.1", secondPort, 5000⟩)
       require ((← (wrong.lookup scope trigger).toBaseIO) matches .error _)
         "registry served an observation under another logical authority"
