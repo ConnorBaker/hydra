@@ -124,7 +124,7 @@ The `forecast` file adds dimensions to a second call to the same planner. Cover 
   * Requires an earlier `originMs`. Both are nonnegative Unix milliseconds. Origin alone sets no expiry.
 :::
 
-Upgrade scheduler and generator together. Omit unused fields. Explicit `null` and unknown kinds invalidate the file. For timed forecasts synchronize clocks. Before and after comparison the scheduler requires `originMs ≤ now < validUntilMs`. Failed checks, including clock errors, preserve the first plan and report `phaseAdvice` as `unavailable` when enabled. Keep reusable forecasts current and queue-specific.
+Upgrade scheduler and generator together. Omit unused fields. Explicit `null` and unknown kinds invalidate the file. For timed forecasts synchronize clocks. The scheduler samples Unix milliseconds before and after comparison and requires `originMs ≤ before ≤ after < validUntilMs`. Failed checks, including clock errors, preserve the first plan and report `phaseAdvice` as `unavailable` when enabled. Keep reusable forecasts current and queue-specific.
 
 # Forecasts from evaluation and realization phases
 

@@ -110,16 +110,10 @@ public abbrev LiveComparison :=
   Option Hydra.Completion.LedgerLineage → String → Planner →
     Planning.OfferedRefinement UInt64 UInt64 String
 
-private def applicable (g : ForecastGuard) (snapshot : Snapshot) (clock : IO Nat) : IO Bool := do
-  let now ← if g.validUntilMs.isSome then do
-      pure (← clock.toBaseIO).toOption
-    else pure none
-  return g.acceptsAt? snapshot.id now
-
 /-- Check the file against the hard parent snapshot. For an expiring
-forecast, sample UTC epoch milliseconds immediately before the comparison
-call and again after it returns. Either missing or out-of-window reading
-makes the comparison unavailable. Read the file afresh for every batch. -/
+forecast, require nondecreasing UTC milliseconds inside the validity
+interval on both sides of the comparison. Read the file afresh for
+every batch. Forecasts without expiry need no wall clock. -/
 public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (planner : Planner) :
     Planning.Refinement :=
   fun snapshot incumbent => do
@@ -130,9 +124,16 @@ public def refineForecastAt (clock : IO Nat) (path : Option System.FilePath) (pl
     | .error _ => return .unavailable
     | .ok comparison =>
       let some projected := comparison.projection | return .unavailable
-      unless ← applicable applicability snapshot clock do return .unavailable
+      let sample : IO (Option Nat) := do
+        if applicability.validUntilMs.isNone then return none
+        return (← clock.toBaseIO).toOption
+      let before ← sample
+      unless applicability.acceptsAt? snapshot.id before do return .unavailable
       let reply ← (planner projected).toBaseIO
-      unless ← applicable applicability snapshot clock do return .unavailable
+      let after ← sample
+      unless applicability.acceptsAt? snapshot.id after do return .unavailable
+      if let some start := before then
+        unless after.any (start ≤ ·) do return .unavailable
       return .compared comparison ⟨forecast, prepared⟩ (reply.toOption.bind Except.toOption)
 
 private def clockMs : IO Nat := do

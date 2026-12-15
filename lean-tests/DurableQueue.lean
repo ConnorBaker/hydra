@@ -527,6 +527,12 @@ private def forecastGuards (directory : System.FilePath) : IO Unit := do
   check tagged none none 1 true
   check timed (some 10) (some 19) 1 true
   check window (some 10) (some 19) 1 true
+  -- Identical times are valid at millisecond resolution. An observed
+  -- rollback within the same interval invalidates the comparison.
+  check window (some 19) (some 19) 1 true
+  check window (some 19) (some 10) 1 false
+  check timed (some 10) (some 10) 1 true
+  check timed (some 11) (some 10) 1 false
   check (window.setObjVal! "snapshotId" (toJson "prior")) (some 10) (some 19) 0 false
   for t in [some 9, some 20, none] do
     check window t (some 10) 0 false
