@@ -5,6 +5,10 @@ name           = "hydra-web-gateway"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-delivery"
+path = "../../packages/store/delivery"
+
+[[require]]
 name = "hydra-lib-notifications-postgres"
 path = "../../packages/notifications/implementations/postgres"
 

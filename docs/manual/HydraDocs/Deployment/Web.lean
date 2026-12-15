@@ -259,6 +259,34 @@ The example enables two independent options, both off by default. The direct wor
 
 Only a successful lookup with no record permits a live probe when history reads are enabled. If mandatory reads succeed, a missing observation table, a lock blocking the optional read or a conflicting record hides worker details while preserving the verdict. Neither the path nor the claimant establishes current availability.
 
+## Showing a received named publication
+
+After {ref "named-delivery-deployment"}[issuing and confirming a named delivery], add `namedPublication` inside the scheduled gateway's `remote` object. Bind it to the provisioned gRPC receiver on the same trusted route used for delivery. For each selected output, map its project, jobset, invocation and segmented job name to the protected sender acknowledgement file.
+
+```json
+{
+  "namedPublication": {
+    "receiver": "archive",
+    "host": "receiver.internal",
+    "port": 50075,
+    "deadlineMs": 1500,
+    "maxBytes": 1048576,
+    "acknowledgements": [
+      {
+        "project": "demo",
+        "jobset": "main",
+        "invocation": "23",
+        "job": ["packages", "x86_64-linux", "hello"],
+        "output": "out",
+        "path": "/var/lib/hydra/delivery/23-hello-out.ack.json"
+      }
+    ]
+  }
+}
+```
+
+Give the gateway read access to the acknowledgement and its protected companions. Keep their paths distinct on the filesystem. The gateway checks the original registration, selected grant and first receiver reference before asking for a fresh observation. It reads ordinary worker results first and uses the remaining observation budget for each receiver call. Missing or inconclusive delivery evidence preserves the {bpref "scheduled-worker-result"}[worker result]. Separate observations certify individual outputs.
+
 ## Comparing two evaluators locally
 %%%
 tag := "local-evaluator-comparison"
