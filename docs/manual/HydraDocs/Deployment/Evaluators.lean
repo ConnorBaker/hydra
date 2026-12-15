@@ -252,6 +252,8 @@ Stop at the initial maximum report row ID or inventory error. Failed exports lea
 
 ## Read large retained reports
 
+For {bpref "qualified-range-serving"}[qualified report chunks], keep each response paired with its exact request through retries. Two different byte limits can produce the same final fragment. Serve every offset from the same protected journal history, even when a listener changes. Matching authority labels alone do not establish continuity.
+
 Set `reportReconstructionBytes` on the evaluator and on the scheduler’s evaluator route to allow {bpref "grpc-evaluation-report-chunks"}[larger range reads]. In the gateway, set `remote.reportReconstructionBytes` for direct, scheduled and sharded evaluation reads. Each defaults to 16 MiB. All ranges share the original read deadline, which is 10 seconds for the gateway. The reader assembles a complete report in memory, so account for concurrent reads and repeated source and outcome metadata.
 
 The setting bounds one reconstructed report and separately the combined source and outcome. At the {bpref "grpc-evaluation-terminal-ranges"}[sealed end] both peers need terminal range support for oversized replies. At the {bpref "grpc-evaluation-open-source-ranges"}[open end] an oversized empty page needs source ranges on both peers. The same budget applies to the source alone. With unread reports, {bpref "grpc-evaluation-record-ranges"}[component ranges] let newer peers read metadata too large to repeat on every report chunk. SQLite hashes the record on every component request. Allow for this work within the deadline. After interruption retry the same ordinal. A new read begins at byte zero.
@@ -410,8 +412,8 @@ At finite request seal check inventories for contradictions. Each name still nee
 
 * Closure. Account for every promised occurrence, for example by invocation and ordinal over the final range. Preserve each acknowledged prefix through covered failures. A terminal can precede the sole report for `b`. Keep `b` unknown and accept the late report under its original authority. Absence requires coverage. Process exit cannot establish delivery.
 
-:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-replay") (tags := "open-obligation")
-*Open obligation.* Relate reordered, replayed and interrupted deliveries to the assigned observation’s accepted prefix. Repeats and reports lacking current invocation authority preserve the accepted view. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
+:::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-replay, managed-restart-producer") (tags := "open-obligation")
+*Open obligation.* The {bpref "managed-restart-producer"}[restart law] recovers one acknowledged line under the {bpref "qualified-range-serving"}[range serving conditions]. Relate reordered, replayed and interrupted deliveries to the assigned observation’s accepted prefix. Repeats and reports lacking current invocation authority preserve the accepted view. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
 :::
 
 :::proof "remote-discovery-refinement" (uses := "accepted-report-preservation")

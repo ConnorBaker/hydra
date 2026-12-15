@@ -17,6 +17,7 @@ import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationRpcLaws.ParallelEvaluation.Observation
 import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
+import HydraEvaluationRpcLaws.ReportRanges.Serving
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
 import HydraRegistryLaws.Protocol.EvaluationRecovery
@@ -475,8 +476,8 @@ Each SQLite query checks the exact ordinal and absence of a seal, and fingerprin
 The `EvaluatorOpenSource.lean` loopback fixture admits a legacy profile whose open page fits exactly at ordinal 9 and exceeds 4 MiB by one byte at 10. It checks the old peer's refusal and recovers the exact source after interrupting the second slice. A separate authority-qualified journal exercises both budgets, append and seal during a read. The fixture also distinguishes unknown, expired and ahead replies.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, grpc-evaluation-terminal-ranges, grpc-evaluation-record-ranges, grpc-evaluation-open-source-ranges, managed-restart-producer") (tags := "open-obligation")
-*Open obligation.* Ensure every admitted record fits the promised transport. Records beyond either peer’s configured budget and transports without the required range methods still need coverage or compatible admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Relate successful report, component, terminal and open page reconstruction to the serving handler and its storage observations.
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, grpc-evaluation-terminal-ranges, grpc-evaluation-record-ranges, grpc-evaluation-open-source-ranges, qualified-range-serving, managed-restart-producer") (tags := "open-obligation")
+*Open obligation.* Ensure every admitted record fits the promised transport. Records beyond either peer’s configured budget and transports without the required range methods still need coverage or compatible admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Establish the physical request pairing, codec and snapshot premises of {bpref "qualified-range-serving"}[qualified report delivery]. Relate component, terminal and open page reconstruction to their serving handlers and storage observations.
 :::
 
 :::definition "remote-evaluation-cursor" (parent := "journal-evaluator-implementation") (uses := "durable-evaluation-journal, remote-evaluation-page-cursor") (lean := "Hydra.Evaluator.Remote.Cursor.acceptPage, Hydra.Evaluator.Remote.Progress, Hydra.Evaluator.Remote.Progress.delivery, Hydra.Evaluator.Remote.poll, Hydra.Evaluator.Remote.backend")
@@ -537,7 +538,15 @@ Ask the checked reader for one report at an acknowledged ordinal. Suppose it ret
 The returned page contains exactly the acknowledged bytes at the requested ordinal, with the original attempt and source. The callback validates the ordinal and response fitting cannot silently remove the only report. The snapshot can be open. This result excludes range reconstruction and gives no delivery guarantee.
 :::
 
-:::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "native-evaluation-range-fallback, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Fallback.Ranged, Hydra.Evaluator.Grpc.Fallback.acknowledged")
+:::theorem "qualified-range-serving" (parent := "journal-evaluator-implementation") (uses := "native-evaluation-range-fallback, grpc-evaluation-report-chunks") (lean := "Hydra.Evaluator.Grpc.Chunk.Received, Hydra.Evaluator.Grpc.Chunk.Served, Hydra.Evaluator.Grpc.Chunk.RequestCodec, Hydra.Evaluator.Grpc.Chunk.Unique, Hydra.Evaluator.Grpc.Chunk.Paired, Hydra.Evaluator.Grpc.Chunk.received, Hydra.Evaluator.Grpc.Chunk.recorded, Hydra.Evaluator.Grpc.Chunk.associated, Hydra.Evaluator.Grpc.Chunk.delivered, Hydra.Evaluator.Grpc.Chunk.ranged")
+Fix a qualified listener, deadline, authority label, attempt and report ordinal. For every offset and successful unary response, including responses that later fail decoding, match the deframed bytes to a successful call of the registered chunk handler on the exact singleton request. Assume that this request decodes as submitted and that distinct chunks passing the respective validations cannot have the same qualified encoding in that reply.
+
+A decoded fragment then came from the supplied reader at that attempt, ordinal and offset with the full chunk limit and the metadata bound. The full report length fits both reconstruction budgets, which can differ. This derives the delivery premise for the range session. After ordinary page exhaustion and a successful pull, the registered authority label and returned echo both match the requested label. If every successful reader call serves a snapshot above the common protected cut, the pull meets the restart law’s range premise.
+
+The deployment must establish physical routing, delivery and storage continuity. In `EvaluatorReportChunks.lean`, two requests for the last byte with limits one and one MiB produce identical qualified replies. The reader observes different limits. Response bytes alone cannot identify the request.
+:::
+
+:::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "qualified-range-serving, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Fallback.Ranged, Hydra.Evaluator.Grpc.Fallback.acknowledged")
 A qualified read exhausts its ordinary page requests down to one row, then completes the range pull. For those coordinates require that every decoded success matches a return from the supplied chunk handler. Each successful handler read must supply the corresponding slice, source and marker from a serving snapshot above the writer’s protected cut. Different offsets may use different snapshots.
 
 Protect the requested ordinal itself. Protecting only earlier reports allows two continuations. With the acknowledged row covered, the checked reader recovers exactly that row and its source. The marker comes from byte zero. An open observation stays open when a later fragment sees a seal. Delivery to the actual handler and fidelity of its storage reads remain deployment obligations.

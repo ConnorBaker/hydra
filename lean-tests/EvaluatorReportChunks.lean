@@ -113,6 +113,28 @@ private def checkSplice (reader : Journal.Reader ByteArray ByteArray ByteArray) 
     let some line := String.fromUTF8? entry.report | throw (IO.userError "hybrid is not UTF-8")
     discard <| IO.ofExcept (Iets.parseLine line)
 
+-- Two distinct authorized requests both reach the final byte. The reply
+-- alone cannot identify which limit the registered callback received.
+private def checkFinalByte : IO Unit := do
+  let id ← JournalAuthority.fresh
+  let seen ← IO.mkRef (#[] : Array Nat)
+  let chunks : ReportChunks ByteArray ByteArray := fun key ordinal offset limit metadata => do
+    require (key == attempt && ordinal == 1 && offset == 1 && metadata == Grpc.PageWire.maxMetadataBytes)
+      "changed callback coordinates"
+    seen.modify (·.push limit)
+    return .chunk ⟨key, ordinal, offset, 2, source, some marker, "z".toUTF8⟩
+  let server := Grpc.registerChunks _root_.Grpc.Server.empty chunks (some id) 2
+  let some ⟨_, _, .clientStream invoke⟩ := server.methods.back?
+    | throw (IO.userError "missing qualified chunk method")
+  let request := fun (limit : Nat) => hydra_evaluator_v1.AuthorityChunkRequest.encode ⟨id.val,
+    hydra_evaluator_v1.ReportChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+      "1", "1", limit.toUInt32⟩⟩
+  let (one, a) ← invoke #[request 1]
+  let (full, b) ← invoke #[request Grpc.maxChunkBytes]
+  require (request 1 != request Grpc.maxChunkBytes && a.code == .ok && b.code == .ok &&
+    !one.isEmpty && one == full && (← seen.get) == #[1, Grpc.maxChunkBytes])
+    "expected identical final bytes from two distinct chunk limits"
+
 -- A qualified suffix can retry one unavailable read while its checked
 -- prefix is still in the range session. A returned failure discards it.
 private def checkRetry : IO Unit := do
@@ -764,6 +786,7 @@ def main (args : List String) : IO Unit := do
   checkSQLite sqlite ⟨database⟩
   checkFork sqlite
   checkProgress
+  checkFinalByte
   checkRetry
   checkObservations
   checkShard

@@ -633,6 +633,8 @@ Linux `WorkerStartup.py` checks configuration before listening. A single daemon 
 
 ## Test a cold store and shared prerequisites
 
+The managed preflight probe calls the launch check in a private rooted store without taking a grant. With the signed HTTP fixture, an empty store and a second check on the fully populated store each fetch three archive bodies, one per URL. The driver compares completed body sizes with the advertised file sizes and verifies all three local paths. Withhold one remote input archive and require a matching HTTP 404 and a failed check despite the complete local inventory. These counts describe this fixture. They do not bound concurrent checks or transport retries.
+
 `WorkerLocality.py` bypasses browser and evaluation using registered intent, two direct named loopback workers with `trustDirectSuccess`, signed origin and private stores.
 
 :::table +header

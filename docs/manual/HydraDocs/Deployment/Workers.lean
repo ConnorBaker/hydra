@@ -131,6 +131,10 @@ The worker hard-links `ledger.json` on first binding. For SQLite it records name
 
 For on-demand staging add `"derivationCache":"https://cache.example.org"` to the launch scope. Accept `https://`, `http://` or `file://` without query or fragment. Keep both selectors `local` and `storeDir` at `/nix/store`. Trust the signer in worker Nix. Use the {ref "producer-cache-deployment"}[evaluator publisher] or a signed `nix copy --derivation` of the complete closure.
 
+For managed HTTP and HTTPS transfers, give the worker a private writable temporary directory with room for the uncompressed derivation closure per concurrent check. Nix copies the whole closure into a fresh file cache there, including paths the worker already has. Hydra verifies that copy, checks the source advertisement again and stages locally from the temporary cache. Missing remote archives still block preparation on a warm worker. Ordinary exits remove the temporary cache. A killed process can leave files behind.
+
+Use an absolute temporary path containing letters, digits or `/._-`. Other path spellings use the same full source verification as a `file://` cache and can fetch remote archives again during copy.
+
 Before claiming, the worker observes the cached derivation, copies its closure, compares both stores’ metadata to that observation and checks local graph, output and system. Establish the cache’s correspondence to the evaluator independently and preserve inputs through execution.
 
 ## Connect the worker ledger and recover held work

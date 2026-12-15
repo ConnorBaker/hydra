@@ -140,7 +140,13 @@ os.execv({nix!r}, [{nix!r}, *args])
     Cache = runpy.run_path(server_script)["Cache"]
     snapshot = runpy.run_path(cache_script, init_globals={"json": json})["cache_snapshot"]
 
-    def read_cache(server):
+    def open_cache(stack):
+        server = stack.enter_context(Cache(("127.0.0.1", 0), cache, StringIO()))
+        threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
+        stack.callback(server.shutdown)
+        return server
+
+    def completed_requests(server):
         def read():
             with server.lock:
                 rows = snapshot(server.log.getvalue())
@@ -148,9 +154,48 @@ os.execv({nix!r}, [{nix!r}, *args])
             return None if rows is None else (rows,)
 
         rows, = native["wait_for"](read, "pending cache requests")
+        return rows
+
+    def read_cache(server):
+        rows = completed_requests(server)
         for row in rows:
             assert row["method"] in ("GET", "HEAD") and row["status"] == 200, row
         return rows
+
+    # Probe the managed preparation gate directly. No grant or build is involved.
+    with ExitStack() as stack:
+        server = open_cache(stack)
+        target = f"local?root={work / 'managed'}"
+        url = f"http://127.0.0.1:{server.server_port}"
+        command = [lean, "-DwarningAsError=true", "--run", probe, "--stage",
+                   nix, nix_store, system, url, target, drv, output]
+        env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+                   XDG_CACHE_HOME=str(work / "managed-cache"))
+        assert not inventory(nix, target)
+        expected = sorted(archives.values())
+        for _ in range(2):  # Empty store, then a completely warm store.
+            previous = read_cache(server)
+            subprocess.run(command, env=env, timeout=30, check=True)
+            received = read_cache(server)[len(previous):]
+            bodies = sorted((r["url"], r["bytes"]) for r in received
+                            if r["method"] == "GET" and r["url"].startswith("nar/"))
+            assert bodies == expected, bodies
+            assert inventory(nix, target) == inputs
+            tool(nix_store, "--store", target, "--verify-path", "--", *inputs)
+        # A missing body for an already registered dependency must block launch.
+        missing = archives[payload][0]
+        source = cache / missing
+        withheld = work / "withheld"
+        source.rename(withheld)
+        try:
+            failed = subprocess.run(command, env=env, timeout=30, capture_output=True)
+            assert failed.returncode != 0, failed
+            rows = completed_requests(server)
+            assert any(row["url"] == missing and row["method"] == "GET" and
+                       row["status"] == 404 for row in rows), rows
+            assert inventory(nix, target) == inputs
+        finally:
+            withheld.rename(source)
 
     def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
         http = name.startswith("http-")
@@ -244,9 +289,7 @@ os.execv({nix!r}, [{nix!r}, *args])
             capacity = {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
                         "resourceLimits": limits, "pool": "build", "durableLaunches": True, "claimant": route["claimant"]}
             if http:
-                server = stack.enter_context(Cache(("127.0.0.1", 0), cache, StringIO()))
-                threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
-                stack.callback(server.shutdown)
+                server = open_cache(stack)
                 servers.append(server)
                 scope, = policy["launchScopes"]
                 launch = dict(scope, derivationCache=f"http://127.0.0.1:{server.server_port}")

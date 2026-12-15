@@ -927,6 +927,14 @@ These observations can occur at different times. The proof constructs the Lean J
 
 `JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.
 
+:::theorem "native-opened-publication" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, jobset-history-http-body, jobset-gateway-endpoint, native-trigger-retained-read") (lean := "Hydra.Web.Jobsets.NativeAttribution.opened_routes, Hydra.Web.Jobsets.NativeAttribution.opened_publication")
+Open one gateway with `openRemoteService`. Its trigger and historical reader use the same durable service, including when a separate controller handles reconciliation. Start the trigger handler in the state returned by opening. Suppose it produces a durable 202 for a decoded token. Run any successful intervening IO action and pass its final state to the historical GET callback. Match the decoded route to the project, jobset and returned invocation. A 200 response then carries the UTF-8 JSON bytes of a checked answer to that exact gateway command. The command and answer form a complete session exchange.
+
+For a build advertising publication and a path, require the direct dynamic worker route, no separate reserved publication and a page serving the protected registration in the same scope. The original receipt supplies the requested epoch and selections. The receiving capture checks the root from the result at that build’s position in the attempt-filtered inventory. Identifying the key with a prior registration still requires inventory reflection and the same attempt, segmented name and output.
+
+Another gateway can display the same run number and build rows under a different epoch. Those rows cannot answer the original request. Applying this result to the polling server requires matching its opening and callbacks to this sequence. Network delivery, browser rendering and retention after the check remain open.
+:::
+
 :::theorem "native-historical-reuse-policy" (parent := "jobset-web-implementation") (uses := "native-http-historical-publication, native-advertised-artifact, request-evidence-guard") (lean := "Hydra.Web.Jobsets.NativeAttribution.Reuse.policy, Hydra.Web.Jobsets.NativeAttribution.Reuse.necessary, Hydra.Web.Jobsets.NativeAttribution.Reuse.historical_proposal")
 Take a historical build position with both publication information and an advertised output. Require the observed inventory to reflect a registration for the original attempt, job name and output. Assume the dynamic route’s encoded launch descriptors decode to the same offers.
 

@@ -125,6 +125,31 @@ public def endpoints (route : Scope) (cache : Store.Nix.Client) (handle : Dispat
   (⟨cache, ⟨s!"{route.profile}/cache", occurrence, route.storeDir⟩⟩,
    ⟨route.origin, ⟨s!"{route.profile}/local", occurrence, route.storeDir⟩⟩)
 
+-- Check the bytes in a fresh store before the worker can reuse local paths.
+-- Recheck the original source advertisement after the remote transfer.
+private def stageThrough {route : Scope} {expected : LaunchDescriptor.Expected}
+    (nix : System.FilePath) (source staging target : Store.DerivationReplica.Endpoint)
+    (launch : Launch route expected) : IO Unit := do
+  let copied ← Store.DerivationReplica.stageAdvertised nix source staging launch.request
+  let roots := #[copied.root]
+  Store.PublicationEvidence.checkAdvertisement nix source.client source.scope roots copied.advertised
+  staging.client.copyDerivationTo nix target.client copied.root.path
+  discard <| Store.PublicationEvidence.capture nix target.client target.scope roots (some copied.advertised)
+
+private def prepareManaged {route : Scope} {expected : LaunchDescriptor.Expected}
+    (nix : System.FilePath) (source target : Store.DerivationReplica.Endpoint)
+    (launch : Launch route expected) : IO Unit := do
+  let url := source.client.store
+  let original := discard <| Store.DerivationReplica.observeAndStage nix source target launch.request
+  unless url.startsWith "https://" || url.startsWith "http://" do return ← original
+  IO.FS.withTempDir fun dir => do
+    -- Only build a file URI when the path needs no escaping.
+    unless dir.isAbsolute && dir.toString.toList.all (fun c => c.isAlphanum || "/._-".contains c) do
+      return ← original
+    let client := { source.client with store := s!"file://{dir}?compression=none" }
+    let scope := { target.scope with destination := s!"{route.profile}/staging" }
+    stageThrough nix source ⟨client, scope⟩ target launch
+
 /-- The operator binds the cache to the publisher. Concurrent checks can
 repeat the transfer. A fresh claim still guards launch. -/
 public def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
@@ -134,7 +159,7 @@ public def prepareLaunch (scope : ProvisionedScope) (descriptor : String)
   | .none => pure ()
   | .managed cache =>
     let (source, target) := endpoints scope.launch cache handle
-    discard <| Store.DerivationReplica.observeAndStage nix source target launch.request
+    prepareManaged nix source target launch
   | .direct cache =>
     let (source, target) := endpoints scope.launch cache handle
     discard <| Store.DerivationReplica.stageAdvertised nix source target launch.request
