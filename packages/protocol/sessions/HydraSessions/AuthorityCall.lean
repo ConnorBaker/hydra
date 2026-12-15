@@ -3,6 +3,8 @@ module
 public import Cslib.Languages.Mech.Choreography.Basic
 public import Cslib.Languages.StatefulProcesses.Network
 public import Mathlib.Logic.Relation
+import Cslib.Foundations.Semantics.LTS.MapHom
+import Cslib.Foundations.Semantics.LTS.Simulation
 import HydraSessions.EndpointSteps
 
 /-!
@@ -132,15 +134,18 @@ a legal local session of the caller, including cuts and exact retries. -/
 public theorem trace_projection {before after : World perform request} {events}
     (trace : (network perform request advance).MTr before events after) :
     (caller request (Supports perform request)).MTr before.2.phase (events.filterMap id) after.2.phase := by
-  induction trace with
-  | refl => exact .refl
-  | stepL first _ ih =>
-    cases first with
-    | send => exact .stepL ⟨.request, rfl⟩ ih
-    | retry => exact .stepL ⟨.retry, rfl⟩ ih
-    | cutBefore | cutAfter => exact .stepL ⟨.transportCut, rfl⟩ ih
-    | apply | disconnected => exact ih
-    | deliver _ reply supported => exact .stepL ⟨.response reply supported, rfl⟩ ih
+  have sim : (network perform request advance).IsSimulationMap
+      ((caller request (Supports perform request)).mapHom Language.Hom.reduceOption)
+      (fun w => w.2.phase) := by
+    intro _ _ _ step
+    rw [LTS.mapHom_tr]
+    cases step with
+    | send => exact .stepL ⟨.request, rfl⟩ .refl
+    | retry => exact .stepL ⟨.retry, rfl⟩ .refl
+    | cutBefore | cutAfter => exact .stepL ⟨.transportCut, rfl⟩ .refl
+    | apply | disconnected => exact .refl
+    | deliver _ reply supported => exact .stepL ⟨.response reply supported, rfl⟩ .refl
+  exact LTS.mapHom_mTr.mp (sim.sim_trace trace)
 
 -- A bare support witness can come from an unrelated state. Trace
 -- reachability also tracks the state at which the response was computed.
