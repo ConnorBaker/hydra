@@ -218,7 +218,7 @@ For the evaluator, use `hydra_directory show evaluation 7 east > evaluator.json`
 
 ## Show the winning worker’s output
 
-After success the {bpref "scheduled-report-path"}[gateway] shows `reportedPath` only for one matching evaluator entry with an absolute path. Floating outputs can show only the derivation. By default `outputPath` and `publication` stay empty.
+After success the {bpref "scheduled-report-path"}[gateway] shows `reportedPath` only for a unique matching evaluator entry whose path begins with `/`. Floating outputs can show only the derivation. By default `outputPath` and `publication` stay empty.
 
 For {bpref "scheduled-worker-result"}[worker observations], copy `realizationWorkers` into `remote.namedQueue.resultWorkers` alongside evaluator placement.
 

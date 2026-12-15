@@ -714,7 +714,7 @@ Given compatible profile, binding and token and authentic positive lookups, the 
 ### Which output path can the gateway display?
 
 :::theorem "scheduled-report-path" (parent := "jobset-web-implementation") (uses := "web-named-queue") (lean := "Hydra.Jobset.Build.scheduled, Hydra.Jobset.Build.scheduled_path")
-`reportedPath` contains a string exactly on success with one matching output entry giving that absolute path. A floating entry stays unresolved here after a build. The report leaves `outputPath` and `publication` empty.
+`reportedPath` preserves the evaluator’s literal exactly when the decision succeeds and the sole matching output entry gives a string beginning with `/`. This lexical test uses no host path conventions, normalization or store lookup. A floating entry stays unresolved here after a build. The report leaves `outputPath` and `publication` empty.
 
 Callers must correlate decision and entries to invocation and selection. Paths alone establish neither bytes, presence nor destination.
 :::

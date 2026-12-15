@@ -100,23 +100,24 @@ public structure Build where
   timing : Option Timing := none
   deriving ToJson
 
-/-- Combine a scheduled decision with its selected report. A floating output
-remains unresolved. The report alone supplies neither realization evidence nor
-a current publication observation. -/
+/-- Combine a scheduled decision with its selected Nix report. A literal
+beginning with a slash is shown verbatim without a store lookup. A floating
+output remains unresolved. The report alone supplies neither realization
+evidence nor a current publication observation. -/
 public def Build.scheduled (selection : Selection) (status : Status) (derivationPath : String)
     (outputs : Array (String × Option String)) (message : Option String) : Build :=
   let reportedPath := match status, (outputs.filter (·.1 == selection.output)).toList.map Prod.snd with
-    | .succeeded, [some path] => if (System.FilePath.mk path).isAbsolute then some path else none
+    | .succeeded, [some path] => if path.front = '/' then some path else none
     | _, _ => none
   { selection, status, derivationPath, message, reportedPath }
 
-/-- Exactly one matching absolute literal can be shown after success. Its provenance
-stays separate from the observed result and publication fields. -/
+/-- Show a literal beginning with a slash only on success with one matching
+entry. Its provenance stays separate from the observed result and publication fields. -/
 public theorem Build.scheduled_path (selection status drv outputs message) (path : String) :
     let build := scheduled selection status drv outputs message
     (build.reportedPath = some path ↔ status = .succeeded ∧
       (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = [some path] ∧
-      (System.FilePath.mk path).isAbsolute) ∧
+      path.front = '/') ∧
     build.outputPath = none ∧ build.publication = none := by
   simp only [scheduled, and_true]
   generalize (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = paths
