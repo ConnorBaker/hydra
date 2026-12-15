@@ -115,13 +115,20 @@ def trial(label, directory, route, previous=None):
     state = root / "pins.sender"
     saved = state.read_bytes()
     first = json.loads(saved)
+    entry = root / "pins.entry"
+    pinned = entry.read_bytes()
+    assert json.loads(pinned) == {"issued": issued, "winner": json.loads((root / "pins.winner").read_bytes()),
+                                  "first": first["report"]}
+    deliver("current")
     assert first["order"] == order and first["report"]["reference"] == fresh["reference"]
     if previous is not None:
+        deliver("stale", root / "http-entry")
         deliver("handoff", root / "http-sender", failure="uncaught exception: changed receiving reference")
     link, = pins.glob("*.root-0")
     link.rename(root / "detached")
     try:
         run(store, "--store", target, "--check-validity", path, dep)
+        deliver("stale")
         deliver("restart", failure="uncaught exception: destination retention is not active")
         deliver("wire", failure="uncaught exception: unconfirmed observation")
         deliver("handoff", failure="uncaught exception: destination retention is not active")
@@ -177,14 +184,18 @@ def trial(label, directory, route, previous=None):
         for location in (origin, root / "worker", cache, local):
             location.rename(root / (location.name + "-offline"))
         run(store, "--store", target, "--gc")
+        deliver("current")
         resumed = json.loads(deliver("restart"))
         assert resumed["reference"] == fresh["reference"] and resumed["closure"] == closure
         assert resumed["roots"] == claim["roots"] and state.read_bytes() == saved
     check("release")
+    deliver("stale")
+    assert entry.read_bytes() == pinned
     check("observe", failure="uncaught exception: destination retention is not active")
     run(store, "--store", target, "--gc")
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # Save the entire retired trial and recreate a cold store at the same configured paths.
+    entry.rename(root / (label + "-entry"))
     state.rename(root / (label + "-sender"))
     pins.rename(root / (label + "-pins"))
     (root / "target").rename(root / (label + "-store"))

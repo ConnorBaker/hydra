@@ -14,6 +14,7 @@ import HydraDeliveryLaws.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
+import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraDelivery.NamedDelivery.SQLite.Registration
 import HydraQueueSQLite.DurableQueue.Selection
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -514,6 +515,20 @@ Success ties the saved report, returned report and live receiving handle to one 
 
 This composition requires access to both registries. The caller protects the issuance and sender files, authenticates the worker observation, preserves independent registry and store identities, and obtains release consent from other holders. The guard covers the local handoff. It gives no guarantee of later use or eventual collection.
 :::
+
+:::definition "named-publication-reader" (parent := "retained-publication-implementation") (uses := "named-delivery-issuance, named-delivery-confirmation, scheduled-worker-result") (lean := "Hydra.Controller.NamedDelivery.Publication.Query, Hydra.Controller.NamedDelivery.Publication.Answer, Hydra.Controller.NamedDelivery.Publication.Reader, Hydra.Controller.NamedDelivery.Publication.Entry, Hydra.Controller.NamedDelivery.Publication.handle, Hydra.Controller.NamedDelivery.Publication.bindEntry, Hydra.Controller.NamedDelivery.Publication.observe, Hydra.Controller.NamedDelivery.Publication.reader, Hydra.Controller.NamedDelivery.Publication.fromFile")
+A caller can ask about one scheduled output at a chosen receiver. Supply the authenticated registration, attempt, segmented name, citation, evaluator evidence and full winning dispatch independently. The {bpref "scheduled-worker-result"}[scheduled worker view] still carries no receiving publication, even when it shows a worker path.
+
+The file adapter supports the issuer’s attempt zero. Preserve one immutable association per occurrence and receiver with the {bpref "named-delivery-issuance"}[issuance record], the winner observed at issuance and the first confirmed receiver report. Protect that history against aliases, forks and rollback. The adapter checks the association, reassembles the order and asks only to observe the original receiving reference. Provision the peer and store independently. A callback can echo an old report under a fresh challenge. Opening the receiver or observing a held root can persist local markers.
+:::
+
+:::theorem "named-publication-read" (parent := "retained-publication-implementation") (uses := "named-publication-reader, issued-delivery-report, named-receiver-observe, managed-retained-read") (lean := "Hydra.Controller.NamedDelivery.Publication.bindEntry_iff, Hydra.Controller.NamedDelivery.Publication.lookup_error, Hydra.Controller.NamedDelivery.Publication.missing, Hydra.Controller.NamedDelivery.Publication.conflict, Hydra.Controller.NamedDelivery.Publication.observed_iff, Hydra.Controller.NamedDelivery.Publication.unavailable, Hydra.Controller.NamedDelivery.Publication.refused, Hydra.Controller.NamedDelivery.Publication.observed_read, Hydra.Controller.NamedDelivery.Publication.no_observation")
+Missing and conflicting associations stop before the call. A failed lookup or observation yields an unavailable answer. An explicit refusal remains distinct. Binding compares citation, evidence and order using their executable equality tests.
+
+Given a matching protected entry and the actual {bpref "named-receiver-observe"}[callback opened for that order], a positive answer requires a successful local observation at the first reference. Its {bpref "managed-retained-read"}[verified read] has the winning root alone and agrees with the worker’s decoded table at every address. Another live handle cannot replace a missing read of that pin. Physical identity, acceptance and continued protection remain external. Separate answers do not establish joint availability.
+:::
+
+`DeliveryRoutes.lean` supplies a synthetic registration and grant, records the worker observation at issuance and saves the first confirmation for each receiving history. The two signed cache routes use real Nix stores. A fresh process checks the protected file after source loss. A changed assignment or segmented name fails before the call. A detached root, release or reuse of the directory by the other receiver with identical content withholds publication.
 
 :::definition "named-delivery-reconciliation" (parent := "retained-publication-implementation") (uses := "named-delivery-command") (lean := "Hydra.Controller.NamedDelivery.Command.Entry, Hydra.Controller.NamedDelivery.Command.Inventory, Hydra.Controller.NamedDelivery.Command.Summary, Hydra.Controller.NamedDelivery.Command.reconcile")
 `hydra-worker --reconcile-named INVENTORY.json` visits each listed sender state once. Protect the inventory, sender configurations and ACK files against substitution and filesystem aliases. The ACK already contains the authorized order. A missing ACK cannot start delivery.
