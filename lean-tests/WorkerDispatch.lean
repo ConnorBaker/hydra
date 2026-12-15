@@ -1,3 +1,4 @@
+import Grpc.Health
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorkerServer.Grpc
@@ -417,6 +418,83 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
   if managed then IO.println "Stale managed workers recovered one confirmed settlement without relaunching"
   else IO.println "Overlapping worker caches reported active and pending under one consumed grant"
 
+-- Seed a checked historical receipt without relying on a live Nix store.
+-- Withhold a decoded historical reply above the transport. A second
+-- worker with an empty cache must read the receipt on a new connection.
+open Hydra.Agent Lean in
+private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
+  let store ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
+  let some pin := store.lineage | throw (IO.userError "missing evidenced ledger pin")
+  ReservationScope.prepareSQLite sqlite database .evidenced pin
+  discard <| SQLiteHistory.query sqlite database
+    "INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, randomblob(32));"
+  let authority : Hydra.Agent.Grpc.RouteAuthority :=
+    ⟨ReservationScope.observeSQLite sqlite database .evidenced, proposal.request.claimant⟩
+  let (_, some scope) ← authority.read | throw (IO.userError "missing evidenced activation")
+  let descriptor ← IO.ofExcept (LaunchDescriptor.encode ⟨"demo", evidence.derivationPath,
+    evidence.outputName, some evidence.outputPath, some "/nix/store", some "local", some "local"⟩)
+  let job := { proposal with request := { proposal.request with descriptor } }
+  store.reserve job.key
+  let .grant (.recorded (.granted 0)) ← store.grant job.key job.operation job.request
+    | throw (IO.userError "missing evidenced grant")
+  let .granted grant ← recover store job | throw (IO.userError "could not recover evidenced grant")
+  let h := grant.handle
+  let binding := Json.mkObj [("request", toJson h.key.request), ("generation", toJson h.key.generation),
+    ("operation", toJson h.dispatch.operation), ("claimant", toJson h.dispatch.claimant),
+    ("assignment", toJson h.dispatch.assignment), ("descriptor", toJson descriptor)]
+  let result : NativeResult.Result := ⟨evidence.derivationPath, evidence.outputName, "local",
+    "/nix/store", evidence.outputPath, "sha256-fixture", 1⟩
+  let bytes := (Json.mkObj [("version", toJson 1), ("binding", binding),
+    ("result", toJson result)]).compress.toUTF8
+  let some receipt := NativeResult.read h bytes | throw (IO.userError "invalid fixture receipt")
+  let .committed ← store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
+    | throw (IO.userError "missing first commit")
+  let seen ← IO.mkRef (#[] : Array (Key × Evidenced.Observation ByteArray))
+  let expected : Key × Evidenced.Observation ByteArray := (h.key, .terminal (.succeeded bytes))
+  for lost in [true, false] do
+    let reopened ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
+    let worker ← openWorker reopened (fun _ => throw (IO.userError "unexpected launch")) (fun _ => pure false)
+    let server := Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+      worker (fun key => do
+        let value ← reopened.read key
+        seen.modify (·.push (key, value))
+        return value) "/unused"
+      (· == descriptor) (some authority)
+    withServer server fun port => withChannel port fun channel => do
+      let client := Client.viaGrpc channel.call scope
+      let .ok (.observation none) ← client.send h .observe
+        | throw (IO.userError "test needs an empty cache")
+      let cmd : Hydra.Agent.Control.Command := .complete evidence
+      if lost then
+        let observed ← IO.mkRef (none : Option Reply)
+        let counted : Client := ⟨fun handle command => do
+          let reply ← client.send handle command
+          observed.set reply.toOption
+          return reply⟩
+        let interrupted := cutAfter counted cmd (· == .completion (.decided .alreadyCommitted))
+        let .error (.unobserved _) ← interrupted.send h cmd
+          | throw (IO.userError "unexpected first completion response")
+        require ((← observed.get) == some (.completion (.decided .alreadyCommitted)) &&
+          (← seen.get) == #[expected]) "missing historical answer before the cut"
+      else
+        let foreign := Client.viaGrpc channel.call (if scope.front == 'a' then
+          String.ofList (List.replicate 64 'b') else String.ofList (List.replicate 64 'a'))
+        let .error .scopeRejected ← foreign.send h cmd | throw (IO.userError "foreign activation accepted")
+        let wrong := { h with dispatch := { h.dispatch with claimant := h.dispatch.claimant + 1 } }
+        let .error .scopeRejected ← client.send wrong cmd | throw (IO.userError "foreign claimant accepted")
+        require ((← seen.get) == #[expected]) "denied command reached historical lookup"
+        let stale := { h with dispatch := { h.dispatch with assignment := h.dispatch.assignment + 1 } }
+        let .ok (.completion .unknown) ← client.send stale cmd
+          | throw (IO.userError "another assignment recovered the result")
+        let .ok (.completion (.decided .conflict)) ← client.send h
+            (.complete { evidence with outputPath := "/nix/store/other" })
+          | throw (IO.userError "changed echo recovered the result")
+        let .ok (.completion (.decided .alreadyCommitted)) ← client.send h cmd
+          | throw (IO.userError "missing retry on the replacement worker")
+        require ((← seen.get) == Array.replicate 4 expected) "unexpected historical reads"
+  require ((← store.read h.key) == .terminal (.succeeded bytes) &&
+    (← store.held) == #[(h.key, h.dispatch.assignment)]) "replay changed the record or settled the hold"
+
 -- Lose a settlement reply after the server returned or interrupt the
 -- release callback just after SQLite committed. Only the latter leaves
 -- the cache without a settled tombstone.
@@ -468,6 +546,7 @@ private def settlementCut (sqlite database : System.FilePath) (interrupt : Bool)
 
 def main : List String → IO Unit
   | [sqlite, database] => do
+    replayCompletion sqlite (database ++ ".worker-replay")
     exercise sqlite database
     settlementCut sqlite (database ++ ".worker-lost") false
     settlementCut sqlite (database ++ ".worker-interrupted") true

@@ -2,6 +2,7 @@ import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
 import HydraWorkerRpcLaws.Grpc.Activities.Exchange
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -687,6 +688,18 @@ For one claimant, assignment one can supersede zero and commit arbitrary bytes n
 
 Attribution requires every writer to bind evidence to its own grant. Historical replay can survive collection.
 
+:::theorem "worker-control-replay" (parent := "worker-control-implementation") (uses := "worker-reply-session, worker-refusal-attribution, worker-control-decode-rejection, worker-native-completion, worker-completion-history") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Listener, Hydra.Controller.WorkerDispatch.Client.Completion.Listener.run, Hydra.Controller.WorkerDispatch.Client.Completion.Permitted, Hydra.Controller.WorkerDispatch.Client.Completion.invoked, Hydra.Controller.WorkerDispatch.Client.Completion.Emitted, Hydra.Controller.WorkerDispatch.Client.Completion.Faithful, Hydra.Controller.WorkerDispatch.Client.Completion.Emitted.source, Hydra.Controller.WorkerDispatch.Client.Completion.Paired, Hydra.Controller.WorkerDispatch.Client.Completion.Paired.emitted, Hydra.Controller.WorkerDispatch.Client.Completion.Committed, Hydra.Controller.WorkerDispatch.Client.Completion.BeforeRetry, Hydra.Controller.WorkerDispatch.Client.Completion.Published, Hydra.Controller.WorkerDispatch.Client.Completion.Emitted.published, Hydra.Controller.WorkerDispatch.Client.Completion.historical")
+Look up Control on an evidenced worker with health and optional footprint probes. Supply faithful decoding for the exact Complete request and generated replies. A successful handler response under a nonempty scope identifies the route read, pinned history, activation, claimant, accepted descriptor and interpreter call.
+
+Suppose the first handler emitted a response checked as `committed`, even if the controller never received it. Place that invocation’s guard at a ledger state with the full dispatch pending. Include the successful resolution and its legal suffix through the retry’s initial decision read. The starting ledger and its correspondence to that guard are premises.
+
+Pair a positive typed retry with its actual handler on the same dispatch, evidence, activation and history pin. The worker cache may have changed. The answer must be `alreadyCommitted` from a historical read of the first captured receipt’s exact bytes. This uses the order of the read after the first commit. A shared future state would still allow a proposal that raced with the first commit.
+
+The transport must attribute the response to this attempt. The result gives no launch, quiescence or settlement guarantee.
+:::
+
+In `lean-tests/WorkerDispatch.lean`, a direct SQLite commit seeds a checked receipt. The test withholds the first decoded `alreadyCommitted` answer above the transport. A new connection to a replacement worker with an empty cache recovers the same receipt. A foreign scope or claimant fails before lookup. Another assignment gets `unknown` and a changed output gets `conflict`. The test checks every historical read byte for byte and verifies the hold remains charged. Changing only the stored NAR identity could leave the echoed output and status unchanged.
+
 ## Retiring an assignment and checking controller calls
 
 :::theorem "worker-retirement-observation" (parent := "worker-control-implementation") (uses := "worker-pending-retirement, managed-worker-recovery") (lean := "Hydra.Agent.ExecutionAuthority.Worker.DeferredRevoke, Hydra.Agent.ExecutionAuthority.Worker.revoke_pending, Hydra.Agent.ExecutionAuthority.Worker.PendingConfirmation, Hydra.Agent.ExecutionAuthority.Worker.QuietRead, Hydra.Agent.ExecutionAuthority.Worker.RetirementRoute, Hydra.Agent.ExecutionAuthority.Worker.confirm_pending_quiescent")
@@ -727,12 +740,12 @@ Pair the last send with its evidenced interpreter invocation. A paired `settled`
 
 In `lean-tests/WorkerDispatch.lean`, lose the positive settlement reply after SQLite releases the hold. Returning that same reply on retry passes the client check without another Settle invocation. A genuine retry reads the cached negative receipt. Interrupt the release callback just after SQLite commits instead and the retry calls release again, receiving false.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-retirement-calls, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-control-replay, worker-retirement-calls, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
 :::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution, supervised-confirmation-trace, worker-reattached-settlement")
-*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
+*Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. For {bpref "worker-control-replay"}[completion retries], establish delivery and the order of decision reads relative to earlier commits. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
 For a {bpref "supervised-confirmation-trace"}[paired confirmation], distinguish a fresh join from a retained receipt or cached phase. On {bpref "worker-reattached-settlement"}[reattachment], trace retained evidence to the earlier write and justify physical coverage through the independent settlement effect.
 
