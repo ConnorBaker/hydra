@@ -684,7 +684,7 @@ Authenticate the proposal, associate calls with occurrences, preserve comparison
 For a pending generation, return the current grant and descriptor only while the current assignment is held. Establish this equivalence under concurrency and covered failures.
 :::
 
-:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, recovered-dispatch-interval, recovered-worker-report")
+:::proof "assignment-grant-recovery" (uses := "grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, interrupted-grant-handoff, recovered-dispatch-interval, named-start-grant-interval, recovered-worker-report")
 *Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Relate separate reads to the {bpref "recovered-dispatch-interval"}[same grant interval]. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
 :::
 

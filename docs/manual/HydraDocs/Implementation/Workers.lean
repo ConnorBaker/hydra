@@ -103,6 +103,7 @@ import HydraElasticity.WarmPool.SQLite.Inspection
 import HydraElasticity.WarmPool.Verified
 import HydraWorker.WorkerDispatch
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import HydraQueueLaws.WorkerDispatch.GrantStart
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
 import HydraQueueLaws.WorkerDispatch.Retirement
 import HydraWorkerLaws.WorkerDispatch.Interval
@@ -417,6 +418,22 @@ The winner must be the recovered dispatch. The execution history holds the assig
 :::
 
 The {bpref "assignment-grant-recovery"}[deployment obligation] includes justifying these observations across replacement. Workers still check launch permission at use.
+
+:::theorem "interrupted-grant-handoff" (parent := "queue-admission-implementation") (uses := "prepared-grant-recovery, authority-handoff-history, worker-dispatch-observation") (lean := "Hydra.Controller.WorkerDispatch.retry_then_recover, Hydra.Controller.WorkerDispatch.replay_after_takeover")
+Suppose a prepared submission returns an error after a confirmed reserve. Associate those calls with an order that protects the unanswered comparison under a fresh operation. Interpret a successful retry through the original wrapper and a subsequent receipt lookup at ordered, authorized snapshots. The lookup may use another store after handoff.
+
+The retry recovers the first recorded comparison without changing grant state. The separate lookup reports its recorded rejection or rebuilds the full dispatch that was pending just after the grant. Interruption alone cannot distinguish commitment from failure before comparison.
+
+In the counterexample, the promoted journal includes a replacement from the same claimant for the same work. Lookup and replay still return assignment zero. Assignment one is pending and the old resolution is stale.
+:::
+
+:::theorem "named-start-grant-interval" (parent := "queue-admission-implementation") (uses := "interrupted-grant-handoff, recovered-dispatch-interval, named-instance-claim, named-authority-served-claim, execution-settlement-history") (lean := "Hydra.Controller.WorkerDispatch.start_interval")
+Take the issued dispatch and its protected lookup from {bpref "interrupted-grant-handoff"}[grant recovery]. Pair a direct worker’s fresh Start with the exact named claim handler. Require an admitted writer after the lookup and a legal execution history aligned with the journal at issue and claim. At acquisition the key must still have that pending assignment number and its charge.
+
+The dispatch, including operation and descriptor, was current at every journal prefix from issue through acquisition. The charge was present at every intermediate execution state. A superseded or completed dispatch at lookup therefore excludes a fresh Start under these conditions. A claim acquired earlier can still have a delayed reply.
+
+The adapter must authenticate and correlate the calls, justify the common histories and enforce the atomic claim checks. Physical execution and retirement require separate evidence.
+:::
 
 :::theorem "recovered-worker-report" (parent := "queue-admission-implementation") (uses := "worker-dispatch-observation, grant-receipt-replay, worker-report-authority-cut") (lean := "Hydra.Completion.GrantRecovery.State.issued_of_record, Hydra.Controller.WorkerDispatch.recovered_issue, Hydra.Controller.WorkerDispatch.recovered_report, Hydra.Controller.WorkerDispatch.same_guard_different_dispatch")
 Suppose a worker recovers a grant and the lookup reflects a receipt at a cut reachable from empty. An explaining history has a cut at or before recovery with both the complete original request and its pending dispatch. Every extension replays that comparison without changing authority.
