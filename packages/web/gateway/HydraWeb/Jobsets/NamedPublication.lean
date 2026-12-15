@@ -1,6 +1,6 @@
 import HydraWeb.Jobsets.NamedQueue
 import HydraDelivery.NamedDelivery.Publication
-import HydraDelivery.NamedDelivery.SQLite.Registration
+import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraRegistrySQLite.JobsetRunRegistry
 
 /-! An optional observation for a scheduled historical GET. A positive

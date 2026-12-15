@@ -9,7 +9,7 @@ import HydraDelivery.NamedDelivery
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct
 import HydraDelivery.NamedDelivery.Direct.Command
-import HydraDelivery.NamedDelivery.SQLite.Direct
+import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
 import HydraDelivery.NamedDelivery.Grpc
@@ -18,10 +18,10 @@ import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Publication
-import HydraDelivery.NamedDelivery.SQLite.Registration
+import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraQueueSQLite.DurableQueue.Selection
 import HydraRegistrySQLite.JobsetRunRegistry
-import HydraDelivery.NamedDelivery.SQLite.Worker
+import HydraDeliverySQLite.NamedDelivery.Worker
 import HydraDelivery.NamedRetention
 import HydraDelivery.RetainedPublication
 import HydraDelivery.RetainedPublication.Nix

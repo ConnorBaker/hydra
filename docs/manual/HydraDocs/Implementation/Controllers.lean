@@ -30,7 +30,7 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraDelivery.NativePublication
 import HydraDelivery.NativePublication.Postgres
-import HydraDelivery.NativePublication.SQLite
+import HydraDeliverySQLite.NativePublication
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.BuildDecisions
 import HydraNotifications.Notifications.Refinement

@@ -18,6 +18,10 @@ name = "hydra-lib-delivery"
 path = "../../delivery"
 
 [[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "../delivery-sqlite"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../../foundation"
 

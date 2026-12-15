@@ -104,6 +104,10 @@ name = "hydra-lib-delivery-laws"
 path = "packages/store/implementations/delivery-laws"
 
 [[require]]
+name = "hydra-lib-delivery-sqlite"
+path = "packages/store/implementations/delivery-sqlite"
+
+[[require]]
 name = "hydra-lib-direct"
 path = "packages/jobset/direct"
 

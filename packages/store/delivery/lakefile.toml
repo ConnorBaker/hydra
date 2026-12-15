@@ -27,14 +27,6 @@ name = "hydra-lib-completion-postgres"
 path = "../../completion/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-completion-sql"
-path = "../../completion/implementations/sql"
-
-[[require]]
-name = "hydra-lib-completion-sqlite"
-path = "../../completion/implementations/sqlite"
-
-[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 
@@ -49,10 +41,6 @@ path = "../../nix/implementations/execution"
 [[require]]
 name = "hydra-lib-queue"
 path = "../../queue/core"
-
-[[require]]
-name = "hydra-lib-queue-sqlite"
-path = "../../queue/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"

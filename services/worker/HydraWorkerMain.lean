@@ -19,9 +19,9 @@ import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
-import HydraDelivery.NamedDelivery.SQLite.Direct
-import HydraDelivery.NamedDelivery.SQLite.Registration
-import HydraDelivery.NamedDelivery.SQLite.Worker
+import HydraDeliverySQLite.NamedDelivery.Direct
+import HydraDeliverySQLite.NamedDelivery.Registration
+import HydraDeliverySQLite.NamedDelivery.Worker
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraNixExecution.LaunchScope.Preparation

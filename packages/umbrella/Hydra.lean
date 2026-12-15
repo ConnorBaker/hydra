@@ -89,8 +89,8 @@ public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 public import HydraDelivery.NamedDelivery.Issuance
-public import HydraDelivery.NamedDelivery.SQLite.Registration
-public import HydraDelivery.NamedDelivery.SQLite.Worker
+public import HydraDeliverySQLite.NamedDelivery.Registration
+public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueueSQLite.NamedEvaluationConsumer
 public import HydraQueueLaws.NamedEvaluationMaterialization.Delivery

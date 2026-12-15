@@ -2,7 +2,7 @@ module
 
 public import HydraDelivery.NamedDelivery.Command
 public import HydraDelivery.NamedDelivery.Issue
-public import HydraDelivery.NamedDelivery.SQLite.Worker
+public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraDeliveryLaws.NamedReceipt.Receiver
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 public import HydraStoreLaws.NamedReceipt.Guard
