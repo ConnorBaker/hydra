@@ -334,6 +334,80 @@ private def recheck (mode history : String) (sender inbox : JournalAccess) : IO 
     !(← BuildDecisions.retained outbox receiver wrong) &&
     (← BuildDecisions.retained outbox receiver last)) "confused early answers with settlement"
 
+-- A different payload already owns one inbox slot. A genuine lost
+-- admission reply on a later row is recoverable under the same pins.
+private def occupied (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
+  let sub : Subscriber := ⟨"audit", 5⟩
+  let blocked := decision history sub 0
+  let prior := {blocked with binding := {blocked.binding with
+    payload := {blocked.binding.payload with decision := "failure"}}}
+  let retry := decision history sub 1
+  let next : Subscriber := ⟨sub.name, sub.generation + 1⟩
+  let independent := decision history next 0
+  let opened ← sender.resume sender.pin.identity
+  let outbox := opened (outboxScope history sub)
+  let other := opened (outboxScope history next)
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  let seed := mode == "seed"
+  if seed then
+    for row in [blocked, retry] do
+      require ((← outbox.record row) == .recorded) "missing publication before collision"
+    require ((← other.record independent) == .recorded) "missing independent generation"
+    require ((← target.record prior) == .recorded) "missing competing inbox binding"
+  require ((← outbox.pending) == [blocked, retry] && (← other.pending) == [independent] &&
+    (← target.lookup prior.id) == some ⟨prior.binding, if seed then none else some blocked⟩ &&
+    (← target.lookup retry.id) == (if seed then none else some ⟨retry.binding, some retry⟩))
+    "wrong retained history before collision sweep"
+  let reads ← IO.mkRef #[]
+  let deposits ← IO.mkRef #[]
+  let checks ← IO.mkRef #[]
+  let writes ← IO.mkRef #[]
+  let recipient := decorate inbox fun ledger => {ledger with
+    record := fun row => do
+      let status ← ledger.record row
+      deposits.modify (·.push (row, status))
+      if seed && row == retry then throw (IO.userError "lost sibling admission")
+      return status
+    lookup := fun key => do
+      checks.modify (·.push key)
+      ledger.lookup key}
+  let publisher := decorate sender fun ledger => {ledger with
+    lookup := fun key => do
+      reads.modify (·.push key)
+      ledger.lookup key
+    acknowledge := fun row receipt => do
+      writes.modify (·.push (row, receipt))
+      ledger.acknowledge row receipt}
+  let route : Subscription := ⟨sub, recipient⟩
+  let [(x, .ok .noReceipt), (y, result)] ← route.sweep publisher history
+    | throw (IO.userError "conflicting admission changed the sweep")
+  require (x == blocked.id && y == retry.id && (← reads.get) == #[x, y] &&
+    (← deposits.get) == #[(blocked, .conflict), (retry, if seed then .recorded else .replayed)] &&
+    (← checks.get) == (if seed then #[] else #[retry.id]) &&
+    (← writes.get) == (if seed then #[] else #[(retry, retry)])) "wrong collision callbacks"
+  if seed then
+    let .error cause := result | throw (IO.userError "expected lost admission")
+    require (cause.toString == "lost sibling admission" && (← outbox.pending) == [blocked, retry])
+      "unexpected sibling error"
+    -- Even downstream evidence equal to the desired row cannot
+    -- replace the binding of the admitted failure.
+    require ((← target.acknowledge prior blocked) == .recorded &&
+      (← target.acknowledge retry retry) == .recorded) "consumer receipt not recorded"
+  else
+    let .ok (.acknowledgement .recorded) := result
+      | throw (IO.userError "sibling did not recover")
+    let [(key, .ok (.acknowledgement .recorded))] ← (Subscription.mk next inbox).sweep sender history
+      | throw (IO.userError "collision escaped the subscriber generation")
+    require (key == independent.id && (← other.pending).isEmpty &&
+      (← target.lookup independent.id) == some ⟨independent.binding, none⟩)
+      "wrong independent admission"
+    let receiver ← (Subscription.mk sub inbox).receiver history
+    require ((← outbox.pending) == [blocked] && (← BuildDecisions.retained outbox receiver retry) &&
+      !(← receiver.verify blocked blocked)) "collision displaced a recoverable admission"
+  require ((← outbox.lookup blocked.id) == some ⟨blocked.binding, none⟩ &&
+    (← target.lookup prior.id) == some ⟨prior.binding, some blocked⟩ &&
+    (← target.lookup retry.id) == some ⟨retry.binding, some retry⟩) "lost original receipt"
+
 private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
   let file := dir ++ "/" ++ name ++ ".identity"
   let database := dir ++ "/" ++ name ++ ".sqlite"
@@ -362,6 +436,7 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     service mode "publisher" sender inbox
     admission mode "publisher" sender inbox
     recheck mode "publisher" sender inbox
+    occupied mode "publisher" sender inbox
     -- Equal decision observations do not make the histories interchangeable
     -- under an existing pin. Redirect just one endpoint after each run.
     for (original, recipient) in previous do

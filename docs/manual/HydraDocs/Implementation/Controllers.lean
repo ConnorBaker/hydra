@@ -1264,6 +1264,14 @@ Suppose the recipient retained the admission and its own processing receipt. On 
 The {ref "check-notification-providers"}[journal fixture] cuts one reply after admission and another before the write. After restart, all four SQLite and PostgreSQL sender and inbox combinations replay the first admission, record the second and preserve a previously settled occurrence. The recipient's processing receipt differs from the sender's evidence. No part of this check guarantees exactly-once consumer effects.
 :::
 
+:::theorem "build-decision-inbox-conflict" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-admission-retry, build-decision-handoff") (lean := "Hydra.Controller.Notifications.Inbox.no_receipt_iff, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.conflicting_admission")
+An inbox can keep answering and still block a delivery. Suppose the sender lookup finds the exact pending row and the inbox answers the deposit according to the journal model. With the inbox receiver, the attempt returns `noReceipt` exactly when that key already holds a different binding. The attempt ends at the deposit, before verification or sender acknowledgement. A route rejection can give the same answer without reaching the inbox.
+
+For the first pending row of a returned gateway sweep, require the matching publisher, subscriber and destination. If a different binding already occupies that inbox slot, every retry meeting these premises in the same inbox history gets a conflict. Even processing the old admission cannot free the slot. Another writer can still change the sender.
+
+The {ref "check-notification-providers"}[journal fixture] gives one event a failure in the inbox and a success in the sender, violating the common source history premise. The conflict persists after replacement even with the desired row stored as downstream evidence. A later row in the same sweep loses its admission reply and recovers by replay. Another subscriber generation admits the same event independently. All four SQLite and PostgreSQL pairings preserve the original bindings.
+:::
+
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
 After a decision leaves the pending inventory, a caller can still check one occurrence. With the guarded receiver, the check returns true exactly when the sender reports the matching binding with that occurrence as its receipt, the publisher, subscriber and destination match the route, and the subsequent inbox lookup reports the matching binding. The recipient may have its own processing receipt. These two reads establish neither an atomic snapshot nor continuity between replacements.
 

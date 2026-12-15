@@ -248,6 +248,35 @@ private theorem routed {sender inbox : Ledger}
       attempt sender (Inbox.receiver inbox) row := by
   simp [attempt, BuildDecisions.receiver, Subscribers.receiver, source, subscriber, target]
 
+/-- A different admission under this key survives even the recipient’s
+own processing. Every correctly routed retry of the first pending row
+against that history gets a conflict and reports no receipt. -/
+public theorem conflicting_admission {a b : Token} {other : Row} {before : History}
+    (pass : Pass route journal history s results t)
+    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
+      .ok (row :: rest) u)
+    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber)
+    (target : row.binding.destination = route.subscriber)
+    (pending : (pass.sender (outboxScope history route.subscriber)).lookup row.id u =
+      .ok (some ⟨row.binding, none⟩) a)
+    (known : ∃ downstream, initial other.id = some ⟨other.binding, downstream⟩)
+    (key : other.id = row.id) (different : other.binding ≠ row.binding)
+    (continued : Relation.ReflTransGen Runtime.Update initial before)
+    (record : (pass.inbox inboxScope).record row a = .ok (before.record row).1 b) :
+    before.record row = (.conflict, before) ∧
+    (pass.inbox inboxScope).record row a = .ok .conflict b ∧
+    ∃ tail, results = (row.id, .ok .noReceipt) :: tail := by
+  obtain ⟨_, hit⟩ := Inbox.present (row := other) known continued
+  rw [key] at hit
+  have refused : before.record row = (.conflict, before) := by
+    simp [State.record, hit, different]
+  obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
+  have reply := (Inbox.no_receipt_iff (t := b) pending record).mpr ⟨rfl, _, hit, different⟩
+  rw [routed source subscriber target, EIO.toBaseIO, reply] at tried
+  cases tried
+  rw [refused] at record
+  exact ⟨refused, record, tail, eq⟩
+
 /-- A crossed destination cannot even attempt a deposit, including when
 the occurrence key names the expected publisher and subscriber. -/
 public theorem crossed (inbox : Ledger) (wrong : row.binding.destination ≠ row.id.2) :

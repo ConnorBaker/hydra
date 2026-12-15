@@ -110,6 +110,44 @@ public theorem interrupted {a : Token} {error : IO.Error}
   simp only [ne_eq, not_true_eq_false, ite_false]
   exact EST.bind_error.mpr (.inl (EST.bind_error.mpr (.inl lost)))
 
+/-- After a matching sender lookup, a deposit answered according to the
+recipient model can decline evidence exactly for a conflicting binding.
+The attempt then ends at that write, before verification. -/
+public theorem no_receipt_iff {before : State Id Destination Payload Evidence} {a b : Token}
+    (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
+    (record : inbox.record row a = .ok (before.record row).1 b) :
+    attempt sender (receiver inbox) row s = .ok .noReceipt t ↔
+      t = b ∧ ∃ entry, before row.id = some entry ∧ entry.binding ≠ row.binding := by
+  unfold attempt
+  erw [EST.bind_ok]
+  constructor
+  · rintro ⟨_, _, found, sent⟩
+    cases pending.symm.trans found
+    simp only [ne_eq, not_true_eq_false, ite_false] at sent
+    obtain ⟨_ | evidence, u, admitted, rest⟩ := EST.bind_ok.mp sent
+    · cases rest
+      obtain ⟨_, _, written, answer⟩ := EST.bind_ok.mp admitted
+      cases record.symm.trans written
+      cases hit : before row.id with
+      | none => simp [State.record, hit] at answer; cases answer
+      | some entry =>
+        by_cases eq : entry.binding = row.binding
+        · simp [State.record, hit, eq] at answer
+          cases answer
+        · simp [State.record, hit, eq] at answer
+          cases answer
+          exact ⟨rfl, entry, rfl, eq⟩
+    · obtain ⟨_ | _, _, _, last⟩ := EST.bind_ok.mp rest
+      · cases last
+      obtain ⟨_, _, _, impossible⟩ := EST.bind_ok.mp last
+      cases impossible
+  · rintro ⟨rfl, entry, hit, wrong⟩
+    refine ⟨_, a, pending, ?_⟩
+    simp only [ne_eq, not_true_eq_false, ite_false]
+    refine EST.bind_ok.mpr ⟨none, _, ?_, rfl⟩
+    rw [before.record_known row entry hit, ite_eq_right wrong] at record
+    exact EST.bind_ok.mpr ⟨.conflict, _, record, rfl⟩
+
 variable [DecidableEq Evidence]
 
 /-- Once admitted, an occurrence remains present through every modeled
