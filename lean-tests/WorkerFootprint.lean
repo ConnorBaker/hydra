@@ -2,6 +2,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Preparation
 import HydraCompletionApi.ResourceReservation.Json
+import HydraQueueNix.Planning.WorkerLocality.Roster
 
 /-! A measured zero needs the exact request, even if the operation and
 incarnation are unchanged. Exercise scoped observations with a query log and a live worker. -/
@@ -149,6 +150,51 @@ private def stage (nix nixStore system cache target drv output : String) : IO Un
   let checked ← preflight nix (Std.HashMap.emptyWithCapacity.insert "builder" route) decode handle
   unless checked do throw (IO.userError "preflight refused")
 
+-- Exercise the reader contract independently of the scalar wire protocol.
+-- These rows are synthetic. The pinned resolver still checks real named calls.
+open Hydra.Controller.Planning Hydra.Controller.Planning.WorkerLocality in
+private def roster : IO Unit := do
+  let json ← IO.ofExcept <| Lean.Json.parse r#"{
+    "realizationWorkers":[{"claimant":"7","host":"localhost","port":9001}],
+    "realizationEligibility":{"nix":"/nix","nixStore":"/nix-store","workers":[
+      {"claimant":"7","host":"localhost","port":9001,"footprintScope":"worker-a/instance-2",
+       "launchScopes":[{"key":"builder","originStore":"local","targetStore":"local",
+         "storeDir":"/nix/store","systems":["x86_64-linux"]}]}]}}"#
+  let some policy ← IO.ofExcept (Hydra.Controller.DurableQueue.RealizationEligibility.read json)
+    | throw (IO.userError "missing worker policy")
+  let x := "/nix/store/00000000000000000000000000000000-x.drv"
+  let y := "/nix/store/11111111111111111111111111111111-y.drv"
+  let z := "/nix/store/22222222222222222222222222222222-z"
+  let job (key : UInt64) (root : String) : IO (OfferedRequest UInt64 UInt64 String) := do
+    let grant := (← sample "local" "local" "builder" root key).request
+    return ⟨⟨key,4⟩, .realization, #[
+      ⟨⟨"a", "A", #[2]⟩, ⟨⟨key,4⟩, 5, grant⟩, rfl⟩,
+      ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, grant⟩, rfl⟩]⟩
+  let offers ← IO.ofExcept (Offers.capture "same" #[⟨"cpu",5,0⟩] #[← job 3 x, ← job 4 y])
+  let plan ← IO.ofExcept offers.snapshot.plan
+  let some q := Roster.request? ⟨100,4⟩ policy offers plan "read" "cut"
+    | throw (IO.userError "unresolved roster")
+  let rows : Array Roster.Reply := q.items.map fun item =>
+    ⟨q.scope, item, if item.root == x then #[(x,3)] else #[(x,3),(y,5)]⟩
+  let accepts := fun reply => (Roster.check q reply).isSome
+  let some first := rows[0]? | throw (IO.userError "no first row")
+  unless rows.size == 4 && accepts (some rows) &&
+      accepts (some (rows.map fun row => {row with missing := #[]})) && !accepts none do
+    throw (IO.userError "lost shared or empty observation")
+  for bad in [rows.reverse, rows.pop, rows.set! 0 {first with scope.invocation := "other"},
+      rows.set! 0 {first with scope.cut := "changed"},
+      rows.set! 0 {first with scope.snapshot.resources := #[⟨"cpu",5,1⟩]},
+      rows.set! 0 {first with item.grant.operation := 6},
+      rows.set! 0 {first with item.store := "replaced"},
+      rows.set! 0 {first with missing := #[(x,0)]},
+      rows.map fun r => if r.item.root == x then {r with missing := #[]} else r,
+      rows.map fun r => if r.item.root == x then {r with missing := #[(x,3),(z,7)]} else r] do
+    if accepts (some bad) then throw (IO.userError "accepted inconsistent or stale roster")
+  for (finish, expected) in [(9,false), (19,true), (20,false)] do
+    let clock ← IO.mkRef 10
+    let result ← Roster.read clock.get (fun _ _ => do clock.set finish; return some rows) q 10 20
+    unless result.isSome == expected do throw (IO.userError "roster missed deadline")
+
 def main (args : List String) : IO Unit := do
   if let ["--stage", nix, store, system, cache, target, drv, output] := args then
     return ← stage nix store system cache target drv output
@@ -158,6 +204,7 @@ def main (args : List String) : IO Unit := do
     return ← live port origin target first second
   let [python, chmod, script] := args | throw (IO.userError "expected Python, chmod and path-info fixture")
   checkDispatch
+  roster
   IO.FS.withTempDir (registrations python chmod script)
   let call ← sample "local" "local"
   let request := encodeRequest (nonce 0) scope call

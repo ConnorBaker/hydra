@@ -38,6 +38,10 @@ name = "hydra-lib-nix-report-api"
 path = "../../nix/report-api"
 
 [[require]]
+name = "hydra-lib-placement-api"
+path = "../../placement/api"
+
+[[require]]
 name = "hydra-lib-registry-realization-api"
 path = "../../registry/realization-api"
 

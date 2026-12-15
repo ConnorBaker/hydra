@@ -36,6 +36,7 @@ import HydraQueueLaws.Planning.WorkerLocality.Alignment
 import HydraQueueNix.Planning.WorkerLocality.Grouped
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 import HydraPlacementLaws.Locality.Grouped.Minimum
+import HydraQueueLaws.Planning.WorkerLocality.Roster
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 import HydraQueueRpc.Planning.WorkerLocality
@@ -1062,6 +1063,14 @@ The executable example places two jobs under a shared limit of three units with 
 This reference assumes coherent inventory, sizes and receiver identities. The live grouped check compares one additive proposal using totals alone. It can miss AA. Neither comparison grants work, proves availability nor estimates compressed traffic.
 :::
 
+:::theorem "worker-locality-roster" (parent := "worker-locality-implementation") (uses := "worker-locality-minimum") (lean := "Hydra.Controller.Planning.WorkerLocality.Roster.Scope, Hydra.Controller.Planning.WorkerLocality.Roster.Item, Hydra.Controller.Planning.WorkerLocality.Roster.Request, Hydra.Controller.Planning.WorkerLocality.Roster.Reply, Hydra.Controller.Planning.WorkerLocality.Roster.Provider, Hydra.Controller.Planning.WorkerLocality.Roster.Request.valid, Hydra.Controller.Planning.WorkerLocality.Roster.matchesRequest, Hydra.Controller.Planning.WorkerLocality.Roster.Accepted, Hydra.Controller.Planning.WorkerLocality.Roster.check, Hydra.Controller.Planning.WorkerLocality.Roster.read, Hydra.Controller.Planning.WorkerLocality.Roster.item, Hydra.Controller.Planning.WorkerLocality.Roster.request?, Hydra.Controller.Planning.WorkerLocality.Roster.accepted, Hydra.Controller.Planning.WorkerLocality.Roster.captured, Hydra.Controller.Planning.WorkerLocality.Roster.read_some, Hydra.Controller.Planning.WorkerLocality.Roster.Agrees, Hydra.Controller.Planning.WorkerLocality.Roster.observation, Hydra.Controller.Planning.WorkerLocality.Roster.minimum_checked")
+The optional roster reader binds each missing set to the full hard snapshot, a fresh invocation and a common observation pin. Resolve the incumbent’s realization alternatives against the captured offers. Each returned row must match its position, original grant, alternative, receiving store pin, profile and derivation. A successful read witnesses the provider invocation between ordered clock readings before the deadline. A missing reply supplies no rows. A measured empty set costs zero.
+
+For the request derived from those offers, if one inventory explains every row, the bounded reference returns a hard-valid joint minimum whenever it succeeds. The worker footprint fixture uses synthetic replies with two alternatives per job. Changing held capacity under the same snapshot ID invalidates a row. If Y lacks X at a store, reporting X present there also fails.
+
+The caller must use a fresh invocation, bind each pin to the intended receiver, check ledger lineage and recheck time after pricing. A shared label cannot establish a simultaneous observation. For example, successive costs (0, 2) and (2, 1) can yield an apparent (0, 1) from two timely reads. The provider must establish common source metadata and complete registration sets at a coherent cut. Today’s worker RPCs return totals only. This interface has no deployed provider.
+:::
+
 :::definition "worker-locality-accounting" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped") (lean := "Hydra.Controller.DurableQueue.WorkerComparison, Hydra.Controller.DurableQueue.Accounting, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.Planning.WorkerLocality.Grouped.validate")
 Named queue locality defaults to `perOffer`. `perStore` requires distinct pins and the scheduler’s group observer. It can veto changes independently of eligibility and admission. See {ref "worker-locality-deployment"}[configuration and upgrades].
 :::
@@ -1074,6 +1083,6 @@ For a measured direct profile, dispatch the proposal’s key, operation, claiman
 
 Changing profiles can redirect identical descriptors. Eligibility can use independent metadata. Bind selectors to intended stores and authenticate authority. The two observations establish no ordering, common Pod, stable registration, grant, availability or transfer size.
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::
