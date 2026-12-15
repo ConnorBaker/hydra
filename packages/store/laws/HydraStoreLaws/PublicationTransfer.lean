@@ -120,6 +120,44 @@ private theorem recorded_coherent (table : Table) :
 
 open Availability
 
+/-- Even a root with no incoming edges resolves at its own path. A coherent
+confirmation preserves every reachable direct reference set. The comparison
+is with the recorded claim, without a live worker premise. -/
+public theorem named_receipt_graph {claim : NamedReceipt.Claim}
+    (confirmation : NamedReceipt.Confirmed claim)
+    {receiver : DestinationObservation Artifact String}
+    (target : Coherent confirmation.retained.observation.table
+      receiver.references receiver.resolve receiver.accepted) :
+    let recorded := recordedView claim.table
+    let reachable := referenceClosure recorded.resolved.refersTo {claim.root}
+    referenceClosure receiver.resolved.refersTo {claim.root} = reachable ∧
+      reachable ⊆ receiver.accepted ∧
+      Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧
+      Set.EqOn receiver.references recorded.references reachable := by
+  intro recorded reachable
+  have source := recorded_coherent claim.table
+  have exactGraph := (named_receipt_transfer confirmation source target).exact.2
+  have saved := recorded_coherent confirmation.retained.observation.table
+  have rows := (named_receipt_transfer confirmation source saved).exact.2.2
+  have matched (x : Artifact) (hx : x ∈ reachable) :
+      receiver.resolve x.path = some x ∧ receiver.references x = recorded.references x := by
+    obtain ⟨row, present, identity⟩ := Option.map_eq_some_iff.mp (rows hx)
+    have current := target present
+    have original := source ((confirmation.metadata_eq x.path).trans present)
+    exact ⟨current.1.trans (congrArg some identity), identity ▸ current.2.2.trans original.2.2.symm⟩
+  exact ⟨exactGraph.1, exactGraph.2, fun x hx => (matched x hx).1, fun x hx => (matched x hx).2⟩
+
+/-- A transfer alone need not register a root. There may be no incoming
+edge to constrain the lookup, even when the receiver accepts the artifact. -/
+public theorem transfer_without_root_lookup (root : Artifact) :
+    ∃ worker receiver : DestinationObservation Artifact String,
+      worker.resolve root.path = some root ∧ Transfer worker receiver {root} ∧
+      receiver.resolve root.path = none := by
+  let worker : DestinationObservation Artifact String :=
+    ⟨fun _ => ∅, fun p => if p = root.path then some root else none, {root}⟩
+  exact ⟨worker, {worker with resolve := fun _ => none}, by simp [worker],
+    ⟨{root}, Set.Subset.rfl, Set.Subset.rfl, fun _ _ => ⟨rfl, fun _ h => False.elim h⟩⟩, rfl⟩
+
 /-- A coherent receiving observation and the original binding agree on
 everything reachable from the retained roots. The table can contain other
 closed components that are unreachable from those roots. -/
