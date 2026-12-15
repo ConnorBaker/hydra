@@ -484,7 +484,7 @@ Hold the order, registry, request and input IO world fixed. Changing the route c
 The action has no registry or release capability in its arguments. It is trusted adapter IO. Continued availability after the receiver’s observation requires retention through the caller’s use.
 :::
 
-:::theorem "named-cache-installation" (parent := "retained-publication-implementation") (uses := "named-receiver-confirmation, named-receipt-transfer, managed-retained-read, retained-selection-transfer, publication-capture-calls") (lean := "Hydra.Store.PublicationEvidence.checkAdvertisement_calls, Hydra.Store.NamedReceipt.Receiver.CacheInstallation, Hydra.Store.NamedReceipt.Receiver.openCall_install, Hydra.Store.NamedReceipt.Receiver.openCall_graph")
+:::theorem "named-cache-installation" (parent := "retained-publication-implementation") (uses := "named-receiver-graph, retained-selection-transfer, publication-capture-calls") (lean := "Hydra.Store.PublicationEvidence.checkAdvertisement_calls, Hydra.Store.NamedReceipt.Receiver.CacheInstallation, Hydra.Store.NamedReceipt.Receiver.openCall_install, Hydra.Store.NamedReceipt.Receiver.openCall_graph")
 A confirmed installation through the configured cache receiver follows one of two paths.
 
 * A local hit supplies a {bpref "named-receiver-confirmation"}[receiving confirmation] directly.
@@ -499,6 +499,12 @@ Every positive reply from the configured receiver encodes the confirmation from 
 Across separate runs, two confirmations of the same order and request agree on the receiving key, destination, directory and roots. Both the recorded and newly observed metadata agree at every address. Separate registries can issue different references and observation tags.
 
 A concurrent installer can win before the receiver rechecks. The tag can then differ from the transfer’s observation and the first saved receipt. A release can intervene before the reply reaches the caller. Authentication of the provisioned order and attribution of the network reply require separate evidence.
+:::
+
+:::theorem "named-receiver-graph" (parent := "retained-publication-implementation") (uses := "named-receiver-confirmation, named-receipt-transfer, managed-retained-read, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Receiver.VerifiedGraph, Hydra.Store.NamedReceipt.Receiver.openCallWith_graph")
+The receiver checks the same graph regardless of the provisioned transfer. For a confirmed probe, installation or observation, interpret the final registrations and acceptance of the verified addresses together in one receiving view. The receiver reaches exactly the closure recorded for the selected worker root. Each reachable artifact resolves at its own path with the recorded direct references.
+
+With resolution and references fixed, removing accepted artifacts preserves usability exactly when the loss misses that recorded closure. A changed graph requires fresh evidence. Protection throughout handoff remains a separate obligation.
 :::
 
 Without a known reference, the receiver can request upload only for an absent binding or matching preparation without a managed link. Release, conflict and read errors block it. Copy runs outside local locks. Installation rechecks order and registry. Concurrent calls can duplicate copies. Release can strand unrooted bytes.
@@ -554,7 +560,7 @@ Missing and conflicting associations stop before the call. A failed lookup or ob
 Given a matching protected entry and the actual {bpref "named-receiver-observe"}[callback opened for that order], a positive answer requires a successful local observation at the first reference. Its {bpref "managed-retained-read"}[verified read] has the winning root alone and agrees with the worker’s decoded table at every address. Another live handle cannot replace a missing read of that pin. Physical identity, acceptance and continued protection remain external. Separate answers do not establish joint availability.
 :::
 
-`DeliveryRoutes.lean` supplies a synthetic registration and grant, records the worker observation at issuance and saves the first confirmation for each receiving history. The two signed cache routes use real Nix stores. A fresh process checks the protected pair after source loss. A changed assignment, producer epoch or segmented name fails before the call. The fixture interrupts the pending ACK write and loses an installation reply. Retry with a detached receiving root leaves that ACK pending. A detached root, release or reuse of the directory by the other receiver with identical content withholds publication.
+`DeliveryRoutes.lean` supplies a synthetic registration and grant, records the worker observation at issuance and saves the first confirmation for each receiving history. Two signed cache routes and a direct worker copy use isolated Nix stores. On the file cache route a fresh process checks the protected pair after source loss. A changed assignment, producer epoch or segmented name fails before the call. The fixture interrupts the pending ACK write and loses an installation reply. Retry with a detached receiving root leaves that ACK pending. A detached root, release or reuse of the directory by the other receiver with identical content withholds publication.
 
 :::definition "named-delivery-reconciliation" (parent := "retained-publication-implementation") (uses := "named-delivery-command") (lean := "Hydra.Controller.NamedDelivery.Command.Entry, Hydra.Controller.NamedDelivery.Command.Inventory, Hydra.Controller.NamedDelivery.Command.Summary, Hydra.Controller.NamedDelivery.Command.reconcile")
 `hydra-worker --reconcile-named INVENTORY.json` visits each listed sender state once. Protect the inventory, sender configurations and ACK files against substitution and filesystem aliases. The ACK already contains the authorized order. A missing ACK cannot start delivery.

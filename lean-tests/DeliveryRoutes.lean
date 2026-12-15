@@ -194,7 +194,18 @@ def main (args : List String) : IO Unit := do
         IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
           unless ← lock.tryLock do throw (IO.userError "receiver locked during transfer")
           lock.unlock
-        NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
+        if source == "direct" then
+          -- The locally provisioned worker is the only supplier on this route.
+          -- A successful copy of just the dependency must fail receiver capture.
+          let sender : Nix.Client := ⟨store, worker⟩
+          if mode == "partial" then
+            let some (dependency, _) := table.toList.find? (·.1 != root.path) |
+              throw (IO.userError "expected a dependency")
+            sender.copyTo nix client dependency
+          else
+            sender.copyTo nix client root.path
+        else
+          NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
   let publish : Publish := fun _ => throw (IO.userError "unexpected publication")
   unless (← other.run call publish).isNone && (← transfers.get) == 0 do

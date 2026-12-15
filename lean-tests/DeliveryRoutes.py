@@ -1,4 +1,4 @@
-"""Compare a signed HTTP cache and signed local cache fed by reconstructed NARs."""
+"""Compare two signed caches and a direct copy from the protected worker store."""
 import base64
 from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler
@@ -131,14 +131,18 @@ def trial(label, directory, route, previous=None):
     deliver("noop", failure="nix path-info --recursive")
     assert json.loads(state.read_bytes()) == {"order": issued["order"], "report": None}
     deliver("pending")
-    deliver("install", failure="is untrusted")
-    os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
-    withheld = directory / archives[path]
-    withheld.rename(root / "withheld")
-    deliver("install", failure=f"file '{archives[path]}' does not exist in binary cache")
-    # The pinned Nix copy imports the dependency before it encounters the missing root.
+    if route == "direct":
+        deliver("partial", failure="nix path-info --recursive")
+        deliver("pending")
+    else:
+        deliver("install", failure="is untrusted")
+        os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
+        withheld = directory / archives[path]
+        withheld.rename(root / "withheld")
+        deliver("install", failure=f"file '{archives[path]}' does not exist in binary cache")
+        (root / "withheld").rename(withheld)
+    # Each route imported only the dependency. The receiver must still require the root.
     assert run(store, "--store", target, "--check-validity", "--print-invalid", path, dep) == path
-    (root / "withheld").rename(withheld)
     if previous is None:
         reply = json.loads(deliver("install"))
     else:
@@ -194,7 +198,7 @@ def trial(label, directory, route, previous=None):
     replayed = json.loads(deliver("wire"))
     assert replayed["reference"] == fresh["reference"] and replayed["closure"] == closure
     assert replayed["roots"] == claim["roots"] and state.read_bytes() == saved
-    if previous is not None:
+    if label == "local":
         # The second worker handle protects only the common dependency.
         origin = root / "worker-pins"
         sibling = json.loads(run(lean, "-DwarningAsError=true", "--run", worker, nix, store, source,
@@ -290,7 +294,9 @@ with HTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=ca
         http = trial("http", cache, f"http://127.0.0.1:{server.server_port}")
     finally:
         server.shutdown()
+direct = trial("direct", None, "direct", http)
 native = trial("local", local, local.as_uri(), http)
-assert http["reference"] != native["reference"]
-assert http["roots"] == native["roots"] and http["closure"] == native["closure"]
-print("Both delivery routes retained the same root, dependency and complete direct references.")
+assert len({http["reference"], direct["reference"], native["reference"]}) == 3
+assert http["roots"] == direct["roots"] == native["roots"]
+assert http["closure"] == direct["closure"] == native["closure"]
+print("Both caches and the direct copy retained the same root, dependency and direct references.")

@@ -122,6 +122,64 @@ public theorem openCall_install
 
 open Availability
 
+/-- A receiving capture checks every recorded path. Its final registrations
+and verification must admit a common interpretation. The collection test
+varies availability alone, keeping resolution and references fixed. -/
+@[expose] public def VerifiedGraph (registry : Retention.Registry) {claim : Claim}
+    (result : Confirmed claim) : Prop :=
+  ∃ x u v w stdout before live,
+    capture registry.nix registry.client
+      ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
+      #[claim.root] (some result.retained.original) x = .ok result.retained.observation w ∧
+    Query registry.nix registry.client
+      ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
+      #[claim.root] before x u ∧
+    sameObservation before result.retained.observation.table = true ∧
+    Command registry.nix registry.client #["store", "verify", "--stdin"]
+      (some (String.intercalate "\n" (claim.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+    Query registry.nix registry.client
+      ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
+      #[claim.root] live v w ∧
+    sameObservation result.retained.observation.table live = true ∧
+    ∀ receiver : JobPublication.DestinationObservation Artifact String,
+      (∀ path row, live[path]? = some row →
+        receiver.resolve path = some (row.artifact path) ∧
+          receiver.references (row.artifact path) = {p | p ∈ row.references}) →
+      (∀ path ∈ claim.table.toList.map Prod.fst, ∀ artifact,
+        receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
+      let recorded := recordedView claim.table
+      let reachable := referenceClosure recorded.resolved.refersTo {claim.root}
+      referenceClosure receiver.resolved.refersTo {claim.root} = reachable ∧
+        reachable ⊆ receiver.accepted ∧
+        Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧
+        Set.EqOn receiver.references recorded.references reachable ∧
+        ∀ lost : Set Artifact,
+          usable receiver.resolved.refersTo (receiver.accepted \ lost) {claim.root} ↔
+            Disjoint reachable lost
+
+/-- Every positive reply carries the same graph guarantee, including a
+probe or observation after a lost reply. The transfer supplies no proof
+of continued custody. -/
+public theorem openCallWith_graph {transfer : Transfer}
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
+    ∃ claim, order.check = .ok claim ∧
+      ∃ result : Confirmed claim, encode result.retained = .ok report ∧
+        VerifiedGraph registry result := by
+  obtain ⟨_, _, _, claim, checked, _, _, result, encoded, _, _, _, _, captured⟩ :=
+    openCallWith_confirmed opened accepted
+  obtain ⟨_, _, _, _, _, _, _, _, _, first, left, verify, last, same⟩ := capture_calls captured
+  have rows := of_decide_eq_true result.exactMetadata
+  rw [← rows] at verify
+  refine ⟨claim, checked, result, encoded, _, _, _, _, _, _, _, captured,
+    first, left, verify, last, same, ?_⟩
+  intro receiver registered trusted
+  rw [rows] at trusted
+  obtain ⟨graph, available, resolves, references⟩ :=
+    named_receipt_graph result (Joint.verified_rows same registered trusted)
+  refine ⟨graph, available, resolves, references, fun lost => ?_⟩
+  rw [usable_iff, graph, Set.subset_sdiff, and_iff_right available]
+
 /-- The final verification and registrations of a confirmed cache install
 determine the graph reachable from the claimed root, including its lookup.
 The caller supplies a single faithful receiving view of these two calls. -/
@@ -131,41 +189,11 @@ public theorem openCall_graph
     (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
     ∃ claim, order.check = .ok claim ∧ CacheInstallation order claim registry origin report s t ∧
       ∃ result : Confirmed claim, encode result.retained = .ok report ∧
-        ∃ x u v w stdout before live,
-          capture registry.nix registry.client
-            ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-            #[claim.root] (some result.retained.original) x = .ok result.retained.observation w ∧
-          Query registry.nix registry.client
-            ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-            #[claim.root] before x u ∧
-          sameObservation before result.retained.observation.table = true ∧
-          Command registry.nix registry.client #["store", "verify", "--stdin"]
-            (some (String.intercalate "\n" (claim.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
-          Query registry.nix registry.client
-            ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
-            #[claim.root] live v w ∧
-          sameObservation result.retained.observation.table live = true ∧
-          ∀ receiver : JobPublication.DestinationObservation Artifact String,
-            (∀ path row, live[path]? = some row →
-              receiver.resolve path = some (row.artifact path) ∧
-                receiver.references (row.artifact path) = {p | p ∈ row.references}) →
-            (∀ path ∈ claim.table.toList.map Prod.fst, ∀ artifact,
-              receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
-            let recorded := recordedView claim.table
-            let reachable := referenceClosure recorded.resolved.refersTo {claim.root}
-            referenceClosure receiver.resolved.refersTo {claim.root} = reachable ∧
-              reachable ⊆ receiver.accepted ∧
-              Set.EqOn (fun x => receiver.resolve x.path) some reachable ∧
-              Set.EqOn receiver.references recorded.references reachable := by
-  obtain ⟨_, _, _, claim, checked, _, _, steps, result, encoded, _, _, _, _, _, _, _, _,
-    captured, _⟩ := openCall_install opened action accepted
-  obtain ⟨_, _, _, _, _, _, _, _, _, first, left, verify, last, same⟩ := capture_calls captured
-  have rows := of_decide_eq_true result.exactMetadata
-  rw [← rows] at verify
-  refine ⟨claim, checked, steps, result, encoded, _, _, _, _, _, _, _, captured,
-    first, left, verify, last, same, ?_⟩
-  intro receiver registered trusted
-  rw [rows] at trusted
-  exact named_receipt_graph result (Joint.verified_rows same registered trusted)
+        VerifiedGraph registry result := by
+  unfold openCall at opened
+  obtain ⟨_, _, _, claim, checked, _, _, steps⟩ := openCallWith_install opened action accepted
+  obtain ⟨other, selected, result, encoded, graph⟩ := openCallWith_graph opened accepted
+  cases Except.ok.inj (selected.symm.trans checked)
+  exact ⟨claim, checked, cache_installation steps, result, encoded, graph⟩
 
 end Hydra.Store.NamedReceipt.Receiver
