@@ -15,7 +15,26 @@ This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces
 
 # Scope and findings
 
-The coverage audit at `a0662cf0` inventories 835 source modules across 108 package libraries, plus 13 service entry points. It follows semantics, interface records, typed exchanges, their correspondence proofs, and runtime modules. Native Lean resolved the 1,950 Hydra declarations and two CSLib declarations cited directly by the Semantics, Interfaces and Protocols chapters. The review also examined typed boundaries beyond those direct citations, such as remote errors, transport messages and adapter state transitions.
+The coverage audit at `0894076e` inventories 842 source modules across 108 package libraries, plus 13 service entry points. The earlier declaration census at `a0662cf0` resolved the 1,950 Hydra declarations and two CSLib declarations cited directly by Semantics, Interfaces and Protocols. The follow-up mapped packages and entry points to review families and tested proposed reuse at relevant definitions and call sites, including remote errors, transport messages and adapter state transitions.
+
+:::table +header
+* * Responsibility
+  * Correspondence to check
+* * {ref "reuse-authority"}[Authority, admission and registry]
+  * Ordered retained histories, keyed requests and observed replies
+* * {ref "reuse-evaluation"}[Evaluation, reports and shards]
+  * Partial discovery, exact report domains and finite traces
+* * {ref "reuse-placement"}[Placement, workers and progress]
+  * Feasible plans, measurement, process evidence and fair execution
+* * {ref "reuse-store"}[Stores, delivery and notifications]
+  * Graph closure, receiver observations, occurrence and replay
+* * {ref "reuse-protocols"}[Protocols and effects]
+  * Global and local steps, dependent messages and ordered effects
+* * {ref "reuse-representations"}[API and representations]
+  * Indexed outcomes, parsing, provider capabilities and framing
+:::
+
+The topical sections include comparisons checked in standalone Lean probes. Each comparison fixes the observations it preserves. The source and its attached Blueprint claims show where Hydra uses it.
 
 ## Reuse in the checked source
 
@@ -42,6 +61,11 @@ The coverage audit at `a0662cf0` inventories 835 source modules across 108 packa
 * *Replay with replies.* `List.mapM` in `StateM` can retain ordered replies together with the final state of an authority journal. Repeating a reservation can leave the same state and yield a different reply list. For a fixed starting notification journal and no new registrations, a fixed receipt lookup for each exact occurrence makes the final state depend only on row membership. Earlier pending rows and recorded versus replayed replies can still differ.
 
 # Authority, requests and registries
+%%%
+tag := "reuse-authority"
+%%%
+
+For a fixed family of observation functions, a key preserves every observation exactly when `Setoid.ker key` lies below the infimum of the observation kernels. The quotient by that infimum gives a canonical observation type. Include the joint observation when rules depend on it. Agreeing caller views can hide different joint prefixes.
 
 The {bpref "authority-history-safety"}[grant authority] already uses a relation over legal steps and finite sets of charges. `Finset.sum_union` and `Finset.sum_union_inter` account for overlap. Two different allocation identities can charge the same resource, so disjoint identities alone cannot justify adding both grants. Concurrent grant observations require a joint order and final observation. CSLib's `AbstractExecution.Linearizability` checks the return value at every event. A strict control showed that representing a lost reply as an absent value there can exclude a legal committed operation. A translation needs a separate account of completed operations whose responses remain unobserved.
 
@@ -52,6 +76,13 @@ Request admission uses orders on observations and predicates for authorized evid
 {ref "interfaces"}[Registry] namespaces use `Sigma`, `Fin`, `Function.Embedding.sigmaMap` and disjoint ranges. Scoped provenance and provider encoding bounds have separate checks. Allocators can issue independently within disjoint namespaces. Cursor order requires the relevant issuance and exposure premises. A realization origin fixes the attempt, segmented name and selection. Compare ordinal and evidence inside this binding so a conflicting registration cannot gain a new key. In cursor proofs, `List.mem_of_getLast?` replaces list decomposition used solely for membership. Refinement across pages still needs exposure and progress premises with live insertions.
 
 # Evaluation, reports and shards
+%%%
+tag := "reuse-evaluation"
+%%%
+
+For a completed range trace at a positive limit, Mathlib ceiling division gives the exact number of accepted calls, with a minimum of one for the empty field. Two empty replies can pass local round checks while the reducer refuses the second. Given a successful reconstruction, the same fixed read and invalid handlers from the same initial IO state yield the same result and final state at any adequate fuel.
+
+A Mathlib `lowerClosure` per effective input preserves threshold queries for standing revision demand. Collapsing keys across inputs can change the pending requests. A nonmonotone recheck needs more than the threshold observation.
 
 Evaluation interprets a report against an attributed invocation and effective input. Exact positive membership can be visible while discovery remains open. A report offset is an index into one retained history. Source and offset equality cannot substitute for a protected page observation. SQL and network adapters still have to connect their actual reads to that history.
 
@@ -64,6 +95,11 @@ The shard opening guard uses `Option.all_eq_true` and `Option.any_eq_true` to pr
 Shard assembly already uses `Set.graphOn`, `SetRel.image_union` and `Set.InjOn Prod.fst`. `Set.iUnionLift` is a candidate for gluing the function view once overlaps agree. Independent local admissibility can still choose incompatible whole-run interpretations, even on disjoint domains. `Nat.divModEquiv` gives injectivity and the inverse of replacement attempt numbering for fixed shard geometry. Attempt number three decodes to chunk zero in epoch one for two shards, and to chunk two in epoch zero for three shards. Keep invocation, epoch, reserved range and the storage bound as separate conditions.
 
 # Placement, workers and progress
+%%%
+tag := "reuse-placement"
+%%%
+
+`Finset.sum_union_inter` gives the excess of per-request locality totals over a receiver's joint cost when both price the same measured paths. In a checked two-request instance, the additive choice passes the group improvement check, and another feasible allocation costs less once shared paths count once. Certifying a joint optimum requires costs throughout the relevant feasible set.
 
 The {ref "placement-source-map"}[placement model] separates eligible work, feasible selected allocations and authoritative grants. The survey checked equivalence between `Placement.Feasible` and CSLib `LTS.MTr` over the admissible reservation updates. Its append law can use `MTr.append_iff`. Keep exact-offer and distinct-work checks. The model counts an achievable plan under the snapshot; history-changing actions still require admission.
 
@@ -75,9 +111,16 @@ For a positive-duration observation with a known CPU delta, the integer rate agr
 
 Worker protocols already relate local transitions to `Cslib.LTS.MTr`. Exact command and reply labels can be compared with the stored occurrence. They cannot force a physical process to have launched. For fenced outstanding work, `antitone_nat_of_succ_le` gives a checked alternative for lifting the no-new-work step into an inventory invariant across cuts. Quiescence still depends on route coverage and trusted physical observations. Suspension proofs retain service windows separately from measured pauses.
 
-Progress claims require joint opportunities. Two `Filter.Frequently` conditions can alternate forever without intersecting. `Filter.Frequently.and_eventually` applies when one side is eventually true. {bpref "bounded-prepared-grant-progress"}[A prepared grant's delay bound] needs contact and readiness on the same visits. End-to-end {bpref "scheduler-progress"}[scheduler progress] also requires resumed service and compatible capacity.
+The scheduler's `Follows` is a CSLib `LTS.OmegaExecution` when each transition preserves the watched receipt and caller state from the focused cycle. `OmegaExecution.extract_mTr` yields every finite window of that execution. A checked transition can change capacity context while keeping the receipt and caller state. Requiring equality with the whole cycle state would forbid that interference.
+
+Progress claims require joint opportunities. Two `Filter.Frequently` conditions can alternate forever without intersecting. `Filter.Frequently.and_eventually` applies when one side is eventually true. A valid finite prefix can extend without service forever, and eventual service permits any finite delay. {bpref "bounded-prepared-grant-progress"}[A prepared grant's delay bound] depends on the readiness, service and response windows in its statement. End-to-end {bpref "scheduler-progress"}[scheduler progress] also requires resumed service and compatible capacity.
 
 # Stores, delivery and notifications
+%%%
+tag := "reuse-store"
+%%%
+
+`Cslib.IsMonadHom.mk'` checks the interpretation from `IO` to `ExceptT IO.Error BaseIO` through `EIO.toBaseIO`. With the Batteries lawful instance, `List.mapM_append` factors notification reconciliation into two passes after one inventory read and keeps ordered results. A returned per-item failure still permits a later success. Short-circuiting at that failure changes the batch.
 
 Store evidence concerns a coherent observation of roots and their references. `Relation.ReflTransGen` already describes reachability. CSLib `Relation.preserves_reflTransGen_iff` lifts a predicate preserved by each edge to every reachable object. At a fixed reference relation, a Mathlib `GaloisConnection` between reference closure and usable roots gives preservation of unions of roots by closure and preservation of intersections of available sets by usable roots. The current `sameObservation` relation preserves exact address resolution and direct edge sets. It implies equal closure check outcomes for each requested root list. Two tables can both pass the same closure check when one omits a direct edge. Repeating an edge can preserve `sameObservation` while changing exact metadata. At a fixed graph, reference closure is a `ClosureOperator` and preserves arbitrary unions of roots. For given roots it is the least fixed point of adjoining those roots and the outgoing references of the current set. Usable roots form the greatest fixed point of the requirement to be available with usable successors. Changing references, garbage collection and a simultaneous observation at another store each require additional evidence.
 
@@ -88,6 +131,11 @@ A notification journal and its explicit pending queue are equivalent for occurre
 For unordered comparison with multiplicities, `Multiset.coe_eq_coe` transports list permutation. Hints can change the order of processing. A keyed batch has the same final state under permutation if each command touches only its own key and commands at a shared key agree. First receipt selection can depend on order when commands conflict. Publisher identity and subscriber generation remain in the keys. An inbox admission under the protected-history assumptions does not establish the consumer's later effect. Lost acknowledgement can leave the same pending row whether the effect ran or not. Pinned `Std.Async.race` can return before the losing task performs another effect. A late `Std.Broadcast` subscriber can miss an earlier value. These operations can carry local scheduling hints. Retained occurrence identity, exact replay, and fencing require the corresponding interface laws.
 
 # Protocols and reusable effect machinery
+%%%
+tag := "reuse-protocols"
+%%%
+
+For the public jobset gateway, `Cslib.FreeM.liftM_lift_bind` interprets a command program as the same `IO (Result command)` as the existing handler, including error reporting. For ingestion replay, `List.flatMapM` over `StateM` preserves the final reducer state and the actions emitted by each event. An event that emits no action can still change the inbox. In a finite literal dialogue with one sender, the collection of local projections determines the message list. One receiver's projection can erase a payload sent to another receiver.
 
 CSLib provides choreography syntax, participant sets, synchronous endpoint semantics and multistep traces. Hydra reuses these in evaluator, placement, worker, registration, retention and release exchanges. Hydra’s indexed message types preserve phase, request and binding checks. Equal participant sets can include an invalid self-send, so participant membership cannot certify projection. A receiver-side program can forget which different payload an earlier sender chose. The receiver view alone cannot recover the original sender payload. At a fixed request with the same labels and failure transitions, inclusion of admitted reply relations is equivalent to inclusion of traces starting in the ready phase and to a simulation that preserves each state. To erase part of a request key, the reply relation must factor through that erasure. Selecting a handler in a fixed table needs a distinct unique-route premise and still retains the request fields used in the reply predicate.
 
@@ -98,6 +146,11 @@ Two-step request/reply semantics can use `SetRel.comp` with both exact labels fi
 The usage reconstruction proof starts from a rebuilt history and keeps timestamps and charges fixed. `List.foldl_map_hom` and `List.Perm.foldl_op_eq` apply to the join of time cutoff and known keys with a supplied seed. `WithOne` supplies an empty batch summary without a least timestamp. The timestamp of a nonempty batch remains part of the summary. `List.zipWith` pairs consecutive retained readings. Traversing the pairs in `Option` with the interval check recovers exactly the accepted points. Matching endpoints can conceal an unavailable intermediate CPU reading. `List.traverse` expresses an all-readings-required constraint. Collecting only successful readings changes that observation. `EIO.toBaseIO` can expose returned error and resulting world together. `ExceptT.run_bind` and the existing state-transition lemmas give a checked decomposition of worker outcomes. Success, typed command errors and outer IO errors each retain the corresponding observed world transitions.
 
 # API and representation boundaries
+%%%
+tag := "reuse-representations"
+%%%
+
+At a fixed request that fits the ingress size limit, the build Submit receipt encoder and decoder form a `Function.IsPartialInv`. `IsPartialInv.comp` composes that statement with the registered-only projection. In the separate Observe codec, answers that differ only in their destination encode to the same bytes. Provider validations also restrict parsed values, including port ranges and canonical HiGHS indices.
 
 For observations that preserve proposal multiplicity and permit reordering, `List.Perm` and `Multiset.coe_eq_coe` give an unordered view. Converting to finite sets forgets multiplicity. Keep order for displayed and ordinal-indexed observations. In evaluator enrollment, `List.Perm` preserves the result of selecting a grant from already obtained reads. Permuting updates preserves a keyed result when the updates agree at every shared key. Two different retained results at one invocation can select different observations when the updates are reversed. Duplicate positive rows cause an error and can disappear under set conversion. `List.Forall₂` and indexed lookup support composing a displayed row with its source and inventory entry. Use the original ordinal, scope and invocation to make that comparison.
 
