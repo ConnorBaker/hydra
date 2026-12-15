@@ -3,6 +3,7 @@ module
 public import Mathlib.Algebra.BigOperators.WithTop
 public import Mathlib.Data.Finset.BooleanAlgebra
 public import Mathlib.Logic.Relation
+import Mathlib.Algebra.Order.BigOperators.Group.Finset
 
 /-! Check a finite proposal against one snapshot of prerequisite facts and one
 additive work budget. Give each task a key at the destination and accounting
@@ -101,6 +102,47 @@ public theorem Fits.finite_estimate {prerequisites : Task → Option (Finset Tas
   have bounded := fits.2.2
   have finite : estimatedWork estimate plan ≠ ⊤ := ne_top_of_le_ne_top WithTop.coe_ne_top bounded
   exact WithTop.sum_ne_top.mp finite task included
+
+/-- Given one plan that fits, the tasks reached from the requirements form
+the least closed plan containing them. It minimizes estimated work, though
+adding a zero-cost task may tie. This does not choose an execution order. -/
+public theorem Fits.least_closure {prerequisites : Task → Option (Finset Task)}
+    {estimate : Task → WithTop ℕ} {budget : ℕ} {required plan : Finset Task}
+    (fits : Fits prerequisites estimate budget required plan) :
+    let reached := fun task => ∃ root ∈ required, Relation.ReflTransGen
+      (fun dependent dependency => ∃ needs, prerequisites dependent = some needs ∧
+        dependency ∈ needs) root task
+    ∃ core : Finset Task, (∀ task, task ∈ core ↔ reached task) ∧
+      Fits prerequisites estimate budget required core ∧
+      ∀ other, required ⊆ other → Closed prerequisites other →
+        core ⊆ other ∧ estimatedWork estimate core ≤ estimatedWork estimate other := by
+  classical
+  intro reached
+  let core := plan.filter reached
+  have included (other : Finset Task) (contains : required ⊆ other)
+      (closed : Closed prerequisites other) {task} (path : reached task) : task ∈ other := by
+    obtain ⟨root, member, chain⟩ := path
+    exact closed.mem_of_prerequisite_chain (contains member) chain
+  have exactCore (task) : task ∈ core ↔ reached task :=
+    ⟨fun h => (Finset.mem_filter.mp h).2,
+      fun path => Finset.mem_filter.mpr ⟨included plan fits.1 fits.2.1 path, path⟩⟩
+  have least (other : Finset Task) (contains : required ⊆ other)
+      (closed : Closed prerequisites other) :
+      core ⊆ other ∧ estimatedWork estimate core ≤ estimatedWork estimate other := by
+    have sub : core ⊆ other := fun task h => included other contains closed ((exactCore task).mp h)
+    exact ⟨sub, Finset.sum_le_sum_of_subset sub⟩
+  refine ⟨core, exactCore, ⟨?_, ?_, (least plan fits.1 fits.2.1).2.trans fits.2.2⟩, least⟩
+  · exact fun task h => (exactCore task).mpr ⟨task, h, .refl⟩
+  intro task member
+  have known := fits.2.1 task (Finset.mem_filter.mp member).1
+  obtain ⟨root, requiredRoot, chain⟩ := (exactCore task).mp member
+  cases row : prerequisites task with
+  | none =>
+    rw [row] at known
+    exact known
+  | some needs =>
+    exact fun dependency h => (exactCore dependency).mpr
+      ⟨root, requiredRoot, chain.tail ⟨needs, row, h⟩⟩
 
 /-- Two required tasks share a one-unit prerequisite. Their joint plan costs
 three units, although each separate plan costs two. Omitting the prerequisite

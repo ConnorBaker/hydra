@@ -1026,8 +1026,10 @@ A sample peak is an attained upper bound. Adjacent windows of one gauge compose 
 
 Identify a phase observation by physical execution and position or interval. Delivery retries keep that identity. Reruns have distinct observations. Compare retained profiles under compatible inputs, workers and accounting. Sampling, truncation and gaps limit forecasts. Independent evidence can support admission without history.
 
-:::theorem "precedence-constrained-budget" (parent := "resource-accounting") (lean := "Hydra.Scheduler.BudgetSelection.check_eq_true_iff, Hydra.Scheduler.BudgetSelection.Closed.mem_of_prerequisite_chain, Hydra.Scheduler.BudgetSelection.Fits.finite_estimate, Hydra.Scheduler.BudgetSelection.estimatedWork_union_add_inter, Hydra.Scheduler.BudgetSelection.shared_prerequisite_example")
-The checker requires all requested tasks and transitive prerequisites under the supplied graph. Count each scoped task once. Reject missing prerequisite rows, unknown costs or estimated work over budget. Placement and progress remain separate checks.
+:::theorem "precedence-constrained-budget" (parent := "resource-accounting") (lean := "Hydra.Scheduler.BudgetSelection.check_eq_true_iff, Hydra.Scheduler.BudgetSelection.Closed.mem_of_prerequisite_chain, Hydra.Scheduler.BudgetSelection.Fits.finite_estimate, Hydra.Scheduler.BudgetSelection.Fits.least_closure, Hydra.Scheduler.BudgetSelection.estimatedWork_union_add_inter, Hydra.Scheduler.BudgetSelection.shared_prerequisite_example")
+The checker requires all requested tasks and their transitive prerequisites. Each included task needs a known prerequisite row and a finite estimate. Count each scoped task once and check the total against the budget.
+
+Fix the graph, estimates and requirements. If one proposal fits, the tasks reachable from the requirements form the smallest closed proposal containing them. It fits the same budget and costs no more than any closed proposal covering the requirements. Extra tasks with zero cost can tie. A cycle can pass the check. Finding a proposal, choosing providers and establishing a feasible launch order remain separate tasks.
 :::
 
 # Admission and progress
