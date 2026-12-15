@@ -384,6 +384,8 @@ tag := "alpine-scheduled-replay"
 
 At `9a08c8d9`, a fresh account (UID 2142) ran the {ref "local-scheduled-comparison"}[scheduled greeting] in Alpine 3.22.2 x86-64 userspace on a NixOS host kernel. Only loopback was available. An empty home and private Nix state had no host daemon socket. The account ran a trusted Nix 2.35.6 daemon with sandboxing and substitution off. The test registered the pinned input and application closures before launch. This covers neither installation from scratch nor native Darwin execution.
 
+At `17092426`, QEMU booted the same Alpine minirootfs with a fixture init and Nixpkgs Linux 6.18.66. A per-boot nonce and a boot ID distinct from the host identified the guest. It had two CPUs, 3 GiB of RAM, `vm.overcommit_memory=1`, loopback only and the same fresh-account and offline store setup. The seed excluded the greeting. The restart below preserved the accepted Iets binding. The fresh trigger used `nix-eval-jobs` and matched both the derivation and output paths. This tests a separate kernel boot. An installed Alpine system with its distribution kernel and services remains untested.
+
 Start in a fresh checkout with a trusted daemon. Keep both profiles and their report selection rules from the first launch. The ledger pins those rules. Copy the configuration so the gateway can change independently.
 
 ```
