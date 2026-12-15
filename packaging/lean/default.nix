@@ -5,7 +5,7 @@ let
   workspace = import ./workspace.nix { inherit lib; };
   inherit (import ./toolchain.nix { inherit pkgs; }) leanToolchain leanShared;
   prepareDependencies = import ./dependencies.nix;
-  # Documentation has a separate Lake environment. Only the interpreter
+  # Documentation has a separate Lake environment. Only the full interpreter
   # requests the entire remaining graph, including the standalone test scripts.
   graph = lib.filterAttrs (
     file: _:
@@ -68,10 +68,13 @@ let
     );
   production = farm "hydra-lean-production" programs;
   fixtures = farm "hydra-lean-fixtures" (allPrograms // verifiers);
-  clients = import ./interpreter.nix {
-    inherit pkgs leanToolchain;
-    scope = scope.select (builtins.attrNames graph);
-  };
+  clientsFor =
+    roots:
+    import ./interpreter.nix {
+      inherit pkgs leanToolchain;
+      scope = scope.select roots;
+    };
+  clients = clientsFor (builtins.attrNames graph);
   # This farm also exposes the separately built programs and test entry points.
   runtime = production // {
     inherit
@@ -83,6 +86,7 @@ let
       verifiers
       ;
     inherit (clients) interpreter;
+    interpreterFor = roots: (clientsFor roots).interpreter;
     # Fixtures import every service root and exercise the collector with a fake systemctl.
     productionLibrary =
       clients.library "hydra-lean-production-library" (farm "hydra-lean-production" allPrograms)
