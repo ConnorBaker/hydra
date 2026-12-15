@@ -34,12 +34,9 @@ public theorem Explains.bounds (h : Explains step initial history log) :
   obtain ⟨order, ⟨_, _, ⟨keep, perm⟩, _⟩, _, rfl⟩ := h
   have sub : (history.filter (·.reply.isSome)).Sublist
       (history.filter (fun i => i.reply.isSome || keep i.start)) := by
-    have eq : (history.filter (fun i => i.reply.isSome || keep i.start)).filter
-        (·.reply.isSome) = history.filter (·.reply.isSome) := by
-      rw [List.filter_filter]
-      exact List.filter_congr fun i _ => by cases i.reply <;> simp
-    rw [← eq]
-    exact List.filter_sublist
+    refine List.sublist_filter_iff.mpr ⟨history.filter (·.reply.isSome), List.filter_sublist, ?_⟩
+    rw [List.filter_filter]
+    exact List.filter_congr fun i _ => by cases i.reply <;> simp
   exact ⟨(sub.map _).subperm.trans (perm.symm.map _).subperm,
     (perm.map _).subperm.trans (List.filter_sublist.map _).subperm⟩
 

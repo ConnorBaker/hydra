@@ -46,18 +46,15 @@ public theorem Transfer.range_iff {Index : Type*} (answer : Index → Artifact) 
   constructor
   · rintro ⟨objects, selected, accepted, closed⟩ i
     exact ⟨objects, Set.singleton_subset_iff.mpr (selected (Set.mem_range_self i)), accepted, closed⟩
-  intro each
-  unfold Transfer at each
-  choose objects valid using each
-  refine ⟨⋃ i, objects i, ?_, Set.iUnion_subset fun i => (valid i).2.1, ?_⟩
-  · rintro _ ⟨i, rfl⟩
-    exact Set.mem_iUnion.mpr ⟨i, (valid i).1 rfl⟩
-  intro x hx
-  obtain ⟨i, member⟩ := Set.mem_iUnion.mp hx
-  obtain ⟨same, refs⟩ := (valid i).2.2 x member
-  refine ⟨same, fun p declared => ?_⟩
-  obtain ⟨y, present, resolutions⟩ := refs p declared
-  exact ⟨y, Set.mem_iUnion.mpr ⟨i, present⟩, resolutions⟩
+  · intro each
+    refine ⟨{x | Transfer worker receiver {x}}, Set.range_subset_iff.mpr each, ?_, ?_⟩
+    · rintro x ⟨objects, selected, accepted, _⟩
+      exact accepted (selected rfl)
+    · rintro x ⟨objects, selected, accepted, closed⟩
+      obtain ⟨same, refs⟩ := closed x (selected rfl)
+      refine ⟨same, fun p declared => ?_⟩
+      obtain ⟨y, present, resolutions⟩ := refs p declared
+      exact ⟨y, ⟨objects, Set.singleton_subset_iff.mpr present, accepted, closed⟩, resolutions⟩
 
 /-- The receiver can serve each output at its own time yet never serve the
 whole family at once, even with a fixed worker and no dependencies. -/

@@ -133,17 +133,13 @@ public theorem lookup_record_preserved
   by_cases same : other = invocation
   · subst other
     by_cases accepts : history.Accepts invocation result
-    · cases recorded : history invocation with
-      | none => simp [lookup, recorded] at observed
-      | some prior =>
-        have old : prior.membership name = some (source, job) := by
-          simpa [lookup, recorded] using observed
-        have extension : result.source = prior.source ∧ prior.discovery.ExtendsReports result.discovery :=
-          by simpa [Accepts, recorded] using accepts
-        obtain ⟨source_eq, present⟩ := (prior.membership_iff_lookup name source job).mp old
-        rw [lookup_record_of_accepts history invocation result name accepts, result.membership_iff_lookup]
-        exact ⟨source_eq.trans extension.1.symm,
-          Discovery.lookup_present_of_extendsReports extension.2 present⟩
+    · obtain ⟨prior, recorded, old⟩ := Option.bind_eq_some_iff.mp observed
+      have extension : result.source = prior.source ∧ prior.discovery.ExtendsReports result.discovery := by
+        simpa [Accepts, recorded] using accepts
+      obtain ⟨source_eq, present⟩ := (prior.membership_iff_lookup name source job).mp old
+      rw [lookup_record_of_accepts history invocation result name accepts, result.membership_iff_lookup]
+      exact ⟨source_eq.trans extension.1.symm,
+        Discovery.lookup_present_of_extendsReports extension.2 present⟩
     · simpa [record, accepts] using observed
   · rw [lookup_record_of_ne history result name same]
     exact observed

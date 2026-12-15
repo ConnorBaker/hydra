@@ -45,9 +45,8 @@ public theorem sealed_reports {Id Key Provenance Job Diagnostic : Type}
       simp [ReportTable.offer, ReportTable.finish, h, Evaluation.Phase.finish,
         Evaluation.Phase.offerDisposition]
   refine ⟨?_, fun name answer => by rw [step]⟩
-  induction events with
-  | nil => rfl
-  | cons e es ih => simp only [List.foldl_cons, step, ih]
+  exact List.foldlRecOn (motive := (· = table.finish ())) events _ rfl
+    fun _ closed _ _ => by rw [closed, step]
 
 /-- Accept reports for an attributed invocation and dispatch at most one task.
 

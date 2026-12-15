@@ -124,18 +124,15 @@ public theorem scan_published_iff [DecidableEq Name] (recorded : history invocat
         AddressedClosure.usable destination.references destination.resolve destination.accepted
           (⋃ n : selected.toFinset, Set.range (chosen n)) := by
   rw [scan_names_iff, and_assoc, View.display_succeeded_iff]
-  have same (p : observed.Perm selected) : observed.toFinset = selected.toFinset := by
-    ext n
-    simpa only [List.mem_toFinset] using p.mem_iff (a := n)
   constructor
   · rintro ⟨source, unique, perm, ok⟩
-    rw [same perm] at ok
+    rw [List.toFinset_eq_of_perm _ _ perm] at ok
     obtain ⟨chosen, accepted⟩ := ok
     rw [mem_published_iff] at accepted
     exact ⟨source, unique, perm, accepted.1, accepted.2.1, chosen, accepted.2.2⟩
   · rintro ⟨source, unique, perm, complete, good, chosen, members, usable⟩
     refine ⟨source, unique, perm, ?_⟩
-    rw [same perm]
+    rw [List.toFinset_eq_of_perm _ _ perm]
     exact ⟨chosen, (mem_published_iff ..).mpr ⟨complete, good, members, usable⟩⟩
 
 /-- If a constituent and its edge both disappear, the surviving rows can

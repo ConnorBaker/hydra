@@ -40,10 +40,8 @@ variable {attempt : Attempt} {source : Hydra.Evaluation.InputObservation Id Inpu
 private theorem take_eq {α : Type} {xs ys : List α} {i : Nat}
     (pre : xs <+: ys) (inside : i < xs.length) :
     xs.take (i + 1) = ys.take (i + 1) := by
-  apply (pre.take _).eq_of_length
-  have := pre.length_le
-  simp only [List.length_take]
-  omega
+  obtain ⟨suffix, rfl⟩ := pre
+  exact (List.take_append_of_le_length inside).symm
 
 /-- An open replay need only use applied snapshots above a cut protecting
 the old source and bytes through the selected ordinal. The name, job and
