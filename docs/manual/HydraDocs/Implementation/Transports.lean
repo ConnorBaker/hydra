@@ -89,7 +89,13 @@ The pinned server selects the first matching `/service/method` path. With distin
 Health, optional footprint probes and either worker control variant have distinct paths in the checked compositions. Each enabled probe resolves to its own guarded callback. Adding the optional activity reader preserves ordinary control lookup and resolves the new path to the scoped handler.
 :::
 
-The listener must install the intended table and supply the request path. A named worker can also install {bpref "worker-route-response"}[`WorkerRoute.Check`]. The checked worker compositions above omit this extra route.
+:::theorem "worker-check-lookup" (parent := "service-transport") (uses := "grpc-method-lookup, worker-route-check-exchange") (lean := "Hydra.Agent.Grpc.Routes.Checks, Hydra.Agent.Grpc.Routes.direct_checked, Hydra.Agent.Grpc.Routes.CheckRan, Hydra.Agent.Grpc.Routes.checked_exchange")
+For a direct named worker with ordinary control, install {bpref "worker-route-response"}[`WorkerRoute.Check`] after Control and before the optional activity reader. With or without the footprint probes, the paths remain distinct. Check resolves to the worker’s pinned history and configured authority. Control retains its handler.
+
+A positive native check supplies the verified challenge and an accepted reply before the caller’s deadline. Suppose the registered Check handler returns those bytes with OK status and its first request message is that challenge. Its batch then consists of exactly that message. The same events project from a completed service exchange. The worker’s pin and claimant match the requested route and its authority read reports the requested history and scope.
+:::
+
+The listener must install this table and supply the request path. A receipt can recur if the same challenge is replayed. Matching bytes alone cannot attribute the read to the current invocation or establish that the worker can accept work.
 
 # Receipts and artifact bytes
 %%%
