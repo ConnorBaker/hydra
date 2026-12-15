@@ -3,7 +3,7 @@ module
 public import HydraCompletionApi.Store
 public import HydraCompletionApi.Reserved
 public import HydraSqlSQLite.Client
-import all HydraSqlSQLite.Client
+import HydraSqlSQLite.Lineage
 import HydraCompletionSql.Codec
 
 /-! Shared request history operations for SQLite completion adapters. The
@@ -11,34 +11,13 @@ adapters supply their fixed table namespace. -/
 
 namespace Hydra.Completion.SQLiteHistory
 
+open Hydra.Sql.SQLite.Lineage (guarded validPrefix)
+
 -- Preserve the historical names for existing completion clients.
 export Hydra.Sql.SQLite (query absoluteDatabasePath initializeStore)
 
 public def keyCondition (key : Key) (qualifier := "") : String :=
   s!"{qualifier}request_id = '{key.request}' AND {qualifier}generation = '{key.generation}'"
-
-private def validPrefix (name : String) : Bool :=
-  !name.isEmpty && name.toList.all (fun c => ('a' ≤ c && c ≤ 'z') || c.isDigit || c == '_')
-
-private def guarded (domain identity : String) (executable database : System.FilePath)
-    (sql : String) (busyMs : Nat := 5000) (condition : String := "1") : IO String := do
-  unless validPrefix domain && identity.utf8ByteSize == 64 && (Sql.decodeBlob identity).isSome do
-    throw (IO.userError "invalid SQLite ledger identity")
-  let guard := s!"
-    CREATE TEMP TABLE hydra_lineage_guard (matches INTEGER NOT NULL CHECK (matches = 1));
-    INSERT INTO hydra_lineage_guard SELECT EXISTS (
-      SELECT 1 FROM {domain}_lineage WHERE singleton = 1 AND identity = X'{identity}' AND ({condition}));"
-  -- Each adapter batch is either one explicit transaction or a single
-  -- statement. Keep the guard under the original transaction's lock.
-  let body := sql.trimAsciiStart.toString
-  let (begin, command) := if body.startsWith "BEGIN IMMEDIATE;" then
-      ("BEGIN IMMEDIATE;", (body.drop "BEGIN IMMEDIATE;".length).toString)
-    else if body.startsWith "BEGIN;" then
-      ("BEGIN;", (body.drop "BEGIN;".length).toString)
-    else
-      let begin := if body.startsWith "SELECT" then "BEGIN;" else "BEGIN IMMEDIATE;"
-      (begin, body ++ "\nCOMMIT;")
-  Hydra.Sql.SQLite.run executable database command false ("PRAGMA temp_store = MEMORY;\n" ++ begin ++ guard) busyMs
 
 /-- Bind a retained identity to a database path without provisioning it.
 Verification and guarded queries both require the matching lineage row. -/

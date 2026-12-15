@@ -324,6 +324,12 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-notifications-json", "hydra-lib-notifications-postgres",
             "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),
+        "hydra-lib-notifications-sqlite": (
+            "hydra-lib-notifications-postgres", "hydra-lib-sql-postgres", *completion_sql, "hydra-lib-web",
+        ),
+        "hydra-lib-notifications-postgres": (
+            "hydra-lib-notifications-sqlite", "hydra-lib-sql-sqlite", *completion_sql, "hydra-lib-web",
+        ),
         "hydra-lib-notifications-json": (
             "hydra-lib-notifications-postgres", "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),

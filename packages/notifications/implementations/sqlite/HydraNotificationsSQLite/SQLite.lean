@@ -4,8 +4,8 @@ public import HydraNotifications.Notifications
 public import HydraNotificationsJson.Occurrence
 public import HydraNotificationsJson.Journal
 public import Lean.Data.Json
-public import HydraCompletionSql.Codec
-import HydraCompletionSQLite.History
+public import HydraSql.Batch
+import HydraSqlSQLite.Lineage
 
 /-! SQLite notification journals. The primary key selects one immutable
 binding in a logical scope. A non-null receipt records the first acceptance
@@ -14,7 +14,7 @@ by the caller. Receipt validation belongs to the caller. -/
 namespace Hydra.Controller.Notifications.SQLite
 
 open Hydra.Sql (encodeBlob runInput)
-open Hydra.Completion.SQLiteHistory
+open Hydra.Sql.SQLite (absoluteDatabasePath)
 open Lean (ToJson FromJson)
 
 /-- A handle to a particular notification history. Keep its identity outside
@@ -36,8 +36,8 @@ Each command checks the mode, both tables and identity under its own lock.
 The deployment must still preserve the schema and its contents. -/
 public def resume (executable database : System.FilePath) (identity : String) : IO History := do
   let database ← absoluteDatabasePath database
-  let lineage := atIdentity domain identity executable database
-  let run := queryPinnedWhen lineage executable database 5000 retained
+  let run := fun sql =>
+    Hydra.Sql.SQLite.Lineage.guarded domain identity executable database sql 5000 retained
   discard <| run "SELECT scope, id, destination, payload, receipt FROM hydra_notifications LIMIT 0;"
   return ⟨identity, run⟩
 

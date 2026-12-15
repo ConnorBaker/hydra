@@ -2,6 +2,7 @@ module
 
 public import HydraNotificationsJson.BuildDecisions
 public import HydraNotificationsSQLite.SQLite
+import HydraSql.Batch
 import HydraSqlSQLite.Client
 import all Init.System.ST
 
