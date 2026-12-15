@@ -79,6 +79,7 @@ import HydraPlacementRpc.Grpc.Upload.Server
 import HydraPlacementRpcLaws.Grpc.Upload.Session
 import HydraPlacementRpc.Grpc.Upload.Table
 import HydraPlacementRpcLaws.Grpc.Upload.Trace
+import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
@@ -455,6 +456,14 @@ Even after an ordinary exchange error the client attempts `Release`. Its deadlin
 :::
 
 In `lean-tests/PlacementUpload.lean`, a crossed `Begin` reply names another live upload. Checking only handle format before cleanup erased that upload. The client now leaves it intact and still attempts cleanup after a matching opening and failed `Finish`. Equal IDs and counts can hide different offers. Correct reply routing remains necessary.
+
+:::theorem "placement-upload-finish-fields" (parent := "planner-rpc-implementation") (uses := "placement-upload-client") (lean := "Hydra.Scheduler.Grpc.Upload.Client.count_fields, Hydra.Scheduler.Grpc.Upload.Client.planBefore_count")
+A successful native upload called `Finish` with the handle and request count. The reply fit the byte limit and had OK status and one `grpc-status` trailer with value `0`. The checked protobuf decoder found explicit decimal strings in fields 3 and 4. Position was `0` and total was the returned selection count. An omitted total defaults to the empty string and cannot explain an empty plan.
+
+The client opens a connection for each call and names the method in its request. The acknowledgement itself carries no method. Matching the response to the intended invocation and retained result remains a {bpref "grpc-placement-session-refinement"}[delivery obligation].
+:::
+
+In `lean-tests/PlacementUpload.lean`, a loopback server supplies a genuine zero or one row with an extra field. Both succeed. Omitting the total, repeating it or padding it to `01` produces an invalid reply before any `Read`. Deliberately replacing a positive total with `0` in the test handler gives empty advice. Each trial observes a single solve and a cleanup call at the listener.
 
 :::theorem "placement-upload-conversation" (parent := "planner-rpc-implementation") (uses := "placement-upload-client, projected-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Client.Matches, Hydra.Scheduler.Grpc.Upload.Client.delivered, Hydra.Scheduler.Grpc.Upload.Client.planBefore_global")
 Given the {bpref "placement-upload-delivery"}[delivery premises] per acknowledged submission, including independent zero-count evidence, the native success pages admit a service path and ordered exchange by both projections. Actual server history and cleanup delivery remain open.

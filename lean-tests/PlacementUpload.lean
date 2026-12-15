@@ -603,14 +603,15 @@ private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : 
 
 -- A previous client's best-effort Release need not free this fixture's slot.
 private def withServer (expected : Snapshot)
-    (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit) : IO Unit := do
+    (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit)
+    (decorate : Grpc.Server → Grpc.Server := id) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let server ← Hydra.Scheduler.Grpc.Upload.register Grpc.Server.empty
     { active := 1, retainedBytes := 1024 * 1024 } .default fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       calls.modify (· + 1)
       return snapshot.plan.mapError fun cause => .invalidArgument cause
-  let handler := Hydra.Scheduler.Grpc.Upload.handler server .default
+  let handler := Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -623,6 +624,50 @@ private def withServer (expected : Snapshot)
       IO.cancel peer
   finally
     listener.close
+
+private inductive FinishCase
+  | empty | extension | missing | padded | duplicate | falseZero
+  deriving BEq, Repr
+
+-- Keep the native request, status, framing and trailer paths. Change only
+-- the successful Finish payload after the registered handler has answered.
+open Hydra.Scheduler.Grpc in
+private def checkFinishFields : IO Unit := do
+  for trial in [FinishCase.empty, .extension, .missing, .padded, .duplicate, .falseZero] do
+    let input : Snapshot := ⟨"count", #[⟨"cpu", 1, if trial == .empty then 1 else 0⟩],
+      #[⟨"build", .realization, #[⟨"slot", "A", #[1]⟩]⟩]⟩
+    let expected ← IO.ofExcept input.plan
+    let methods ← IO.mkRef (#[] : Array String)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        methods.modify (·.push method.method)
+        let (payload, status) ← handle messages
+        if method.method != "Finish" then return (payload, status)
+        let wire ← IO.ofExcept (UploadAck.decode payload)
+        expect (status.code == .ok && wire.total == (if trial == .empty then "0" else "1"))
+          "wrong original Finish count"
+        let delivered := match trial with
+          | .empty => payload
+          | .extension => Proto.Wire.encodeBytes payload 7 "future".toUTF8
+          | .missing => { wire with total := "" }.encode
+          | .padded => { wire with total := "01" }.encode
+          | .duplicate => Proto.Wire.encodeBytes payload 4 wire.total.toUTF8
+          | .falseZero => { wire with total := "0" }.encode
+        return (delivered, status) }
+    withServer input (decorate := fun s => { s with methods := s.methods.map wrap }) fun address solves => do
+      let answer ← Upload.planBefore "127.0.0.1" address ((← IO.monoMsNow) + 5000) input
+      let trace := if trial == .extension then #["Begin", "Append", "Finish", "Read", "Release"]
+        else #["Begin", "Append", "Finish", "Release"]
+      expect ((← solves.get) == 1 && (← methods.get) == trace) s!"wrong method trace for {repr trial}"
+      match trial, answer with
+      | .empty, .ok plan | .extension, .ok plan =>
+        expect (plan == expected) "well-formed count changed the plan"
+      | .falseZero, .ok plan =>
+        expect (expected.selected.size == 1 && plan == ⟨input.id, #[]⟩) "wrong explicit zero result"
+      | .missing, .error (.invalidReply _) | .padded, .error (.invalidReply _)
+      | .duplicate, .error (.invalidReply _) => pure ()
+      | _, _ => throw (IO.userError s!"wrong Finish classification for {repr trial}")
 
 open Hydra.Scheduler.Grpc in
 private def checkFinishBudget : IO Unit := do
@@ -661,6 +706,7 @@ def main : IO Unit := do
   checkBusyRelease
   checkBeginBudget
   checkFinishBudget
+  checkFinishFields
   checkCursorBudget 10
   checkCursorBudget 100
   checkBegin
