@@ -1,12 +1,12 @@
 import HydraWebLocal.Command
 import HydraWeb.Jobsets.Notifications
+import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.Remote
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
 import HydraDelivery.NamedDelivery.Acknowledgement
 import HydraDeliveryRpc.NamedDelivery.Grpc
-import HydraDelivery.NamedDelivery.Publication
 
 open Lean Hydra.Web Std.Async
 
@@ -14,7 +14,7 @@ namespace HydraWebGateway.NamedPublication
 
 open Hydra.Controller.NamedDelivery
 
-private abbrev SelectionKey := String × String × String × List String × String
+open Hydra.Web.Jobsets.NamedPublication (SelectionKey AckPaths indexedReader)
 
 private structure Acknowledgement where
   project : String
@@ -27,10 +27,6 @@ private structure Acknowledgement where
 
 private def Acknowledgement.key (ack : Acknowledgement) : SelectionKey :=
   (ack.project, ack.jobset, ack.invocation, ack.job, ack.output)
-
-private def queryKey (q : Publication.Query) : SelectionKey :=
-  let s := q.selection
-  (s.project, s.jobset, s.invocation, s.job, s.output)
 
 private structure Config where
   receiver : String
@@ -57,24 +53,15 @@ def openConfig (json : Json) : IO Receiver := do
       0 < config.maxBytes && config.maxBytes < UInt32.size do
     throw (IO.userError "invalid remote.namedPublication receiver or endpoint")
   Command.checkAckPaths (config.acknowledgements.map (·.path))
-  let mut paths : Std.HashMap SelectionKey System.FilePath := {}
+  let mut paths : AckPaths := {}
   for ack in config.acknowledgements do
     unless ack.invocation.toNat?.any (fun n => n < UInt64.size && toString n == ack.invocation) do
       throw (IO.userError "named publication acknowledgements require a canonical invocation")
     if paths.contains ack.key then
       throw (IO.userError "duplicate named publication selection")
     paths := paths.insert ack.key (System.FilePath.mk ack.path)
-  let read : Publication.Query → IO (Option Publication.Entry) := fun q => do
-    let some path := paths[queryKey q]? | return none
-    Publication.loadAck path
-  let reader : Nat → Publication.Reader := fun remaining q => do
-    if remaining == 0 then return .unavailable
-    let deadline := (← IO.monoMsNow) + min remaining config.deadlineMs
-    let call : Call := fun request => do
-      let now ← IO.monoMsNow
-      unless now < deadline do throw (.timeExpired 0 "named publication deadline expired")
-      Grpc.client ⟨config.host, config.port.toUInt16, deadline - now⟩ config.maxBytes request
-    Publication.reader read call q
+  let reader := indexedReader paths config.deadlineMs fun remaining =>
+    Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes
   return ⟨config.receiver, config.deadlineMs, reader⟩
 
 end HydraWebGateway.NamedPublication

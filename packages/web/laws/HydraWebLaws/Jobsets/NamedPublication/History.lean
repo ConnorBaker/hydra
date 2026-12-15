@@ -4,6 +4,7 @@ import HydraWebLaws.Jobsets.NamedPublication
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraWebLaws.Http.Historical
 import HydraRegistryLaws.RealizationInventory
+import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraFoundation.EST
 
 namespace Hydra.Web.Jobsets.NamedPublication
@@ -336,5 +337,90 @@ theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath} {cfg 
       obtain ⟨_, rfl⟩ := ok typed
       split at rest <;> cases rest
       exact ⟨row, text, _, found, valid, json⟩
+
+open NamedDelivery.Publication
+open private lookupAck from HydraWeb.Jobsets.NamedPublication
+
+private theorem indexed_read {paths : AckPaths} {budget remaining : Nat}
+    {client : Nat → NamedDelivery.Call} {q : Query} {root : Store.PublicationEvidence.Artifact}
+    (ok : indexedReader paths budget client remaining q s = ⟨.observed root, t⟩) :
+    ∃ path e u v order reference deadline,
+      paths[(q.selection.project, q.selection.jobset, q.selection.invocation,
+        q.selection.job, q.selection.output)]? = some path ∧
+      loadAck path u = .ok (some e) v ∧ ReadAck path e u v ∧
+      bindEntry q e = some (order, reference) ∧
+      NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t := by
+  unfold indexedReader at ok
+  split at ok
+  case isTrue => cases ok
+  have step (f : Nat → BaseIO Answer) : (IO.monoMsNow >>= f) s =
+      f (IO.monoMsNow s).val (IO.monoMsNow s).state := rfl
+  rw [step] at ok
+  obtain ⟨e, v, order, reference, found, bound, live⟩ := observed_iff.mp ok
+  unfold lookupAck at found
+  cases selected : paths[(q.selection.project, q.selection.jobset, q.selection.invocation,
+      q.selection.job, q.selection.output)]? with
+  | none => rw [selected] at found; cases found
+  | some path =>
+    rw [selected] at found
+    exact ⟨_, _, _, _, _, _, _, rfl, found, loadAck_read found, bound, live⟩
+
+variable {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
+  {lineage : LedgerLineage} {scope : String} {row : SelectedIntent × Key}
+  {paths : AckPaths} {client : Nat → NamedDelivery.Call}
+
+/-- A published historical row served with the indexed reader matches
+the protected occurrence even when another run won the same output. -/
+theorem Witness.indexed (installed : cap.reader = indexedReader paths cap.deadlineMs client)
+    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub) :
+    ∃ (q : NamedResult.Query) (r : NamedResult.Result q), ∃ started c d raw citation evidence a b registered
+        path e u v order reference deadline t root,
+      gateway.results started q c = .ok (some r) d ∧
+      paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
+        build.selection.name, build.selection.output)]? = some path ∧
+      loadAck path u = .ok (some e) v ∧ ReadAck path e u v ∧
+      e.issued.request.selection = ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+        toString run.attempt.invocation, build.selection.name, build.selection.output⟩ ∧
+      e.issued.request.receiver = cap.receiver ∧
+      handle e.winner = r.handle ∧ r.handle.key = row.2 ∧ r.handle.dispatch.assignment = q.assignment ∧
+      NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope cfg.resourceLimits
+        run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
+        build.selection.name build.selection.output a = .ok (citation, evidence, registered) b ∧
+      (registered == raw) = true ∧
+      bindEntry {
+        selection := ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+          toString run.attempt.invocation, build.selection.name, build.selection.output⟩
+        attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
+        workerPath := some r.evidence.outputPath, registration := some raw } e = some (order, reference) ∧
+      order.checkReport e.first = .ok reference ∧
+      NamedDelivery.Publication.observe order reference (indexedCall client deadline) v = .ok (.observed root) t ∧
+      root.path = r.evidence.outputPath ∧ build.outputPath = some root.path ∧
+      pub = ⟨cap.receiver, true, none⟩ := by
+  obtain ⟨q, r, _, _, _, raw, citation, evidence, _, _, _, _, _, _, _, worker, key, assignment, _, _, output,
+    checkpoint, same, _, _, _, _, result, pathEq, publication, _⟩ := seen.confirmed
+  rw [installed] at result
+  obtain ⟨path, e, u, v, order, reference, deadline, selected, read, locked, bound, live⟩ :=
+    indexed_read result
+  obtain ⟨_, occurrence, receiver, _, _, winner, _, _, _, _, _, _, first⟩ := bindEntry_iff.mp bound
+  exact ⟨q, r, _, _, _, raw, citation, evidence, _, _, _, path, e, u, v, order, reference, deadline, _, _,
+    worker, selected, read, locked,
+    occurrence.symm, receiver.symm, winner.symm, key, assignment, checkpoint, same, bound, first,
+    live, pathEq, output, publication⟩
+
+/-- A misrouted file cannot witness this row when all successful
+loads at the selected path belong to other occurrences. -/
+theorem no_crossed_publication {path : System.FilePath}
+    (installed : cap.reader = indexedReader paths cap.deadlineMs client)
+    (routed : paths[(run.scope.1, run.scope.2, toString run.attempt.invocation,
+      build.selection.name, build.selection.output)]? = some path)
+    (crossed : ∀ e u v, loadAck path u = .ok (some e) v →
+      e.issued.request.selection ≠ ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+        toString run.attempt.invocation, build.selection.name, build.selection.output⟩) :
+    ¬ Witness gateway (bind cap sqlite db cfg lineage scope) run grant row build pub := by
+  intro seen
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, selected, read, _, same, _⟩ :=
+    seen.indexed installed
+  cases Option.some.inj (routed.symm.trans selected)
+  exact crossed _ _ _ read same
 
 end Hydra.Web.Jobsets.NamedPublication

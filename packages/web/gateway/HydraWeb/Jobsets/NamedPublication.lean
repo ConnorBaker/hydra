@@ -1,4 +1,5 @@
 import HydraWeb.Jobsets.NamedQueue
+import HydraDelivery.NamedDelivery.Acknowledgement
 import HydraDelivery.NamedDelivery.Publication
 import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -108,5 +109,34 @@ def bind (capability : Capability) (sqlite database : System.FilePath)
   read := fun run grant intent q r deadline => do
     let action := observe capability sqlite database config lineage.identity scope run grant intent q r deadline
     return (← action.toBaseIO).toOption.join
+
+open NamedDelivery.Publication
+
+/-- The configured index selects a file. The protected event inside it
+supplies the full registration and trigger for the subsequent checks. -/
+abbrev SelectionKey := String × String × String × List String × String
+
+/-- The gateway provisions one acknowledgement path per selection key. -/
+abbrev AckPaths := Std.HashMap SelectionKey System.FilePath
+
+private def lookupAck (paths : AckPaths) (q : Query) : IO (Option Entry) := do
+  let s := q.selection
+  let some path := paths[(s.project, s.jobset, s.invocation, s.job, s.output)]? | return none
+  loadAck path
+
+/-- Check the remaining time again after loading the files. -/
+def indexedCall (client : Nat → NamedDelivery.Call) (deadline : Nat) : NamedDelivery.Call :=
+  fun request => do
+    let now ← IO.monoMsNow
+    unless now < deadline do throw (.timeExpired 0 "named publication deadline expired")
+    client (deadline - now) request
+
+/-- Indexed reader for the scheduled gateway after configuration. The
+transport callback receives the remaining budget at invocation time. -/
+def indexedReader (paths : AckPaths) (budget : Nat) (client : Nat → NamedDelivery.Call)
+    (remaining : Nat) : Reader := fun q => do
+  if remaining == 0 then return .unavailable
+  let deadline := (← IO.monoMsNow) + min remaining budget
+  reader (lookupAck paths) (indexedCall client deadline) q
 
 end Hydra.Web.Jobsets.NamedPublication
