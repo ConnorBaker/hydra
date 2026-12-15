@@ -28,8 +28,6 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
-import HydraRegistryLaws.JobsetRunRegistry.Recovery
-import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
 import HydraDelivery.NativePublication.Postgres
 import HydraDelivery.NativePublication.SQLite
@@ -310,17 +308,7 @@ The direct service records the owning jobset index when it assigns a number. A r
 
 The gateway fails the run if a selection is missing, even when the evaluator finished successfully. It preserves the evaluator’s status.
 
-:::theorem "jobset-recovery-no-skip" (parent := "jobset-web-implementation") (uses := "scoped-jobset-registration") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
-Exact keyset pages over an immutable ordered prefix ignore appends above the cut. Advancing through confirmed receipts preserves the ordered remainder. An empty eligible page at positive limit proves exhaustion. Eventual confirmation of a nonempty prefix of each nonempty remainder gives finite traversal.
-
-Advancing past two offers after the first declines loses both. A moving cut can outrun one confirmation per page forever.
-:::
-
-:::theorem "finite-report-sweep" (parent := "jobset-web-implementation") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.coverage_at_finite_cut")
-Fix a finite set of possible keys for one round. Each read may see a different strictly ordered subset. Take a positive page limit and advance to the last key of each nonempty page. With `N` possible keys, at most `N` advances precede the first empty suffix. Every key initially ahead and continuously visible through that read occurs on a returned page.
-:::
-
-For unfinished reports, compare the full grant tuple within the round’s request bound. A grant behind the cursor needs a fresh round that includes it. The bound counts successful advances. Workers can stall and competing cursor writes can lose.
+The {bpref "scoped-jobset-registration"}[registry contract] supplies ordered pages for {bpref "jobset-recovery-no-skip"}[fixed-cut traversal]. Apply the {bpref "finite-report-sweep"}[ordered sweep] to unfinished reports. Compare the full grant tuple within the round’s request bound. A grant behind the cursor needs a fresh round that includes it. The bound counts successful advances. Workers can stall and competing cursor writes can lose.
 
 :::theorem "typed-gateway-registration" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, scoped-jobset-registration") (lean := "Hydra.Web.Jobsets.DurableService.gateway, Hydra.Web.Jobsets.DurableService.check, Hydra.Web.Jobsets.DurableService.registered_iff, Hydra.Web.Jobsets.DurableService.opened, Hydra.Web.Jobsets.DurableService.Uses.withField, Hydra.Web.Jobsets.DurableService.Resolved, Hydra.Web.Jobsets.DurableService.Candidate.withField, Hydra.Web.Jobsets.DurableService.candidate, Hydra.Web.Jobsets.DurableService.Candidate, Hydra.Web.Jobsets.DurableService.Recorded, Hydra.Web.Jobsets.DurableService.register_recorded, Hydra.Web.Jobsets.DurableService.retained_of_lookup, Hydra.Web.Jobsets.DurableService.register_retained, Hydra.Web.Jobsets.DurableService.opened_resolved, Hydra.Web.Jobsets.DurableService.Resolved.withField, Hydra.Web.Jobsets.DurableService.invalid_operation")
 For nonblank tokens the gateway returns a registration exactly when it accepts a receipt matching project, jobset, token and force and reconciles it. The reply reports invocation and replay even if reconciliation returns false.

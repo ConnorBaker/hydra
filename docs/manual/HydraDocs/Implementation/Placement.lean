@@ -105,9 +105,7 @@ import HydraPlacementLaws.Locality.Grouped.Cost
 import HydraPlacementLaws.Locality.Grouped.Coverage
 import HydraForecast.PhaseAdvice
 import HydraForecastProfiles.PhaseTelemetry
-import HydraPlacement.Placement
 import HydraPlacementLaws.Placement.Refinement
-import HydraPlacement.Placement.Validation
 import HydraPlacementLaws.PlacementComposition
 import HydraForecast.RecordingForecast
 import HydraForecast.RecordingForecast.Coverage
@@ -178,10 +176,6 @@ Placement advice and validation
 
 The {ref "queue-admission-adapters"}[queue] reserves capacity. A grant may precede {ref "pool-scaling-adapters"}[activation]. The {bpref "named-instance-claim"}[worker] still needs launch permission.
 
-:::theorem "finite-placement-validation" (parent := "placement-implementation") (uses := "placement-feasibility, placement-feasibility-composition") (lean := "Hydra.Scheduler.Placement.plan_valid, Hydra.Scheduler.Placement.validate_iff")
-A batch passes exactly when it selects distinct work identities and each selection is offered and admissible after prior simulated reservations. The finite planner satisfies this rule by taking the first fitting offer per identity in input order.
-:::
-
 :::theorem "greedy-placement-order" (parent := "placement-implementation") (uses := "finite-placement-validation") (lean := "Hydra.Scheduler.Placement.reordered_plans_admit_different_work")
 On two one-slot workers, a flexible job can take a restricted job’s only slot. Scheduling the restricted job first fits both.
 :::
@@ -192,11 +186,7 @@ A singleton validated against current authority state supplies the placement pre
 
 ## Snapshot planning service
 
-:::theorem "snapshot-placement-validation" (parent := "placement-implementation") (uses := "finite-placement-validation, placement-snapshot-interface") (lean := "Hydra.Scheduler.Snapshot.Valid, Hydra.Scheduler.Snapshot.validate_iff, Hydra.Scheduler.Snapshot.plan_valid, Hydra.Scheduler.Snapshot.validate_selections, Hydra.Scheduler.Snapshot.validate_capacity")
-The caller supplies a coherent inventory of local and shared limits, held charges, ordered evaluation or realization requests and eligible offers. Superseded assignments count until settled.
-
-Acceptance is equivalent to a well-formed snapshot, matching reply identifier and valid allocation starting from held load. Successful reference plans pass. Selected request IDs are distinct and each kind, machine and demand matches its offer. For every resource, held plus selected charges stay within its limit. Grant admission rechecks current eligibility and capacity.
-:::
+The indexed implementation uses the {bpref "snapshot-placement-validation"}[reference validator] as its specification.
 
 :::theorem "snapshot-validation-equivalence" (parent := "placement-implementation") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Snapshot.validateFast, Hydra.Scheduler.Snapshot.validate_eq_fast")
 For every input, indexed validation equals reservation replay, including errors for malformed snapshots, wrong identifiers and invalid selections. Lean uses this equality as a compiler simplification.

@@ -68,7 +68,6 @@ import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Cold
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraQueueSQLite.DurableQueue.Identity
-import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
 import HydraQueueSQLite.NamedRealizationConsumer
@@ -313,13 +312,7 @@ The wire planner considers a key-ordered prefix including reported oversize rows
 Append-only sources, fixed scopes, preserved cuts and committed nonempty prefixes finish each round despite appends. Deferred rows recur. {bpref "jobset-recovery-no-skip"}[Fixed cuts] cover consideration. Grants require eligibility, capacity and authority progress.
 :::
 
-:::theorem "paged-first-fit-progress" (parent := "queue-admission-implementation") (uses := "bounded-registration-pages, snapshot-planner-equivalence") (lean := "Hydra.Scheduler.Visits.Page, Hydra.Scheduler.Visits.Page.visits, Hydra.Scheduler.Visits.Step, Hydra.Scheduler.Visits.Page.delay, Hydra.Scheduler.Visits.decrease, Hydra.Scheduler.Visits.bounded, Hydra.Scheduler.Visits.slot, Hydra.Scheduler.Visits.slot_mod, Hydra.Scheduler.Visits.peak, Hydra.Scheduler.Visits.Room, Hydra.Scheduler.Visits.Listed, Hydra.Scheduler.Visits.Selected, Hydra.Scheduler.Visits.selected, Hydra.Scheduler.Visits.Watch, Hydra.Scheduler.Visits.Watch.submitted, Hydra.Scheduler.Visits.Watch.window, Hydra.Scheduler.Visits.within, Hydra.Scheduler.Visits.recurring")
-Count committed advances in a fixed source rotation after registration. For either work class, index rows by immutable append rank from zero. Each source turn consumes a positive prefix through its cut. Wrap includes prior rows and the target. The bound on intervening source turns is the target’s offset in the suffix, or the remaining suffix length plus target rank if outside it.
-
-Assume eligible visits include the exact fresh request in a well-formed batch. Per dimension, sum the maximum offer charge of each preceding request. On every source turn through the bound, require some eligible alternative to fit alongside holds and this allowance. Alternatives may vary. Reference first fit selects an offer of the target request and kind within the interval, even with skipped predecessors. A cheaper order may need less.
-
-Recurring qualifying intervals imply recurring selections over unbounded advances. Deployments must justify advances, cuts, stable identities, offers and budget windows. Pending proposals retry separately. The bound excludes exhausted revisions, wall time, arbitrary validating planners, admission conflicts and worker service.
-:::
+Use {bpref "bounded-registration-pages"}[registration pages] to establish the page premises of {bpref "paged-first-fit-progress"}[the reference first-fit bound]. The {bpref "snapshot-planner-equivalence"}[indexed planner equality] transfers its conclusions to that implementation.
 
 :::theorem "first-fit-contention" (parent := "queue-admission-implementation") (uses := "paged-first-fit-progress") (lean := "Hydra.Scheduler.Visits.Watch.request, Hydra.Scheduler.Visits.Watch.alone, Hydra.Scheduler.Visits.Competes, Hydra.Scheduler.Visits.competes_of_miss, Hydra.Scheduler.Visits.recurring_or_contention, Hydra.Scheduler.Visits.recurring_of_turnover, Hydra.Scheduler.Visits.Contention.starves, Hydra.Scheduler.Visits.Contention.rotating")
 Keep the cursor steps and submission rule. Suppose the target fits against existing holds alone throughout recurring visit windows. Each miss on such a visit selects an earlier request charging a resource also needed by a fitting target offer. If all such competing IDs across snapshots form a finite pool, either the target is selected arbitrarily late or one ID recurs on arbitrarily late misses. If each ID in the pool eventually leaves the selections for this source, the target recurs.
@@ -357,15 +350,7 @@ Validate the whole plan against the snapshot and recover exact calls before ledg
 
 ## Revisiting held grants
 
-:::theorem "held-grant-revisit" (parent := "queue-admission-implementation") (uses := "finite-report-sweep") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.Sweep, Hydra.Controller.JobsetRunRegistry.Recovery.Sweep.rows, Hydra.Controller.JobsetRunRegistry.Recovery.held_revisit, Hydra.Controller.JobsetRunRegistry.Recovery.absent_at_restart")
-Suppose each round reads strictly ordered snapshots from a finite set of possible keys. Use a positive page limit and advance to the last key returned. At the first empty suffix, start a new round below the target key. In this new round, the target must be visible on every read that starts below it.
-
-The new round reaches the target. Count nonempty pages from the current cursor up to but excluding the page that reaches it in the new round. This count is bounded by the number of possible keys above the current cursor in this round plus the number below the target in the new round.
-
-If key 1 disappears on the first read after restart, a page ending at 2 can skip it even if it reappears immediately.
-:::
-
-Apply this bound to successful cursor advances in order. The scan needs exact pages in database order, continued progress and a target that stays visible as above. It bounds neither elapsed time nor retries and says nothing about the contents of a grant with that key.
+Apply the {bpref "held-grant-revisit"}[revisit bound] to successful cursor advances in order. The scan needs exact pages in database order, continued progress and a target that stays visible as above. It bounds neither elapsed time nor retries and says nothing about the contents of a grant with that key.
 
 :::definition "held-grant-rounds" (parent := "queue-admission-implementation") (uses := "held-grant-revisit, worker-ledger-continuity, sqlite-named-capacity-ledger, durable-window-cursor") (lean := "Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Completion.ResourceReservedSQLite.heldRound, Hydra.Controller.DurableQueue.WindowCursor.withPage")
 The shared page operation reads at the observed anchor. Both consumers call the continuation after joining their per-row tasks. Realization rechecks the pinned authority before reading and again before advancing. Without a marker there is no write. A failed revision comparison leaves the winning cursor intact. A failed IO call can leave advancement uncertain.
@@ -1005,6 +990,8 @@ A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBou
 
 These controls track admission and recorded outcomes. The provider must still justify the physical history, containment and drain of all earlier and delegated work.
 :::
+
+The Nix adapter supplies evidence for {bpref "worker-execution-refinement"}[execution correspondence]. The {bpref "named-start-grant-interval"}[grant interval] ties a Start claim to the dispatch. The {bpref "nix-positive-taskless-recovery"}[positive recovery] and {bpref "nix-joined-failure-record"}[joined failure] rules reconcile taskless observations. The {bpref "nix-taskless-claim-order"}[claim order] requires one protected permission history. The {bpref "managed-nix-decision-fence"}[decision fence] blocks delayed entry while its target stays occupied. The {bpref "managed-nix-claim-entry"}[entry check] connects the ledger observation, exclusive admission and same-work join to the {bpref "managed-nix-service-report"}[manager reply]. The deployment must connect these records to physical execution and preserve quiescence across replacement, including earlier and delegated work.
 
 ### CPU arbitration and managed builder routes
 

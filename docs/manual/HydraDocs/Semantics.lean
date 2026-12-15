@@ -36,6 +36,13 @@ import HydraPlacementLaws.Admission
 import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
+import HydraPlacement.Placement
+import HydraPlacement.Placement.Validation
+import HydraPlacement.Snapshot
+import HydraPlacementLaws.Visits
+import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
+import HydraRegistryLaws.JobsetRunRegistry.Recovery
+import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -1161,6 +1168,16 @@ A valid plan selects offered placements at most once per work identity. Feasibil
 Replay of concatenation equals relational composition through one intermediate state and preserves capacity from feasible inputs. Check offer membership and work uniqueness across the whole plan.
 :::
 
+:::theorem "finite-placement-validation" (parent := "scheduling") (uses := "placement-feasibility, placement-feasibility-composition") (lean := "Hydra.Scheduler.Placement.plan_valid, Hydra.Scheduler.Placement.validate_iff")
+A batch passes exactly when it selects distinct work identities and each selection is offered and admissible after prior simulated reservations. The finite planner satisfies this rule by taking the first fitting offer per identity in input order.
+:::
+
+:::theorem "snapshot-placement-validation" (parent := "scheduling") (uses := "finite-placement-validation, placement-snapshot-interface") (lean := "Hydra.Scheduler.Snapshot.Valid, Hydra.Scheduler.Snapshot.validate_iff, Hydra.Scheduler.Snapshot.plan_valid, Hydra.Scheduler.Snapshot.validate_selections, Hydra.Scheduler.Snapshot.validate_capacity")
+The caller supplies a coherent inventory of local and shared limits, held charges, ordered evaluation or realization requests and eligible offers. Superseded assignments count until settled.
+
+Acceptance is equivalent to a well-formed snapshot, matching reply identifier and valid allocation starting from held load. Successful reference plans pass. Selected request IDs are distinct and each kind, machine and demand matches its offer. For every resource, held plus selected charges stay within its limit. Grant admission rechecks current eligibility and capacity.
+:::
+
 :::theorem "validated-placement-grant" (parent := "scheduling") (uses := "placement-feasibility, atomic-reservation-and-grant") (lean := "Hydra.PlacementAuthority.fresh_grant_of_valid_choice")
 A single valid current offer supplies the placement premise for that exact call. The authority must establish operation freshness and successful assignment comparison in the same state.
 :::
@@ -1245,14 +1262,12 @@ Use one bounded suspension window per invocation. Early clearing may shorten it.
 Renewing one tick on every restart permits perpetual suspension even at zero lag. Providers must ensure timely independent watchdog service, exclusive control and physical thaw. CPU service and completion require further guarantees.
 :::
 
-:::theorem "worker-execution-refinement" (parent := "launch-and-settlement") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, paused-resumption") (tags := "open-obligation")
-*Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a {bpref "scoped-worker-recovery-sweep"}[recovery inventory] matching unsettled holds and pending rights across failures.
+:::theorem "worker-execution-refinement" (parent := "launch-and-settlement") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, paused-hold") (tags := "open-obligation")
+*Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a recovery inventory matching unsettled holds and pending rights across failures. Keep charges while work is suspended. {bpref "paused-resumption"}[Timely resumption] requires additional service conditions.
 :::
 
-:::proof "worker-execution-refinement" (uses := "named-start-grant-interval, nix-positive-taskless-recovery, nix-taskless-claim-order, nix-joined-failure-record, managed-nix-decision-fence, managed-nix-claim-entry, managed-nix-service-report")
-The worker adapter ties recovered positive and failure records to a dispatch. For a taskless positive proposal, a protected permission history places the fresh Start claim before the recovery read. The deployment must justify that history, show which physical execution produced the record and preserve the journal and quiescence evidence through replacement.
-
-The {bpref "managed-nix-decision-fence"}[protected decision] blocks delayed entry on routes that preserve its occupancy. The {bpref "managed-nix-claim-entry"}[entry proof] connects the exact ledger observation, successful one-shot admission and same-work join. Relate the {bpref "managed-nix-service-report"}[manager reply and join record] to the physical invocation and establish lasting quiescence through replacement.
+:::proof "worker-execution-refinement"
+Relate each permission decision and recovery observation to one protected history with the same grant and execution identity. Show that repeated admissible handoffs preserve the outstanding charge and that a release prevents further entry and covers every earlier launch and its delegates. The {bpref "managed-nix-claim-entry"}[managed Nix entry] and {bpref "scoped-worker-recovery-sweep"}[recovery sweep] are evidence for particular adapters.
 :::
 
 ## Authority and capacity in one history
@@ -1389,7 +1404,27 @@ Track the recovered grant through complete authority event batches. Exact retrie
 Recurring reports and recurring contacts can miss each other forever. The counterexample alternates them while the same dispatch stays live. Deployment must supply complete events, faithful reports and the stated service assumptions. Physical execution and release have separate premises.
 :::
 
-:::theorem "held-page-dispatch-decision" (parent := "planning-and-progress") (uses := "watched-dispatch-decision, held-grant-progress") (lean := "Hydra.CausalAdmission.Held.Window.hit, Hydra.CausalAdmission.Held.Service.continuing, Hydra.CausalAdmission.Held.decision, Hydra.CausalAdmission.Held.missed_page")
+### Ordered page coverage
+
+:::theorem "jobset-recovery-no-skip" (parent := "planning-and-progress") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.confirmed_prefix, Hydra.Controller.JobsetRunRegistry.Recovery.resume_at_cut, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut_empty_iff, Hydra.Controller.JobsetRunRegistry.Recovery.eventual_coverage, Hydra.Controller.JobsetRunRegistry.Recovery.advance_after_refusal_skips, Hydra.Controller.JobsetRunRegistry.Recovery.moving_cut_can_prevent_wraparound, Hydra.Controller.JobsetRunRegistry.Recovery.page_at_cut")
+Exact keyset pages over an immutable ordered prefix ignore appends above the cut. Advancing through confirmed receipts preserves the ordered remainder. An empty eligible page at positive limit proves exhaustion. Eventual confirmation of a nonempty prefix of each nonempty remainder gives finite traversal.
+
+Advancing past two offers after the first declines loses both. A moving cut can outrun one confirmation per page forever.
+:::
+
+:::theorem "finite-report-sweep" (parent := "planning-and-progress") (uses := "jobset-recovery-no-skip") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.coverage_at_finite_cut")
+Fix a finite set of possible keys for one round. Each read may see a different strictly ordered subset. Take a positive page limit and advance to the last key of each nonempty page. With `N` possible keys, at most `N` advances precede the first empty suffix. Every key initially ahead and continuously visible through that read occurs on a returned page.
+:::
+
+:::theorem "held-grant-revisit" (parent := "planning-and-progress") (uses := "finite-report-sweep") (lean := "Hydra.Controller.JobsetRunRegistry.Recovery.Sweep, Hydra.Controller.JobsetRunRegistry.Recovery.Sweep.rows, Hydra.Controller.JobsetRunRegistry.Recovery.held_revisit, Hydra.Controller.JobsetRunRegistry.Recovery.absent_at_restart")
+Suppose each round reads strictly ordered snapshots from a finite set of possible keys. Use a positive page limit and advance to the last key returned. At the first empty suffix, start a new round below the target key. In this new round, the target must be visible on every read that starts below it.
+
+The new round reaches the target. Count nonempty pages from the current cursor up to but excluding the page that reaches it in the new round. This count is bounded by the number of possible keys above the current cursor in this round plus the number below the target in the new round.
+
+If key 1 disappears on the first read after restart, a page ending at 2 can skip it even if it reappears immediately.
+:::
+
+:::theorem "held-page-dispatch-decision" (parent := "planning-and-progress") (uses := "watched-dispatch-decision, held-grant-revisit") (lean := "Hydra.CausalAdmission.Held.Window.hit, Hydra.CausalAdmission.Held.Service.continuing, Hydra.CausalAdmission.Held.decision, Hydra.CausalAdmission.Held.missed_page")
 For a perpetually pending dispatch, supply old and fresh cuts from one history of winning page calls. In each round the target must remain visible in the new cut, and a returned target key must carry the exact dispatch. At most the number of keys after the old cursor plus the number before the target in the new round can precede the target call. Service must cover those calls and the target call itself.
 
 If arbitrarily late service windows cover those revisits and an acceptable report remains available, the recovered grant reaches a terminal policy decision while its reservation stays held. In two alternating one-key pages, service that stops just before the bound can always miss the target despite a retained report.
@@ -1417,6 +1452,8 @@ From a common cut onward, every sample contains all the watched decisions. Each 
 The reservation is unchanged at each commit. Later holds may change. The result supplies neither physical release nor available outputs. Applying it to separate database reads requires evidence that they reflect the protected history.
 :::
 
+### Retrying a prepared proposal
+
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")
 At each tick observe enabledness, visit and evaluation finish for one candidate. A causal policy agrees on equal prefixes through that tick. A prompt policy selects every enabled visit. An idle caller prepares exactly that call for the next tick on a selected enabled visit and stays idle otherwise.
 :::
@@ -1439,6 +1476,16 @@ Missing receipts permit delayed submissions. If exact retirement wins it bars th
 Wait out temporary ineligibility or withdraw the operation permanently. Unavailable reads and absent receipts leave preparation unresolved. A matching comparison or exact retirement settles it permanently.
 
 Grant first preserves receipt, dispatch and allocation through retirement and recovery reads. Retirement first permits recovery of a lost retirement reply by reading the fence. The caller can clear preparation. Another operation can win that generation. Renewed eligibility cannot revive the old operation.
+:::
+
+### From selection to decision
+
+:::theorem "paged-first-fit-progress" (parent := "planning-and-progress") (uses := "snapshot-placement-validation") (lean := "Hydra.Scheduler.Visits.Page, Hydra.Scheduler.Visits.Page.visits, Hydra.Scheduler.Visits.Step, Hydra.Scheduler.Visits.Page.delay, Hydra.Scheduler.Visits.decrease, Hydra.Scheduler.Visits.bounded, Hydra.Scheduler.Visits.slot, Hydra.Scheduler.Visits.slot_mod, Hydra.Scheduler.Visits.peak, Hydra.Scheduler.Visits.Room, Hydra.Scheduler.Visits.Listed, Hydra.Scheduler.Visits.Selected, Hydra.Scheduler.Visits.selected, Hydra.Scheduler.Visits.Watch, Hydra.Scheduler.Visits.Watch.submitted, Hydra.Scheduler.Visits.Watch.window, Hydra.Scheduler.Visits.within, Hydra.Scheduler.Visits.recurring")
+Count committed advances in a fixed source rotation after registration. For either work class, index rows by immutable append rank from zero. Each source turn consumes a positive prefix through its cut. Wrap includes prior rows and the target. The bound on intervening source turns is the target’s offset in the suffix, or the remaining suffix length plus target rank if outside it.
+
+Assume eligible visits include the exact fresh request in a well-formed batch. Per dimension, sum the maximum offer charge of each preceding request. On every source turn through the bound, require some eligible alternative to fit alongside holds and this allowance. Alternatives may vary. Reference first fit selects an offer of the target request and kind within the interval, even with skipped predecessors. A cheaper order may need less.
+
+Recurring qualifying intervals imply recurring selections over unbounded advances. Deployments must justify advances, cuts, stable identities, offers and budget windows. Pending proposals retry separately. The bound excludes exhausted revisions, wall time, arbitrary validating planners, admission conflicts and worker service.
 :::
 
 :::theorem "paged-live-service" (parent := "planning-and-progress") (uses := "paged-first-fit-progress, paged-grant-recovery-window, watched-dispatch-decision") (lean := "Hydra.CausalAdmission.FirstSince, Hydra.CausalAdmission.paged_live_service")
