@@ -346,6 +346,10 @@ CPU includes launcher time within the interval and all Iets threads, excluding c
 
 A gated command on one PID and start tick records a CPU prefix and exactly fills a forecast slot. Extending that slot by one microsecond leaves the selection intact and reports missing coverage. Resuming the same command advances CPU beyond the recorded prefix. Forecast coverage and correctly charged observed CPU can coexist with outstanding physical work.
 
+The same sampler starts its next segment from the saved boundary reading. Reopen both recordings from separate files. Give the entire measured CPU increase to one owner. The {bpref "resumed-phase-charges"}[in-memory cache] must retain exactly two offsets and the endpoint increase after redelivery. Replay the successor alone on a grid aligned to its full duration with zero held load. Only its slot survives common filtering, at the rounded interval rate.
+
+Two controls change the successor’s initial CPU counter while retaining the citation, clock and process identity. Omitting the counter yields neither an accepted charge nor a forecast slot. Substituting the final counter yields a plausible zero on first delivery and understates the owner total. The genuine cursor rejects that changed retry. Shifting both counters equally preserves the recorded increment. These controls show why the caller must authenticate the common reading for {bpref "usage-conservation"}[conservation]. They provide no durable cursor or evidence about pause time.
+
 Two live Bash processes alternate bounded loops. Measure both each turn. Set each advisory limit to historical CPU rate plus measured busy rate minus one milli-thread. Three SQLite trials reuse these limits, Iets histories and a {bpref "metered-recording-cut"}[metered baseline]. Check effect, operation, descriptor and single hard hold.
 
 :::table +header

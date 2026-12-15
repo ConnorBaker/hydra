@@ -6,7 +6,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraPlacementHighs.Highs
 import HydraEvaluation.PhaseTelemetry
 import HydraForecast.RecordingForecast.Coverage
-import HydraMetering.ProfileCharge
+import HydraMetering.PhaseCharges
 import Std.Time
 
 /-! Linux fixture. Two logical worker roles evaluate the same expression
@@ -141,23 +141,116 @@ private def withPopulation (bash : String) (use : Population → IO Unit) : IO U
     if (← child.tryWait).isNone then child.kill
     discard child.wait
 
+-- Reopen the two real segments. The accounting cursor and the forecast
+-- read the same successor file, independently of the retained raw readings.
+open Hydra.Scheduler.RecordingForecast in
+private def checkResume (src : PhaseSampler.Source) (a b : Recording)
+    (start : Nat) (boundary later : PhaseSampler.Reading) (dir : System.FilePath) : IO Unit := do
+  let (some middle, some finish) := (boundary.cpuUsec, later.cpuUsec)
+    | throw (IO.userError "missing process counters")
+  let width := later.clockUsec - boundary.clockUsec
+  check (boundary.incarnation == later.incarnation && start < middle && middle < finish &&
+    width > 0 && b.stopped == .sampleLimit) "expected more CPU on the same process"
+  let file := dir / "first.json"
+  IO.FS.writeFile file (toJson a).compress
+  let #[first] ← readHistory #[file] | throw (IO.userError "lost first segment")
+  check (decide (first = a)) "changed first recording on disk"
+  let prior : Allocation Unit := ⟨first, fun _ => middle - start⟩
+  let resume := Allocation.resume src .postSpawn ({()} : Finset Unit)
+
+  -- Align the second interval to one exact slot. Earlier slots have no
+  -- coverage in this single-recording history. Held zero is a fixture input.
+  let slot := (b.offsetUsec + width - 1) / width
+  let p := b.profile
+  let cut := p.citation.recordedAtMs
+  let offer : Hydra.Scheduler.RecordingForecast.Offer :=
+    ⟨"2/0", "a", slot * width - b.offsetUsec,
+      ⟨"A", "loop", .evaluation, p.citation, src.execution, .postSpawn, 0⟩⟩
+  let grid : Grid := ⟨cut, width, slot + 1,
+    #[⟨"A", .cpuMilli, 10000, Array.replicate (slot + 1) (some 0), some ⟨.process, none⟩⟩],
+    some .elapsed⟩
+  let replay := fun (path : System.FilePath) (row : Recording) (rate : Option Nat) => do
+    IO.FS.writeFile path (toJson row).compress
+    let #[saved] ← readHistory #[path] | throw (IO.userError "lost successor")
+    check (decide (saved = row)) "changed recording on disk"
+    let feed ← generate {
+      history := "resumed", grid, recordings := #[path], cutMs := cut,
+      offers := #[offer] }
+    let #[matched] := feed.alignment | throw (IO.userError "unmatched successor")
+    check (matched.alignedUsec == slot * width && matched.observedEndUsec == (slot + 1) * width)
+      "wrong persisted alignment"
+    match rate with
+    | some n =>
+      check ((feed.checkCoverage .common).isOk &&
+        feed.report.resources.map (·.name) == #[name "A" .cpuMilli slot] &&
+        feed.report.offers.map (·.charges) == #[#[n]]) "wrong resumed CPU rate"
+    | none =>
+      let .error .noCommon := feed.checkCoverage .common
+        | throw (IO.userError "missing CPU passed common coverage")
+      check (feed.report.offers.isEmpty && feed.report.resources.isEmpty)
+        "missing CPU became a known rate"
+    return saved
+  let rate := ((finish - middle) * 1000 + width - 1) / width
+  let saved ← replay (dir / "second.json") b (some rate)
+  let second : Allocation Unit := ⟨saved, fun _ => finish - middle⟩
+  let some (cursor, batch) := resume prior second | throw (IO.userError "failed to resume")
+  let charge := Allocation.charges prior second
+  let post := Hydra.UsageWindow.ingest id charge prior.initial batch
+  check (prior.finish == b.offsetUsec && post.totals () == finish - start)
+    "owner total disagrees with process endpoints"
+
+  let #[retriedRow] ← readHistory #[dir / "second.json"] | throw (IO.userError "lost retry")
+  let some (_, again) := resume cursor { second with recording := retriedRow }
+    | throw (IO.userError "lost retry of the persisted successor")
+  let retried := Hydra.UsageWindow.ingest id charge post again
+  check (retried.totals () == finish - start &&
+    decide (retried.active.keys = {a.offsetUsec, b.offsetUsec}))
+    "retry changed the measured charge"
+
+  -- Shifting both raw endpoints together preserves the retained increment.
+  let some same := PhaseSampler.interval { boundary with cpuUsec := some (middle + 1) }
+      { later with cpuUsec := some (finish + 1) }
+    | throw (IO.userError "invalid shifted interval")
+  check (decide (p.points = #[same])) "retained points expose absolute CPU counters"
+
+  -- Hold all labels fixed. Only the supplied boundary CPU counter changes.
+  -- A false first delivery can claim idle time. A missing reading cannot.
+  for cpu in #[some finish, none] do
+    let some point := PhaseSampler.interval { boundary with cpuUsec := cpu } later
+      | throw (IO.userError "invalid controlled interval")
+    let changed := { b with profile := { p with points := #[point] } }
+    let bad ← replay (dir / "control.json") changed (cpu.map fun _ => 0)
+    let candidate : Allocation Unit := ⟨bad, fun _ => 0⟩
+    check ((resume cursor candidate).isNone) "accepted a conflicting replay"
+    match resume prior candidate with
+    | none => check cpu.isNone "expected a plausible idle segment"
+    | some (_, delivery) =>
+      let cache := Hydra.UsageWindow.ingest id (Allocation.charges prior candidate) prior.initial delivery
+      check (cpu.isSome && cache.totals () == middle - start && cache.totals () < finish - start)
+        "wrong charge after the controlled boundary change"
+  IO.println <| s!"{src.incarnation} CPU {start}→{middle}→{finish} us, " ++
+    s!"retried {retried.totals ()} us, slot {slot} at {rate} milli"
+
 -- The exact sampled interval fills the grid while the same live process
 -- can still accrue CPU. The marker is the initial post-spawn observation.
 private def checkPrefix (pop : Population) (hz : Nat) : IO Unit := do
   let first ← readProcess pop.pid hz
   let id := first.incarnation
   let scope : PhaseProfile.Scope := ⟨"proc-stat", id, .process, none⟩
-  let endpoint ← IO.mkRef (none : Option PhaseSampler.Reading)
-  let initial ← IO.mkRef true
+  -- Only the wait action refreshes the reading. The next collection starts
+  -- with the exact endpoint of its predecessor on the same event clock.
+  let current ← IO.mkRef first
   let source := Hydra.Evaluator.PhaseTelemetry.source ⟨"fixture", ⟨2, 0⟩, id⟩
-    id "A" "loop" scope .elapsed (do
-      if ← initial.modifyGet (fun b => (b, false)) then return some first
-      let last ← readProcess pop.pid hz
-      endpoint.set (some last)
-      return some last)
-  let some row ← collectFrom source .postSpawn first.clockUsec 1 (pop.command "split" "halfway")
-    | throw (IO.userError "no process recording")
-  let some last ← endpoint.get | throw (IO.userError "missing final reading")
+    id "A" "loop" scope .elapsed (some <$> current.get)
+  let segment := fun command reply => do
+    let wait := do
+      pop.command command reply
+      current.set (← readProcess pop.pid hz)
+    let some row ← collectFrom source .postSpawn first.clockUsec 1 wait
+      | throw (IO.userError "no process recording")
+    return row
+  let row ← segment "split" "halfway"
+  let last ← current.get
   let (some start, some stop) := (first.cpuUsec, last.cpuUsec)
     | throw (IO.userError "no CPU endpoints")
   let p := row.profile
@@ -190,14 +283,8 @@ private def checkPrefix (pop : Population) (hz : Nat) : IO Unit := do
   check (wider.report.offers.isEmpty && wider.report.issues.any fun issue =>
     issue.request == some offer.request && issue.alternative == some offer.alternative &&
       issue.dimension == some (name "A" .cpuMilli 0)) "missing coverage diagnostics"
-  -- Continue this same command after the sample limit, without a new assignment.
-  pop.command "resume" "done"
-  let later ← readProcess pop.pid hz
-  let some finish := later.cpuUsec | throw (IO.userError "lost CPU after sample limit")
-  check (later.incarnation == id && later.clockUsec > last.clockUsec && finish > stop &&
-    p.cpuFor scope .elapsed execution .evaluation "A" "loop" != some (finish - start))
-    "expected more CPU on the same process after the measured prefix"
-  IO.println s!"{id} CPU {start}→{stop}→{finish} us, {width} us complete at {rate} milli, +1 us noCommon"
+  let second ← segment "resume" "done"
+  IO.FS.withTempDir (checkResume source row second start last (← current.get))
 
 deriving instance Lean.ToJson for PhaseSampler.Reading
 
