@@ -134,7 +134,11 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
   let row := "row".toUTF8
   let marker : Journal.Terminal ByteArray := ⟨1, "done".toUTF8⟩
   let change ← IO.mkRef false
+  let offsets ← IO.mkRef (#[] : Array Nat)
   let current := Grpc.registerOpenSourceChunks server (fun a n off limit budget => do
+    require (a == attempt && limit == Grpc.maxChunkBytes && budget == Grpc.maxReportBytes)
+      "wrong open source attempt, chunk limit or server budget"
+    if n == 0 then offsets.modify (·.push off)
     let result ← read a n off limit budget
     if off == 0 && (← change.get) then
       if n == 0 then
@@ -148,8 +152,11 @@ private def movement (sqlite : String) (db : System.FilePath) : IO Unit := do
     let .offsetAhead 0 ← reader.readPage attempt 1 1 | throw (IO.userError "lost ahead boundary")
     let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 1 (binding.size - 1)
       | throw (IO.userError "exceeded client budget")
+    offsets.set #[]
     let .page p ← reader.readPage attempt 0 1 | throw (IO.userError "missing protected empty page")
     require (p.source == binding && p.start == 0 && p.reports.isEmpty && p.terminal.isNone) "wrong protected page"
+    require ((← offsets.get) == (Array.range 5).map (· * Grpc.maxChunkBytes))
+      "wrong open source offsets at the protected frontier"
     change.set true
     for n in [0, 1] do
       let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt n 1

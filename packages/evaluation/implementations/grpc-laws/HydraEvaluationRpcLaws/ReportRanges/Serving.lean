@@ -270,3 +270,212 @@ theorem ranged {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
     · exact (associated paired client retried).1
 
 end Hydra.Evaluator.Grpc.Chunk
+
+namespace Hydra.Evaluator.Grpc.OpenSource
+
+open PageWire
+open ReportRanges (World Returns)
+open private decodeOpenSourceChunk callRead readUnary ReadMethod.wrap ReadMethod.extract
+  from HydraEvaluationRpc.Grpc.Client
+open private registerRead from HydraEvaluationRpc.Grpc
+
+variable {endpoint : Endpoint} {deadline ordinal offset clientBudget serverBudget : Nat}
+  {attempt : Journal.Attempt} {id server : JournalAuthority.Id} {s t a b : World}
+  {bytes : ByteArray} {c : Journal.OpenSourceChunk} {echo : Option String}
+  {base : _root_.Grpc.Server} {reader : Journal.OpenSourceChunks}
+
+private def body (attempt : Journal.Attempt) (ordinal offset : Nat) : ByteArray :=
+  hydra_evaluator_v1.OpenSourceChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+    toString ordinal, toString offset, maxChunkBytes.toUInt32⟩
+
+/-- The authority envelope sent for one slice of the open source. -/
+def request (id : JournalAuthority.Id) (attempt : Journal.Attempt) (ordinal offset : Nat) : ByteArray :=
+  ReadMethod.wrap .openSource id.val (body attempt ordinal offset)
+
+/-- The two successful operations before the open source session checks the slice. -/
+def Decoded (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (ordinal offset budget : Nat) (s t : World)
+    (echo : Option String) (c : Journal.OpenSourceChunk) : Prop :=
+  ∃ payload, Returns (callRead endpoint deadline .openSource (some id) (body attempt ordinal offset))
+      s (.ok (echo, payload)) t ∧
+    decodeOpenSourceChunk attempt ordinal offset budget payload = .ok c
+
+/-- The exact unary observation at the client's IO boundary. -/
+def Received (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (ordinal offset : Nat) (s t : World) (bytes : ByteArray) : Prop :=
+  Returns (readUnary endpoint deadline ReadMethod.openSource.qualified (request id attempt ordinal offset)
+    (maxPageBytes + ReadMethod.openSource.allowance)) s (.ok bytes) t
+
+private theorem extracted {echo body}
+    (ok : ReadMethod.extract .openSource id bytes = .ok (echo, body)) :
+    bytes = ReadMethod.openSource.echo id.val body ∧ body.size ≤ maxPageBytes := by
+  unfold ReadMethod.extract at ok
+  cases h : hydra_evaluator_v1.AuthorityOpenSourceReply.decode bytes with
+  | error => simp [h, Bind.bind, Except.bind] at ok
+  | ok wire =>
+    simp only [h, Bind.bind, Except.bind, Pure.pure, Except.pure] at ok
+    split at ok
+    · rename_i bound
+      cases ok
+      simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at bound
+      exact ⟨bound.2.symm, bound.1⟩
+    · contradiction
+
+private theorem validated
+    (ok : decodeOpenSourceChunk attempt ordinal offset clientBudget bytes = .ok c) :
+    validateOpenSourceChunk attempt ordinal offset maxChunkBytes clientBudget c = .ok () ∧
+      encodeOpenSourceChunk c = bytes := by
+  unfold decodeOpenSourceChunk at ok
+  repeat obtain ⟨_, _, ok⟩ := Chunk.bind_ok ok
+  simp only at ok
+  split at ok
+  · rename_i canonical
+    cases ok
+    exact ⟨by assumption, beq_iff_eq.mp canonical⟩
+  · cases ok
+
+/-- The client received exactly this canonical open source envelope. -/
+theorem received
+    (decoded : Decoded endpoint deadline id attempt ordinal offset clientBudget s t echo c) :
+    validateOpenSourceChunk attempt ordinal offset maxChunkBytes clientBudget c = .ok () ∧
+    Received endpoint deadline id attempt ordinal offset s t
+      (ReadMethod.openSource.echo id.val (encodeOpenSourceChunk c)) := by
+  obtain ⟨payload, call, ok⟩ := decoded
+  obtain ⟨checked, canonical⟩ := validated ok
+  refine ⟨checked, ?_⟩
+  unfold Returns callRead at call
+  split at call
+  · cases call
+  simp only at call
+  obtain ⟨reply, w, unary, done⟩ := Hydra.EST.bind_ok.mp call
+  cases reply with
+  | error => cases done
+  | ok bs =>
+    cases h : ReadMethod.extract .openSource id bs with
+    | error =>
+      simp [h, Except.bind, Except.mapError] at done
+      cases done
+    | ok pair =>
+      simp [h, Except.bind, Except.mapError] at done
+      cases done
+      rw [(extracted h).1, ← canonical] at unary
+      exact unary
+
+/-- The last method installed for this authority handled the singleton packet. -/
+def Served (base : _root_.Grpc.Server) (reader : Journal.OpenSourceChunks)
+    (server : JournalAuthority.Id) (budget : Nat) (packet bytes : ByteArray)
+    (before after : World) : Prop :=
+  ∃ handler, (registerOpenSourceChunks base reader (some server) budget).methods.back? =
+    some ⟨service, ReadMethod.openSource.qualified, .clientStream handler⟩ ∧
+    handler #[packet] before = .ok (bytes, .ok) after
+
+/-- Invert the registered callback at its actual server budget. -/
+theorem recorded {base : _root_.Grpc.Server} {reader : Journal.OpenSourceChunks}
+    {server id : JournalAuthority.Id} {budget ordinal offset limit : Nat}
+    {attempt : Journal.Attempt} {request body bytes : ByteArray} {before after : World}
+    (served : Served base reader server budget request bytes before after)
+    (envelope : ReadMethod.openSource.unwrap request = .ok (id.val, body))
+    (decoded : decodeOpenSourceRequest body budget = .ok (attempt, ordinal, offset, limit)) :
+    server = id ∧ ∃ raw,
+      reader attempt ordinal offset limit budget before = .ok (.chunk raw) after ∧
+      validateOpenSourceChunk attempt ordinal offset limit budget raw = .ok () ∧
+      bytes = ReadMethod.openSource.echo id.val (encodeOpenSourceChunk raw) := by
+  obtain ⟨handler, installed, run⟩ := served
+  delta registerOpenSourceChunks registerRead at installed
+  change (Array.push (_ : Array _root_.Grpc.ServiceMethod) _).back? = _ at installed
+  rw [Array.back?_push] at installed
+  cases installed
+  change ((if _ then _ else _) : IO _) before = _ at run
+  split at run
+  · cases run
+  erw [envelope] at run
+  simp only at run
+  split at run
+  case isFalse => cases run
+  rename_i authority
+  have same : server = id := Subtype.ext (beq_iff_eq.mp authority)
+  subst server
+  obtain ⟨⟨reply, status⟩, t, answer, returned⟩ := Hydra.EST.bind_ok.mp run
+  split at answer
+  · cases answer; cases returned
+  erw [decoded] at answer
+  simp only at answer
+  obtain ⟨result, u, got, sent⟩ := Hydra.EST.bind_ok.mp answer
+  let op := reader attempt ordinal offset limit budget
+  change EST.Out.ok (op.toBaseIO before).val (op.toBaseIO before).state = _ at got
+  unfold EIO.toBaseIO at got
+  cases h : op before with
+  | error => rw [h] at got; cases got; cases sent; cases returned
+  | ok found =>
+    rw [h] at got
+    cases got
+    cases found with
+    | absent | tooLarge => cases sent; cases returned
+    | chunk raw =>
+      simp only at sent
+      cases valid : validateOpenSourceChunk attempt ordinal offset limit budget raw <;> rw [valid] at sent
+      · cases sent; cases returned
+      simp only at sent
+      split at sent
+      · cases sent; cases returned
+      cases sent
+      cases returned
+      exact ⟨rfl, _, h, valid, rfl⟩
+
+/-- Request decoding for this packet and uniqueness among checked answers
+with this exact qualified encoding. The two peers can use different budgets. -/
+def Codec (id : JournalAuthority.Id) (attempt : Journal.Attempt)
+    (ordinal offset clientBudget serverBudget : Nat) (bytes : ByteArray) : Prop :=
+  ReadMethod.openSource.unwrap (request id attempt ordinal offset) = .ok (id.val, body attempt ordinal offset) ∧
+  decodeOpenSourceRequest (body attempt ordinal offset) serverBudget = .ok (attempt, ordinal, offset, maxChunkBytes) ∧
+  ∀ client provider,
+    validateOpenSourceChunk attempt ordinal offset maxChunkBytes clientBudget client = .ok () →
+    validateOpenSourceChunk attempt ordinal offset maxChunkBytes serverBudget provider = .ok () →
+    bytes = ReadMethod.openSource.echo id.val (encodeOpenSourceChunk client) →
+    bytes = ReadMethod.openSource.echo id.val (encodeOpenSourceChunk provider) →
+    client = provider
+
+/-- Pair successful unary payloads with the installed callback, including
+responses that might later fail decoding or session checks. -/
+def Paired (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (ordinal clientBudget : Nat)
+    (base : _root_.Grpc.Server) (reader : Journal.OpenSourceChunks)
+    (server : JournalAuthority.Id) (serverBudget : Nat) : Prop :=
+  ∀ offset s t bytes, Received endpoint deadline id attempt ordinal offset s t bytes →
+    ∃ a b, Served base reader server serverBudget (request id attempt ordinal offset) bytes a b ∧
+      Codec id attempt ordinal offset clientBudget serverBudget bytes
+
+private theorem fits
+    (valid : validateOpenSourceChunk attempt ordinal offset maxChunkBytes clientBudget c = .ok ()) :
+    c.sourceSize ≤ clientBudget := by
+  unfold validateOpenSourceChunk at valid
+  simp only at valid
+  split at valid
+  case isFalse => cases valid
+  split at valid
+  · rename_i checks
+    simp at checks
+    exact checks.1.2
+  · cases valid
+
+/-- One decoded slice accepted at the current prefix came from the paired
+reader at that offset. Both budgets cover its entire advertised source. -/
+theorem associated
+    {prior next : ReportRanges.Session ⟨some id.val, attempt, ordinal, maxChunkBytes⟩}
+    (paired : Paired endpoint deadline id attempt ordinal clientBudget base reader server serverBudget)
+    (decoded : Decoded endpoint deadline id attempt ordinal prior.bytes.size clientBudget s t echo c)
+    (accepted : prior.accept ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset, c.sourceSize, c.snapshot,
+      none, c.bytes⟩⟩ = some next) :
+    server = id ∧ echo = some id.val ∧ c.attempt = attempt ∧ c.nextOrdinal = ordinal ∧
+      c.offset = prior.bytes.size ∧ next.bytes.size = min (prior.bytes.size + maxChunkBytes) c.sourceSize ∧
+      c.sourceSize ≤ clientBudget ∧ c.sourceSize ≤ serverBudget ∧
+      ∃ a b, Returns (reader attempt ordinal prior.bytes.size maxChunkBytes serverBudget) a (.chunk c) b := by
+  obtain ⟨valid, call⟩ := received decoded
+  obtain ⟨a, b, served, envelope, requestOk, unique⟩ := paired _ _ _ _ call
+  obtain ⟨same, raw, invoked, checked, reply⟩ := recorded served envelope requestOk
+  have eq := unique _ _ valid checked rfl reply
+  subst raw
+  obtain ⟨label, found, position, start, _, length⟩ := ReportRanges.Session.checked accepted
+  exact ⟨same, label, found, position, start, length, fits valid, fits checked, a, b, invoked⟩
+
+end Hydra.Evaluator.Grpc.OpenSource
