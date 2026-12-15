@@ -246,8 +246,10 @@ The controller records the immutable reference and stages it with the completion
 {bpref "retention-release-authority-refinement"}[Correspondence] requires actual transactions and Nix root arbitration. Preserve both authorities, exclusive namespaces per scope and a precise hold policy. Ordinary reads give point observations. Interval guarantees require holds.
 :::
 
-:::theorem "managed-release-acknowledgment" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-publication-retention") (lean := "Hydra.Completion.ManagedRetention.reclaim_ready_iff, Hydra.Completion.ManagedRetention.reclaim_blocked, Hydra.Controller.ManagedPublication.checkOwner_iff, Hydra.Controller.ManagedPublication.nix_reclaim_iff")
+:::theorem "managed-release-acknowledgment" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, managed-publication-retention") (lean := "Hydra.Completion.ManagedRetention.reclaim_ready_iff, Hydra.Completion.ManagedRetention.reclaim_blocked, Hydra.Controller.ManagedPublication.checkOwner_iff, Hydra.Controller.ManagedPublication.nix_reclaim_iff, Hydra.Controller.ManagedPublication.nix_reclaim_distinct_namespace")
 A declined retirement passes through unchanged. Reclamation returns `ready` for an owner exactly when retirement names it and the backend then acknowledges release of its exact reference. The Nix check accepts exactly a handle with the supplied bytes and the expected namespace, owner key and operation. Adding a space can preserve the decoded handle while changing the reference. Reclamation also requires a positive release decision.
+
+Fix a request, generation and operation. Given a reference checked for one namespace, successful reclamation under another uses different reference bytes and records release under a different registry key. The proof compares the actual decimal namespace in the key. The filesystem must preserve distinct names.
 :::
 
 Physical collection and other consumers’ safety remain separate obligations.
@@ -258,7 +260,9 @@ Successful acknowledgement of reclamation and successful reinstall with the same
 
 In `ManagedRetention.lean`, a second hold protects a different root after the first reference is marked ready for release. That root reaches the first object through an intermediate path. Nix reports all three paths live after releasing the original and duplicate direct pins. Collection removes all three after the second hold ends and preserves both terminal references. The fixture covers one ordering in a local store. {bpref "retention-release-authority-refinement"}[The deployment obligation] quantifies over other holders and collection orders.
 
-The fixture then replaces the drained registry and opens an independent SQLite history. The directory, destination, namespace, dispatch and artifact match, but the new binding has a distinct identity. The old history still reports readiness. Its delayed release fails against the new binding, which survives collection under its own hold. Ending that hold and reclaiming through the new history permits collection. This tests exact binding comparison. If two histories share one binding, the old authority cannot see the other history’s holds. They must coordinate before release.
+The fixture then replaces the drained registry and opens an independent SQLite history. The directory, destination, namespace, dispatch and artifact match, but the new binding has a distinct identity. The old history still reports readiness. Its delayed release fails against the new binding, which survives collection under its own hold.
+
+Next, two SQLite histories hold the same artifact under namespaces `10` and `11` in the same registry. After the first hold ends, namespace `11` cannot release the reference for `10`. Reclaiming through `10` retires its own pin. The second pin survives collection. Nix collects the artifact after the second hold ends and its pin is released. If two histories instead share one binding, neither can see the other’s holds. They must coordinate before release.
 
 ## Handing a named result to another store
 %%%

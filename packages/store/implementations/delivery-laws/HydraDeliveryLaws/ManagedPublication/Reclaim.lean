@@ -1,13 +1,16 @@
 module
 
 public import HydraDelivery.ManagedPublication
+public import HydraStoreLaws.NamedReceipt.Guard
 import all HydraCompletionApi.ManagedRetention
 import all HydraDelivery.ManagedPublication
+import all HydraDelivery.RetainedPublication.Nix
 import HydraFoundation.EST
 import all HydraStoreLaws.NamedReceipt.Guard
 import all HydraStore.Retention
 import all Init.System.IO
 import all Init.System.ST
+import Std.Data.String.ToNat
 
 namespace Hydra.Completion.ManagedRetention
 
@@ -129,6 +132,32 @@ public theorem nix_reclaim_iff {authority : Authority UInt64 Claimant Descriptor
 
 
 open Store.Retention
+
+/-- Fix the request, generation and operation. A successful reclamation
+under a different namespace used a distinct canonical reference and
+recorded release under a different registry key. The filesystem must
+preserve distinct names. This does not coordinate independent histories
+which reuse the same namespace. -/
+public theorem nix_reclaim_distinct_namespace
+    {authority : Authority UInt64 Claimant Descriptor ByteArray}
+    {other : UInt64} {pin : ByteArray}
+    (different : namespaceId ≠ other) (checked : Owned other owner pin)
+    (ok : reclaim authority (nixReleaser release namespaceId) reference s = .ok (.ready owner) t) :
+    reference ≠ pin ∧ ∃ u handle,
+      authority.retire reference s = .ok (.ready owner) u ∧
+      Handle.decodeReference reference = .ok handle ∧
+      handle.key ≠ checked.val.key ∧ RecordedRelease release handle u t := by
+  obtain ⟨u, handle, retired, decoded, _, key, released⟩ := nix_reclaim_iff.mp ok
+  obtain ⟨bound, _, name⟩ := checked.property
+  have apart : handle.key ≠ checked.val.key := by
+    rw [key, name]
+    intro same
+    unfold RetainedPublication.nixKey at same
+    simp only [String.append_left_inj, String.append_right_inj] at same
+    exact different (UInt64.toNat_inj.mp (Nat.repr_injective same))
+  refine ⟨?_, u, handle, retired, decoded, apart, ReleaseAuthority.release_recorded released⟩
+  rintro rfl
+  exact apart (congrArg Handle.key (Except.ok.inj (decoded.symm.trans bound)))
 
 private theorem marker {registry : Registry} {handle : Handle}
     (ok : registry.checkHandle handle s = .ok () t) :

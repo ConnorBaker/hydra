@@ -244,20 +244,23 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   IO.FS.rename (directory / "pins") (directory / "retired-pins")
   let (replacement, replacementRelease) ← Hydra.Store.Retention.openLocal nix client
     (directory / "pins") scope.destination scope.storeDir
-  let fresh ← SQLiteManagedRetention.openStore sqlite (directory / "replacement.sqlite")
-  fresh.completion.reserve key
-  require ((← fresh.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
-    "replacement grant failed"
   require ((← invoke #["eval", "--raw", "--expr", expression]) = path) "replacement path changed"
   let same ← Hydra.Store.PublicationEvidence.capture nix client scope #[root] (some table)
-  let installed ← run fresh (nixPreparation replacement 10 (pure "replacement")) key
-    (fun _ _ => pure (some same))
-  let .resolutionAttempted _ next (.ok .committed) := installed.result |
-    throw (IO.userError "replacement did not commit")
+  let install := fun (file : String) (ns : UInt64) => do
+    let db ← SQLiteManagedRetention.openStore sqlite (directory / file)
+    db.completion.reserve key
+    require ((← db.completion.grant key 1 ⟨8, none, "fixture"⟩) = .recorded (.granted 0))
+      "replacement grant failed"
+    let installed ← run db (nixPreparation replacement ns (pure "replacement")) key
+      (fun _ _ => pure (some same))
+    let .resolutionAttempted _ ref (.ok .committed) := installed.result |
+      throw (IO.userError "replacement did not commit")
+    require ((← db.acquire ref holder) = .held) "replacement hold failed"
+    return (db, ref, nixReleaser replacementRelease ns)
+  let (fresh, next, currentBackend) ← install "replacement.sqlite" 10
   let handle ← IO.ofExcept (Hydra.Store.Retention.Handle.decodeReference next)
   require (handle.key = original.key ∧ handle.directory = original.directory ∧
     handle.destination = original.destination ∧ handle ≠ original) "expected a replacement binding"
-  require ((← fresh.acquire next holder) = .held) "replacement hold failed"
   require ((← authority.retire reference) = .ready ⟨key, 1⟩) "original retirement lost its owner"
   let .error (.userError "Nix release reference is missing from its authority") ←
       (reclaim authority backend reference).toBaseIO |
@@ -265,10 +268,26 @@ private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := 
   let _ ← gc
   let .retained _ ← replacement.observeReference next "after-replay" |
     throw (IO.userError "stale release damaged the replacement")
-  let currentBackend := nixReleaser replacementRelease 10
+
+  -- One registry and artifact, two live histories with the same dispatch.
+  let (peer, pin, peerBackend) ← install "peer.sqlite" 11
+  require (next ≠ pin) "distinct namespaces shared a binding"
   require ((← reclaim fresh currentBackend next) = .consumersActive) "replacement lost its hold"
   require (← fresh.endUse next holder) "replacement hold did not end"
+  let .error (.userError "Nix publication reference does not match its completion owner") ←
+      (reclaim fresh peerBackend next).toBaseIO |
+    throw (IO.userError "release accepted the wrong namespace")
+  let .retained _ ← replacement.observeReference next "after-wrong-namespace" |
+    throw (IO.userError "wrong namespace retired a live binding")
   require ((← reclaim fresh currentBackend next) = .ready ⟨key, 1⟩) "replacement release failed"
+  let _ ← gc
+  let .released ← replacement.observeReference next "first-released" |
+    throw (IO.userError "first namespace still active")
+  let .retained _ ← replacement.observeReference pin "peer-held" |
+    throw (IO.userError "peer lost its pin across collection")
+  require ((← reclaim peer peerBackend pin) = .consumersActive) "peer lost its hold"
+  require (← peer.endUse pin holder) "peer hold did not end"
+  require ((← reclaim peer peerBackend pin) = .ready ⟨key, 1⟩) "peer release failed"
   let _ ← gc
   require ((← invalid).splitOn "\n" |>.contains path) "GC kept the released replacement"
 
