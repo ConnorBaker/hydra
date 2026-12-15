@@ -209,6 +209,21 @@ private def checkBounded (sqlite database : System.FilePath)
   require (endPage.reports.isEmpty && endPage.terminal == some terminal) "changed end of journal"
   let some (.offsetAhead 4) ← read 0 5 | throw (IO.userError "lost ahead boundary")
 
+  -- Take two single-digit positions and only the first two longer positions.
+  -- The byte budget can also stop the prefix exactly between 9 and 10.
+  let next : Attempt := ⟨41, 9⟩
+  require ((← journal.begin next binding) == .created) "could not create decimal boundary fixture"
+  for i in [:13] do
+    require ((← journal.append next i (toString i).toUTF8) == .appended) "could not append boundary row"
+  let finalMarker : Journal.Terminal ByteArray := ⟨13, "t".toUTF8⟩
+  require ((← journal.seal next finalMarker) == .sealed) "could not seal boundary fixture"
+  for (start, budget, expected) in [(8, 4, #["8", "9"]), (8, 16, #["8", "9", "10", "11"]),
+      (12, 16, #["12"])] do
+    let some (.page page) ← SQLiteJournal.readBounded sqlite database none budget next start 4
+      | throw (IO.userError "lost decimal boundary page")
+    require (page.start == start && page.terminal == some finalMarker &&
+      page.reports.map (·.report) == expected.map String.toUTF8) "changed decimal boundary prefix"
+
 private def checkSQLite (sqlite : String) (database : System.FilePath) : IO Unit := do
   require (largeReport.size > Grpc.maxPageBytes) "large report fit the ordinary page fixture"
   let journal ← SQLiteJournal.openJournal sqlite database
