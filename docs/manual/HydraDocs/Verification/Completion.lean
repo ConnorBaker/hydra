@@ -361,6 +361,8 @@ Retain original logs. SHA-256 matches each record to `transfer.json` without aut
   * 2,261 (+489)
 :::
 
+Both arms at `01765811` reproduced these counts and the same output. The selected offer’s missing uncompressed NAR estimate fell from 1,112 bytes to 984 bytes.
+
 `http` gives response counts and bytes in A, B order. `initial` includes first two jobs, deliberate 404 and retry. `planning` spans the third grant and a second reconciliation without advice. `execution` covers dispatch through result. `third` combines planning and execution across workers.
 
 A 200 status can precede a write failure. Require complete server logs, dedicated Pod or agent addresses and no competing clients. Match requests to flushed expected-length responses. Incomplete writes invalidate measurements. Count retries separately, archive and metadata 200 bodies separately, 404 bodies as failures and HEAD as zero. Exclude headers, transport, other services and verification costs. Client receipt, speed and general savings remain unknown.
