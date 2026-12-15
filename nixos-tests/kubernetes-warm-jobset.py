@@ -1,16 +1,16 @@
-# Both agents evaluate the same expression in their own host daemon.
-# By the second report, both workers have the derivation.
-labels = ("job", "job")
-sources = [source_for(tools["jobs"])] * 2
-profiles = ("jobs", "jobs")
-journals = hosts
-route_index = (0, 1)
+# The first two forms evaluate the same expression on separate hosts.
+# Only the baseline worker receives the third derivation.
+labels = ("job", "job", "fresh")
+sources = [source_for(tools["jobs"])] * 2 + [source_for(tools["freshJobs"])]
+profiles = ("jobs", "jobs", "fresh")
+journals = (kube1, kube3, kube1)
+route_index = (0, 1, 0)
 
 
 def provision(guest, address):
     path = f"{directory}/evaluator.json"
     settings = {"journal": f"{directory}/reports.sqlite", "iets": tools["iets"], "sqlite": tools["sqlite"],
-                "profiles": [sources[0] | {"key": "jobs"}]}
+                "profiles": [sources[0] | {"key": "jobs"}, sources[2] | {"key": "fresh"}]}
 
     def write():
         guest.succeed("umask 077; " + shlex.join(["printf", "%s", json.dumps(settings)]) + " > " + path)
@@ -29,7 +29,7 @@ def provision(guest, address):
 with subtest("Connect both journals and the two worker Services to the browser and scheduler"):
     evaluators = [provision(guest, ip) for guest, ip in zip(hosts, [tools["agentA"], tools["agentB"]])]
     assert evaluators[0]["authority"] != evaluators[1]["authority"]
-    kube1.succeed("mkfifo " + gate)
+    kube1.succeed(f"mkfifo {gate} && mkfifo -m 0666 {gates}/fresh")
     kube3.succeed(f"""printf '%s\\n' '"release"' > {gate}""")
     offers, choices = connect()
 
@@ -109,8 +109,8 @@ with subtest("A remains occupied while the second evaluation supplies the same d
     assert missing(kube2, drv, output) == {drv, output}
 
 
-def consumer_identity():
-    props = kube2.succeed("systemctl show warm-consumer.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
+def unit_identity(name="warm-consumer"):
+    props = kube2.succeed(f"systemctl show {name}.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
     unit = dict(line.split("=", 1) for line in props.splitlines())
     assert unit["ActiveState"] == "active" and unit["NRestarts"] == "0", unit
     assert int(unit["MainPID"]) > 0 and unit["InvocationID"], unit
@@ -132,7 +132,7 @@ with subtest("The continuous consumer retries the same grant through B's cold Se
     assert json.loads(kube2.succeed("cat " + queue_file))["realizationWorkers"] == routes
     kube2.succeed(shlex.join(["systemd-run", "--unit=warm-consumer", "--service-type=exec",
                              tools["scheduler"], "execute-realizations", queue_file]))
-    consumer = consumer_identity()
+    consumer = unit_identity()
     anchor = f"{2**63 + 1}:0:{placements[1][1]['operation']}"
     failure = f"hydra-scheduler: held realization {anchor}: unconfirmed realization worker command"
 
@@ -141,7 +141,7 @@ with subtest("The continuous consumer retries the same grant through B's cold Se
         return events.splitlines().count(failure) >= 2
 
     until(retried)
-    assert cold() and not standby_endpoints() and consumer_identity() == consumer
+    assert cold() and not standby_endpoints() and unit_identity() == consumer
     expect(0, "pending|1|claimed")
     expect(1, "pending|1|")
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "1"
@@ -149,7 +149,7 @@ with subtest("The continuous consumer retries the same grant through B's cold Se
 
 
 def check_unclaimed():
-    assert consumer_identity() == consumer and identity(0) == baseline
+    assert unit_identity() == consumer and identity(0) == baseline
     open_first()
     expect(0, "pending|1|claimed")
     expect(1, "pending|1|")
@@ -217,13 +217,13 @@ with subtest("A Ready replacement cannot start the held grant until the scaler a
     assert identity(1) == elastic and standby_endpoints() == [elastic[0]]
     kube3.wait_until_succeeds(f"grep -Fx job {gates}/started", timeout=timeout)
     expect(1, "pending|1|claimed")
-    assert consumer_identity() == consumer
+    assert unit_identity() == consumer
     open_first()
     expect(0, "pending|1|claimed")
     assert identity(0) == baseline and identity(1) == elastic
 
 
-with subtest("Both outputs become visible through their own workers before B contracts"):
+with subtest("A settles while B remains charged after both journals seal"):
     kube1.succeed(f"""printf '%s\\n' '"release"' > {gate}""", timeout=timeout)
 
     def sealed():
@@ -247,9 +247,51 @@ with subtest("Both outputs become visible through their own workers before B con
     assert missing(kube3, drv, output) == {output}
     expect(1, "pending|1|claimed")
     result(0, drv, output)
+
+
+def fleet_epoch():
+    rows = sql("SELECT claimant,epoch FROM hydra_resource_worker_scaler ORDER BY claimant").splitlines()
+    epoch = int(rows[0].split("|")[1])
+    assert epoch > 0 and rows == [f"{key}|{epoch}" for key in ("", *claimants)], rows
+    return epoch
+
+
+def standby_actions(invocation):
+    events = kube2.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + invocation)
+    rows = [json.loads(line) for line in events.splitlines() if line.startswith("{")]
+    return [row["action"] for row in rows if row["name"] == names[1] and row["claimant"] == claimants[1]]
+
+
+with subtest("A new scaler keeps the same claimed standby running beyond idle grace"):
+    previous_epoch = fleet_epoch()
+    previous = unit_identity("scaler-replacement")
+    charged = snapshot()
+    kube2.succeed(f"kill -KILL {previous[0]}")
+    kube2.wait_until_succeeds("systemctl is-failed --quiet scaler-replacement", timeout=timeout)
+    assert fleet_epoch() == previous_epoch and snapshot() == charged
+    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-recovered", "--service-type=exec", *scaler]))
+    recovered = unit_identity("scaler-recovered")
+    assert recovered[1] != previous[1]
+    until(lambda: "running" in standby_actions(recovered[1]))
+    assert fleet_epoch() == previous_epoch + 1
+    # Require a successful reconciliation after a full grace interval.
+    # Neither the scaler PID nor an old log message implies continued demand.
+    kube2.succeed(f"sleep {grace}", timeout=timeout)
+    turns = len(standby_actions(recovered[1]))
+    until(lambda: "running" in standby_actions(recovered[1])[turns:])
+    assert set(standby_actions(recovered[1])) == {"running"}
+    assert unit_identity("scaler-recovered") == recovered and unit_identity() == consumer
+    assert identity(0) == baseline and identity(1) == elastic
+    assert standby_endpoints() == [elastic[0]]
+    assert snapshot() == charged
+    expect(1, "pending|1|claimed")
+    assert missing(kube3, drv, output) == {output}
+
+
+with subtest("The same consumer settles B before the new scaler contracts it"):
     before_release = float(kube2.succeed("cat /proc/uptime").split()[0])
     finish(1)
-    assert consumer_identity() == consumer
+    assert unit_identity() == consumer
     kube2.succeed("systemctl stop warm-consumer.service")
     result(1, drv, output)
     assert identity(0) == baseline and identity(1) == elastic
@@ -259,10 +301,46 @@ with subtest("Both outputs become visible through their own workers before B con
 
 
 with subtest("Replay preserves both runs after B contracts, leaving its reported path visible"):
+    settled_history = snapshot()
     replay(first, second, before_release)
+    assert snapshot() == settled_history
+    actions = standby_actions(recovered[1])
+    assert "waiting" in actions and actions.count("scaledDown") == 1, actions
+    assert actions.index("waiting") < actions.index("scaledDown")
+    assert unit_identity("scaler-recovered") == recovered and fleet_epoch() == previous_epoch + 1
     result(1, drv, output, available=False)
     result(0, drv, output)
     check_routes()
     for agent in hosts:
         assert not missing(agent, drv, output)
         assert agent.succeed(f"cat {gates}/started") == "job\n"
+
+
+with subtest("A fresh browser request builds on A after the standby contracts"):
+    third = submit("third")
+    assert third not in (first, second)
+    fresh_drv, fresh_output = materialize(2)
+    assert fresh_drv != drv and fresh_output != output
+    assert missing(kube1, fresh_drv, fresh_output) == {fresh_output}
+    assert missing(kube3, fresh_drv, fresh_output) == {fresh_drv, fresh_output}
+
+    def fresh_sealed():
+        once("execute-evaluations")
+        return evaluation(2) == "17|7|0|eval|1|0|succeeded"
+
+    until(fresh_sealed)
+    grant(2)
+    launch(2)
+    release(2, fresh_output)
+    result(2, fresh_drv, fresh_output)
+    assert journal(0, attempt + " ORDER BY invocation") == "1|0|1|0\n3|0|1|0"
+    assert journal(1, attempt) == "2|0|1|0"
+    assert sql("SELECT count(*),sum(slot_held) FROM hydra_resource_reserved_grants") == "6|0"
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "3"
+    replay(first, second, before_release, third)
+    result(0, drv, output)
+    result(1, drv, output, available=False)
+    result(2, fresh_drv, fresh_output)
+    assert kube1.succeed(f"cat {gates}/started").splitlines() == ["job", "fresh"]
+    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["job"]
+    check_routes()

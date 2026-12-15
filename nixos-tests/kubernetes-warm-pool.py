@@ -19,9 +19,7 @@ names = ("hydra-worker-a", "hydra-worker-b")
 claimants = ("19", "20")
 port = 20070
 resources = (*names, "eval", "eval2") if browser else names
-scopes = ['["demo","first"]', '["demo","second"]'] if browser else []
-if "cache" in tools:
-    scopes.append('["demo","third"]')
+scopes = ['["demo","first"]', '["demo","second"]', '["demo","third"]'] if browser else []
 capacity = {"pool": "build", "resourceLimits": [{"name": name, "maximum": 1} for name in resources]}
 queue = capacity | {"sqlite": tools["sqlite"], "ledger": ledger, "registrations": registrations,
                     "evaluationScopes": scopes}
@@ -205,9 +203,9 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
 
 
 def expected_worker(job):
-    # Only the transfer reference returns to A on the third job.
-    if job == 2 and "cache" in tools:
-        return int(tools["locality"])
+    # The third browser job runs on A unless cache locality selects B.
+    if job == 2 and browser:
+        return int(tools.get("locality", False))
     # In the directory scenario B keeps a lost claim while A takes fresh work.
     if job == 4 and "psql" in tools:
         return 0

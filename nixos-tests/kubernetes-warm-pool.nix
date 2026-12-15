@@ -279,6 +279,9 @@ in
         iets = lib.getExe jobset.iets;
         evaluator = lib.getExe jobset.evaluator;
       }
+      // lib.optionalAttrs (browser && !transfer) {
+        freshJobs = toString (browserJobs "fresh" "base" false);
+      }
       // lib.optionalAttrs transfer {
         inherit cachePort locality;
         cache = "http://${nodes.kube2.networking.primaryIPAddress}:${toString cachePort}";

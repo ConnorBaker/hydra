@@ -1,6 +1,6 @@
 import re
 
-jobs = ("first", "second", "third") if "cache" in tools else ("first", "second")
+jobs = ("first", "second", "third")
 placements: list[list[dict]] = []
 
 
@@ -59,8 +59,8 @@ def connect(*, published=None):
                "profile": "builder", "targetStore": daemon, "demand": [{"name": name, "units": 1}]}
               for i, name in enumerate(names)]
     # Both remote offers are usable through the cache. Without transfer,
-    # only A has the first derivation, and B joins after its own evaluation.
-    choices = [builds for _ in jobs] if managed else [builds[:1], builds]
+    # only A has the first and third derivations at their initial grants.
+    choices = [builds for _ in jobs] if managed else [builds[:1], builds, builds[:1]]
     config("/run/gateway.json", {
         "tools": {"store": "daemon"},
         "jobsets": [src | {"project": "demo", "name": job, "selections": [selection]}
