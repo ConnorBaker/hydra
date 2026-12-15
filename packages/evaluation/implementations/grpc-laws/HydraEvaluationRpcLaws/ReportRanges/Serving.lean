@@ -521,7 +521,9 @@ namespace Hydra.Evaluator.Grpc.TerminalRange
 
 open PageWire
 open ReportRanges (World Returns Session)
-open private decodeTerminalChunk callRead from HydraEvaluationRpc.Grpc.Client
+open private decodeTerminalChunk callRead readUnary readTerminal readOpenSource ReadMethod.wrap
+  from HydraEvaluationRpc.Grpc.Client
+open private registerRead from HydraEvaluationRpc.Grpc
 
 variable {endpoint : Endpoint} {deadline count offset clientBudget serverBudget : Nat}
   {attempt : Journal.Attempt} {id server : JournalAuthority.Id} {s t : World}
@@ -647,6 +649,117 @@ theorem completed
     exact Array.extract_eq_self_of_le (by simpa [← ByteArray.size_data] using bound)
   rw [full enough, src, out]
   exact ⟨same, label, ByteArray.extract_append_eq_left rfl, ByteArray.extract_append_eq_right rfl rfl⟩
+
+private theorem first {β : Type} {init done : β} {k : Nat → β → IO (ForInStep β)} {n : Nat} (positive : 0 < n)
+    (step : k 0 init s = .ok (.done done) t) :
+    (forIn [:n] init k : IO β) s = .ok done t := by
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  have len : ([:n] : Std.Legacy.Range).size = n := by
+    simp [Std.Legacy.Range.size]
+  rw [len]
+  cases n
+  · cases positive
+  rw [List.range'_succ, List.forIn_cons]
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, step, rfl⟩
+
+private theorem positive (budget : Nat) : 0 < rangeFuel budget := by
+  unfold rangeFuel
+  exact Nat.le_max_left _ _
+
+variable {refused rpc : _root_.Grpc.Status} {u : World}
+  {result : Except ReadError (Option String × BytesResult)}
+
+private theorem ioStep {α β : Type} {x : IO α} {k : α → IO β} {b : β} :
+    (x >>= k) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ k a u = .ok b t := Hydra.EST.bind_ok
+
+/-- At offset zero only NOT_FOUND runs the open-source fallback. A missing
+method restores the earlier refusal. Other statuses survive unchanged. -/
+theorem first_status
+    (small : (body attempt count 0).size ≤ maxRequestBytes)
+    (unary : Returns (readUnary endpoint deadline ReadMethod.terminal.qualified
+      (ReadMethod.wrap .terminal id.val (body attempt count 0)) (maxPageBytes + ReadMethod.terminal.allowance))
+      s (.error (.status rpc)) t)
+    (next : Returns (if rpc.code == .notFound then
+        readOpenSource endpoint deadline attempt count (some id) clientBudget rpc
+      else pure (.error (.status (if rpc.code == .unimplemented then refused else rpc)))) t result u) :
+    Returns (readTerminal endpoint deadline attempt count (some id) clientBudget refused) s result u := by
+  have call : Returns (callRead endpoint deadline .terminal (some id) (body attempt count 0))
+      s (.error (.status rpc)) t := by
+    unfold Returns callRead
+    split
+    · exact False.elim (Nat.not_lt_of_le small (by assumption))
+    simp only
+    exact ioStep.mpr ⟨_, _, unary, rfl⟩
+  unfold Returns readTerminal
+  dsimp only
+  apply ioStep.mpr
+  let initial := ReportRanges.Session.start ⟨some id.val, attempt, count, maxChunkBytes⟩
+  refine ⟨(some result, initial, none), u, ?_, rfl⟩
+  apply first (positive _)
+  refine ioStep.mpr ⟨_, _, call, ?_⟩
+  simp only
+  change ((if rpc.code == .notFound then _ else _) : IO _) t = _
+  split
+  · rename_i fallback
+    rw [ite_eq_left fallback] at next
+    exact ioStep.mpr ⟨_, _, next, rfl⟩
+  · rename_i stop
+    rw [ite_eq_right stop] at next
+    cases next
+    rfl
+
+/-- Observable refusals produced by the terminal reader, before transport. -/
+inductive Refusal (op : IO Journal.TerminalChunkResult) (before after : World) : _root_.Grpc.Status → Prop
+  /-- The reader reported no terminal at the requested count. -/
+  | absent (observed : op before = .ok .absent after) :
+    Refusal op before after { code := .notFound, message := "no retained terminal at this report count" }
+  /-- The reader declined the terminal under its reconstruction budget. -/
+  | tooLarge (observed : op before = .ok .tooLarge after) :
+    Refusal op before after (.resourceExhausted "terminal exceeds reconstruction limit")
+  /-- The reader threw an IO exception. The public status hides the exception text. -/
+  | failed (e : IO.Error) (observed : op before = .error e after) :
+    Refusal op before after (.unavailable "terminal read failed")
+
+/-- For a matching identity and accepted request, the installed handler
+sends the reader's refusal with an empty payload, preserving the IO worlds. -/
+theorem refused_reply (base : _root_.Grpc.Server)
+    (small : (body attempt count offset).size ≤ maxRequestBytes)
+    (fitsPacket : (ReadMethod.wrap .terminal id.val (body attempt count offset)).size ≤
+      maxRequestBytes + ReadMethod.terminal.allowance)
+    (envelope : ReadMethod.terminal.unwrap (ReadMethod.wrap .terminal id.val (body attempt count offset)) =
+      .ok (id.val, body attempt count offset))
+    (decoded : decodeTerminalRequest (body attempt count offset) serverBudget =
+      .ok (attempt, count, offset, maxChunkBytes))
+    (observed : Refusal (reader attempt count offset maxChunkBytes serverBudget) s t rpc) :
+    ∃ handler, (registerTerminalChunks base reader (some id) serverBudget).methods.back? =
+        some ⟨service, ReadMethod.terminal.qualified, .clientStream handler⟩ ∧
+      handler #[ReadMethod.wrap .terminal id.val (body attempt count offset)] s = .ok (ByteArray.empty, rpc) t := by
+  delta registerTerminalChunks registerRead
+  change ∃ handler, (Array.push (_ : Array _root_.Grpc.ServiceMethod) _).back? =
+    some ⟨service, ReadMethod.terminal.qualified, .clientStream handler⟩ ∧ _
+  rw [Array.back?_push]
+  refine ⟨_, rfl, ?_⟩
+  change ((if _ then _ else _) : IO _) s = _
+  split
+  · exact False.elim (Nat.not_lt_of_le fitsPacket (by assumption))
+  erw [envelope]
+  simp only [beq_self_eq_true, ↓reduceIte]
+  refine ioStep.mpr ⟨(ByteArray.empty, rpc), t, ?_, ?_⟩
+  · change ((if _ then _ else _) : IO _) s = _
+    split
+    · exact False.elim (Nat.not_lt_of_le small (by assumption))
+    erw [decoded]
+    simp only
+    cases observed
+    case' absent h => refine ioStep.mpr ⟨.ok .absent, t, ?_, rfl⟩
+    case' tooLarge h => refine ioStep.mpr ⟨.ok .tooLarge, t, ?_, rfl⟩
+    case' failed e h => refine ioStep.mpr ⟨.error e, t, ?_, rfl⟩
+    all_goals
+      let op := reader attempt count offset maxChunkBytes serverBudget
+      change EST.Out.ok (op.toBaseIO s).val (op.toBaseIO s).state = _
+      unfold EIO.toBaseIO op
+      rw [h]
+  · cases observed <;> rfl
 
 end Hydra.Evaluator.Grpc.TerminalRange
 
