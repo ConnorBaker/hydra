@@ -408,7 +408,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | `kubernetes-concurrent-gateways` | Both web replicas serve one jobset. Recover the receipt after losing the answering gateway. | 16 GiB |
 | [`kubernetes-concurrent-gateways-writer-loss`](../../../nixos-tests/kubernetes-concurrent-gateways.py) | Lose the answering gateway and the database writer. Replay through the same ingress and build a second jobset on independent capacity. | 16 GiB |
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
-| [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | A local PostgreSQL directory, automatic Pod replacement observation and explicit re-enrollment after drain | 8 GiB |
+| [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | Check PostgreSQL directory refresh and explicit re-enrollment after drain. Replace a busy Pod and verify that its claim stays charged while a peer completes fresh work. | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | [`kubernetes-warm-jobset`](../../../nixos-tests/kubernetes-warm-jobset.py) | Two host evaluators instantiate the same derivation. Replace the standby before claim. Check that it refuses the original grant until the restarted scaler admits its Pod UID, then builds once under the same consumer. | 10 GiB |
 | [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |

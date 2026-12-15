@@ -208,6 +208,9 @@ def expected_worker(job):
     # Only the transfer reference returns to A on the third job.
     if job == 2 and "cache" in tools:
         return int(tools["locality"])
+    # In the directory scenario B keeps a lost claim while A takes fresh work.
+    if job == 4 and "psql" in tools:
+        return 0
     return int(job != 0)
 
 
