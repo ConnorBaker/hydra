@@ -8,6 +8,7 @@ import HydraDocs.Verification.Completion
 import HydraDocs.Verification.Dispatch
 import HydraDocs.Verification.Grpc
 import HydraDocs.Verification.Injected
+import HydraDocs.Verification.LibraryReuse
 import VersoBlueprint
 import VersoManual
 
@@ -49,6 +50,8 @@ tag := "verification"
 :::
 
 Blueprint links definitions and checked theorems to the Lean declarations they describe. A theorem covers the model and hypotheses in its statement.
+
+The {ref "library-reuse-survey"}[library reuse survey] records checked matches and the distinctions the Hydra models must preserve.
 
 The packaged {ref "verification-focused"}[`lean-laws` suite] elaborates Lean examples and runs finite observations, including `#eval` and `--run` with injected dependencies or real service processes in a Nix build sandbox. NixOS fixtures add guest environments for deployment and distributed failure scenarios. A passing fixture establishes the observations it asserts for that execution. Correspondence with the abstract models remains an obligation wherever the Blueprint leaves the adapter proof open.
 
@@ -468,3 +471,5 @@ nix build -L .#hydraJobs.nixosTests.nixpkgs-release-matrix.x86_64-linux
 {include 0 HydraDocs.Verification.Grpc}
 
 {include 0 HydraDocs.Verification.Injected}
+
+{include 0 HydraDocs.Verification.LibraryReuse}
