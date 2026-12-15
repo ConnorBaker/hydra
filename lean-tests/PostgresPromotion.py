@@ -486,6 +486,13 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         sql(data, NEW, "SELECT pg_wal_replay_pause()")
         wait_for("paused data standby", lambda: query(data, NEW,
             "SELECT pg_get_wal_replay_pause_state()") == "paused")
+        drive("enroll")
+        counts = """SELECT concat((SELECT count(*) FROM hydra_jobset_run_registry.runs), ':',
+                    (SELECT count(*) FROM hydra_realization_registration.bindings))"""
+        epoch = "SELECT concat(writer, ':', epoch) FROM hydra_authority_gate.routes WHERE accepting"
+        assert query(data, OLD, epoch) == "old:0"
+        assert query(data, OLD, counts) == "1:1"
+        assert query(data, NEW, counts) == "0:0"
         drive("fence")
         assert query(data, OLD, """
             SELECT scope FROM hydra_authority_gate.routes
@@ -540,6 +547,7 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         # admission through a fresh client before retrying the command.
         subprocess.run([promoter, psql, sqlite, "promote", str(plan)],
                        check=True, stdout=subprocess.DEVNULL, timeout=35)
+        assert query(data, NEW, epoch) == "next:1"
         drive("recover")
         assert json.loads(promote_cli("promote").stdout) == published
         assert json.loads(promote_cli("promote").stdout) == published
@@ -555,6 +563,10 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
             injected.unlink()
 
         pg(data, "pg_ctl", "-D", root / OLD, "-w", "-t", "15", "-l", root / f"{OLD}.log", "start")
+        # The later trigger is visible only at the successor. Reopening
+        # the old endpoint must not let the routed registry serve its copy.
+        assert query(data, OLD, counts) == "1:1"
+        assert query(data, NEW, counts) == "2:1"
         drive("stale")
         drive("withdraw-again")
         # The historical receipt is independent of present writer admission.
