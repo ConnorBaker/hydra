@@ -16,6 +16,15 @@ open ManagedRetention SQLiteHistory
 
 private def tablePrefix := "hydra_retained"
 
+-- A normal admission refusal must leave the request pending. Use the same
+-- condition in the transaction and in the database's defensive trigger.
+private def confirmedReference (row reference : String) : String := s!"EXISTS (
+    SELECT 1 FROM {tablePrefix}_references AS p
+    WHERE (p.request_id, p.generation, p.operation) =
+      ({row}.request_id, {row}.generation, {row}.winning_operation)
+      AND p.reference = {reference} AND p.closed = 0 AND p.confirmed = 1
+  )"
+
 private def schema : String := SQLiteEvidence.History.schemaAt tablePrefix ++ s!"
   BEGIN IMMEDIATE;
   CREATE TABLE IF NOT EXISTS {tablePrefix}_references (
@@ -38,12 +47,7 @@ private def schema : String := SQLiteEvidence.History.schemaAt tablePrefix ++ s!
   ) STRICT;
   CREATE TRIGGER IF NOT EXISTS {tablePrefix}_require_open_reference
   BEFORE UPDATE OF state, success_reference ON {tablePrefix}_requests
-  WHEN OLD.state = 'pending' AND NEW.state = 'succeeded' AND NOT EXISTS (
-    SELECT 1 FROM {tablePrefix}_references AS p
-    WHERE (p.request_id, p.generation, p.operation) =
-      (NEW.request_id, NEW.generation, NEW.winning_operation)
-      AND p.reference = NEW.success_reference AND p.closed = 0 AND p.confirmed = 1
-  )
+  WHEN OLD.state = 'pending' AND NEW.state = 'succeeded' AND NOT {confirmedReference "NEW" "NEW.success_reference"}
   BEGIN SELECT RAISE(IGNORE); END;
   COMMIT;"
 
@@ -175,7 +179,9 @@ public def openStore (sqlite database : System.FilePath) :
       reserve := reserveRecoverable sqlite database tablePrefix
       grant := grantRecoverable sqlite database tablePrefix
       dispatch := dispatchRecoverable sqlite database tablePrefix
-      resolve := SQLiteEvidence.History.resolveAt sqlite database tablePrefix
+      resolve := fun key claimant assignment decision =>
+        resolveUsing (fun sql => query sqlite database sql) tablePrefix key claimant assignment
+          (.inr decision) (confirmedReference "r")
       read := SQLiteEvidence.History.readAt sqlite database tablePrefix
     }
     stage := stage sqlite database

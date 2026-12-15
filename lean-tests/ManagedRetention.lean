@@ -66,6 +66,15 @@ private def sql (sqlite database : System.FilePath) : IO Unit := do
     "the replacement could not stage its reference"
   require ((← first.confirm current)) "the open reference could not record confirmed retention"
   require ((← competing.acquire current holder) = .unavailable) "an unsettled reference admitted a user"
+  -- A missing prerequisite is a conflict. Suppressing an eligible write is an error.
+  let admin := fun (statement : String) => discard <| IO.Process.run {
+    cmd := sqlite.toString, args := #["-batch", "-bail", "-init", "/dev/null", "--", database.toString, statement] }
+  admin "CREATE TRIGGER suppress_eligible BEFORE UPDATE OF state ON hydra_retained_requests
+         BEGIN SELECT RAISE(IGNORE); END;"
+  let .error _ ← (competing.completion.resolve key 9 1 (.succeeded current)).toBaseIO
+    | throw (IO.userError "a suppressed eligible success returned a receipt")
+  admin "DROP TRIGGER suppress_eligible;"
+  require ((← first.completion.read key) = .pending) "suppression changed the request"
   require ((← competing.completion.resolve key 9 1 (.succeeded current)) = .committed)
     "the fresh reference did not commit"
   require ((← first.endUse current ⟨2, 4⟩)) "ending an uncertain use lost its known reference"
