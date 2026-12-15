@@ -15,7 +15,7 @@ This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces
 
 # Scope and findings
 
-The coverage audit at `0894076e` inventories 842 source modules across 108 package libraries, plus 13 service entry points. The earlier declaration census at `a0662cf0` resolved the 1,950 Hydra declarations and two CSLib declarations cited directly by Semantics, Interfaces and Protocols. The follow-up mapped packages and entry points to review families and tested proposed reuse at relevant definitions and call sites, including remote errors, transport messages and adapter state transitions.
+The survey at `0998003e` inventoried 856 package modules in 108 libraries, plus 13 service roots. Semantics, Interfaces and Protocols cited 1,968 distinct Hydra declarations across 251 defining modules, plus two CSLib types. The inventory records the defining library for direct imports and kernel references in declaration types and available bodies. The comparisons below come from reading the pinned source and checking relevant laws and counterexamples in Lean. The named publication reader was also examined at `4438d3b4`.
 
 :::table +header
 * * Responsibility
@@ -35,6 +35,38 @@ The coverage audit at `0894076e` inventories 842 source modules across 108 packa
 :::
 
 The topical sections include comparisons checked in standalone Lean probes. Each comparison fixes the observations it preserves. The source and its attached Blueprint claims show where Hydra uses it.
+
+## Findings that affect substitution
+
+:::table +header
+* * Scope
+  * Established comparison
+  * Boundary to preserve
+* * Standing demand
+  * `SetRel.image` preserves unions when one qualifying report suffices.
+  * Combining demands can require two reports jointly.
+* * Report replay
+  * Agreement on rows and markers, with every row below the terminal count, permits reordering and retries.
+  * Two checkpoints with the same visible prefix can react differently to the same late report.
+* * Placement
+  * `List.mapM id` and `List.sections` enumerate the same assignments.
+  * Enumeration order can select a different tied plan. Preserve the incumbent policy and recheck capacity at admission.
+* * Receiving evidence
+  * `Filter.eventually_all_finset` combines eventual evidence for finitely many demands in a common view.
+  * Reading one actual joint cut also requires a nontrivial filter. Recurring positive reads can alternate.
+* * Sessions
+  * `Function.FactorsThrough` characterizes when the admitted reply relation is determined by the retained request key.
+  * A reply allowed by the local type still needs evidence of the actual handler call and authority history.
+* * Effects
+  * A lawful monad homomorphism can commute with the delivery interpreter.
+  * Discarding the callback log on error makes failed publication indistinguishable from failed installation. Applicative combination can perform an action a conditional reply skips.
+* * Persistence
+  * Exact replay laws can survive a restart of one protected history.
+  * A copied database can preserve the namespace identity and accept a conflicting grant.
+* * Representations
+  * `String.all_bool_eq` gives equal Boolean validation on a fixed alphabet.
+  * The alternative can break existing Lean proofs by reduction. Compare proof clients as well as executable results.
+:::
 
 ## Reuse in the checked source
 
@@ -135,11 +167,11 @@ For unordered comparison with multiplicities, `Multiset.coe_eq_coe` transports l
 tag := "reuse-protocols"
 %%%
 
-For the public jobset gateway, `Cslib.FreeM.liftM_lift_bind` interprets a command program as the same `IO (Result command)` as the existing handler, including error reporting. For ingestion replay, `List.flatMapM` over `StateM` preserves the final reducer state and the actions emitted by each event. An event that emits no action can still change the inbox. In a finite literal dialogue with one sender, the collection of local projections determines the message list. One receiver's projection can erase a payload sent to another receiver.
+For the public jobset gateway, `Cslib.FreeM.liftM_lift_bind` interprets a command program as the same `IO (Result command)` as the existing handler, including error reporting. For ingestion replay, `List.flatMapM` over `StateM` preserves the final reducer state and the actions emitted by each event. An event that emits no action can still change the inbox. For a fixed sender function, the two endpoint programs determine a finite literal dialogue. The receiver program alone can accept either Boolean payload.
 
-CSLib provides choreography syntax, participant sets, synchronous endpoint semantics and multistep traces. Hydra reuses these in evaluator, placement, worker, registration, retention and release exchanges. Hydra’s indexed message types preserve phase, request and binding checks. Equal participant sets can include an invalid self-send, so participant membership cannot certify projection. A receiver-side program can forget which different payload an earlier sender chose. The receiver view alone cannot recover the original sender payload. At a fixed request with the same labels and failure transitions, inclusion of admitted reply relations is equivalent to inclusion of traces starting in the ready phase and to a simulation that preserves each state. To erase part of a request key, the reply relation must factor through that erasure. Selecting a handler in a fixed table needs a distinct unique-route premise and still retains the request fields used in the reply predicate.
+CSLib provides choreography syntax, participant sets, synchronous endpoint semantics and multistep traces. Hydra reuses these in evaluator, placement, worker, registration, retention and release exchanges. Hydra’s indexed message types preserve phase, request and binding checks. Equal participant sets can include an invalid self-send, so participant membership cannot certify projection. At a fixed request with the same labels and failure transitions, inclusion of admitted reply relations is equivalent to inclusion of traces starting in the ready phase and to a simulation that preserves each state. To erase part of a request key, the reply relation must factor through that erasure. Unique rendered paths suffice to select the intended handler in a fixed table. Retain every input field the reply predicate depends on.
 
-The installed authority-call proof uses `LTS.IsSimulationMap` to map only visible actions to the caller. A hidden step maps to reflexivity at the caller phase. The generic morphism theorem lifts that one-step proof to finite executions. A reachable uncertain phase can still take arbitrarily many hidden steps. CSLib `LTS.Bisimilarity` distinguishes the blocked branch in Hydra’s example even though its finite traces agree. `LTS.toFLTS_mem_mtr` recovers the set of possible worker states for a command sequence, such as a pending worker that can either stay pending or report quiescence. Finite trace safety and eventual reply are separate results. In the deadlock example, both directions of simulation hold. `LTS.SimulationEquiv.traceEq` therefore gives equal finite traces while the blocked alternative can still deadlock after the request. Prohibiting every silent authority change still allows endless visible retry and cut steps.
+The installed authority-call proof uses `LTS.IsSimulationMap` to map only visible actions to the caller. A hidden step maps to reflexivity at the caller phase. The generic morphism theorem lifts that one-step proof to finite executions. A reachable uncertain phase can take arbitrarily many hidden steps if the authority permits a corresponding disconnected chain. CSLib `LTS.Bisimilarity` distinguishes the blocked branch in Hydra’s example even though its finite traces agree. `LTS.toFLTS_mem_mtr` recovers the set of possible worker states for a command sequence, including a pending worker that can stay pending or report quiescence with whole-attempt evidence. Finite trace safety and eventual reply are separate results. In the deadlock example, both directions of simulation hold. `LTS.SimulationEquiv.traceEq` therefore gives equal finite traces while the blocked alternative can still deadlock after the request. Prohibiting every silent authority change still allows endless visible retry and cut steps.
 
 Two-step request/reply semantics can use `SetRel.comp` with both exact labels fixed. `Quiver.Path` supplies indexed path composition. Completion paths use positive transitive closure. Induction on the existing `Relation.TransGen` proves that the completed phase has no outgoing path. `Quiver.Reachable` also holds at a completed state by its empty path, where the completion session has no transition. CSLib `LTS.MTr` also carries the ordered labels. `FreeMonoid.lift` describes prefixing a finite literal dialogue as composition of endomorphisms, retaining order and duplication. A generic `FreeM` interpreter indexes the return value and does not supply Hydra's source and destination phases.
 

@@ -35,15 +35,12 @@ observations may be justified by different histories. -/
 
 private theorem take_take (s : Stream'.Seq Event) {m n : Nat} (le : m ≤ n) :
     (s.take n).take m = s.take m := by
-  induction m generalizing n s with
-  | zero => simp
-  | succ m ih =>
-    cases n with
-    | zero => omega
-    | succ n =>
-      cases s with
-      | nil => simp
-      | cons x s => simp [ih s (Nat.le_of_succ_le_succ le)]
+  apply List.ext_getElem?
+  intro i
+  simp only [List.getElem?_take, Stream'.Seq.getElem?_take]
+  split <;> rename_i within
+  · simp [Nat.lt_of_lt_of_le within le]
+  · simp
 
 /-- One permitted history explains the entire trace and all its cuts.
 Any further projection of a cut therefore uses the same history. -/
