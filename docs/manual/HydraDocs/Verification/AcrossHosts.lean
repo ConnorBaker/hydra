@@ -42,6 +42,31 @@ At Hydra revision `398b50e6`, stock Nix and the first journal report agreed on t
 
 The managed build joined and released its charge. A subsequent journal read still showed one report and no terminal outcome, with the evaluation grant held. Only then did the driver unblock the sibling. The journal sealed, both charges cleared and replaying the form token left one run and one build invocation.
 
+## Observing a release job without a gate
+
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release-live`. This projection of Nixpkgs `cb426f0cdcff` orders `hello.x86_64-linux` first and evaluates the Haskell package set under `unselected`. Only `hello` is selected for realization. Three recurring scheduler commands start before submission. Neither the evaluator nor the builder waits for a test signal.
+
+At Hydra revision `cfe6ada8`, early commands for build operation 29 went unconfirmed. The same assignment completed. The driver recorded these observation windows on its monotonic clock, in seconds from submission.
+
+:::table +header
+* * Observation
+  * Window (s)
+* * Nix reported the initially absent output valid
+  * 69.504406–69.650893
+* * The managed worker’s join record was present
+  * 69.650895–69.679832
+* * The same producer attempt was still open at 6,032 reports
+  * 69.679835–69.715832
+* * The driver first observed the seal at 8,204 reports
+  * 81.998441–82.007143
+:::
+
+The worker finished before the journal sealed. The samples do not establish when Iets stopped computing or how much time this ordering saved. The check requires functional success regardless of the observed order.
+
+Producer and worker agreed on the 778 paths in the derivation closure. The worker verified those paths and the output, whose executable printed `Hello, world!` The controller copied all 8,204 reports. Both ordered journal queries produced SHA-256 `bedd2d328ecd9268f811d06174a74d9e9e0335982fe172e15c804b3835f3f7ca`.
+
+Evaluation operation 17 and build operation 29 both succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
+
 ## Repairing a missing export
 
 `scheduled-jobset-repair` serves the cache throughout. Across both evaluator API restarts, the capture and evaluator units must keep their systemd invocation IDs and main PIDs.
