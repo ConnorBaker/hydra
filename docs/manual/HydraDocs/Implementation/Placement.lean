@@ -14,6 +14,7 @@ import HydraElasticityLaws.ExecutorDirectory.Memory
 import HydraElasticityLaws.ExecutorDirectory.Registration
 import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
+import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Command
 import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraDirectoryNamed.ExecutorDirectory
@@ -331,7 +332,15 @@ See {ref "executor-operator"}[enroll and drain a worker] for the queue settings 
 A ready candidate uses the enabled realization route read before inspecting the pinned Deployment. The selected running, ready Pod supplies its UID. For an unchanged UID the directory confirms the identity and role revision again. For a replacement it acknowledges the conditional update at that revision, preserving the route.
 :::
 
-:::theorem "kubernetes-refresh-admission" (parent := "placement-implementation") (uses := "kubernetes-executor-refresh, executor-directory-observation, executor-registration-effect, fixed-executor-admission") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.Confirmed.readback, Hydra.Controller.ExecutorDirectory.Kubernetes.routes_active_iff, Hydra.Controller.ExecutorDirectory.Kubernetes.guard_active, Hydra.Controller.ExecutorDirectory.Kubernetes.replacement_approved")
+:::theorem "kubernetes-refresh-command" (parent := "placement-implementation") (uses := "kubernetes-executor-refresh, executor-directory-command, executor-registration-effect") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.Command.runFile, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.Invocation.Selected, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.Invocation.observe, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.Printed, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.run_observed, Hydra.Controller.ExecutorDirectory.Kubernetes.Command.Invocation.ready")
+A successful `refresh-kubernetes` command selects the requested claimant from the pool using the queue ledger, history and activation. It opens the directory with those pins. The typed refresh result determines the output call. Disabled and unavailable results also exit successfully.
+
+For a ready result the directory read before the Kubernetes query returned the configured realization address for that claimant. The Pod UID and address in the output come from this invocation. If the UID differs from the enrolled instance, the acknowledged update is a registration allowed by this queue’s roster at the revision just read. An unchanged UID uses a second read.
+
+The output omits the claimant, pins and comparison revision. It gives no scaling epoch, launch permission or guarantee that the Pod remains reachable.
+:::
+
+:::theorem "kubernetes-refresh-admission" (parent := "placement-implementation") (uses := "kubernetes-refresh-command, executor-directory-observation, executor-registration-effect, fixed-executor-admission") (lean := "Hydra.Controller.ExecutorDirectory.Kubernetes.Confirmed.readback, Hydra.Controller.ExecutorDirectory.Kubernetes.routes_active_iff, Hydra.Controller.ExecutorDirectory.Kubernetes.guard_active, Hydra.Controller.ExecutorDirectory.Kubernetes.replacement_approved")
 For an unchanged UID, require the {bpref "executor-directory-observation"}[observation law] across both reads and the later lookup. For a replacement, require an {bpref "executor-registration-effect"}[atomic registration] and the same law from its result to the lookup. In either case the lookup shows the enabled UID and route at the confirmed revision or a strictly later revision.
 
 Fix a call resolving to this role. Its route decisions agree with the refreshed entry for all policies exactly when the pinned directory shows that enabled entry. Approval passes the call to the original authorization, which can itself defer. Refusal defers immediately.
