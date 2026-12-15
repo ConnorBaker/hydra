@@ -134,6 +134,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             config["remote"]["profiles"][0]["nixEvalJobs"] = alternate
         configure, exercise = competition
         configure(config, queue, backup["prelaunchAuthority"], *extra)
+    if not (native or restart or competition):
+        queue["registrationPageSize"] = 1
     schedule = work / "queue.json"
     schedule.write_text(json.dumps(queue))
 
@@ -331,9 +333,66 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         early = latest()
         assert early["evaluation"]["status"] == "pending" and len(early["builds"]) == 1, early
         assert early["builds"][0]["derivationPath"] == drv and not output.exists(), early
+
+        # The replacement changed the placement operation. Recover both the
+        # original grant and the distinct producer token from the first run.
+        run = str(invocation)
+        placement = launch["evaluationPlacement"]
+        producer_binding = launch["producer"]
+        operation = bytes(producer_binding["operation"])
+        profile = bytes(producer_binding["journalSource"])
+        assert len(operation) == 32 and producer_binding["profile"] == "jobs"
+        assert json.loads(profile) == inputs | {"profile": "jobs", "executable": iets}
+        attributed = b"\0hydra.jobset-operation.v1" + operation + profile
+        grants = """SELECT request_id, generation, operation, claimant, expected, assignment, slot_held, descriptor
+                    FROM hydra_resource_reserved_grants ORDER BY request_id"""
+        (evaluation_grant,) = rows(ledger, grants)
+        assert evaluation_grant[:-1] == (run, "0", placement["operation"], placement["claimant"], None, "0", 1)
+        charged = json.loads(evaluation_grant[-1])
+        assert charged["demand"] == placement["demand"]
+        assert json.loads(charged["work"]) == {
+            "invocation": run, "attempt": "0", "authority": authority, "profile": producer_binding["profile"],
+            "operation": list(operation), "profileBinding": profile.decode(), "requiresAuthority": True,
+        }
+        assert rows(journal, "SELECT invocation, number, source FROM hydra_eval_attempts") == [(run, "0", attributed)]
+        reports = "SELECT invocation, number, ordinal, report FROM hydra_eval_reports"
+        ((parent, number, ordinal, line),) = rows(journal, reports)
+        assert (parent, number, ordinal) == (run, "0", "0")
+        report = json.loads(line)
+        assert report["attrPath"] == selection["name"] and report["drvPath"] == drv
+        assert report["outputs"] == {"out": str(output)}
+        intents = """SELECT request_id, invocation, attempt_number, job_name, selection, ordinal, evidence
+                     FROM hydra_realization_intents"""
+        ((key, parent, number, name, selected, position, evidence),) = rows(registrations, intents)
+        assert (parent, number, json.loads(name), selected.decode(), position) == (run, "0", ["job"], "out", ordinal)
+        recorded = "SELECT request_id, generation, operation, ordinal, name, report FROM hydra_queue_report_rows"
+        assert rows(ledger, recorded) == [(run, "0", placement["operation"], ordinal, name, line)]
+        registered = json.loads(evidence)
+        assert registered["headlessReport"] == selection | {
+            "invocation": run, "attempt": "0", "ordinal": ordinal, "operation": placement["operation"],
+            "assignment": "0", "authority": authority, "binding": attributed.hex(), "originStore": store,
+            "derivation": drv, "outputs": [["out", str(output)]],
+        }
+        (offer,) = registered["placements"]
+        (rule,) = queue["materialization"]["selections"][0]["placements"]
+        for field in ("id", "worker", "claimant", "operation", "demand"):
+            assert offer[field] == rule[field]
+        assert offer["descriptor"].startswith("hydra-realization:1:")
+        assert json.loads(offer["descriptor"].removeprefix("hydra-realization:1:")) == {
+            "derivationPath": drv, "outputName": "out", "outputPath": str(output), "profile": "builder",
+            "originStore": store, "targetStore": store, "storeDir": str(root),
+        }
         once("reconcile")
+        # SQLite stores registration IDs biased into its signed integer range.
+        request_id = str(2**63 + key)
+        original, realization = rows(ledger, grants)
+        assert original == evaluation_grant
+        assert realization[:-1] == (request_id, "0", offer["operation"], offer["claimant"], None, "0", 1)
+        assert json.loads(realization[-1]) == {"work": offer["descriptor"], "demand": offer["demand"]}
         once("execute-realizations")
         wait_for((work / "build.ready").exists, "Nix builder entered the derivation")
+        assert rows(ledger, "SELECT request_id, generation, assignment, state FROM hydra_resource_worker_launches") == [
+            (request_id, "0", "0", "claimed")]
         claims = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
         assert rows(ledger, claims) == [("17", 1), ("29", 1)]
         claimed = latest()["builds"][0]
