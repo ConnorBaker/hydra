@@ -3,6 +3,10 @@ module
 public import HydraAuthority.SharedAdmission
 public import HydraExecutionLaws.StandingObligation
 public import HydraExecutionLaws.CausalAdmission
+public import HydraExecutionLaws.ExecutionAuthority
+import all HydraExecutionLaws.ExecutionAuthority
+import all HydraCompletionApi.AuthorizedCompletion
+import all HydraCompletionApi.Capacity
 import all HydraAuthority.SharedAdmission
 import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.Delivery
@@ -205,6 +209,15 @@ this comparison against concurrent changes. No charge is released. -/
     then phase.advance (.revoke : Event Unit)
     else phase
 
+/-- Interrupting a shared execution never changes whether its identity is charged. -/
+public theorem interrupt_holds_iff (observed : Key × GrantRecovery.Dispatch I W D)
+    (allowed : Bool) (phase : Phase) :
+    (ledger.interrupt receipts observed allowed phase).holds ↔ phase.holds := by
+  unfold interrupt
+  split
+  · cases phase <;> simp [Phase.holds, Phase.advance]
+  · exact Iff.rfl
+
 /-- Another grant cannot borrow this group's permission to interrupt. -/
 public theorem interrupt_mismatch {observed : Key × GrantRecovery.Dispatch I W D}
     (different : observed ≠ ledger.binding) (allowed : Bool) (phase : Phase) :
@@ -376,5 +389,66 @@ public theorem withdrawal_needs_reasons :
     by simp [interrupt, live], by simp [interrupt, gone, same, Phase.advance]⟩
 
 end Withdrawals
+
+open ExecutionAuthority in
+/-- The execution authority alone permits revoking a pending start and
+then settling its hold, even when a second subscriber still needs that
+start. Cancelling for lack of demand requires the separate ledger check. -/
+public theorem safe_history_without_interruption_check :
+    let call : Call UInt64 UInt64 String := ⟨⟨17, 0⟩, 0, ⟨0, none, "build"⟩⟩
+    let a : Subscriber Bool Unit := ⟨⟨5, 1⟩, false, ()⟩
+    let b : Subscriber Bool Unit := ⟨⟨5, 2⟩, true, ()⟩
+    let group := (register call [(a, call), (b, call)]).get (by decide +revert)
+    let remaining := group.withdraw a.key a.owner
+    let paid := [(a.key, a.occurrence)]
+    let x : ExecutionAuthority.Attempt := (call.key, 0)
+    let policy : ExecutionAuthority.Policy Unit Unit UInt64 String Unit :=
+      ⟨fun _ => ((), call.request.descriptor), fun _ => call.request.claimant,
+       fun _ _ _ => True, fun _ _ _ => True, fun _ _ _ => True, fun _ _ => 1, fun _ _ => 1⟩
+    let empty : ExecutionAuthority.State Unit :=
+      ⟨⟨∅, ()⟩, Authorized.State.empty, fun _ => .settled⟩
+    let ready := {empty with authority := empty.authority.reserve call.key}
+    let issued := ready.install x none
+    let pending := issued.advance x .begin
+    let revoked := pending.advance x .revoke
+    let settled := revoked.advance x .settle
+    remaining.binding = group.binding ∧ remaining.reasons paid = [(b.key, b.occurrence)] ∧
+      remaining.interrupt paid group.binding true (pending.phase x) = .pending ∧
+      Safe policy empty ∧ Step policy empty ready ∧ Step policy ready issued ∧
+      Step policy issued pending ∧ pending.phase x = .pending ∧
+      Step policy pending revoked ∧ revoked.phase x = .quiescent ∧
+      revoked.reservation.held = {x} ∧ Step policy revoked settled ∧
+      Safe policy settled ∧ settled.reservation.held = ∅ := by
+  intro call a b group remaining paid x policy empty ready issued pending revoked settled
+  have kept : remaining.reasons paid = [(b.key, b.occurrence)] := rfl
+  have initial : Safe policy empty :=
+    ⟨fun r => by simp [empty, Capacity.load, policy], fun y => by simp [empty, Phase.holds]⟩
+  have reserve : Step policy empty ready := .reserve empty call.key
+  have grant : Step policy ready issued := by
+    apply Step.grant
+    · simp [ready, empty, x, Authorized.State.assign, Authorized.State.reserve, Authorized.State.empty]
+    · rw [Admissible.iff]
+      exact ⟨by simp [ready, empty], trivial, trivial,
+        fun r => by simp [Capacity.load, policy, ready, empty]⟩
+  have held : x ∈ issued.reservation.held := by simp [issued, State.install]
+  have launch : Step policy issued pending := by
+    apply Step.worker _ _ _ held
+    refine ⟨by simp [issued, State.install], ?_, held, trivial, trivial, trivial⟩
+    simp [issued, State.install, ready, empty, Authorized.State.assign,
+      Authorized.State.reserve, Authorized.State.empty, x]
+  have phase : pending.phase x = .pending := by
+    simp [pending, ExecutionAuthority.State.advance, issued, State.install, Phase.advance]
+  have charged : pending.reservation.held = {x} := by
+    simp [pending, ExecutionAuthority.State.advance, issued, State.install, ready, empty, Phase.advance]
+  have revoke : Step policy pending revoked := .worker pending x .revoke (by simp [charged]) trivial
+  have quiet : revoked.phase x = .quiescent := by
+    simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance]
+  have still : revoked.reservation.held = {x} := by
+    simp [revoked, ExecutionAuthority.State.advance, phase, Phase.advance, charged]
+  have finish : Step policy revoked settled := .worker revoked x .settle (by simp [still]) trivial
+  have path := (((Relation.ReflTransGen.single reserve).tail grant).tail launch).tail revoke
+  exact ⟨rfl, kept, by simp [interrupt, kept, phase], initial, reserve, grant, launch, phase, revoke,
+    quiet, still, finish, safe_history policy (path.tail finish) initial,
+    by simp [settled, ExecutionAuthority.State.advance, quiet, still, Phase.advance]⟩
 
 end Hydra.SharedAdmission.Ledger
