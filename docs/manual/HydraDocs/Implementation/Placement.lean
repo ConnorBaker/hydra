@@ -791,7 +791,19 @@ For this process only, convert cumulative user and system ticks to microseconds 
 On Apple silicon run `nix build .#checks.aarch64-darwin.hydra-darwin-process-telemetry`. The check exercises a child waiting on a pipe, a mismatched token, a CPU interval and exit. Cross-compilation alone leaves these runtime checks open.
 :::
 
-:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "macos-process-meter, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
+:::theorem "macos-process-reading" (parent := "forecast-implementation") (uses := "macos-process-meter, consecutive-phase-accounting") (lean := "Hydra.Usage.Darwin.checkedReading, Hydra.Usage.Darwin.checkedReading_iff, Hydra.Usage.Darwin.cpu_conversion")
+The final read check accepts exactly a successful helper with no observed child exit and seven parsed numbers matching the positive birth token, an observation at or after birth and positive timebase factors. Even valid output is discarded after an observed exit. The check cannot detect exit after the last poll.
+
+For nondecreasing combined CPU ticks on a common timebase, subtracting the two converted counters gives the rounded-down increase plus one microsecond exactly when the fractional parts of the initial count and increase sum to at least one. The provider must keep the timebase fixed across readings.
+:::
+
+:::proof "macos-process-reading"
+Split the helper result and decoded fields, then apply natural number division to the initial count plus the increment. With 24 ticks per microsecond, a rise from 71 to 72 carries one microsecond. A drop from 72 to 71 makes CPU unavailable. A drop from 73 to 72 disappears in conversion and supplies a measured zero at the sampler boundary.
+
+The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
+:::
+
+:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "macos-process-reading, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
 *Open obligation.* Establish the supervisor’s launch binding to the admitted execution and retire the source with that child across retries and restarts. The process meter excludes descendants and delegated builds. Missing members invalidate unaccounted population readings. Population CPU must include departed members. Terminal `wait4` totals and largest-process RSS cannot substitute for live metrics. Tribuchet illustrates reaped usage and owned-UID sampling. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
 :::
 

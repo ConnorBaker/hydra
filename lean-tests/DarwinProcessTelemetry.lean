@@ -13,6 +13,32 @@ private def checkConversion : IO Unit := do
       "10 11 1 1 3 0 3", "10 11 1 1 3 125", "10 11 -1 1 3 125 3"] do
     if (decode invalid).isSome then throw (IO.userError s!"accepted {invalid}")
 
+private def checkIntervals : IO Unit := do
+  let read := Darwin.checkedReading "child" 10
+  let initial := "10 24000 72 0 8 125 3"
+  let some before := read 0 none initial | throw (IO.userError "missing initial reading")
+  unless (read 1 none initial).isNone && (read 0 (some 0) initial).isNone &&
+      (read 0 (some 1) initial).isNone && (read 0 none "11 48000 96 0 9 125 3").isNone do
+    throw (IO.userError "accepted failed helper, observed exit or replacement")
+  let sample := fun line => (read 0 none line).bind (interval before)
+  unless (sample "10 24001 96 0 9 125 3").isNone do
+    throw (IO.userError "accepted stalled microsecond clock")
+  -- At 24 ticks per microsecond a drop from 72 to 71 is visible.
+  -- A drop from 73 to 72 lies entirely within one rounding bucket.
+  for (ticks, expected) in [(71, none), (72, some 0), (96, some 1)] do
+    let some point := sample s!"10 48000 {ticks} 0 9 125 3"
+      | throw (IO.userError "missing interval")
+    unless point.runningUsec == 1000 && point.cpuUsec == expected &&
+        point.runnableMilli.isNone && point.memoryBytes == some 9 do
+      throw (IO.userError s!"incorrect CPU or gauges at {ticks} ticks")
+  let some higher := read 0 none "10 24000 73 0 8 125 3" | throw (IO.userError "missing start")
+  let some lower := read 0 none "10 48000 72 0 9 125 3" | throw (IO.userError "missing end")
+  unless (interval higher lower).bind (·.cpuUsec) == some 0 do
+    throw (IO.userError "sub-microsecond decrease survived conversion")
+  let some prior := read 0 none "10 24000 71 0 8 125 3" | throw (IO.userError "missing start")
+  unless (interval prior lower).bind (·.cpuUsec) == some 1 do
+    throw (IO.userError "missing carry across the microsecond boundary")
+
 private def live (helper worker : String) : IO Unit := do
   let child ← IO.Process.spawn { cmd := worker, stdin := .piped, stdout := .piped }
   try
@@ -45,6 +71,7 @@ private def live (helper worker : String) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   checkConversion
+  checkIntervals
   match args with
   | [] => pure ()
   | [helper, worker] => live helper worker

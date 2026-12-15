@@ -23,6 +23,67 @@ public def reading (incarnation : String) (expectedStart : Nat) (line : String) 
   let usec := fun ticks => ticks * numer / (denom * 1000)
   return ⟨incarnation, usec now, some (usec (user + system)), none, some footprint⟩
 
+/-- Apply the post-read child check to a helper result. A failed helper or
+observed exit invalidates even well-formed output from the expected PID. -/
+public def checkedReading (incarnation : String) (expectedStart : Nat)
+    (exitCode : UInt32) (childExit : Option UInt32) (line : String) : Option Reading :=
+  if exitCode = 0 ∧ childExit = none then reading incarnation expectedStart line else none
+
+/-- The final gate requires a successful helper, no observed exit, an exact
+birth token and valid clock factors. Conversion rounds the cumulative sum
+down once, before the portable sampler compares successive counters.
+The provider must keep one timebase and bind this child to the occurrence. -/
+public theorem checkedReading_iff {incarnation line : String} {expectedStart : Nat}
+    {exitCode : UInt32} {childExit : Option UInt32} {r : Reading} :
+    checkedReading incarnation expectedStart exitCode childExit line = some r ↔
+      exitCode = 0 ∧ childExit = none ∧
+      ∃ now user system footprint numer denom : Nat,
+        (line.trimAscii.toString.splitOn " ").mapM String.toNat? =
+          some [expectedStart, now, user, system, footprint, numer, denom] ∧
+        0 < expectedStart ∧ expectedStart ≤ now ∧ 0 < numer ∧ 0 < denom ∧
+        r = ⟨incarnation, now * numer / (denom * 1000),
+          some ((user + system) * numer / (denom * 1000)), none, some footprint⟩ := by
+  unfold checkedReading
+  split
+  · rename_i valid
+    simp only [valid.1, valid.2, true_and]
+    unfold reading
+    cases parsed : (line.trimAscii.toString.splitOn " ").mapM String.toNat? with
+    | none => simp
+    | some fields =>
+      simp
+      split
+      · rename_i start now user system footprint numer denom
+        simp [guard]
+        split
+        · rename_i h
+          obtain ⟨⟨⟨⟨pos, rfl⟩, later⟩, num⟩, den⟩ := h
+          simp [pos, later, num, den, eq_comm, and_assoc]
+        · change none = some r ↔ _
+          simp
+          grind
+      · rename_i invalid
+        simp
+        grind
+  · rename_i invalid
+    simp
+    grind
+
+/-- With a common timebase and nondecreasing combined tick counts, the
+difference of the converted counters is the converted increase plus the
+carry from the two fractional microseconds. -/
+public theorem cpu_conversion (start stop numer denom : Nat) (ordered : start ≤ stop)
+    (positive : 0 < denom) :
+    let scale := denom * 1000
+    stop * numer / scale - start * numer / scale =
+      (stop - start) * numer / scale +
+        if scale ≤ start * numer % scale + (stop - start) * numer % scale then 1 else 0 := by
+  intro scale
+  have split : stop * numer = start * numer + (stop - start) * numer := by
+    rw [← Nat.add_mul, Nat.add_sub_of_le ordered]
+  rw [split, Nat.add_div (Nat.mul_pos positive (by decide : 0 < 1000)), Nat.add_assoc,
+    Nat.add_sub_cancel_left]
+
 /-- Meter a supervised child through an absolute path to the trusted helper.
 Drop observations on detected exit, read failure or changed birth token.
 Exit can race a final sample. The supervisor must retire the source with
@@ -41,8 +102,7 @@ public def source {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
     read := do
       unless helper.isAbsolute && (← child.tryWait).isNone do return none
       let result ← IO.Process.output { cmd := helper.toString, args := #[pid] }
-      unless result.exitCode == 0 && (← child.tryWait).isNone do return none
-      return reading incarnation expectedStart result.stdout
+      return checkedReading incarnation expectedStart result.exitCode (← child.tryWait) result.stdout
   }
 
 end Hydra.Usage.Darwin
