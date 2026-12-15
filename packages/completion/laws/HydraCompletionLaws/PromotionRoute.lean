@@ -814,6 +814,42 @@ public theorem missing_pointer (q : Request) (valid : q.valid = true) :
       (torn.begin q).1 = none := by
   simp [Rows.begin, Rows.observe, project, State.initial, valid, Matches]
 
+/-- Recover the committed operation row before assuming any retry reply.
+The exact join immediately precedes the protected installation. -/
+public theorem operation_after_handoff
+    {before closed after : AuthorityHandoff.State Command}
+    {epoch laterEpoch : Nat} {log laterLog : List Command}
+    {initial : State} {p : VerifiedPromotion}
+    (steps : Relation.ReflTransGen State.Step (.initial scope route pos) initial)
+    (pending : ((project initial).replay log).observe = some (.pending p.ready.request))
+    (authorized : before.CanAuthorize epoch (log ++ [.install p]))
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize epoch _ authorized) closed)
+    (fenced : closed.admission = .fenced)
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog) :
+    let rows := (project initial).replay laterLog
+    ¬ after.CanUse epoch ∧
+      rows.scope = p.ready.request.scope ∧
+      rows.operations p.ready.request.operation = some (p.ready.request, some p.receipt) ∧
+      rows.begin p.ready.request = (some (.completed p.receipt), rows) := by
+  have reachable (xs : List Command) :
+      Relation.ReflTransGen State.Step (.initial scope route pos) (replay initial xs) :=
+    steps.trans (replay_prefix initial (List.nil_prefix (l := xs)))
+  rw [replay_project steps, observe_project (reachable log)] at pending
+  have reserved : (replay initial log).pending = some p.ready.request := by
+    grind [State.view]
+  obtain ⟨_, exact, fresh⟩ := held (reachable log) _ reserved
+  obtain ⟨excluded, preserved, _⟩ := route_service_recovery authorized drain fenced history later initial
+  have retained := (State.install_publishes reserved fresh exact).2.2
+  simp only [replay, List.foldl_append, List.foldl_cons, List.foldl_nil] at preserved
+  have saved : (replay initial laterLog).receipt p.ready.request.operation = some p.receipt :=
+    preserved.2.2 _ _ retained
+  have scope := exact.1.trans ((replay_scope initial log).trans (replay_scope initial laterLog).symm)
+  dsimp only
+  rw [replay_project steps, begin_project (reachable laterLog), State.begin_replay scope saved rfl]
+  exact ⟨excluded, scope.symm, by simp [project, saved, VerifiedPromotion.receipt], rfl⟩
+
 /-- A decoded pending join identifies the first installation. Protecting that
 commit preserves the exact receipt at any later log eligible for authorization.
 The coordinator sees it if begin returns the answer decoded at that log. -/
@@ -837,21 +873,11 @@ public theorem retry_after_handoff
     ¬ after.CanUse epoch ∧
       rows.begin p.ready.request = (some (.completed p.receipt), rows) ∧
       Promotion.run routes backend p.ready.request s = .ok (.published p.receipt) t := by
-  have reachable (xs : List Command) :
-      Relation.ReflTransGen State.Step (.initial scope route pos) (replay initial xs) :=
-    steps.trans (replay_prefix initial (List.nil_prefix (l := xs)))
-  rw [replay_project steps, observe_project (reachable log)] at pending
-  have reserved : (replay initial log).pending = some p.ready.request := by
-    grind [State.view]
-  obtain ⟨_, exact, fresh⟩ := held (reachable log) _ reserved
-  rw [replay_project steps, begin_project (reachable laterLog)] at decoded
-  change some _ = some reply at decoded
-  rw [← Option.some.inj decoded] at observed
-  obtain ⟨excluded, recovered, result⟩ := coordinator_retry_after_handoff reserved fresh exact
-    authorized drain fenced history later observed backend
-  dsimp only
-  rw [replay_project steps, begin_project (reachable laterLog), recovered]
-  exact ⟨excluded, rfl, result⟩
+  obtain ⟨excluded, _, _, recovered⟩ :=
+    operation_after_handoff steps pending authorized drain fenced history later
+  rw [recovered] at decoded
+  cases Option.some.inj decoded
+  exact ⟨excluded, recovered, run_completed (promotion := p) observed backend⟩
 
 /-- A reservation earlier in the log need not identify the final install
 as the first. Different checked evidence for the same request replays the

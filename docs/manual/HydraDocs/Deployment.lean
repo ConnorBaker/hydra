@@ -4,6 +4,7 @@ import HydraExecutionLaws.JobPublication.Fencing
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
 import HydraCompletionPostgres.PromotionRoute
+import HydraCompletionSql.RouteObservation
 import HydraDocs.Deployment.Web
 import HydraDocs.Deployment.Queue
 import HydraDocs.Deployment.Workers
@@ -235,13 +236,19 @@ Resolve a writer per call. Check its incarnation and lock admission inside the S
 Gateway and coordinator clients share a route authority. Each transaction verifies system identifier and database and rejects read replicas. Reservation and publication lock the scope and check full operation identity. Publication returns the first receipt after commit. The provider must preserve acknowledgements and one writer across covered failures independently of the data writer.
 :::
 
-:::theorem "decoded-route-handoff" (parent := "authority-promotion") (uses := "decoded-route-comparisons, coordinator-retry-after-handoff") (lean := "Hydra.Completion.PromotionRoute.Decoded.retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.intervening_install")
-Read the exact pending request from the decoded rows immediately before a verified installation. Protect the log through that installation and close the old route service epoch. At any later snapshot eligible for authorization in this history, the old epoch cannot admit clients. Replaying the decoded writes from the same provisioned state gives an exact retry that returns the first receipt without changing any row. If the provider returns that decoded answer, the coordinator returns the same receipt.
+:::theorem "decoded-route-handoff" (parent := "authority-promotion") (uses := "decoded-route-comparisons, route-service-recovery, promotion-coordinator-guard") (lean := "Hydra.Completion.PromotionRoute.Decoded.operation_after_handoff, Hydra.Completion.PromotionRoute.Decoded.retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.intervening_install")
+Read the exact pending request from the decoded rows immediately before a verified installation. Protect the log through that installation and close the old route service epoch. At any later snapshot eligible for authorization in this history, the old epoch cannot admit clients. Replaying the decoded writes from the same provisioned state recovers the original scope and operation row with the exact request and first receipt. This gives an exact retry that returns the first receipt without changing any row. If the provider returns that decoded answer, the coordinator returns the same receipt.
 
 An earlier pending observation alone cannot identify which evidence the receipt records. A different installation of the same request can intervene. The final installation then returns the intervening receipt even though the two verified promotions carry different receipts.
 :::
 
-:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, decoded-route-handoff, fenced-route-refinement") (tags := "open-obligation")
+:::theorem "sql-route-retry-observation" (parent := "authority-promotion") (uses := "decoded-route-handoff") (lean := "Hydra.Completion.PromotionRoute.receiptView_verified, Hydra.Completion.PromotionRoute.SqlObservation.DecodesReceipt, Hydra.Completion.PromotionRoute.SqlObservation.begin_completed, Hydra.Completion.PromotionRoute.SqlObservation.completed_transaction, Hydra.Completion.PromotionRoute.SqlObservation.begin_wrong_request")
+SQLite and PostgreSQL pass a completed reservation answer to the same decoder. Assume the transaction returns the completed tag and the retained receipt from that operation row, with exact hexadecimal, UTF-8 and JSON decoding. For the receipt’s request the decoder returns the full checked receipt at the transaction’s output IO state. A different request gives an error. Even a valid receipt for the same request can come from a different history.
+
+The provider must place the retry read inside its call interval in the protected history. Order completed calls before calls invoked after their replies. For overlapping calls or a lost installation reply, establish the installation’s commit before the retry read separately. Bind the returned bytes to that snapshot’s scope and operation.
+:::
+
+:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, sql-route-retry-observation, fenced-route-refinement") (tags := "open-obligation")
 *Open obligation.* Interpret committed route transactions per scope through overlap, lost replies and covered writer loss. Recover the pending reservation or first publication receipt. Preserve withdrawal and predecessor comparison through route failover. Data promotion separately requires fencing and applied-prefix evidence.
 :::
 

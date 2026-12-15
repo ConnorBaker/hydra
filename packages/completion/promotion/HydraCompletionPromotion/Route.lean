@@ -52,6 +52,11 @@ public def receiptView? (request : Request) (receipt : Receipt) : Option Receipt
   if receipt.request = request then (verify receipt).map VerifiedPromotion.receipt
   else none
 
+/-- Rechecking a verified promotion recovers its complete receipt. -/
+public theorem receiptView_verified (p : VerifiedPromotion) :
+    receiptView? p.receipt.request p.receipt = some p.receipt := by
+  simp [receiptView?, verify_receipt]
+
 /-- A decoded receipt exposes exactly the retained request and every field
 of the checked evidence. -/
 public theorem receiptView_exact {request : Request} {stored observed : Receipt}
