@@ -8,6 +8,8 @@ import HydraDeliveryLaws.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct
+import HydraDelivery.NamedDelivery.Direct.Command
+import HydraDelivery.NamedDelivery.SQLite.Direct
 import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
 import HydraDelivery.NamedDelivery.Grpc
@@ -401,6 +403,12 @@ Readers must establish run provenance, successful dispatch and worker observatio
 
 :::theorem "direct-named-delivery" (parent := "retained-publication-implementation") (uses := "build-ingress-local-representation, named-delivery-attribution, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Direct.Selection, Hydra.Controller.NamedDelivery.Direct.Matches, Hydra.Controller.NamedDelivery.Direct.issue, Hydra.Controller.NamedDelivery.Direct.issue_matches, Hydra.Controller.NamedDelivery.Direct.Entry, Hydra.Controller.NamedDelivery.Direct.observe")
 Direct issuance checks the saved registration identity, key, build and expected path against the frozen offers, winning assignment and original worker receipt. A caller can construct the expectation record, so its provenance requires separate evidence. Observation checks a retained first confirmation and the pinned authority and directory before checking current availability. The caller binds the call to that authenticated receiver. The worker’s `--issue-direct` command rereads the protected registration and checks the winning assignment and managed worker receipt before exporting a named delivery order. Its saved event supports retry after a lost export. The `--deliver-named` command performs delivery. A combined RPC and cold remote publication trial remain open.
+:::
+
+:::definition "direct-named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "direct-named-delivery") (lean := "Hydra.Controller.NamedDelivery.Direct.Request, Hydra.Controller.NamedDelivery.Direct.Readers, Hydra.Controller.NamedDelivery.Direct.run, Hydra.Controller.NamedDelivery.SQLite.Direct.registration")
+Configured readers supply the protected registration and winning worker result. Issuance checks the scope, operation and assignment. It saves the registration evidence and original worker observation before writing the order. Retry rereads both sources and checks agreement with the saved order before repairing an absent export. A lock protects the output path against simultaneous scheduled and direct issuance by cooperating writers.
+
+The SQLite reader requires a currently approved target and retrieves its frozen offers. The workflow’s readers are an interface. The protected evidence, atomic file operations and live source retention remain premises of the installed command.
 :::
 
 :::definition "named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-registration, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Issuance.Selection, Hydra.Controller.NamedDelivery.Issuance.Request, Hydra.Controller.NamedDelivery.Issuance.Record, Hydra.Controller.NamedDelivery.Issuance.Stored, Hydra.Controller.NamedDelivery.Issuance.Readers, Hydra.Controller.NamedDelivery.Issuance.run")
