@@ -500,8 +500,12 @@ Match acknowledged submissions to successful solves on the original snapshot and
 
 Reused handles after expiry can yield identical acknowledgements for different results. Headers cannot identify a computation.
 
-:::theorem "native-placement-routes" (parent := "planner-rpc-implementation") (uses := "paired-unary-placement, placement-upload-handler") (lean := "Hydra.Scheduler.Grpc.nativeServer, Hydra.Scheduler.Grpc.Routes.Ran, Hydra.Scheduler.Grpc.Routes.plan_route, Hydra.Scheduler.Grpc.Routes.delivered, Hydra.Scheduler.Grpc.Routes.finish_route")
+:::theorem "native-placement-routes" (parent := "planner-rpc-implementation") (uses := "paired-unary-placement, placement-upload-handler") (lean := "Hydra.Scheduler.Grpc.nativeServer, Hydra.Scheduler.Grpc.Routes.Ran, Hydra.Scheduler.Grpc.Routes.plan_route, Hydra.Scheduler.Grpc.Routes.delivered, Hydra.Scheduler.Grpc.configuredPlanner, Hydra.Scheduler.Grpc.Unary.configured_success, Hydra.Scheduler.Grpc.Routes.finish_route")
 The native listener registers Plan after the health service. The pinned server selects the same Plan handler by path with or without uploads. For one accepted call, match the first decoded message to the submitted bytes and the successful handler output to the received payload. With the {bpref "paired-unary-placement"}[codec assumptions], that batch contains just one request and the planner produced the accepted plan.
+
+A successful call through the web gateway’s `configuredPlanner` identifies the configured address, the clock read that sets the deadline and the reply to the encoded snapshot. The caller trace uses the full snapshot and returned plan. Matching this reply to one Plan invocation as above gives the projected service exchange for that planner and its IO states. No reservation or eventual dispatch follows.
+
+The loopback test in `lean-tests/JobsetPlacement.lean` compares the full snapshot and plan on both sides of that call before checking the observed worker.
 
 An OK Finish encodes the count of a retained success or a fresh result. In the fresh case the planner produced a validated plan for the assembled snapshot and the handler published its encoded rows before replying. Identifying the invocation that reached the caller and connecting later reads to this upload generation remain {bpref "grpc-placement-session-refinement"}[open].
 :::

@@ -98,9 +98,12 @@ private def native : IO Unit := do
     listener.listen 1
     let .v4 address ← listener.getSockName | throw (IO.userError "expected a loopback planner socket")
     let accepted ← listener.accept.asTask
-    let server := Hydra.Scheduler.Grpc.registerWithPlanner _root_.Grpc.Server.empty fun snapshot =>
-      pure ((choose snapshot "second").mapError fun message =>
-        { _root_.Grpc.Status.invalidArgument with message })
+    let served ← IO.mkRef (#[] : Array (Snapshot × Snapshot.Plan))
+    let server := Hydra.Scheduler.Grpc.nativeServer (fun snapshot => do
+      let result := (choose snapshot "second").mapError fun message =>
+        { _root_.Grpc.Status.invalidArgument with message }
+      if let .ok plan := result then served.modify (·.push (snapshot, plan))
+      return result) .default
     let peer ← IO.asTask (prio := .dedicated) do
       let socket ← accepted.block
       try
@@ -110,9 +113,15 @@ private def native : IO Unit := do
     try
       let planner ← Hydra.Scheduler.Grpc.configuredPlanner {
         host := "localhost", port := address.port.toNat, timeoutMs := 5000 }
-      let pool ← Pool.openWith workers planner
+      let received ← IO.mkRef (#[] : Array (Snapshot × Snapshot.Plan))
+      let pool ← Pool.openWith workers fun snapshot => do
+        let result ← planner snapshot
+        if let .ok plan := result then received.modify (·.push (snapshot, plan))
+        return result
       let .ok observed ← pool.run "linux" (fun worker => pure worker.store)
         | throw (IO.userError "the loopback planner failed to place an eligible call")
+      let #[exchange] ← received.get | throw (IO.userError "expected one configured planning success")
+      require ((← served.get) == #[exchange]) "the Plan invocation changed the submitted snapshot or advice"
       require (observed.worker == "second" && observed.value == "second-store")
         "the native planner response did not govern placement"
     finally
