@@ -8,6 +8,48 @@ import HydraWebLocal.Http
 
 open Lean
 
+-- Keep the first handler open until a retry on another connection has
+-- received its response. Arrival order cannot identify the caller.
+private def checkOverlappingRetry (curl : System.FilePath) : IO Unit := do
+  let entered ← IO.Promise.new (α := Unit)
+  let release ← IO.Promise.new (α := Unit)
+  let calls ← IO.mkRef (#[] : Array (String × String × Bool × Option String))
+  let service : Hydra.Jobset.Service := {
+    list := pure #[]
+    read := fun _ _ => pure none
+    trigger := fun project name force id => do
+      let replayed ← calls.modifyGet fun prior =>
+        (!prior.isEmpty, prior.push (project, name, force, id))
+      unless replayed do
+        entered.resolve ()
+        discard <| IO.wait release.result?
+      return .registered 7 replayed }
+  Hydra.Web.Http.withServer service 0 fun server => do
+    let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
+    let post := fun (path : String) (args : Array String) (replayed : Bool) => do
+      let raw ← IO.Process.run {
+        cmd := curl.toString
+        args := #["--disable", "--noproxy", "*", "--silent", "--show-error", "--max-time", "10",
+          "--http1.1", "--write-out", "\n%{http_code} %{content_type}",
+          s!"http://127.0.0.1:{address.port}/api/v1/jobsets/{path}/trigger"] ++ args }
+      let expected := Json.mkObj [("accepted", toJson true), ("runId", toJson 7),
+        ("durable", toJson true), ("replayed", toJson replayed)]
+      unless raw == expected.compress ++ "\n202 application/json" do
+        throw (IO.userError s!"unexpected trigger response for {path}: {raw}")
+    let first ← IO.asTask (prio := .dedicated) <| post "%66ixture/pub%6Cication"
+      #["--header", "Transfer-Encoding: chunked", "--json", r#"{"force":true,"triggerId":"retry"}"#] false
+    let retry ← (show IO Unit from do
+      let some () ← IO.waitAny [entered.result?, first.map (fun _ => none)]
+        | throw (IO.userError "initial request finished before trigger dispatch")
+      post "fixture/publication" #["--json", r#"{"triggerId":"retry","force":true}"#] true).toBaseIO
+    release.resolve ()
+    let result ← IO.wait first
+    IO.ofExcept retry
+    IO.ofExcept result
+    let command := ("fixture", "publication", true, some "retry")
+    unless (← calls.get) == #[command, command] do
+      throw (IO.userError "overlapping trigger requests changed the command or dispatch count")
+
 -- Inject mismatched service replies and simulate a lost reply after
 -- registration. Check the HTTP status and full JSON body over loopback.
 private def checkCommands (curl : System.FilePath) : IO Unit := do
@@ -848,6 +890,6 @@ private def checkLocal : IO Unit := do
 
 def main : List String → IO Unit
   | [curl] =>
-    checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+    checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError "expected CURL or --logs NIX-STORE ROOT")
