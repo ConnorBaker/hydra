@@ -10,6 +10,7 @@ Evaluation and builds can run remotely and overlap.
 The [Verso Blueprint](./docs/manual/HydraDocs.lean) links each responsibility to its [denotational design](./docs/manual/HydraDocs/Design.lean), [semantics](./docs/manual/HydraDocs/Semantics.lean), [interfaces](./docs/manual/HydraDocs/Interfaces.lean), [protocols](./docs/manual/HydraDocs/Protocols.lean) and [implementations](./docs/manual/HydraDocs/Implementation.lean).
 Lean checks selected choreographies, session types and refinement laws.
 The [conformance record](./docs/manual/HydraDocs/Roadmap.lean) distinguishes those results from [integration tests](./docs/manual/HydraDocs/Verification.lean) and open obligations.
+The completion checklist in the [Verso roadmap](./docs/manual/HydraDocs/Roadmap.lean) tracks the remaining claims, implementation, deployment, and verification work in one place.
 
 Read the [published Blueprint](https://connorbaker.github.io/hydra/) or build it with `nix build .#hydra-design-manual` from the repository root.
 From the [Lean shell](./AGENTS.md), run `python3 -m http.server --bind 127.0.0.1 --directory result 8000` and open [the specification](http://127.0.0.1:8000/).
@@ -18,18 +19,18 @@ From the [Lean shell](./AGENTS.md), run `python3 -m http.server --bind 127.0.0.1
 
 - Compare evaluators on identical inputs and start eligible builds from early reports.
 - Change placement, storage or delivery while preserving the caller's contract. Use the same contracts to guide changes in upstream Rust.
-- Support local SQLite deployments on NixOS and other Nix platforms, and replicas that can recover work without a designated head node.
+- Support local SQLite deployments on NixOS and other Nix platforms, and replicas that can recover work without a designated head node. Include a self-hosted HA deployment using NixOS services on bare metal.
 
 The current adapters include reference and HiGHS planners, telemetry and forecasting tools, Nix artifact transfer and Protobuf/gRPC for selected remote calls.
 
 The table shows candidate deployments. Cloud and on-premises combinations still require integration and conformance checks.
 
-| Responsibility | Local | AWS | On premises |
-| --- | --- | --- | --- |
-| Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway or HAProxy |
-| Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with Patroni or CloudNativePG |
-| Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal |
-| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | VM pools or warm Kubernetes workers |
+| Responsibility | Local | AWS | On-premises Kubernetes | Bare-metal NixOS |
+| --- | --- | --- | --- | --- |
+| Web and gRPC ingress | Local listeners | Application Load Balancer | Envoy Gateway | Redundant HAProxy listeners and a stable address |
+| Triggers, grants, and outcomes | SQLite | RDS PostgreSQL Multi-AZ | PostgreSQL with CloudNativePG | Self-hosted replicated PostgreSQL |
+| Wake-ups and workflow supervision | Periodic reconciliation | SQS, Lambda, or Step Functions | NATS JetStream or Temporal | systemd services and durable reconciliation |
+| Evaluation and realization | Local `iets` and Nix | EC2 worker pools | Warm Kubernetes workers | NixOS evaluator and worker services |
 
 ## Run the web UI
 
@@ -65,6 +66,7 @@ On x86-64 Linux, use `nix run .#hydra-nixpkgs-release` to [schedule seven packag
 
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 The [NixOS fleet example](./examples/nixos-fleet/README.md) manages the same roles with systemd and verifies provisioning and restart in two VMs.
+The [Verso roadmap](./docs/manual/HydraDocs/Roadmap.lean) tracks the separate bare-metal HA deployment.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [submit a configured build over local gRPC](./examples/headless/README.md#grpc-submission).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 

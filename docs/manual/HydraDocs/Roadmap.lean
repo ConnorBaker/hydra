@@ -1,3 +1,4 @@
+import HydraDocs.Publishing.OpenObligations
 import HydraExecutionLaws.JobsetFlow
 import HydraExecutionLaws.JobPublication
 import HydraExecutionLaws.JobPublication.Reads
@@ -242,7 +243,7 @@ htmlSplit := .never
 * *Persistence substitution.* The {ref "check-native-publication-providers"}[paired planned publication check] compares the exact selected output, grant, receipt and receiving closure across SQLite and fixed PostgreSQL. It checks lost worker reply recovery and browser trigger replay with each history intact. The proof connecting the deployed observations to the {bpref "web-jobset-publication"}[whole workflow] and the {bpref "replicated-jobset-service"}[continued service] check remain open.
 * *{ref "scheduled-niks3-checks"}[niks3 fixture].* Start with one order per provider. Reject a different segmented name with identical dotted spelling. Recover the order after export fails and both inputs disappear. Retry a successful upload reported as failed. Recheck retention after collection. The first receiver must refuse another controller’s order for the same output. Separately, interrupt the sender’s confirmation write with niks3 offline. Require a {bpref "named-delivery-reconciliation-report"}[timer retry] to recover the original reference from the receiver.
 
-## Outstanding acceptance criteria
+## Required workflow observations
 
 * Trace both grants and launches from the browser trigger to the UI’s publication evidence. Match that evidence to the direct builds already checked for the same selection and revision. Preserve the attribution across recovery when distinct requests produce identical bytes. {bpref "web-jobset-publication"}[Web correspondence] and {bpref "named-delivery-deployment-refinement"}[named delivery correspondence] track these obligations.
 * The {ref "scheduled-niks3-checks"}[paired delivery test] confirms one listed order while a second stays pending, then recovers the original order after the inventory expands. Establish complete discovery of pending orders and recover provisional roots left by interrupted {bpref "named-output-handover"}[handover]. The {ref "stock-delivery-checks"}[guest transfer check] exercises inter-host and receiver-side interruptions. Verify source collection authority across placement and authority changes.
@@ -302,6 +303,56 @@ The scheduled comparison permits fixed eligible workers. Fleet discovery, altern
 
 Apply {ref "parallel-review"}[independent review] to each change and the assembled workflow. On one revision run {ref "verification"}[packaged checks], {ref "check-jobset-commands"}[scheduled competition and repair] and {ref "check-comparison-commands"}[evaluator and cross-host comparisons]. Continued service requires {ref "check-loss-commands"}[writer, evaluator and builder loss and both concurrent gateway cases]. Record failures, recovery times and untested premises. Check declaration links, diagrams and open prerequisites in the rebuilt manual.
 
+# Completion checklist
+%%%
+tag := "completion-checklist"
+htmlSplit := .never
+%%%
+
+Check an acceptance task when its full scope has evidence for one revision. Record the result in {ref "verification"}[Verification]. Use the {ref "completion-plan"}[fixed workflow] for backend comparisons.
+
+## Workflow and backend changes
+
+* ☐ Follow the same trigger through both grants, launches, result and retained closure to the exact browser response. Compare the result with a direct build at each revision. Repeat across a lost reply and gateway and worker replacement. Use different requests producing identical bytes to test attribution.
+* ☐ Repeat two-revision publication with cold stores. Stage inputs from a verified replica after losing the origin. Fetch the cited derivation on a worker that lacks both derivation and output, with output substitution disabled. Check that the delayed sibling can reuse the shared prerequisite.
+* ☐ Compare both evaluators on the complete Nixpkgs streams with identical effective inputs. Compare segmented names, diagnostics, systems, derivations, and output maps. Run both orders with controlled cache warmth and worker budgets, recording first usable report, physical build start, evaluation end, CPU, memory, transfer, and missing readings.
+* ☐ Compare whole evaluation, static shards, delegation, and subtree replacement. Exercise an omitted producer, incompatible answers, reboot with disk retained, and journal loss. Connect the configured replay result to the checked typed checkpoint.
+* ☐ Repeat SQLite/PostgreSQL persistence and notification comparisons across authority loss. Recover exact receipts, verify both existing and fresh work through original ingress, and keep subscriber effects distinct from inbox acknowledgement.
+* ☐ Share one build across two subscribers. Withdraw one subscriber's reason while the other still needs the work. Check that the remaining reason preserves the build and that independent acknowledgements survive replacement.
+* ☐ Compare delivery and store adapters without requiring a Nix client plugin or SSH store transport. Exercise lost replies, interrupted uploads and root handoffs, omitted pending orders, source collection, and retained receiving closures. Include a cache-backed path and a replaceable direct transfer path.
+* ☐ Extend headless gRPC submission from approved build registration and observation through selected artifact publication. Define the permitted inputs, destination, and retry contract. Verify it with a cold remote executor and a caller without the Nix store plugin.
+
+## Placement, worker operation, and portability
+
+* ☐ Run both reference and HiGHS planners on the same offers for evaluation and realization. Measure planning, validation, wait, and execution as inputs grow. Exercise multi-request batches, ties, missing telemetry, stale advice, and contention for the final available unit.
+* ☐ Show that persistent reconciliation finds late reports and already-held grants under continued arrivals, a lost registration reply, and fresh scheduler processes. With spare capacity, dispatch before evaluation closes. With one shared slot, show that realization waits for evaluation to settle. In an ungated run, measure physical starts separately from dispatch markers. Prove the conditions under which a visited request progresses.
+* ☐ Compare placement with and without forecasts, including counter resets, changed meter identity, and missing samples. Compare estimated locality with actual transfer bytes after store changes, shared inputs, and retries.
+* ☐ Validate Linux freeze and thaw with real workload and telemetry, holding capacity until the whole attempt is quiescent. Validate comparable scheduler inputs and missing-data behavior on real Darwin hardware, including delegated work and departed processes where the adapter claims coverage.
+* ☐ Verify the local launcher with separately built services on the supported platform profiles. Publish a reproducible Darwin result or state exactly which capabilities need a remote provider.
+* ☐ Keep reusable mechanisms from Tribuchet independently buildable and replaceable. Compare transfer, execution, and reporting components through their interfaces, including acceptance and replay after interruption.
+
+## Failure domains and deployment profiles
+
+* ☐ *Bare-metal NixOS HA.* Ship a runnable fleet example and declarative NixOS role modules for redundant ingress, controllers, evaluator and worker hosts, a self-hosted replicated authority, and artifact services. Run the same modules in a multi-guest failure fixture. Use stable browser and RPC addresses. Recover exact committed receipts and admit fresh work after individual role and host losses. Require old-writer exclusion and applied history before promotion. Run with NixOS services alone. {ref "bare-metal-nixos-ha"}[Bare-metal acceptance criteria]
+* ☐ Complete the Helm/Kubernetes topology using real distributed evaluation and builds, replicated authorities, gateway replicas, and warm workers. Verify enrollment, scaler reconciliation after worker or coordinator loss, safe removal of busy workers, and fresh work after failover. Retain the Envoy and HAProxy ingress recovery checks.
+* ☐ Validate a representative managed-cloud deployment with stable ingress, managed persistence, and replaceable reconciliation or wake-ups. Exercise the same fault and recovery contract. Evaluate SQS, Lambda, and Step Functions against the responsibilities they can satisfy before selecting any of them.
+* ☐ Run the failure matrix for each supported HA profile. Lose ingress, controller, writer or route authority, evaluator, worker, and source store independently before combining failures. Distinguish unreachable from fenced, and reboot with intact disk from loss of durable state. Record which promises survive each fault and how long recovery takes.
+
+## Packaging, interface review, and release
+
+* ☐ Integrate the reviewed placement and typed checkpoint proofs, and record the expanded VM and notification fixture results in the published manual. Run the combined import and proof checks at the integration revision.
+* ☐ Audit changed package edges and representative standalone closures. Check unique Lean module roots, direct Lake requirements, source filtering, dynamic library linkage, and platform-specific adapters. Build interface clients without pulling in a service or provider.
+* ☐ Recheck session and choreography coverage against the actual entry points, including exact route, request, reply, retries, and state changes. Review generated diagrams and Lean-backed formulas against the installed types. Keep wire limits and codecs at transport boundaries.
+* ☐ Finish web parity through the jobset interface. Expose diagnostics, pending reasons, and publication evidence per run. Cover project and jobset editing, history and comparison, live steps and attempt-specific logs, queue order and machine liveness and load, dependencies and aggregate views, build controls, products, channels, cache access, and administration. {bpref "jobset-web-gateway"}[Gateway feature inventory]
+* ☐ On one revision run the required Nix package, Lean conformance, local, and multi-host acceptance checks. Have an independent reviewer exercise a missing premise for each new guarantee and review boundaries, names, and layout.
+* ☐ Build and publish the exact Verso/Blueprint revision. Check graph links and open prerequisites, proof attachments, diagrams, formulas, and table layout. Verify that the rendered site identifies the source revision.
+
+## Open Blueprint claims
+
+This list comes from the `open-obligation` tags in the rendered Blueprint. Follow each claim for its statement, prerequisites, and proof evidence.
+
+{open_obligations}
+
 # Next refinements
 %%%
 tag := "roadmap-failures"
@@ -329,6 +380,19 @@ An unreachable writer requires {bpref "partition-promotion-cut"}[independent fen
 * *Route authority test.* The standalone PostgreSQL fixture fences the route primary and verifies standby replay through the published route. After promotion, libpq selects the successor through the unchanged service and recovers the exact receipt. Discard the first admission command’s output and verify a fresh client can commit before retry. A later withdrawal still permits a cached transaction. After closure, a delayed release fails and the {bpref "promotion-release-after-install"}[historical retry] preserves the new reservation. The {bpref "route-service-recovery"}[handoff proof] assumes one protected history and closure of the old epoch. Election, exclusive admission and verification of the final prefix belong to the deployment.
 * Keep a cached client and remote execution active during promotion. Reject new authorizations under the closed epoch. Account for delayed replies to earlier authorizations.
 * Lose each authority, worker, source store and route separately before combining failures. Recover outstanding operations and serve fresh work through stable ingress without manual rerouting.
+
+## Bare-metal NixOS high availability
+%%%
+tag := "bare-metal-nixos-ha"
+%%%
+
+*Open deployment target.* Provide declarative NixOS role modules and a runnable fleet example for physical hosts. Run Hydra, its persistent authorities, ingress and artifact services as self-hosted NixOS services. The deployment requires no Kubernetes, cloud-managed services or designated Hydra head.
+
+* Provide stable addresses for browser and RPC callers through redundant ingress. Run replaceable gateways and reconciliation processes on independent hosts. Preserve one protected history per coordinating scope across automatic writer failover. Start with self-hosted replicated PostgreSQL as a candidate. Any provider must establish the {bpref "database-failover-refinement"}[same history and receipt guarantees].
+* Schedule remote evaluation and realization on independent hosts. Preserve authorized assignments, access to inputs and protected journal history across covered failures. Recover committed work and its receipts. Release a charge only after confirming whole-attempt quiescence or retiring an unused launch permission. Verify that publication remains usable at the intended receiving store after the source host is gone.
+* Test the same role modules in a multi-guest NixOS VM fixture. Use both revisions of the fixed workload. Lose the active ingress host, a controller, the current writer, an evaluator and a builder in separate runs. Lose a reply after commit and retry at the unchanged address. Require the successor to recover the exact receipt and admit fresh work. Check stale clients at the old writer as well as capacity and the retained closure. Distinguish reboot with retained disk from journal loss. For an unreachable writer, exercise {bpref "partition-promotion-provider-refinement"}[fencing and protected-prefix verification]. Keep the affected scope unavailable for authoritative decisions until both succeed.
+
+The existing two-host fleet fixture verifies provisioning and restart. The new fixture must establish {bpref "replicated-jobset-service"}[continued service] with the required authorities and storage surviving each declared failure.
 
 ## Backend substitution
 

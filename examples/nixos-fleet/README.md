@@ -4,6 +4,10 @@ Run the [two-host example](../two-hosts) as persistent NixOS services.
 Import these modules for the Lean deployment. The flake's existing
 `nixosModules.hydra` aggregates the Rust services.
 
+This example has a fixed controller and verifies provisioning and restart
+across two NixOS hosts. The [bare-metal HA target](../../docs/manual/HydraDocs/Roadmap.lean)
+adds redundant ingress, replaceable controllers and recovery after host loss.
+
 | Host | NixOS services | Listener | Persistent state |
 | --- | --- | --- | --- |
 | Controller | `hydra-fleet-control` runs the web UI, gateway and scheduler | `127.0.0.1` on 3003 and 8093 | Trigger registrations, web state and scheduling ledger |

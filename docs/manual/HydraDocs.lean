@@ -108,7 +108,7 @@ tag := "conformance"
 
 * {ref "roadmap-evidence"}[Lean declarations] give exact hypotheses. Expand *Lean* on a claim to inspect its statement and source.
 * {ref "verification"}[Integration tests] cover specific inputs, adapters and failures. {ref "verification-commands"}[Reproduce the checks] on Linux.
-* The {ref "completion-plan"}[acceptance criteria] identify gaps between the models and deployed services.
+* The {ref "completion-checklist"}[completion checklist] tracks open claims and deployment acceptance work.
 
 {include 2 HydraDocs.Roadmap}
 {include 2 HydraDocs.Verification}
