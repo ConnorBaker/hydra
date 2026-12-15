@@ -51,7 +51,7 @@ The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` 
 
 The matrix now checks the seven configured selectors plus `ivm` and `tarball`. The separate {ref "check-report-backlog"}[archived stock comparison] matched all nine producer rows at each input pin. Intended name coverage and general agreement remain open.
 
-A standalone run of the expanded matrix at `70dde5a9` used the generated evaluator driver with only its scratch path changed. Both pins yielded 79,331 jobs and 4,408 nonfatal diagnostics, and all nine observations per pin matched stock Nix. Across revisions, `ivm` and `tarball` changed derivations and `hello` and `coreutils` stayed stable. This run exercised the evaluator assertions directly on the host.
+A standalone run of the expanded matrix at `70dde5a9` used the generated evaluator driver with only its scratch path changed. Both pins yielded 79,331 jobs and 4,408 nonfatal diagnostics, and all nine observations per pin matched stock Nix. Across revisions, `ivm` and `tarball` changed derivations and `hello` and `coreutils` stayed stable. The expanded release matrix also passed in the NixOS VM at `70dde5a9`. Its complete report counts and all nine stock Nix observations per pin matched the standalone run.
 
 # Compare two evaluators on the pinned releases
 %%%

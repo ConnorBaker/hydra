@@ -392,7 +392,9 @@ tag := "bare-metal-nixos-ha"
 * Schedule remote evaluation and realization on independent hosts. Preserve authorized assignments, access to inputs and protected journal history across covered failures. Recover committed work and its receipts. Release a charge only after confirming whole-attempt quiescence or retiring an unused launch permission. Verify that publication remains usable at the intended receiving store after the source host is gone.
 * Test the same role modules in a multi-guest NixOS VM fixture. Use both revisions of the fixed workload. Lose the active ingress host, a controller, the current writer, an evaluator and a builder in separate runs. Lose a reply after commit and retry at the unchanged address. Require the successor to recover the exact receipt and admit fresh work. Check stale clients at the old writer as well as capacity and the retained closure. Distinguish reboot with retained disk from journal loss. For an unreachable writer, exercise {bpref "partition-promotion-provider-refinement"}[fencing and protected-prefix verification]. Keep the affected scope unavailable for authoritative decisions until both succeed.
 
-The existing two-host fleet fixture verifies provisioning and restart. The new fixture must establish {bpref "replicated-jobset-service"}[continued service] with the required authorities and storage surviving each declared failure.
+`examples/nixos-ha` supplies the trigger-registry part of this deployment. Its five-guest NixOS fixture passed a committed-reply loss and active ingress crash through one floating address. It also recovered after an operator-fenced PostgreSQL handoff, refused promotion before committed WAL was replayed, and kept the retired writer unavailable after reboot. The fixture checks exact retained registrations and accepts new work through the same address.
+
+The two-host fleet fixture verifies provisioning and restart. The combined deployment still needs {bpref "replicated-jobset-service"}[continued service] across the declared failures, including browser publication and remote worker recovery.
 
 ## Backend substitution
 
