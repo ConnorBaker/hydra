@@ -127,15 +127,8 @@ def expectationQuery (id : Identity) (key : Key) : ByteArray :=
   let identity := encodeString (encodeString scope 3 id.scope) 4 id.token
   encodeBytes (encodeBytes ByteArray.empty 1 identity) 2 (keyBytes key)
 
-/-- An approved path to check after a successful decision. The grant retains
-its separate charge observation. Neither the worker's realized path nor
-current availability at any store follows from this reply. -/
-structure CheckedExpectation where
-  identity : Identity
-  key : Key
-  build : Build
-  grant : Grant
-  expectedPath : String
+/-- The transport-independent expectation returned by this reader. -/
+abbrev CheckedExpectation := Hydra.Controller.BuildIngress.CheckedExpectation
 
 /-- Use a trusted service and a retained submission and receipt. A missing
 expectation also covers incomplete reads and outputs whose path was omitted.

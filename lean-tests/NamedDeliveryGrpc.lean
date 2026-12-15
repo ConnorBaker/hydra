@@ -1,4 +1,5 @@
 import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.Direct
 import HydraDelivery.NamedDelivery.Grpc
 import HydraCompletionApi.ResourceReservation.Json
 
@@ -29,9 +30,9 @@ private def report (ref tag : String) (depSize : Nat := 3) : Json :=
   Json.mkObj [("tag", toJson tag), ("reference", toJson ref), ("roots", toJson roots),
     ("closure", Json.mkObj [(root, toJson a), (dep, toJson b)])]
 
-private def order (name : String) : IO Order := do
+private def order (name : String) (expected : Option String := none) : IO Order := do
   let launch ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
-    ⟨"worker", path "pkg.drv", name, none, some "/nix/store", some "local", some "local"⟩)
+    ⟨"worker", path "pkg.drv", name, expected, some "/nix/store", some "local", some "local"⟩)
   let desc ← IO.ofExcept (Hydra.Completion.ResourceReservation.Binding.encode ⟨launch, #[]⟩)
   return ⟨"receiver", "/dest", ident 'e', ident 'f', "17", "0", "4", "2", "7",
     desc, source, report source "worker"⟩
@@ -122,7 +123,49 @@ private def recovery (first : Order) : IO Unit := IO.FS.withTempDir fun dir => d
       (← calls.get) == #[7101, 7101, 7102, 7101] do
     throw (IO.userError "recovery retried a confirmed delivery or omitted pending work")
 
+-- A direct registration and an independent worker read select one known path.
+-- The charge may change while the receiving reference stays pinned.
+private def direct : IO Unit := do
+  let o ← order "out" (some (path "pkg"))
+  let q : Hydra.Controller.BuildIngress.CheckedExpectation :=
+    ⟨⟨⟨"ci", o.history, o.scope⟩, "run-1"⟩, ⟨17, 0⟩,
+      ⟨"source", ident 'a', "/nix/store", path "pkg.drv", "out", some (path "pkg"), "local", none⟩,
+      ⟨4, 2, true⟩, path "pkg"⟩
+  let offer : Issue.Offer := ⟨4, 7, o.descriptor⟩
+  let winner : Issue.Winner := ⟨o.history, o.scope, 17, 0, 2, offer, path "pkg.drv", "out",
+    path "pkg", report source "live worker"⟩
+  let target : Issue.Target := ⟨o.receiver, o.directory⟩
+  let saved : Direct.Selection := ⟨q.identity, q.key, q.build, #[offer], winner, target, source, o.receipt⟩
+  let issued ← IO.ofExcept (Direct.issue q target saved)
+  unless issued == o do throw (IO.userError "unexpected direct order")
+  let entry : Direct.Entry := ⟨saved, issued, report (received 'b') "first"⟩
+  let calls ← IO.mkRef 0
+  let answer := fun (outcome : Outcome) => wire 65536 fun req => do
+    calls.modify (· + 1)
+    unless req.order == o && req.action == .observe (received 'b') do
+      throw (IO.userError "wrong direct observation")
+    return ⟨req, outcome⟩
+  let good := answer (.confirmed (report (received 'b') "fresh"))
+  for changed in [{q with identity := {q.identity with token := "run-2"}},
+      {q with build := {q.build with policy := "other"}}, {q with grant := ⟨4, 3, true⟩},
+      {q with key := ⟨17, 1⟩}, {q with expectedPath := path "other"}] do
+    unless (← Direct.observe changed target entry good) == .conflict do
+      throw (IO.userError "accepted a different direct submission")
+  unless (← Direct.observe q {target with directory := "/other"} entry good) == .conflict &&
+      (← Direct.observe q target {entry with selection := {saved with offers := #[]}} good) == .conflict &&
+      (← Direct.observe q target {entry with first := report (received 'b') "first" 4} good) == .conflict &&
+      (← calls.get) == 0 do throw (IO.userError "contacted receiver before validating direct evidence")
+  let released := {q with grant := ⟨4, 2, false⟩}
+  let missing : Call := fun _ => throw (IO.userError "lost reply")
+  unless (← Direct.observe q target entry missing) == .unavailable &&
+      (← Direct.observe q target entry (answer .refused)) == .refused &&
+      (← Direct.observe q target entry (answer (.confirmed (report (received 'c') "fresh")))) == .unavailable &&
+      (← Direct.observe q target entry (answer (.confirmed (report (received 'b') "fresh" 4)))) == .unavailable &&
+      (← Direct.observe released target entry good) == .observed ⟨path "pkg", "root-hash", 17⟩ do
+    throw (IO.userError "direct publication did not require current matching evidence")
+
 def main : IO Unit := do
+  direct
   let o ← order "out"
   let q : Request := ⟨o, ident '0', .probe⟩
   checks q

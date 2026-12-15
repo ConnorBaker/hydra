@@ -83,6 +83,28 @@ actual output and its closure at the receiving store before announcing
 availability. If the reader returns `none`, inspect the original reply.
 Even a successful build can lack an expected path.
 
-The service rejects a supplied delivery destination. For a broader delivery
-exchange, see the proposed [submission](proposal/submit.json) and
-[observation](proposal/observed.json).
+### Connect a managed worker to named delivery
+
+The service rejects a supplied delivery destination. An operator with a
+managed worker and retained output can use the separate Lean
+[`NamedDelivery.Direct` API](../../packages/store/delivery/HydraDelivery/NamedDelivery/Direct.lean).
+The foreground example above does not provision this worker or a receiver.
+
+1. Use the result of `acceptExpectation` from the trusted ingress. The
+   `CheckedExpectation` record is publicly constructible. Do not trust
+   one supplied by the submitter.
+2. Preserve the scoped registration, original eligible offers, successful
+   worker read, and authenticated retention report as a protected
+   `Direct.Selection`. Pin the source reference and receiving authority
+   and directory independently. `Direct.issue` checks the join and produces
+   an order for the existing [named delivery protocol](../../packages/store/delivery/HydraDelivery/NamedDelivery.lean).
+   The exported order alone omits the CI token and full build.
+3. Retry delivery with the same order after a lost reply. Save the first
+   confirmed report with that order and selection as a protected
+   `Direct.Entry`. Pass it to `Direct.observe` with the approved target and
+   a call bound to the authenticated receiver. Only `observed` reports a
+   matching closure at that read. Refusal or a lost reply leaves historical
+   success intact. Observation never invokes the publisher.
+
+The [submission](proposal/submit.json) and [observation](proposal/observed.json)
+show a proposed combined gRPC exchange.

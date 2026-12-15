@@ -61,6 +61,16 @@ public structure Grant where
   assignment : Nat
   chargeHeld : Bool
 
+/-- An approved path to check after a successful decision. The grant retains
+its separate charge observation. Neither the worker's realized path nor
+current availability at any store follows from this reply. -/
+public structure CheckedExpectation where
+  identity : Identity
+  key : Key
+  build : Build
+  grant : Grant
+  expectedPath : String
+
 /-- An authoritative absence is different from a failed read. -/
 public inductive Observation where
   | absent
