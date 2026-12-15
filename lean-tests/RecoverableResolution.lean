@@ -33,7 +33,53 @@ private def race (one two : RecoverableStore) : IO Unit := do
   | .ok .alreadyCommitted, .error (.userError "lost committed reply") => pure ()
   | _, _ => throw (IO.userError "expected one lost commit and one exact replay")
 
-private def recover (store : RecoverableStore) : IO Unit := do
+-- Both coordinators legitimately saw no assignment. The requests differ
+-- only in operation. Keep each observed winner outside the tested histories.
+private def contested : Key := ⟨key.request, adjacent.generation + 1⟩
+private def offer : GrantRecovery.Request UInt64 String := ⟨7, none, "build"⟩
+
+private def compete (one two : RecoverableStore) (observed : System.FilePath) : IO Unit := do
+  one.reserve contested
+  for store in [one, two] do
+    let .none ← store.dispatch contested | throw (IO.userError "expected an unassigned generation")
+  let start ← IO.Promise.new (α := Unit)
+  let attempt := fun (store : RecoverableStore) (op : UInt64) => IO.asTask (prio := .dedicated) do
+    IO.wait start.result!
+    store.grant contested op offer
+  let left ← attempt one 3
+  let right ← attempt two 4
+  start.resolve ()
+  let winner ← match ← IO.wait left, ← IO.wait right with
+    | .ok (.recorded (.granted 0)), .ok (.recorded .rejected) => pure 3
+    | .ok (.recorded .rejected), .ok (.recorded (.granted 0)) => pure 4
+    | _, _ => throw (IO.userError "expected one grant and one recorded refusal")
+  let some dispatch ← two.dispatch contested | throw (IO.userError "no winning dispatch")
+  unless dispatch = ⟨winner, offer.claimant, 0, offer.descriptor⟩ do
+    throw (IO.userError "dispatch did not identify the winning operation")
+  let .committed ← one.resolve contested offer.claimant 0 .failed
+    | throw (IO.userError "winning assignment could not commit")
+  IO.FS.writeFile observed (toString winner)
+
+private def checkCompetition (store : RecoverableStore) (observed : System.FilePath) : IO Unit := do
+  let (winner, loser) ← match ← IO.FS.readFile observed with
+    | "3" => pure (3, 4)
+    | "4" => pure (4, 3)
+    | _ => throw (IO.userError "invalid saved operation")
+  let .terminal .failed ← store.read contested | throw (IO.userError "lost competing grant decision")
+  -- An exact retry alone could recreate a missing rejection on a terminal
+  -- generation. A changed request must conflict before any exact replay.
+  let .conflict ← store.grant contested loser { offer with descriptor := "other" }
+    | throw (IO.userError "losing operation did not retain its original comparison")
+  let .recorded .rejected ← store.grant contested loser offer
+    | throw (IO.userError "losing receipt changed")
+  let .recorded (.granted 0) ← store.grant contested winner offer
+    | throw (IO.userError "winning receipt changed")
+  let .alreadyCommitted ← store.resolve contested offer.claimant 0 .failed
+    | throw (IO.userError "winning decision did not replay")
+  let .none ← store.dispatch contested | throw (IO.userError "grant replay revived terminal work")
+
+private def recover (store : RecoverableStore) (observed : System.FilePath) : IO Unit := do
+  checkCompetition store observed
   let .terminal .succeeded ← store.read key | throw (IO.userError "lost decision")
   let .pending ← store.read adjacent | throw (IO.userError "changed adjacent generation")
   let .stale ← store.resolve key 7 0 .succeeded | throw (IO.userError "replayed superseded grant")
@@ -84,11 +130,13 @@ def main (args : List String) : IO Unit := do
     let localStore ← sqlite
     prepare localStore
     checkSQLite exe db localStore
+    compete localStore (← sqlite) (db ++ ".sqlite-winner")
     race localStore (← sqlite)
     let remote ← postgres
     prepare remote
+    compete remote (← postgres) (db ++ ".postgres-winner")
     race remote (← postgres)
   | "recover" =>
-    recover (← sqlite)
-    recover (← postgres)
+    recover (← sqlite) (db ++ ".sqlite-winner")
+    recover (← postgres) (db ++ ".postgres-winner")
   | _ => throw (IO.userError "expected seed or recover")

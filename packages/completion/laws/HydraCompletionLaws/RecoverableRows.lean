@@ -166,6 +166,141 @@ public theorem sqlite_resolve_refines (steps : Relation.ReflTransGen State.Step 
     (project s).sqliteResolve k who a d = (s.resolve k who a d).map id project :=
   (resolve_orders_agree _ _ _ _ _).trans (postgres_resolve_refines steps k who a d)
 
+variable {k : Key} {op other : Op} {req alt : Request Worker Work} {a : Assignment}
+
+/-- A new successful receipt records the previous assignment count. -/
+private theorem first_grant {t : State Op Worker Work} (edge : State.Step s t)
+    (issued : t.records (k, op) = some ⟨req, .granted a⟩)
+    (absent : s.records (k, op) ≠ some ⟨req, .granted a⟩) :
+    a = Authorized.State.assignmentCount s.authority k ∧ t.latest k = some op := by
+  cases edge with
+  | reserve => exact (absent issued).elim
+  | resolve =>
+    unfold State.resolve at issued
+    split at issued
+    · exact (absent issued).elim
+    split at issued <;> exact (absent issued).elim
+  | grant target fresh request =>
+    unfold State.grant at issued ⊢
+    split at issued
+    · by_cases same : (k, op) = (target, fresh)
+      · obtain ⟨rfl, rfl⟩ := Prod.mk.inj same
+        cases current : s.authority k with
+        | unknown | terminal => simp [State.remember, Authorized.State.assign, current] at issued
+        | pending prev =>
+          by_cases eq : request.expected = prev
+          · simp [State.remember, Authorized.State.assign, current, eq] at issued
+            simp [State.remember, Authorized.State.assign, current, eq,
+              Authorized.State.assignmentCount, Authorized.Entry.assignment, issued.2]
+          · simp [State.remember, Authorized.State.assign, current, eq] at issued
+      · exact (absent (by simpa [State.remember, Function.update_of_ne same] using issued)).elim
+    · exact (absent issued).elim
+
+private theorem grant_bound (steps : Relation.ReflTransGen State.Step .empty s)
+    (issued : s.records (k, op) = some ⟨req, .granted a⟩) :
+    a < Authorized.State.assignmentCount s.authority k := by
+  induction steps with
+  | refl => simp [State.empty] at issued
+  | @tail prev next history edge ih =>
+    by_cases old : prev.records (k, op) = some ⟨req, .granted a⟩
+    · exact Nat.lt_of_lt_of_le (ih old)
+        (Authorized.State.assignmentCount_le_of_steps (State.authority_steps (.single edge)) k)
+    obtain ⟨_, latest⟩ := first_grant edge issued old
+    have current := (State.assigned_iff (history.tail edge) k a).mpr ⟨op, req, latest, issued⟩
+    simp [Authorized.State.assignmentCount, current]
+
+/-- Within one generation, even past receipts identify at most one operation
+and original request per assignment. Reachability rules out duplicate stamps across operations. -/
+public theorem grant_unique (steps : Relation.ReflTransGen State.Step .empty s)
+    (issued : s.records (k, op) = some ⟨req, .granted a⟩)
+    (also : s.records (k, other) = some ⟨alt, .granted a⟩) :
+    op = other ∧ req = alt := by
+  suffices eq : op = other by
+    subst other
+    exact ⟨rfl, (Record.mk.inj (Option.some.inj (issued.symm.trans also))).1⟩
+  induction steps with
+  | refl => simp [State.empty] at issued
+  | @tail prev next history edge ih =>
+    by_cases old : prev.records (k, op) = some ⟨req, .granted a⟩
+    · by_cases prior : prev.records (k, other) = some ⟨alt, .granted a⟩
+      · exact ih old prior
+      exact ((grant_bound history old).ne (first_grant edge also prior).1).elim
+    obtain ⟨count, latest⟩ := first_grant edge issued old
+    by_cases prior : prev.records (k, other) = some ⟨alt, .granted a⟩
+    · exact ((grant_bound history prior).ne count).elim
+    exact Option.some.inj (latest.symm.trans (first_grant edge also prior).2)
+
+private theorem terminal_kept {u v : Authorized.State} {d : Outcome}
+    (steps : Relation.ReflTransGen Authorized.State.Step u v) (terminal : u k = .terminal a d) :
+    v k = .terminal a d := by
+  induction steps with
+  | refl => exact terminal
+  | @tail prev _ _ edge ih =>
+    cases edge with
+    | reserve target =>
+      by_cases same : k = target
+      · subst target
+        simp [Authorized.State.reserve, ih]
+      unfold Authorized.State.reserve
+      cases prev target <;> simp [same, ih]
+    | assign target expected =>
+      rw [State.authority_assign_entry]
+      by_cases same : k = target
+      · subst target
+        simp [Authorized.State.assign, ih]
+      simp [same, ih]
+    | resolve target n result =>
+      by_cases same : k = target
+      · subst target
+        simp [Authorized.State.resolve, ih, apply_ite Prod.snd]
+      unfold Authorized.State.resolve
+      split <;> first | exact ih | split <;> simp [same, ih]
+
+/-- A first commit identifies the exact grant among all the generation's
+receipts. Through any legal suffix the winner and decision remain fixed,
+and exact grant replay does not restore dispatch eligibility. -/
+public theorem committed_grant (steps : Relation.ReflTransGen State.Step .empty s)
+    {who : Worker} {d : Outcome}
+    (accepted : ((project s).resolve k who a d).1 = .committed)
+    {t : State Op Worker Work}
+    (later : Relation.ReflTransGen State.Step (s.resolve k who a d).2 t) :
+    ∃ id, ∃ request : Request Worker Work, request.claimant = who ∧
+      s.pendingDispatch k = some ⟨id, who, a, request.descriptor⟩ ∧
+      t.authority k = .terminal a d ∧ (project t).winning k = some id ∧
+      (∀ id' request', (project t).grants (k, id') = some ⟨request', .granted a⟩ ↔
+        id' = id ∧ request' = request) ∧
+      t.grant k id request = (.recorded (.granted a), t) ∧ t.pendingDispatch k = none ∧
+      (project t).resolve k who a d = (.alreadyCommitted, project t) := by
+  have won : (project s).status k = .pending ∧ (project s).winner k = some (who, .granted a) := by
+    unfold Projection.resolve at accepted
+    split at accepted <;> (try split at accepted) <;> simp_all
+    split at accepted <;> contradiction
+  have stamp := winner_assignment steps k who a won.2
+  have pending : s.authority k = .pending (some a) := by
+    have status : (s.authority k).observe = .pending := won.1
+    cases current : s.authority k <;>
+      simp_all [Authorized.Entry.observe, Authorized.Entry.assignment]
+  obtain ⟨id, request, latest, record⟩ := (State.assigned_iff steps k a).mp stamp
+  have worker := won.2
+  simp [Projection.winner, project, latest, record] at worker
+  have terminal : (s.resolve k who a d).2.authority k = .terminal a d := by
+    simp [State.resolve, State.currentRecord, pending, latest, record, worker, Authorized.State.resolve]
+  have fixed := terminal_kept (State.authority_steps later) terminal
+  have suffix := Relation.ReflTransGen.head (State.Step.resolve s k who a d) later
+  have reached := steps.trans suffix
+  have saved := State.records_survive_steps suffix record
+  obtain ⟨op', req', current, assigned⟩ := (State.assigned_iff reached k a).mp (by rw [fixed]; rfl)
+  obtain ⟨rfl, rfl⟩ := grant_unique reached saved assigned
+  refine ⟨_, _, worker, ?_, fixed, current, ?_, t.replay _ _ _ _ saved, ?_, ?_⟩
+  · simp [State.pendingDispatch, State.currentRecord, pending, latest, record, worker]
+  · intro id' request'
+    constructor
+    · exact fun matching => grant_unique reached matching saved
+    · rintro ⟨rfl, rfl⟩
+      exact saved
+  · simp [State.pendingDispatch, fixed]
+  · simp [Projection.resolve, Projection.winner, project, current, saved, worker, fixed, Authorized.Entry.observe]
+
 /-- Replaying a historical grant is different from using it to resolve. -/
 public theorem stale_even_for_same_worker :
     let k : Key := ⟨1, 0⟩

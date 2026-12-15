@@ -56,6 +56,8 @@ tag := "check-grant-retry"
   * The same loser stays refused until unused winner retirement, then takes the slot. Both receipts survive retirement and PostgreSQL restart. Neither dispatch revives. Separate live frontends need another race test.
 * * `RecoverableResolution.lean`
   * On SQLite and PostgreSQL, race identical resolutions and lose the commit reply. Require one exact replay. Reopen after PostgreSQL restart and check the decision, superseded assignment, changed outcome and independent adjacent generation.
+* * Competing grants
+  * On both stores, race two operations with the same claimant, expectation and work. Save the winner independently. After restart, a changed request under the losing operation must conflict before any exact retry could recreate a missing refusal. Check both original receipts and the terminal decision.
 * * SQLite resolution rollback
   * Suppress a matching update or replace the decision, winner or reserved success reference. Require an error and the original pending dispatch or evidenced request. Retry without the trigger and retain the reservation.
 * * `SQLiteLineage.lean`
