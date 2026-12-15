@@ -9,8 +9,10 @@
   planned ? false,
   beforeDetachedRead ? false,
   externalRoute ? false,
+  browserServer ? null,
 }:
 
+assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
 assert !headless || !routed;
@@ -22,8 +24,11 @@ let
   postgres = pkgs.postgresql_17;
   # Dynamic preparation and receiving roots use this guest's local store.
   peerController = headless && !evidenced;
+  browser = browserServer != null;
   name =
-    if planned && evidenced then
+    if browser then
+      "hydra-nixos-ha-routed-browser"
+    else if planned && evidenced then
       "hydra-postgres-planned-evidenced-worker-gateway"
     else if evidenced && externalRoute then
       "hydra-postgres-external-evidenced-worker-gateway"
@@ -162,7 +167,7 @@ in
   inherit name;
 
   nodes = {
-    machine = {
+    machine = { nodes, ... }: {
       virtualisation = {
         memorySize = 3072;
         writableStore = true;
@@ -179,6 +184,25 @@ in
         sandbox = true;
         sandbox-build-dir = "/build";
         substitute = false;
+      };
+      # Keep the Lean listener private. Only the web guest can reach its forwarded port.
+      networking.firewall.interfaces.eth1.allowedTCPPorts = lib.mkIf browser [ 18094 ];
+      services.haproxy = lib.mkIf browser {
+        enable = true;
+        config = ''
+          defaults
+            mode http
+            timeout connect 2s
+            timeout client 30s
+            timeout server 30s
+            retries 0
+          frontend jobsets
+            bind :18094
+            http-request deny unless { src ${nodes.frontend.networking.primaryIPAddress} }
+            default_backend lean
+          backend lean
+            server local 127.0.0.1:18093
+        '';
       };
       networking.firewall.allowedTCPPorts =
         lib.optionals peerController [
@@ -205,6 +229,15 @@ in
         globalEnvironment.TMPDIR = state;
       };
     };
+  }
+  // lib.optionalAttrs browser {
+    frontend =
+      { nodes, ... }:
+      import ../examples/nixos-ha/routed/frontend.nix {
+        inherit browserServer;
+        address = nodes.frontend.networking.primaryIPAddress;
+        gateway = nodes.machine.networking.primaryIPAddress;
+      };
   }
   // lib.optionalAttrs peerController {
     peer.virtualisation.memorySize = 1024;
@@ -275,6 +308,10 @@ in
       machine.wait_for_unit("nix-daemon.socket")
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
+          ${lib.optionalString browser ''
+            "HYDRA_FIXTURE_BROWSER=http://${nodes.frontend.networking.primaryIPAddress}:3003",
+            "PYTHONPATH=${pkgs.writeTextDir "RoutedBrowser.py" (builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py)}",
+          ''}
           ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString (planned && evidenced) ''"HYDRA_FIXTURE_HEADLESS_HOST=127.0.0.1",''}
           ${lib.optionalString planned ''
@@ -318,6 +355,11 @@ in
         ''
       else if externalRoute then
         ''
+          ${lib.optionalString browser ''
+            frontend.wait_for_open_port(3004)
+            frontend.wait_for_unit("haproxy.service")
+            machine.wait_for_unit("haproxy.service")
+          ''}
           routes.wait_for_unit("postgresql-setup.service")
           unit = "hydra-external-route-case.service"
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
@@ -394,6 +436,7 @@ in
           machine.wait_until_succeeds(f"test x$(systemctl show --property=SubState --value {unit}) = xexited",
                                       timeout=timedelta(seconds=40))
           machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")
+          ${lib.optionalString browser ''machine.succeed("test -f ${state}/browser-replayed")''}
         ''
       else
         ''

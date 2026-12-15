@@ -473,7 +473,7 @@ class RoutedPostgres:
     def closed_gate(self, writer):
         return json.loads(self.admin(writer, "SELECT row_to_json(g) FROM hydra_authority_gate.routes g"))
 
-    def promote(self, peer_port, peer, during_pending=None, check_held_build=None):
+    def promote(self, peer_port, peer, during_pending=None, check_held_build=None, trigger=TRIGGER):
         reserved = None
         initial = self.old_admission()
         assert initial.returncode == 0 and initial.stdout.strip() == "1", initial
@@ -496,7 +496,7 @@ class RoutedPostgres:
             stale = self.old_admission()
             assert stale.returncode != 0 and "closed or stale" in stale.stderr, stale
             try:
-                accepted = http(peer_port, trigger=True)
+                accepted = http(peer_port, trigger=True, payload=trigger)
             except HTTPError as denied:
                 assert 500 <= denied.code < 600, denied
             except (ConnectionError, TimeoutError):
@@ -571,6 +571,11 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         bash, coreutils, systemd_run, systemctl, system, service_file, promotion=None, cut=None):
     assert cut is None or (cut in ("before-detached-read", "external-route-authority") and promotion), cut
     worker_port, evaluator_port, first_port, second_port = free_ports(4)
+    browser = os.getenv("HYDRA_FIXTURE_BROWSER")
+    if browser:
+        assert cut == "external-route-authority" and not EVIDENCED
+        from RoutedBrowser import Form
+        first_port = 18093
     headless = os.getenv("HYDRA_FIXTURE_HEADLESS_HOST")
     scheduler = os.getenv("HYDRA_FIXTURE_SCHEDULER")
     if scheduler:
@@ -827,8 +832,14 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         claim_query = f"""SELECT encode(boundary, 'hex') || ':' || convert_from(occurrence, 'UTF8')
             FROM {LAUNCH_SCHEMA}.launches"""
         evaluation_query = f"SELECT request_id::text || ':' || held::text FROM {EVALUATION_SCHEMA}.slot_grants"
-        with socket.create_connection(("127.0.0.1", first_port), timeout=3) as disconnected:
-            drop_trigger_reply(disconnected)
+        form = Form(browser, PROJECT, JOBSET, until) if browser else None
+        trigger = form.trigger if form else TRIGGER
+        endpoint = form.endpoint if form else ("127.0.0.1", first_port)
+        with socket.create_connection(endpoint, timeout=3) as disconnected:
+            if form:
+                disconnected.sendall(form.request)
+            else:
+                drop_trigger_reply(disconnected)
             invocation = until(lambda: query("SELECT invocation::text FROM hydra_jobset_run_registry.runs"),
                                "the first HTTP trigger committed without consuming its reply")
             if headless:
@@ -861,7 +872,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
             if EVIDENCED or (routed and routed.external):
                 held = execution_snapshot(query)
-                occurrence = check_held(held, invocation, profiles[0])
+                occurrence = check_held(held, invocation, profiles[0], trigger)
                 assert locate_build(occurrence) == (pid, marker)
                 if EVIDENCED and (external or scheduler):
                     evaluation = evidence.evaluation_snapshot(query, held, work)
@@ -900,7 +911,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert len(log_entries(dispatch_log)) == 1 and not Path(output).exists()
 
             routed.promote(second_port, peer_gateway, during_pending if detached else None,
-                           check_held_build if external else None)
+                           check_held_build if external else None, trigger)
             if EVIDENCED or routed.external:
                 assert execution_snapshot(query) == held, "promotion changed the held execution"
             assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
@@ -908,12 +919,19 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert query(evaluation_query) == f"{invocation}:false"
             if external and EVIDENCED:
                 assert evidence.evaluation_snapshot(query, held, work) == evaluation
-        replay = http(second_port, trigger=True)
+        # Let the browser make the first successful retry through the reopened
+        # gateway. A native POST must not repair a missing registration first.
+        if form:
+            form.unavailable()
+            browser_gateway = gateway_at(first_port, "gateway-reopened")
+            assert form.submit(replay=True) == int(invocation)
+            assert execution_snapshot(query) == held, "browser replay changed the held execution"
+        replay = http(second_port, trigger=True, payload=trigger)
         assert replay["durable"] and replay["replayed"] and str(replay["runId"]) == invocation, replay
 
         def reopen_gateway():
-            replacement = gateway_at(first_port, "gateway-reopened")
-            same = http(first_port, trigger=True)
+            replacement = browser_gateway if form else gateway_at(first_port, "gateway-reopened")
+            same = http(first_port, trigger=True, payload=trigger)
             assert same == replay, (same, replay)
             if EVIDENCED or external:
                 assert execution_snapshot(query) == held, "gateway replay changed the held execution"
@@ -924,11 +942,18 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             reopened = reopen_gateway()
         if compete:
             capacity.observe_reuse(query, LAUNCH_SCHEMA)
-            other_trigger = TRIGGER | {"triggerId": "competing"}
             submit_port, replay_port = (first_port, second_port) if external else (second_port, first_port)
-            receipt = http(submit_port, True, other_trigger, route=other_route)
-            next_run = int(receipt["runId"])
-            assert receipt["durable"] and not receipt["replayed"] and next_run != int(invocation)
+            if form:
+                other_form = Form(browser, PROJECT, "other", until)
+                other_trigger = other_form.trigger
+                assert other_trigger != trigger
+                next_run = other_form.submit(replay=False)
+            else:
+                other_trigger = TRIGGER | {"triggerId": "competing"}
+                receipt = http(submit_port, True, other_trigger, route=other_route)
+                next_run = int(receipt["runId"])
+                assert receipt["durable"] and not receipt["replayed"]
+            assert next_run != int(invocation)
             request = capacity.wait_for_refusal(work, query, LAUNCH_SCHEMA, next_run, until)
             assert query(winner) == original
             assert locate_build() == (pid, marker) and len(log_entries(dispatch_log)) == 1
@@ -1185,8 +1210,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                                           nix, nix_store, environment, checked)
             elif external:
                 # The old writer is reachable again but never saw the second jobset.
-                assert http(second_port, trigger=True) == replay
+                assert http(second_port, trigger=True, payload=trigger) == replay
                 assert http(first_port, True, other_trigger, route=other_route) == repeated
+                if form:
+                    form.completed(invocation, profiles[0])
+                    other_form.completed(next_run, profiles[1])
+                    assert other_form.submit(replay=True) == next_run
+                    (work / "browser-replayed").touch()
             if EVIDENCED or routed.external:
                 def old_query(sql):
                     return routed.admin("primary", sql)
