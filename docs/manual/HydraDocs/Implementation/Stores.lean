@@ -395,8 +395,12 @@ A successful retry pinned to that reference matches the same reference and closu
 Replacing `a.b` in both job fields by segments `a`, `b` leaves the assembled order unchanged. The protected citation distinguishes them.
 :::
 
-:::theorem "named-receiver-probe" (parent := "retained-publication-implementation") (uses := "named-receipt-active-retry, saved-receipt-recheck") (lean := "Hydra.Store.NamedReceipt.Handoff.Bound, Hydra.Store.NamedReceipt.Handoff.checkBound, Hydra.Store.NamedReceipt.Receiver.checkReport, Hydra.Store.NamedReceipt.Receiver.probe, Hydra.Store.NamedReceipt.Receiver.probe_returns, Hydra.Store.NamedReceipt.Receiver.openCall")
+:::theorem "named-receiver-probe" (parent := "retained-publication-implementation") (uses := "named-receipt-active-retry, saved-receipt-recheck") (lean := "Hydra.Store.NamedReceipt.Handoff.Bound, Hydra.Store.NamedReceipt.Handoff.checkBound, Hydra.Store.NamedReceipt.Receiver.checkReport, Hydra.Store.NamedReceipt.Receiver.probe, Hydra.Store.NamedReceipt.Receiver.probe_returns, Hydra.Store.NamedReceipt.Receiver.openCall, Hydra.Store.NamedReceipt.Receiver.openCallWith_probe_record")
 A successful probe can request publication only without a supplied reference. Every positive report encodes a local observation honoring any pin. If the reference matches a historical record but the root is missing, observation fails. This failure cannot authorize upload. Failure or refusal proves neither absence nor release.
+
+For a provisioned receiver, a probe returning a request for upload or a confirmation read the delivery record for the checked key. Its text matches the encoding of the provisioned order and parsed report. Requesting upload requires the report to pass the JSON null test. When the saved report fails the JSON null test, the only successful answer is a confirmation. The saved and returned reports validate the same receiving reference. The receiver observes that reference and captures the selected root and retained closure again.
+
+Consider replacing a registry at the same directory after reply loss. Restoring the delivery record alone pins the old reference even if the replacement holds identical output bytes under a new reference. Ignoring that pin could authorize another upload or confirm the wrong binding. Recovery depends on protecting the order record and registry together. This check neither authorizes source release nor ensures availability after capture.
 :::
 
 :::theorem "named-receiver-observe" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff") (lean := "Hydra.Store.NamedReceipt.Receiver.openCall_observe")

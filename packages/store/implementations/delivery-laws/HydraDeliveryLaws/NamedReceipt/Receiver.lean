@@ -19,9 +19,23 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {order : Order} {claim : Claim} {registry : Registry} {origin : Nix.Client}
   {s t : World} {reference : String} {report : Json}
 
+private theorem except_ok {α : Type} {e : Except String α} {value : α}
+    (ok : IO.ofExcept e s = .ok value t) : e = .ok value := by
+  cases e <;> cases ok
+  rfl
+
+private def ReadMarker (order : Order) (claim : Claim) (registry : Registry)
+    (saved : Option String) : Prop :=
+  ∃ u v raw prior,
+    IO.FS.readFile (registry.directory / (claim.key ++ ".delivery.json")) u = .ok raw v ∧
+    (Json.parse raw >>= (·.getObjVal? "report")) = .ok prior ∧
+    raw = record order prior ∧
+    ((prior == Json.null) = true ∧ saved = none ∨
+     ∃ ref, checkReport claim order.directory prior = .ok ref ∧ saved = some ref)
+
 private theorem withOrder_action {α : Type} {act : System.FilePath → Option String → IO α} {x : α}
     (h : withOrder order claim registry false act s = .ok x t) :
-    ∃ path saved u v, act path saved u = .ok x v := by
+    ∃ path saved u v, ReadMarker order claim registry saved ∧ act path saved u = .ok x v := by
   unfold withOrder IO.FS.withFile at h
   obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
   obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
@@ -36,18 +50,22 @@ private theorem withOrder_action {α : Type} {act : System.FilePath → Option S
     simp only at h
     split at h
     case isFalse => cases h
-    obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
-    obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+    obtain ⟨raw, _, read, h⟩ := EST.bind_ok.mp h
+    obtain ⟨prior, _, parsed, h⟩ := EST.bind_ok.mp h
     split at h
     case isFalse => cases h
+    rename_i valid
     split at h
-    · obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp h
-      cases done; cases out
-      exact ⟨_, _, _, _, ran⟩
-    · obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+    · rename_i pending
       obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp h
       cases done; cases out
-      exact ⟨_, _, _, _, ran⟩
+      exact ⟨_, _, _, _, ⟨_, _, raw, prior, read, except_ok parsed,
+        eq_of_beq valid, .inl ⟨pending, rfl⟩⟩, ran⟩
+    · obtain ⟨ref, _, checked, h⟩ := EST.bind_ok.mp h
+      obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp h
+      cases done; cases out
+      exact ⟨_, _, _, _, ⟨_, _, raw, prior, read, except_ok parsed,
+        eq_of_beq valid, .inr ⟨ref, except_ok checked, rfl⟩⟩, ran⟩
 
 -- Validating and optionally saving the report leaves the returned JSON unchanged.
 private theorem saved_result {value : Json} {read : IO String} {valid : String → Bool}
@@ -73,7 +91,7 @@ private theorem local_observe
     ∃ u v result, observe claim registry reference u = .ok result v ∧
       encode result.retained = .ok report := by
   unfold localStep at h
-  obtain ⟨_, saved, _, _, step⟩ := withOrder_action h
+  obtain ⟨_, saved, _, _, _, step⟩ := withOrder_action h
   simp only at step
   split at step
   case isFalse => cases step
@@ -96,13 +114,13 @@ private theorem local_observe
 
 variable {call : Call} {a b : World} {q echoed : Request} {transfer : Transfer}
 
-private theorem confirmed
+private theorem served {outcome : Outcome}
     (opened : openCallWith order registry transfer a = .ok call b)
-    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
+    (accepted : call q s = .ok ⟨echoed, outcome⟩ t) (valid : outcome ≠ .refused) :
     echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
     ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
       registry.directory.toString = order.directory ∧
-      run order claim registry transfer q.action s = .ok (.confirmed report) t := by
+      run order claim registry transfer q.action s = .ok outcome t := by
   unfold openCallWith at opened
   obtain ⟨claim, _, selected, opened⟩ := EST.bind_ok.mp opened
   split at opened
@@ -112,19 +130,73 @@ private theorem confirmed
   cases opened
   simp only at accepted
   split at accepted
-  case isFalse => cases accepted
+  case isFalse => cases accepted; contradiction
   rename_i agreed
   cases checked : q.check with
-  | error => rw [checked] at accepted; cases accepted
+  | error => rw [checked] at accepted; cases accepted; contradiction
   | ok =>
     rw [checked] at accepted
     obtain ⟨outcome, _, ran, accepted⟩ := EST.bind_ok.mp accepted
     cases accepted
     simp only [Bool.and_eq_true, beq_iff_eq] at bound
-    refine ⟨rfl, agreed, rfl, claim, ?_, bound.1, bound.2, ran⟩
-    unfold IO.ofExcept at selected
-    cases he : order.check <;> rw [he] at selected <;> cases selected
-    rfl
+    exact ⟨rfl, agreed, rfl, claim, except_ok selected, bound.1, bound.2, ran⟩
+
+/-- An upload request requires the saved report field to pass the JSON
+null test. If the field fails this test, a successful probe checks the
+saved and returned reports against the same reference and observes that
+reference in the registry. Preserving the record across reply loss and
+protecting the closure after capture require separate guarantees. -/
+public theorem openCallWith_probe_record {outcome : Outcome}
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (action : q.action = .probe)
+    (accepted : call q s = .ok ⟨echoed, outcome⟩ t)
+    (valid : outcome ≠ .refused) :
+    echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
+    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
+      registry.directory.toString = order.directory ∧
+      ∃ i j raw prior,
+        IO.FS.readFile (registry.directory / (claim.key ++ ".delivery.json")) i = .ok raw j ∧
+        (Json.parse raw >>= (·.getObjVal? "report")) = .ok prior ∧
+        raw = (Json.mkObj [("order", toJson order), ("report", prior)]).compress ∧
+        ((prior == Json.null) = true ∨
+          ∃ ref reply u v, ∃ result : Confirmed claim,
+            checkReport claim order.directory prior = .ok ref ∧
+            outcome = .confirmed reply ∧ checkReport claim order.directory reply = .ok ref ∧
+            observe claim registry ref u = .ok result v ∧ encode result.retained = .ok reply ∧
+            ∃ x y, PublicationEvidence.capture registry.nix registry.client
+              ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
+              #[claim.root] (some result.retained.original) x = .ok result.retained.observation y) := by
+  obtain ⟨echo, agreed, checked, claim, selected, dest, dir, ran⟩ := served opened accepted valid
+  rw [action] at ran
+  unfold run at ran
+  obtain ⟨answer, _, step, ran⟩ := EST.bind_ok.mp ran
+  unfold localStep at step
+  obtain ⟨_, saved, _, _, ⟨i, j, raw, prior, read, parsed, canonical, marker⟩, step⟩ :=
+    withOrder_action step
+  refine ⟨echo, agreed, checked, claim, selected, dest, dir, i, j, raw, prior,
+    read, parsed, canonical, ?_⟩
+  rcases marker with ⟨pending, _⟩ | ⟨ref, pinned, rfl⟩
+  · exact .inl pending
+  right
+  simp only at step
+  obtain ⟨_, _, probed, rest⟩ := EST.bind_ok.mp step
+  obtain (⟨_, impossible⟩ | ⟨ref', _, result, reply, same, observed, encoded, rfl⟩) :=
+    probe_returns probed
+  · contradiction
+  have eq : ref = ref' := by simpa using same
+  subst ref'
+  obtain ⟨returned, _, validated, rest⟩ := EST.bind_ok.mp rest
+  split at rest
+  case isFalse => cases rest
+  rename_i same
+  have eq : ref = returned := by simpa using same
+  subst returned
+  cases rest
+  cases ran
+  refine ⟨ref, reply, _, _, result, pinned, rfl, except_ok validated, observed, encoded, ?_⟩
+  obtain ⟨_, _, _, _, _, seen, tag⟩ := Handoff.observe_active observed
+  rw [tag, ← result.roots]
+  exact (Handoff.active_capture seen).2
 
 /-- A confirmation of a supplied reference by this provisioned call went
 through an actual observation in that registry. The report comes from the
@@ -146,7 +218,7 @@ public theorem openCall_observe
             ⟨registry.destination, tag, registry.storeDir⟩ result.retained.observation.roots
             (some result.retained.original) x = .ok result.retained.observation y := by
   unfold openCall at opened
-  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := confirmed opened accepted
+  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
   rw [action] at ran
   unfold run at ran
   obtain ⟨answer, _, step, ran⟩ := EST.bind_ok.mp ran
@@ -202,7 +274,7 @@ public theorem openCallWith_install
     ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
       registry.directory.toString = order.directory ∧
       Installation order claim registry transfer report s t := by
-  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := confirmed opened accepted
+  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
   refine ⟨echo, agreed, valid, claim, selected, dest, dir, ?_⟩
   rw [action] at ran
   unfold run at ran
@@ -247,7 +319,7 @@ private theorem local_report {expected : Option String} {staged : Option Publica
     (ok : localStep order claim registry expected staged s = .ok (some report) t) :
     FromRegistry claim registry report := by
   unfold localStep at ok
-  obtain ⟨_, saved, _, _, step⟩ := withOrder_action ok
+  obtain ⟨_, saved, _, _, _, step⟩ := withOrder_action ok
   simp only at step
   cases expected <;> simp only at step
   case' some =>
@@ -315,7 +387,7 @@ public theorem openCallWith_confirmed
         ∃ x y, PublicationEvidence.capture registry.nix registry.client
           ⟨registry.destination, (Handoff.answer result).tag, registry.storeDir⟩
           #[claim.root] (some result.retained.original) x = .ok result.retained.observation y := by
-  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := confirmed opened accepted
+  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
   obtain ⟨result, encoded, directory, source⟩ := run_report ran
   refine ⟨echo, agreed, valid, claim, selected, dest, dir, result, encoded, directory, source, ?_⟩
   rw [← result.roots]
@@ -348,7 +420,7 @@ private theorem missed
     (h : localStep order claim registry none none s = .ok none t) :
     ∃ x y, probe claim registry none x = .ok none y := by
   unfold localStep at h
-  obtain ⟨_, _, _, _, step⟩ := withOrder_action h
+  obtain ⟨_, _, _, _, _, step⟩ := withOrder_action h
   simp only at step
   obtain ⟨reply, _, probed, rest⟩ := EST.bind_ok.mp step
   cases reply with
