@@ -15,13 +15,21 @@ open BuildIngress
 /-- Preserve this event before exporting the order. The target and source
 reference come from operator policy, independently of the worker receipt. -/
 public structure Selection where
+  /-- The authority, history, scope and token of the approved registration. -/
   identity : Identity
+  /-- The request and generation recorded by the authority. -/
   key : Completion.Key
+  /-- The exact approved derivation, output and store expectations. -/
   build : Build
+  /-- The frozen set of eligible offers from the registration. -/
   offers : Array Issue.Offer
+  /-- The winning assignment and its original offer. -/
   winner : Issue.Winner
+  /-- The independently configured receiver and store directory. -/
   target : Issue.Target
+  /-- The operator-selected reference to the retained source. -/
   source : String
+  /-- The original worker receipt for the joined output. -/
   receipt : Lean.Json
 
 /-- Only the charge can change between successful reads of this assignment.
@@ -62,8 +70,11 @@ public theorem issue_matches {q : CheckedExpectation} {target : Issue.Target}
 
 /-- The protected first confirmation belongs to the exact exported order. -/
 public structure Entry where
+  /-- The protected event from which the order was issued. -/
   selection : Selection
+  /-- The exact order originally exported to the recipient. -/
   order : Order
+  /-- The first retained receiver confirmation for this order. -/
   first : Lean.Json
 
 /-- Revalidate the original event before any receiving call. A lost reply,
