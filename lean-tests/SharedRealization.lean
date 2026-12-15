@@ -109,6 +109,36 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let (_, wrong) ← Hydra.Web.Jobsets.SharedResult.observe reopened first { description with ordinal := 8 }
   expect wrong.isNone "a different report ordinal recovered the grant's observation"
   let .terminal (.succeeded bytes) ← reopened.read first | throw (IO.userError "missing original evidence")
+  -- A replacement has the same pool name, grant and assignment. The old
+  -- handle must recheck its lineage inside the settlement transaction.
+  let rivalFile := fixture.directory / "rival.sqlite"
+  let rival ← openEvidenceSQLite fixture.sqlite rivalFile "direct evidence" 1
+  let .acquired rivalLease ← rival.acquire first description.encode
+    | throw (IO.userError "the independent ledger did not issue a grant")
+  expect (rivalLease.dispatch == lease.dispatch) "the rival dispatch must match exactly"
+  let original := fixture.directory / "original.sqlite"
+  IO.FS.rename database original
+  IO.FS.rename rivalFile database
+  try
+    let .error _ ← (authority.release first lease.dispatch.assignment).toBaseIO
+      | throw (IO.userError "a stale handle released the replacement ledger's charge")
+  finally
+    IO.FS.rename database rivalFile
+    IO.FS.rename original database
+  let otherStore ← ReservedSQLite.openEvidenceStore fixture.sqlite rivalFile "direct evidence" 1
+  expect ((← otherStore.held) == held) "the replacement ledger lost its independent hold"
+  let (.pending, none) ← Hydra.Web.Jobsets.SharedResult.observe rival first description
+    | throw (IO.userError "a matching dispatch inherited the original receipt")
+  expect (!(← Hydra.Web.Jobsets.SharedResult.recover rival first description))
+    "a competing history recovered without its own terminal decision"
+  -- The low-level decision writer can copy bytes under a coincident grant.
+  -- The receipt itself does not authenticate the ledger that produced it.
+  let .committed ← otherStore.resolve first 0 rivalLease.dispatch.assignment (.succeeded bytes)
+    | throw (IO.userError "could not inject the copied receipt through the low-level port")
+  let (.terminal .succeeded, some copied) ← Hydra.Web.Jobsets.SharedResult.observe rival first description
+    | throw (IO.userError "expected the same binding under the independent history")
+  expect (copied.path == result.path && copied.worker == result.worker)
+    "a coincident binding failed to reproduce the historical display"
   let next : Key := ⟨first.request, first.generation + 1⟩
   let .acquired other ← reopened.acquire next description.encode | throw (IO.userError "could not acquire next generation")
   expect (!(← authority.release first lease.dispatch.assignment) &&

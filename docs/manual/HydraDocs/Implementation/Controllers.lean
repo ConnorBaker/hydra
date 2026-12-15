@@ -848,6 +848,17 @@ A descriptor mismatch raises an error at the guard with the input IO state. With
 Release can return false on replay. A provider that always returns false without writing would also allow a positive reply while leaving the slot charged. Durable accounting and evidence that the physical call ended remain separate obligations.
 :::
 
+:::theorem "shared-gateway-recovery" (parent := "jobset-web-implementation") (uses := "shared-gateway-completion-calls") (lean := "Hydra.Web.Jobsets.SharedResult.Matches, Hydra.Web.Jobsets.SharedResult.Winning, Hydra.Web.Jobsets.SharedResult.Claimed, Hydra.Web.Jobsets.SharedResult.Replayable, Hydra.Web.Jobsets.SharedResult.Settled, Hydra.Web.Jobsets.SharedResult.observe_iff, Hydra.Web.Jobsets.SharedResult.recover_iff")
+When can a replacement gateway display a path or finish recovery?
+
+* Display requires a successful terminal read, a matching winning assignment and an exact receipt for the generation, operation, claimant, assignment and descriptor. These fields do not authenticate the ledger. Only an independent authority check identifies the ledger.
+* Recovery requires the original grant and a recorded claim, including a retired claim. It checks the terminal assignment again and reads a bound success or failure. Resolution must commit or confirm the decision, then the exact release must return. An already clear charge permits replay. The gateway does not report whether release changed a row.
+
+The terminal checks compare assignments. Agreement on outcomes across reads requires one faithful history. The `SharedRealization.lean` fixture swaps in an independent database with the same pool name, key and grant. The original handle cannot release the replacement’s slot. Replaying a copied receipt through the replacement’s own low-level decision port still produces the same historical display. The stored worker selector does not authenticate the ledger.
+
+The pool shares capacity across gateways. It records no authenticated demand from a second subscriber. Withdrawing demand, observing physical quiescence and ending a result consumer’s use require separate evidence.
+:::
+
 :::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, controller-worker-dispatch, exact-worker-launch-descriptor, sql-unit-reserved-grants, postgres-managed-worker-launches") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.NativeWorker.Config.binding, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
 The fixed route maps derivation and output to a profile and path. SQLite or fixed-writer PostgreSQL binds versioned route and effective source before admission, excluding ordinary, direct shared or conflicting modes. The gateway reserves the exact descriptor for native consumption. Each command shares one deadline across dial, HTTP/2 handshake and reply.
 
