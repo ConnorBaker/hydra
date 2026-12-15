@@ -2,6 +2,7 @@ import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryMemory.ExecutorDirectory.Memory
 import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
+import HydraRegistrySQLite.RealizationRegistration
 import HydraQueueSQLite.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraAdmissionSQLite.GrantProposalJournal
@@ -17,11 +18,94 @@ private def expect (ok : Bool) (message : String) : IO Unit := do
 
 open Lean (Json fromJson? toJson)
 
+-- A builder disappears between selection and authorization. The same
+-- claimant's evaluation role stays active on an independent resource.
+private def changeBuilder (sqlite file : System.FilePath) (full : Json) : IO Unit := do
+  let config ← IO.ofExcept (fromJson? (α := DurableQueue.Config) full)
+  let some limits := config.resourceLimits | throw (IO.userError "expected named resources")
+  let id ← DurableQueue.Pins.read config
+  let provider ← Provider.localMemory (Snapshot.empty (Route := Address) id)
+  let first ← IO.ofExcept (WorkerInstance.parse "first")
+  let second ← IO.ofExcept (WorkerInstance.parse "second")
+  let eval := Role.evaluation 7 "journal"
+  let build := Role.realization 7
+  let spare := Role.realization 8
+  expect (← provider.update id eval 0 (.register first ⟨"127.0.0.1", 1024⟩)) "missing evaluator"
+  expect (← provider.update id build 0 (.register first ⟨"worker", 1025⟩)) "missing builder"
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite config.registrations
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite config.registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let profile : Hydra.Evaluator.Profiles.Profile := { key := "ci", source := "default.nix" }
+  let source := profile.binding "evaluator"
+  let token : ByteArray := ⟨Array.replicate 32 1⟩
+  let demand (name : String) : Array ResourceReservation.Charge := #[⟨name, 1⟩]
+  let binding := Json.mkObj [
+    ("evaluationPlacement", Json.mkObj [("worker", toJson "eval"), ("operation", toJson "10"),
+      ("claimant", toJson "7"), ("demand", toJson (demand "evaluate"))]),
+    ("producer", Json.mkObj [("authority", toJson "journal"), ("profile", toJson "ci"),
+      ("journalSource", toJson (source.data.map UInt8.toNat)),
+      ("operation", toJson (token.data.map UInt8.toNat))])]
+  let .accepted run ← registry.ensure "ci".toUTF8 "mixed".toUTF8 ByteArray.empty binding.compress.toUTF8
+    | throw (IO.userError "missing evaluation registration")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let launch ← IO.ofExcept (LaunchDescriptor.encode
+    { profile := "ci", derivationPath := "/nix/store/test.drv", outputName := "out" })
+  let offer (worker op claimant : String) := Json.mkObj [
+    ("id", toJson worker), ("worker", toJson worker), ("operation", toJson op),
+    ("claimant", toJson claimant), ("demand", toJson (demand "build")), ("descriptor", toJson launch)]
+  let offers := Json.mkObj [("placements", toJson #[offer "worker" "20" "7", offer "spare" "21" "8"])]
+  let .registered job ← jobs.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, offers.compress.toUTF8⟩
+    | throw (IO.userError "missing realization registration")
+  let trace ← IO.mkRef (#[] : Array Hydra.Scheduler.Snapshot)
+  let plan : DurableQueue.Planner := fun snapshot => do
+    let choice ← IO.ofExcept snapshot.plan
+    if (← trace.get).isEmpty then
+      expect (choice.selected.size == 2) "expected both roles in the first plan"
+      expect (← provider.update id build 1 .drain) "builder drain failed"
+      expect (← provider.update id spare 0 (.register second ⟨"spare", 1026⟩)) "spare did not join"
+    trace.modify (·.push snapshot)
+    return .ok choice
+  let fields := full.setObjVal! "remotePlanner" (Json.mkObj [
+    ("host", toJson "localhost"), ("port", toJson (1 : Nat))])
+  IO.FS.writeFile file fields.compress
+  let sweep := DurableQueue.runFile file true (some fun _ _ => pure fun _ => pure plan)
+    (openDirectory := some fun json current => do
+      let fixed ← IO.ofExcept (Admission.roster json)
+      let pin ← DurableQueue.Pins.read current
+      return ⟨pin, observe provider.read pin (Admission.approves fixed)⟩)
+  discard <| sweep
+  let #[before, after] ← trace.get | throw (IO.userError "expected one replan")
+  expect (before.resources == #[⟨"build", 1, 0⟩, ⟨"evaluate", 1, 0⟩] &&
+    before.requests == #[
+      ⟨Planning.requestId key, .evaluation, #[⟨"eval", "eval", #[0, 1]⟩]⟩,
+      ⟨Planning.requestId job, .realization, #[⟨"worker", "worker", #[1, 0]⟩]⟩] &&
+    before.id != after.id && after.resources == #[⟨"build", 1, 0⟩, ⟨"evaluate", 1, 1⟩] &&
+    after.requests == #[⟨Planning.requestId job, .realization, #[⟨"spare", "spare", #[1, 0]⟩]⟩])
+    "replan changed the evaluator charge or selected an unavailable builder"
+  let store ← ResourceReservedSQLite.openStore sqlite config.ledger config.pool limits
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite config.ledger config.pool
+  let .unprepared ← journal.lookup job 20 | throw (IO.userError "prepared a drained offer")
+  let descriptor ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create run.attempt "journal" "ci" source token)
+  let bind (work resource : String) := IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand resource⟩)
+  let evaluation : GrantRecovery.Dispatch UInt64 UInt64 String :=
+    ⟨10, 7, 0, ← bind descriptor.encode "evaluate"⟩
+  let realization : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨21, 8, 0, ← bind launch "build"⟩
+  let check := do
+    let held ← store.authority.held
+    expect ((← store.authority.dispatch key) == some evaluation &&
+      (← store.authority.dispatch job) == some realization &&
+      held.size == 2 && held.contains (key, 0) && held.contains (job, 0) &&
+      (← store.capacity).map (·.held) == #[1, 1]) "lost an independent grant"
+  check
+  expect (← provider.update id spare 1 .withdraw) "spare withdrawal failed"
+  discard <| sweep
+  check
+
 private def directoryConfig (sqlite dir : System.FilePath) : IO Unit := do
   let registrations := dir / "registry.sqlite"
   let ledger := dir / "queue.sqlite"
   let file := dir / "queue.json"
-  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let limits : Array ResourceReservation.Limit := #[⟨"evaluate", 1⟩, ⟨"build", 1⟩]
   let fields := [("sqlite", toJson sqlite), ("registrations", toJson registrations),
     ("ledger", toJson ledger), ("pool", toJson "queue"), ("resourceLimits", toJson limits),
     ("evaluationScopes", toJson #["ci"])]
@@ -65,6 +149,8 @@ private def directoryConfig (sqlite dir : System.FilePath) : IO Unit := do
   expect ((← reads.get) == 0) "queried a mismatched directory"
   discard <| DurableQueue.runFile file true (openDirectory := some fun _ _ => pure pinned)
   expect ((← reads.get) > 0) "configured reader skipped"
+  let spare ← IO.ofExcept (Json.parse r#"{"claimant":"8","host":"spare","port":1026}"#)
+  changeBuilder sqlite file (full.setObjVal! "realizationWorkers" (toJson #[worker, spare]))
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected pinned SQLite executable")
