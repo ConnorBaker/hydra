@@ -188,18 +188,11 @@ public theorem retained_after_collection_iff {Hold : Type*} (pins : Hold → Ret
   have joint : referenceClosure view.resolved.refersTo (roots.image active) =
       ⋃ i ∈ active, referenceClosure (recordedView (pins i).original).resolved.refersTo
         {a | a ∈ (pins i).observation.roots} := by
-    ext a
-    rw [mem_referenceClosure]
-    simp only [Set.mem_iUnion, SetRel.mem_image]
-    constructor
-    · rintro ⟨root, ⟨i, hold, member⟩, path⟩
-      refine ⟨i, hold, ?_⟩
-      rw [← (retained_closure (pins i) (coherent i hold)).1]
-      exact (mem_referenceClosure ..).mpr ⟨root, member, path⟩
-    · rintro ⟨i, hold, reached⟩
-      rw [← (retained_closure (pins i) (coherent i hold)).1] at reached
-      obtain ⟨root, member, path⟩ := (mem_referenceClosure ..).mp reached
-      exact ⟨root, ⟨i, hold, member⟩, path⟩
+    rw [← RetentionRelease.protects_image, SetRel.image_eq_biUnion]
+    refine Set.iUnion₂_congr fun i hold => ?_
+    rw [← (retained_closure (pins i) (coherent i hold)).1]
+    simpa [SetRel.image_eq_biUnion, roots] using
+      RetentionRelease.protects_image view.resolved.refersTo roots {i}
   rw [joint, and_iff_right]
   exact Set.iUnion_subset fun i => Set.iUnion_subset fun hold =>
     (retained_closure (pins i) (coherent i hold)).2
