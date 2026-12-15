@@ -30,7 +30,7 @@ def postgresSource (publisher : Postgres.Publisher)
     {statement}" true
   ⟨publisher.identity, PostgresRealizationRegistration.lastRequestUsing read,
     PostgresRealizationRegistration.pageUsing read, Hydra.Completion.Postgres.readGuardedUsing read,
-    PostgresJobsetRunRegistry.byInvocationUsing read⟩
+    decodeRegistration (PostgresJobsetRunRegistry.byInvocationUsing read)⟩
 
 /-- One fixed writer and the exact roster provisioned on that writer. -/
 structure PostgresAccess where

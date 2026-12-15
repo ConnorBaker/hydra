@@ -354,6 +354,13 @@
             hydraJobs.nixosTests.scheduled-jobset-comparison-producer-recovery.${system};
           scheduled-jobset-comparison-wake = hydraJobs.nixosTests.scheduled-jobset-comparison-wake.${system};
         }
+        // nixpkgs.lib.optionalAttrs (system == "aarch64-darwin") {
+          hydra-darwin-process-telemetry =
+            pkgs.callPackage ./packages/metering/implementations/darwin/libproc/package.nix
+              {
+                inherit (leanFor.${system}) leanToolchain;
+              };
+        }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) (
           import ./packaging/lean/checks.nix {
             inherit pkgs;

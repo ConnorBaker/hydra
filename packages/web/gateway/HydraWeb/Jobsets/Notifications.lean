@@ -1,16 +1,13 @@
 module
 
-public import HydraWeb.Jobsets.Durable
+public import HydraWeb.Jobsets.NotificationBinding
 public import HydraCompletionSQLite.Store
 public import HydraNotificationsJson.BuildDecisions
 public import HydraNotificationsSQLite.BuildDecisions
 public import HydraSqlPostgres.Service
 public import HydraNotificationsPostgres.Postgres
-public import HydraRegistryApi.JobsetRunRegistry
-public import HydraRegistryRealizationApi.RealizationRegistration
 import all Init.System.ST
 import HydraAdmission.SweepWake
-import HydraNotifications.Notifications.BuildDecisions
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 
@@ -74,50 +71,11 @@ public instance : FromJson Config where
       ← fromJson? (fields.getD "wakeOnChange" (toJson false)),
       ← (fields.get? "sourceIdentity").mapM (fromJson? (α := String))⟩
 
-private def decode [FromJson α] (bytes : ByteArray) : IO α := do
-  let some text := String.fromUTF8? bytes | throw (IO.userError "invalid retained jobset bytes")
-  IO.ofExcept (Json.parse text >>= fromJson?)
-
-/-- Each read must check the same retained history. Original registrations,
-selected intents and positive terminal observations are immutable, so a scan
-need not hold one snapshot across all requests. -/
-public structure Source where
-  history : String
-  lastRequest : IO (Option UInt64)
-  page : Option UInt64 → Nat → IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key))
-  completion : Hydra.Completion.Key → IO Hydra.Completion.Observation
-  byInvocation : UInt64 → IO (Option (ByteArray × JobsetRunRegistry.Run ByteArray ByteArray))
-
 private def sqliteSource (sqlite database : System.FilePath) (history : String) : Source :=
   let read := readSource sqlite database history
   ⟨history, SQLiteRealizationRegistration.lastRequestUsing read,
     SQLiteRealizationRegistration.pageUsing read, Hydra.Completion.SQLite.readGuardedUsing read,
-    SQLiteJobsetRunRegistry.byInvocationUsing read⟩
-
-/-- Project a selected intent from this source's page. A missing original
-registration is an error even if a newer trigger exists for its jobset. -/
-public def Source.project (source : Source) (scopes : Array Scope)
-    (intent : RealizationHandoff.SelectedIntent) (key : Hydra.Completion.Key) :
-    IO (Option (Event × Payload)) := do
-  let .terminal outcome ← source.completion key | return none
-  let attempt := intent.origin.attempt
-  let some (bytes, run) ← source.byInvocation attempt.invocation
-    | throw (IO.userError "missing original jobset registration")
-  let scope : Scope ← decode bytes
-  unless scopes.contains scope do return none
-  let launch : LaunchBinding ← decode run.binding
-  let job := intent.origin.name
-  let output := intent.origin.selection
-  unless run.attempt == attempt && launch.selections.any (fun s => s.name == job && s.output == output) do
-    throw (IO.userError "build decision does not match original jobset attempt and selection")
-  let decision := match outcome with
-    | .succeeded => "success"
-    | .failed => "failure"
-    | .cancelled => "cancelled"
-  let event : Event := {
-    history := source.history, project := scope.1, jobset := scope.2, invocation := attempt.invocation.toNat
-    attempt := attempt.number.toNat, request := key.request.toNat, generation := key.generation.toNat }
-  return some (event, ⟨job, output, decision⟩)
+    decodeRegistration (SQLiteJobsetRunRegistry.byInvocationUsing read)⟩
 
 private def report (message : String) : BaseIO Unit := do
   discard <| (IO.eprintln s!"hydra-web-gateway: notifications: {message}").toBaseIO
@@ -181,7 +139,8 @@ private def scan (journal : JournalAccess) (subscribers : Array Subscription)
       match ← (source.project scopes intent key).toBaseIO with
       | .error e => report s!"request {key.request}: {e}"
       | .ok none => pure ()
-      | .ok (some (event, payload)) =>
+      | .ok (some decision) =>
+        let (event, payload) := decision.toV1
         for route in subscribers do
           let row := Subscribers.occurrence event route.subscriber payload
           match ← ((sender (outboxScope history route.subscriber)).record row).toBaseIO with

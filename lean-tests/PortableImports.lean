@@ -16,7 +16,8 @@ open Lean
 run_meta do
   let loaded := (← getEnv).header.moduleNames
   let found := loaded.filter fun name =>
-    name.getRoot == `HydraMeteringLinux || name.getRoot == `HydraEvaluationLinux ||
+    name.getRoot == `HydraMeteringLinux || name.getRoot == `HydraMeteringDarwin ||
+      name.getRoot == `HydraEvaluationLinux ||
       name == `HydraNixExecution.NixExecutionBoundary
   unless found.isEmpty do
     throwError "Portable modules imported platform adapters: {found}"

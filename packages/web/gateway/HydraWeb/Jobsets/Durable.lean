@@ -1,6 +1,7 @@
 module
 
 public import HydraWebLocal.Jobsets.Definition
+public import HydraWeb.Jobsets.Scope
 public import HydraWeb.Jobsets.ShardConfig
 public import HydraRegistryApi.JobsetRunRegistry
 public import HydraEvaluation.Profiles.Binding
@@ -13,9 +14,6 @@ namespace Hydra.Web.Jobsets
 
 open Lean Hydra.Controller Hydra.Jobset Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
-
-/-- A project and jobset in one configured control scope. -/
-public abbrev Scope := String × String
 
 /-- The trusted worker profile and immutable binding retained at registration. -/
 public structure ProducerBinding where

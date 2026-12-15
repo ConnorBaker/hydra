@@ -240,6 +240,10 @@ name = "hydra-lib-metering"
 path = "packages/metering/core"
 
 [[require]]
+name = "hydra-lib-metering-darwin"
+path = "packages/metering/implementations/darwin"
+
+[[require]]
 name = "hydra-lib-metering-linux"
 path = "packages/metering/implementations/linux"
 

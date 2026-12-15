@@ -1,33 +1,43 @@
 module
 
-public import HydraWeb.Jobsets.Notifications
+public import HydraWeb.Jobsets.NotificationBinding
 public import HydraAuthority.AuthorityHandoff
 import HydraFoundation.EST
-import all HydraWeb.Jobsets.Notifications
+import all HydraWeb.Jobsets.NotificationSource
+import all HydraWeb.Jobsets.NotificationBinding
 import all HydraAuthority.AuthorityHandoff
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.Completion
 import all Init.System.IO
+import all Init.System.ST
 
-namespace Hydra.Web.Jobsets.BuildNotifications.Source
+namespace Hydra.Web.Jobsets.BuildNotifications
 
-open Lean Hydra.Controller Hydra.Completion
+open Hydra.Controller Hydra.Completion
 open Hydra.Controller.Notifications.BuildDecisions
+
+/-- The typed producer preserves every field of the v1 key and payload,
+including the exact event kind and all three terminal spellings. -/
+public theorem Decision.toV1_eq (d : Decision) :
+    d.toV1 =
+      (⟨d.history, d.scope.1, d.scope.2, d.origin.attempt.invocation.toNat,
+        d.origin.attempt.number.toNat, d.key.request.toNat, d.key.generation.toNat, "build-decision"⟩,
+       ⟨d.origin.name, d.origin.selection, match d.outcome with
+         | .succeeded => "success"
+         | .failed => "failure"
+         | .cancelled => "cancelled"⟩) := by
+  cases d with
+  | mk history scope origin key outcome => cases outcome <;> rfl
+
+namespace Source
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
-private theorem repeat_decode {α : Type} [FromJson α] {bytes : ByteArray} {a : α}
-    {s t : Token} (success : decode bytes s = .ok a t) (u : Token) :
-    decode bytes u = .ok a u := by
-  unfold decode at *
-  cases h : String.fromUTF8? bytes with
-  | none => rw [h] at success; cases success
-  | some text =>
-    rw [h] at success
-    simp only [IO.ofExcept] at success ⊢
-    cases e : (Json.parse text >>= (fromJson? (α := α))) with
-    | error => rw [e] at success; cases success
-    | ok => rw [e] at success; cases success; rfl
+private theorem repeat_selections {α : Type} {result : Except String α} {a : α}
+    {s t : Token} (success : IO.ofExcept result s = .ok a t) (u : Token) :
+    IO.ofExcept result u = .ok a u := by
+  cases result <;> simp only [IO.ofExcept] at success ⊢ <;> cases success
+  rfl
 
 /-- Reproject the same retained selection from another source. The two
 completion calls use authorized snapshots along one handoff history. Each
@@ -38,8 +48,8 @@ public theorem project_after_handoff
     {Entry : Type} {view : List Entry → Authorized.State}
     {before after : AuthorityHandoff.State Entry} {e f : Nat} {xs ys : List Entry}
     {left right : Source} {scopes : Array Scope} {intent : RealizationHandoff.SelectedIntent}
-    {key : Key} {row : Event × Payload}
-    {a b c d u v w : Token} {scope : ByteArray} {run : JobsetRunRegistry.Run ByteArray ByteArray}
+    {key : Key} {row : Decision}
+    {a b c d u v w : Token} {run : Registration}
     (allowed : before.CanAuthorize e xs)
     (steps : Relation.ReflTransGen AuthorityHandoff.State.Step (before.authorize e xs allowed) after)
     (served : after.CanAuthorize f ys)
@@ -48,8 +58,8 @@ public theorem project_after_handoff
     (named : left.history = right.history)
     (first : left.completion key a = .ok ((view xs).read key) b)
     (second : right.completion key u = .ok ((view ys).read key) v)
-    (original : left.byInvocation intent.origin.attempt.invocation b = .ok (some (scope, run)) c)
-    (recovered : right.byInvocation intent.origin.attempt.invocation v = .ok (some (scope, run)) w)
+    (original : left.byInvocation intent.origin.attempt.invocation b = .ok (some run) c)
+    (recovered : right.byInvocation intent.origin.attempt.invocation v = .ok (some run) w)
     (issued : left.project scopes intent key a = .ok (some row) d) :
     right.project scopes intent key u = .ok (some row) w := by
   have earlier := AuthorityHandoff.State.authorized_reply_survives allowed steps served
@@ -70,13 +80,12 @@ public theorem project_after_handoff
     rw [original] at r
     cases r
     refine Hydra.EST.bind_ok.mpr ⟨_, _, recovered, ?_⟩
-    obtain ⟨jobset, t, parsed, next⟩ := Hydra.EST.bind_ok.mp rest
-    refine Hydra.EST.bind_ok.mpr ⟨_, _, repeat_decode parsed w, ?_⟩
-    split at next <;> try cases next
+    simp only at rest ⊢
+    split at rest <;> try cases rest
     rename_i recognized
     simp only [recognized, ↓reduceIte]
-    obtain ⟨launch, s, decoded, out⟩ := Hydra.EST.bind_ok.mp next
-    refine Hydra.EST.bind_ok.mpr ⟨_, _, repeat_decode decoded w, ?_⟩
+    obtain ⟨selections, s, decoded, out⟩ := Hydra.EST.bind_ok.mp rest
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, repeat_selections decoded w, ?_⟩
     split at out <;> cases out
     rename_i accepted
     simp only [accepted, ↓reduceIte, ← named]
@@ -105,4 +114,6 @@ public theorem copied_assignment :
   have prefixLog := AuthorityHandoff.State.authorized_reply_survives (served .failed) steps (served .succeeded)
   simp at prefixLog
 
-end Hydra.Web.Jobsets.BuildNotifications.Source
+end Source
+
+end Hydra.Web.Jobsets.BuildNotifications

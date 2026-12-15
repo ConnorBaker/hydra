@@ -15,6 +15,31 @@ private def subscriber : Subscriber := ⟨"audit", 3⟩
 private def binding : LaunchBinding :=
   ⟨"source", #[], #[⟨["job"], "out"⟩], {profile := "jobs", journalSource := "source".toUTF8}⟩
 
+-- Pending and unknown requests do not read registrations. A foreign scope
+-- skips a malformed launch, but an in-scope launch must decode before the
+-- selected attempt and output are checked.
+private def projectionOrder : IO Unit := do
+  let key : Hydra.Completion.Key := ⟨9, 4⟩
+  let intent : RealizationHandoff.SelectedIntent := ⟨⟨⟨2, 3⟩, ["job"], "out"⟩, 0, "drv".toUTF8⟩
+  let source : BuildNotifications.Source := {
+    history := "filter"
+    lastRequest := pure (some key.request)
+    page := fun _ _ => pure #[(intent, key)]
+    completion := fun _ => pure (.terminal .cancelled)
+    byInvocation := BuildNotifications.decodeRegistration fun _ =>
+      pure (some ((toJson scope).compress.toUTF8, ⟨ByteArray.empty, ⟨#[255]⟩, ⟨2, 4⟩⟩)) }
+  for status in [Hydra.Completion.Observation.pending, .unknown] do
+    let waiting := {source with
+      completion := fun _ => pure status
+      byInvocation := fun _ => throw (IO.userError "read registration before terminal completion")}
+    let .none ← waiting.project #[scope] intent key | throw (IO.userError "projected unfinished build")
+    pure ()
+  let .none ← source.project #[("demo", "other")] intent key
+    | throw (IO.userError "projected foreign scope")
+  let .error e ← (source.project #[scope] intent key).toBaseIO
+    | throw (IO.userError "ignored invalid launch")
+  unless e.toString == "invalid retained jobset bytes" do throw e
+
 -- Each copy starts with the same pending assignment. Keep the publisher,
 -- selected intent and registration fixed while projecting both decisions.
 private def copiedAssignment : IO Unit := do
@@ -31,11 +56,11 @@ private def copiedAssignment : IO Unit := do
       lastRequest := pure (some key.request)
       page := fun _ _ => pure #[(intent, key)]
       completion := fun k => pure (state.read k)
-      byInvocation := fun i => pure (if i == run.attempt.invocation then
+      byInvocation := BuildNotifications.decodeRegistration fun i => pure (if i == run.attempt.invocation then
         some ((toJson scope).compress.toUTF8, run) else none) }
     let some row ← source.project #[scope] intent key
       | throw (IO.userError "missing projected decision")
-    return row
+    return row.toV1
   let (first, failed) ← project .failed
   let (second, succeeded) ← project .succeeded
   let expected : Event := ⟨"copied", scope.1, scope.2, 2, 3, 0, 0, "build-decision"⟩
@@ -109,6 +134,7 @@ private def exercise (sqlite : System.FilePath) (root : System.FilePath)
     | throw (IO.userError "changed the pinned journal provider")
 
 def main (args : List String) : IO Unit := do
+  projectionOrder
   copiedAssignment
   let [sqlite, dir] := args | throw (IO.userError "expected sqlite and the provisioned journals directory")
   let target : Hydra.Sql.Postgres.ServiceTarget := ⟨"notifications", dir ++ "/service.conf"⟩

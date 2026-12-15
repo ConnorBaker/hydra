@@ -461,6 +461,14 @@ def check_component_imports(graph, roots, libraries):
         ),
         "hydra-lib-authority": ("hydra-lib-registry-realization-api", "hydra-lib-execution-laws"),
         "hydra-lib-notifications": ("hydra-lib-authority",),
+        "HydraWeb.Jobsets.NotificationSource": (
+            "HydraWeb.Jobsets.Durable", "hydra-lib-notifications", "hydra-lib-notifications-json",
+            "hydra-lib-notifications-sqlite", "hydra-lib-notifications-postgres", *registry_adapters,
+        ),
+        "HydraWeb.Jobsets.NotificationBinding": (
+            "hydra-lib-notifications-json", "hydra-lib-notifications-sqlite",
+            "hydra-lib-notifications-postgres", *registry_adapters,
+        ),
         "HydraWeb.Jobsets.Durable": registry_adapters,
         "HydraWeb.Jobsets.DurableEvaluator": registry_adapters,
         # Native admission and dispatch use SQL and worker RPC directly.
