@@ -44,6 +44,10 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
             builds => [{selection => $selection, derivationPath => "/drv<$id>", status => $id > 1 ? 'running' : 'failed'}],
         };
     }
+    if ($reply->{run} && $reply->{run}{id} == 0) {
+        push @{$reply->{selections}}, {name => ['a', 'b'], output => 'out'}, {name => ['a.b'], output => 'dev'};
+        $reply->{run}{builds}[0]{status} = 'pending';
+    }
     if ($reply->{run} && $reply->{run}{id} == 1) {
         $reply->{run}{timing} = {startedAtMs => 1000, finishedAtMs => 0, elapsedMs => 99};
         $reply->{run}{evaluationTiming} = {startedAtMs => 1000, finishedAtMs => 1000, elapsedMs => 0};
@@ -56,6 +60,12 @@ sub get_page {
     my ($suffix, $type) = @_;
     return request(GET("http://localhost/jobset/p/j/$suffix", Accept => $type // 'text/html'));
 }
+
+my $run = get_page('run/10/0')->decoded_content;
+is_deeply(\@reads, ['/10/0'], 'requested outputs and build status share one run observation');
+my ($requested) = $run =~ m{<h3>Requested outputs</h3>(.*?)</table>}s;
+like($requested, qr{pending\s*<a href="[^"]*/build/10/0/}, 'pending build links to the exact run');
+is(scalar(() = $requested =~ /No build reported/g), 2, 'different segments and output names do not inherit pending status');
 
 my $page_json = get_page('runs', 'application/json')->content;
 unlike($page_json, qr/"(?:id|after)"\s*:\s*"/, 'row and cursor IDs remain numeric');

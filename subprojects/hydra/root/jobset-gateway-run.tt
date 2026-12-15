@@ -19,7 +19,7 @@
     [% INCLUDE "jobset-gateway-results.tt" showSource=1 %]
     [% IF gatewaySelections.size %]
       <h3>Requested outputs</h3>
-      [% INCLUDE "jobset-gateway-selections.tt" selections=gatewaySelections %]
+      [% INCLUDE "jobset-gateway-selections.tt" selections=gatewaySelections historical=1 %]
     [% END %]
   </div>
 [% END %]

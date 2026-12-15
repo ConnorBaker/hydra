@@ -7,7 +7,13 @@
         <tr>
           <td>[% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=selection.name %]</td>
           <td>[% HTML.escape(selection.output) %]</td>
-          <td>[% IF url %]<a [% HTML.attributes(href => url) %]>View build</a>[% ELSE %]—[% END %]</td>
+          <td>
+            [% IF historical %]
+              [% status = gatewayRunBuildStatus(selection) %]
+              [% IF status %][% HTML.escape(status) %][% ELSE %]No build reported[% END %]
+            [% ELSIF !url %]—[% END %]
+            [% IF url %]<a [% HTML.attributes(href => url) %]>View build</a>[% END %]
+          </td>
         </tr>
       [% END %]
     </tbody>

@@ -288,6 +288,9 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
         && (!$parent || $parent->{url} eq $restart->{url})) {
         $c->stash->{gatewayRestart} = $restart;
     }
+    # Only this page pairs the original selections with builds from the same read.
+    my %statuses = map { _selectionToken($_->{selection}) => $_->{status} } @{$run->{builds}};
+    $c->stash->{gatewayRunBuildStatus} = sub { $statuses{_selectionToken($_[0])} };
     $c->stash->{template} = 'jobset-gateway-run.tt';
     $self->status_ok($c, entity => $run);
 }
