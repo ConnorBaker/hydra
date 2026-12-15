@@ -34,7 +34,7 @@ The {bpref "producer-derivation-publication"}[producer] publishes the selected d
 
 ## Building a Nixpkgs release job before the seal
 
-Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release`. A sibling attribute deliberately blocks on a FIFO. This tests whether one selected job can finish before the seal. For timing without a gate, see {ref "scheduled-paired-live"}[live scheduling].
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release`. A sibling attribute deliberately blocks on a FIFO. This tests whether one selected job can finish before the seal. For the same job without a gate, see {ref "scheduled-release-live"}[live scheduling].
 
 Before submission the controller signs its preinstalled shell and `stdenv` closures, deletes the signing key and verifies the toolchain under the worker’s configured keys. Fourteen setup scripts already in the image also belong to the selected derivation’s closure.
 
@@ -43,6 +43,11 @@ At Hydra revision `398b50e6`, stock Nix and the first journal report agreed on t
 The managed build joined and released its charge. A subsequent journal read still showed one report and no terminal outcome, with the evaluation grant held. Only then did the driver unblock the sibling. The journal sealed, both charges cleared and replaying the form token left one run and one build invocation.
 
 ## Observing a release job without a gate
+%%%
+tag := "scheduled-release-live"
+%%%
+
+The grouped Linux suite runs the two release checks separately. Each allocates 4 GiB per guest for two guests. The live driver starts a six-minute polling window at submission to observe the journal seal, valid output and worker join. The build can finish before or after the seal.
 
 Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release-live`. This projection of Nixpkgs `cb426f0cdcff` orders `hello.x86_64-linux` first and evaluates the Haskell package set under `unselected`. Only `hello` is selected for realization. Three recurring scheduler commands start before submission. Neither the evaluator nor the builder waits for a test signal.
 

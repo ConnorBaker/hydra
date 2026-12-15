@@ -50,5 +50,6 @@ build_lean_checks postgres-routed-evidenced-worker-gateway
 build_lean_checks scheduled-jobset-comparison-highs
 build_lean_checks scheduled-jobset-comparison-producer-recovery
 build_lean_checks scheduled-jobset-release
+build_lean_checks scheduled-jobset-release-live
 build_lean_checks sharded-jobset-gateway sharded-inventory-gateway
 exit "$result"
