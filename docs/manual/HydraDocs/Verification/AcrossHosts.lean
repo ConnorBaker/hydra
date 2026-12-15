@@ -78,6 +78,10 @@ Both trials selected the same derivation and output path. Producer and worker ag
 * `cfe6ada8` produced `bedd2d328ecd9268f811d06174a74d9e9e0335982fe172e15c804b3835f3f7ca`.
 * `19063d00` produced `2bb540fe1ff2feb58c970be1d760d3f774026dd0968fba8033769654ecda7932`.
 
+At `8c3e722f` the driver observed the worker’s join record at 49.273475–49.311362 s. A subsequent read found the producer still open at 5,886 reports. The first seal observation was 66.428174–66.440056 s at 8,204 reports. This run verified the same output. After replaying the same form token, the latest run was still run 1. Its producer and controller digest was `81bd182499f3fc7f5184881cf19600ec95ab36dd52677be42683ee1979b74f1b`.
+
+In two separate local Iets runs of the same projection, 183 of 8,204 JSON records differed only in `stats.wallMs` or `stats.allocBytes`. The production report decoder returned identical ordered reports. The cause of the VM digest differences remains unknown.
+
 In each trial evaluation operation 17 and build operation 29 succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
 
 ## Repairing a missing export
