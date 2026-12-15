@@ -99,6 +99,7 @@ import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
+import HydraWebLaws.Jobsets.SharedResult
 import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
 import HydraWebLaws.Jobsets.PublicationReads
@@ -837,6 +838,14 @@ An unavailable reply keeps the charge through replacement. Independent daemon wo
 Guarded success commits worker scope, historical name when known and checked path. The dispatcher associates name with observed store selector. For success, recovery checks the receipt’s grant binding against the generation and winning dispatch before release. It relies on the recorded worker identity. Missing terminal evidence leaves the hold unchanged. A mismatched success receipt supplies no result or release.
 
 After the {bpref "direct-output-observation"}[direct history check], HTTP projects the historical path and any worker name with empty publication. Current availability needs fresh evidence. Version checks refuse older status-only registries without migration. A foreign generation supplies neither result nor release. Ordinary and mixed shard tests recover the left result on replacement while the right evaluator waits.
+:::
+
+:::theorem "shared-gateway-completion-calls" (parent := "jobset-web-implementation") (uses := "shared-gateway-historical-realizations") (lean := "Hydra.Web.Jobsets.SharedResult.CompletionCalls, Hydra.Web.Jobsets.SharedResult.complete_iff, Hydra.Web.Jobsets.SharedResult.CompletionCallError, Hydra.Web.Jobsets.SharedResult.complete_error_iff, Hydra.Web.Jobsets.SharedResult.complete_mismatch")
+Fix a shared lease and a checked result. Completion returns true exactly when the encoded work description matches the lease and two calls succeed in order. The gateway asks the authority to resolve the lease’s key, claimant and assignment with a receipt binding the dispatch to the observed store, output path and optional worker name. The authority reports a commit or replay. Release of that same key and assignment then returns a Boolean.
+
+A descriptor mismatch raises an error at the guard with the input IO state. With a match, an IO error comes from resolution or from release after an accepted resolution. The gateway preserves the error and final IO state.
+
+Release can return false on replay. A provider that always returns false without writing would also allow a positive reply while leaving the slot charged. Durable accounting and evidence that the physical call ended remain separate obligations.
 :::
 
 :::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, controller-worker-dispatch, exact-worker-launch-descriptor, sql-unit-reserved-grants, postgres-managed-worker-launches") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.NativeWorker.Config.binding, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
