@@ -242,12 +242,152 @@ private theorem restored_at {pos : SQLite.Position}
     erw [EST.bind_of_ok _ ok]
     exact ih rest _
 
+/-- The registration loop returned normally, including evidence construction,
+before the consumer submitted this page to the checkpoint journal. -/
+public def Registered (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior rows : SQLite.Rows) (s t : Token) : Prop :=
+  ∃ after pairs,
+    Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
+      (attributedRegistry registry (parent grant) work.attempt) work.attempt
+      (prior.toList.foldl restore (initial grant work)) rows
+      (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
+        .ok (.ok (after, pairs)) t
+
+private theorem Registered.confirmed
+    (done : Registered registry limits rules grant work prior rows s t) :
+    Confirmed registry grant work.attempt s
+      (due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList) t := by
+  obtain ⟨after, pairs, loop⟩ := done
+  obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
+  have classified : Classified limits rules grant work prior rows (pairs.toList.map Prod.fst) :=
+    ⟨after, fold⟩
+  rw [← classified.exact]
+  exact positive rounds
+
+/-- Project the positively confirmed calls to the parent request and the
+actual key returned at each occurrence. -/
+private theorem Confirmed.parentRounds {items : List Pending}
+    (done : Confirmed registry grant work.attempt s items t) :
+    ∃ pairs, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
+      pairs.length = items.length ∧
+      pairs.map Prod.fst = items.filterMap (fun i =>
+        i.evidence.toOption.map (rekey grant i)) := by
+  induction done with
+  | nil => exact ⟨[], .nil, rfl, rfl⟩
+  | @push earlier u v item bytes key _ _ built receipt ih =>
+    obtain ⟨pairs, calls, count, same⟩ := ih
+    exact ⟨_, .push calls receipt rfl, by simp [count], by simp [same, built, Except.toOption]⟩
+
+/-- After a failed checkpoint append, a retry from the same frontier can
+extend the page. Its returned parent intents and keys start with all the
+original receipts in order, including repeats. Both prior reads must answer
+against the same prefix. The caller establishes that the registry retained
+its bindings through the append error and the next prior read. -/
+public theorem Registered.retry {sqlite ledger : System.FilePath}
+    {old journal : SQLite.Journal} {other : Writer} {a b x y : Token}
+    {pos : SQLite.Position} {page retry : Batch} {prefixRows : List Row}
+    {view nextView : Token → Model → Prop} {initial : Model}
+    (history : Replay sqlite ledger other limits rules grant work prefixRows pos)
+    (opened : Opened sqlite ledger old)
+    (lookup : Lookup sqlite ledger grant prefixRows pos.next page.reports a)
+    (read : old.prior grant page.reports a = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < pos.next)
+    (done : Registered registry limits rules grant work prior page.reports s t)
+    (failed : old.append grant pos page.reports page.terminal t = .error cause b)
+    (reopened : Opened sqlite ledger journal)
+    (again : Lookup sqlite ledger grant prefixRows pos.next retry.reports x)
+    (appended : Appended journal other limits rules grant work pos retry x y)
+    (through : page.reports.toList <+: retry.reports.toList)
+    (start : view s initial)
+    (sound : Runtime.Reflects view registry (fun _ _ => pure ()))
+    (resumed : Runtime.Reflects nextView other (fun _ _ => pure ()))
+    (keep : ∀ final seen v, view t final →
+      old.append grant pos page.reports page.terminal t = .error cause b →
+      journal.prior grant retry.reports x = .ok seen v →
+      ∃ next, nextView v next ∧ Runtime.Keeps final next) :
+    Replay sqlite ledger other limits rules grant work (prefixRows ++ retry.reports.toList)
+      ⟨pos.next + retry.reports.size, retry.terminal⟩ ∧
+    ∃ pairs seen v w more,
+      Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
+      pairs.length = (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList).length ∧
+      pairs.map Prod.fst =
+        (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList).filterMap
+          (fun i => i.evidence.toOption.map (rekey grant i)) ∧
+      journal.prior grant retry.reports x = .ok seen v ∧
+      Runtime.Rounds other (fun _ _ => pure ()) v (pairs ++ more) w ∧
+      journal.append grant pos retry.reports retry.terminal w = .ok () y := by
+  obtain ⟨pairs, oldCalls, count, exactOld⟩ := done.confirmed.parentRounds
+  rw [due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)] at count exactOld
+  obtain ⟨seen, v, w, newRead, confirmed, write⟩ := appended.replayed reopened again
+  obtain ⟨all, newCalls, _, exactNew⟩ := confirmed.parentRounds
+  obtain ⟨tail, longer⟩ := through
+  rw [← longer, due_append, List.filterMap_append, ← exactOld] at exactNew
+  obtain ⟨first, more, split, eq, _⟩ := List.map_eq_append_iff.mp exactNew
+  obtain ⟨before, atEnd, _, known⟩ := oldCalls.retained start sound
+  obtain ⟨next, nextStart, kept⟩ := keep before seen v atEnd failed newRead
+  obtain ⟨last, _, retained, recorded⟩ := newCalls.retained nextStart resumed
+  have same := Runtime.same_pairs last first pairs eq
+    (fun p h => recorded p (split ▸ List.mem_append_left more h))
+    (fun p h => retained _ _ (kept _ _ (known p h)))
+  rw [split, same] at newCalls
+  exact ⟨.append history reopened again appended, pairs, seen, v, w, more, oldCalls, count, exactOld,
+    newRead, newCalls, write⟩
+
 /-- Failure of the actual private action launched by the report sweep. -/
 public def Failed {ε : Type} (sqlite registrations : System.FilePath)
     (store : Hydra.Completion.ResourceReservation.Store) (resolve : String → Option (Endpoint ε))
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (config : Config)
     (grant : RecordedGrant) (s t : Token) (cause : IO.Error) : Prop :=
   advance sqlite registrations store resolve journal registry limits config grant s = .error cause t
+
+private theorem failedAtRegistration {ε : Type} {sqlite registrations : System.FilePath}
+    {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
+    {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
+    {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
+    (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
+    (stop : (∃ n, Interrupted registry limits rules grant work prior page.reports s t n cause) ∨
+      ∃ v, Registered registry limits rules grant work prior page.reports s v ∧
+        journal.append grant pos page.reports page.terminal v = .error cause t)
+    (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
+    (matched : rules = config.selections.filter (fun rule =>
+      rule.authority == work.authority && rule.profile == work.profile))
+    (checked : Checked sqlite registrations grant rules a b)
+    (active : rules.isEmpty = false)
+    (route : resolve work.authority = some endpoint)
+    (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
+    (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
+    (frontier : journal.position grant c = .ok pos d)
+    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
+    (read : journal.prior grant page.reports e = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
+    Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
+  unfold Failed advance
+  have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) a = .ok work a := by
+    rw [parsed]; rfl
+  unfold Checked at checked
+  erw [EST.bind_of_ok _ ok]
+  simp only [rulesFor, ← matched]
+  erw [EST.bind_of_ok _ checked]
+  simp only [active, Bool.false_eq_true, ↓reduceIte, route]
+  erw [EST.bind_of_ok _ confirmed]
+  simp only [beq_self_eq_true, ↓reduceIte]
+  have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) c = .ok none c := by
+    rw [mode]; rfl
+  erw [EST.bind_of_ok _ ordinary]
+  simp only [Option.isNone_none, ↓reduceIte]
+  erw [EST.bind_of_ok _ frontier, EST.bind_of_ok _ polled]
+  dsimp only
+  erw [EST.bind_of_ok _ (show (pure page : IO _) e = .ok page e from rfl)]
+  simp only [proceed, Bool.false_eq_true, ↓reduceIte]
+  erw [EST.bind_of_ok _ read, EST.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s) bounds)]
+  rcases stop with ⟨_, failed⟩ | ⟨v, ⟨after, pairs, completed⟩, lost⟩
+  · unfold Interrupted at failed
+    erw [EST.bind_of_ok _ failed]
+    rfl
+  · erw [EST.bind_of_ok _ completed]
+    dsimp only
+    erw [EST.bind_apply, lost]
 
 /-- After the selected visit's guards pass, an interruption exits the visit
 with the registration error and its final IO state. It does not authorize
@@ -275,27 +415,34 @@ public theorem Interrupted.aborts {ε : Type} {sqlite registrations : System.Fil
   have fresh : page.reports.isEmpty = false := by
     rw [← Array.isEmpty_toList, split]
     simp
-  unfold Failed advance
-  have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) a = .ok work a := by
-    rw [parsed]; rfl
-  unfold Checked at checked
-  unfold Interrupted at failed
-  erw [EST.bind_of_ok _ ok]
-  simp only [rulesFor, ← matched]
-  erw [EST.bind_of_ok _ checked]
-  simp only [active, Bool.false_eq_true, ↓reduceIte, route]
-  erw [EST.bind_of_ok _ confirmed]
-  simp only [beq_self_eq_true, ↓reduceIte]
-  have ordinary : IO.ofExcept (IetsInventoryProfile.ofBinding work.profileBinding) c = .ok none c := by
-    rw [mode]; rfl
-  erw [EST.bind_of_ok _ ordinary]
-  simp only [Option.isNone_none, ↓reduceIte]
-  erw [EST.bind_of_ok _ frontier, EST.bind_of_ok _ polled]
-  dsimp only
-  erw [EST.bind_of_ok _ (show (pure page : IO _) e = .ok page e from rfl)]
-  simp only [fresh, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
-  erw [EST.bind_of_ok _ read, EST.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s) bounds)]
-  erw [EST.bind_of_ok _ failed]
-  rfl
+  exact failedAtRegistration (by simp [fresh]) (.inl ⟨n, failed⟩) parsed matched checked active
+    route confirmed mode frontier polled read bounds
+
+/-- After the registration loop has returned, an append exception escapes
+the same selected grant visit at the append's final state. The checkpoint
+transaction may nevertheless have committed. -/
+public theorem Registered.aborts {ε : Type} {sqlite registrations : System.FilePath}
+    {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
+    {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
+    {pos : SQLite.Position} {page : Batch} {a b c d e v : Token}
+    (completed : Registered registry limits rules grant work prior page.reports s v)
+    (lost : journal.append grant pos page.reports page.terminal v = .error cause t)
+    (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
+    (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
+    (matched : rules = config.selections.filter (fun rule =>
+      rule.authority == work.authority && rule.profile == work.profile))
+    (checked : Checked sqlite registrations grant rules a b)
+    (active : rules.isEmpty = false)
+    (route : resolve work.authority = some endpoint)
+    (confirmed : NamedCapacity.confirm store endpoint grant.call b = .ok (.ok (work, grant.assignment)) c)
+    (mode : IetsInventoryProfile.ofBinding work.profileBinding = .ok none)
+    (frontier : journal.position grant c = .ok pos d)
+    (polled : Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+      pos.next pos.terminal (config.reportPage.getD 32) d = .ok (.ok page) e)
+    (read : journal.prior grant page.reports e = .ok prior s)
+    (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
+    Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
+  exact failedAtRegistration proceed (.inr ⟨v, completed, lost⟩) parsed matched checked
+    active route confirmed mode frontier polled read bounds
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

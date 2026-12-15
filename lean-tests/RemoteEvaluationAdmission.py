@@ -437,8 +437,8 @@ def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
                                        text=True, timeout=5).strip()
 
     # Drop the first committed registration reply before Lean can confirm
-    # the receipt or advance the durable prefix. Interrupt the next two
-    # page appends on opposite sides of the SQLite commit.
+    # the receipt. Fail one cursor write before submission and another
+    # after commit. Record replies separately from the durable inventory.
     wrapper = work / "lose-receipt"
     wrapper.write_text(f"""#!{sys.executable}
 import os, subprocess, sys
@@ -465,7 +465,10 @@ answer = subprocess.run(args, input=batch, stdout=subprocess.PIPE, check=True)
 if b"INSERT INTO hydra_realization_intents" in sql and not lost.exists():
     lost.touch()
     sys.exit("lost registration reply")
-if append and not after.exists():
+if b"INSERT INTO hydra_realization_intents" in sql:
+    with Path({str(work / "receipts")!r}).open("ab") as receipts:
+        receipts.write(answer.stdout)
+if append and (lost.parent / "drop-cursor").exists() and not after.exists():
     after.touch()
     sys.exit("lost cursor reply")
 sys.stdout.buffer.write(answer.stdout)
@@ -504,11 +507,10 @@ sys.stdout.buffer.write(answer.stdout)
     once("execute-evaluations", "cursor write not sent")
     assert sql(ledger, frontier) == "1", "advanced without submitting the cursor write"
     assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
-    once("execute-evaluations", "lost cursor reply")
-    assert sql(ledger, frontier) == "2", "lost cursor reply erased the committed advance"
-    assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
-    settings["sqlite"] = sqlite
-    config.write_text(json.dumps(settings))
+    receipts = work / "receipts"
+    reply = f"registered:{first_key}"
+    assert receipts.read_text().splitlines() == [reply]
+
     evidence = json.loads(first)
     citation = evidence["headlessReport"]
     assert (citation["authority"], citation["invocation"], citation["attempt"], citation["ordinal"]) == (
@@ -526,16 +528,21 @@ sys.stdout.buffer.write(answer.stdout)
     unblock(gate)
 
     await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal", timeout=45)
-    # Offer a changed answer under the same name on page three. Even an
-    # unselected name from the first page must still be remembered.
+    # Retry the interrupted page with another row and a seal. A changed
+    # answer for the unselected first name must still prevent the append.
+    settings["materialization"]["reportPage"] = 2
+    config.write_text(json.dumps(settings))
     third = "invocation = '57' AND number = '1' AND ordinal = '2'"
     original = sql(journal, f"SELECT hex(report) FROM hydra_eval_reports WHERE {third}")
     conflict = bytes.fromhex(original).replace(b'"ready"', b'"noise"').hex()
     sql(journal, f"UPDATE hydra_eval_reports SET report = X'{conflict}' WHERE {third}")
     once("execute-evaluations", "conflicting evaluator binding at ordinal 2")
-    assert sql(ledger, held) == "0" and sql(ledger, frontier) == "2"
+    assert sql(ledger, held) == "0" and sql(ledger, frontier) == "1"
     sql(journal, f"UPDATE hydra_eval_reports SET report = X'{original}' WHERE {third}")
+    assert receipts.read_text().splitlines() == [reply, reply]
     once("execute-evaluations")
+    assert receipts.read_text().splitlines() == [reply, reply, reply]
+    assert sql(registrations, keys) == first_key
     assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'
     assert sql(registrations, rows) == first and sql(ledger, checkpoints) == ""
     original_marker = sql(journal, f"SELECT hex(outcome) {producer}")
@@ -545,7 +552,12 @@ sys.stdout.buffer.write(answer.stdout)
     once("execute-evaluations", "conflictingTerminal")
     assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'
     sql(journal, change.format("NULL"))
-    once("execute-evaluations")
+    (work / "drop-cursor").touch()
+    settings["materialization"]["reportPage"] = 1
+    config.write_text(json.dumps(settings))
+    once("execute-evaluations", "lost cursor reply")
+    assert sql(registrations, rows) == first and sql(registrations, keys) == first_key
+    settings["sqlite"] = sqlite
     assert sql(ledger, marker) == '484|"completed"', "a snapshot without a seal erased the first terminal"
     assert sql(ledger, checkpoints) == "" and sql(ledger, frontier) == "4"
     # Record each committed page against its inventory round. This checks
