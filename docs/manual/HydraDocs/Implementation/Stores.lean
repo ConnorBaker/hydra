@@ -467,6 +467,14 @@ Without a known reference, the receiver can request upload only for an absent bi
 
 The {bpref "named-delivery-session"}[sender] probes before upload and publishes before installation. The receiver checks provisioned order and local state per call without requiring a probe transcript.
 
+:::theorem "issued-delivery-reads" (parent := "retained-publication-implementation") (uses := "named-delivery-worker-read, issued-delivery-report, named-receiver-confirmation, managed-retained-read") (lean := "Hydra.Controller.NamedDelivery.Issue.delivered_reads")
+Suppose the {bpref "named-delivery-worker-read"}[SQLite worker reader] succeeds for the cited key, assembly succeeds for the selected job and output, and delivery succeeds using the callback opened by the {bpref "named-receiver-confirmation"}[provisioned receiver] for that order. The order carries the successful dispatch’s operation, assignment, claimant and descriptor. The worker checked the selected output at that assignment under the same history and scope.
+
+Both endpoints made {bpref "managed-retained-read"}[verified reads]. The worker encoded its observation under the supplied reference. The receiver encoded its own result in the requested directory with the decoded worker root and matching metadata at every address. A previously installed root can satisfy the call without another transfer.
+
+The caller supplies the citation and trusted histories. The theorem places no time order on the two observations. Continuous protection and the identity of a network peer require separate evidence.
+:::
+
 :::definition "named-delivery-command" (parent := "retained-publication-implementation") (uses := "named-delivery-confirmation, named-receiver-probe") (lean := "Hydra.Controller.NamedDelivery.Command.sender, Hydra.Controller.NamedDelivery.Command.listener, Hydra.Controller.NamedDelivery.Command.publish, Hydra.Controller.NamedDelivery.Command.run")
 * `--deliver-named` saves the order before probing. Only requested publication triggers live source root, reference and closure checks followed by `push`. Confirmation requires a checked receiver report. The sender preserves the first confirmation and returns the current report.
 * `--check-named-delivery` observes the saved reference without worker store or cache access.
