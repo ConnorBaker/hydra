@@ -263,7 +263,7 @@ Only a successful lookup with no record permits a live probe when history reads 
 
 After {ref "named-delivery-deployment"}[issuing and confirming a named delivery], add `namedPublication` inside the scheduled gateway's `remote` object. Bind it to the provisioned gRPC receiver on the same trusted route used for delivery. For each selected output, map its project, jobset, invocation and segmented job name to the protected sender acknowledgement file.
 
-```json
+```
 {
   "namedPublication": {
     "receiver": "archive",
