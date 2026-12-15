@@ -271,6 +271,75 @@ public theorem Applied.reconstruct (h : Applied src ref owners first offers rows
   · simp only [totals]
     exact Finset.sum_comm
 
+private theorem same_incarnation {a z : Reading} {tail : List Reading} {points : List Point}
+    (chain : PhaseAccounting.Chain a tail points z) : a.incarnation = z.incarnation := by
+  induction chain with
+  | nil => rfl
+  | cons step rest ih =>
+    exact (List.isChain_cons_cons.mp (PhaseAccounting.Chain.cons step rest).comparable).1.1.trans ih
+
+private theorem Applied.telescope (h : Applied src ref owners first offers rows last)
+    (counter : Nat → Option Nat) (used : Nat → Nat)
+    (segment : ∀ r ∈ first :: rows, ∃ n, counter r.recording.offsetUsec = some n ∧
+      counter r.finish = some (n + used r.recording.offsetUsec)) :
+    ∃ n, counter first.recording.offsetUsec = some n ∧
+      counter last.finish = some (n + ∑ k ∈ ((first :: rows).map (·.recording.offsetUsec)).toFinset,
+        used k) := by
+  induction h with
+  | start _ => simpa using segment first List.mem_cons_self
+  | @step _ rs prior offered current before accepted ih =>
+    rw [← List.cons_append] at segment ⊢
+    obtain ⟨n, initial, total⟩ := ih (fun r hr => segment r (List.mem_append_left _ hr))
+    refine ⟨n, initial, ?_⟩
+    rw [List.map_append, List.toFinset_append, List.map_singleton, List.toFinset_cons,
+      List.toFinset_nil, Finset.insert_empty, Finset.union_singleton]
+    obtain ⟨_, _, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+    · rw [same.2.2, Finset.insert_eq_of_mem]
+      · exact total
+      exact List.mem_toFinset.mpr (List.mem_map.mpr ⟨prior, before.index.1, rfl⟩)
+    have fresh : current.recording.offsetUsec ∉
+        ((first :: rs).map (·.recording.offsetUsec)).toFinset := by
+      intro member
+      obtain ⟨r, hr, eq⟩ := List.mem_map.mp (List.mem_toFinset.mp member)
+      obtain ⟨ok, le⟩ := before.index.2.1 r hr
+      exact (ok.positive.trans_le (le.trans adjacent.le)).ne eq
+    obtain ⟨boundary, start, finish⟩ := segment current (by simp)
+    rw [adjacent, start] at total
+    rw [finish, Option.some.inj total, Finset.sum_insert fresh, add_comm (used _), add_assoc]
+
+/-- Across any finite accepted history, reconcile the actual roster cache
+with an independently supplied counter on the source's elapsed clock.
+The provider attests the sampled chains, event time and endpoint values
+within one uninterrupted epoch, even if the collector was replaced. -/
+public theorem Applied.endpoint_bill (h : Applied src ref owners first offers rows last)
+    (event : Nat) (meter : String → Nat → Option Nat)
+    (sampled : ∀ r ∈ first :: rows, ∃ a tail z,
+      PhaseAccounting.Chain a tail r.recording.profile.points.toList z ∧
+      a.incarnation = r.recording.profile.citation.build ∧ a.clockUsec = event + r.recording.offsetUsec ∧
+      meter a.incarnation a.clockUsec = a.cpuUsec ∧ meter z.incarnation z.clockUsec = z.cpuUsec) :
+    ∃ book : Nat → Allocation Owner,
+      let bill := fun o k => (book k).share o
+      let cache := (rows.map batch).foldl (ingest id bill) first.initial
+      (∀ r ∈ first :: rows, book r.recording.offsetUsec = r) ∧
+      ∃ start, meter src.incarnation (event + first.recording.offsetUsec) = some start ∧
+        meter src.incarnation (event + last.finish) = some (start + ∑ o ∈ owners, cache.totals o) := by
+  obtain ⟨book, bound, _, _, _, used, measured, total⟩ := h.reconstruct
+  refine ⟨book, bound, ?_⟩
+  rw [total]
+  apply h.telescope (fun k => meter src.incarnation (event + k)) used
+  intro r hr
+  obtain ⟨a, tail, z, chain, cited, begins, left, right⟩ := sampled r hr
+  have source := cited.trans (h.index.2.1 r hr).1.2.2.2.1
+  rw [source] at left
+  rw [← same_incarnation chain, source] at right
+  have charge := measured _ (List.mem_toFinset.mpr (List.mem_map.mpr ⟨r, hr, rfl⟩))
+  rw [bound r hr] at charge
+  obtain ⟨_, _, _, _, _, _, _, _, _, n, initial, final⟩ :=
+    (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain _).mp charge
+  refine ⟨n, ?_, ?_⟩
+  · rw [← begins, left, initial]
+  · rw [finish, ← Nat.add_assoc, ← begins, chain.elapsed, right, final]
+
 /-- A later recording cannot skip a gap, even for a measured zero. -/
 public theorem resume_gap {prior next : Allocation Owner}
     (gap : prior.finish < next.recording.offsetUsec) :

@@ -97,7 +97,8 @@ open Hydra.Usage.PhaseRecording
 
 private def checkResume (source : Source) : IO Unit := do
   let row := fun t n => (⟨source.incarnation, t, some n, none, none⟩ : Reading)
-  let rows := #[row 100 100, row 110 111, row 110 111, row 120 120]
+  let initial := row 100 100
+  let rows := #[initial, row 110 111, row 110 111, row 120 120]
   let i ← IO.mkRef 0
   let src := { source with clock := .elapsed, read := do
     let n ← i.get
@@ -139,6 +140,33 @@ private def checkResume (source : Source) : IO Unit := do
   -- The retained increment cannot distinguish a restarted counter.
   expect (decide (interval (row 110 0) (row 120 9) = interval (row 110 111) (row 120 120)))
     "the counter-reset control changed the observed delta"
+  -- A replacement collector preserves the labels, event and offset.
+  -- Both histories deliver the same third increment and owner shares.
+  for (start, stop, outer) in [(120, 135, 35), (107, 122, 22)] do
+    let final := row 130 stop
+    let readings := #[row 120 start, final]
+    let index ← IO.mkRef 0
+    let replacement := { src with read := do
+      let n ← index.get
+      index.set (n + 1)
+      return readings[n]? }
+    let some c ← collectFrom replacement .postSpawn 95 1 (pure ())
+      | throw (IO.userError "missing replacement recording")
+    let third : Allocation Nat := ⟨c, fun o => if o == 7 then 6 else 9⟩
+    let accept := Allocation.resume replacement .postSpawn owners
+    let some (last, delivered) := accept cursor third
+      | throw (IO.userError "lost a contiguous increment")
+    let some (_, repeated) := accept last third
+      | throw (IO.userError "lost the final replay")
+    let bill := fun o k => if k == c.offsetUsec then third.share o else charge o k
+    let post := Hydra.UsageWindow.ingest id bill recovered delivered
+    let retried := Hydra.UsageWindow.ingest id bill post repeated
+    let some whole := interval initial final
+      | throw (IO.userError "missing outer interval")
+    expect (c.offsetUsec == 25 && retried.active.keys.card == 3 &&
+      retried.totals 7 == 17 && retried.totals 9 == 18 && whole.cpuUsec == some outer &&
+      ((retried.totals 7 + retried.totals 9 == outer) == (start == 120)))
+      "counter reset at the join or repeated delivery changed the expected bill"
 
 def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected an output profile path")

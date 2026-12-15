@@ -729,6 +729,20 @@ Positive durations put every earlier start strictly before the next new one. A n
 Two valid splits of one successor that differ on the roster both pass against a stale predecessor. After accepting the first, the second fails. These elapsed intervals say nothing about concurrent providers measuring the same processes. Physical coverage and durable recovery remain open under {bpref "usage-conservation"}[usage conservation].
 :::
 
+:::theorem "resumed-cpu-endpoints" (parent := "forecast-implementation") (uses := "resumed-phase-history, usage-profile-cpu") (lean := "Hydra.Usage.PhaseRecording.Allocation.Applied.endpoint_bill")
+Fix one elapsed meter stream, reference event and owner roster. Keep the same execution, worker, kind, workload key, scope and incarnation across collector replacement. Start with a checked allocation and resume from the returned cursor after every accepted delivery. Use the unexpired cache.
+
+For each returned allocation including the first, supply a sampler chain starting at the recorded offset from that event. Require its incarnation to match the citation and both endpoint counters to match one independently supplied meter for that incarnation and clock. After any finite history the sum of the roster’s cached charges equals the counter increase from the first offset to the last recorded end.
+:::
+
+:::proof "resumed-cpu-endpoints"
+The profile check gives nondecreasing counters within each chain. The elapsed durations locate the final reading. Positive segment lengths give fresh offsets for contiguous successors. At each join the two observations have the same counter by the meter premise, so their increases add. A repeated latest allocation contributes no new offset.
+
+In `lean-tests/PhaseSampler.lean`, counters rise from 100 through 111 to 120. A replacement collector observes 120 to 135. After replay the owners pay 17 and 18 microseconds. Restarting the last segment at 107 and ending at 122 preserves all three increments and both bills. The outer increase is only 22. The two readings at the join cannot belong to the same counter history.
+
+The check cannot establish an uninterrupted physical epoch from labels. Protect the event, readings, cursor and allocations across replacement. A new execution or meter needs a separate stream and {bpref "usage-provider-partitions"}[coverage of the physical work].
+:::
+
 :::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")
 The Linux adapter checks systemd invocation and cgroup path against its attachment before and after reading cgroup v2 counters. It can require an independent invocation ID. Reuse of the path with a new invocation invalidates even increasing readings.
 
