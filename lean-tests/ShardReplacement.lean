@@ -145,6 +145,67 @@ private def seed (sqlite directory : System.FilePath) : IO Unit := do
   require ((← first.append origin.attempt 1 delayed.toUTF8) == .appended)
     "could not stage the old producer's delayed report"
 
+-- Advance a sibling while the policy is checking a snapshot. A fresh claim
+-- may not rely on that view, but a committed result wins over a failed check.
+private def racedFrontier (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
+  let db := dir / "frontier"
+  let sibling : SQLite.Obligation := ⟨"1", "sibling"⟩
+  let parent : SQLite.Parent := ⟨"shared", "immutable", shard⟩
+  let peer ← SQLite.openRegistry sqlite db (fun _ _ _ _ _ _ => pure false)
+  require ((← peer.ensurePartition parent #[shard, sibling]) == .created) "missing partition"
+  let command := SQLite.Command.claim shard.id 0 "selected"
+  let writer ← SQLite.openRegistry sqlite db (fun _ _ _ _ _ _ => pure false)
+    (checkClaim := some fun _ _ _ assigned => do
+      require assigned.isEmpty "not the original assignment cut"
+      let .recorded (.assigned _) ← peer.submit parent.id "peer" (.claim sibling.id 0 "other")
+        | throw (IO.userError "concurrent peer could not commit")
+      return true)
+  let .error _ ← (writer.submit parent.id "retry" command).toBaseIO
+    | throw (IO.userError "changed sibling passed an old frontier check")
+  let retry ← SQLite.openRegistry sqlite db (fun _ _ _ _ _ _ => pure false)
+    (checkClaim := some fun _ _ _ assigned => pure (assigned.any (·.2.worker == "other")))
+  let .recorded (.assigned winner) ← retry.submit parent.id "retry" command
+    | throw (IO.userError "failed frontier check consumed the operation")
+  let .replayed (.assigned replay) ← writer.submit parent.id "retry" command
+    | throw (IO.userError "prior assignment did not bypass fresh eligibility")
+  require (winner == replay) "replay changed the winning assignment"
+
+-- Reopen the same parent and exact manifest with a changed evaluation
+-- argument, then model a history imported from an unchecked older writer.
+private def drift (sqlite : System.FilePath) (incremental : Bool) : IO Unit := IO.FS.withTempDir fun dir => do
+  seed sqlite dir
+  let (prior, _, second) ← openController sqlite dir
+  let manifest ← IO.ofExcept (IetsCoverage.Manifest.named #[["stable"]])
+  let config := { prior.config with
+    input := { input with args := #["--force-recurse"] }
+    incrementalManifest := if incremental then some manifest else none }
+  require (config.parent == prior.config.parent) "different compact parent"
+  let db := dir / "authority.sqlite"
+  let service ← IetsRun.openSQLite sqlite db config prior.realizations
+  let #[(citation, key)] ← service.realizations.observe | throw (IO.userError "missing original intent")
+  let first ← IO.ofExcept (Materialize.SelectedIntent.report? citation)
+  let .error _ ← (Replacement.claim service "replace" shard.id 1 successor).toBaseIO
+    | throw (IO.userError "replaced the last worker under changed arguments")
+  let some chunk := config.geometry.chunks[0]? | throw (IO.userError "missing chunk")
+  let some attempt := Replacement.attempt parentAttempt chunk 1 | throw (IO.userError "bad replacement key")
+  let origin := ParallelEvaluation.attributionFor config.input chunk attempt successor.profile
+    successor.authority successor.originStore
+  let raw ← SQLite.openRegistry sqlite db config.settle
+  let command := SQLite.Command.claim shard.id 1 (Materialize.workerIdentity origin)
+  let .recorded (.assigned assignment) ← raw.submit config.parent.id "replace" command
+    | throw (IO.userError "local refusal changed the frontier or consumed the operation")
+  newPrefix second origin
+  require ((← second.seal attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed) "missing seal"
+  let .ok streamed ← service.stream poll | throw (IO.userError "could not stream the replacement")
+  require streamed.allSuccessfulSeals "unfinished replacement"
+  let settle := SQLite.Command.settle shard.id assignment shard.scope assignment.worker #[]
+  require ((← service.authority.submit config.parent.id "settle" settle) == .recorded .settled) "settlement"
+  require ((← service.close) == .uncertified) "old citation certified an incompatible producer"
+  let some history ← service.seals.observe config.parent.id | throw (IO.userError "missing history")
+  require (history.receipt.isNone && history.canonical == #[first] && history.physical.size == 2 &&
+    history.physical.any (fun r => r.assignment == assignment && r.fact == first.fact) &&
+    (← service.realizations.observe) == #[(citation, key)]) "lost attribution during refusal"
+
 private def awaitRead (cut : Cut) : IO Unit := do
   for _ in [:500] do
     if ← cut.read.isResolved then return ()
@@ -305,6 +366,9 @@ def main (args : List String) : IO Unit := do
   let directory := System.FilePath.mk directory
   match phase with
   | "seed" => do
+    racedFrontier sqlite
+    drift sqlite false
+    drift sqlite true
     race sqlite false
     race sqlite true
     seed sqlite directory

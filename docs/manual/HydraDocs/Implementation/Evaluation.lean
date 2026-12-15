@@ -654,6 +654,16 @@ Bind required names and optional normalized facts before launch. Each required n
 Headless replacement numbers attempts by chunk and compared epoch from initial claim through SQLite comparison and receipt. Revisiting a worker allocates a fresh key. All writers must agree on numbering and reserve the invocation for one parent across journals via shared allocation or disjoint ranges. First citations survive. Capacity and quiescence remain separate. Web placement stays configured.
 :::
 
+:::definition "iets-replacement-binding" (parent := "shard-discovery-implementation") (uses := "numbered-iets-replacement, iets-finite-request-coverage") (lean := "Hydra.Controller.ShardAuthority.SQLite.CheckClaim, Hydra.Controller.ShardAuthority.SQLite.openRegistry, Hydra.Controller.ShardAuthority.IetsRun.openSQLite, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren")
+The compact parent record fixes the request, source, snapshot, context and operation. The Iets adapter also checks the proposed producer and each assigned scope against the retained worker bindings. It reconstructs each profile with the common executable, arguments and partition. A replacement may use another profile key, journal authority and artifact store. No evaluator needs to answer this check.
+
+Before a fresh assignment SQLite compares the ordered epochs of assigned scopes under its writer lock. Within one retained registry, the first assignment of a scope lengthens the list. Scopes keep their keys and every replacement advances an epoch. This assumes all writes use the registry and its history cannot be rolled back or replaced. A changed assignment or incompatible binding blocks a would-be grant without consuming its operation. Exact receipts still replay and stale epoch comparisons still record refusals.
+
+Before either a new coverage certificate or a finite refusal, replay also checks the historic workers cited by the first positives and physical receipts. In `ShardReplacement.lean` a changed traversal option blocks replacement. A simulated older writer can still install the incompatible assignment. Even matching positive facts then leave certification pending under both bounded and whole replay. The first citation and realization key survive. A concurrent sibling claim invalidates the comparison and an exact retry can proceed.
+
+The checks do not revalidate committed terminal receipts or establish journal continuity, effective inputs, execution quiescence or coverage outside the manifest.
+:::
+
 :::theorem "numbered-iets-attempt-injectivity" (parent := "shard-discovery-implementation") (uses := "numbered-iets-replacement") (lean := "Hydra.Controller.ShardAuthority.Replacement.attemptNumber_injective, Hydra.Controller.ShardAuthority.Replacement.attempt_injective, Hydra.Controller.ShardAuthority.Replacement.initial_attemptNumber, Hydra.Controller.ShardAuthority.Replacement.attempt_exists_iff, Hydra.Controller.ShardAuthority.Replacement.attempt_invocation")
 Within a fixed partition, numbers determine chunk and compared epoch, preserving static initial numbering. Wire attempts retain parent invocation exactly when the number fits unsigned 64 bits.
 :::
@@ -718,7 +728,7 @@ Faithful complete static capture retains ancestors because the patched collector
 *Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Account for unresolved ancestors, skipped nodes and aggregate membership beyond finite positives. With pinned pure evaluation, fixed-hash inputs and IFD disabled, inherited `IETS_OFFLINE` alone changed a positive to a named diagnostic despite successful exit.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations") (tags := "open-obligation")
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations") (tags := "open-obligation")
 *Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
 :::
 

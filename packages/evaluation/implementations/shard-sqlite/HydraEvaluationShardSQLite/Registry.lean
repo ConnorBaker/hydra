@@ -207,12 +207,38 @@ private def parseResult (command : Command) (line : String) : IO Result :=
   | ["unknown-parent"] => pure .unknownParent
   | _ => throw (IO.userError "invalid result from SQLite shard authority")
 
+/-- Check a candidate assignment under the immutable parent and target scope
+against the currently assigned scopes, including retired producers. The check
+runs outside the writer lock. A changed assignment leaves a fresh request
+retryable. Settlement and report publication do not change these inputs. -/
+public abbrev CheckClaim := Parent → Obligation → Assignment → Array (Obligation × Assignment) → IO Bool
+
+private def claimCondition (executable database : System.FilePath) (checkClaim : Option CheckClaim)
+    (parent : String) (command : Command) : IO String := do
+  let some check := checkClaim | return "1"
+  let .claim id expected worker := command | return "1"
+  let line ← query executable database (snapshotSql parent ++ ";")
+  if line.isEmpty then return "0"
+  let view ← decode (α := Snapshot) line
+  let some entry := view.entries.find? (·.obligation.id == id) | return "0"
+  let assigned : Array (Obligation × Assignment) := view.entries.filterMap fun e =>
+    e.worker.map fun name => (e.obligation, ⟨e.epoch, name⟩)
+  unless ← check view.parent entry.obligation ⟨expected + 1, worker⟩ assigned do return "0"
+  -- In one retained registry a first claim lengthens this vector. There
+  -- are no deletions. At equal length the same immutable scopes remain
+  -- in shard-key order, and each worker change increments its epoch.
+  let epochs := assigned.map (fun item => toString item.2.epoch)
+  return s!"CAST((SELECT json_group_array(epoch ORDER BY shard)
+    FROM hydra_shard_obligations WHERE parent = {blob parent} AND worker IS NOT NULL) AS BLOB) IS {blob epochs}"
+
 private def apply (executable database : System.FilePath) (verify : CheckSettlement)
+    (checkClaim : Option CheckClaim)
     (parent operation : String) (command : Command) : IO Result := do
   let command := normalize command
   let prior ← lookup executable database parent operation command
   unless prior.isEmpty do return ← parseResult command prior
   let valid ← validate executable database verify parent command
+  let eligible ← claimCondition executable database checkClaim parent command
   let key := blob parent
   let op := blob operation
   let shard := blob (commandId command)
@@ -242,7 +268,7 @@ private def apply (executable database : System.FilePath) (verify : CheckSettlem
         WHEN p.parent IS NULL THEN 'unknown-parent'
         WHEN r.operation IS NOT NULL THEN CASE WHEN r.request = {request} THEN r.result ELSE 'conflict' END
         WHEN o.shard IS NULL OR o.terminal IS NOT NULL OR s.parent IS NOT NULL THEN 'refused'
-        WHEN {guard} THEN '{result}'
+        WHEN {guard} THEN CASE WHEN {eligible} THEN '{result}' ELSE 'unchecked' END
         ELSE 'refused' END AS result
       FROM (SELECT 1) AS arguments
       LEFT JOIN hydra_shard_parents AS p ON p.parent = {key}
@@ -250,12 +276,15 @@ private def apply (executable database : System.FilePath) (verify : CheckSettlem
       LEFT JOIN hydra_shard_seals AS s ON s.parent = p.parent
       LEFT JOIN hydra_shard_receipts AS r ON r.parent = p.parent AND r.operation = {op};
     INSERT INTO hydra_shard_receipts (parent, operation, request, result)
-    SELECT {key}, {op}, {request}, result FROM decision WHERE fresh AND result <> 'unknown-parent';
+    SELECT {key}, {op}, {request}, result FROM decision WHERE fresh AND result NOT IN ('unknown-parent', 'unchecked');
     {effect}
-    SELECT CASE WHEN result IN ('unknown-parent', 'conflict') THEN result
+    SELECT CASE WHEN result IN ('unknown-parent', 'conflict', 'unchecked') THEN result
       WHEN fresh THEN 'recorded:' || result ELSE 'replayed:' || result END FROM decision;
     COMMIT;"
-  parseResult command (← query executable database sql)
+  let answer ← query executable database sql
+  if answer == "unchecked" then
+    throw (IO.userError "cannot confirm this claim against the current shard frontier")
+  parseResult command answer
 
 /-- Select a parent's canonical report inventory for use in one SQLite observation. -/
 public def reportInventorySql (parent : String) : String :=
@@ -364,12 +393,13 @@ Install the policy's report verifier to admit new positives. The same
 immutable producer identity, input and normalization policy govern all
 admissions to a parent. -/
 public def openRegistry (executable database : System.FilePath)
-    (verify : CheckSettlement) (checkReport : Option CheckReport := none) : IO Registry := do
+    (verify : CheckSettlement) (checkReport : Option CheckReport := none)
+    (checkClaim : Option CheckClaim := none) : IO Registry := do
   let database ← initializeStore executable database schema
   return {
     ensure := fun parent => ensureInitial executable database parent none
     ensurePartition := ensurePartition executable database
-    submit := apply executable database verify
+    submit := apply executable database verify checkClaim
     snapshot := snapshot executable database
     acceptReport := acceptReport executable database checkReport
     reports := reports executable database

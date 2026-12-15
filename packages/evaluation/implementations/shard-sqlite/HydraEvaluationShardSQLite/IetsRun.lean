@@ -93,6 +93,13 @@ private def Config.route (config : Config StartFailure) (scope : SQLite.Obligati
     throw "resolved Iets profile differs from the persisted assignment"
   return ⟨chunk, worker, identity, origin⟩
 
+-- Preserve the prior producer's own profile, authority, attempt and store
+-- while checking the shared evaluation settings and partition.
+private def Config.checkClaim (config : Config StartFailure) : SQLite.CheckClaim :=
+    fun parent scope candidate assigned => do
+  unless parent == config.parent && (config.route scope candidate).isOk do return false
+  return assigned.all fun (prior, assignment) => (config.route prior assignment).isOk
+
 private def Config.reader (config : Config StartFailure) (parent : SQLite.Parent) (scope : SQLite.Obligation)
     (assignment : SQLite.Assignment) : IO (Option Materialize.ReportReader) := do
   unless parent = config.parent do return none
@@ -117,11 +124,29 @@ private def checkedInventories {geometry : Geometry} (route : Route geometry)
     | .inventory frame => some frame
     | .report _ => none
 
+-- The compact parent input names a deployment context. Retained worker
+-- bindings also pin the concrete invocation and partition. Recompile each
+-- historical worker under its original scope, without contacting its endpoint.
+private def Config.compatibleHistory (config : Config StartFailure)
+    (view : Sealing.Observation) : Bool := Id.run do
+  let mut scopes : Std.HashMap String SQLite.Obligation := {}
+  for entry in view.frontier.entries do
+    scopes := scopes.insert entry.obligation.id entry.obligation
+  let mut seen : Std.HashSet (String × String) := {}
+  for reports in #[view.canonical, view.physical] do
+    for report in reports do
+      let (known, next) := seen.containsThenInsert (report.shard, report.assignment.worker)
+      if known then continue
+      seen := next
+      let some scope := scopes[report.shard]? | return false
+      unless (config.route scope report.assignment).isOk do return false
+  return true
+
 private def Config.replayChecked (config : Config StartFailure) (observation : Sealing.Observation)
     (checkpoints : Option (ReplayCheckpoint.Store × IetsCoverage.Manifest) := none) :
     IO (Except Sealing.ReplayObstacle (Array Sealing.ChildReplay)) := do
   let parent := observation.frontier.parent
-  unless parent = config.parent do return .error .uncertified
+  unless parent = config.parent && config.compatibleHistory observation do return .error .uncertified
   let mut children := #[]
   let mut inventories : Std.HashMap (List String) (Array (IetsInventory.Frame config.geometry)) := {}
   for entry in observation.frontier.entries do
@@ -216,7 +241,7 @@ public def openSQLite (sqlite database : System.FilePath) (config : Config Start
       (config.input.inventoryRowLimit.isNone || config.input.operation.isSome) do
     throw (IO.userError "invalid Iets parent binding or read budget")
   let authority ← SQLite.openRegistry sqlite database config.settle
-    (checkReport := some (Materialize.checkReport config.reader))
+    (checkReport := some (Materialize.checkReport config.reader)) (checkClaim := some config.checkClaim)
   let registration ← match config.initialScopes with
     | none => authority.ensure config.parent
     | some scopes => do
