@@ -31,12 +31,12 @@ open scoped Hydra.Controller.RealizationInventory
 open Hydra.Controller.RealizationInventory (mapped Reflects)
 
 private theorem joined {observed : Option RunObservation} {started deadline : Nat}
-    {rows : List (SelectedIntent × Key)} {pending : List (Nat → BaseIO Build)} {builds : List Build}
+    {rows : List (SelectedIntent × Key)} {pending : List NamedPublication.Pending} {builds : List Build}
     (direct : RemoteService.scheduled service = none)
     (first : List.Forall₂ (fun row finish => ∃ a b,
-      RemoteService.readBuild service observed started row.1 row.2 a = .ok finish b) rows pending)
+      RemoteService.readBuild service observed started row.1 row.2 none a = .ok finish b) rows pending)
     (second : List.Forall₂ (fun finish build => ∃ a b,
-      (liftM (finish deadline) : IO Build) a = .ok build b) pending builds) :
+      (liftM (finish.finish deadline) : IO Build) a = .ok build b) pending builds) :
     List.Forall₂ (fun row build => ∃ a b,
       RemoteService.readUnreserved service observed row.1 row.2 a = .ok build b) rows builds := by
   induction first generalizing builds with

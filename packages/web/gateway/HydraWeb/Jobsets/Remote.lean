@@ -17,6 +17,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.NativeAdmission
 import HydraWeb.Jobsets.NamedQueue
+import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWorkerRecoveryPostgres.RouteConfig
 import HydraRegistryRealizationApi.RealizationRegistration
@@ -430,6 +431,7 @@ private structure RemoteService where
   recovery : Recovery
   accounting : Std.Mutex (Std.HashMap Scope AccountingCache)
   shardDatabase : Option (System.FilePath × System.FilePath)
+  namedPublication : Option NamedPublication.Observer := none
 
 private def RemoteService.note (service : RemoteService) (run : DurableReceipt)
     (update : RunObservation → RunObservation) : BaseIO Unit := service.observations.atomically do
@@ -973,7 +975,8 @@ private theorem RemoteService.readUnreserved_ordinary
   exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
 
 private def RemoteService.readBuild (service : RemoteService) (observed : Option RunObservation) (started : Nat)
-    (intent : SelectedIntent) (key : Key) : IO (Nat → BaseIO Build) := do
+    (intent : SelectedIntent) (key : Key) (context : Option (DurableReceipt × NamedQueue.EvaluationGrant)) :
+    IO NamedPublication.Pending := do
   if let some scheduled := service.scheduled then
     let (entry, message) ← scheduled.progress key
     let evidence ← WorkEvidence.decode intent
@@ -981,19 +984,22 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
     match entry with
     | .terminal winner .succeeded =>
       let query : NamedResult.Query := ⟨key, winner, selection, evidence.derivationPath, evidence.outputs⟩
-      let some result ← scheduled.results started query | return fun _ => pure (query.build none)
+      let some result ← scheduled.results started query | return ⟨fun _ => pure (query.build none), none⟩
+      let publication := do
+        let observe ← service.namedPublication
+        let (receipt, grant) ← context
+        return observe.read receipt grant intent query result
       let some (scope, route) := scheduled.activityRoute result.handle.dispatch.claimant
-        | return fun _ => pure (query.build (some result))
-      return fun deadline => do
+        | return ⟨fun _ => pure (query.build (some result)), publication⟩
+      return { observe := publication, finish := fun deadline => do
         let untilMs := min deadline ((← IO.monoMsNow) + route.timeoutMs)
-        return query.build (some (← result.withActivities scope route untilMs))
+        return query.build (some (← result.withActivities scope route untilMs)) }
     | .terminal .. =>
-      return fun _ =>
-        pure (Build.scheduled selection .failed evidence.derivationPath evidence.outputs none)
+      return { finish := fun _ => pure (Build.scheduled selection .failed evidence.derivationPath evidence.outputs none) }
     | .unknown | .pending _ =>
-      return fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message)
+      return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message) }
   let build ← service.readUnreserved observed intent key
-  return fun _ => pure build
+  return { finish := fun _ => pure build }
 
 private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
     IO (DurableService.Displayed receipt) := do
@@ -1015,7 +1021,8 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
   let pending ← match service.stores.reservedPublication with
-    | none => selected.mapM fun (intent, key) => service.readBuild observed started intent key
+    | none => selected.mapM fun (intent, key) =>
+      service.readBuild observed started intent key (grant.map (receipt, ·))
     | some reserved => do
       let (_, store) ← service.dispatcher
       let requests ← selected.mapM fun (intent, key) => do
@@ -1025,7 +1032,7 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
           key, work := sharedWork store intent evidence, outputs := evidence.outputs
           active := localWork.any (·.active), cached := localWork.bind (·.result) } : Publication.Request)
       let builds ← reserved.destination.readSelected reserved.pool receipt.binding.selections requests
-      pure (builds.map fun build _ => pure build)
+      pure (builds.map fun build => { finish := fun _ => pure build })
   let accounting ← if sharded then
       pure (if evaluation.status == .succeeded || evaluation.status == .failed then .accounted
         else .pending evaluation.message)
@@ -1035,7 +1042,12 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
       | none, message => pure (.pending message)
   -- All primary observations precede the separate page budget for diagnostics.
   let deadline := (← IO.monoMsNow) + 1000
-  let builds ← pending.mapM fun finish => finish deadline
+  let builds ← pending.mapM fun row => row.finish deadline
+  let builds ← match service.scheduled with
+    | none => pure builds
+    | some _ => match service.namedPublication with
+      | none => pure builds
+      | some observer => NamedPublication.enrich observer.deadlineMs pending builds
   return displayRun receipt evaluation builds accounting (observed.bind (·.message))
 
 -- A retained run link allows an explicit detail read without probing
@@ -1044,7 +1056,8 @@ private def RemoteService.steps (service : RemoteService) : IO (Array StepSummar
   return (← service.list).map Summary.registrationSteps
 
 private def RemoteService.read (service : RemoteService) : String → String → IO (Option Detail) :=
-  service.durable.readDetail service.targets service.readRun
+  -- Only the historical run route requests a receiver observation.
+  service.durable.readDetail service.targets { service with namedPublication := none }.readRun
 
 private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator)
     (fallback : Option String) : IO ByteArray := do
@@ -1057,7 +1070,8 @@ private def profileBinding (profile : Profiles.Profile) (route : RemoteEvaluator
 
 private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallback : Option String) (direct : Option Config)
-    (role : Reconciliation) : IO RemoteService := do
+    (role : Reconciliation) (publication : Option NamedPublication.Capability := none) :
+    IO RemoteService := do
   if remote.plannedRealization && !remote.headlessReconciliation then
     throw (IO.userError "plannedRealization requires headlessReconciliation")
   if remote.headlessReconciliation then
@@ -1165,12 +1179,12 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
-  let (scheduled, stores) ← match remote.namedQueue with
+  let (scheduled, stores, observe) ← match remote.namedQueue with
     | none =>
       let catalog := match shardDatabase, remote.triggerRegistry with
         | some (sqlite, database), none => some (NamedCatalog.readRegistry sqlite database)
         | _, _ => stores.catalog
-      pure (none, { stores with catalog })
+      pure (none, { stores with catalog }, none)
     | some queue => do
       let some (sqlite, database) := shardDatabase | throw (IO.userError "no SQLite queue source")
       let (gateway, lineage, identity) ← NamedQueue.openSQLiteWithIdentity
@@ -1178,7 +1192,8 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
       -- Attached registrations must be observed through their own listener.
       let catalog := if remote.triggerRegistry.isSome then none else
         some (NamedCatalog.read sqlite database queue lineage identity (readGrants := remote.readGrants))
-      pure (some gateway, { stores with catalog })
+      pure (some gateway, { stores with catalog }, publication.map fun capability =>
+        NamedPublication.bind capability sqlite database queue lineage identity)
   let evaluator := DurableEvaluator.Resolver.combine <| routes.map fun route =>
     IetsDurableEvaluator.resolver route.authority route.endpoint stores.evaluation
       (fun job _ => WorkEvidence.encode job.drvPath job.outputs) remote.reconstructionBytes
@@ -1204,7 +1219,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     }
   let durable := scheduled.elim durable (·.enroll durable)
   return ⟨jobsets, remote, durable, evaluator, stores, scheduled, runtime,
-    ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase⟩
+    ← Std.Mutex.new {}, ← Recovery.create, ← Std.Mutex.new {}, shardDatabase, observe⟩
 
 -- Count the distinct profiles selected by the current configuration for
 -- each evaluator authority. Retained read routes alone are not placements.
@@ -1334,6 +1349,17 @@ binding for evaluation is the path on the producer host. -/
 def openScheduledService (jobsets : Array Jobset) (remote : RemoteConfig)
     (fallbackIets : Option String) : IO Hydra.Jobset.Service := do
   let service ← configureRemoteService jobsets remote fallbackIets none .detached
+  service.withGateway id pure
+
+/-- Only historical GETs on the colocated registration history can
+query an explicitly provisioned named receiving reader. -/
+def openScheduledServiceWithPublication (jobsets : Array Jobset) (remote : RemoteConfig)
+    (fallbackIets : Option String) (capability : NamedPublication.Capability) :
+    IO Hydra.Jobset.Service := do
+  unless remote.namedQueue.isSome && remote.triggerRegistry.isNone &&
+      !capability.receiver.trimAscii.isEmpty && capability.deadlineMs > 0 do
+    throw (IO.userError "named publication requires a colocated named queue, receiver and positive deadline")
+  let service ← configureRemoteService jobsets remote fallbackIets none .detached (some capability)
   service.withGateway id pure
 
 private def RemoteConfig.listenerRole (remote : RemoteConfig) : Reconciliation :=

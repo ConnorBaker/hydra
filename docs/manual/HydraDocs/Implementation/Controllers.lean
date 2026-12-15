@@ -1,5 +1,6 @@
 import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
+import HydraWebLaws.Jobsets.NamedPublication
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraWorkerRpcLaws.NamedObservation.Replay
@@ -758,6 +759,16 @@ A different valid trace for the same dispatch and evidence can also pass the dec
 
 :::theorem "scheduled-retained-observation" (parent := "jobset-web-implementation") (uses := "scheduled-worker-result, named-observation-replay") (lean := "Hydra.Web.Jobsets.NamedResult.recorded, Hydra.Web.Jobsets.NamedResult.recorded_display, Hydra.Web.Jobsets.NamedResult.recorded_output_iff")
 A recorded result supplies its path exactly when the report and grant checks agree. The build displays the original claimant and disclosed activity trace. A later worker cannot fill an absent trace or replace an empty one. Two runs can produce the same output path but report different steps.
+:::
+
+:::theorem "scheduled-publication-observation" (parent := "jobset-web-implementation") (uses := "scheduled-retained-observation, scheduled-report-path") (lean := "Hydra.Web.Jobsets.NamedPublication.Capability, Hydra.Web.Jobsets.NamedPublication.bind, Hydra.Web.Jobsets.NamedPublication.read_confirmed, Hydra.Web.Jobsets.NamedPublication.display, Hydra.Web.Jobsets.NamedPublication.enrich, Hydra.Web.Jobsets.openScheduledServiceWithPublication")
+A configured scheduled gateway may ask a receiving reader about one historical worker result. A positive return from the bound observer requires a successful launch lookup and checkpoint read with matching registration JSON. The checkpoint passes the evaluator grant and report checks for this derivation and output inventory. With positive time remaining, the reader receives this trigger, invocation, segmented job, output, winning dispatch and worker path. The returned root matches that path.
+
+The historical GET collects worker rows and activities before trying these observations. It drops late answers and preserves the original worker row on absence or failure. The page budget limits admission and acceptance. A stalled file read or an uncooperative callback can still delay completion. Latest detail uses the ordinary worker view.
+
+Protect the registration history, epoch, ledger lineage, launch scope and issuance records. The deployment must authenticate the receiver and interpret its answer against the saved order and first reference. Separate outputs can be observed at different times. No joint capture or future availability follows.
+
+The named queue gateway fixture exercises a historical HTTP read with a real registered selection and a gRPC peer supplying synthetic retention evidence. Changing the recorded epoch, placement, assignment, trigger or ordinal prevents the receiving call. Losing the peer leaves the worker result visible.
 :::
 
 :::definition "named-sqlite-observation" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-retained-observation") (lean := "Hydra.Agent.Recovery.DirectObservation.write, Hydra.Agent.Recovery.DirectObservation.read, Hydra.Agent.NamedObservation.readUsing")

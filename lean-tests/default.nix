@@ -608,7 +608,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-scheduler \
       ${leanLibrary}/bin/hydra-worker ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${pkgs.lib.getExe iets} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.bash}/bin/bash \
-      ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/named-queue-gateway"
+      ${pkgs.stdenv.hostPlatform.system} ${leanLibrary}/bin/hydra-lean ${./NamedPublicationGateway.lean} \
+      "$TMPDIR/named-queue-gateway"
     mkdir "$TMPDIR/named-realization"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 120s \
       ${pkgs.python3}/bin/python3 ${./NamedRealization.py} \

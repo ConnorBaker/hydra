@@ -13,7 +13,7 @@ import sys
 
 
 def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, nix_store, bash, system, directory,
-            native=False, *, competition=None, alternate=None, restart=False):
+            native=False, *, competition=None, alternate=None, restart=False, publication=None):
     common = runpy.run_path(helpers)
     stop, wait_for, request = common["stop"], common["wait_for"], common["request"]
     work = Path(directory).resolve(strict=True)
@@ -652,6 +652,74 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         check_result(request(web)["jobset"]["latest"], True)
         stop(plain)
 
+        if publication:
+            # Read only a provisioned historical occurrence. The worker and
+            # checkpoint are real. The peer supplies synthetic retention.
+            lean, peer = publication
+            ack = work / "ack"
+            sidecar, calls = work / "ack.publication", work / "ack.calls"
+            ((history, scope),) = rows(ledger, """SELECT lower(hex(l.identity)), lower(hex(w.identity))
+                FROM hydra_resource_reserved_lineage l JOIN hydra_resource_worker_scope w USING(singleton)""")
+            with socket.socket() as channel:
+                channel.bind(("127.0.0.1", 0))
+                port = channel.getsockname()[1]
+            receiver = subprocess.Popen([lean, "--run", peer, sqlite, registrations, ledger,
+                                         history, scope, ack, str(port)], env=env)
+            stack.callback(stop, receiver)
+
+            def listening():
+                assert receiver.poll() is None
+                with socket.create_connection(("127.0.0.1", port), timeout=0.2):
+                    return True
+
+            wait_for(listening, "named publication receiver")
+            epoch = launch["producer"]["historyEpoch"]
+            config["remote"]["namedPublication"] = {
+                "receiver": "receiver", "host": "127.0.0.1", "port": port, "maxBytes": 1048576, "deadlineMs": 2000,
+                "acknowledgements": [{"project": "demo", "jobset": "native", "invocation": "1",
+                                      "job": selection["name"], "output": "out", "path": str(ack)}],
+            }
+            enabled = start(gateway, config, web, "with-receiver")
+            del config["remote"]["namedPublication"]
+
+            def historical():
+                return exchange(web, f"runs/{epoch}/1", None, 200)["run"]["builds"]
+
+            worker_only = request(web)["jobset"]["latest"]
+            check_result(worker_only, True)
+            (row,) = worker_only["builds"]
+            exchange(web, f"runs/{int(epoch) + 1}/1", None, 404)
+            exchange(web, f"runs/{epoch}/2", None, 404)
+            assert not calls.exists()
+            enriched = row | {"message": None, "publication": {
+                "destination": "receiver", "retained": True, "message": None}}
+            actual = historical()
+            assert actual == [enriched], actual
+            assert calls.read_text() == "call\n"
+            saved_event = sidecar.read_bytes()
+            sidecar.unlink()
+            assert historical() == [row]
+            for field in ("epoch", "placement", "winner", "selection", "ordinal"):
+                event = json.loads(saved_event)
+                if field == "epoch":
+                    event["registration"]["producer"]["historyEpoch"] = str(int(epoch) + 1)
+                elif field == "placement":
+                    event["registration"]["evaluationPlacement"]["operation"] = "999"
+                elif field == "winner":
+                    event["winner"]["assignment"] = 1
+                elif field == "selection":
+                    event["request"]["selection"]["trigger"] = "another-token"
+                else:
+                    event["evidence"]["ordinal"] = "1"
+                sidecar.write_text(json.dumps(event, separators=(",", ":"), sort_keys=True))
+                assert historical() == [row], field
+            assert calls.read_text() == "call\n"
+            sidecar.write_bytes(saved_event)
+            assert historical() == [enriched] and calls.read_text() == "call\ncall\n"
+            stop(receiver)
+            assert historical() == [row]
+            stop(enabled)
+
         # The same successful assignment is still in the live worker cache.
         # A gateway without an eligible route cannot recover its local reply.
         routes = scheduled.pop("resultWorkers")
@@ -725,8 +793,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
 if __name__ == "__main__":
     native = Path(sys.argv[-1]) / "native"
     native.mkdir()
-    fixture(*sys.argv[1:-1], native, native=True)
+    fixture(*sys.argv[1:-3], native, native=True)
     recovery = Path(sys.argv[-1]) / "restart"
     recovery.mkdir()
-    fixture(*sys.argv[1:-1], recovery, restart=True)
-    fixture(*sys.argv[1:])
+    fixture(*sys.argv[1:-3], recovery, restart=True)
+    fixture(*sys.argv[1:-3], sys.argv[-1], publication=sys.argv[-3:-1])

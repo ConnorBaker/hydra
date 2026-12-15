@@ -44,8 +44,8 @@ def requestFor (store : String) (observed : Option RunObservation) (row : Select
            active := localWork.any BuildObservation.active, cached := localWork.bind BuildObservation.result }
 
 private theorem finished {deadline : Nat} {xs ys : Array Build} {s t : Token}
-    (done : (xs.map fun build (_ : Nat) => (pure build : BaseIO Build)).mapM
-      (fun finish => (liftM (finish deadline) : IO Build)) s = .ok ys t) : xs = ys := by
+    (done : (xs.map fun build => ({ finish := fun _ => pure build } : NamedPublication.Pending)).mapM
+      (fun finish => (liftM (finish.finish deadline) : IO Build)) s = .ok ys t) : xs = ys := by
   have pairs := mapped done
   rw [Array.toList_map, List.forall₂_map_left_iff] at pairs
   apply Array.toList_inj.mp
