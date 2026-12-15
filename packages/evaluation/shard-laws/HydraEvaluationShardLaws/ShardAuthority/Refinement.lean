@@ -4,6 +4,8 @@ public import HydraEvaluationShardSQLite.IetsRun
 public import HydraEvaluationLaws.Remote.PageHistory
 import all HydraEvaluation.IetsJournal.Reader
 import all Init.System.IO
+import Batteries.Lean.LawfulMonad
+import Init.Internal.Order.While
 import all HydraEvaluationApi.Journal
 import all HydraEvaluationShardSQLite.IetsRun
 import all HydraEvaluationShards.ShardAuthority.Materialize
@@ -124,30 +126,43 @@ public def CheckpointLoad (store : Store) (request : Request)
   ∃ start v,
     load store ⟨request, count, outcome⟩ positives u = .ok (some start) v ∧ start ≤ count
 
+private theorem bound_page {Event Outcome : Type}
+    {reader : Journal.Reader ByteArray Event Outcome} {attempt : Journal.Attempt}
+    {source : ByteArray} {start limit : Nat} {page : Journal.Page ByteArray Event Outcome}
+    {terminal : Journal.Terminal Outcome}
+    (checked : readBound reader attempt source start limit s = .ok (some page) t)
+    (closed : page.terminal = some terminal) :
+    reader.readPage attempt start limit s = .ok (.page page) t ∧
+    page.attempt = attempt ∧ page.source = source ∧ page.start = start ∧
+    page.reports.size ≤ limit ∧
+    (decide (start + page.reports.size ≤ terminal.reportCount) &&
+      (start == terminal.reportCount || !page.reports.isEmpty)) = true ∧
+    (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = true := by
+  unfold readBound at checked
+  obtain ⟨answer, u, read, valid⟩ := EST.bind_ok.mp checked
+  cases answer <;> try cases valid
+  rename_i observed
+  dsimp only at valid
+  split at valid <;> try cases valid
+  cases term : observed.terminal <;> rw [term] at valid <;> try cases valid
+  dsimp only at valid
+  split at valid <;> try cases valid
+  split at valid <;> cases valid
+  rename_i sealedAt header bound seq
+  cases term.symm.trans closed
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at header
+  exact ⟨read, attempt_eq header.1.1.1, header.1.1.2, header.1.2, header.2, bound, seq⟩
+
 private theorem probe {Event Outcome : Type} {reader : Journal.Reader ByteArray Event Outcome}
     {attempt : Journal.Attempt} {source : ByteArray} {page : Journal.Page ByteArray Event Outcome}
+    {terminal : Journal.Terminal Outcome} (closed : page.terminal = some terminal)
     (ok : readBound reader attempt source 0 1 s = .ok (some page) t) :
     reader.readPage attempt 0 1 s = .ok (.page page) t ∧
       page.attempt = attempt ∧ page.source = source ∧ page.start = 0 ∧
-      ∀ terminal ∈ page.terminal, (terminal.reportCount = 0 ∧ page.reports = #[]) ∨
-        (0 < terminal.reportCount ∧ ∃ row, page.reports = #[⟨0, row⟩]) := by
-  unfold readBound at ok
-  obtain ⟨answer, u, read, checked⟩ := EST.bind_ok.mp ok
-  cases answer <;> try cases checked
-  rename_i observed
-  dsimp only at checked
-  split at checked <;> try cases checked
-  cases term : observed.terminal <;> rw [term] at checked <;> try cases checked
-  dsimp only at checked
-  split at checked <;> try cases checked
-  split at checked <;> cases checked
-  rename_i marker header bound seq
-  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at header
-  refine ⟨read, attempt_eq header.1.1.1, header.1.1.2, header.1.2, ?_⟩
-  intro x h
-  rw [term] at h
-  cases h
-  have size := header.2
+      ((terminal.reportCount = 0 ∧ page.reports = #[]) ∨
+        (0 < terminal.reportCount ∧ ∃ row, page.reports = #[⟨0, row⟩])) := by
+  obtain ⟨read, child, input, zero, size, bound, seq⟩ := bound_page ok closed
+  refine ⟨read, child, input, zero, ?_⟩
   generalize eq : page.reports = arr at seq bound size
   rcases arr with ⟨_ | ⟨⟨ordinal, row⟩, _ | rest⟩⟩
   · simp at bound
@@ -155,6 +170,80 @@ private theorem probe {Event Outcome : Type} {reader : Journal.Reader ByteArray 
   · simp at bound seq
     exact .inr ⟨bound, row, by rw [seq]⟩
   · simp at size
+
+/-- A resumed page passed the installed row inspector, and the store's
+compare-and-advance call returned true for its projected positives. -/
+public def PageAdvance {Event Outcome : Type} (store : Store) (request : Request)
+    (count : Nat) (outcome : String) (inspect : Event → Option (Option (List String × String)))
+    (page : Journal.Page ByteArray Event Outcome) (u v : Token) : Prop :=
+  ∃ positives, checkedPositives request inspect page = some positives ∧
+    advance store ⟨request, count, outcome⟩ page.start (page.start + page.reports.size)
+      positives u = .ok true v
+
+/-- A finite suffix of actual page reads and acknowledged checkpoint
+advances, stopping at the terminal count. -/
+public inductive ReplayPages {Event Outcome : Type}
+    (store : Store) (request : Request) (reader : Journal.Reader ByteArray Event Outcome)
+    (attempt : Journal.Attempt) (source : ByteArray) (count : Nat) (outcome : String)
+    (marker : Outcome → Option String) (inspect : Event → Option (Option (List String × String)))
+    (limit : Nat) : Nat → Token → Token → Prop where
+  /-- At the terminal count there is no further page read or advance. -/
+  | done {s : Token} : ReplayPages store request reader attempt source count outcome marker inspect
+      limit count s s
+  /-- Read a nonempty contiguous page, reconcile its positives and continue at the next ordinal. -/
+  | page {start : Nat} {s u v t : Token} {page : Journal.Page ByteArray Event Outcome}
+      {terminal : Journal.Terminal Outcome}
+      (read : reader.readPage attempt start (min limit (count - start)) s = .ok (.page page) u)
+      (producer : page.attempt = attempt) (input : page.source = source) (offset : page.start = start)
+      (progress : 0 < page.reports.size) (bounded : page.reports.size ≤ min limit (count - start))
+      (ordinals : (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = true)
+      (closed : page.terminal = some terminal) (size : terminal.reportCount = count)
+      (same : marker terminal.outcome = some outcome)
+      (advanced : PageAdvance store request count outcome inspect page u v)
+      (tail : ReplayPages store request reader attempt source count outcome marker inspect
+        limit (start + page.reports.size) v t) :
+      ReplayPages store request reader attempt source count outcome marker inspect limit start s t
+
+/-- A resumed page with a misplaced report cannot contribute to a verified
+suffix, even when its payload and marker would pass inspection. -/
+public theorem ReplayPages.reject_misnumbered {Event Outcome : Type}
+    {store : Store} {request : Request} {reader : Journal.Reader ByteArray Event Outcome}
+    {attempt : Journal.Attempt} {source : ByteArray} {count limit start : Nat} {outcome : String}
+    {marker : Outcome → Option String} {inspect : Event → Option (Option (List String × String))}
+    {page : Journal.Page ByteArray Event Outcome} {u : Token}
+    (pending : start < count)
+    (read : reader.readPage attempt start (min limit (count - start)) s = .ok (.page page) u)
+    (wrong : (page.reports.zipIdx.all fun (row, i) => row.ordinal == start + i) = false) :
+    ¬ ReplayPages store request reader attempt source count outcome marker inspect limit start s t := by
+  intro pages
+  cases pages with
+  | done => exact (Nat.lt_irrefl _ pending)
+  | page actual _ _ _ _ _ ordinals =>
+    cases read.symm.trans actual
+    exact Bool.false_ne_true (wrong.symm.trans ordinals)
+
+/-- The probe lookup returned this particular cursor and state. -/
+public def CursorLoaded (store : Store) (request : Request) (count : Nat) (outcome : String)
+    (probe : Array SQLite.Report) (start : Nat) (s u : Token) : Prop :=
+  load store ⟨request, count, outcome⟩ probe s = .ok (some start) u
+
+/-- The final checkpoint query returned this witness. -/
+public def WitnessReturned (store : Store) (request : Request) (count : Nat) (outcome : String)
+    (witness : Verified) (v t : Token) : Prop :=
+  ReplayCheckpoint.completed store ⟨request, count, outcome⟩ v = .ok (.verified witness) t
+
+/-- Exact bounds and state transitions of one verified pass on a nonempty journal. -/
+@[expose] public def VerifiedSuffix {Event Outcome : Type} (store : Store) (request : Request)
+    (reader : Journal.Reader ByteArray Event Outcome) (attempt : Journal.Attempt) (source : ByteArray)
+    (count : Nat) (outcome : String) (marker : Outcome → Option String)
+    (inspect : Event → Option (Option (List String × String))) (limit budget : Nat)
+    (probe : Array SQLite.Report) (witness : Verified) (s t : Token) : Prop :=
+  ∃ start u v,
+    CursorLoaded store request count outcome probe start s u ∧
+    start ≤ count ∧ count ≤ start + budget ∧
+    ReplayPages store request reader attempt source count outcome marker inspect limit start u v ∧
+    WitnessReturned store request count outcome witness v t ∧
+    witness.request = request ∧ witness.count = count
 
 /-- Pausing and verification both require a fresh first-page check,
 including when a retained cursor has already reached the terminal count. -/
@@ -176,7 +265,10 @@ public theorem checkpoint_probe {Event Outcome : Type}
        (0 < terminal.reportCount ∧ ∃ row job, page.reports = #[⟨0, row⟩] ∧
          inspect row = some job ∧ positives = (job.map fun (name, fact) =>
            ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray)) ∧
-      CheckpointLoad store request positives terminal.reportCount outcome v := by
+      CheckpointLoad store request positives terminal.reportCount outcome v ∧
+      ∀ witness, result = .verified witness → 0 < terminal.reportCount →
+        VerifiedSuffix store request reader identity.producerAttempt source terminal.reportCount
+          outcome marker inspect pageLimit budget positives witness v t := by
   have reject {v : Token} (eq : (pure .unavailable : IO ReplayCheckpoint.Result) v = .ok result t) :
       False := available (EST.Out.ok.inj eq).1.symm
   unfold Store.verify at run
@@ -221,20 +313,85 @@ public theorem checkpoint_probe {Event Outcome : Type}
   dsimp only at rest
   split at rest
   case isFalse => exact (reject rest).elim
-  obtain ⟨observed, child, input, zero, shape⟩ := probe checked
+  rename_i le
+  obtain ⟨observed, child, input, zero, shape⟩ := probe closed checked
   refine ⟨identity, source, reader, page, terminal, outcome, _, u, v, rfl, src, lookup, observed,
-    child, input, zero, closed, marked, ?_, _, _, loaded, by assumption⟩
-  unfold checkedPositives at projected
-  rcases shape terminal closed with ⟨empty, rows⟩ | ⟨positive, row, rows⟩
-  · rw [rows] at projected
-    simp at projected
-    exact .inl ⟨empty, rows, projected⟩
-  · rw [rows] at projected
-    cases job : inspect row with
-    | none => simp [job] at projected
-    | some result =>
-      refine .inr ⟨positive, row, result, rows, job, ?_⟩
-      cases result <;> simp [job] at projected <;> subst_vars <;> rfl
+    child, input, zero, closed, marked, ?_, ⟨_, _, loaded, le⟩, ?_⟩
+  · unfold checkedPositives at projected
+    rcases shape with ⟨empty, rows⟩ | ⟨positive, row, rows⟩
+    · rw [rows] at projected
+      simp at projected
+      exact .inl ⟨empty, rows, projected⟩
+    · rw [rows] at projected
+      cases job : inspect row with
+      | none => simp [job] at projected
+      | some result =>
+        refine .inr ⟨positive, row, result, rows, job, ?_⟩
+        cases result <;> simp [job] at projected <;> subst_vars <;> rfl
+  intro witness verified nonempty
+  subst result
+  simp only [beq_iff_eq, Nat.ne_of_gt nonempty, ↓reduceIte] at rest
+  obtain ⟨acc, finish, loop, final⟩ := EST.bind_ok.mp rest
+  change Lean.Loop.forIn (m := IO) _ _ _ _ = _ at loop
+  generalize hstop : min terminal.reportCount (start + budget) = stop at loop
+  have hi : stop ≤ terminal.reportCount := hstop ▸ min_le_left _ _
+  have lo : start ≤ stop := by omega
+  refine ⟨start, w, finish, loaded, le, ?_⟩
+  suffices stop = terminal.reportCount ∧
+      ReplayPages store request reader identity.producerAttempt source terminal.reportCount
+        outcome marker inspect pageLimit start w finish ∧
+      ReplayCheckpoint.completed store ⟨request, terminal.reportCount, outcome⟩ finish = .ok (.verified witness) t by
+    obtain ⟨eq, pages, complete⟩ := this
+    refine ⟨by omega, pages, complete, ?_⟩
+    unfold ReplayCheckpoint.completed at complete
+    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp complete
+    split at done <;> try cases done
+    obtain ⟨_, _, _, returned⟩ := EST.bind_ok.mp done
+    cases returned
+    exact ⟨rfl, rfl⟩
+  clear hstop loaded le resume rest
+  induction fuel : stop - start using Nat.strong_induction_on generalizing start w with
+  | ind n ih =>
+    erw [Lean.Loop.forIn_eq_of_monadTail] at loop
+    obtain ⟨step, x, body, tail⟩ := EST.bind_ok.mp loop
+    dsimp only at body
+    split at body
+    case isFalse =>
+      cases body; cases tail
+      dsimp only at final
+      split at final <;> try cases final
+      subst start
+      exact ⟨by omega, .done, final⟩
+    rename_i more
+    obtain ⟨_ | next, z, observedPage, after⟩ := EST.bind_ok.mp body
+    · cases after; cases tail; cases final
+    dsimp only at after
+    cases term : next.terminal <;> rw [term] at after
+    · cases after; cases tail; cases final
+    rename_i last
+    dsimp only at after
+    split at after
+    case isFalse => cases after; cases tail; cases final
+    rename_i matchesTerminal
+    simp only [Bool.and_eq_true, beq_iff_eq] at matchesTerminal
+    cases jobs : checkedPositives request inspect next <;> rw [jobs] at after
+    · cases after; cases tail; cases final
+    dsimp only at after
+    obtain ⟨ok, y, advanced, moved⟩ := EST.bind_ok.mp after
+    cases ok
+    · cases moved; cases tail; cases final
+    cases moved
+    obtain ⟨readNext, producer, sourceEq, offset, size, bound, seq⟩ :=
+      bound_page observedPage term
+    have unfinished : start ≠ last.reportCount := by omega
+    simp [unfinished] at bound
+    have progress : 0 < next.reports.size := by simpa [Nat.pos_iff_ne_zero] using bound.2
+    obtain ⟨eq, pages, complete⟩ :=
+      ih (stop - (start + next.reports.size)) (by omega) _ _ tail (by omega) rfl
+    subst stop
+    refine ⟨rfl, .page readNext producer sourceEq offset progress size seq term
+      matchesTerminal.1 matchesTerminal.2 ?_ pages, complete⟩
+    exact ⟨_, jobs, by rw [offset]; exact advanced⟩
 
 open Remote.PageHistory IetsJournal
 
@@ -330,9 +487,15 @@ public theorem checkpoint_report
       inspect (.report report line) = some job ∧ marker observed.outcome = some outcome ∧
       CheckpointLoad store request (job.map fun (name, fact) =>
         ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
-        (rest.length + 1) outcome v := by
+        (rest.length + 1) outcome v ∧
+      ∀ witness, result = .verified witness →
+        VerifiedSuffix store request (ParallelEvaluation.readerFor c.input chunk origin raw)
+          identity.producerAttempt source (rest.length + 1) outcome marker inspect pageLimit budget
+          (job.map fun (name, fact) =>
+            ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
+          witness v t := by
   obtain ⟨_, _, key, input, reader, page, terminal, outcome, positives, u, v, parsed, src,
-    lookup, read, same, binding, zero, term, mark, shape, loaded⟩ := checkpoint_probe run available
+    lookup, read, same, binding, zero, term, mark, shape, loaded, suffix⟩ := checkpoint_probe run available
   split at lookup <;> cases lookup
   rename_i found
   have eq : key = identity := beq_iff_eq.mp found
@@ -344,8 +507,10 @@ public theorem checkpoint_report
   rcases shape with ⟨empty, _⟩ | ⟨_, row, job, one, inspected, rfl⟩
   · cases empty
   cases one
-  exact ⟨parsed, src.trans (congrArg some (binding.symm.trans sourceEq)),
-    report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded⟩
+  refine ⟨parsed, src.trans (congrArg some (binding.symm.trans sourceEq)),
+    report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded, ?_⟩
+  rw [← sourceEq, binding]
+  exact fun witness verified => suffix witness verified (Nat.succ_pos _)
 
 private theorem one_entry {α β : Type} (x : α) (b : β) (f : α → β → IO (ForInStep β)) :
     forIn #[x] b f = (do match ← f x b with | .done a | .yield a => pure a) := by
@@ -380,20 +545,21 @@ public theorem covered_checkpoint
     (decision : CoveredDecision c store manifest obs coverage s t) :
     let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment,
       .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    let marker := fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none
     obs.frontier.parent = c.parent ∧
     ∃ chunk identity origin calls u v report line observed witness child w,
+      let inspect := fun (row : ParallelEvaluation.Row) => do
+        let (r, _) ← row.report?
+        guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
+        return Materialize.positiveProjection r
       c.chunkFor entry.obligation = some chunk ∧
       JournalBinding.Identity.parse assignment.worker = .ok identity ∧
       identity.source = some source ∧ c.connect identity s = .ok (some calls) u ∧
       Materialize.workerIdentity origin = assignment.worker ∧
       store.verify request (fun key => pure (if key == identity then
         some (ParallelEvaluation.readerFor c.input chunk origin calls.reader) else none))
-        (fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
-          some "completed" else none)
-        (fun row => do
-          let (r, _) ← row.report?
-          guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
-          return Materialize.positiveProjection r)
+        marker inspect
         (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports u =
           .ok (.verified witness) w ∧
       calls.reader.readPage identity.producerAttempt 0 1 u = .ok (.page
@@ -405,6 +571,11 @@ public theorem covered_checkpoint
       CheckpointLoad store request ((Materialize.positiveProjection report).map fun (name, fact) =>
         ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray
         (rest.length + 1) "completed" v ∧
+      VerifiedSuffix store request (ParallelEvaluation.readerFor c.input chunk origin calls.reader)
+        identity.producerAttempt source (rest.length + 1) "completed" marker inspect
+        (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports
+        ((Materialize.positiveProjection report).map fun (name, fact) =>
+          ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v w ∧
       obs.checkpointReplay witness = some child ∧ coverage.children = #[child] ∧
       c.certify obs w = .ok (some coverage.evidence) t := by
   obtain ⟨ordinary, _, callback⟩ := decision
@@ -444,7 +615,7 @@ public theorem covered_checkpoint
     obtain ⟨chunk, parsed, worker, _⟩ := route_fields routeEq
     obtain ⟨protectedAt, provider⟩ := authority _ _ _ parsed connect
     obtain ⟨_, src, report, line, observed, job, outcome, v, first, decoded, marker,
-      inspected, accepted, loaded⟩ :=
+      inspected, accepted, loaded, suffix⟩ :=
       checkpoint_report (c := c) ordinary protectedAt provider verify (by intro h; cases h)
     simp [ParallelEvaluation.Row.report?, guard] at inspected
     simp at accepted parent
@@ -453,7 +624,7 @@ public theorem covered_checkpoint
     rename_i allowed
     exact ⟨parent.1, route.chunk, route.identity, route.origin, calls, u, v, report, line,
       observed, witness, _, w, chunk, parsed, src, connect, worker, verify, first, decoded,
-      marker, allowed.1, allowed.2, completed, loaded, check, rfl, certify⟩
+      marker, allowed.1, allowed.2, completed, loaded, suffix witness rfl, check, rfl, certify⟩
 end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
