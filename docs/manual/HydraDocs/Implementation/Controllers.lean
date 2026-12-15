@@ -88,6 +88,7 @@ import HydraWebLaws.Jobsets.NativeRegistration
 import HydraWebLaws.Jobsets.NotificationSource
 import HydraWebLaws.Jobsets.NotificationDelivery
 import HydraWebLaws.Jobsets.NotificationService
+import HydraWebLaws.Jobsets.NotificationWriter
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.Publication
@@ -1106,6 +1107,16 @@ If joint opportunities recur, every pending cut eventually reaches permanent set
 One checked example records the receipt and reopens to an empty sweep. Another reopens both journals forever. When the inbox verifies a replay, the sender write fails. When the sender would record the receipt, the inbox call fails first. Both opportunities recur separately and every sweep leaves the same row pending.
 
 The {ref "check-notification-providers"}[journal fixture] checks a finite alternation and an interleaved replacement with all four SQLite and PostgreSQL sender and inbox pairings. A competing exact write yields a replay. A competing first receipt for a different occurrence yields a conflict and still removes the key from pending work. An empty sweep alone cannot establish settlement.
+:::
+
+:::theorem "build-decision-writers" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-service, build-decision-acknowledgement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.exact_receipt, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.sweep, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.Step, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.Canonical, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.empty, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.preserved, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.recurring, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.wrong_first")
+A scan can record a binding. Delivery through the gateway can acknowledge it after the guarded receiver verifies the receipt. Every positive verification requires the entire occurrence, including the destination and payload. Forcing each sender acknowledgement to use that occurrence as its receipt leaves the gateway sweep unchanged as an IO action, including error results. An error alone does not tell us whether the sender committed.
+
+Consider a history of publications and submissions with a successful verification witness. These steps describe possible sender changes. They do not reconstruct a callback trace. For a fixed occurrence, start with an empty sender or one where any stored receipt for its binding already matches it. Every finite interleaving preserves that property.
+
+Starting at a pending observation suffices for the {bpref "build-decision-service"}[service law]. Require successive inventories to follow such steps within one protected history. The receipt condition follows for this occurrence even if other keys have bad receipts. We still require complete inventories, agreement between sender replies and writes, and recurring opportunities. Deployment must preserve the history across replacement and restrict all writers to those operations.
+
+The generic journal accepts caller-supplied evidence. If another writer stores a different receipt first, all subsequent journal updates retain it. Exact retries conflict and the occurrence remains absent from pending work. The {ref "check-notification-providers"}[journal fixture] exercises this excluded writer with both providers.
 :::
 
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
