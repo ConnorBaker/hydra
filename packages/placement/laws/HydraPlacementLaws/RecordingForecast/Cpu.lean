@@ -176,4 +176,86 @@ public theorem same_rates_different_usage :
     observe none = (none, none, none) := by
   decide
 
+open Hydra.Usage.PhaseSampler
+
+-- A finite chain admits a common bound even when the counter starts above zero.
+private theorem chain_bound {first last : Reading} {tail : List Reading} {points : List Point}
+    (chain : Chain first tail points last) (known : (first :: tail).IsChain Advances) :
+    ∃ rate, ∀ p ∈ points, Bounds p rate := by
+  induction chain with
+  | nil => exact ⟨0, by simp⟩
+  | @cons a b _ _ p _ step _ ih =>
+    obtain ⟨⟨start, used, ha, hb⟩, rest⟩ := List.isChain_cons_cons.mp known
+    obtain ⟨rate, bound⟩ := ih rest
+    refine ⟨max (used * 1000) rate, fun q mem => ?_⟩
+    rcases List.mem_cons.mp mem with rfl | later
+    · apply (bounds_interval_iff step _).mpr
+      have lt := (checked step).2.1
+      exact ⟨start, used, ha, hb,
+        (le_max_left ..).trans (Nat.le_mul_of_pos_right _ (by omega))⟩
+    · obtain ⟨pos, n, val, le⟩ := bound q later
+      exact ⟨pos, n, val, le.trans (Nat.mul_le_mul_right _ (le_max_right ..))⟩
+
+private theorem overlap_at {points : List Point} {left start width : Nat}
+    (w : 0 < width) (before : left ≤ start)
+    (inside : start < left + (points.map Point.runningUsec).sum) :
+    ∃ p, Overlaps points left start width p := by
+  induction points generalizing left with
+  | nil => simp at inside; omega
+  | cons p ps ih =>
+    simp only [List.map_cons, List.sum_cons] at inside
+    by_cases hit : start < left + p.runningUsec
+    · exact ⟨p, (overlaps_cons ..).mpr (.inl ⟨rfl, by omega, hit⟩)⟩
+    obtain ⟨q, later⟩ := ih (left := left + p.runningUsec) (by omega) (by omega)
+    exact ⟨q, (overlaps_cons ..).mpr (.inr later)⟩
+
+/-- On a grid tiling the sampled elapsed span, every local CPU cell has a
+rate exactly for compatible, aligned measurements with known nondecreasing
+counters throughout. Held readings and common support are separate checks. -/
+public theorem Offer.cpu_series_iff {offer : Offer} {recording : Recording}
+    {history : Array Recording} {cut : Nat}
+    (chosen : offer.selection.select history cut = .ok recording)
+    {first last : Reading} {tail : List Reading}
+    (chain : Chain first tail recording.profile.points.toList last)
+    (grid : Grid) (acquired : Nat) (series : Series)
+    (target : series.worker = offer.selection.worker) (metric : series.metric = .cpuMilli)
+    (slots : 0 < series.held.size) (width : 0 < grid.slotUsec)
+    (span : first.clockUsec + series.held.size * grid.slotUsec = last.clockUsec) :
+    (∃ rate : Nat → Nat, ∀ i < series.held.size,
+      (offer.recordedCharges grid recording acquired series)[i]? = some (.ok (rate i))) ↔
+    ComparableCpu grid series recording ∧ offer.offsetUsec + recording.offsetUsec = 0 ∧
+      (first :: tail).IsChain Advances := by
+  have duration := Nat.add_left_cancel (chain.elapsed.trans span.symm)
+  constructor
+  · rintro ⟨rate, cells⟩
+    obtain ⟨comp, est⟩ :=
+      (offer.recorded_cpu_iff grid recording acquired series 0 _ target metric slots).mp (cells 0 slots)
+    have aligned := (cpu_estimate_iff ..).mp est |>.2.1
+    rw [Nat.zero_mul, Nat.le_zero] at aligned
+    obtain ⟨scope, used, _, measured, _⟩ :=
+      Offer.cpu_bound chosen grid acquired series target metric aligned duration slots rate cells
+    obtain ⟨_, _, _, _, _, _, _, _, known, _⟩ :=
+      (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain used).mp measured
+    exact ⟨comp, aligned, known⟩
+  · rintro ⟨comp, aligned, known⟩
+    obtain ⟨upper, bound⟩ := chain_bound chain known
+    classical
+    have existsRate (i : Nat) : (rates recording.profile.points 0 (i * grid.slotUsec)
+        grid.slotUsec).Nonempty := by
+      refine ⟨upper, fun p hit => bound p ?_⟩
+      obtain ⟨before, after, eq, _⟩ := hit
+      rw [eq]
+      simp
+    refine ⟨fun i => Nat.find (existsRate i), fun i hi => ?_⟩
+    apply (offer.recorded_cpu_iff grid recording acquired series i _ target metric hi).mpr
+    refine ⟨comp, ?_⟩
+    rw [aligned, cpu_estimate_iff]
+    have fits : i * grid.slotUsec + grid.slotUsec ≤
+        0 + (recording.profile.points.toList.map Point.runningUsec).sum := by
+      rw [duration, Nat.zero_add, ← Nat.succ_mul]
+      exact Nat.mul_le_mul_right _ hi
+    exact ⟨width, Nat.zero_le _, fun p hp => (bound p (Array.mem_toList_iff.mpr hp)).1,
+      fits, overlap_at width (Nat.zero_le _) (by omega),
+      Nat.find_spec (existsRate i), fun _ => Nat.find_min' (existsRate i)⟩
+
 end Hydra.Scheduler.RecordingForecast

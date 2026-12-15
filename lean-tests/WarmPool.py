@@ -358,6 +358,8 @@ def list_pods(directory, resource, flags, mode, trace, previous):
         labels[ACTIVATION] = f"active-{generation - 3}"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
     uid = f"pod-{identity}"
+    if mode == "defer":
+        uid = "prior-ready"
     if mode == "inspect" and name == "builder-a" and (trace.parent / "replacement").exists():
         uid = "replacement"
     if name == "builder-a" and mode.startswith("replace-"):
@@ -588,6 +590,56 @@ def single(directory, scheduler, charged, mode, calls, expected=None, instance=N
         check_inventory(conn, charged)
 
 
+def delayed_reopen(directory, scheduler, successor):
+    # Withhold the real SQLite batch after the final Ready observation.
+    config = directory / "config.json"
+    data = json.loads(config.read_text())
+    proxy = directory / "defer-sqlite"
+    held = directory / "reopen.json"
+    proxy.write_text(f"""#!{sys.executable}
+import json, os, sys
+args = [{data["sqlite"]!r}, *sys.argv[1:]]
+if "UPDATE hydra_resource_worker_gate SET instance = X'" in args[-1]:
+    with open({str(held)!r}, "x") as output:
+        json.dump(args, output)
+    sys.exit(3)
+os.execv(args[0], args)
+""")
+    proxy.chmod(0o700)
+    config.write_text(json.dumps(data | {"sqlite": str(proxy)}))
+    single(directory, scheduler, True, "defer", "GSPGS")
+    config.write_text(json.dumps(data))
+    command = json.loads(held.read_text())
+    ledger = data["ledger"]
+
+    def epoch(conn):
+        owners = dict(conn.execute("SELECT claimant, epoch FROM hydra_resource_worker_scaler"))
+        assert owners == {"": owners["19"], "19": owners["19"]}
+        return owners["19"]
+
+    def instance(conn):
+        return conn.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='19'").fetchone()[0]
+
+    # Only the database path differs in this positive control.
+    control = directory / "control.sqlite"
+    with closing(sqlite3.connect(ledger)) as db, closing(sqlite3.connect(control)) as copy:
+        old = epoch(db)
+        db.backup(copy)
+        probe = command.copy()
+        probe[probe.index(ledger)] = str(control)
+        assert subprocess.check_output(probe, timeout=10).strip() == b"1"
+        assert instance(copy) == b"prior-ready" and instance(db) is None
+
+    single(directory, scheduler, True, "ready", "GSPGS", "activated", successor)
+    with closing(sqlite3.connect(ledger)) as db:
+        assert epoch(db) == old + 1
+        version = db.execute("PRAGMA data_version").fetchone()
+        assert subprocess.check_output(command, timeout=10).strip() == b"0"
+        assert db.execute("PRAGMA data_version").fetchone() == version
+        assert epoch(db) == old + 1 and instance(db) == successor
+        check_inventory(db, True)
+
+
 def fixture(directory, lean, source, sqlite, scheduler, charged, lanes=False):
     db = directory / "ledger.sqlite"
     pin = json.loads(subprocess.check_output(
@@ -651,7 +703,10 @@ def fixture(directory, lean, source, sqlite, scheduler, charged, lanes=False):
                      "Failed", "Succeeded", "Pending", "Unknown", "missing-phase"):
             turn(mode, "GSPGS")
     initial = b"pod-builder-a-active-1" if charged else b"pod-builder-a-initial"
-    turn("ready", "GSPGS", "activated", initial)
+    if charged:
+        delayed_reopen(directory, scheduler, initial)
+    else:
+        turn("ready", "GSPGS", "activated", initial)
     turn("repeat", "GS", "running", initial)
     # Loss of readiness alone does not revoke the existing permission.
     # The new lifetime is taken only from the observation after the write.

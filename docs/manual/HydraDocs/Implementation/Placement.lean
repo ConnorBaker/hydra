@@ -825,6 +825,12 @@ Two ten-microsecond slots can both estimate 1000 milli-threads for either 10 or 
 The series length comes from the held array, irrespective of its readings. Filtering can remove slots. Reusing one recording across offers gives no additional measured usage.
 :::
 
+:::theorem "recorded-cpu-series" (parent := "forecast-implementation") (uses := "recorded-cpu-bound, consecutive-phase-accounting") (lean := "Hydra.Scheduler.RecordingForecast.Offer.cpu_series_iff")
+Fix a selected recording whose points come from consecutive sampler readings. On the proposed worker, let a nonempty CPU series of positive slot width cover exactly the elapsed duration from first to last reading. Before common filtering, every slot has a rate iff the declared clocks and population domains agree, both offsets are zero and every adjacent pair has known, nondecreasing CPU counters.
+
+An unchanged counter supplies a measured zero for that interval. A slot that also overlaps a burst can have a positive rate. A missing or decreasing middle reading rules out a complete series even when the final counter exceeds the initial one. The series length comes from the held array. Its readings, competing work and shared loads require separate checks.
+:::
+
 :::theorem "duration-and-cpu-totals" (parent := "forecast-implementation") (uses := "recorded-cpu-slots") (lean := "Hydra.Scheduler.RecordingForecast.totals_hide_phase")
 Fix valid scoped attribution, metadata and samples at 0, 10 and 20 μs. Ten CPU microseconds can fall entirely before or after the middle reading.
 
@@ -847,7 +853,7 @@ Each known slot uses two readings with the same incarnation identifier and incre
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. To apply the {bpref "recorded-cpu-bound"}[CPU bound] to retained slots, check that the grid tiles the recorded span exactly and that all the required rates survive projection. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
