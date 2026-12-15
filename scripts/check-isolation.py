@@ -503,6 +503,16 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-registry", "hydra-lib-registry-colocated", *registry_storage,
             "hydra-lib-registry-realization-api", *sql,
         ),
+        "HydraRegistryStorageLaws.RealizationInventory.Projection": (
+            "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
+            "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
+        ),
+        "HydraRegistryStorageLaws.RealizationInventory.Postgres": (
+            "hydra-lib-registry-laws", "hydra-lib-registry-sqlite", "hydra-lib-sql-sqlite",
+        ),
+        "HydraRegistryStorageLaws.RealizationInventory.SQLite": (
+            "hydra-lib-registry-laws", "hydra-lib-registry-postgres", "hydra-lib-sql-postgres",
+        ),
         "hydra-lib-registry-storage": (
             *registry_peers, "hydra-lib-registry-sqlite", "hydra-lib-registry-postgres",
             "hydra-lib-sql-postgres", "hydra-lib-sql-sqlite",
