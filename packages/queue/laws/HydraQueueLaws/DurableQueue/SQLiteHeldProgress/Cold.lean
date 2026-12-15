@@ -261,5 +261,70 @@ public theorem Stable.first (k : Nat) (s : c.Stable (k / c.size)) (hk : k < c.ro
     rw [Nat.succ_mul] at bound
     omega
 
+local notation "Handle" => Task (Except IO.Error Unit)
+local notation "Start" => RecordedGrant → IO Unit
+local notation "WaitFor" => Array (RecordedGrant × Handle) → (IO Unit → IO Unit) → IO Unit
+
+private theorem schedule {start : Start} (rows : Array RecordedGrant) (i : Nat)
+    (acc : Array Handle) (s : Token) :
+    ∃ tasks t, Array.mapM.map (m := IO)
+      (fun row => IO.asTask (prio := .dedicated) (start row)) rows i acc s = .ok tasks t ∧
+      tasks.size = acc.size + (rows.size - i) := by
+  rw [Array.mapM.map]
+  split
+  · rename_i lt
+    let spawned := IO.asTask (prio := .dedicated) (start rows[i]) s
+    obtain ⟨tasks, t, got, size⟩ := schedule (start := start) rows (i+1)
+      (acc.push spawned.val) spawned.state
+    refine ⟨tasks, t, EST.bind_ok.mpr ⟨spawned.val, spawned.state, rfl, got⟩, ?_⟩
+    rw [size, Array.size_push]
+    omega
+  · exact ⟨acc, s, rfl, by omega⟩
+termination_by rows.size - i
+
+/-- The named realization visitor up to the wait loop. The continuation
+receives the paired rows and handles, then controls verification and the
+cursor comparison. An issued task need not have succeeded or even run. -/
+@[expose] public def submit (start : Start) (waitFor : WaitFor)
+    (rows : Array RecordedGrant) (done : IO Unit → IO Unit) : IO Unit := do
+  let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) (start row)
+  waitFor (rows.zip tasks) done
+
+/-- Across the first scan through the last nonempty page, the wait loops
+receive exactly the original roster in order, independently of task outcomes. -/
+public theorem Stable.scheduled (s : c.Stable n) (last : n * c.size < c.roster.length)
+    (complete : c.roster.length ≤ (n+1) * c.size) (start : Nat → Start) :
+    ∃ tasks : Nat → Array Handle,
+      (∀ i ≤ n, let w := c.window i
+        ∃ t, ((w.rows.mapM fun row => IO.asTask (prio := .dedicated) (start i row)) :
+          IO (Array Handle)) w.visitAt = .ok (tasks i) t ∧
+          ∀ waitFor : WaitFor, WindowCursor.withPage c.observe c.read (submit (start i) waitFor)
+            w.before = waitFor (w.rows.zip (tasks i)) (finish w) t) ∧
+      (List.range (n+1)).flatMap (fun i =>
+        ((c.window i).rows.zip (tasks i)).toList.map Prod.fst) = c.roster := by
+  have scheduled (i : Nat) := schedule (start := start i) (c.window i).rows 0
+    (Array.emptyWithCapacity (c.window i).rows.size) (c.window i).visitAt
+  choose tasks times got size using scheduled
+  refine ⟨tasks, ?_, ?_⟩
+  · intro i hi
+    refine ⟨times i, got i, fun waitFor => ?_⟩
+    rw [s.offered last i hi, ← (s.pages last i hi).1]
+    unfold submit
+    apply EST.bind_of_ok
+    exact got i
+  · suffices ∀ k ≤ n+1, (List.range k).flatMap (fun i =>
+        ((c.window i).rows.zip (tasks i)).toList.map Prod.fst) = c.roster.take (k*c.size) by
+      rw [this _ le_rfl, List.take_of_length_le complete]
+    intro k
+    induction k with
+    | zero => simp
+    | succ k ih =>
+      intro hk
+      have bound : (c.window k).rows.toList.length ≤ (tasks k).toList.length := by
+        simp [size k]
+      rw [List.range_succ, List.flatMap_append, ih (by omega), List.flatMap_singleton,
+        Array.toList_zip, List.map_fst_zip bound, (s.pages last k (by omega)).1,
+        Nat.succ_mul, List.take_add, page, List.toList_toArray]
+
 end Cold
 end Hydra.Completion.ResourceReservedSQLite

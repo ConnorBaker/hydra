@@ -395,6 +395,12 @@ For consecutive winning calls, keep the same ledger, claimant roster and range. 
 The bound counts offers to a visitor. It gives no time bound, eligibility, worker contact or new grant.
 :::
 
+:::theorem "sqlite-held-submission" (parent := "queue-admission-implementation") (uses := "sqlite-held-first-page, headless-named-realization-consumer") (lean := "Hydra.Completion.ResourceReservedSQLite.Cold.submit, Hydra.Completion.ResourceReservedSQLite.Cold.Stable.scheduled")
+Under the {bpref "sqlite-held-first-page"}[first scan assumptions], take all pages through the last nonempty page of a nonempty roster. The named realization visitor submits a dedicated task for every row before waiting on that page. Read the row from each pair of row and task handle passed to the wait loop. Concatenating these lists in page order gives the original roster exactly, even if every task fails.
+
+A fixed eligibility filter therefore selects the same rows in the same order. Live dispatch and hold checks can change. The proof assumes successful observations and reads on each call, with exact marker readback between pages. It leaves the wait loop and cursor comparison to the caller and proves neither worker contact nor admission of fresh requests.
+:::
+
 :::theorem "sqlite-held-service" (parent := "queue-admission-implementation") (uses := "held-grant-progress, headless-named-realization-consumer, watched-dispatch-decision, recoverable-completion-store") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan, Hydra.Completion.ResourceReservedSQLite.Scan.delay, Hydra.Completion.ResourceReservedSQLite.Scan.Wins, Hydra.Completion.ResourceReservedSQLite.Scan.Authentic, Hydra.Completion.ResourceReservedSQLite.Scan.Read, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.exact_row, Hydra.Completion.ResourceReservedSQLite.RecordedGrant.selection, Hydra.Completion.ResourceReservedSQLite.Scan.pages, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.contact, Hydra.Completion.ResourceReservedSQLite.Scan.continuing, Hydra.Completion.ResourceReservedSQLite.changed_expectation")
 Start with a recorded grant. Require every returned row to agree with its receipt along one ordered completion history. Within the SQLite revisit bound, a successful pinned read then returns the exact original request and assignment. Changing only the expected prior assignment preserves the tuple and every field of the pending dispatch but makes replay conflict.
 
