@@ -171,6 +171,7 @@ sub _gatewayCompare {
     }
     my $comparison = compare_runs(@details);
     $c->stash->{gatewayComparison} = $comparison;
+    $c->stash->{gatewayComparedRuns} = {base => $details[0]{run}, target => $details[1]{run}};
     $c->stash->{gatewaySelectionToken} = \&_selectionToken;
     $c->stash->{template} = 'jobset-gateway-compare.tt';
     return $self->status_ok($c, entity => $comparison);

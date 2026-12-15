@@ -1,0 +1,6 @@
+[% IF observation.message.length %]
+  <dt>Run diagnostic</dt><dd><pre>[% HTML.escape(observation.message) %]</pre></dd>
+[% END %]
+[% IF observation.evaluation.message.length %]
+  <dt>Evaluator diagnostic</dt><dd><pre>[% HTML.escape(observation.evaluation.message) %]</pre></dd>
+[% END %]
