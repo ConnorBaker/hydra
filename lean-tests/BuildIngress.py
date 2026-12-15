@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 from runpy import run_path
+import subprocess
 import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
@@ -125,6 +126,36 @@ def exercise(headless, tools, executable, stack):
         assert client.Observe(sibling_query, timeout=10) == wire.ObserveReply(query=sibling_query, absent=wire.Marker())
         assert registrations() == saved
         assert job.held() == 0
+
+    # Exercise the direct issuer's SQLite registration read only. This foreground
+    # worker has no managed transcript. Stop at an intentionally wrong assignment
+    # before the command can open an execution boundary or a retention registry.
+    queue = json.loads(job.queue.read_text())
+    ledger = dict(backend="named-sqlite", durableLaunches=True, database=queue["ledger"],
+                  pool=queue["pool"], resourceLimits=queue["resourceLimits"],
+                  claimant="19", executable=tools.sqlite)
+    boundary = Path.cwd() / "unused-boundary"
+    registry = Path.cwd() / "unused-retention"
+    order = Path.cwd() / "order.json"
+    worker = headless.config("issuer", ledger=ledger, nix=tools.nix, nixStore=tools.nixStore,
+                             managedNix=dict(directory=str(boundary)))
+    issue = dict(**scope, token=identity.token, request=str(key.request), generation=str(key.generation),
+                 operation=receipt["operation"], assignment=str(int(receipt["assignment"]) + 1),
+                 build=targets[0]["build"], source="unused", receiver="release", directory="/dest")
+    original = headless.config("unused-receipt")
+    for allowed, inputs, reason in (
+        ([], issue, "direct build is no longer approved"),
+        (targets, issue | dict(build=targets[1]["build"]), "direct registration or approved target changed"),
+        (revised, issue, "direct registration or approved target changed"),
+        (targets, issue, "direct delivery grant differs from observed submission"),
+    ):
+        config = headless.config("issuer-ingress", **scope, queue=queue, targets=allowed)
+        command = [tools.worker, "--issue-direct", worker, registry, config,
+                   headless.config("issue", **inputs), original, order]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=30)
+        assert result.returncode != 0 and reason in result.stderr, result
+        assert not any(path.exists() for path in (order, order.with_suffix(".json.direct"), boundary, registry))
+        assert registrations() == saved
 
     # The same authorized build under a fresh token has its own binding.
     with start(targets) as client:

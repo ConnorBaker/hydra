@@ -19,6 +19,7 @@ import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
+import HydraDelivery.NamedDelivery.SQLite.Direct
 import HydraDelivery.NamedDelivery.SQLite.Registration
 import HydraDelivery.NamedDelivery.SQLite.Worker
 import HydraDelivery.Store.NamedReceipt.Receiver
@@ -123,6 +124,7 @@ private def usage (program : String) : String := s!"usage: {program} CONFIG [HOS
   s!"       {program} --check-route FILE\n" ++
   s!"       {program} --serve-named-authority CONFIG HOST:PORT\n" ++
   s!"       {program} --init-managed-nix DIRECTORY\n" ++
+  s!"       {program} --issue-direct CONFIG REGISTRY INGRESS.json ISSUE.json RECEIPT.json ORDER.json\n" ++
   s!"       {program} --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
   s!"       {program} --resume-named CONFIG REGISTRY ORDER.json\n" ++
   s!"       {program} --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
@@ -517,6 +519,7 @@ private structure RetentionRequest where
 
 private inductive RetentionAction where
   | retain (reference : Option String)
+  | direct (ingress request receipt : System.FilePath)
   | issue (inputs : Option (System.FilePath × System.FilePath))
 
 private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore : System.FilePath)
@@ -567,6 +570,18 @@ private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore 
     let retained ← Controller.NamedRetention.retain authority boundary registry grant.call
       (reference.map String.toUTF8) handover
     IO.println (← IO.ofExcept (Store.NamedReceipt.encode retained)).compress
+  | .direct ingress request receipt =>
+    let config ← IO.ofExcept (Json.parse (← IO.FS.readFile ingress))
+    let selected : Controller.NamedDelivery.Direct.Request ←
+      Controller.NamedDelivery.Command.readExact request
+    let original ← IO.ofExcept (Json.parse (← IO.FS.readFile receipt))
+    Controller.NamedDelivery.Direct.run file selected original {
+      registration := Controller.NamedDelivery.SQLite.Direct.registration sqlite database config
+      worker := fun r => do
+        let id ← pinned r.history r.scope
+        let (authority, boundary, registry) ← openSource id
+        Controller.NamedDelivery.SQLite.Worker.read sqlite database claimant authority boundary registry
+          ⟨r.request, r.generation⟩ r.source }
   | .issue inputs =>
     let supplied ← inputs.mapM fun (request, receipt) => do
       let selection : Controller.NamedDelivery.Issuance.Request ←
@@ -813,6 +828,9 @@ private def runCommand (usage : String) : List String → IO UInt32
     | .retryPendingRoute =>
       IO.eprintln "managed Nix launch route is still pending after the observation budget"
       return Agent.NixExecutionBoundary.retryRouteExitStatus
+  | ["--issue-direct", file, directory, ingress, request, receipt, destination] =>
+    runWorker file (.retained directory destination (.direct ingress request receipt)) *> pure 0
+  | "--issue-direct" :: _ => throw (IO.userError usage)
   | ["--issue-named", file, directory, request, receipt, destination] =>
     runWorker file (.retained directory destination (.issue (some (request, receipt)))) *> pure 0
   | ["--resume-named", file, directory, destination] =>

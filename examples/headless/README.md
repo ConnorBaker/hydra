@@ -106,5 +106,48 @@ The foreground example above does not provision this worker or a receiver.
    matching closure at that read. Refusal or a lost reply leaves historical
    success intact. Observation never invokes the publisher.
 
+#### Issue an order on the original worker
+
+Use the managed `named-sqlite` worker with local access to the ingress
+registration database and the same absolute ledger path. Keep the original
+build and placements approved in the operator's `ingress.json`. A changed
+placement or removed approval blocks issuance, including retry. Protect
+these files and the worker, registration and receiver histories together.
+
+After success, follow the [worker retention instructions](../../docs/manual/HydraDocs/Deployment/Workers.lean#L331)
+to save `grant.json`, `retained.json` and the independently pinned source
+reference in `worker.reference`. The grant has six strings, `history`,
+`scope`, `request`, `generation`, `operation` and `assignment`. Save the
+original authority, token and full approved target's `build` object as
+`submission.json`. Use the ingress configuration format with a lowercase
+hex digest and a known `expectedPath`. Set the receiving authority and
+directory from trusted operator policy.
+
+```sh
+set -euC
+umask 077
+d=/var/lib/hydra/send-1
+jq -e --slurpfile submission "$d/submission.json" --rawfile source "$d/worker.reference" '
+  . + ($submission[0] | {authority, token, build}) + {
+    source: ($source | rtrimstr("\n")), receiver: "release", directory: "/var/lib/hydra/received"
+  }' "$d/grant.json" > "$d/issue.json"
+```
+
+Reserve a fresh absolute order path and its `.direct`, `.direct.new`,
+`.issuance`, `.issuance.new`, `.new` and `.lock` companions. Repeat this
+command with the same files after a cut. It rechecks the original winner
+and live worker retention before restoring a missing export.
+
+```sh
+d=/var/lib/hydra/send-1
+nix run .#hydra-realization-worker -- --issue-direct ./worker.json /var/lib/hydra/retention \
+  ./ingress.json "$d/issue.json" "$d/retained.json" "$d/order.json"
+```
+
+Keep `order.json.direct` on the worker. Provision the exported order
+independently on both hosts and follow [receiver startup and delivery](../../docs/manual/HydraDocs/Deployment/Workers.lean#L501)
+for `--deliver-named` and `--check-named-delivery`. Issuance alone does
+not publish the artifact.
+
 The [submission](proposal/submit.json) and [observation](proposal/observed.json)
 show a proposed combined gRPC exchange.

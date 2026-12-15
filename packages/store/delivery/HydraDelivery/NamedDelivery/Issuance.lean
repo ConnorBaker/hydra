@@ -113,6 +113,8 @@ public def run (destination : System.FilePath) (supplied : Option (Request × Js
     throw (IO.userError "expected an absolute named delivery order path")
   let binding := System.FilePath.mk (destination.toString ++ ".issuance")
   Command.withLock destination do
+    if ← Command.regular (destination.toString ++ ".direct") then
+      throw (IO.userError "order path belongs to a direct submission")
     let exported ← Command.regular destination
     let saved ← if ← Command.regular binding then do
         let record : Stored ← Command.readExact binding

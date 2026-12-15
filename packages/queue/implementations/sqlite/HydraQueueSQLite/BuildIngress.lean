@@ -173,4 +173,38 @@ public def openService (json : Json) : IO (Scope × Service) := do
   let db : Backend := ⟨sqlite, queue, source, limits, scope⟩
   return (scope, ⟨submit db targets, observe db⟩)
 
+/-- Read-only check for an operator issuing a direct delivery. Require the
+saved submission and its complete frozen target to remain approved. The
+worker supplies its own executable and ledger path. No registration is opened
+for writing, even on a miss. Keep the histories protected across both reads. -/
+public def approved (sqlite ledger : System.FilePath) (config : Json) (id : Identity)
+    (expected : Key) (saved : Json) :
+    IO (CheckedExpectation × Array (UInt64 × UInt64 × String) × Json) := do
+  let queue : DurableQueue.Config ← IO.ofExcept (config.getObjValAs? _ "queue")
+  let some limits := queue.resourceLimits | throw invalid
+  unless queue.ledger == ledger && (← IO.ofExcept config.getObj?).size == 5 &&
+      (← IO.ofExcept (config.getObjValAs? String "authority")) == id.authority &&
+      (← IO.ofExcept (config.getObjValAs? String "history")) == id.history &&
+      (← IO.ofExcept (config.getObjValAs? String "scope")) == id.scope &&
+      validText id.authority && queue.registrations.isAbsolute do throw invalid
+  let targets ← IO.ofExcept (config.getObjValAs? (Array Json) "targets")
+  let approved ← IO.ofExcept (targets.mapM (readTarget limits))
+  let builds := approved.toList.map Prod.fst
+  unless builds.eraseDups.length == builds.length do throw invalid
+  let source ← Sql.readOnlySQLite sqlite queue.registrations DurableQueue.Pins.source
+  unless source.endsWith (":" ++ id.scope) do throw invalid
+  let db : Backend := ⟨sqlite, {queue with sqlite := some sqlite}, source, limits, id.toScope⟩
+  let some (build, key, json) ← lookup db id | throw invalid
+  let some path := build.expectedPath | throw invalid
+  let some target := targets.find? (fun t => (t.getObjVal? "build").toOption == some saved)
+    | throw (IO.userError "direct build is no longer approved")
+  unless key == expected && (← IO.ofExcept (readTarget limits target)) == (build, json.compress.toUTF8) do
+    throw (IO.userError "direct registration or approved target changed")
+  let .registered found work (.terminal .succeeded) (some grant) ← observe db id (some key)
+    | throw (IO.userError "expected a successful direct assignment")
+  unless key == found && build == work do throw invalid
+  let offers ← IO.ofExcept ((DurableQueue.Capacity.Mode.named limits).decodePlacements json)
+  return (⟨id, key, build, grant, path⟩,
+    offers.map (fun p => (p.operation, p.claimant, p.descriptor)), json)
+
 end Hydra.Controller.BuildIngress.SQLite

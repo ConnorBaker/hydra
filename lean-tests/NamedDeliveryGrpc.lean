@@ -1,5 +1,5 @@
 import HydraDelivery.NamedDelivery.Command
-import HydraDelivery.NamedDelivery.Direct
+import HydraDelivery.NamedDelivery.Direct.Command
 import HydraDelivery.NamedDelivery.Grpc
 import HydraCompletionApi.ResourceReservation.Json
 
@@ -138,6 +138,37 @@ private def direct : IO Unit := do
   let saved : Direct.Selection := ⟨q.identity, q.key, q.build, #[offer], winner, target, source, o.receipt⟩
   let issued ← IO.ofExcept (Direct.issue q target saved)
   unless issued == o do throw (IO.userError "unexpected direct order")
+  IO.FS.withTempDir fun dir => do
+    let file := dir / "order.json"
+    let request : Direct.Request := ⟨"ci", o.history, o.scope, "run-1", 17, 0, 4, "2",
+      toJson "approved build", source, o.receiver, o.directory⟩
+    let readers : Direct.Readers := {
+      registration := fun _ => pure (q, #[offer], toJson "frozen")
+      worker := fun _ => pure winner }
+    let run := Direct.run file request o.receipt
+    run readers
+    let exported ← IO.FS.readFile file
+    IO.FS.removeFile file
+    -- A cut after binding leaves the path owned even without an export.
+    let scheduled := Issuance.run file none fun _ _ => throw (IO.userError "unexpected scheduled read")
+    let .error (.userError "order path belongs to a direct submission") ← scheduled.toBaseIO
+      | throw (IO.userError "scheduled issuer ignored a direct binding")
+    let changed := {request with token := "other"}
+    let .error _ ← (Direct.run file changed o.receipt readers).toBaseIO
+      | throw (IO.userError "changed token recovered a direct order")
+    let .error _ ← (run {readers with registration := fun _ => pure (q, #[offer], toJson "changed")}).toBaseIO
+      | throw (IO.userError "changed registration recovered a direct order")
+    let altered := {winner with retained := report source "retry" 4}
+    let .error _ ← (run {readers with worker := fun _ => pure altered}).toBaseIO
+      | throw (IO.userError "changed worker closure recovered a direct order")
+    if ← Command.regular file then throw (IO.userError "invalid direct retry exported an order")
+    run {readers with worker := fun _ => pure {winner with retained := report source "retry"}}
+    unless (← IO.FS.readFile file) == exported do throw (IO.userError "wrong restored direct export")
+    let other := dir / "scheduled"
+    Command.save (other.toString ++ ".issuance") Json.null
+    let .error (.userError "order path belongs to a scheduled submission") ←
+        (Direct.run other request o.receipt readers).toBaseIO
+      | throw (IO.userError "direct issuer ignored a scheduled binding")
   let entry : Direct.Entry := ⟨saved, issued, report (received 'b') "first"⟩
   let calls ← IO.mkRef 0
   let answer := fun (outcome : Outcome) => wire 65536 fun req => do

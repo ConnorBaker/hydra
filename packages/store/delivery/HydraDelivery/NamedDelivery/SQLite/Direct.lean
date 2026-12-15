@@ -1,0 +1,17 @@
+module
+
+public import HydraDelivery.NamedDelivery.Direct.Command
+import HydraQueueSQLite.BuildIngress
+
+namespace Hydra.Controller.NamedDelivery.SQLite.Direct
+
+/-- Read the operator's ingress config with the worker's pinned ledger.
+Only a still-approved registered target may supply the eligible offers. -/
+public def registration (sqlite database : System.FilePath) (config : Lean.Json)
+    (r : NamedDelivery.Direct.Request) :
+    IO (BuildIngress.CheckedExpectation × Array Issue.Offer × Lean.Json) := do
+  let (q, offers, evidence) ← BuildIngress.SQLite.approved sqlite database config
+    ⟨⟨r.authority, r.history, r.scope⟩, r.token⟩ ⟨r.request, r.generation⟩ r.build
+  return (q, offers.map (fun (op, claimant, descriptor) => ⟨op, claimant, descriptor⟩), evidence)
+
+end Hydra.Controller.NamedDelivery.SQLite.Direct
