@@ -72,12 +72,8 @@ public def sameMetadata (first second : Table) : Bool :=
 /-- Equal metadata tables interpret every address the same way. -/
 public theorem sameMetadata_lookup {first second : Table} {address : String}
     (checked : sameMetadata first second = true) :
-    first[address]? = second[address]? := by
-  have rows : first.toList = second.toList := of_decide_eq_true checked
-  apply Option.ext
-  intro metadata
-  rw [← Std.TreeMap.mem_toList_iff_getElem?_eq_some,
-    ← Std.TreeMap.mem_toList_iff_getElem?_eq_some, rows]
+    first[address]? = second[address]? :=
+  (Std.TreeMap.equiv_iff_toList_eq.mpr (of_decide_eq_true checked)).getElem?_eq
 
 /-- Give a freshly observed reference set a deterministic representation.
 Never rewrite the bytes of an existing receipt. -/
