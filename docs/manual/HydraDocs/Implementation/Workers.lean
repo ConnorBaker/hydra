@@ -65,6 +65,7 @@ import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
+import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Cold
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
@@ -382,6 +383,16 @@ The scan reaches the target tuple within the page bound under the following cond
 Apply the {bpref "held-grant-revisit"}[page bound] to consecutive winning revisions for one ledger, roster and range. Require exact ordered pages, positive limits and faithful transfer of each saved marker. Include the target request when determining each new maximum. Keep the target visible at the separate fresh read and whenever it is ahead of the cursor within the current bound. Require successful progress through the page budget or the first hit.
 
 A returned page contains the target request, generation and operation. The order key must distinguish that tuple. A projection to request 8 alone would conflate operations 2 and 10. The theorem assumes the SQL observations and cursor handoff. It guarantees no assignment identity or worker action.
+:::
+
+:::theorem "sqlite-held-first-page" (parent := "queue-admission-implementation") (uses := "held-grant-progress") (lean := "Hydra.Completion.ResourceReservedSQLite.held_initial, Hydra.Completion.ResourceReservedSQLite.Window, Hydra.Completion.ResourceReservedSQLite.Cold, Hydra.Completion.ResourceReservedSQLite.Cold.read, Hydra.Completion.ResourceReservedSQLite.Cold.page, Hydra.Completion.ResourceReservedSQLite.Cold.Stable, Hydra.Completion.ResourceReservedSQLite.Cold.Stable.first, Hydra.Completion.ResourceReservedSQLite.Cold.Stable.offered, Hydra.Completion.ResourceReservedSQLite.Cold.finish, Hydra.Completion.ResourceReservedSQLite.Cold.finish_empty, Hydra.Completion.ResourceReservedSQLite.Cold.finish_compared")
+Start a named realization sweep with no saved marker. Number the distinct held grants in SQL order from zero. For a positive batch size `b`, the visitor first receives the complete grant at position `k` on call `1 + k / b` using integer division. The configured consumer accepts batches from 1 through 32.
+
+Assume successful observations and pinned reads through that call, an in-range first maximum, exact pages of one stable inventory and faithful marker decoding. Without a maximum or with one below the lower bound, the initial read returns an empty page and no marker. Keeping just the target charged does not preserve its rank. With a batch of two, insert requests 11 and 12 after reading 9 and 10 from the inventory 9, 10, 99. Request 99 now arrives on call three with the same maximum.
+
+For consecutive winning calls, keep the same ledger, claimant roster and range. Require the visitor to finish each preceding page, the revision comparison to win and the next observation to read back that exact marker. The proof needs only the marker equality across calls. It does not order the IO histories. Without a marker the continuation skips the write. Even a lost comparison runs the continuation, and repeatedly reading an unchanged cursor can repeat a page indefinitely.
+
+The bound counts offers to a visitor. It gives no time bound, eligibility, worker contact or new grant.
 :::
 
 :::theorem "sqlite-held-service" (parent := "queue-admission-implementation") (uses := "held-grant-progress, headless-named-realization-consumer, watched-dispatch-decision, recoverable-completion-store") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan, Hydra.Completion.ResourceReservedSQLite.Scan.delay, Hydra.Completion.ResourceReservedSQLite.Scan.Wins, Hydra.Completion.ResourceReservedSQLite.Scan.Authentic, Hydra.Completion.ResourceReservedSQLite.Scan.Read, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.exact_row, Hydra.Completion.ResourceReservedSQLite.RecordedGrant.selection, Hydra.Completion.ResourceReservedSQLite.Scan.pages, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.contact, Hydra.Completion.ResourceReservedSQLite.Scan.continuing, Hydra.Completion.ResourceReservedSQLite.changed_expectation")
