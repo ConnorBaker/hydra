@@ -3,6 +3,9 @@ module
 public import HydraMetering.PhaseRecording
 public import HydraMetering.ProfileCharge
 public import HydraMetering.UsageHistory
+public import HydraMetering.ProviderUsage
+public import Mathlib.Order.Interval.Finset.Nat
+import all HydraMetering.ProviderUsage
 import all HydraMetering.ProfileCharge
 import all HydraMetering.UsageHistory
 
@@ -139,6 +142,188 @@ public theorem resume_totals
     rw [UsageWindow.ingest_rebuild]
     simp [UsageWindow.rebuild, UsageWindow.Batch.merge, Allocation.batch, fresh, fresh.symm,
       charges, Finset.sum_insert]
+
+open UsageWindow
+
+variable {first last : Allocation Owner} {offers rows : List (Allocation Owner)}
+
+/-- The offered allocations and returned cursors after a validated first
+allocation. A replay retains the prior cursor, including its original shares.
+Feed every returned cursor to the next call on this same stream. -/
+public inductive Applied (src : Source) (ref : Reference) (owners : Finset Owner)
+    (first : Allocation Owner) : List (Allocation Owner) → List (Allocation Owner) →
+      Allocation Owner → Prop where
+  /-- The initial retained segment passes the same checks as its successors. -/
+  | start (ok : Matches src ref owners first) : Applied src ref owners first [] [] first
+  /-- Keep the actual returned cursor and batch for each successful call. -/
+  | step {offers rows prior offered current}
+      (before : Applied src ref owners first offers rows prior)
+      (accepted : resume src ref owners prior offered = some (current, current.batch)) :
+      Applied src ref owners first (offers ++ [offered]) (rows ++ [current]) current
+
+private theorem Matches.positive (ok : Matches src ref owners r) :
+    r.recording.offsetUsec < r.finish := ok.2.2.2.2.1
+
+private theorem Applied.index (h : Applied src ref owners first offers rows last) :
+    last ∈ first :: rows ∧
+    (∀ r ∈ first :: rows, Matches src ref owners r ∧ r.finish ≤ last.finish) ∧
+    ∃ book : Nat → Allocation Owner, ∀ r ∈ first :: rows, book r.recording.offsetUsec = r := by
+  induction h with
+  | start ok => exact ⟨by simp, by simpa, fun _ => first, by simp⟩
+  | @step _ rs prior offered current _ accepted ih =>
+    obtain ⟨mem, bounded, book, exactAt⟩ := ih
+    rw [← List.cons_append]
+    refine ⟨by simp, ?_, ?_⟩
+    · intro r hr
+      obtain ⟨_, matched, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+      · rw [same.2.2] at hr ⊢
+        exact bounded r ((List.mem_append.mp hr).elim id fun m => List.mem_singleton.mp m ▸ mem)
+      rcases List.mem_append.mp hr with old | new
+      · exact ⟨(bounded r old).1, (bounded r old).2.trans (adjacent.le.trans matched.positive.le)⟩
+      · obtain rfl := List.mem_singleton.mp new
+        exact ⟨matched, le_rfl⟩
+    · obtain ⟨_, _, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+      · rw [same.2.2]
+        refine ⟨book, fun r hr => exactAt r ?_⟩
+        exact (List.mem_append.mp hr).elim id fun m => List.mem_singleton.mp m ▸ mem
+      refine ⟨Function.update book current.recording.offsetUsec current, fun r hr => ?_⟩
+      rcases List.mem_append.mp hr with old | new
+      · have lt := (bounded r old).1.positive.trans_le ((bounded r old).2.trans adjacent.le)
+        rw [Function.update_of_ne lt.ne]
+        exact exactAt r old
+      · obtain rfl := List.mem_singleton.mp new
+        exact Function.update_self ..
+
+private theorem Applied.partition (h : Applied src ref owners first offers rows last)
+    (book : Nat → Allocation Owner)
+    (bound : ∀ r ∈ first :: rows, book r.recording.offsetUsec = r) :
+    Partitions (((first :: rows).map (·.recording.offsetUsec)).toFinset)
+      (fun k => Finset.Ico k (book k).finish)
+      (Finset.Ico first.recording.offsetUsec last.finish) := by
+  induction h with
+  | start _ =>
+    simp [Partitions, bound first (by simp)]
+  | @step _ rs prior offered current before accepted ih =>
+    rw [← List.cons_append] at bound ⊢
+    specialize ih (fun r m => bound r (List.mem_append_left _ m))
+    rw [List.map_append, List.toFinset_append]
+    rw [List.map_singleton, List.toFinset_cons, List.toFinset_nil, Finset.insert_empty]
+    obtain ⟨_, matched, _, same | ⟨adjacent, rfl⟩⟩ := resume_iff.mp accepted
+    · rw [same.2.2, Finset.union_singleton, Finset.insert_eq_of_mem]
+      · exact ih
+      exact List.mem_toFinset.mpr (List.mem_map.mpr ⟨prior, before.index.1, rfl⟩)
+    have span := before.index.2.1 first List.mem_cons_self
+    have le := span.1.positive.le.trans span.2
+    have single : Partitions {current.recording.offsetUsec}
+        (fun k => Finset.Ico k (book k).finish)
+        (Finset.Ico prior.finish current.finish) := by
+      simp [Partitions, adjacent, bound current (by simp)]
+    rw [← Finset.Ico_union_Ico_eq_Ico le (adjacent.le.trans matched.positive.le)]
+    apply (ih.union_iff single).mpr
+    rw [Finset.disjoint_iff_inter_eq_empty.mp (Finset.Ico_disjoint_Ico_consecutive ..)]
+    exact Finset.empty_subset _
+
+private theorem batches (start : Batch Nat Nat) :
+    (rows.map batch).foldl Batch.merge start =
+      ⟨start.cutoff, start.keys ∪ (rows.map (·.recording.offsetUsec)).toFinset⟩ := by
+  induction rows generalizing start with
+  | nil => simp
+  | cons r rs ih =>
+    rw [List.map_cons, List.foldl_cons, ih]
+    simp [batch, Batch.merge]
+
+/-- Every accepted cursor has an unambiguous entry at its starting offset.
+The distinct offsets partition the elapsed interval covered by this stream.
+Ingesting every delivery from the first retained allocation charges exactly
+the measured CPU once per offset, with each owner's declared shares. -/
+public theorem Applied.reconstruct (h : Applied src ref owners first offers rows last) :
+    let keys := ((first :: rows).map (·.recording.offsetUsec)).toFinset
+    ∃ book : Nat → Allocation Owner,
+      let bill := fun o k => (book k).share o
+      let cache := (rows.map batch).foldl (ingest id bill) first.initial
+      (∀ r ∈ first :: rows, book r.recording.offsetUsec = r) ∧
+      Partitions keys (fun k => Finset.Ico k (book k).finish)
+        (Finset.Ico first.recording.offsetUsec last.finish) ∧
+      cache.active.keys = keys ∧
+      (∀ o ∈ owners, cache.totals o = ∑ k ∈ keys, bill o k) ∧
+      ∃ measured : Nat → Nat,
+        (∀ k ∈ keys, (book k).recording.profile.cpuFor src.scope src.clock src.execution
+          src.kind src.worker src.workKey = some (measured k)) ∧
+        (∑ o ∈ owners, cache.totals o) = ∑ k ∈ keys, measured k := by
+  intro keys
+  obtain ⟨_, valid, book, bound⟩ := h.index
+  refine ⟨book, ?_⟩
+  intro bill cache
+  have init : first.initial = rebuild id bill first.batch := by
+    simp [initial, rebuild, batch, charges, bill, bound first List.mem_cons_self]
+  have state : cache = rebuild id bill ⟨0, keys⟩ := by
+    unfold cache
+    rw [init, ingest_exact, batches]
+    simp [keys, batch]
+  have totals (o) : cache.totals o = ∑ k ∈ keys, bill o k := by
+    simp [state, rebuild]
+  refine ⟨bound, h.partition book bound, by simp [state, rebuild], fun o _ => totals o,
+    fun k => ∑ o ∈ owners, bill o k, ?_, ?_⟩
+  · intro k hk
+    obtain ⟨r, hr, rfl⟩ := List.mem_map.mp (List.mem_toFinset.mp hk)
+    simp only [bill, bound r hr]
+    exact (valid r hr).1.2.2.2.2.2
+  · simp only [totals]
+    exact Finset.sum_comm
+
+/-- A later recording cannot skip a gap, even for a measured zero. -/
+public theorem resume_gap {prior next : Allocation Owner}
+    (gap : prior.finish < next.recording.offsetUsec) :
+    resume src ref owners prior next = none := by
+  cases applied : resume src ref owners prior next with
+  | none => rfl
+  | some p =>
+    obtain ⟨r, d⟩ := p
+    obtain ⟨valid, _, _, same | ⟨continuous, _⟩⟩ := resume_iff.mp applied
+    · rw [same.1] at gap
+      exact absurd gap (not_lt.mpr valid.positive.le)
+    exact absurd gap continuous.not_lt
+
+/-- A changed split at the same recording can still follow a stale cursor.
+Advancing the cursor prevents both answers from entering one history. -/
+public theorem stale_split {prior left right : Allocation Owner}
+    (priorOk : Matches src ref owners prior)
+    (leftOk : Matches src ref owners left) (rightOk : Matches src ref owners right)
+    (adjacent : prior.finish = left.recording.offsetUsec)
+    (same : right.recording = left.recording)
+    (changed : ∃ o ∈ owners, right.share o ≠ left.share o) :
+    resume src ref owners prior left = some (left, left.batch) ∧
+    resume src ref owners prior right = some (right, right.batch) ∧
+    resume src ref owners left right = none := by
+  refine ⟨resume_iff.mpr ⟨priorOk, leftOk, rfl, .inr ⟨adjacent, rfl⟩⟩,
+    resume_iff.mpr ⟨priorOk, rightOk, rfl, .inr ⟨by rw [same, adjacent], rfl⟩⟩, ?_⟩
+  cases applied : resume src ref owners left right with
+  | none => rfl
+  | some p =>
+    obtain ⟨r, d⟩ := p
+    obtain ⟨_, _, _, replay | ⟨continuous, _⟩⟩ := resume_iff.mp applied
+    · obtain ⟨o, member, different⟩ := changed
+      exact (different (replay.2.1 o member)).elim
+    rw [same] at continuous
+    exact (leftOk.positive.ne continuous.symm).elim
+
+/-- A legacy profile without scope or a missing CPU measurement cannot
+supply an allocation, even when the requested shares all vanish. -/
+public theorem resume_unmeasured {prior next : Allocation Owner}
+    (missing : next.recording.profile.scope = none ∨
+      next.recording.profile.cpuFor src.scope src.clock src.execution src.kind
+        src.worker src.workKey = none) :
+    resume src ref owners prior next = none := by
+  cases applied : resume src ref owners prior next with
+  | none => rfl
+  | some p =>
+    obtain ⟨r, d⟩ := p
+    have valid := (resume_iff.mp applied).2.1
+    rcases missing with absent | unknown
+    · rw [valid.identity.1] at absent
+      contradiction
+    · rw [valid.2.2.2.2.2] at unknown
+      contradiction
 
 end Allocation
 end Hydra.Usage.PhaseRecording

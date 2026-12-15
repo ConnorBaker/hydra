@@ -704,6 +704,18 @@ In `lean-tests/PhaseSampler.lean`, CPU rises from 100 to 111 to 120. Split the i
 The guard supplies no durable journal. Serialize cursor and charge updates, preserve the roster and allocation policy, and authenticate the event, common reading and meter epoch. An indistinguishable second physical occurrence would be counted as replay. Work outside the measured intervals still needs {bpref "usage-conservation"}[separate coverage].
 :::
 
+:::theorem "resumed-phase-history" (parent := "forecast-implementation") (uses := "resumed-phase-charges, usage-provider-partitions") (lean := "Hydra.Usage.PhaseRecording.Allocation.Applied, Hydra.Usage.PhaseRecording.Allocation.Applied.reconstruct, Hydra.Usage.PhaseRecording.Allocation.resume_gap, Hydra.Usage.PhaseRecording.Allocation.resume_unmeasured, Hydra.Usage.PhaseRecording.Allocation.stale_split")
+Begin with a checked allocation. For each successful call to `resume`, retain the returned cursor and pass it to the next call. Keep one source, reference event and owner roster. Every finite history admits a table indexed by starting offset that recovers every returned allocation. Its half-open elapsed intervals partition the time from the first measured offset up to the last recorded end.
+
+With no expiration, ingesting the returned batches from the initial cache using that table charges each listed owner once per distinct offset. The roster total equals the sum of the recorded CPU increments. A repeat of the latest recording with the same roster shares retains its cursor. A gap, missing scope or unavailable charge fails the check.
+:::
+
+:::proof "resumed-phase-history"
+Positive durations put every earlier start strictly before the next new one. A new interval is disjoint from the covered prefix and meets its end. A replay adds no key. Reconstruct the window at cutoff zero and sum the checked shares by offset.
+
+Two valid splits of one successor that differ on the roster both pass against a stale predecessor. After accepting the first, the second fails. These elapsed intervals say nothing about concurrent providers measuring the same processes. Physical coverage and durable recovery remain open under {bpref "usage-conservation"}[usage conservation].
+:::
+
 :::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")
 The Linux adapter checks systemd invocation and cgroup path against its attachment before and after reading cgroup v2 counters. It can require an independent invocation ID. Reuse of the path with a new invocation invalidates even increasing readings.
 
