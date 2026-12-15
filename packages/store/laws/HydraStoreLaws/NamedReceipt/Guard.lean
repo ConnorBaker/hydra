@@ -147,6 +147,72 @@ public theorem ReleaseAuthority.release_recorded {authority : ReleaseAuthority} 
       exact ⟨lock, start, u, v, w, _, _, binding, validHandle, opened, enter, original,
         identity, .inl checked, EST.bind_ok.mpr ⟨_, _, retired, rfl⟩, leave⟩
 
+private theorem lock_run {α : Type} {x : IO α} {a : α}
+    {lock : IO.FS.Handle} {u v w : World}
+    (opened : IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u)
+    (enter : lock.lock true u = .ok () v) (body : x v = .ok a w)
+    (leave : lock.unlock w = .ok () t) :
+    registry.withLock x s = .ok a t := by
+  unfold Registry.withLock IO.FS.withFile
+  refine EST.bind_ok.mpr ⟨_, _, opened, EST.bind_ok.mpr ⟨_, _, enter, ?_⟩⟩
+  change (tryFinally' x (fun _ => lock.unlock) >>= fun r => pure r.1 : IO α) v = _
+  refine EST.bind_ok.mpr ⟨(a, ()), t, ?_, rfl⟩
+  conv => lhs; whnf
+  rw [body]
+  simp [leave]
+
+/-- The binding read inside this lock interval found no exact match.
+Unlock follows that read directly, without a tombstone or root operation. -/
+public def UnmatchedRelease (authority : ReleaseAuthority) (handle : Handle)
+    (s t : World) : Prop :=
+  let registry := authority.registry
+  ∃ lock start u v w current,
+    registry.checkHandle handle s = .ok () start ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.lock true u = .ok () v ∧
+    readBinding registry handle.key v = .ok current w ∧
+    (∀ binding, current = some binding → binding.handle ≠ handle) ∧
+    lock.unlock w = .ok () t
+
+/-- A missing key or a different handle, even for identical content,
+accounts for exactly the negative release replies. IO failures are separate. -/
+public theorem ReleaseAuthority.release_false_iff {authority : ReleaseAuthority} {handle : Handle} :
+    authority.release handle s = .ok false t ↔ UnmatchedRelease authority handle s t := by
+  unfold release
+  constructor
+  · intro ok
+    obtain ⟨_, start, validHandle, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨lock, u, v, y, opened, enter, body, leave⟩ := lock_ok ok
+    obtain ⟨binding, w, read, body⟩ := EST.bind_ok.mp body
+    cases binding with
+    | none =>
+      cases body
+      unfold readForHandle at read
+      obtain ⟨current, _, original, done⟩ := EST.bind_ok.mp read
+      change EST.Out.ok _ _ = _ at done
+      injection done with selected equal
+      subst equal
+      exact ⟨_, _, _, _, _, _, validHandle, opened, enter, original,
+        by simpa using Option.filter_eq_none_iff.mp selected, leave⟩
+    | some binding =>
+      obtain ⟨marked, _, _, body⟩ := EST.bind_ok.mp body
+      cases marked
+      · obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp body
+        obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
+        cases done
+      · obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp body
+        cases done
+  · rintro ⟨lock, start, u, v, w, current, validHandle, opened, enter, read, miss, leave⟩
+    have absent : readForHandle authority.registry handle v = .ok none w := by
+      unfold readForHandle
+      refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+      change EST.Out.ok _ _ = _
+      congr 1
+      exact Option.filter_eq_none_iff.mpr (by simpa using miss)
+    refine EST.bind_ok.mpr ⟨_, _, validHandle, ?_⟩
+    apply lock_run opened enter _ leave
+    exact EST.bind_ok.mpr ⟨_, _, absent, rfl⟩
+
 end Hydra.Store.Retention
 
 namespace Hydra.Store.NamedReceipt.Handoff

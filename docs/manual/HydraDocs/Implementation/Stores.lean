@@ -437,6 +437,14 @@ A provisioned receiver confirming an Observe for a pinned reference checks the e
 A successful retained handoff acquires the registry lock, checks the exact binding, release marker and roots, runs the callback and unlocks. A release returning true reads or writes its marker and visits the registered names before unlocking. Physical exclusion requires cooperating callers, stable paths and shared access to the same lock file.
 :::
 
+:::theorem "unmatched-retention-release" (parent := "retained-publication-implementation") (uses := "retention-lock-calls") (lean := "Hydra.Store.Retention.UnmatchedRelease, Hydra.Store.Retention.ReleaseAuthority.release_false_iff")
+Release returns false exactly when the handle check and lock acquisition succeed, the binding read finds no entry or a different handle, and unlock succeeds immediately after that read. This branch skips both the release marker and root retirement. Matching content cannot substitute for the binding identity. IO errors remain separate.
+:::
+
+`lean-tests/StoreRetention.lean` compares two source handoffs in one private store. With a stable registry, a second exclusive lock fails during handoff. The receiver protects the path through collection after source release.
+
+During the next handoff a concurrent task moves the registry directory and opens another at the same path. The new registry binds the same key and closure, refuses the displaced handle for release and handoff, then releases its own binding while the old lock remains held. The source is still live. The original callback releases it and returns successfully, but the displaced handle is missing and collection invalidates the path. Keep the lock and root namespace stable across the handoff and maintain protection through the promised lifetime.
+
 `--serve-named-receiver` binds one order per receiving key before serving. Existing bindings require the corresponding order record. Saving the first confirmation before reply lets a later probe observe the same reference after reply loss.
 
 :::theorem "named-receiver-verified-transfer" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff, retention-lock-calls") (lean := "Hydra.Store.NamedReceipt.Transfer, Hydra.Store.NamedReceipt.cacheTransfer, Hydra.Store.NamedReceipt.Receiver.cacheTransfer_iff, Hydra.Store.NamedReceipt.Receiver.openCallWith_install, Hydra.Store.NamedReceipt.Receiver.openCallWith_difference")

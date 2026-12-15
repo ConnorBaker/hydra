@@ -154,6 +154,55 @@ private def release (nix nixStore : System.FilePath) (directory : System.FilePat
   let missing ← info nix directory path
   require (missing.exitCode != 0) "the release failed to make its artifact collectable"
 
+-- A cooperating release uses the same lock file. Replacing its directory
+-- mid-handoff deliberately breaks that assumption, even at the same path.
+private def handoffs (nix nixStore : System.FilePath) (directory : System.FilePath)
+    (registry : Registry) (current : Retained) : IO Unit := do
+  let client := registry.client
+  let (source, dropSource) ← openLocal nix client (directory / "source")
+    registry.destination registry.storeDir
+  let first ← source.ensure "first" current.observation
+  registry.withRetained operation current do
+    let other ← IO.FS.Handle.mk (pins directory / ".lock") .append
+    require (!(← other.tryLock)) "a second exclusive lock succeeded during handoff"
+    require (← dropSource.release first.handle) "source handoff failed"
+  let _ ← checked nixStore directory #["--gc"]
+  let .retained live ← registry.observe current.handle "after-handoff" |
+    throw (IO.userError "destination lost the handed-off closure")
+  require (sameMetadata live.original current.original) "handoff changed the destination"
+
+  let second ← source.ensure "second" current.observation
+  registry.withRetained operation current do
+    let replacement ← IO.asTask (prio := .dedicated) do
+      IO.FS.rename (pins directory) (directory / "displaced-pins")
+      let (next, dropNext) ← openLocal nix client (pins directory)
+        registry.destination registry.storeDir
+      let fresh ← next.ensure operation current.observation
+      require (fresh.handle != current.handle && sameMetadata fresh.original current.original &&
+        fresh.observation.roots == current.observation.roots) "expected a new binding for identical content"
+      require (!(← dropNext.release current.handle)) "a stale release retired the replacement"
+      let refused ← try
+        next.withRetained operation current (pure ())
+        pure false
+      catch e => pure (e.toString == "missing exact retention binding")
+      require refused "handoff did not reject the displaced binding"
+      let .retained _ ← next.observe fresh.handle "after-stale" |
+        throw (IO.userError "stale calls damaged the new binding")
+      require (← dropNext.release fresh.handle) "could not retire the replacement"
+      let .released ← next.observe fresh.handle "retired" |
+        throw (IO.userError "the replacement remained live")
+    IO.ofExcept (← IO.wait replacement)
+    let .retained _ ← source.observe second.handle "before-drop" |
+      throw (IO.userError "the second source lost its pin before handoff")
+    require (← dropSource.release second.handle) "second source handoff failed"
+  let .missing ← registry.observe current.handle "displaced" |
+    throw (IO.userError "the displaced binding survived by name")
+  let _ ← checked nixStore directory #["--gc"]
+  let #[root] := current.observation.roots | throw (IO.userError "expected one root")
+  let invalid ← checked nixStore directory #["--check-validity", "--print-invalid", "--", root.path]
+  require (invalid.trimAscii == root.path.toSlice)
+    "the displaced registry still protected the handed-off path"
+
 private def replace (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let oldReference ← IO.FS.readBinFile (directory / "reference")
   IO.FS.rename (pins directory) (directory / "archived-pins")
@@ -169,6 +218,7 @@ private def replace (nix nixStore : System.FilePath) (directory : System.FilePat
     throw (IO.userError "an old handle resumed a different binding under the reused key")
   let stale ← IO.ofExcept (Handle.decodeReference oldReference)
   require (!(← authority.release stale)) "an old handle released another operation's binding"
+  handoffs nix nixStore directory registry current
 
 def main (args : List String) : IO Unit := do
   let [mode, nix, nixStore, directory] := args |
