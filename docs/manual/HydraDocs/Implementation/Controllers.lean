@@ -871,6 +871,16 @@ The terminal checks compare assignments. Agreement on outcomes across reads requ
 The pool shares capacity across gateways. It records no authenticated demand from a second subscriber. Withdrawing demand, observing physical quiescence and ending a result consumer’s use require separate evidence.
 :::
 
+:::theorem "shared-gateway-lease-withdrawals" (parent := "jobset-web-implementation") (uses := "shared-gateway-realization, shared-withdrawal-replay") (lean := "Hydra.Controller.SharedRealization.Lease.binding_iff, Hydra.Controller.SharedRealization.Lease.withdrawals")
+An acquired lease matches the closed group’s execution key and dispatch exactly when the group prepared this key, operation zero, claimant zero, no prior assignment and this descriptor, and the pool returned assignment zero. A matching tuple does not establish the issuing authority or the existence of a subscriber group.
+
+Supply one protected authority at the interruption effect. Bind the described work to the execution and fix the authenticated requests, complete sharing relation, service windows, receipts and physical phase there. Require each registered owner and key to agree with the original request and match every live subscriber occurrence in both directions. After any finite replay of withdrawals, the surviving reasons still agree. The matching lease gives the same phase as request reconciliation under a separate permission to interrupt. A tuple mismatch leaves the phase alone. Both cases preserve the logical charge.
+
+In `SharedRealization.lean`, two supplied rosters share a SQLite lease and an occurrence token across two generations. Withdrawing the earlier generation twice and acknowledging its occurrence leaves the later generation live. Changing only the later owner changes whether the next withdrawal can interrupt. Permitted revocation disables a pending start or moves active work to stopping. Neither case releases the slot. Without a terminal decision the gateway still refuses recovery and the exact assignment stays charged.
+
+These are model checks against a real lease. The gateway has no deployed subscriber ledger or interruption command. It still needs evidence of physical quiescence before releasing capacity.
+:::
+
 :::definition "web-native-worker-realization" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, controller-worker-dispatch, exact-worker-launch-descriptor, sql-unit-reserved-grants, postgres-managed-worker-launches") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.NativeWorker.Config.binding, Hydra.Web.Jobsets.NativeWorker.openWith, Hydra.Web.Jobsets.NativeWorker.openSQLite, Hydra.Web.Jobsets.NativeWorker.openPostgres, Hydra.Web.Jobsets.PostgresMode.bind, Hydra.Web.Jobsets.NativeWorker.Pool.advance, Hydra.Web.Jobsets.NativeWorker.Pool.observe")
 The fixed route maps derivation and output to a profile and path. SQLite or fixed-writer PostgreSQL binds versioned route and effective source before admission, excluding ordinary, direct shared or conflicting modes. The gateway reserves the exact descriptor for native consumption. Each command shares one deadline across dial, HTTP/2 handshake and reply.
 

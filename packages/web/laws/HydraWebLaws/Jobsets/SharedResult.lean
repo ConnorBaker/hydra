@@ -2,8 +2,10 @@ module
 
 public import HydraWeb.Jobsets.SharedResult
 public import HydraAdmission.SharedRealization
+public import HydraExecutionLaws.SharedAdmission
 public import Init.System.IO
 import all HydraAdmission.SharedRealization
+import all HydraAuthority.WorkerExecution
 import all HydraCompletionApi.AuthorizedCompletion
 import all HydraCompletionApi.LaunchRecovery
 import all HydraCompletionApi.Reserved
@@ -93,6 +95,76 @@ private theorem completion_error {Decision Read : Type} (lease : Lease Decision 
       refine .inr ⟨reply, u, resolved, ?_⟩
       rw [ite_eq_left ((replyAccepts reply).mpr admitted)]
       exact release_error.mpr release
+
+section Interrupt
+
+open Hydra.SharedAdmission Hydra.WorkerExecution Hydra.StandingObligation
+
+variable {Principal Occurrence Decision Read : Type} {pool : Pool Decision Read}
+    {lease : Lease Decision Read} {key : Key} {descriptor : String} {s t : Token}
+    (acquired : pool.acquire key descriptor s = .ok (.acquired lease) t)
+    (group : Ledger Principal Occurrence UInt64 UInt64 String)
+
+include acquired in
+/-- The pool fixes the operation and claimant but uses the returned
+assignment. Only assignment zero can match a closed group's first grant.
+The comparison does not establish the identity of the issuing authority. -/
+public theorem Lease.binding_iff :
+    (lease.key, lease.dispatch) = group.binding ↔
+      group.execution = ⟨key, 0, ⟨0, none, descriptor⟩⟩ ∧ lease.dispatch.assignment = 0 := by
+  unfold Pool.acquire at acquired
+  obtain ⟨_, _, _, next⟩ := EST.bind_ok.mp acquired
+  obtain ⟨_, _, _, grant⟩ := EST.bind_ok.mp next
+  split at grant <;> try cases grant
+  obtain ⟨_, _, _, launch⟩ := EST.bind_ok.mp grant
+  split at launch <;> cases launch
+  obtain ⟨⟨k, op, ⟨claimant, expected, work⟩⟩, _, _, _, _, initial⟩ := group
+  change expected = none at initial
+  subst expected
+  simp [Ledger.binding, firstDispatch, eq_comm, and_comm, and_assoc, and_left_comm]
+
+include acquired in
+/-- Interpret subscriber withdrawals at the interruption effect using
+the acquired lease. Assume the authority protects this cut, supplies the
+original requests and matches every live reason for this work. A tuple
+mismatch leaves the phase alone. The logical hold predicate is preserved. -/
+public theorem Lease.withdrawals [DecidableEq Principal] [DecidableEq Occurrence]
+    {Intent Time : Type*} {Work : Type}
+    (requests : Key → Hydra.RequestResolution.Request Principal Intent Time)
+    (owners : ∀ r ∈ group.members, (requests r.key).authorizesWithdrawal r.key r.owner)
+    (receipts : List (Key × Occurrence)) (policy : Policy Occurrence Work)
+    (journal : Hydra.Delivery.Journal (Key × Occurrence)) (now : Nat) (active : Set Key)
+    (work : Work)
+    (cut : ∀ r, r ∈ group.reasons receipts ↔ r ∈ liveReasons policy journal now active work)
+    (commands : List (Key × Principal)) (allowed : Bool) :
+    let current := commands.foldl (fun l c => l.withdraw c.1 c.2) group
+    let remaining := commands.foldl (fun a c => (requests c.1).withdraw c.1 c.2 a) active
+    let test := current.interrupt receipts (lease.key, lease.dispatch) allowed
+    (∀ r, r ∈ current.reasons receipts ↔ r ∈ liveReasons policy journal now remaining work) ∧
+    (∀ phase, test phase =
+      if group.execution = ⟨key, 0, ⟨0, none, descriptor⟩⟩ ∧ lease.dispatch.assignment = 0
+      then reconcile (allowed = true) (owing policy journal now) remaining work phase else phase) ∧
+    (∀ phase, (test phase).holds ↔ phase.holds) := by
+  intro current remaining test
+  obtain ⟨bound, live, exactPhase⟩ :=
+    group.withdrawal_trace receipts requests owners policy journal now active work cut commands allowed
+  refine ⟨live, ?_, ?_⟩
+  · intro phase
+    have binding := Lease.binding_iff acquired group
+    split
+    · rename_i matched
+      unfold test
+      rw [binding.mpr matched]
+      exact exactPhase phase
+    · rename_i mismatch
+      exact current.interrupt_mismatch receipts (fun h => mismatch (binding.mp (h.trans bound))) allowed phase
+  · intro phase
+    unfold test Ledger.interrupt
+    split
+    · cases phase <;> simp [Phase.holds, Phase.advance]
+    · rfl
+
+end Interrupt
 
 end Hydra.Controller.SharedRealization
 

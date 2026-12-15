@@ -1,4 +1,5 @@
 import HydraAdmissionSQLite.SharedRealization
+import HydraExecutionLaws.SharedAdmission
 import HydraCompletionSQLite.Reserved
 import HydraWorkerRecoverySQLite.Recovery
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -60,6 +61,39 @@ private def second : Key := ⟨1, 0⟩
 private def third : Key := ⟨2, 0⟩
 private def fourth : Key := ⟨3, 0⟩
 
+-- Supply two possible closed groups for one real lease. The pool knows
+-- the execution grant, but cannot identify the subscriber's owner.
+private def withdrawal (lease : Hydra.Web.Jobsets.SharedResult.Lease) (descriptor : String) :
+    IO Unit := do
+  let call : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨first, 0, ⟨0, none, descriptor⟩⟩
+  let observed := (lease.key, lease.dispatch)
+  let earlier : Hydra.SharedAdmission.Subscriber Bool Nat := ⟨second, false, 7⟩
+  let later : Key := ⟨second.request, second.generation + 1⟩
+  for owner in [false, true] do
+    let member : Hydra.SharedAdmission.Subscriber Bool Nat := ⟨later, owner, 7⟩
+    let some group := Hydra.SharedAdmission.Ledger.register call [(earlier, call), (member, call)]
+      | throw (IO.userError "failed to register the closed group")
+    expect (observed == group.binding) "the lease did not match the original grant"
+    let retry := (group.withdraw second false).withdraw second false
+    let receipts := [(second, 7), (later, 8)]
+    expect (retry.interrupt receipts observed true .active == .active)
+      "a retry or a receipt for another generation removed a live sibling"
+    let current := retry.withdraw later false
+    let test := current.interrupt receipts observed true
+    if owner then
+      expect (test .pending == .pending && test .active == .active)
+        "another owner or occurrence withdrew the live reason"
+      expect (current.interrupt [(later, 7)] observed true .active == .stopping)
+        "the accepted occurrence did not discharge its own reason"
+    else
+      expect (test .pending == .quiescent && test .active == .stopping)
+        "withdrawal confused a pending permission with active use"
+      expect (current.interrupt [] observed false .active == .active)
+        "withdrawal supplied interruption permission"
+      let other := (lease.key, {lease.dispatch with assignment := lease.dispatch.assignment + 1})
+      expect (current.interrupt [] other true .active == .active)
+        "a different assignment borrowed the original interruption"
+
 private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let database := fixture.directory / "evidence.sqlite"
   let drv := "/nix/store/selected.drv"
@@ -80,6 +114,9 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite database "direct evidence" 1
   let held := #[(first, lease.dispatch.assignment)]
   expect ((← authority.held) == held) "the original reservation was missing"
+  withdrawal lease description.encode
+  expect (!(← Hydra.Web.Jobsets.SharedResult.recover pool first description) &&
+    (← authority.held) == held) "withdrawal supplied terminal evidence or released the hold"
   let admin := fun (statement : String) => discard <| IO.Process.run {
     cmd := fixture.sqlite.toString
     args := #["-batch", "-bail", "-init", "/dev/null", "--", database.toString, statement] }
