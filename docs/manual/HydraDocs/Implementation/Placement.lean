@@ -231,8 +231,8 @@ With a configured pool for process-local jobsets, the dispatcher trusts the rost
 The dispatcher plans outside the pool lock, checks the reply with the indexed validator, then rechecks and charges the selected worker under lock. Contention can require replanning. A planner failure, invalid reply or empty selection prevents a worker call. Durable admission requires a route fixed before grant and recoverable from it.
 :::
 
-:::theorem "maximum-cardinality-advice" (parent := "placement-implementation") (uses := "phase-advice-effect, snapshot-placement-service") (lean := "Hydra.Protocol.Placement.Service.maximumCardinality, Hydra.Protocol.Placement.Service.maximumCardinality_advice_iff, Hydra.Protocol.Placement.Service.excludes_maximumCardinality")
-On a fixed snapshot, a maximum-count service can deliver a feasible plan exactly when no valid plan selects more requests. Ties are allowed.
+:::theorem "maximum-cardinality-advice" (parent := "placement-implementation") (uses := "phase-advice-effect, snapshot-placement-service") (lean := "Hydra.Protocol.Placement.Service.maximumCardinality, Hydra.Protocol.Placement.Service.exists_maximumCardinality_iff, Hydra.Protocol.Placement.Service.maximumCardinality_advice_iff, Hydra.Protocol.Placement.Service.excludes_maximumCardinality")
+A maximum-count exchange exists exactly when the snapshot accepts an empty selection. A valid plan uses only offered request IDs and uses each at most once. This bounds the count by the number of requests, so the attainable counts have a greatest element whenever zero is attainable. The service relation allows every feasible plan at that count, including ties. This gives no deadline or guarantee that a solver finds the maximum.
 
 For any checked incumbent and any phase advice, the restored plan admits such an exchange iff the incumbent does. The ordered work stays fixed, including on partial or missing forecasts. A larger feasible plan rules out this exchange before and after comparison. This result identifies no particular producer.
 :::

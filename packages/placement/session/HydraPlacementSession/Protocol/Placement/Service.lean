@@ -93,6 +93,11 @@ public theorem firstFit_iff (s : Snapshot) (p : Snapshot.Plan) :
   exact ⟨And.left, fun planned =>
     ⟨planned, (s.validate_iff p).mp (s.plan_valid p planned)⟩⟩
 
+private theorem valid_empty (valid : s.Valid p) : s.Valid ⟨s.id, #[]⟩ := by
+  refine ⟨valid.1, rfl, _, .nil _, List.nodup_nil, ?_⟩
+  intro choice included
+  cases included
+
 /-- Whenever the reference planner selects work, a service omitting all
 work can still return admissible advice on the same snapshot. The client
 can accept it, but the reference planner cannot have returned it. -/
@@ -103,11 +108,7 @@ public theorem admissible_omission (planned : s.plan = .ok p) (nonempty : p.sele
       ¬ Delivered firstFit s empty := by
   intro empty
   have checked := (s.validate_iff p).mp (s.plan_valid p planned)
-  have valid : s.Valid empty := by
-    refine ⟨checked.1, rfl, _, .nil _, ?_, ?_⟩
-    · exact List.nodup_nil
-    · intro choice included
-      cases included
+  have valid := valid_empty checked
   have delivered := (exchange_iff (fun _ candidate => candidate.selected = #[]) s empty).mpr ⟨rfl, valid⟩
   refine ⟨delivered, caller_trace delivered, fun same => nonempty ?_⟩
   exact congrArg Snapshot.Plan.selected (Except.ok.inj (planned.symm.trans ((firstFit_iff ..).mp same)))
@@ -116,6 +117,33 @@ public theorem admissible_omission (planned : s.plan = .ok p) (nonempty : p.sele
 The exchange also requires feasibility and permits any tie. -/
 public def maximumCardinality : Producer := fun snapshot plan =>
   ∀ other, snapshot.Valid other → other.selected.size ≤ plan.selected.size
+
+/-- A maximum-count exchange exists exactly on the snapshots that accept
+the empty selection. The finite bound counts distinct offered requests.
+This is an existence statement about the service relation, independent of
+any planner's termination or claimed optimum. -/
+public theorem exists_maximumCardinality_iff (s : Snapshot) :
+    (∃ p, Delivered maximumCardinality s p) ↔ s.validate ⟨s.id, #[]⟩ = .ok () := by
+  classical
+  constructor
+  · rintro ⟨p, delivered⟩
+    exact (s.validate_iff _).mpr (valid_empty ((exchange_iff ..).mp delivered).2)
+  · intro empty
+    let attainable (n : Nat) := ∃ p, s.Valid p ∧ p.selected.size = n
+    have zero : attainable 0 := ⟨_, (s.validate_iff _).mp empty, rfl⟩
+    obtain ⟨best, valid, count⟩ :=
+      Nat.findGreatest_spec (P := attainable) (Nat.zero_le s.requests.size) zero
+    refine ⟨best, (exchange_iff ..).mpr ⟨?_, valid⟩⟩
+    intro other ok
+    obtain ⟨_, unique, offered⟩ := s.validate_selections other ((s.validate_iff _).mpr ok)
+    have sub : other.selected.toList.map Snapshot.Selection.requestId ⊆
+        s.requests.toList.map Snapshot.Request.id := by
+      intro id mem
+      obtain ⟨pick, selected, rfl⟩ := List.mem_map.mp mem
+      obtain ⟨request, listed, same, _⟩ := offered pick selected
+      exact List.mem_map.mpr ⟨request, listed, same⟩
+    rw [count]
+    exact Nat.le_findGreatest (by simpa using unique.length_le_of_subset sub) ⟨other, ok, rfl⟩
 
 /-- A larger feasible alternative rules out a maximum-count exchange,
 even if the accepted plan passes validation or carries an optimum label. -/
