@@ -293,7 +293,29 @@ private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
       then headers.filter (·.name != "grpc-accept-encoding".toUTF8) else headers
     handler stream headers data ended sent
 
+private def checkListenerWidth : IO Unit := do
+  let calls ← IO.mkRef #[]
+  let database : RPC := {
+    ensure := fun _ _ _ _ => pure .conflict
+    lookup := fun _ _ => pure none
+    latest := fun _ => pure none
+    inventory := fun _ => pure #[]
+    pageCeiling := some ⟨255, by decide⟩
+    page := fun _ _ width => do
+      calls.modify (·.push width)
+      return #[] }
+  let server := JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 database
+  let some ⟨_, _, .clientStream page⟩ := server.methods.find? (fun m => m.service == service && m.method == "Page")
+    | throw (IO.userError "missing registry Page listener")
+  let request := fun width => Proto.Wire.encodeUInt32 (Proto.Wire.encodeUInt32 (envelope scope) 6 1) 7 width
+  let (_, accepted) ← page #[request 255]
+  require (accepted.code == .ok && (← calls.get) == #[255]) "listener refused the supported page width"
+  let (body, refused) ← page #[request 256]
+  require (refused.code == .unavailable && body.isEmpty && (← calls.get) == #[255])
+    "listener dispatched or answered an unsupported page width"
+
 private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
+  checkListenerWidth
   let normal ← freePort
   let multiframe ← freePort
   require (normal != multiframe) "the volume fixture reassigned its port"
