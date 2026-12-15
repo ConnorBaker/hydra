@@ -3,6 +3,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraCompletionSQLite.ResourceReserved
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationSQLite.Journal
+import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationRpc.Grpc.Start
 
@@ -287,7 +288,7 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
   let second := report.replace "job" "second"
   let changed := report.replace "job" "different"
   let third := (rangeLine " " "third").toUTF8
-  let worker := fun (journal : SQLiteJournal.Protected id) =>
+  let firstWorker := fun (journal : SQLiteJournal.Protected id) =>
     Profiles.openService journal.store "/bin/iets" #[profile] (managedIets := some fun key p exe token => do
       let result ← journal.store.begin key (Profiles.journalBinding (p.binding exe) (some token))
       if result == .created then
@@ -306,7 +307,7 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
     let .unknown ← journal.store.reader.readPage request.attempt 0 1
       | throw (IO.userError "the undelivered attempt acquired a journal entry")
   withListener fun listener port => do
-    let service ← worker journal
+    let service ← firstWorker journal
     let release ← IO.Promise.new (α := Unit)
     let hidden ← IO.mkRef (none : Option ByteArray)
     let server := _root_.Grpc.Server.empty.registerClientStream Grpc.Start.Wire.serviceName
@@ -341,13 +342,23 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
     let .appended ← other.store.append request.attempt n bytes.toUTF8
       | throw (IO.userError "missing rival report")
   let reopened ← ResourceReservedSQLite.openStore sqlite (dir / "pool.sqlite") "managed" #[⟨"cpu", 1⟩]
+  -- The retry uses the deployed protected lookup. A known binding
+  -- decides before any handoff, even with no launch service available.
+  let retryWorker := fun (path : System.FilePath) (handle : SQLiteJournal.Protected id) => do
+    let owner : ManagedIets.Detached.Authority :=
+      ⟨⟨dir / "missing", dir / "no-manager", dir / "no-helper"⟩, sqlite, path⟩
+    Profiles.openService handle.store "/bin/iets" #[profile]
+      (managedIets := some (owner.start (journalAuthority := some id)))
   for (path, next) in [(db, some second), (dir / "copy.sqlite", none), (rival, some changed)] do
     let handle ← SQLiteJournal.openProtected sqlite path id
+    let service ← retryWorker path handle
+    let .error .bindingConflict ← service.start request (some expected) (some (operation.set! 31 255))
+      | throw (IO.userError "detached retry ignored a changed token")
     withListener fun listener port => do
       let endpoint := route port 5000
       let pages := Grpc.registerBounded _root_.Grpc.Server.empty
         (SQLiteJournal.readBounded sqlite path (some id)) (some id)
-      let server := Grpc.Start.register pages (← worker handle) (some (id, handle.prelaunch))
+      let server := Grpc.Start.register pages service (some (id, handle.prelaunch))
       let retry ← IO.asTask (prio := .dedicated) (serve listener server)
       let .ok .existing ← NamedCapacity.begin reopened endpoint call
         | throw (IO.userError "expected a replayed admission")
@@ -376,8 +387,8 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
           throw (IO.userError "the copied history unexpectedly agreed with the original")
 
   let retained ← SQLiteJournal.openProtected sqlite db id
-  checkRange id retained other (← worker retained) reopened call work false
-  checkRange id retained other (← worker retained) reopened call work true
+  checkRange id retained other (← retryWorker db retained) reopened call work false
+  checkRange id retained other (← retryWorker db retained) reopened call work true
 
 private def checkQualifiedPage : IO Unit := withListener fun listener port => do
   let id ← JournalAuthority.fresh

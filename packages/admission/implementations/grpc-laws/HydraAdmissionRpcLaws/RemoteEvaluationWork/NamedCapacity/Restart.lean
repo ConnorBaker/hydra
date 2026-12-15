@@ -139,6 +139,29 @@ def Owner (i : Invocation) (work : Descriptor) : Prop :=
       (Hydra.Evaluation.Prelaunch.begin i.prior
         (Profiles.journalBinding (profile.binding exe) (some work.operation))).1 = result
 
+/-- Discharge the provider premise on a known binding. The selected
+callback compares the stored source with the full attributed request.
+Both a producer and a prelaunch refusal can supply the same source. -/
+theorem Owner.retained {i : Invocation} {work : Descriptor} {start : Profiles.ManagedStart}
+    {stored : ByteArray} {t : Token}
+    (configured : i.service.Managed work.profile start)
+    (prior : source i.prior = some stored)
+    (checked : ∀ (profile : Profiles.Profile) (exe : String),
+      start work.attempt profile exe work.operation i.initial =
+        .ok (if stored == Profiles.journalBinding (profile.binding exe) (some work.operation)
+          then .replayed else .conflict) t) :
+    Owner i work := by
+  refine ⟨(Profiles.Service.managedAt_iff _ _).mpr ⟨start, configured⟩, ?_⟩
+  intro selected chosen profile exe result _ returned
+  unfold Profiles.Service.Managed at configured chosen
+  have same := Option.some.inj (chosen.symm.trans configured)
+  subst selected
+  rw [checked] at returned
+  cases returned
+  rcases before : i.prior with _ | ⟨_ | _⟩ <;>
+    simp only [before, source, reduceCtorEq, Option.some.injEq] at prior <;> subst stored <;>
+    simp only [Hydra.Evaluation.Prelaunch.begin, beq_iff_eq] <;> simp only [eq_comm]
+
 open Hydra.Evaluator.Grpc.Fallback (Ranged acknowledged)
 
 /-- Recover the managed creation and its acknowledged writes after a
