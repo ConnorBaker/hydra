@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import secrets
 import select
 import signal
 import socket
@@ -49,6 +50,7 @@ def listening(port):
 class Job:
     def __init__(self, cfg, label, port):
         self.label = label
+        self.spinner_fd = None
         self.enabled = not label.endswith("ordinary")
         root = Path(cfg["state"]) / label
         root.mkdir(mode=0o700)
@@ -154,6 +156,55 @@ class Job:
         marker = self.gate / ("busy-" + self.label)
         until(marker.exists, 10, marker)
 
+    def pin_spinner(self):
+        # Resolve the original builder's direct child through its open reply
+        # file. The PID inside the Nix sandbox can differ from this guest PID.
+        builder = self.gate.parts[2]
+        self.children = Path(f"/proc/{builder}/task/{builder}/children")
+        self.reply = self.gate / "reply"
+
+        def responder():
+            found = []
+            for pid in self.children.read_text().split():
+                try:
+                    if self.reply.samefile(f"/proc/{pid}/fd/9"):
+                        found.append(pid)
+                except FileNotFoundError:
+                    continue
+            if len(found) == 1:
+                return found[0]
+
+        self.spinner = until(responder, 5, "no unique busy child with the reply descriptor")
+        self.spinner_fd = os.pidfd_open(int(self.spinner))
+        self.group_stat = self.path.stat()
+        self.reply_stat = self.reply.stat()
+        self.check_spinner()
+
+    def check_spinner(self):
+        assert os.path.samestat(self.group_stat, self.path.stat())
+        assert self.spinner in self.children.read_text().split()
+        assert self.spinner in (self.path / "cgroup.procs").read_text().split()
+        assert os.path.samestat(self.reply_stat, self.reply.stat())
+        assert os.path.samestat(self.reply_stat, os.stat(f"/proc/{self.spinner}/fd/9"))
+        assert not select.select([self.spinner_fd], [], [], 0)[0]
+
+    def challenge(self):
+        self.check_spinner()
+        assert self.frozen() and self.reply.read_bytes() == b""
+        self.expected = secrets.token_hex(16) + "\n"
+        path = self.gate / "challenge"
+        with path.open("x") as request:
+            request.write(self.expected)
+        # The reader runs as a sandbox build user.
+        path.chmod(0o644)
+        assert self.frozen()
+
+    def answered(self):
+        until(lambda: self.reply.read_text() == self.expected, 5, "busy child did not answer")
+        self.check_spinner()
+        self.check_hold()
+        assert not self.frozen()
+
     def unchanged(self):
         info = props(self.unit)
         assert info["InvocationID"] == self.invocation and info["ActiveState"] == "active"
@@ -172,6 +223,7 @@ def loss(pidfd, second):
     until(lambda: not second.frozen(), 4, "lost arbiter left payload frozen")
     resumed = monotonic()
     assert resumed - killed < 5, resumed - killed
+    second.answered()
     return {"lossToObservedThawSeconds": resumed - killed}
 
 
@@ -207,6 +259,7 @@ def expiry(pidfd, identity, first, second, ordinary):
         second.check_hold()
         cpu = second.cpu()
         until(lambda: second.cpu() > cpu, 5, "no CPU progress with controller stopped")
+        second.answered()
         assert stopped()
     finally:
         signal.pidfd_send_signal(pidfd, signal.SIGCONT)
@@ -250,12 +303,14 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     assert all(not job.frozen() and job.frozen_time() == 0 for job in jobs)
     started = monotonic()
     second.spin()
+    second.pin_spinner()
     until(second.frozen, 55, "no pause of the younger eligible unit")
     paused = monotonic()
     assert paused - started >= 5, "younger payload paused before sustained demand"
     assert second.marker.read_text() == second.nonce + "+"
     assert first.marker.read_text() == first.nonce and not ordinary.marker.exists()
     assert not first.frozen() and not ordinary.frozen()
+    second.challenge()
     before = [job.cpu() for job in jobs]
     window = monotonic()
     second.check_hold()
@@ -270,6 +325,8 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     delta = until(progress, 0.5, "unfrozen peers failed to advance")
     for job in jobs:
         job.check_hold()
+    second.check_spinner()
+    assert second.reply.read_bytes() == b"" and second.frozen()
     timing = loss(pidfd, second) if identity is None else expiry(pidfd, identity, *jobs)
     assert (second.path / "cgroup.freeze").read_text().strip() == "0"
     assert first.frozen_time() == ordinary.frozen_time() == 0
@@ -284,7 +341,7 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     print("HYDRA_CPU_PAUSE" if identity is None else "HYDRA_CPU_EXPIRY", json.dumps({
         "unit": second.unit, "invocation": second.invocation,
         "afterSeconds": paused - started, "frozenUsec": frozen_us,
-        "cpuDeltasUsec": delta, **timing,
+        "cpuDeltasUsec": delta, "answeredByGuestPid": second.spinner, **timing,
     }), flush=True)
 
 
@@ -304,6 +361,8 @@ def scenario(cfg, prefix):
         exercise(pidfd, *jobs, identity=identity if prefix else None)
     finally:
         os.close(pidfd)
+        if jobs[1].spinner_fd is not None:
+            os.close(jobs[1].spinner_fd)
     for job in jobs:
         (job.gate / "release").touch(exist_ok=False)
     for job in jobs:

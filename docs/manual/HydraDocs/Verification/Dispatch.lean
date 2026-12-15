@@ -811,13 +811,15 @@ Use `nix build -L --no-link .#checks.x86_64-linux.cpu-policy .#checks.x86_64-lin
 
 `nix build -L --no-link .#hydraJobs.nixosTests.managed-nix-cpu.x86_64-linux` runs an isolated two-CPU guest. Three local managed builds share numeric request and assignment IDs across distinct scopes and SQLite ledgers. Two opt in. Ordinary and older load must leave idle younger build alone. Sustained demand from both participants must pause the younger one. Its memory and slot remain charged. CPU stays flat over at least 50 ms while peers advance.
 
+One busy child opens the reply file before the pause. The guest identifies it through the original builder’s child list and pins a process descriptor. After observing the freeze, the guest sends a fresh challenge into that build’s sandbox. The reply stays empty through the peer progress window. After observing thaw, require the exact reply and recheck the same live child, open reply file, cgroup and grant. This relies on guest access to `/proc` and on that child being the only writer in the test builder.
+
 :::table +header
 * * Intervention
   * Required observations
 * * `HYDRA_CPU_PAUSE`
-  * Kill paused build’s arbiter through pinned process descriptor. Observe thaw within five seconds of cut, CPU progress, unchanged invocations, original holds and no early join. Independent watchdog remains. Pipe closure and timeout releases indistinguishable.
+  * Kill paused build’s arbiter through pinned process descriptor. Observe thaw within five seconds of cut, CPU progress, unchanged invocations, original holds and no early join. Check the child’s answer with the arbiter dead. The test cannot distinguish release by pipe closure from timeout or order the write against controller death.
 * * `HYDRA_CPU_EXPIRY`, fresh boundaries and outputs
-  * Stall decision process only, pipe open and watchdog running. Younger unit frozen after stall then thaws and uses CPU during stall. Two-second lease requires at least 1.5 and under 5 seconds cumulative freeze. One pause with `reason=deadline` and `release=cleared`. `proposalAgeMs` measures entry age independently.
+  * Stall decision process only, pipe open and watchdog running. Younger unit frozen after stall then thaws, uses CPU and answers before controller resume. Two-second lease requires at least 1.5 and under 5 seconds cumulative freeze. One pause with `reason=deadline` and `release=cleared`. `proposalAgeMs` measures sample age at the last userspace check before the freeze write.
 * * Resume same process
   * Two four-second windows each show CPU progress on all builds without further freeze. Further writes may include empty samples. Younger registration stays spent, all slots charged until builder release.
 :::

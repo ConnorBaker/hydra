@@ -27,13 +27,20 @@ let
         test "$token" = run
         exec 4>&-
         spin() {
+          # Only the first busy child owns the reply descriptor.
+          if [[ $1 == 1 ]]; then exec 9>reply; fi
           while [[ ! -f release ]]; do
             ((SECONDS < 180)) || exit 71
             for ((i=0; i<4096; i++)); do :; done
+            if [[ $1 == 1 && -f challenge ]]; then
+              IFS= read -r token < challenge
+              printf '%s\n' "$token" >&9
+              set -- answered
+            fi
           done
         }
         set --
-        for n in 1 2 3 4 5 6; do spin & set -- "$@" "$!"; done
+        for n in 1 2 3 4 5 6; do spin "$n" & set -- "$@" "$!"; done
         : > "busy-$label"
         for pid in "$@"; do wait "$pid"; done
         echo "built-$label" > "$out"
