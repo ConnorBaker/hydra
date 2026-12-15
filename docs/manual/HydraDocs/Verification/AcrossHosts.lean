@@ -458,6 +458,12 @@ Keep the second evaluator guest available with its evaluator and cache services 
 
 At `e3fb2334`, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
 
+## What survives a foreground worker shutdown?
+
+The Niks3 VM passed at `30093048`. The sole eligible foreground executor lacked the derivation, the selected input and both outputs. It checked the signed cache closure and built `dev` locally under the named authority’s grant. While the worker was live, replay and another consumer step left one Nix build and one builder start.
+
+After the worker, authority listener, planner and cache stopped, restarted ingress recovered the same successful assignment and released charge from the surviving SQLite histories. This is a status observation. Issuance refused the grant because it lacked a retired managed claim.
+
 ## Checking the delivery adapter in isolation
 
 * `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
