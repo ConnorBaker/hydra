@@ -433,7 +433,17 @@ tag := "host-capability-deployment"
   * App and package attributes evaluate for `hydra`, `hydra-web`, `hydra-evaluator-worker` and `hydra-realization-worker`. Runtime checks cover Linux.
 :::
 
-On either platform `nix run .#hydra-web -- ./gateway.json` supports a direct store. Omit `managedIets` for a direct evaluator. A `grpc://` store requires a Nix plugin independently of Hydra gRPC.
+Check the two ARM package sets from a checkout with cached flake inputs.
+
+```
+nix eval --offline --impure --json --file scripts/check-platforms.nix
+```
+
+This evaluates the launcher and production derivations for `aarch64-linux` and `aarch64-darwin`. It checks role order, worker and evaluator tool paths and the dependencies of six shared libraries. Only Linux supplies `systemd-run` through those wrappers and includes `hydra-managed-build` and `hydra-phase-collect` in production. The Darwin evaluator can still contain Linux adapter code.
+
+Cross-compilation on Linux produced arm64 Mach-O binaries for the two {bpref "macos-process-meter"}[process meter] helpers. Checking the meter on a live process requires an Apple silicon host.
+
+The direct store command is `nix run .#hydra-web -- ./gateway.json`. Omit `managedIets` for a direct evaluator. A `grpc://` store requires a Nix plugin independently of Hydra gRPC.
 
 For reusable capacity on Darwin use a direct store or a remote worker with {bpref "worker-replacement-settlement"}[settlement evidence]. Every execution boundary must identify the occurrence, prevent duplicate launches and account for delegated work before release. Process exit alone is insufficient. Unsupported measurements remain unavailable.
 
