@@ -276,6 +276,123 @@ theorem historical_publication {first front : Jobset.Service} {old current : Por
   simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
     live.retained.usable coherent
 
+open private Pool.tools Profile.expected from HydraWeb.Jobsets.NativeWorker
+
+local notation "LedgerRead" => GrantRecovery.State UInt64 UInt64 String
+
+/-- Fixed-profile counterpart to a receiving observation. The historical
+GET can report a configured path using the terminal assignment and its
+exact grant receipt. Interpreting those reads at one cut excludes a
+pending dispatch there and preserves replay across every extension. -/
+theorem historical_fixed {store : ReservedStore} {first front : Jobset.Service} {old current : Port}
+    {initial : DurableService} {wake} {p n token epoch segment : String}
+    {force replayed : Bool} {id : Nat} {t a b c : Token} {body : ByteArray} {payload : Json}
+    {issued : Issued} {before : Log} {view : View}
+    (start : @Jobset.Service.trigger first = initial.trigger wake)
+    (uses : initial.Uses old)
+    (decoded : Http.Trigger.decode body = .ok (force, some token))
+    (submitted : Http.Trigger.submit first p n body s =
+      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
+        ("durable", toJson true), ("replayed", toJson replayed)]) t)
+    (covered : Protects before initial old p n token force replayed s)
+    (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : (RemoteService.durable service).Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = (RemoteService.durable service).readHistory
+      (RemoteService.targets service) (RemoteService.readRun service))
+    (direct : RemoteService.scheduled service = none)
+    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
+    (statusOnly : Pool.store pool = .inl store)
+    (fixed : (Pool.config pool).dynamicScope = none)
+    (sameId : segment.toNat? = some id)
+    (returned : Http.Historical.read front p n epoch segment a = .ok (.ok, payload) c) :
+    toString id = segment ∧ ∃ detail : Jobset.RunDetail,
+      detail.project = p ∧ detail.name = n ∧ detail.epoch = epoch ∧ detail.run.id = id ∧
+      payload = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true else toJson detail) ∧
+      ∃ (r : Matched (p, n) token force) (run : Raw) (u : Token) (shown : Displayed r.val),
+        initial.Recorded old (p, n) token force replayed run s u ∧
+        Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
+        r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
+        RemoteService.readRun service r.val b = .ok shown c ∧
+        detail = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩ ∧
+        ∃ all observed v w,
+          (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
+          (all.filter (·.1.origin.attempt == r.val.attempt)).size = detail.run.builds.size ∧
+          ∀ (i : Nat) (build : Build), detail.run.builds[i]? = some build →
+            ∃ row, (all.filter (·.1.origin.attempt == r.val.attempt))[i]? = some row ∧
+              ReadRow service observed all r.val row build ∧
+              (∀ base calls prior, Registered base calls prior →
+                Reflects (ReportMaterialization.Runtime.history base calls) all →
+                prior.1.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ → row = prior) ∧
+              build.publication = none ∧
+              (build.status ≠ .succeeded → build.outputPath = none ∧ build.worker = none) ∧
+              ∀ path, build.outputPath = some path →
+                build.status = .succeeded ∧ build.worker = some (Pool.config pool).name ∧
+                ∃ profile ∈ (Pool.config pool).profiles, ∃ evidence assignment descriptor x d e y,
+                  RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
+                  WorkEvidence.decode row.1 x = .ok evidence d ∧
+                  store.authority row.2 d = .ok (.terminal assignment .succeeded) e ∧
+                  store.lookupGrantReceipt row.2 0 ⟨0, none, descriptor⟩ e =
+                    .ok (some (.recorded (.granted assignment))) y ∧
+                  LaunchDescriptor.encode (Profile.expected profile (Pool.tools pool)) = .ok descriptor ∧
+                  build.derivationPath = evidence.derivationPath ∧ profile.derivationPath = build.derivationPath ∧
+                  profile.outputName = build.selection.output ∧ profile.outputPath = path ∧
+                  OutputPath.agrees evidence.outputs build.selection.output path = true ∧
+                  ∀ cut later : LedgerRead,
+                    (∀ entry, store.authority row.2 d = .ok entry e → cut.authority row.2 = entry) →
+                    (∀ reply, store.lookupGrantReceipt row.2 0 ⟨0, none, descriptor⟩ e = .ok reply y →
+                      cut.lookupGrantReceipt row.2 0 ⟨0, none, descriptor⟩ = reply) →
+                    Relation.ReflTransGen GrantRecovery.State.Step cut later →
+                    cut.pendingDispatch row.2 = none ∧
+                    later.grant row.2 0 ⟨0, none, descriptor⟩ = (.recorded (.granted assignment), later) := by
+  obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted
+  rw [decoded] at parsed
+  cases parsed
+  obtain ⟨canonical, _, answer, logs, reply, rendered⟩ := (historical_ok_iff sameId).mp returned
+  have flag := ((Http.Observation.run_iff _).mp reply).2
+  simp only [Option.all_some, beq_iff_eq] at flag
+  subst logs
+  obtain ⟨project, name, era, number, _⟩ := answer.property
+  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
+    read, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
+    history direct unreserved worker read
+  rw [singleton] at raw
+  cases raw
+  cases found
+  refine ⟨canonical, answer.val, project, name, era, number, rendered, r, run, u, shown,
+    saved, matched, wakeState, invocation, original, reading, detail, all, observed, v, w, inventory, ?_, ?_⟩
+  · have sizes := pairs.length_eq
+    simp only [Array.length_toList] at sizes
+    exact sizes
+  intro i build index
+  obtain ⟨row, slot, queried⟩ := position pairs index
+  obtain ⟨x, y, called⟩ := queried.called
+  obtain ⟨absent, unlabelled, pathResult⟩ := fixed_path worker statusOnly fixed called
+  refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, absent, ?_, ?_⟩
+  · intro other
+    cases found : build.outputPath with
+    | none => exact ⟨rfl, unlabelled found⟩
+    | some path => exact (other (pathResult path found).1).elim
+  intro path shownPath
+  obtain ⟨status, label, profile, member, evidence, assignment, descriptor, d, e,
+      decode, terminal, comparison, encoded, _, derivation, drv, output, location, agrees⟩ :=
+    pathResult path shownPath
+  refine ⟨status, label, profile, member, evidence, assignment, descriptor, x, d, e, y, called,
+    decode, terminal, comparison, encoded, derivation, drv, output, location, agrees, ?_⟩
+  intro cut later authority receipt steps
+  have closed := authority _ terminal
+  have kept := GrantRecovery.State.lookupGrantReceipt_survives_steps steps _ _ _ (receipt _ comparison)
+  refine ⟨?_, later.lookupGrantReceipt_agrees_with_replay _ _ _ kept⟩
+  cases current : cut.pendingDispatch row.2 with
+  | none => rfl
+  | some dispatch =>
+    have pending := cut.pending_dispatch_authority _ current
+    rw [closed] at pending
+    contradiction
+
 open private openDirect in openRemoteService
 open private RemoteService.withGateway RemoteService.remote RemoteService.reconcile in openRemoteService
 open private Stores.catalog in RemoteService.withGateway

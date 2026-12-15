@@ -218,4 +218,122 @@ theorem Seen.matches_read {a : JobsetRunRegistry.Allocation} {cut : Cut} {x : Sa
   obtain ⟨handle, receipt⟩ := Agent.Grpc.Completion.read_unique seen.decoded decoded
   exact ⟨handle, receipt, by rw [receipt, current.exactRoot]⟩
 
+open private winningGrant Config.profileFor Profile.expected from HydraWeb.Jobsets.NativeWorker
+
+private theorem matched_profile {expected : LaunchDescriptor.Expected}
+    (fixed : (Pool.config pool).dynamicScope = none)
+    (chosen : Config.expected (Pool.config pool) (Pool.tools pool) job output = .ok expected) :
+    ∃ profile ∈ (Pool.config pool).profiles, Profile.expected profile (Pool.tools pool) = expected ∧
+      profile.derivationPath = job.drvPath ∧ profile.outputName = output ∧
+      OutputPath.agrees job.outputs output profile.outputPath = true := by
+  unfold Config.expected at chosen
+  simp only [fixed] at chosen
+  unfold Config.profileFor at chosen
+  cases found : (Pool.config pool).profiles.find? (fun profile =>
+    profile.derivationPath == job.drvPath && profile.outputName == output) with
+  | none => rw [found] at chosen; cases chosen
+  | some profile =>
+    have equal := Array.find?_some found
+    simp only [Bool.and_eq_true, beq_iff_eq] at equal
+    cases agrees : OutputPath.agrees job.outputs output profile.outputPath <;>
+      rw [found] at chosen <;> simp only [agrees] at chosen <;> cases chosen
+    exact ⟨profile, Array.mem_of_find?_eq_some found, rfl, equal.1, equal.2, agrees⟩
+
+private theorem winner {store : ReservedStore} {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {assignment : Authorized.Assignment} {grant : WorkerDispatch.Grant}
+    (read : winningGrant store call assignment s = .ok (some grant) t) :
+    store.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted assignment))) t := by
+  unfold winningGrant at read
+  obtain ⟨r, u, lookup, read⟩ := Hydra.EST.bind_ok.mp read
+  cases r with
+  | granted g =>
+    obtain ⟨a, receipt, h⟩ := (WorkerDispatch.recover_iff _ _ _).mp lookup
+    dsimp only at read
+    split at read
+    · rename_i eq
+      rw [h] at eq
+      cases read
+      exact eq ▸ receipt
+    · cases read
+  | _ => cases read
+
+private theorem observed_fixed {store : ReservedStore} {label : Option String}
+    (statusOnly : Pool.store pool = .inl store)
+    (fixed : (Pool.config pool).dynamicScope = none)
+    (answer : pool.observe key job output s = .ok (status, some ⟨path, label⟩) t) :
+    status = .terminal .succeeded ∧ label = some (Pool.config pool).name ∧
+    ∃ profile ∈ (Pool.config pool).profiles, ∃ assignment descriptor u,
+      store.authority key s = .ok (.terminal assignment .succeeded) u ∧
+      store.lookupGrantReceipt key 0 ⟨0, none, descriptor⟩ u =
+        .ok (some (.recorded (.granted assignment))) t ∧
+      LaunchDescriptor.encode (Profile.expected profile (Pool.tools pool)) = .ok descriptor ∧
+      profile.derivationPath = job.drvPath ∧ profile.outputName = output ∧
+      profile.outputPath = path ∧ OutputPath.agrees job.outputs output path = true := by
+  unfold Pool.observe at answer
+  simp only [statusOnly] at answer
+  obtain ⟨authority, u, read, answer⟩ := Hydra.EST.bind_ok.mp answer
+  split at answer
+  · cases chosen : Config.expected (Pool.config pool) (Pool.tools pool) job output with
+    | error => rw [chosen] at answer; cases answer
+    | ok expected =>
+      rw [chosen] at answer
+      obtain ⟨place, v, created, answer⟩ := Hydra.EST.bind_ok.mp answer
+      cases hp : Pool.placement pool expected <;> rw [hp] at created <;> cases created
+      obtain ⟨result, w, checked, answer⟩ := Hydra.EST.bind_ok.mp answer
+      cases result with
+      | none => cases answer
+      | some g =>
+        have receipt := winner checked
+        obtain ⟨profile, member, rfl, drv, named, agrees⟩ := matched_profile fixed chosen
+        cases answer
+        unfold Pool.placement at hp
+        generalize encoded : LaunchDescriptor.encode _ = code at hp
+        cases code <;> cases hp
+        exact ⟨rfl, rfl, profile, member, _, _, _, read, receipt, encoded, drv, named, rfl, agrees⟩
+  · cases answer
+
+/-- Fixed profiles report the path selected by a historical assignment.
+The exact grant comparison is a store answer. This branch makes no
+publication observation and does not need a local result. -/
+theorem fixed_path {store : ReservedStore}
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
+    (statusOnly : Pool.store pool = .inl store)
+    (fixed : (Pool.config pool).dynamicScope = none)
+    (read : Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build t) :
+    build.publication = none ∧ (build.outputPath = none → build.worker = none) ∧
+    ∀ path, build.outputPath = some path →
+      build.status = .succeeded ∧ build.worker = some (Pool.config pool).name ∧
+      ∃ profile ∈ (Pool.config pool).profiles, ∃ evidence assignment descriptor u v,
+        WorkEvidence.decode intent s = .ok evidence u ∧
+        store.authority key u = .ok (.terminal assignment .succeeded) v ∧
+        store.lookupGrantReceipt key 0 ⟨0, none, descriptor⟩ v =
+          .ok (some (.recorded (.granted assignment))) t ∧
+        LaunchDescriptor.encode (Profile.expected profile (Pool.tools pool)) = .ok descriptor ∧
+        build.selection = ⟨intent.origin.name, intent.origin.selection⟩ ∧
+        build.derivationPath = evidence.derivationPath ∧ profile.derivationPath = build.derivationPath ∧
+        profile.outputName = build.selection.output ∧ profile.outputPath = path ∧
+        OutputPath.agrees evidence.outputs build.selection.output path = true := by
+  unfold Hydra.Web.Jobsets.RemoteService.readUnreserved at read
+  obtain ⟨evidence, u, decoded, h⟩ := Hydra.EST.bind_ok.mp read
+  simp only [worker] at h
+  obtain ⟨⟨status, realized, pub⟩, v, hp, hb⟩ := Hydra.EST.bind_ok.mp h
+  cases hb
+  change pool.observePublication _ _ _ _ = _ at hp
+  unfold Pool.observePublication at hp
+  simp only [statusOnly] at hp
+  obtain ⟨⟨history, result⟩, w, observedAt, done⟩ := Hydra.EST.bind_ok.mp hp
+  cases done
+  cases result with
+  | none => exact ⟨rfl, fun _ => rfl, fun _ impossible => by cases impossible⟩
+  | some r =>
+    cases r
+    refine ⟨rfl, fun impossible => (by cases impossible), ?_⟩
+    intro path returned
+    cases returned
+    obtain ⟨rfl, rfl, profile, mem, assignment, descriptor, z, auth, receipt, encoded, drv, named, out, agrees⟩ :=
+      observed_fixed statusOnly fixed observedAt
+    exact ⟨rfl, rfl, profile, mem, evidence, assignment, descriptor, u, z, decoded, auth, receipt,
+      encoded, rfl, rfl, drv, named, out, agrees⟩
+
 end Hydra.Web.Jobsets.NativeAttribution

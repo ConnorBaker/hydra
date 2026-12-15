@@ -933,6 +933,14 @@ Fix a point in one decision history. On the worker side, trace an interpreted co
 A different descriptor can have the same claimant and assignment. A successful resolution and a decodable receipt alone cannot identify the winning dispatch. The result requires both projections. It establishes neither physical launch nor continued retention.
 :::
 
+:::theorem "native-http-fixed-history" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, gateway-protected-history, native-history-inventory, grant-receipt-replay") (lean := "Hydra.Web.Jobsets.NativeAttribution.fixed_path, Hydra.Web.Jobsets.NativeAttribution.historical_fixed")
+A fixed worker profile can supply a historical path while the file is absent. Match the durable trigger handler’s 202 to the historical GET handler’s 200 in the same project and jobset. Require the registry page to reflect the protected trigger history. The original receipt supplies the invocation, epoch and selections. To identify an indexed build with a committed intent, also require inventory reflection and matching attempt, segmented name and output.
+
+On the direct status-only worker route with separate reserved publication disabled, every build lacks a publication observation. An unsuccessful or unfinished build has neither output path nor worker label. Any displayed path agrees with a matching configured profile and the selected output declaration. The reader observed terminal success and queried the grant for that key, operation zero, claimant zero, no predecessor and the encoded profile descriptor. The returned assignment matched the winner.
+
+A store that ignores the descriptor could answer a different comparison with the same assignment. If both reads reflect one grant history at the same point, that dispatch is no longer pending and the exact grant replays unchanged across every extension. Current availability requires a separate observation such as the {bpref "native-http-historical-publication"}[receiving check] on the dynamic route.
+:::
+
 :::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, gateway-protected-history, native-history-inventory, native-trigger-retained-read, publication-capture-calls, retained-selection-transfer") (lean := "Hydra.Web.Http.Historical.read, Hydra.Web.Http.Observation.historical_ok_iff, Hydra.Web.Jobsets.NativeAttribution.historical_publication")
 Suppose the trigger handler produces a durable 202 for a request with an explicit token. The response may go unread. A retry can supply the 202 after an uncertain first call. Match the historical GET to the same project, jobset and invocation. The 202 omits the epoch. The historical handler requires a canonical decimal ID and a nonblank epoch.
 
