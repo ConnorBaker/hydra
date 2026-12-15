@@ -53,6 +53,8 @@ import HydraSessions.JointObservation
 import HydraJobsetLaws.Protocol.JobsetGateway
 import HydraJobsetLaws.Protocol.JobsetGateway.Handler
 import HydraJobsetLaws.Protocol.JobsetGateway.Service
+import HydraWebLocal.Http
+import HydraWebLaws.Http.Endpoint
 import HydraRegistryLaws.Protocol.JobsetRegistration
 import HydraRegistryLaws.Protocol.JobsetRegistration.Promotion
 import HydraRegistryLaws.Protocol.JobsetRegistration.Service
