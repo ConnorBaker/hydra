@@ -236,7 +236,11 @@ On each route a new sender process also replays the saved pin through the local 
 
 On the second route, restart the sender with both stores holding the same closure. Supply the receiver’s store selector to the source release authority while keeping the worker handle and registry fixed. Check the {bpref "retention-release-selector"}[registry conflict], unchanged worker records and sender file, both worker links and absence of a release marker.
 
-Restore the worker selector and run the {bpref "named-delivery-source-handoff"}[guarded handoff] twice. Check that the sender record for that route remains byte-for-byte unchanged and that only the selected source key has a release marker. After collection the worker store reports the root invalid and its file is absent. The sibling retains the dependency. Detaching and restoring the sibling link changes its own observation.
+Restore the worker selector. The fixture authorizes release of this one source using the protected issuance and sender history. Exit after the {bpref "named-delivery-source-handoff"}[guarded handoff] succeeds and before sending the caller a report. Check the marker and retired directory.
+
+With all preparers stopped, remove only that empty directory to reproduce the state between unlink and reservation. Both observation and resume must report `released`. Detach the receiver root and require handoff to fail without repairing the source reservation. Restore the link, collect the receiver store and check the same reference and full closure. The {bpref "retention-release-replay"}[retry] must recreate the reservation. Another retry must preserve it. Compare the saved sender record, protected association and receiving record byte for byte. Only the selected source key has a marker.
+
+After collection the worker store reports the root invalid and its file is absent. The sibling retains the dependency. Detaching and restoring the sibling link changes its own observation.
 
 Move the source registry, source store and caches out of the configured paths. After receiver collection another sender process observes the same reference and complete closure without transfer or publication. Explicit receiver release and collection invalidate both receiving paths. The fixture assumes exclusive control of these isolated stores and supplies no interval guarantee across concurrent replacement.
 

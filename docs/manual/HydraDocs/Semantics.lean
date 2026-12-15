@@ -653,12 +653,14 @@ A prior disjointness check suffices if live reasons only shrink before the effec
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
-:::proof "retention-release-authority-refinement" (uses := "retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff")
+:::proof "retention-release-authority-refinement" (uses := "retention-lock-calls, retained-closure-loss, named-output-handover-calls, native-retained-publication, named-delivery-source-handoff, retention-release-replay")
 The {bpref "named-output-handover-calls"}[worker handover] concerns a provisional root. The {bpref "native-retained-publication"}[native gateway] has no operation to release the retained publication. Reclamation requires separate authority.
 
 To apply the {bpref "retained-closure-loss"}[closure criterion], identify every active binding at collection time and supply one coherent observation for them all.
 
 The {bpref "named-delivery-source-handoff"}[handoff after sender restart] rechecks the saved receiving reference and guards its registered root while releasing the issued worker handle. The worker binding must match the provisioned store selector. The caller still needs permission to end that hold and evidence that the selector continues to name the same physical store.
+
+The {bpref "retention-release-replay"}[release retry] can finish retiring names after an interruption. A marker observed by a later resume prevents reinstalling the roots through that call. Neither observation establishes when other holders stopped using the closure.
 
 The file adapter exposes the checks and writes between locking and unlocking. A deployment must establish shared lock identity and exclusion and connect the authorized ends of use to collection.
 :::

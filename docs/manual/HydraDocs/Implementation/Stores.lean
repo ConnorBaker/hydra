@@ -459,6 +459,12 @@ Opening a local registry provisions the release authority with that registry’s
 Selectors compare as strings. Preserving the physical store and protecting the binding file remain deployment obligations.
 :::
 
+:::theorem "retention-release-replay" (parent := "retained-publication-implementation") (uses := "retention-lock-calls") (lean := "Hydra.Store.Retention.ReleaseAuthority.release_true_iff, Hydra.Store.Retention.ReadReleased, Hydra.Store.Retention.Registry.observeReference_released, Hydra.Store.Retention.Registry.resumeReference_released")
+Release returns true exactly for the {bpref "retention-lock-calls"}[locked release trace]. After matching the binding, it either writes a new marker or finds an existing one. Both branches must complete retirement of every root name and unlock. A marker may survive an interruption before retirement finishes.
+
+For a fresh observation or resume, suppose the reference decodes, the handle check and lock acquisition succeed, the exact binding and marker are found and the lock is released immediately after the marker read. Both operations return `released`, regardless of the observation tag or expected roots. The calls skip the root check and installation. The deployment must preserve the registry and its marker between calls.
+:::
+
 :::theorem "unmatched-retention-release" (parent := "retained-publication-implementation") (uses := "retention-lock-calls") (lean := "Hydra.Store.Retention.UnmatchedRelease, Hydra.Store.Retention.ReleaseAuthority.release_false_iff")
 Release returns false exactly when the handle check and lock acquisition succeed, the binding read finds no entry or a different handle, and unlock succeeds immediately after that read. This branch skips both the release marker and root retirement. Matching content cannot substitute for the binding identity. IO errors remain separate.
 :::

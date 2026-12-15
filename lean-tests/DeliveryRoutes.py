@@ -19,8 +19,11 @@ os.environ["NIX_REMOTE"] = f"local?root={root}/default"
 os.environ["NO_PROXY"] = os.environ["no_proxy"] = "127.0.0.1"
 
 
-def run(*args, data=None, failure=None):
+def run(*args, data=None, failure=None, lost=False):
     result = subprocess.run(args, input=data, text=True, capture_output=True, timeout=60)
+    if lost:
+        assert result.returncode == 42 and not result.stdout, (result.returncode, result.stdout, result.stderr)
+        return
     if failure is not None:
         assert result.returncode and failure in result.stderr, (result.stdout, result.stderr)
         return
@@ -216,13 +219,38 @@ def trial(label, directory, route, previous=None):
         assert os.readlink(selected) == path and os.readlink(other) == dep
         assert all(file.read_bytes() == original for file, original in bindings.items())
         assert state.read_bytes() == saved
-        # Reopen the protected sender, then replay release as after an uncertain reply.
-        for _ in range(2):
+        receipt, = pins.glob("*.delivery.json")
+        confirmed = receipt.read_bytes()
+        deliver("lost-handoff", lost=True)
+        marker = selected.with_suffix(".released")
+        assert marker.read_bytes() == b"" and selected.is_dir() and os.readlink(other) == dep
+        original_marker = marker.stat()
+        # Reconstruct the post-unlink, pre-reservation cut in isolation.
+        # The persistent marker must block even an authorized resume.
+        selected.rmdir()
+        deliver("released")
+        assert not os.path.lexists(selected)
+        link.rename(root / "detached")
+        try:
+            deliver("handoff", failure="uncaught exception: destination retention is not active")
+            assert not os.path.lexists(selected)
+        finally:
+            (root / "detached").rename(link)
+        run(store, "--store", target, "--gc")
+        current = json.loads(check("observe"))
+        assert current["reference"] == fresh["reference"] and current["closure"] == closure
+        assert receipt.read_bytes() == confirmed and state.read_bytes() == saved and event.read_bytes() == pinned
+        # Retry repairs the missing reservation. Repeating it keeps that reservation.
+        for attempt in range(2):
             current = json.loads(deliver("handoff"))
             assert current["reference"] == fresh["reference"] and current["closure"] == closure
-            assert state.read_bytes() == saved
-            assert selected.is_dir() and other.is_symlink()
-            assert list(origin.glob("*.released")) == [selected.with_suffix(".released")]
+            assert receipt.read_bytes() == confirmed and state.read_bytes() == saved and event.read_bytes() == pinned
+            assert selected.is_dir() and os.readlink(other) == dep
+            assert list(origin.glob("*.released")) == [marker] and os.path.samestat(original_marker, marker.stat())
+            if attempt == 0:
+                repaired = selected.stat()
+            else:
+                assert os.path.samestat(repaired, selected.stat())
         run(store, "--store", source, "--gc")
         assert run(store, "--store", source, "--check-validity", "--print-invalid", path, dep) == path
         assert not (root / "worker" / path[1:]).exists()

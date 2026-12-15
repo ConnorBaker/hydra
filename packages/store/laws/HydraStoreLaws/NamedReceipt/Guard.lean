@@ -204,6 +204,64 @@ private theorem lock_run {α : Type} {x : IO α} {a : α}
   rw [body]
   simp [leave]
 
+/-- Both first release and retry need the complete retirement loop and
+unlock. Seeing a pre-existing marker alone cannot justify an acknowledgement. -/
+public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} {handle : Handle} :
+    authority.release handle s = .ok true t ↔ RecordedRelease authority handle s t := by
+  refine ⟨release_recorded, ?_⟩
+  rintro ⟨lock, start, u, v, w, x, y, binding, valid, opened, enter, read, identity,
+    _, _, marker, roots, leave⟩
+  have matched : readForHandle authority.registry handle v = .ok (some binding) w := by
+    unfold readForHandle
+    refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
+    change EST.Out.ok _ _ = _
+    congr 1
+    exact Option.filter_eq_some_iff.mpr ⟨rfl, beq_iff_eq.mpr identity⟩
+  obtain ⟨_, _, retire, done⟩ := EST.bind_ok.mp roots
+  cases done
+  unfold release
+  refine EST.bind_ok.mpr ⟨_, _, valid, ?_⟩
+  apply lock_run opened enter _ leave
+  refine EST.bind_ok.mpr ⟨_, _, matched, ?_⟩
+  rcases marker with previous | ⟨q, absent, wrote⟩
+  · exact EST.bind_ok.mpr ⟨_, _, previous, EST.bind_ok.mpr ⟨_, _, retire, rfl⟩⟩
+  · exact EST.bind_ok.mpr ⟨_, _, absent,
+      EST.bind_ok.mpr ⟨_, _, wrote, EST.bind_ok.mpr ⟨_, _, retire, rfl⟩⟩⟩
+
+/-- The registry read a matching binding and the marker under its lock.
+The unlock immediately followed the marker read. -/
+public def ReadReleased (registry : Registry) (reference : ByteArray) (s t : World) : Prop :=
+  ∃ handle lock start u v w x y binding,
+    IO.ofExcept (Handle.decodeReference reference) s = .ok handle start ∧
+    registry.checkHandle handle start = .ok () u ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append u = .ok lock v ∧
+    lock.lock true v = .ok () w ∧
+    readForHandle registry handle w = .ok (some binding) x ∧
+    released registry handle.key x = .ok true y ∧
+    lock.unlock y = .ok () t
+
+/-- A fresh marker check takes precedence over testing the registered
+roots, even if the root names have not yet been retired. -/
+public theorem Registry.observeReference_released {reference : ByteArray}
+    (read : ReadReleased registry reference s t) (tag : String) :
+    registry.observeReference reference tag s = .ok .released t := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, decoded, valid, opened, enter, matched, marker, leave⟩ := read
+  unfold observeReference observe
+  refine EST.bind_ok.mpr ⟨_, _, decoded, EST.bind_ok.mpr ⟨_, _, valid, ?_⟩⟩
+  apply lock_run opened enter _ leave
+  exact EST.bind_ok.mpr ⟨_, _, matched, EST.bind_ok.mpr ⟨_, _, marker, rfl⟩⟩
+
+/-- A marked reference cannot be resumed by requesting a different
+observation or different expected roots. This is a fresh read premise. -/
+public theorem Registry.resumeReference_released {reference : ByteArray}
+    (read : ReadReleased registry reference s t) (tag : String) (roots : Option (Array Artifact)) :
+    registry.resumeReference reference tag roots s = .ok .released t := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, decoded, valid, opened, enter, matched, marker, leave⟩ := read
+  unfold resumeReference
+  refine EST.bind_ok.mpr ⟨_, _, decoded, EST.bind_ok.mpr ⟨_, _, valid, ?_⟩⟩
+  apply lock_run opened enter _ leave
+  exact EST.bind_ok.mpr ⟨_, _, matched, EST.bind_ok.mpr ⟨_, _, marker, rfl⟩⟩
+
 /-- A decoded binding under the worker lock has a different store selector.
 The trace requires the read to succeed and the lock to be released
 immediately afterward. Other binding fields may also conflict. -/

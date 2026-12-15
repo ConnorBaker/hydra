@@ -98,7 +98,7 @@ private def recover (nix store target directory worker : String)
   let route := if mode == "wire" then replay call else call
   let observe := Command.run order state true route fun _ =>
     throw (IO.userError "unexpected restart publication")
-  let report ← if mode == "handoff" then do
+  let report ← if mode == "handoff" || mode == "lost-handoff" then do
     let report ← observe
     let (_, authority) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
     let result ← NamedReceipt.Handoff.recheck claim registry report
@@ -106,6 +106,8 @@ private def recover (nix store target directory worker : String)
       unless ← authority.release claim.source do throw (IO.userError "missing issued source")
     pure report
   else observe
+  -- Both locks have been released, but the caller never receives a report.
+  if mode == "lost-handoff" then IO.Process.exit 42
   IO.println report.compress
 
 def main (args : List String) : IO Unit := do
@@ -117,12 +119,18 @@ def main (args : List String) : IO Unit := do
     return
   if mode == "current" || mode == "stale" then
     return ← recover nix store target directory worker (prior.headD state.toString) mode
-  if mode == "resume" || mode == "restart" || mode == "handoff" || mode == "wire" then
+  if mode == "resume" || mode == "restart" || mode == "handoff" || mode == "lost-handoff" || mode == "wire" then
     return ← recover nix store target directory worker (prior.headD state.toString) mode
   let report ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
   let token ← IO.ofExcept (report.getObjValAs? String "reference")
   let claim ← IO.ofExcept (NamedReceipt.decode report token)
   let (origin, _) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
+  if mode == "released" then
+    let .released ← origin.observeReference claim.source.reference "observe" |
+      throw (IO.userError "expected released worker observation")
+    let .released ← origin.resumeReference claim.source.reference "retry" |
+      throw (IO.userError "expected worker release marker")
+    return
   if mode == "sibling" then
     let .retained live ← origin.observe claim.source "sibling" |
       throw (IO.userError "inactive sibling")
