@@ -32,6 +32,16 @@ Use `--full` to remove the discovery filter and keep the seven selections in a s
 * *Web results.* Both jobsets succeeded with the same seven selected outputs, already cached. Both evaluation grants and all 14 realization grants had been released. At 22:58:02 UTC, `--check` passed. Just before the check, the scheduler had copied 40,989 reports for the earlier revision and 27,691 for the later one. At 22:58:08 UTC the counts were 41,149 and 27,851. Both durable copies were still incomplete.
 * *Durable copies.* By 23:30:21 UTC both scheduler cursors had reached 83,739 and `--check` passed again. All 167,478 copied reports matched the evaluator journals by ordinal, segmented name and exact bytes. This run used the original scheduler, before {ref "check-report-backlog"}[multi-page batching].
 
+## Repeat with the batched scheduler
+
+A run at Hydra revision `35b041ba` on 15 December 2026 used fresh state and submitted both revisions through the ordinary web form. The deployment used one evaluation slot, one realization slot and the local Nix daemon. The 14 selected outputs were already cached.
+
+* On both revisions, the original `coreutils.x86_64-linux.out` worker launch was retired and its grant released. Reading the corresponding journal afterwards still found it open, with 10,149 reports on the earlier revision and 10,605 on the later one. Both citations used ordinal 6,205 with identical report bytes and distinct winning requests.
+* The independent check started at 08:54:03 UTC and found both scheduler cursors at 83,739. All 167,478 copied rows matched the producer journals by ordinal, segmented name and bytes. All three databases passed SQLite `quick_check`, and both evaluator grants and all 14 realization grants were released.
+* The command-line check of the web JSON first succeeded at 08:55:13 UTC, after the separate retained-report accounting finished. Both revisions exposed the same seven selected outputs. Rechecking the durable state after supervised shutdown gave the same counts, launch rows and report comparison.
+
+These observations cover a fresh local run of the two pinned inputs. Store warmth and concurrent host load were uncontrolled. The cursor read and the web verdict measure different stages.
+
 # Traverse the unfiltered release
 
 The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` and import from derivation disabled. The x86-64 Linux package systems argument retains upstream bootstrap and cross jobs.
