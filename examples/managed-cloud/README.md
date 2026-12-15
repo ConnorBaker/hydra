@@ -75,8 +75,8 @@ in {
 ## Local recovery check
 
 From the checkout root on Linux with the pinned flake inputs available,
-build the packaged profile and gateway together. The check supplies
-PostgreSQL 17 and Python. It can reuse an existing Lean runtime build.
+build the packaged profile, gateway and evaluator together. The check
+supplies PostgreSQL 17, SQLite and Python. It can reuse an existing Lean runtime build.
 
 ```sh
 mkdir -p .lake/tmp
@@ -95,8 +95,22 @@ The [check](check.py) compares role bindings, replaces the writer
 connection with a private Unix socket, and starts the controller on an
 empty inventory. With controllers stopped it drops a trigger reply,
 observes the committed invocation in PostgreSQL, replaces the gateway,
-retries the intent and admits fresh work. It uses loopback HTTP and
-does not contact AWS, evaluate jobs or launch builds.
+retries the intent and checks that no evaluation started.
+
+A controller then recovers the committed run by polling without any
+wake-up message. A duplicate controller starts against the same inventory
+before a second submission. After stopping the first controller, a third
+submission tests the surviving poller. For each invocation the check
+requires one released evaluation grant, journal report and realization
+registration. It counts producer invocations separately. With the worker
+unavailable, the same realization grant must stay charged and the launch
+table must stay empty at each checkpoint.
+
+The Lean evaluator runs on loopback with an Iets-compatible test producer
+that emits the configured greeting report. No AWS calls, real Iets
+evaluation or Nix builds occur during the drill. Duplicate activation
+models two controller starts. It exercises no message broker or delivery
+acknowledgment.
 
 ## Live acceptance still required
 

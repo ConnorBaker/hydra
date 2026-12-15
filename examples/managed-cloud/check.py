@@ -1,6 +1,6 @@
 """Run the rendered headless registration path against a private PostgreSQL socket."""
 
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from http.client import HTTPConnection
 import json
 import os
@@ -18,12 +18,13 @@ def run(*args):
 
 
 @contextmanager
-def serve(binary, config, work, *, reconcile=False):
+def serve(binary, config, work, *, reconcile=False, evaluator=False):
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
         port = probe.getsockname()[1]
-    args = [binary, "--reconcile", config] if reconcile else [binary, config, str(port)]
-    log = work / "service.log"
+    endpoint = f"127.0.0.1:{port}" if evaluator else str(port)
+    args = [binary, "--reconcile", config] if reconcile else [binary, config, endpoint]
+    log = work / f"{port}.log"
     with log.open("w") as output, subprocess.Popen(args, cwd=work, stderr=output) as process:
         try:
             for _ in range(100):
@@ -42,6 +43,8 @@ def serve(binary, config, work, *, reconcile=False):
             else:
                 raise TimeoutError(log.read_text())
             yield port
+            if process.poll() is not None:
+                raise RuntimeError(f"{binary} exited early: {log.read_text()}")
         finally:
             process.terminate()
             try:
@@ -64,7 +67,7 @@ def trigger(port, token, discard=False):
         client.close()
 
 
-def check(binary, profile, work):
+def check(binary, profile, work, evaluator_binary, worker_socket):
     gateway = profile["gateway"]
     remote = gateway["remote"]
     registry = remote["registry"]
@@ -79,7 +82,7 @@ def check(binary, profile, work):
     assert "sslmode=verify-full" in profile["serviceFile"].splitlines()
     assert "target_session_attrs=read-write" in profile["serviceFile"].splitlines()
 
-    # No evaluator or builder is needed for durable ingress.
+    # Keep both RPC targets private. The reserved worker socket never listens.
     for role in ("evaluator", "realizationWorker"):
         remote[role]["host"] = "127.0.0.1"
     service = registry["postgres"]["service"]
@@ -88,6 +91,32 @@ def check(binary, profile, work):
     service_file.write_text(f"[{service}]\nhost={work}\nuser=postgres\ndbname=postgres\n")
     registry["postgres"]["serviceFile"] = str(service_file)
     registry["executable"] = shutil.which("psql")
+    # Reuse the execution profile and a deterministic Iets-compatible report.
+    evaluator = profile["evaluator"]
+    producer = work / "producer"
+    launches = work / "launches"
+    target, = worker["profiles"]
+    report = {"attrPath": ["greeting"], "drvPath": target["derivationPath"],
+              "outputs": {"out": target["outputPath"]}}
+    producer.write_text(
+        f"#!{sys.executable}\n"
+        f"with open({str(launches)!r}, 'a') as out: print(1, file=out)\n"
+        f"print({json.dumps(report)!r})\n"
+    )
+    producer.chmod(0o700)
+    evaluator["iets"] = gateway["tools"]["iets"] = remote["evaluator"]["iets"] = str(producer)
+    evaluator["sqlite"] = shutil.which("sqlite3")
+    evaluator["journal"] = str(work / "reports.sqlite")
+    evaluator_config = work / "evaluator.json"
+    evaluator_config.write_text(json.dumps(evaluator))
+    worker_socket.bind(("127.0.0.1", 0))
+    remote["realizationWorker"]["port"] = worker_socket.getsockname()[1]
+    with serve(evaluator_binary, evaluator_config, work, evaluator=True) as port:
+        remote["evaluator"]["port"] = port
+        reconcile(binary, gateway, launches, work)
+
+
+def reconcile(binary, gateway, launches, work):
     config = work / "gateway.json"
     config.write_text(json.dumps(gateway))
 
@@ -108,19 +137,64 @@ def check(binary, profile, work):
             time.sleep(0.1)
         assert original.isdecimal(), original
 
+    def settled(expected):
+        # Account for every invocation in each history, including extra grants.
+        goal = sorted(expected)
+        deadline = time.monotonic() + 30
+        while True:
+            released = sql("SELECT request_id FROM hydra_reserved_evaluation.slot_grants "
+                           "WHERE NOT held").splitlines()
+            bindings = sql("SELECT invocation FROM hydra_realization_registration.bindings").splitlines()
+            grant = sql("SELECT row_to_json(g) FROM hydra_reserved_launch_completion.slot_grants g")
+            if sorted(released) == sorted(bindings) == goal and grant:
+                break
+            if time.monotonic() >= deadline:
+                raise TimeoutError((goal, released, bindings, grant))
+            time.sleep(0.15)
+        assert sorted(sql(runs).splitlines()) == goal
+        assert sql("SELECT count(*) FROM hydra_reserved_evaluation.slot_grants WHERE held") == "0"
+        reports = run("sqlite3", "-readonly", "-cmd", ".timeout 5000", work / "reports.sqlite",
+                      "SELECT invocation FROM hydra_eval_reports").splitlines()
+        assert sorted(reports) == goal, reports
+        assert launches.read_text().splitlines() == ["1"] * len(goal)
+        assert sql("SELECT count(*) FROM hydra_reserved_launch_completion.launches") == "0"
+        held = json.loads(grant)  # Also rejects multiple grant rows.
+        assert held["held"]
+        assert str(held["request_id"]) == sql("SELECT request_id FROM hydra_realization_registration.bindings "
+                                              f"WHERE invocation = {original}")
+        return held
+
     with serve(binary, config, work) as replacement:
         replay = trigger(replacement, "lost")
         assert replay["replayed"] and str(replay["runId"]) == original
-        fresh = trigger(replacement, "fresh")
-        assert fresh["durable"] and not fresh["replayed"] and str(fresh["runId"]) != original
-        assert sorted(sql(runs).splitlines()) == sorted([original, str(fresh["runId"])])
         assert sql("SELECT count(*) FROM hydra_reserved_evaluation.slot_grants") == "0"
+        assert not launches.exists()
+
+        # No hint follows the commit. Ordinary controller startup rediscovers it.
+        with ExitStack() as first_controller, ExitStack() as duplicate:
+            first_controller.enter_context(serve(binary, config, work, reconcile=True))
+            held = settled([original])
+
+            # Duplicate activation starts a second poller for the same inventory.
+            duplicate.enter_context(serve(binary, config, work, reconcile=True))
+            fresh = trigger(replacement, "fresh")
+            assert fresh["durable"] and not fresh["replayed"]
+            second = str(fresh["runId"])
+            assert second != original
+            assert settled([original, second]) == held
+
+            first_controller.close()
+            later = trigger(replacement, "after-stop")
+            third = str(later["runId"])
+            assert later["durable"] and not later["replayed"] and third not in (original, second)
+            assert settled([original, second, third]) == held
+        assert settled([original, second, third]) == held
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("checks require Python assertions")
-    _, gateway, rendered = sys.argv
+    _, gateway, evaluator_binary, rendered = sys.argv
     for key in list(os.environ):
         if key.startswith("PG"):
             del os.environ[key]
@@ -137,7 +211,8 @@ if __name__ == "__main__":
         run("pg_ctl", "-D", data, "-l", work / "postgres.log",
             "-o", f"-c listen_addresses='' -k '{work}'", "-w", "start")
         try:
-            check(Path(gateway).resolve(), profile, work)
+            with socket.socket() as worker:
+                check(Path(gateway).resolve(), profile, work, Path(evaluator_binary).resolve(), worker)
         finally:
             run("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop")
-    print("Recovered one lost trigger and registered a distinct trigger after replacement.")
+    print("Replayed one lost trigger, recovered three evaluations and preserved one unlaunched grant.")
