@@ -9,7 +9,7 @@ import HydraQueueRpc.BuildIngress.Wire
 import HydraTransport.Grpc
 import Proto
 
-/-! From a scoped application invocation to the result of the listener's
+/-! Relate a scoped application invocation to the result of the listener’s
 stream callback. The profile here uses an identity-encoded reply. Reaching
 the callback and transmitting its return are separate transport questions. -/
 
@@ -75,17 +75,48 @@ private theorem identity_negotiated : Grpc.Compression.negotiate "identity" = .i
   rw [one]
   rfl
 
-private theorem dispatch {method route : String} {h : Grpc.Stream.ClientStreamHandler}
+private theorem reply_status {input : ByteArray} {status : Grpc.Status}
+    (got : oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, status) b) :
+    status = Grpc.Status.ok ∨ ((status.code != .ok) = true ∧ payload = ByteArray.empty) := by
+  rw [oneRequest_singleton] at got
+  unfold handle at got
+  split at got
+  · cases got; exact .inr ⟨rfl, rfl⟩
+  cases parsed : decodeRequest decode input with
+  | error => rw [parsed] at got; cases got; exact .inr ⟨rfl, rfl⟩
+  | ok pair =>
+    obtain ⟨id, command⟩ := pair
+    rw [parsed] at got
+    dsimp only at got
+    split at got
+    case isFalse => cases got; exact .inr ⟨rfl, rfl⟩
+    obtain ⟨result, _, _, rest⟩ := Hydra.EST.bind_ok.mp got
+    cases result <;> cases rest
+    · exact .inr ⟨rfl, rfl⟩
+    · exact .inl rfl
+
+private theorem payload_of_body {left right : ByteArray}
+    (eq : Grpc.Message.encodeId left = Grpc.Message.encodeId right) : left = right := by
+  have unframe (x : ByteArray) :
+      (Grpc.Message.encodeId x).data.toList.drop 5 = x.data.toList := by
+    change (((ByteArray.empty.push 0 ++ Bytes.BE.u32Bytes x.size.toUInt32) ++ x).data.toList.drop 5) = _
+    rw [ByteArray.data_append, Array.toList_append, List.drop_left' (by rfl)]
+  have same := congrArg (fun b : ByteArray => b.data.toList.drop 5) eq
+  apply ByteArray.ext
+  simpa [unframe] using same
+
+private theorem dispatch {method route : String}
     (stream : UInt32) {data input : ByteArray} {s : World}
     (fits : data.size ≤ (register scope service).maxMsgSize + 5)
     (framed : Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray data) true .identity
         Grpc.Message.defaultMaxMsgSize s = .ok (.ok #[input]) a)
-    (ran : h #[input] a = .ok (payload, Grpc.Status.ok) b)
     (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) =
       (":path", route))
-    (found : findHandler (register scope service) route = some (.clientStream h)) :
+    (found : findHandler (register scope service) route =
+      some (.clientStream (oneRequest (handle scope decode operation encode)))) :
     (Grpc.Server.handlerFor (register scope service) : H2.StreamHandler) stream
-        (requestHeaders method) data true false s = .ok (successResponse payload) b := by
+        (requestHeaders method) data true false s = .ok (successResponse payload) b ↔
+      oneRequest (handle scope decode operation encode) #[input] a = .ok (payload, Grpc.Status.ok) b := by
   have ct : headerAscii ⟨Grpc.Metadata.ascii "content-type", Grpc.Metadata.ascii "application/grpc"⟩ =
       ("content-type", "application/grpc") := by decide +kernel
   have auth : headerAscii ⟨Grpc.Metadata.ascii ":authority", Grpc.Metadata.ascii "localhost"⟩ =
@@ -93,15 +124,30 @@ private theorem dispatch {method route : String} {h : Grpc.Stream.ClientStreamHa
   have post : headerAscii Grpc.Metadata.methodPost = (":method", "POST") := by decide +kernel
   have scheme : headerAscii Grpc.Metadata.schemeHttp = (":scheme", "http") := by decide +kernel
   have te : headerAscii Grpc.Metadata.teTrailers = ("te", "trailers") := by decide +kernel
-  conv => lhs; whnf
+  conv => lhs; lhs; whnf
   simp only [requestHeaders, List.forIn_toArray, List.forIn_cons, List.forIn_nil,
     path, ct, auth, post, scheme, te]
-  conv => lhs; whnf
+  conv => lhs; lhs; whnf
   simp only [identity_negotiated, found, ite_eq_right (Nat.not_lt.mpr fits)]
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, framed, ?_⟩
-  refine Hydra.EST.bind_ok.mpr ⟨#[input], a, rfl, ?_⟩
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, ran, ?_⟩
-  rfl
+  constructor
+  · intro sent
+    obtain ⟨_, _, first, rest⟩ := Hydra.EST.bind_ok.mp sent
+    cases first.symm.trans framed
+    obtain ⟨_, _, second, rest⟩ := Hydra.EST.bind_ok.mp rest
+    cases second
+    obtain ⟨⟨reply, status⟩, mid, got, last⟩ := Hydra.EST.bind_ok.mp rest
+    rcases reply_status got with rfl | ⟨fail, rfl⟩
+    · change EST.Out.ok (successResponse reply) mid = EST.Out.ok (successResponse payload) b at last
+      obtain ⟨same, rfl⟩ := EST.Out.ok.inj last
+      obtain rfl := payload_of_body (congrArg H2.StreamResponse.body same)
+      exact got
+    · simp only [fail, Bool.true_and] at last
+      cases last
+  · intro ran
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, framed, ?_⟩
+    refine Hydra.EST.bind_ok.mpr ⟨#[input], a, rfl, ?_⟩
+    refine Hydra.EST.bind_ok.mpr ⟨_, _, ran, ?_⟩
+    rfl
 
 /-- One uncompressed frame with its exact length prefix and the pinned
 deframer's successful singleton result. This records the state at dispatch. -/
@@ -135,15 +181,34 @@ private theorem served {method route : String} (stream : UInt32)
     (frame : Framed data input s a)
     (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) =
       (":path", route))
-    (ran : Ran scope service route #[input] payload Grpc.Status.ok a b) :
+    (found : findHandler (register scope service) route =
+      some (.clientStream (oneRequest (handle scope decode operation encode)))) :
     streamHandler scope service stream (requestHeaders method) data true false s =
-      .ok (successResponse payload) b := by
-  obtain ⟨h, found, ok⟩ := ran
+      .ok (successResponse payload) b ↔ Ran scope service route #[input] payload Grpc.Status.ok a b := by
   rw [frame.dispatch]
   have fits : data.size ≤ maxRequestBytes + 5 := frame.size ▸ Nat.add_le_add_right frame.bounded 5
   have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
-  exact dispatch stream cap frame.decoded ok path found
+  rw [dispatch stream cap frame.decoded path found]
+  simp only [Ran, found, Option.some.injEq, Grpc.MethodHandler.clientStream.injEq, exists_eq_left']
+
+/-- The exact identity response identifies the installed Submit handler's
+result, including application refusals. -/
+theorem submit_served_iff (stream : UInt32) (frame : Framed data input s a) :
+    streamHandler scope service stream (requestHeaders "Submit") data true false s =
+      .ok (successResponse payload) b ↔
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input] payload Grpc.Status.ok a b :=
+  served (decode := submission) (operation := service.submit) (encode := encodeReceipt)
+    stream frame (by decide +kernel) rfl
+
+/-- This callback fixes the encoded observation at the invocation. Recovering
+a typed answer from those bytes also requires representability. -/
+theorem observe_served_iff (stream : UInt32) (frame : Framed data input s a) :
+    streamHandler scope service stream (requestHeaders "Observe") data true false s =
+      .ok (successResponse payload) b ↔
+    Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input] payload Grpc.Status.ok a b :=
+  served (decode := query) (operation := service.observe) (encode := observation)
+    stream frame (by decide +kernel) rfl
 
 /-- The Submit invocation determines the callback response, including a
 refusal. This concerns the server's return, before any socket writes. -/
@@ -153,7 +218,7 @@ theorem submit_served {build : Build} {result : Result} (stream : UInt32)
     (called : Invoked scope service.submit id build result a b) :
     streamHandler scope service stream (requestHeaders "Submit") data true false s =
       .ok (successResponse (receipt (echo input) result)) b := by
-  apply served (route := "/hydra.adhoc.v1.BuildIngress/Submit") stream frame (by decide +kernel)
+  apply (submit_served_iff stream frame).mpr
   exact submit_route.mpr (answered frame.bounded parsed called rfl)
 
 /-- The service read fixes the observation encoded by this callback.
@@ -168,7 +233,7 @@ theorem observe_served {expected : Option Hydra.Completion.Key} {result : Observ
         .ok (successResponse payload) b := by
   obtain ⟨bytes, encoded⟩ := observation_total input supported b
   refine ⟨bytes, encoded, ?_⟩
-  apply served (route := "/hydra.adhoc.v1.BuildIngress/Observe") stream frame (by decide +kernel)
+  apply (observe_served_iff stream frame).mpr
   exact observe_route.mpr (answered frame.bounded parsed called encoded)
 
 end Hydra.Controller.BuildIngress.Native
