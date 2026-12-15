@@ -128,7 +128,7 @@ private def binaryValues (offers : Array Snapshot.Selection) (body : List String
   for field in fields do
     let [name, value] := words field
       | throw (.invalidSolution s!"malformed HiGHS column value: {field}")
-    let some index := (name.drop 1).toString.toNat?
+    let some index := (name.drop 1).toNat?
       | throw (.invalidSolution s!"invalid HiGHS column name: {name}")
     unless name == column index && index < offers.size && (values[index]!).isNone do
       throw (.invalidSolution s!"unexpected or repeated HiGHS column: {name}")
