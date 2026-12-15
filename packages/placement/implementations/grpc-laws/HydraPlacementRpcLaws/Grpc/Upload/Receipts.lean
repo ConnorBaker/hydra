@@ -297,4 +297,111 @@ theorem Client.read_step {call : Read.Call} {before after : World} {token : Stri
       exact ⟨.read token extent selected.toList rows.toList (by simpa using positive)
         (by simpa using bound), rfl⟩
 
+open private gather in Delivery.pack
+open private field_size from HydraPlacementRpcLaws.Grpc.Upload.Trace
+open private received from HydraPlacementRpc.Grpc
+
+private theorem output_size (range bytes : ByteArray) (nonempty : bytes.isEmpty = false) :
+    (UploadOutputPage.encode ⟨range, bytes⟩).size =
+      (UploadOutputPage.encode ⟨range, ByteArray.empty⟩).size + Grpc.fieldBytes 2 bytes.size := by
+  simp only [UploadOutputPage.encode, nonempty, show ByteArray.empty.isEmpty = true from rfl,
+    Bool.not_false, Bool.not_true, ite_true, Bool.false_eq_true, ite_false, Id.run]
+  split <;> exact field_size _ _ _
+
+private theorem gathered (rows : Array ByteArray) (overhead limit offset : Nat)
+    (acc : ByteArray) (fuel : Nat) (positive : 0 < acc.size)
+    (fits : overhead + Grpc.fieldBytes 2 acc.size ≤ limit) :
+    let data := gather rows overhead limit offset acc fuel
+    0 < data.size ∧ overhead + Grpc.fieldBytes 2 data.size ≤ limit := by
+  induction fuel generalizing offset acc with
+  | zero => exact ⟨positive, fits⟩
+  | succ fuel ih =>
+    rw [gather]
+    split
+    · dsimp only
+      split
+      · exact ⟨positive, fits⟩
+      · rename_i ok
+        apply ih
+        · rw [ByteArray.size_append]; omega
+        · rw [ByteArray.size_append]; exact Nat.le_of_not_gt ok
+    · exact ⟨positive, fits⟩
+
+/-- At a nonterminal cursor, the exact one-row page decides whether the
+server can return a nonempty batch. A successful batch may contain more
+rows, but its full generated envelope still fits the listener's limit. -/
+theorem Server.read_budget (token : String) (header : Header) (rows : Array ByteArray)
+    (offset limit : Nat) (inside : offset < rows.size) (row : 0 < rows[offset].size) :
+    let range := ack token header offset rows.size
+    if (UploadOutputPage.encode ⟨range.encode, rows[offset]⟩).size ≤ limit then
+      ∃ bytes, render token limit (header, rows, offset) = .ok (range, ⟨range.encode, bytes⟩) ∧
+        0 < bytes.size ∧ (UploadOutputPage.encode ⟨range.encode, bytes⟩).size ≤ limit
+    else render token limit (header, rows, offset) =
+      .error (.resourceExhausted "one placement selection exceeds the reply envelope") := by
+  let range := ack token header offset rows.size
+  let overhead := (UploadOutputPage.encode ⟨range.encode, ByteArray.empty⟩).size
+  have present : ∀ b : ByteArray, 0 < b.size → b.isEmpty = false := by
+    intro b pos
+    simp [ByteArray.isEmpty, Nat.ne_of_gt pos]
+  dsimp only
+  rw [output_size _ _ (present _ row)]
+  have fuel : rows.size - offset = (rows.size - (offset + 1)) + 1 := by omega
+  unfold render Delivery.pack
+  dsimp only
+  rw [fuel, gather, dite_eq_left inside]
+  simp only [ByteArray.size_empty, Nat.zero_add]
+  split
+  · rename_i fits
+    rw [ite_eq_right (Nat.not_lt_of_le fits)]
+    obtain ⟨positive, bounded⟩ := gathered rows overhead limit (offset + 1)
+      (ByteArray.empty ++ rows[offset]) (rows.size - (offset + 1)) (by simpa using row) (by simpa using fits)
+    rw [present _ positive]
+    simp only [Bool.and_false, Bool.false_eq_true, ite_false]
+    refine ⟨_, rfl, positive, ?_⟩
+    rw [output_size _ _ (present _ positive)]
+    exact bounded
+  · rename_i over
+    rw [ite_eq_left (Nat.lt_of_not_ge over)]
+    simp [inside, ByteArray.isEmpty]
+    rfl
+
+/-- At the exact end there is no next row. Rendering succeeds with just
+the range, leaving its encoded size check to the outer handler. -/
+theorem Server.render_end (token : String) (header : Header) (rows : Array ByteArray) (limit : Nat) :
+    let range := ack token header rows.size rows.size
+    render token limit (header, rows, rows.size) = .ok (range, ⟨range.encode, ByteArray.empty⟩) := by
+  simp [render, Delivery.pack, gather]
+  rfl
+
+/-- When the native caller receives the bytes computed by rendering
+this plan at this cursor, the entire batch fits both peers. Equal bytes
+alone do not establish the plan's origin or the handler invocation. -/
+theorem Client.read_limits {host : String} {address : Std.Net.SocketAddressV4}
+    {deadline offset limit : Nat} {limits : Envelope.Limits} {token : String}
+    {header : Header} {plan : Snapshot.Plan} {range : UploadAck} {page : UploadOutputPage}
+    {before after : World}
+    (inside : offset < (Delivery.encodeRows plan).size)
+    (rendered : Server.render token limit (header, Delivery.encodeRows plan, offset) = .ok (range, page))
+    (got : unaryPayloadBefore host address deadline limits service "Read"
+      (UploadPosition.encode ⟨token, toString offset⟩) before = .ok (.ok page.encode) after) :
+    range = Server.ack token header offset (Delivery.encodeRows plan).size ∧
+      page.range = range.encode ∧ 0 < page.selected.size ∧
+      page.encode.size ≤ min limit limits.replyBytes := by
+  have positive : 0 < (Delivery.encodeRows plan)[offset].size := by
+    simp only [Delivery.encodeRows, Array.getElem_map, Proto.Wire.encodeBytes,
+      Bytes.Pool.pushBytes, ByteArray.size_append]
+    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
+  have bound := Server.read_budget token header _ offset limit inside positive
+  dsimp only at bound
+  split at bound
+  case isFalse => rw [bound] at rendered; cases rendered
+  obtain ⟨bytes, ok, progress, fits⟩ := bound
+  cases rendered.symm.trans ok
+  dsimp only [unaryPayloadBefore] at got
+  split at got
+  · cases got
+  obtain ⟨reply, _, _, _, small, same⟩ := received got
+  rw [same] at small
+  exact ⟨rfl, rfl, progress, le_min fits small⟩
+
 end Hydra.Scheduler.Grpc.Upload

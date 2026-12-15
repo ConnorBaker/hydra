@@ -316,16 +316,19 @@ private theorem varint_size (a b : ByteArray) (n : UInt64) :
     simp only [ByteArray.size_push] at ih ⊢
     omega
 
-private theorem string_size (acc : ByteArray) (field : Nat) (s : String) :
-    (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := by
+private theorem field_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
+    (Proto.Wire.encodeBytes acc field bytes).size = acc.size + Grpc.fieldBytes field bytes.size := by
   have key := varint_size acc ByteArray.empty
     ((field <<< 3) + Proto.Wire.WireType.lengthDelimited.toNat).toUInt64
   have len := varint_size (Proto.Wire.encodeKey acc field .lengthDelimited)
-    (Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited) s.toUTF8.size.toUInt64
-  change _ = acc.size + Grpc.fieldBytes field s.toUTF8.size
-  simp only [encodeString, Bytes.Pool.pushBytes, ByteArray.size_append, Grpc.fieldBytes,
+    (Proto.Wire.encodeKey ByteArray.empty field .lengthDelimited) bytes.size.toUInt64
+  simp only [Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append, Grpc.fieldBytes,
     Proto.Wire.encodeKey, ByteArray.size_empty] at *
   omega
+
+private theorem string_size (acc : ByteArray) (field : Nat) (s : String) :
+    (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := by
+  exact field_size acc field s.toUTF8
 
 /-- The preflight uses the exact encoded Finish size of every admissible
 handle. The Release payload is its first field. -/

@@ -536,6 +536,14 @@ For a valid snapshot, an error returned by the Begin endpoint ends the caller at
 The native client checks the mandatory Finish size using the accepted handle format and actual request count. If Finish cannot fit, it returns before Begin. A checked handle has the predicted encoded Finish size and its Release is no larger. These bounds concern the wire adapter. Lost replies and failed cleanup still require the server’s retention policy.
 :::
 
+:::theorem "placement-upload-read-budget" (parent := "planner-rpc-implementation") (uses := "placement-upload-control-budget, placement-upload-delivery") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_budget, Hydra.Scheduler.Grpc.Upload.Server.render_end, Hydra.Scheduler.Grpc.Upload.Client.read_limits")
+Before the end of a result, suppose the next encoded row is nonempty. If its one-row page fits the listener’s reply limit, rendering returns a nonempty batch whose complete protobuf envelope fits. Otherwise rendering reports resource exhaustion. At the exact end, rendering returns just the range. The outer handler still checks the encoded reply size.
+
+Suppose a native `Read` receives the bytes obtained by rendering a plan at that handle and offset before the end. The whole batch fits both peers’ limits. Equal bytes alone leave the handler invocation and the origin of the plan open.
+
+In `lean-tests/PlacementUpload.lean`, one row fits but the client rejects the five-row batch by one byte. Retrying the same cursor at the exact batch size returns the same bytes after one solve. The request carries no client reply limit.
+:::
+
 :::theorem "placement-upload-read-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-table, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_receipt, Hydra.Scheduler.Grpc.Upload.Client.read_step")
 An OK Read at the registered path requires exactly one decoded request. The server copies the result and refreshes the entry under the table lock, then renders the copy.
 

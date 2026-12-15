@@ -631,6 +631,21 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   let page ← call rpc "Read" (close "0").encode UploadOutputPage.decode
   let head ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeSelectionBatch snapshot page.selected)
   expect (head.size == 5) "first result page did not use its independent reply bound"
+  -- A Read carries no client reply limit. Even if the first row fits,
+  -- the listener still sends its own five-row batch on the same cursor.
+  let size := page.encode.size
+  let some row := (Hydra.Scheduler.Grpc.Upload.Delivery.encodeRows ⟨snapshot.id, head⟩)[0]?
+    | throw (IO.userError "missing first selection")
+  expect ((UploadOutputPage.encode ⟨page.range, row⟩).size < size) "first row occupied the whole batch"
+  let readAt := fun budget => do
+    let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked 1024 budget)
+    Hydra.Scheduler.Grpc.unaryPayloadBefore "127.0.0.1" address deadline limits
+      Hydra.Scheduler.Grpc.Upload.service "Read" (close "0").encode
+  let .error (.invalidReply cause) ← readAt (size - 1)
+    | throw (IO.userError "client accepted a batch one byte over its budget")
+  expect (cause == "decompressed message too large") s!"unexpected Read refusal {cause}"
+  let .ok same ← readAt size | throw (IO.userError "client refused its exact Read budget")
+  expect (same == page.encode && (← calls.get) == 1) "retry changed the batch or reran the solver"
   let page ← call rpc "Read" (close (toString head.size)).encode UploadOutputPage.decode
   let tail ← IO.ofExcept (Hydra.Scheduler.Grpc.decodeSelectionBatch snapshot page.selected)
   let reference ← IO.ofExcept (snapshot.plan)
