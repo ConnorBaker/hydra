@@ -73,6 +73,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
+import HydraWebLaws.Jobsets.NativeAttribution.Start
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWebLaws.Jobsets.NativeAttribution.Caller
@@ -883,6 +884,14 @@ Publication of a historical native success requires the pinned completion ledger
 Recovery resumes prepared roots. Replay after commit reply loss checks durable reference, destination policy and artifact without source contact or root repair. Current checks require canonical reference, registered retention and agreement with worker path, NAR hash and size. Missing indirect roots hide the published path despite remaining bytes. Success persists. Settlement remains separate.
 
 The worker receipt identifies the root by path, NAR hash and size. `copyArtifact` verifies the source closure and checks the receiving closure against it. Use distinct authority namespaces per root directory and bind destination policy before dispatch. Preserve dependencies since realization, selector meanings and protected roots. A point check cannot guarantee future retention.
+:::
+
+:::theorem "native-registered-start" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, gateway-protected-history, durable-jobset-evaluator-adapter") (lean := "Hydra.Web.Jobsets.NativeAttribution.registered_start")
+A decoded trigger with an explicit token returns a durable 202. Protect its registration and serve the singleton page for the returned invocation in the same project and jobset. A replacement may serve that page. Pick a receipt from it and open the combined direct evaluator resolver without a reservation pool. The coordinator’s first journal read, taken from its initial IO state, reports an unbound attempt. Suppose coordination returns a terminal marker.
+
+The receipt is the one supplied to the trigger’s wake callback, with the original token and force flag. Exactly one route names its authority. The reconstructed profile recovers the source, argument list and journal binding. The cancellation check allowed Start, and the selected endpoint returned `admitted` or `existing` for that attempt, profile and operation. This reply alone cannot establish physical launch.
+
+An open or sealed journal can support recovery without Start. A 202 alone does not show that a coordinator ran. Pair the actual replay with the receipt and justify the protected page, endpoint identity and transport separately. Reserved and sharded producers use different admission paths.
 :::
 
 :::theorem "open-run-selection-attribution" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, scheduled-evaluator-selection, ordered-runtime-page, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.checked_grant, Hydra.Web.Jobsets.NativeAttribution.Applied.positive, Hydra.Web.Jobsets.NativeAttribution.Applied.operation, Hydra.Web.Jobsets.NativeAttribution.Seen.from_open")
