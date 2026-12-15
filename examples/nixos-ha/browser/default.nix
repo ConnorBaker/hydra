@@ -8,6 +8,7 @@
   caller,
   interface,
   routerId ? 64,
+  probePath ? "/jobset/demo/hello",
 }:
 let
   inherit (hydra.inputs.nixpkgs) lib;
@@ -61,7 +62,7 @@ let
           routerId
           ;
       };
-      probePath = "/jobset/demo/hello";
+      inherit probePath;
     };
 in
 {

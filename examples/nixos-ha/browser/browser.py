@@ -67,6 +67,48 @@ def completed(invocation):
     return build["derivationPath"], build["outputPath"]
 
 
+def settled(count):
+    grants = shlex.join([sqlite, "-readonly", "-cmd", ".timeout 5000", f"{state}/ledger.sqlite",
+                         "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"])
+    expected = "\n".join(["17|0"] * count + ["29|0"] * count)
+    controller.wait_until_succeeds(f'test "$({grants})" = {shlex.quote(expected)}', timeout=timeout)
+
+
+def evaluation_history(receipts):
+    def read(query):
+        return json.loads(worker.succeed(shlex.join([
+            sqlite, "-readonly", "-json", "-cmd", ".timeout 5000", f"{state}/reports.sqlite", query,
+        ])) or "[]")
+
+    assert read("SELECT authority FROM hydra_eval_authority") == [{"authority": journal}]
+    assert not read("PRAGMA foreign_key_check")
+    assert not read("SELECT invocation FROM hydra_eval_prelaunch")
+    attempts = read("""
+        SELECT invocation, number, hex(source) AS source, next_ordinal, hex(outcome) AS outcome
+        FROM hydra_eval_attempts ORDER BY length(invocation), invocation
+    """)
+    reports = read("""
+        SELECT invocation, number, ordinal, hex(report) AS report
+        FROM hydra_eval_reports ORDER BY length(invocation), invocation, length(ordinal), ordinal
+    """)
+    operations = set()
+    for row, attempt, report in zip(receipts, attempts, reports, strict=True):
+        producer = json.loads(bytes.fromhex(row["binding"]))["producer"]
+        operation = bytes(producer["operation"])
+        assert len(operation) == 32 and operation not in operations
+        operations.add(operation)
+        source = b"\0hydra.jobset-operation.v1" + operation + bytes(producer["journalSource"])
+        assert bytes.fromhex(attempt["source"]) == source
+        assert bytes.fromhex(attempt["outcome"]) == b'"completed"'
+        assert attempt["invocation"] == str(row["invocation"]) and attempt["number"] == "0"
+        assert attempt["next_ordinal"] == "1" and report["invocation"] == attempt["invocation"]
+        assert report["ordinal"] == report["number"] == "0"
+        job = json.loads(bytes.fromhex(report["report"]))
+        assert job["attrPath"] == ["greeting"] and job["drvPath"] == paths[0]
+        assert job["outputs"] == {"out": paths[1]}
+    return attempts, reports
+
+
 start_all()
 with subtest("Provision the fixed scheduler and the remote evaluator and builder"):
     worker.wait_for_unit("multi-user.target")
@@ -118,6 +160,37 @@ with subtest("Retry identical form bytes through the surviving Perl frontend"):
     paths = completed(original["invocation"])
 
 
+if execution_recovery:
+    with subtest("Replay through the same VIP while the evaluator and worker guest is off"):
+        settled(1)
+        before = evaluation_history([original])
+        boot = "cat /proc/sys/kernel/random/boot_id"
+        previous = worker.succeed(boot).strip()
+        worker.succeed("sync")
+        worker.crash()
+        # Span two 2s health intervals before the retry. Do not follow the
+        # redirect into a live journal observation until the guest returns.
+        second.succeed("sleep 6")
+        second.succeed(owns)
+        assert caller.succeed(post).strip().splitlines()[-1] == f"303 {url}"
+        assert records() == [original]
+        settled(1)
+
+    with subtest("Boot the retained execution disk without provisioning either fleet unit"):
+        worker.start()
+        worker.wait_for_unit("multi-user.target", timeout=timeout)
+        current = worker.succeed(boot).strip()
+        assert current and previous and current != previous
+        for role, port in (("evaluator", 18060), ("worker", 18070)):
+            worker.wait_for_unit(f"hydra-fleet-{role}.service", timeout=timeout)
+            controller.wait_for_open_port(port, addr=worker_ip, timeout=timeout)
+        assert evaluation_history([original]) == before
+        worker.succeed(f"nix-store --store daemon --verify-path {shlex.quote(paths[1])}")
+        page = caller.succeed(shlex.join([*html, "-f", url]))
+        assert f"This request was already registered as run {original['invocation']}." in page, page
+        assert records() == [original]
+
+
 with subtest("A new form creates a second run on the same remote worker"):
     fresh_token, fresh_post = form()
     assert fresh_token != token
@@ -127,3 +200,8 @@ with subtest("A new form creates a second run on the same remote worker"):
     verify(fresh, fresh_token)
     assert completed(fresh["invocation"]) == paths
     assert records() == [original, fresh]
+    if execution_recovery:
+        settled(2)
+        after = evaluation_history([original, fresh])
+        for previous_rows, rows in zip(before, after, strict=True):
+            assert rows[:len(previous_rows)] == previous_rows

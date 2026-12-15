@@ -91,3 +91,31 @@ Frontend session state stays local. The [replicated registry](..) exercises
 a separate RPC deployment with a fenced, operator-driven database handoff.
 This browser fixture makes no claim about controller or database failover,
 journal loss, or retained delivery to another store.
+
+## Recover the evaluator and worker host
+
+Set `executionRecovery = true;` beside `hydra` in the test expression above.
+The worker guest keeps the writable Nix store on disk. For this variant the
+browser role sets `probePath = "/static/css/hydra.css";` on both frontends.
+This checks local HTTP service even when jobset details depend on an
+offline evaluator. The default probe reads `/jobset/demo/hello`.
+
+After the first run succeeds on the surviving frontend, the test waits
+for both grants to release their slots. It records the evaluator journal,
+syncs the worker disk and powers off that guest. The browser retries the
+saved POST through the floating address while both the evaluator and
+builder are offline. It checks the 303 redirect and the unchanged SQLite
+registration, then follows the redirect after reboot to read the replay
+message. This tests submission replay during the outage. Live evaluation
+and build details may be unavailable.
+
+The original guest must boot with both fleet units active without another
+provisioning step. Before submitting a fresh form the test verifies the
+original Nix output, journal authority, attempt and report bytes. The new
+run must append an evaluation with a distinct producer operation and a
+report matching the displayed greeting derivation and output. Both runs
+must release their slots. Nix may reuse the greeting output.
+
+This covers a planned cut after settlement with the original disk retained.
+It leaves active execution loss, disk loss and replacement on another host
+open.

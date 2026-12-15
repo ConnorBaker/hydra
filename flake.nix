@@ -359,6 +359,10 @@
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
           nixos-ha-browser = import ./examples/nixos-ha/browser/test.nix { hydra = self; };
+          nixos-ha-browser-execution = import ./examples/nixos-ha/browser/test.nix {
+            hydra = self;
+            executionRecovery = true;
+          };
           nixos-ha-routed-browser = import ./examples/nixos-ha/routed/test.nix { hydra = self; };
           nixos-ha-routed-headless = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;

@@ -1,5 +1,6 @@
 {
   hydra,
+  executionRecovery ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -11,25 +12,33 @@ pkgs.testers.runNixOSTest (
   { nodes, ... }:
   let
     address = name: nodes.${name}.networking.primaryIPAddress;
-    fleet = import ./. {
-      inherit hydra virtualIP;
-      interface = "eth1";
-      controller = address "controller";
-      worker = address "worker";
-      first = address "first";
-      second = address "second";
-      caller = address "caller";
-    };
+    fleet = import ./. (
+      {
+        inherit hydra virtualIP;
+        interface = "eth1";
+        controller = address "controller";
+        worker = address "worker";
+        first = address "first";
+        second = address "second";
+        caller = address "caller";
+      }
+      // lib.optionalAttrs executionRecovery {
+        # Detail reads can depend on a live evaluator. Probe local HTTP instead.
+        probePath = "/static/css/hydra.css";
+      }
+    );
     host = role: memorySize: {
       imports = [ fleet.${role} ];
       virtualisation = { inherit memorySize; };
     };
   in
   {
-    name = "hydra-nixos-ha-browser";
+    name = if executionRecovery then "hydra-nixos-ha-browser-execution" else "hydra-nixos-ha-browser";
     nodes = {
       controller = host "controller" 2304;
-      worker = host "worker" 2304 // {
+      worker = {
+        imports = [ (host "worker" 2304) ];
+        virtualisation.writableStoreUseTmpfs = lib.mkIf executionRecovery false;
         boot.kernel.sysctl."vm.overcommit_memory" = 1;
       };
       first = host "first" 1024 // {
@@ -49,6 +58,7 @@ pkgs.testers.runNixOSTest (
       from html import unescape
       from urllib.parse import urljoin
 
+      execution_recovery = ${if executionRecovery then "True" else "False"}
       curl = "${lib.getExe pkgs.curl}"
       sqlite = "${pkgs.sqlite.bin}/bin/sqlite3"
       jq = "${lib.getExe pkgs.jq}"
