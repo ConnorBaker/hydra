@@ -15,7 +15,7 @@ This survey compares Hydra’s {ref "semantics"}[observations], {ref "interfaces
 
 # Scope and findings
 
-The survey at `0998003e` inventoried 856 package modules in 108 libraries, plus 13 service roots. Semantics, Interfaces and Protocols cited 1,968 distinct Hydra declarations across 251 defining modules, plus two CSLib types. The inventory records the defining library for direct imports and kernel references in declaration types and available bodies. The comparisons below come from reading the pinned source and checking relevant laws and counterexamples in Lean. The source census at `1547d058` covers 873 package modules, the same 108 libraries and 13 service roots. The repository's `docs/manual/library-reuse-evidence.md` records the revision-specific depth of checking and the responsibility register.
+The source census at `3d094c62` covers 878 package modules in 108 libraries and 13 service roots, across 21 responsibility families. The compiled census at `5a53ebe6` reports the defining libraries of imports and kernel references in types and available bodies. Individual comparisons use scoped proofs and counterexamples. The repository's `docs/manual/library-reuse-evidence.md` records which checks ran at each revision.
 
 :::table +header
 * * Responsibility
@@ -35,6 +35,14 @@ The survey at `0998003e` inventoried 856 package modules in 108 libraries, plus 
 :::
 
 The topical sections include comparisons checked in standalone Lean probes. Each comparison fixes the observations it preserves. The source and its attached Blueprint claims show where Hydra uses it.
+
+## Further correspondences
+
+* *Jobset history.* `List.countP_eq_length_filter` and `List.head?_filter` characterize the activity lookup by one matching occurrence and its first value. Two identical matching rows have a unique value and still make the lookup ambiguous. Log lookup additionally requires one occurrence in the original selections.
+* *Finite report reads.* The final rows of a successful poll form a prefix of a finite history exactly when its initial rows form a prefix and the fresh reports equal the corresponding window. Batteries `Std.Stream.take` and Lean's `Std.Iter.toList_take_of_finite` extract the window at the initial offset and fresh-row count. An empty open poll can leave the reducer unchanged. Treating it as a same-state iterator skip violates productivity.
+* *Placement.* Mathlib's `List.index_of_argmin` gives the earliest tied minimum in the reference enumeration. The runtime can keep an equally good incumbent. Batteries `Array.getElem_scanl` gives each coordinate's initial load plus the sum of its preceding selected charges. A global optimum requires feasible-family coverage, and execution still requires live admission.
+* *Projected calls.* `Relation.ReflTransGen.lift'` and `LTS.reflTransGen_unlabelledTr_iff` characterize finite delivery through a reachable authority for histories free to choose cuts and retries. Identical endpoint syntax can accompany different stored state. A completed literal dialogue can leave its application session incomplete.
+* *Notification batches.* With a fixed receipt function for each batch, comparing effective optional receipts at initially pending occurrences determines equality of the final journal. An occurrence absent from the batch has no effective receipt. Reply order, authoritative inventory and subscriber effects have separate observations.
 
 ## Findings that affect substitution
 
