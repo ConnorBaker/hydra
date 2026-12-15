@@ -40,6 +40,7 @@ import HydraNotificationsSQLite.BuildDecisions
 import HydraQueue.BuildIngress
 import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryStorageLaws.JobsetReplay
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
 import HydraRegistryLaws.Reconcile
@@ -610,7 +611,9 @@ After protection, a model-consistent replacement writer must replay the original
 The client preserves a decoded replay matching trigger and submission. IO failure propagates without a receipt.
 :::
 
-Deployment must justify {bpref "native-trigger-registry-refinement"}[transport correlation and codec agreement], invocation identity, timing, distinctness and commits after unconfirmed calls.
+:::theorem "native-trigger-registry-refinement" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, native-registration-transfer, native-registry-protected-transfer, native-registry-distinct, native-registry-page, native-registry-page-invocation, native-registry-inventory-invocation, native-registry-lookup-invocation, invoked-registration-history, registration-order-fork, jobset-recovery-no-skip") (tags := "open-obligation")
+*Open obligation.* Relate the {bpref "native-registration-handler"}[handler], {bpref "native-registry-distinct"}[checked reads] and {bpref "native-registry-page-invocation"}[paired page read] to one committed history per scope. Match each {bpref "native-registration-transfer"}[received registration] to its handler and each append to a preceding invocation and backend attempt despite reply loss. For {bpref "reserved-registration-history"}[reserved ranges], establish a common assignment and one committed allocation order per owner across scopes. {bpref "registration-order-fork"}[Independent explanations] can disagree. Justify serialization, fencing, protection before launch and the applied prefix behind each routed read. Match each consumed response body to that read at the serving replica. Scopes may use different snapshots. Delayed replies, outages and oversized responses must yield no conflicting observation or false empty page.
+:::
 
 :::definition "web-native-trigger-registration" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, remote-jobset-registration-recovery") (lean := "Hydra.Controller.SQLiteJobsetRunRegistry.openAttachedRegistry, Hydra.Controller.JobsetRunRegistry.ColocatedSQLite.Route.open, Hydra.Web.Jobsets.withRemoteService")
 Native gateway listeners register, read latest and page the SQLite database shared with completion and admission. Authority and correlation identity qualify the canonical path. Each attached transaction checks identity. Startup checks completion and evaluator policies.
@@ -631,6 +634,16 @@ The fixture rotates the current evaluator before bringing either evaluator onlin
 :::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "web-native-trigger-registration, durable-journal-invocation-allocation, scoped-jobset-registration") (tags := "open-obligation")
 *Open obligation.* The {bpref "direct-evaluation-grant-recovery"}[direct route] assumes a common policy and a faithful lookup after replacement. Specify who initializes or changes admission policy with active triggers. Ensure each independent registration service observes that policy before accepting work and preserves its writer history across interruptions. Attached SQLite shares one database.
 :::
+
+## Protected replay through PostgreSQL
+
+:::theorem "postgres-protected-registration-retry" (parent := "jobset-web-implementation") (uses := "invoked-registration-history") (lean := "Hydra.Controller.PostgresJobsetRunRegistry.registrationQuery, Hydra.Controller.PostgresJobsetRunRegistry.ensure_returned_iff, Hydra.Controller.PostgresJobsetRunRegistry.ReplayFields, Hydra.Controller.PostgresJobsetRunRegistry.parse_replay_iff, Hydra.Controller.PostgresJobsetRunRegistry.protected_ensure, Hydra.Controller.PostgresJobsetRunRegistry.later_attempt_omitted")
+Protect an issued registration at attempt zero. Follow one scope’s history through any permitted changes of writer to a served prefix. Retry the same trigger and submission through the dedicated PostgreSQL registry opened by `openWith`. The installed `ensure` sends the current candidate in a read-write transaction. Assume the transaction succeeds and its replay tag, invocation, submission and binding decode from a row for that trigger in this prefix. Trigger uniqueness identifies the row. The caller recovers the original run even when the candidate changed.
+
+The shared SQL decoder reconstructs attempt zero. Attempt one of the same invocation has identical transmitted fields and cannot be recovered as attempt one. The provider must place the transaction at this cut within the call, bind the answer to its scope and trigger and establish writer fencing, applied history and durable protection. The result does not cover the range allocator.
+:::
+
+The proof supplies one provider’s replay case for the {bpref "native-trigger-registry-refinement"}[transport correspondence obligation].
 
 ## Identifying a run across independent registries
 
