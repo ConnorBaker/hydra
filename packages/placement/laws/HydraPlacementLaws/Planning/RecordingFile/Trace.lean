@@ -4,6 +4,14 @@ public import HydraPlanning.Planning.RecordingFile
 public import HydraPlacementLaws.Planning.Measured.Trace
 public import HydraPlanning.Planning.Baseline.File
 public import Lean.Data.Json
+public import HydraForecast.RecordingForecast
+public import HydraPlanning.Planning.Baseline.Json
+public import HydraMetering.PhaseRecording
+public import Std.Time
+import all HydraForecast.RecordingForecast
+import all HydraPlanning.Planning.Baseline.File
+import all HydraForecast.HeldLoad
+import all HydraPlacementLaws.RecordingForecast.Selection
 import all HydraForecast.PhaseAdvice
 import all HydraPlanning.Planning.RecordingFile
 import HydraFoundation.EST
@@ -141,5 +149,192 @@ public theorem changed_manifest
       domain, ledger, scope, snapshot, expiry, bound,
       ⟨obj, object, by rw [ite_eq_right fixed]; exact ⟨config, atFeed, decoded, generated, timed⟩⟩,
       available, fun h => complete (by rw [h]; rfl), report⟩
+
+/-- One successful text read and JSON decode per listed file, in order.
+Even a repeated path is read again. The contents can change between reads. -/
+public inductive Reads {α : Type} [FromJson α] :
+    List System.FilePath → Token → List α → Token → Prop where
+  /-- No remaining paths or records, with the state unchanged. -/
+  | nil (s : Token) : Reads [] s [] s
+  /-- Decode the file contents and continue from the state after the read. -/
+  | cons {path paths text} {x : α} {xs} {s u t : Token}
+      (read : IO.FS.readFile path s = .ok text u)
+      (decode : (Json.parse text >>= fromJson?) = .ok x)
+      (rest : Reads paths u xs t) : Reads (path :: paths) s (x :: xs) t
+
+private def load {α β : Type} [FromJson β] (path : α → System.FilePath) (x : α) : IO β := do
+  IO.ofExcept (Json.parse (← IO.FS.readFile (path x)) >>= fromJson?)
+
+private theorem scan {α β : Type} [FromJson β] {path : α → System.FilePath}
+    {input : Array α} {acc out : Array β} {i : Nat} {s t : Token}
+    (read : Array.mapM.map (load path) input i acc s = .ok out t) :
+    ∃ rows, out.toList = acc.toList ++ rows ∧ Reads ((input.toList.drop i).map path) s rows t := by
+  rw [Array.mapM.map] at read
+  split at read
+  · rename_i lt
+    obtain ⟨x, u, one, rest⟩ := EST.bind_ok.mp read
+    unfold load at one
+    obtain ⟨text, v, got, decoded⟩ := EST.bind_ok.mp one
+    obtain ⟨ok, rfl⟩ := parsed decoded
+    obtain ⟨rows, eq, loaded⟩ := scan rest
+    rw [List.drop_eq_getElem_cons (show i < input.toList.length by simpa using lt)]
+    exact ⟨x :: rows, by simpa using eq, by simpa using Reads.cons got ok loaded⟩
+  · rename_i done
+    cases read
+    rw [List.drop_eq_nil_of_le (by simpa using Nat.le_of_not_gt done)]
+    exact ⟨[], by simp, .nil _⟩
+termination_by input.size - i
+
+private theorem files {α β : Type} [FromJson β] {path : α → System.FilePath}
+    {input : Array α} {out : Array β}
+    (read : input.mapM (load path) s = .ok out t) :
+    Reads (input.toList.map path) s out.toList t := by
+  unfold Array.mapM at read
+  obtain ⟨rows, eq, got⟩ := scan read
+  simpa [eq] using got
+
+private theorem history {paths : Array System.FilePath} {rows : Array Usage.PhaseRecording.Recording}
+    (read : RecordingForecast.readHistory paths s = .ok rows t) :
+    Reads paths.toList s rows.toList t := by
+  unfold RecordingForecast.readHistory at read
+  simpa using files (path := id) read
+
+open Usage.PhaseRecording
+
+/-- Every offer in this comparison has a unique citation and succeeds
+against that exact record at the comparison's age cut. -/
+public def Selected (offers : Array RecordingForecast.Offer) (rows : Array Recording) (cut : Nat) : Prop :=
+  ∀ o ∈ offers, ∃ r, rows.filter (·.profile.citation == o.selection.profile) = #[r] ∧
+    o.selection.check r cut = .ok ()
+
+private theorem projected {config : RecordingForecast.Config} {rows : Array Recording}
+    {now : Nat} {feed : RecordingForecast.Report}
+    (project : RecordingForecast.project config rows now = .ok feed)
+    (used : feed.report.resources ≠ #[]) :
+    feed.cutMs = config.cutMs ∧ Selected config.offers rows config.cutMs := by
+  constructor
+  · unfold RecordingForecast.project at project
+    obtain ⟨_, _, loop⟩ := RecordingForecast.bind_ok project
+    obtain ⟨_, _, finish⟩ := RecordingForecast.bind_ok loop
+    obtain ⟨_, _, final⟩ := RecordingForecast.bind_ok finish
+    dsimp only at final
+    split at final
+    · cases final; rfl
+    · obtain ⟨_, _, ret⟩ := RecordingForecast.bind_ok final
+      cases ret; rfl
+  · intro o mem
+    cases chosen : o.selection.select rows config.cutMs with
+    | error => exact (used (RecordingForecast.project_missing mem chosen project).1).elim
+    | ok r => exact ⟨r, select_ok_iff.mp chosen⟩
+
+/-- The paths, policies and offers come from the deployed manifest decoder. -/
+public def Metered (raw : Json) (paths : Array System.FilePath)
+    (policies : Array Baseline.FilePolicy) (items : Array RecordingForecast.Offer) : Prop :=
+  ∃ manifest : Baseline.Manifest, fromJson? raw = .ok manifest ∧ manifest.recordings = paths ∧
+    manifest.baseline.bindings = policies ∧ manifest.offers = items
+
+private theorem unchanged {α β : Type} {xs : Array α} {init out : β}
+    {step : α → β → IO (ForInStep β)} (done : forIn xs init step s = .ok out t)
+    (each : ∀ a b u v next, step a b u = .ok next v → u = v) : s = t := by
+  change Array.forIn'.loop xs (fun a _ => step a) xs.size (Nat.le_refl _) init s = _ at done
+  suffices ∀ n (le : n ≤ xs.size) (acc : β),
+      Array.forIn'.loop xs (fun a _ => step a) n le acc s = .ok out t → s = t from
+    this _ _ init done
+  clear done init
+  intro n le init done
+  induction n generalizing init with
+  | zero => cases done; rfl
+  | succ i ih =>
+    rw [Array.forIn'.loop] at done
+    obtain ⟨next, u, call, more⟩ := EST.bind_ok.mp done
+    cases each _ _ _ _ _ call
+    cases next with
+    | done => cases more; rfl
+    | yield => exact ih _ _ more
+
+/-- With a metered baseline the last history read precedes the first
+meter read. Only after both sequences does the reader call the decision
+clock. With a fixed grid the manifest sets the cut and the caller reads its
+clock after projection. The files can change between reads. -/
+public theorem Generated.reads {raw : Json} {feed : RecordingForecast.Report} {acquired : Nat}
+    (generated : Generated clock raw feed acquired s t)
+    (used : feed.report.resources ≠ #[]) :
+    ∃ obj, raw.getObj? = .ok obj ∧
+      if obj.contains "baseline" then
+        ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
+            (items : Array RecordingForecast.Offer) (rows : Array Recording)
+            (pairs : Array Baseline.Pair) (y z : Token),
+          Metered raw paths policies items ∧
+          Reads paths.toList s rows.toList y ∧
+          Reads (policies.toList.map (·.sample)) y pairs.toList z ∧
+          clock z = .ok acquired t ∧ acquired = feed.cutMs ∧ Selected items rows acquired
+      else
+        ∃ (config : RecordingForecast.Config) (rows : Array Recording)
+            (y : Token) (now : Std.Time.Timestamp) (z : Token),
+          fromJson? raw = .ok config ∧ Reads config.recordings.toList s rows.toList y ∧
+          Std.Time.Timestamp.now y = .ok now z ∧
+          RecordingForecast.project config rows now.toMillisecondsSinceUnixEpoch.val.toNat = .ok feed ∧
+          clock z = .ok acquired t ∧ feed.cutMs = config.cutMs ∧ Selected config.offers rows config.cutMs := by
+  obtain ⟨obj, source, call⟩ := generated
+  refine ⟨obj, source, ?_⟩
+  split at call <;> rename_i route
+  · rw [ite_eq_left route]
+    obtain ⟨done, rfl⟩ := call
+    unfold Baseline.generate at done
+    obtain ⟨_, _, initial, done⟩ := EST.bind_ok.mp done
+    obtain ⟨_, rfl⟩ := parsed initial
+    split at done
+    · obtain ⟨_, _, bad, _⟩ := EST.bind_ok.mp done; cases bad
+    iterate 2
+      obtain ⟨_, _, step, done⟩ := EST.bind_ok.mp done
+      obtain ⟨_, rfl⟩ := parsed step
+    split at done
+    · obtain ⟨_, _, bad, _⟩ := EST.bind_ok.mp done; cases bad
+    obtain ⟨_, _, budgets, done⟩ := EST.bind_ok.mp done
+    obtain ⟨_, rfl⟩ := parsed budgets
+    obtain ⟨_, _, loop, done⟩ := EST.bind_ok.mp done
+    have budgetState := unchanged loop (by
+      intro a b u v next step
+      obtain ⟨_, _, valid, checked⟩ := EST.bind_ok.mp step
+      obtain ⟨_, rfl⟩ := parsed valid
+      split at checked
+      · obtain ⟨_, _, failed, _⟩ := EST.bind_ok.mp checked; cases failed
+      · cases checked; rfl)
+    cases budgetState
+    obtain ⟨manifest, _, decode, done⟩ := EST.bind_ok.mp done
+    obtain ⟨decoded, rfl⟩ := parsed decode
+    obtain ⟨rows, y, got, done⟩ := EST.bind_ok.mp done
+    obtain ⟨pairs, z, meters, done⟩ := EST.bind_ok.mp done
+    obtain ⟨cut, w, read, done⟩ := EST.bind_ok.mp done
+    obtain ⟨_, _, applied, final⟩ := EST.bind_ok.mp done
+    have bindingState := unchanged applied (by
+      intro a b u v next step
+      dsimp only at step
+      cases h : Std.Stream.next? b.2.2 with
+      | none => rw [h] at step; cases step; rfl
+      | some item =>
+        obtain ⟨pair, tail⟩ := item
+        rw [h] at step
+        dsimp only at step
+        cases h' : Baseline.bindAt cut a.toPolicy pair <;> rw [h'] at step
+        · obtain ⟨_, _, failed, _⟩ := EST.bind_ok.mp step; cases failed
+        · cases step; rfl)
+    cases bindingState
+    obtain ⟨out, rfl⟩ := parsed final
+    unfold HeldLoad.project at out
+    obtain ⟨same, valid⟩ := projected out used
+    change feed.cutMs = cut at same
+    rw [same]
+    exact ⟨_, _, _, rows, pairs, y, z, ⟨manifest, decoded, rfl, rfl, rfl⟩, history got,
+      files (path := Baseline.FilePolicy.sample) meters, read, rfl, valid⟩
+  · rw [ite_eq_right route]
+    obtain ⟨config, z, decode, done, timed⟩ := call
+    unfold RecordingForecast.generate at done
+    obtain ⟨_, _, check, done⟩ := EST.bind_ok.mp done
+    obtain ⟨_, rfl⟩ := parsed check
+    obtain ⟨rows, y, got, done⟩ := EST.bind_ok.mp done
+    obtain ⟨now, _, read, final⟩ := EST.bind_ok.mp done
+    obtain ⟨out, rfl⟩ := parsed final
+    exact ⟨config, rows, y, now, _, decode, history got, read, out, timed, projected out used⟩
 
 end Hydra.Controller.Planning.RecordingFile

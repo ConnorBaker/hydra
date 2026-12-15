@@ -162,7 +162,8 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "pool" (toJson "pool")
     |>.setObjVal! "offers" (toJson #[one, two])
   let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
-  let trial (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat) : IO Unit := do
+  let runTrial (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat)
+      (expectedReads : Option Nat) (onFirstRead : IO Unit) : IO Unit := do
     IO.FS.writeFile path manifest.compress
     let second := { b with request := { b.request with descriptor } }
     let capture ← IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
@@ -172,12 +173,25 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let plan : DurableQueue.Planner := fun snapshot => do
       calls.modify (· + 1)
       pure snapshot.plan
-    let clock : IO Nat := do return if (← calls.get) == 2 then after else 120
+    let reads ← IO.mkRef 0
+    let clock : IO Nat := do
+      reads.modify (· + 1)
+      if (← reads.get) == 1 then onFirstRead
+      return if (← calls.get) == 2 then after else 120
+    let effect ← IO.mkRef (none : Option PhaseAdvice.Effect)
     let refine := RecordingFile.refine clock path (some lineage) "pool" plan
-    let .ok #[selected] ← candidates capture plan none (some refine)
+    let .ok #[selected] ← candidates capture plan
+        (some fun obs => effect.set obs.phaseAdvice) (some refine)
       | throw (IO.userError "recording comparison lost the checked plan")
     expect (selected == (if changed then b else a) && (← calls.get) == expectedCalls)
       "recording comparison ignored the local binding or missed a supported placement"
+    if let some count := expectedReads then
+      expect ((← reads.get) == count && (← effect.get) == some (if changed then .changed else .unavailable))
+        "unexpected decision clock count or comparison effect"
+  let trial := fun manifest descriptor changed calls after =>
+    runTrial manifest descriptor changed calls after none (pure ())
+  let unavailable := fun manifest reads =>
+    runTrial manifest "B inputs" false 1 120 (some reads) (pure ())
   let check := fun manifest descriptor changed =>
     trial manifest descriptor changed (if changed then 2 else 1) 120
   let deadline := fun manifest => do
@@ -261,6 +275,28 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
   check metered "B inputs" false
   IO.FS.writeFile (file "B") (sample "B" (some 0) 119).compress
   check metered "B inputs" true
+  -- Even an unselected history file must decode before the decision clock.
+  let extra := #[directory / "a.json", directory / "b.json", directory / "missing.json"]
+  for manifest in [raw, metered] do
+    unavailable (manifest.setObjVal! "recordings" (toJson extra)) 0
+  -- A missing counter in a decoded pair reaches the cut. A measured zero permits B.
+  IO.FS.writeFile (file "B") (sample "B" none 119).compress
+  unavailable metered 1
+  let zero := (sample "B" (some 0) 119).compress
+  IO.FS.writeFile (file "B") zero
+  -- Overwrite both files as the first clock call begins. This comparison uses
+  -- the earlier reads. The next two calls encounter each malformed file in turn.
+  let historyB := directory / "b.json"
+  let original ← IO.FS.readFile historyB
+  runTrial metered "B inputs" true 2 120 (some 3) do
+    IO.FS.writeFile historyB "{"
+    IO.FS.writeFile (file "B") "{"
+  IO.FS.writeFile (file "B") zero
+  unavailable metered 0
+  IO.FS.writeFile historyB original
+  IO.FS.writeFile (file "B") "{"
+  unavailable metered 0
+  IO.FS.writeFile (file "B") zero
   deadline metered
   check (metered.setObjVal! "coverage" (toJson "complete")) "B inputs" false
   check old "B inputs" false

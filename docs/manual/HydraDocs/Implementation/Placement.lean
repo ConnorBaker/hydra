@@ -864,7 +864,7 @@ Each known slot uses two readings with the same incarnation identifier and incre
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. To apply the {bpref "recorded-cpu-bound"}[CPU bound] to retained slots, check that the grid tiles the recorded span exactly and that all the required rates survive projection. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
@@ -933,6 +933,14 @@ The theorem checks that the manifest expiry parses. The clock bounds concern the
 :::
 
 In `lean-tests/RecordingForecast.lean`, both readers retain A without calling the projected planner if the manifest omits expiry. With expiry at 200 ms and a reading of 120 ms before planning, they accept B at 199 ms. A final reading of 200 ms or a reversal to 119 ms retains A after both calls.
+
+:::theorem "recording-input-reads" (parent := "forecast-implementation") (uses := "recording-manifest-trace, forecast-selection-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.Reads, Hydra.Controller.Planning.RecordingFile.Metered, Hydra.Controller.Planning.RecordingFile.Selected, Hydra.Controller.Planning.RecordingFile.Generated.reads")
+For the generated file report behind a placement change, recover the ordered sequence of file reads and JSON decodes. Each listed recording contributes one row, including files whose rows no offer selects. Each configured offer has exactly one matching citation in these rows and passes its selection checks at the age cut. Offers may share a recording.
+
+With a metered baseline, the reader then reads a pair for each configured sample path in binding order. The next decision clock reading supplies the report cut. With a fixed grid, the configuration supplies that cut. The reader takes a system timestamp after reading the recordings, projects the report and only then calls the supplied clock.
+
+In `lean-tests/RecordingForecast.lean`, an extra missing file leaves A selected with advice unavailable and no decision clock call on either route. A decoded pair missing its CPU counter reaches the metered cut but still leaves A selected. A measured zero permits B. Overwriting B’s recording and sample as the clock is called still permits B from the earlier reads. Subsequent comparisons fail before the clock with either file malformed. The reads establish neither an atomic snapshot nor availability at an earlier cut.
+:::
 
 # Comparing worker stores
 %%%
