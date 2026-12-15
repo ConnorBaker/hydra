@@ -56,9 +56,7 @@ public theorem image2_eq_bind {C : Type*} (combine : A → B → C)
       bind left (fun first => bind right (fun second _ => {combine first second})) := by
   funext facts
   ext result
-  simp only [Set.mem_image2, mem_bind, Set.mem_singleton_iff]
-  exact ⟨fun ⟨first, hfirst, second, hsecond, hresult⟩ => ⟨first, hfirst, second, hsecond, hresult.symm⟩,
-    fun ⟨first, hfirst, second, hsecond, hresult⟩ => ⟨first, hfirst, second, hsecond, hresult.symm⟩⟩
+  simp only [Set.mem_image2, mem_bind, Set.mem_singleton_iff, eq_comm]
 
 /-- Interpret a demand with some accepted facts already supplied. -/
 public def residual (demand : Demand Fact A) (accepted : Set Fact) : Demand Fact A :=
