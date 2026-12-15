@@ -2,6 +2,7 @@ module
 
 public import HydraDelivery.NamedDelivery
 public import HydraDelivery.NamedDelivery.Files
+public import HydraDelivery.NamedDelivery.Publication
 import Std.Data.HashSet.Basic
 import HydraFoundation.EST
 import all Init.System.IO
@@ -107,6 +108,45 @@ private def recover (order : Order) (path : System.FilePath) : IO (Option String
   | none => return none
   | some report => return ← IO.ofExcept (order.checkReport report)
 
+private def publicationPath (path : System.FilePath) : System.FilePath :=
+  path.toString ++ ".publication"
+
+/-- The issuer's record precedes the export. Preserve the first worker
+observation across retries, even if the current observation has a new tag. -/
+private def validateEvent (order : Order) (event : Issuance.Stored) : IO Issue.Winner := do
+  unless event.registration?.isSome do throw (IO.userError "missing named delivery registration")
+  let some winner := event.winner? | throw (IO.userError "missing named delivery winner")
+  let r := event.request
+  unless event.order == order && event.citation.history == r.history &&
+      event.citation.scope == r.scope do throw (IO.userError "named delivery issuance changed")
+  let assembled ← IO.ofExcept (Issue.assemble r.selection.job r.selection.output event.citation
+    winner ⟨r.receiver, r.directory⟩ r.source order.receipt)
+  unless assembled == order do throw (IO.userError "named delivery winner changed")
+  return winner
+
+-- Reserve the occurrence before the first pending ACK. If a process exits
+-- between renames, only the same event can finish creating that ACK. Never
+-- infer the occurrence of an older ACK from equality of public orders.
+private def start (order : Order) (path : System.FilePath) (event : Option Issuance.Stored)
+    (call : Call) (stage : Publish) : IO Json :=
+  withLock path do
+    let existing ← regular path
+    let binding := publicationPath path
+    if ← regular binding then
+      let some selected := event | throw (IO.userError "required named delivery issuance")
+      let prior : Issuance.Stored ← readExact binding
+      unless toJson prior == toJson selected do
+        throw (IO.userError "named delivery publication changed")
+    else if let some selected := event then
+      if existing then throw (IO.userError "cannot attach an issuance to existing delivery state")
+      save binding selected
+    let expected ← if existing then recover order path else do
+      save path (Record.mk order none)
+      pure none
+    let report ← deliver order expected call stage
+    if expected.isNone then save path (Record.mk order (some report))
+    return report
+
 /-- Pin the order before probing. A known receipt permits only observation.
 Keep the first confirmation intact and return a fresh report on every success. -/
 public def run (order : Order) (path : System.FilePath) (observeOnly : Bool)
@@ -117,13 +157,7 @@ public def run (order : Order) (path : System.FilePath) (observeOnly : Bool)
     unless ← regular path do throw (IO.userError "missing named delivery state")
     let some reference ← recover order path | throw (IO.userError "no confirmed named delivery")
     return ← deliver order (some reference) call stage
-  withLock path do
-    let expected ← if ← regular path then recover order path else do
-      save path (Record.mk order none)
-      pure none
-    let report ← deliver order expected call stage
-    if expected.isNone then save path (Record.mk order (some report))
-    return report
+  start order path none call stage
 
 /-- A protected sender configuration and an existing delivery state.
 The sender file supplies the route and publishing program. -/
@@ -146,20 +180,93 @@ private def checkPath (path : String) : IO Unit := do
       ((path.splitOn "/").drop 1).all (fun part => !["", ".", ".."].contains part) do
     throw (IO.userError "expected canonical absolute named delivery paths")
 
+private def ackNames (path : String) : List String :=
+  [path, path ++ ".new", path ++ ".lock", path ++ ".publication", path ++ ".publication.new"]
+
+/-- Check canonical absolute ACK names, including staging, lock and publication
+companions, against all other ACKs and all protected inputs. Inputs may repeat.
+The deployment must separately exclude filesystem aliases. -/
+public def checkAckPaths (acks : Array String) (reserved : Array String := #[]) : IO Unit := do
+  let mut used : Std.HashSet String := {}
+  for input in reserved do
+    checkPath input
+    used := used.insert input
+  for ack in acks do
+    checkPath ack
+    for name in ackNames ack do
+      let (duplicate, next) := used.containsThenInsert name
+      if duplicate then throw (IO.userError "overlapping named delivery paths")
+      used := next
+
+-- Keep relative input paths usable. Resolve parent directories before
+-- comparing reserved names. Filesystem aliases remain the operator’s concern.
+private def absoluteInput (file : System.FilePath) : IO System.FilePath := do
+  let some name := file.fileName | throw (IO.userError "expected a named delivery input file")
+  return (← IO.FS.realPath (file.parent.getD ".")) / name
+
+/-- CLI sender. A colocated protected issuance with a recorded winner
+authorizes capturing its exact occurrence. Missing or legacy issuances
+retain ordinary delivery semantics without creating a publication. -/
+public def runSender (file orderFile path : System.FilePath) (observeOnly : Bool)
+    (call : Sender → Call) (stage : Sender → Publish) : IO Json := do
+  let file ← absoluteInput file
+  let orderFile ← absoluteInput orderFile
+  let binding := orderFile.toString ++ ".issuance"
+  let inputs := [file.toString, orderFile.toString, orderFile.toString ++ ".new",
+    orderFile.toString ++ ".lock", binding, binding ++ ".new"]
+  checkAckPaths #[path.toString] inputs.toArray
+  unless inputs.Nodup do
+    throw (IO.userError "overlapping named delivery paths")
+  let (config, order) ← sender file orderFile
+  if observeOnly then return ← run order path true (call config) (stage config)
+  let event ← if ← regular binding then do
+      let saved : Issuance.Stored ← readExact binding
+      unless saved.order == order do throw (IO.userError "named delivery order differs from issuance")
+      if saved.winner?.isSome || saved.registration?.isSome then
+        discard <| validateEvent order saved
+        pure (some saved)
+      else pure none
+    else pure none
+  start order path event (call config) (stage config)
+
+end Hydra.Controller.NamedDelivery.Command
+
+namespace Hydra.Controller.NamedDelivery.Publication
+
+private def readPair (path : System.FilePath) : IO (Option Entry) := do
+  let binding := Command.publicationPath path
+  unless ← Command.regular binding do return none
+  unless ← Command.regular path do return none
+  let event : Issuance.Stored ← Command.readExact binding
+  let saved : Command.Record ← Command.readExact path
+  let winner ← Command.validateEvent saved.order event
+  let some first := saved.report | return none
+  let _ ← IO.ofExcept (event.order.checkReport first)
+  return some ⟨event.toRecord, winner, first, event.registration?⟩
+
+/-- Read the protected pair under the existing sender lock. A missing
+association, interrupted pending write or unconfirmed ACK provides no entry.
+Readers need only read access. Protect all paths against aliasing and rollback. -/
+public def loadAck (path : System.FilePath) : IO (Option Entry) := do
+  Command.checkPath path.toString
+  let lock := System.FilePath.mk (path.toString ++ ".lock")
+  unless ← Command.regular lock do return none
+  IO.FS.withFile lock .read fun h => do
+    unless ← h.tryLock false do throw (IO.userError "named delivery is in progress")
+    try readPair path
+    finally h.unlock
+
+end Hydra.Controller.NamedDelivery.Publication
+
+namespace Hydra.Controller.NamedDelivery.Command
+
+open Lean Store
+
 /-- Reject duplicate or overlapping state names before opening any lock.
 The same protected sender file can appear in multiple entries. -/
 private def Inventory.check (inventory : Inventory) (file : System.FilePath) : IO Unit := do
-  checkPath file.toString
-  let mut reserved : Std.HashSet String := {file.toString}
-  for row in inventory.entries do
-    checkPath row.sender
-    reserved := reserved.insert row.sender
-  for row in inventory.entries do
-    checkPath row.ack
-    for name in [row.ack, row.ack ++ ".new", row.ack ++ ".lock"] do
-      let (used, next) := reserved.containsThenInsert name
-      if used then throw (IO.userError "overlapping named delivery paths")
-      reserved := next
+  checkAckPaths (inventory.entries.map (·.ack))
+    ((inventory.entries.map (·.sender)).push file.toString)
 
 /-- Counts of newly recorded confirmations, valid historical records and
 entries for which this pass could establish neither. -/

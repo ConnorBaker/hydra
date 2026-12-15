@@ -521,7 +521,9 @@ Wait for listener bind. No health probe is available. Save `sender.json` beside 
  "publisher":"/run/current-system/sw/bin/niks3"}
 ```
 
-Reserve an unused absolute acknowledgement path and companions `.lock` and `.new` on a filesystem supporting locking and atomic rename.
+Reserve one unused canonical absolute acknowledgement path per occurrence and receiver. Keep it and its `.lock`, `.new`, `.publication` and `.publication.new` companions disjoint from every other file, including through filesystem aliases. Reserve those names for existing ACKs too. Use a filesystem supporting shared and exclusive locks and atomic rename. Stop older writers before upgrading.
+
+For a new {bpref "named-delivery-issuance"}[issuance], keep `order.json.issuance` beside the export. The {bpref "named-publication-index"}[sender] copies this protected event before the first pending ACK. It contains the registered launch and worker observation. Restrict access to trusted readers. An existing ACK without this association stays unindexed. Never attach an event manually or reuse the ACK for another occurrence.
 
 ```
 d=/var/lib/hydra/send-1
@@ -534,7 +536,7 @@ The {bpref "named-delivery-controller"}[controller] saves the order and probes. 
 
 ## Recover and recheck
 
-Preserve both histories without rollback, including each receiver `.delivery.json` record. Retry uncertain replies with identical `--deliver-named` arguments.
+Preserve both histories without rollback, including each receiver `.delivery.json` record. Retry uncertain replies with identical `--deliver-named` arguments. This includes a process exit after saving the event and before writing the pending ACK. Preserve the first confirmed ACK and its event together. The command does not guarantee recovery after power loss.
 
 * Before confirmation, pushes can repeat and partial imports can leave unrooted paths.
 * A confirmed reference on either side limits retries to observation. Retry cannot repair release or a missing confirmed root.
@@ -560,7 +562,7 @@ Run `nix run .#hydra-realization-worker -- --reconcile-named /absolute/inventory
 {"entries":[{"sender":"/srv/hydra/sender.json","ack":"/srv/hydra/ack.json"}]}
 ```
 
-Use canonical absolute paths. Keep all states, `.lock` and `.new` companions disjoint from inputs, including through filesystem aliases. Each row selects a protected sender configuration and an existing ACK created by `--deliver-named`. Route it to the receiver provisioned for that order. No export, issuance or new source selection is required for a retry.
+Use canonical absolute paths. Keep all states and their `.lock`, `.new`, `.publication` and `.publication.new` companions disjoint from inputs, including through filesystem aliases. Each row selects a protected sender configuration and an existing ACK created by `--deliver-named`. Route it to the receiver provisioned for that order. No export, issuance or new source selection is required for a retry.
 
 The JSON summary counts new confirmations (`confirmed`), checked historical records (`skipped`) and `unresolved` entries. Any unresolved entry gives exit 1. Invalid inventory aborts before attempts. A skip supplies no fresh observation. Use `--check-named-delivery` with the original order file for a fresh observation. A pass limits attempts to one per entry. A blocking publisher can delay later entries.
 

@@ -14,11 +14,11 @@ report citation. A registered intent can precede the report checkpoint.
 Wait for that first answer, without requiring an evaluator seal. -/
 public def read (sqlite registrations ledger : System.FilePath) (history scope : String)
     (limits : Array Limit) (project jobset trigger : String) (invocation : UInt64)
-    (job : List String) (output : String) : IO (Issue.Citation × Json) := do
+    (job : List String) (output : String) : IO (Issue.Citation × Json × Json) := do
   let selected ← DurableQueue.SQLiteSelection.read sqlite registrations ledger history scope limits
     project jobset trigger invocation job output
   let offers := selected.offers.map fun p => Issue.Offer.mk p.operation p.claimant p.descriptor
   return (⟨history, scope, selected.key.request, selected.key.generation, job, output,
-    selected.derivation, selected.path, offers⟩, selected.report)
+    selected.derivation, selected.path, offers⟩, selected.report, selected.registration)
 
 end Hydra.Controller.NamedDelivery.SQLite.Registration

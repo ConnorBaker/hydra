@@ -100,6 +100,8 @@ public structure Selection where
   offers : Array (LiveAdmission.Placement UInt64 UInt64 String)
   /-- The exact headless report retained in the registration evidence. -/
   report : Json
+  /-- The complete registered launch used to recover the evaluator grant. -/
+  registration : Json
 
 /-- Recover the exact registered job and output, with its persisted positive
 report citation. A registered intent can precede the report checkpoint.
@@ -136,6 +138,6 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   let offers ← DurableQueue.placements (.named limits) expected
   if offers.isEmpty then throw (IO.userError "missing registered worker offers")
   let reference ← IO.ofExcept ((← json expected).getObjVal? "headlessReport")
-  return ⟨key, value.drvPath, path, offers, reference⟩
+  return ⟨key, value.drvPath, path, offers, reference, ← json run.binding⟩
 
 end Hydra.Controller.DurableQueue.SQLiteSelection

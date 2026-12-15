@@ -277,7 +277,7 @@ def main (args : List String) : IO Unit := do
     ⟨history, scope, 5, 0, job, "dev", drv, some output, #[winner.offer]⟩
   let issue := fun supplied => NamedDelivery.Issuance.run order supplied fun req invocation => do
     require (req == request && invocation == 1) "issuer selected a different occurrence"
-    return ⟨pure (citation, .str "first-report"), fun key => read 4 key req.source⟩
+    return ⟨pure (citation, .str "first-report", .str "first-launch"), fun key => read 4 key req.source⟩
   let receipt ← IO.ofExcept (NamedReceipt.encode held)
   refuses (issue none) "missing named delivery issuance"
   IO.FS.createDir staging

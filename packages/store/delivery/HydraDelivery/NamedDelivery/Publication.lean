@@ -31,6 +31,8 @@ public structure Query where
   receiver : String
   /-- Require agreement with the worker path if supplied. -/
   workerPath : Option String := none
+  /-- The complete registered launch, including any producer epoch. -/
+  registration : Option Json := none
 
 /-- Missing evidence, mismatched attribution, explicit refusal and a lost
 observation all leave any existing historical worker result unchanged. -/
@@ -61,6 +63,8 @@ public structure Entry where
   winner : Issue.Winner
   /-- First confirmed report for this receiving history. -/
   first : Json
+  /-- The opaque launch read with this occurrence at issuance. -/
+  registration? : Option Json := none
   deriving FromJson, ToJson
 
 /-- Reconstruct the full winning dispatch, including the outer descriptor. -/
@@ -74,7 +78,8 @@ public def bindEntry (q : Query) (e : Entry) : Option (Order × String) := do
   guard (q.attempt = 0 ∧ q.selection = r.selection ∧ q.receiver = r.receiver ∧
     q.citation.history = r.history ∧ q.citation.scope = r.scope ∧
     q.winner = handle e.winner ∧ q.workerPath.all (· == e.winner.path) = true)
-  guard (e.issued.citation == q.citation && e.issued.evidence == q.evidence)
+  guard (e.issued.citation == q.citation && e.issued.evidence == q.evidence &&
+    e.registration? == q.registration)
   let order ← (Issue.assemble q.selection.job q.selection.output q.citation e.winner
     ⟨q.receiver, r.directory⟩ r.source e.issued.order.receipt).toOption
   guard (order == e.issued.order)

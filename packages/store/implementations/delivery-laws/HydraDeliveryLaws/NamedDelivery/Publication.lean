@@ -1,6 +1,9 @@
 module
 
 public import HydraDelivery.NamedDelivery.Publication
+public import HydraDelivery.NamedDelivery.Command
+import all HydraDelivery.NamedDelivery.Command
+import all HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryLaws.NamedReceipt.Receiver
 public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
@@ -25,6 +28,7 @@ public theorem bindEntry_iff :
       q.citation.history = e.issued.request.history ∧ q.citation.scope = e.issued.request.scope ∧
       q.winner = handle e.winner ∧ q.workerPath.all (· == e.winner.path) = true ∧
       (e.issued.citation == q.citation) = true ∧ (e.issued.evidence == q.evidence) = true ∧
+      (e.registration? == q.registration) = true ∧
       Issue.assemble q.selection.job q.selection.output q.citation e.winner
         ⟨q.receiver, e.issued.request.directory⟩ e.issued.request.source e.issued.order.receipt =
         .ok order ∧ (order == e.issued.order) = true ∧
@@ -174,7 +178,7 @@ public theorem observed_read {registry : Retention.Registry} {transfer : Transfe
         result.retained.observation.roots = #[root] ∧
         (∀ p : String, held.table[p]? = result.retained.observation.table[p]?) ∧
         ∃ z, PublicationRefinement.Joint.VerifiedRead registry (Handoff.answer result).tag result.retained z := by
-  obtain ⟨_, _, _, _, _, winner, _, _, _, issued, _, pin⟩ := bindEntry_iff.mp bound
+  obtain ⟨_, _, _, _, _, winner, _, _, _, _, issued, _, pin⟩ := bindEntry_iff.mp bound
   obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, _, _, cited, checked,
     decoded, _, _, path, rootEq, rows⟩ := Issue.attributed issued
   rw [reader_apply, observation found bound] at ok
@@ -202,5 +206,81 @@ public theorem no_observation {registry : Retention.Registry} {transfer : Transf
   rw [checked] at valid
   cases valid
   exact absent x y result held
+
+/-- The caller read both protected documents under one shared ACK lock.
+The saved worker and registration came from the event. The checked report
+came from the ACK. This records calls, without assuming filesystem durability. -/
+public def ReadAck (path : System.FilePath) (entry : Entry) (s t : World) : Prop :=
+  ∃ h a b c d f g i j event ack reference,
+    Command.checkPath path.toString s = .ok () a ∧
+    Command.regular (path.toString ++ ".lock") a = .ok true b ∧
+    IO.FS.Handle.mk (path.toString ++ ".lock") .read b = .ok h c ∧
+    h.tryLock false c = .ok true d ∧
+    Command.regular (path.toString ++ ".publication") d = .ok true f ∧
+    Command.regular path f = .ok true g ∧
+    Command.readExact (α := Issuance.Stored) (path.toString ++ ".publication") g = .ok event i ∧
+    Command.readExact (α := Command.Record) path i = .ok ack j ∧
+    event.toRecord = entry.issued ∧ event.winner? = some entry.winner ∧
+    event.registration? = entry.registration? ∧ entry.registration?.isSome ∧
+    (event.order == ack.order) = true ∧ ack.report = some entry.first ∧
+    event.order.checkReport entry.first = .ok reference ∧ h.unlock j = .ok () t
+
+private theorem sameToken {α : Type} {x : Except String α} {v : α}
+    (ok : IO.ofExcept x s = .ok v t) : s = t := by
+  cases x <;> cases ok
+  rfl
+
+/-- A successful load joins the original occurrence and first report on
+their checked order. Protection against replacement remains external. -/
+public theorem loadAck_read {path : System.FilePath}
+    (ok : loadAck path s = .ok (some e) t) : ReadAck path e s t := by
+  unfold loadAck at ok
+  obtain ⟨_, _, pathOk, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨existsLock, _, lockOk, ok⟩ := EST.bind_ok.mp ok
+  cases existsLock
+  · cases ok
+  unfold IO.FS.withFile at ok
+  obtain ⟨lock, _, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨acquired, _, enter, ok⟩ := EST.bind_ok.mp ok
+  cases acquired
+  · cases ok
+  simp only [↓reduceIte] at ok
+  obtain ⟨_, ok, leave⟩ := Retention.finally_ok ok
+  unfold readPair at ok
+  obtain ⟨present, _, hasEvent, ok⟩ := EST.bind_ok.mp ok
+  cases present
+  · cases ok
+  obtain ⟨present, _, hasAck, ok⟩ := EST.bind_ok.mp ok
+  cases present
+  · cases ok
+  obtain ⟨event, _, eventRead, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨ack, _, ackRead, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨winner, _, valid, ok⟩ := EST.bind_ok.mp ok
+  cases report : ack.report with
+  | none => rw [report] at ok; cases ok
+  | some first =>
+    rw [report] at ok
+    obtain ⟨ref, _, pin, ok⟩ := EST.bind_ok.mp ok
+    cases ok
+    cases checked : event.order.checkReport first <;> rw [checked] at pin <;> cases pin
+    unfold Command.validateEvent at valid
+    split at valid
+    case isFalse => cases valid
+    rename_i registered
+    cases won : event.winner? with
+    | none => rw [won] at valid; cases valid
+    | some w =>
+      rw [won] at valid
+      simp only at valid
+      split at valid
+      case isFalse => cases valid
+      rename_i same
+      obtain ⟨_, _, assembled, valid⟩ := EST.bind_ok.mp valid
+      cases sameToken assembled
+      split at valid <;> cases valid
+      simp only [Bool.and_eq_true] at same
+      exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, pathOk, lockOk, opened,
+        enter, hasEvent, hasAck, eventRead, ackRead, rfl, won, rfl, registered,
+        same.1.1, report, checked, leave⟩
 
 end Hydra.Controller.NamedDelivery.Publication

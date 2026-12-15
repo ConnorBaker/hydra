@@ -60,6 +60,15 @@ public structure Record where
   order : Order
   deriving FromJson, ToJson
 
+/-- First issue event, saved before exporting the order. Older records
+without a worker observation remain replayable but cannot be indexed. -/
+public structure Stored extends Record where
+  /-- Worker read used by this issuance. Never replace it with a later read. -/
+  winner? : Option Issue.Winner := none
+  /-- Complete registered launch read with the selected output. -/
+  registration? : Option Json := none
+  deriving FromJson, ToJson
+
 /-- Only the original order can be exported on replay. Use the same JSON
 comparisons as the local command for the evidence and worker receipt. -/
 public def replay (saved current : Record) : Except String Order :=
@@ -90,8 +99,8 @@ private def invocationOf (request : Request) : IO UInt64 := do
 
 /-- Look up the registration before querying its winning assignment. -/
 public structure Readers where
-  /-- Resolve the selected job and output to a citation and replay evidence. -/
-  selection : IO (Issue.Citation × Json)
+  /-- Resolve the selected output to a citation, replay evidence and registered launch. -/
+  selection : IO (Issue.Citation × Json × Json)
   /-- Read the winning assignment and retention observation for the cited generation. -/
   worker : Completion.Key → IO Issue.Winner
 
@@ -106,7 +115,7 @@ public def run (destination : System.FilePath) (supplied : Option (Request × Js
   Command.withLock destination do
     let exported ← Command.regular destination
     let saved ← if ← Command.regular binding then do
-        let record : Record ← Command.readExact binding
+        let record : Stored ← Command.readExact binding
         if let some (request, receipt) := supplied then
           unless record.request == request && record.order.receipt == receipt do
             throw (IO.userError "named delivery issuance changed")
@@ -122,7 +131,11 @@ public def run (destination : System.FilePath) (supplied : Option (Request × Js
       | none, some prior => pure (prior.request, prior.order.receipt)
       | none, none => throw (IO.userError "missing named delivery issuance")
     let readers ← openReaders request (← invocationOf request)
-    let (citation, evidence) ← readers.selection
+    let (citation, evidence, registration) ← readers.selection
+    if registration == .null then throw (IO.userError "missing named delivery registration")
+    if let some prior := saved then
+      unless prior.registration?.all (· == registration) do
+        throw (IO.userError "named delivery registration changed")
     unless citation.history == request.history && citation.scope == request.scope do
       throw (IO.userError "named delivery citation scope changed")
     let winner ← readers.worker ⟨citation.request, citation.generation⟩
@@ -130,9 +143,9 @@ public def run (destination : System.FilePath) (supplied : Option (Request × Js
       citation winner ⟨request.receiver, request.directory⟩ request.source receipt)
     let record : Record := ⟨request, citation, evidence, order⟩
     let result ← match saved with
-      | some prior => IO.ofExcept (replay prior record)
+      | some prior => IO.ofExcept (replay prior.toRecord record)
       | none => do
-        Command.save binding record
+        Command.save binding (Stored.mk record (some winner) (some registration))
         pure order
     unless exported do Command.save destination result
 

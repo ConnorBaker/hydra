@@ -629,9 +629,8 @@ private def deliveryPublish (config : Controller.NamedDelivery.Command.Sender) :
   Controller.NamedDelivery.Command.publish config nix nixStore selected
 
 private def deliverNamed (file orderFile ack : System.FilePath) (observeOnly : Bool) : IO Unit := do
-  let (config, order) ← Controller.NamedDelivery.Command.sender file orderFile
-  let report ← Controller.NamedDelivery.Command.run order ack observeOnly
-    (deliveryCall config) (deliveryPublish config)
+  let report ← Controller.NamedDelivery.Command.runSender file orderFile ack observeOnly
+    deliveryCall deliveryPublish
   IO.println report.compress
 
 private def reconcileNamed (inventory : System.FilePath) : IO UInt32 := do

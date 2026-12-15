@@ -29,6 +29,9 @@ private def replay (call : Call) : Call := fun q => do
   let some reply := Grpc.decodeReply limit q bytes | throw (IO.userError "uncorrelated observation")
   return reply
 
+private def registration (epoch : String) : Lean.Json :=
+  Lean.Json.mkObj [("producer", Lean.Json.mkObj [("historyEpoch", .str epoch)])]
+
 -- The fixture supplies the registered occurrence and successful dispatch
 -- independently of the protected publication entry.
 private def expectedQuery (directory root : String) : IO Publication.Query := do
@@ -39,26 +42,30 @@ private def expectedQuery (directory root : String) : IO Publication.Query := do
   let selection : Issuance.Selection := ⟨directory ++ ".db", "p", "j", "t", "1", ["a.b"], "out"⟩
   let citation : Issue.Citation := ⟨ident '0', ident 'f', 1, 0, selection.job, "out",
     "/nix/store/fixture.drv", some root, #[⟨4, 7, descriptor⟩]⟩
-  return ⟨selection, 0, citation, .null, ⟨⟨1, 0⟩, 4, 7, 2, descriptor⟩, "receiver", some root⟩
+  return ⟨selection, 0, citation, .null, ⟨⟨1, 0⟩, 4, 7, 2, descriptor⟩, "receiver", some root, some (registration "21")⟩
 
 private def checkPublication (directory : String) (file : System.FilePath) (order : Order)
     (claim : NamedReceipt.Claim) (call : Call) (active : Bool) : IO Unit := do
   let q ← expectedQuery directory claim.root.path
-  let entry : Publication.Entry ← Command.readExact file
+  let some entry ← Publication.loadAck file | throw (IO.userError "missing publication")
+  let lookup := fun (_ : Publication.Query) => Publication.loadAck file
   let pin ← IO.ofExcept (order.checkReport entry.first)
   let sent ← IO.mkRef #[]
-  let read := Publication.fromFile file fun request => do
+  let read := Publication.reader lookup fun request => do
     sent.modify (·.push request)
     call request
   for wrong in #[{q with selection.trigger := "other"}, {q with attempt := 1},
       {q with selection.job := ["a", "b"], citation.job := ["a", "b"]},
+      {q with registration := some (registration "22")}, {q with registration := none},
       {q with evidence := .str "foreign"}, {q with winner.key.generation := 1},
       {q with winner.dispatch.assignment := 3}, {q with winner.dispatch.operation := 5},
       {q with workerPath := some "/nix/store/other"}, {q with receiver := "foreign"}] do
     unless (← read wrong) == .conflict do throw (IO.userError "accepted a different occurrence or grant")
   unless (← Publication.fromFile (directory ++ ".missing") call q) == .missing do
     throw (IO.userError "missing confirmation was hidden")
-  unless (← Publication.fromFile file (fun request => pure ⟨request, .refused⟩) q) == .refused do
+  Command.withLock file do
+    unless (← read q) == .unavailable do throw (IO.userError "reader bypassed sender lock")
+  unless (← Publication.reader lookup (fun request => pure ⟨request, .refused⟩) q) == .refused do
     throw (IO.userError "explicit refusal was hidden")
   let answer ← read q
   let #[request] ← sent.get | throw (IO.userError "expected exactly one publication read")
@@ -74,7 +81,7 @@ private def checkPublication (directory : String) (file : System.FilePath) (orde
 private def recover (nix store target directory worker : String)
     (state : System.FilePath) (mode : String) : IO Unit := do
   let order : Order ← Command.readExact (directory ++ ".order")
-  let issued : Issuance.Record ← Command.readExact (directory ++ ".order.issuance")
+  let issued : Issuance.Stored ← Command.readExact (directory ++ ".order.issuance")
   unless issued.order == order && order.directory == directory do
     throw (IO.userError "changed issued order")
   let claim ← IO.ofExcept order.check
@@ -83,6 +90,11 @@ private def recover (nix store target directory worker : String)
     throw (IO.userError "unexpected restart transfer")
   if mode == "current" || mode == "stale" then
     return ← checkPublication directory state order claim call (mode == "current")
+  if mode == "resume" then
+    let report ← Command.runSender (directory ++ ".config") (directory ++ ".order") state false
+      (fun _ => call) (fun _ _ => throw (IO.userError "unexpected retry publication"))
+    IO.println report.compress
+    return
   let route := if mode == "wire" then replay call else call
   let observe := Command.run order state true route fun _ =>
     throw (IO.userError "unexpected restart publication")
@@ -100,9 +112,12 @@ def main (args : List String) : IO Unit := do
   let nix :: store :: target :: directory :: source :: worker :: mode :: prior := args |
     throw (IO.userError "expected NIX NIX-STORE TARGET DIRECTORY SOURCE WORKER MODE [PRIOR]")
   let state := System.FilePath.mk (directory ++ ".sender")
+  if mode == "pending" then
+    unless (← Publication.loadAck state).isNone do throw (IO.userError "published before confirmation")
+    return
   if mode == "current" || mode == "stale" then
-    return ← recover nix store target directory worker (prior.headD (directory ++ ".entry")) mode
-  if mode == "restart" || mode == "handoff" || mode == "wire" then
+    return ← recover nix store target directory worker (prior.headD state.toString) mode
+  if mode == "resume" || mode == "restart" || mode == "handoff" || mode == "wire" then
     return ← recover nix store target directory worker (prior.headD state.toString) mode
   let report ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
   let token ← IO.ofExcept (report.getObjValAs? String "reference")
@@ -125,22 +140,16 @@ def main (args : List String) : IO Unit := do
     "/nix/store/fixture.drv", some claim.root.path, #[offer]⟩
   let assignment := if mode == "reassigned" then 3 else 2
   let active ← IO.mkRef (none : Option Retention.Retained)
-  let issuedWinner ← IO.mkRef (none : Option Issue.Winner)
+  let epoch := if mode == "epoch" then "22" else "21"
   let readers : Issuance.Request → UInt64 → IO Issuance.Readers := fun _ _ =>
-    pure ⟨pure (citation, .null), fun key => do
+    pure ⟨pure (citation, .null, registration epoch), fun key => do
       let .retained live ← origin.observe claim.source "issue" |
         throw (IO.userError "inactive worker retention")
       active.set (some live)
-      let actual : Issue.Winner := ⟨request.history, request.scope, key.request, key.generation, assignment, offer,
-        citation.derivation, citation.output, claim.root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩
-      issuedWinner.set (some actual)
-      return actual⟩
+      return ⟨request.history, request.scope, key.request, key.generation, assignment, offer,
+        citation.derivation, citation.output, claim.root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩⟩
   let file := System.FilePath.mk (directory ++ ".order")
   Issuance.run file (some (request, report)) readers
-  let winnerFile := System.FilePath.mk (directory ++ ".winner")
-  unless ← Command.regular winnerFile do
-    let some actual ← issuedWinner.get | throw (IO.userError "missing issue event")
-    Command.save winnerFile actual
   let order : Order ← Command.readExact file
   if mode == "substitute" then
     let job := ["a", "b"]
@@ -150,6 +159,14 @@ def main (args : List String) : IO Unit := do
     unless same == order do throw (IO.userError "expected identical orders")
     let changed := {request with selection := {selection with job}}
     return ← Issuance.run file (some (changed, report)) readers
+  let config := System.FilePath.mk (directory ++ ".config")
+  let send := fun (input ack : System.FilePath) (route : Call) (stage : Publish) =>
+    Command.runSender config input ack false (fun _ => route) (fun _ => stage)
+  if mode == "preflight" then
+    let [input, ack] := prior | throw (IO.userError "expected order and state")
+    discard <| send input ack (fun _ => throw (IO.userError "unexpected preflight call"))
+      (fun _ => throw (IO.userError "unexpected preflight publish"))
+    return
   let client : Nix.Client := ⟨store, target⟩
   let (registry, _) ← Retention.openLocal nix client directory claim.destination "/nix/store"
   let transfers ← IO.mkRef 0
@@ -177,11 +194,22 @@ def main (args : List String) : IO Unit := do
   let session ← IO.ofExcept (prepare order none)
   let .need ← session.send call .probe | throw (IO.userError "expected a cold receiver")
   let published ← IO.mkRef 0
-  let result ← (Command.run order state false call (fun _ => published.modify (· + 1))).toBaseIO
+  let route : Call := fun request => do
+    let reply ← call request
+    if mode == "lost" then
+      if let .confirmed _ := reply.outcome then throw (IO.userError "lost first confirmation")
+    return reply
+  let result ← (send file state route (fun _ => published.modify (· + 1))).toBaseIO
+  if mode == "cut" then
+    unless (← published.get) == 0 && (← transfers.get) == 0 do
+      throw (IO.userError "transferred before pending ACK")
+    let .error e := result | throw (IO.userError "pending ACK write was not interrupted")
+    throw e
   unless (← published.get) == 1 && (← transfers.get) == 1 do
     throw (IO.userError "expected one publication request and one transfer")
   match result with
   | .error e =>
+    if mode == "lost" then throw e
     unless (← registry.lookupReference claim.key).isNone do
       throw (IO.userError "a failed delivery installed a binding")
     let .need ← session.send call .probe | throw (IO.userError "failed delivery claimed success")
@@ -189,11 +217,13 @@ def main (args : List String) : IO Unit := do
   | .ok ack =>
     unless mode == "install" do throw (IO.userError "unexpected transfer success")
     let reference ← IO.ofExcept (order.checkReport ack)
-    let issued : Issuance.Record ← Command.readExact (directory ++ ".order.issuance")
-    let winner : Issue.Winner ← Command.readExact winnerFile
-    let entry := System.FilePath.mk (directory ++ ".entry")
-    if ← Command.regular entry then throw (IO.userError "replaced a first confirmation")
-    Command.save entry (Publication.Entry.mk issued winner ack)
+    let some entry ← Publication.loadAck state | throw (IO.userError "lost production confirmation")
+    unless entry.first == ack do throw (IO.userError "did not preserve first confirmation")
+    let again ← send file state call publish
+    unless (← IO.ofExcept (order.checkReport again)) == reference && again != ack do
+      throw (IO.userError "replay failed to observe the same reference afresh")
+    let some saved ← Publication.loadAck state | throw (IO.userError "lost confirmed entry")
+    unless saved.first == ack do throw (IO.userError "replaced first confirmation")
     let observed ← IO.ofExcept (prepare order (some reference))
     let some fresh ← observed.run call publish | throw (IO.userError "pinned observation refused")
     unless fresh.reference == reference && (← transfers.get) == 1 do

@@ -81,9 +81,16 @@ def trial(label, directory, route, previous=None):
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # The files exist outside Nix. A successful action with no import cannot confirm them.
     os.environ["NIX_CONFIG"] = config + "\ntrusted-public-keys ="
+    state = root / "pins.sender"
+    event = root / "pins.sender.publication"
+    export = root / "pins.order"
+    (root / "pins.config").write_text(json.dumps({
+        "host": "localhost", "port": 7101, "maxBytes": 65536, "deadlineMs": 1000,
+        "receiver": "receiver", "directory": str(root / "worker-pins"), "publisher": "/push"}))
     if previous is None:
         deliver("substitute", failure="uncaught exception: named delivery issuance changed")
         deliver("reassigned", failure="uncaught exception: named delivery evidence changed")
+        deliver("epoch", failure="uncaught exception: named delivery registration changed")
         worker_link, = (root / "worker-pins").glob("*.root-0")
         worker_link.rename(root / "detached-worker")
         try:
@@ -92,7 +99,35 @@ def trial(label, directory, route, previous=None):
             assert not pins.exists()
         finally:
             (root / "detached-worker").rename(worker_link)
+    # Stop between the event and pending ACK renames, then restart.
+    staging = root / "pins.sender.new"
+    staging.mkdir()
+    deliver("cut", failure="expected a regular named delivery file")
+    staging.rmdir()
+    pinned = event.read_bytes()
+    issued = json.loads(pinned)
+    assert issued == json.loads((root / "pins.order.issuance").read_bytes())
+    assert issued["registration"] == {"producer": {"historyEpoch": "21"}}
+    assert issued["winner"]["assignment"] == 2 and issued["winner"]["path"] == path
+    assert not state.exists()
+    deliver("pending")
+    if previous is None:
+        # The same exported order cannot carry a different launch or segmented job.
+        other = root / "other"
+        other.write_bytes(export.read_bytes())
+        for field in ("launch", "job"):
+            changed = json.loads(pinned)
+            if field == "launch":
+                changed["registration"]["producer"]["historyEpoch"] = "22"
+            else:
+                changed["request"]["selection"]["job"] = changed["citation"]["job"] = ["a", "b"]
+            (root / "other.issuance").write_text(json.dumps(changed))
+            deliver("preflight", other, state, failure="named delivery publication changed")
+        deliver("preflight", export, root / "pins.order.issuance", failure="overlapping named delivery paths")
+        assert not state.exists() and event.read_bytes() == pinned
     deliver("noop", failure="nix path-info --recursive")
+    assert json.loads(state.read_bytes()) == {"order": issued["order"], "report": None}
+    deliver("pending")
     deliver("install", failure="is untrusted")
     os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
     withheld = directory / archives[path]
@@ -101,8 +136,26 @@ def trial(label, directory, route, previous=None):
     # The pinned Nix copy imports the dependency before it encounters the missing root.
     assert run(store, "--store", target, "--check-validity", "--print-invalid", path, dep) == path
     (root / "withheld").rename(withheld)
-    reply = json.loads(deliver("install"))
-    issued = json.loads((root / "pins.order.issuance").read_text())
+    if previous is None:
+        reply = json.loads(deliver("install"))
+    else:
+        # Lose the reply after installation. A detached receiver must not
+        # turn the pending state into a publication on the next probe.
+        pending = state.read_bytes()
+        deliver("lost", failure="lost first confirmation")
+        installed = json.loads(next(pins.glob("*.delivery.json")).read_text())["report"]
+        link, = pins.glob("*.root-0")
+        link.rename(root / "detached")
+        try:
+            deliver("resume", failure="destination retention is not active")
+            deliver("pending")
+            assert state.read_bytes() == pending and event.read_bytes() == pinned
+        finally:
+            (root / "detached").rename(link)
+        reply = json.loads(deliver("resume"))
+        assert reply["reference"] == installed["reference"] and reply["tag"] != installed["tag"]
+        assert json.loads(state.read_bytes())["report"] == reply
+    assert event.read_bytes() == pinned
     order = json.loads((root / "pins.order").read_text())
     assert issued["request"]["selection"]["job"] == ["a.b"]
     assert issued["order"] == order and order["assignment"] == "2" and order["receipt"] == claim
@@ -112,17 +165,17 @@ def trial(label, directory, route, previous=None):
     for observed in (reply, fresh):
         assert observed["roots"] == claim["roots"] and observed["closure"] == closure
     assert fresh["reference"] == reply["reference"] and fresh["tag"] != reply["tag"]
-    state = root / "pins.sender"
     saved = state.read_bytes()
     first = json.loads(saved)
-    entry = root / "pins.entry"
-    pinned = entry.read_bytes()
-    assert json.loads(pinned) == {"issued": issued, "winner": json.loads((root / "pins.winner").read_bytes()),
-                                  "first": first["report"]}
+    if previous is None:
+        legacy = root / "legacy"
+        legacy.write_bytes(saved)
+        deliver("preflight", export, legacy, failure="cannot attach an issuance to existing delivery state")
+        assert legacy.read_bytes() == saved and not (root / "legacy.publication").exists()
     deliver("current")
     assert first["order"] == order and first["report"]["reference"] == fresh["reference"]
     if previous is not None:
-        deliver("stale", root / "http-entry")
+        deliver("stale", root / "http-sender")
         deliver("handoff", root / "http-sender", failure="uncaught exception: changed receiving reference")
     link, = pins.glob("*.root-0")
     link.rename(root / "detached")
@@ -190,12 +243,13 @@ def trial(label, directory, route, previous=None):
         assert resumed["roots"] == claim["roots"] and state.read_bytes() == saved
     check("release")
     deliver("stale")
-    assert entry.read_bytes() == pinned
+    assert event.read_bytes() == pinned and state.read_bytes() == saved
     check("observe", failure="uncaught exception: destination retention is not active")
     run(store, "--store", target, "--gc")
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # Save the entire retired trial and recreate a cold store at the same configured paths.
-    entry.rename(root / (label + "-entry"))
+    event.rename(root / (label + "-sender.publication"))
+    (root / "pins.sender.lock").rename(root / (label + "-sender.lock"))
     state.rename(root / (label + "-sender"))
     pins.rename(root / (label + "-pins"))
     (root / "target").rename(root / (label + "-store"))
