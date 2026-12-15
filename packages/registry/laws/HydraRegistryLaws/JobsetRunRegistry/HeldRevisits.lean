@@ -44,9 +44,7 @@ private theorem Sweep.rank (s : Sweep Key) (n : Nat) (prior : ∀ i < n, s.rows 
     have nonempty := prior n (Nat.lt_succ_self n)
     obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
       (mt List.getLast?_eq_none_iff.mp nonempty)
-    have mem : k ∈ s.rows n := by
-      obtain ⟨_, eq⟩ := List.getLast?_eq_some_iff.mp last
-      simp [eq]
+    have mem : k ∈ s.rows n := List.mem_of_getLast? last
     have hit := List.mem_filter.mp (List.mem_of_mem_take mem)
     have later : s.cursor n < k := of_decide_eq_true hit.2
     have next : s.cursor (n + 1) = k := by

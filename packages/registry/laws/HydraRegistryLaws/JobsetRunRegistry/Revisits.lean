@@ -32,9 +32,7 @@ public theorem coverage_at_finite_cut (keys : Finset Key) (visible : Nat → Lis
       (remaining (n + 1)).card < (remaining n).card := by
     obtain ⟨k, last⟩ := Option.ne_none_iff_exists'.mp
       (mt List.getLast?_eq_none_iff.mp present)
-    have mem : k ∈ rows n := by
-      obtain ⟨_, eq⟩ := List.getLast?_eq_some_iff.mp last
-      simp [eq]
+    have mem : k ∈ rows n := List.mem_of_getLast? last
     have inSuffix := List.mem_filter.mp (List.mem_of_mem_take mem)
     have ahead : cursor n < k := of_decide_eq_true inSuffix.2
     have next : cursor (n + 1) = k := by
