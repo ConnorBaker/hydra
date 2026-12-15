@@ -199,4 +199,8 @@ Host `/proc/uptime` readings bracketed physical launch between the Nix wrapper a
 
 All eight launches retired and all 16 grants were released. These observations cover local queue execution and use one finite workload. The progress obligations for continuing arrivals and outages remain open.
 
+The opt-in `scheduled-evaluator-comparison-physical` and `scheduled-evaluator-comparison-physical-shared` checks reuse both guests and both revisions of the continuous comparison. The first grants separate evaluation and build slots. The second makes both operations require the same slot. Both trust direct evaluator success for release and retain managed builder admission. Each provider uses `--workers 1 --max-memory-size 1280`. The 128 unselected variants force eight million SHA-256 iterations in total.
+
+Read `scheduled-evaluator-physical` records within one guest boot. `holdsAfterIntent` samples the two requests after observing the intent. `openAfterHoldRead` comes from the next journal read. `launchWindowMs` brackets physical launch between the wrapper clock read and the first clock read by the sandboxed builder. The selected derivation log must name the expected `dev` path. `builderOrder` compares the padded launch and seal intervals. An overlap leaves the order unknown. The shared-slot check rejects evidence of dispatch before seal. The independent case records whichever order occurs.
+
 Agreement leaves discovery coverage uncertified. These runs exercised neither nonempty aggregate membership nor release realization. Paired scheduled tests cover paths first learned at build time.

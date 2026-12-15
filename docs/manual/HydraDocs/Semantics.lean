@@ -1173,7 +1173,7 @@ A batch passes exactly when it selects distinct work identities and each selecti
 :::
 
 :::theorem "snapshot-placement-validation" (parent := "scheduling") (uses := "finite-placement-validation, placement-snapshot-interface") (lean := "Hydra.Scheduler.Snapshot.Valid, Hydra.Scheduler.Snapshot.validate_iff, Hydra.Scheduler.Snapshot.plan_valid, Hydra.Scheduler.Snapshot.validate_selections, Hydra.Scheduler.Snapshot.validate_capacity")
-The caller supplies a coherent inventory of local and shared limits, held charges, ordered evaluation or realization requests and eligible offers. Superseded assignments count until settled.
+The caller supplies a coherent inventory of local and shared limits, held charges, ordered evaluation or realization requests and eligible offers. The caller includes unsettled superseded assignments in held load.
 
 Acceptance is equivalent to a well-formed snapshot, matching reply identifier and valid allocation starting from held load. Successful reference plans pass. Selected request IDs are distinct and each kind, machine and demand matches its offer. For every resource, held plus selected charges stay within its limit. Grant admission rechecks current eligibility and capacity.
 :::

@@ -298,6 +298,8 @@ The optional Lean admission reader uses a fixed snapshot or a provider read. A s
 
 In `lean-tests/ExecutorDirectory.lean`, an evaluator drains during planning. The builder can take the same machine’s only slot. Withdrawing the builder leaves its charge intact. Every placement using that slot must charge it at one authority or use a disjoint budget. Requiring a running replica before granting work would stall a pool that wakes only on grants.
 
+The SQLite queue fixture in `ExecutorDirectory.lean` also gives the two roles separate named units. A controlled planner drains the proposed builder and registers a configured spare before returning. The evaluation still acquires its unit. The first builder stays unprepared. A second batch sees the spare and the evaluator’s charge. Withdrawing the spare after admission leaves both exact dispatches and charges intact. Capturing the directory only at startup allowed the stale builder to win. This fixture uses an in-memory directory. Changes after the final route check can still race admission.
+
 :::theorem "fixed-executor-admission" (parent := "placement-implementation") (uses := "named-executor-routes, postgres-executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Admission.approves, Hydra.Controller.ExecutorDirectory.Admission.approved_iff")
 A route passes exactly when the directory matches the reservation identity and the call names a matching active entry at the configured host and port. Evaluation also needs the configured journal authority.
 :::
