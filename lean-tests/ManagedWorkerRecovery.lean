@@ -89,6 +89,31 @@ private def confirm (sqlite db : System.FilePath) : IO Unit := do
     "another held grant reused a claimed physical identity"
   require (decide ((← journal.read other.key other.dispatch) = .unrecorded))
     "a rejected physical identity consumed the other grant"
+  -- A constraint conflict and an explicit statement abort must both
+  -- roll back the preceding launch insert before the shell can commit.
+  let mutate := fun sql => IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", db.toString, sql] }
+  discard <| mutate "CREATE TRIGGER reject_binding AFTER INSERT ON hydra_worker_executions
+    BEGIN SELECT RAISE(ABORT, 'binding rejected by fixture'); END;"
+  let .error cause ← (managed.claim other.key other.dispatch (identity other)).toBaseIO
+    | throw (IO.userError "a failed binding returned a claim")
+  require (cause.toString.contains "binding rejected by fixture") s!"unexpected binding error {cause}"
+  discard <| mutate "DROP TRIGGER reject_binding;"
+  require (decide ((← journal.read other.key other.dispatch) = .unrecorded))
+    "a binding error left an orphan launch"
+  require ((← managed.read other.key other.dispatch).isNone)
+    "a binding error retained a managed execution"
+  require (decide ((← managed.claim other.key other.dispatch (identity other)) = .acquired))
+    "a fresh occurrence could not consume the rolled-back grant"
+  for held in [handle, other] do
+    let some saved ← managed.read held.key held.dispatch
+      | throw (IO.userError "a managed execution is missing after retry")
+    require (decide (saved.identity = identity held) && saved.quiescence.isNone)
+      "retry changed a physical identity or recorded spurious quiescence"
+    require (decide ((← managed.claim held.key held.dispatch (identity held)) = .alreadyClaimed))
+      "replaying the exact occurrence consumed another permission"
+    requireProtected store held
   let witness ← IO.mkRef none
   let executor := boundary fun _ => witness.get
   let wrong ← openManagedWorker store journal { executor with scope := "replacement filesystem" }

@@ -165,25 +165,23 @@ private def claimSQLite (tables : Tables) (lineage : LedgerLineage) (executable 
     WarmSQLite.permits tables.directScope tables.warmClaimant presented else "1"
   let authorized := s!"{exact} AND {permitted}"
   let bindExecution ← match identity with
-    | none => pure ""
+    | none => pure #[]
     | some identity => do
       let boundary ← encodeIdentityPart identity.boundary
       let occurrence ← encodeIdentityPart identity.occurrence
-      pure s!"
+      pure #[s!"
         INSERT INTO {tables.worker}_executions (request_id, generation, assignment, boundary, occurrence)
         SELECT g.request_id, g.generation, g.assignment, X'{boundary}', X'{occurrence}'
-        FROM {tables.pool}_grants AS g WHERE changes() = 1 AND {exact};"
-  let result ← queryPinned lineage executable database s!"
-    BEGIN IMMEDIATE;
+        FROM {tables.pool}_grants AS g WHERE changes() = 1 AND {exact};"]
+  let result ← queryPinnedWrite lineage executable database (#[s!"
     INSERT INTO {tables.worker}_launches (request_id, generation, assignment, state)
     SELECT g.request_id, g.generation, g.assignment, 'claimed'
     FROM {tables.pool}_requests AS r JOIN {tables.pool}_grants AS g
       ON (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
     WHERE r.state = 'pending' AND g.slot_held = 1 AND {authorized} AND {charged}
-    ON CONFLICT (request_id, generation, assignment) DO NOTHING;
-    SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables authorized}) END;
-    {bindExecution}
-    COMMIT;"
+    ON CONFLICT (request_id, generation, assignment) DO NOTHING;",
+    s!"SELECT CASE WHEN changes() = 1 THEN 'acquired' ELSE ({permission tables authorized}) END;"] ++
+    bindExecution)
   match result with
   | "acquired" => return .acquired
   | "claimed" => return .alreadyClaimed

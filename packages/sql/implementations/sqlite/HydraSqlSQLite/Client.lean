@@ -17,29 +17,32 @@ end Hydra.Sql
 
 namespace Hydra.Sql.SQLite
 
-private def run (executable database : System.FilePath) (sql : String)
+private def run (executable database : System.FilePath) (commands : Array String)
     (create : Bool) (setup : String := "") (busyMs : Nat := 5000) : IO String := do
-  -- The SQLite 3.53.1 shell can continue within a single SQL argument
-  -- after a failed CHECK even with -bail. A separate argument or
-  -- complete input line terminates
-  -- before either payload transport when the transaction guard fails.
+  -- SQLite 3.53.3 can continue within a single argument after a
+  -- constraint error even with -bail. Keep each supplied command in a
+  -- separate argument or on a fresh input line in the same shell.
   let pragmas := "PRAGMA synchronous = EXTRA; PRAGMA foreign_keys = ON;\n"
   let options := #["-batch", "-bail", "-init", "/dev/null", "-noheader", "-list",
     "-cmd", s!".timeout {busyMs}"]
   let options := if create then options else options.push "-ifexists"
   let args := options ++ #["--", database.toString]
   let header := pragmas ++ setup
-  if header.utf8ByteSize + sql.utf8ByteSize < 64 * 1024 then
-    let args := if setup.isEmpty then args.push (header ++ sql) else args ++ #[header, sql]
+  let size := commands.foldl (fun n command => n + command.utf8ByteSize) header.utf8ByteSize
+  if size < 64 * 1024 then
+    let args := match setup.isEmpty, commands with
+      | true, #[sql] => args.push (header ++ sql)
+      | _, _ => args ++ #[header] ++ commands
     Sql.run executable args (rejectStderr := true)
   else
-    Sql.runInput executable args (header ++ "\n" ++ sql) (rejectStderr := true)
+    Sql.runInput executable args (header ++ "\n" ++ String.intercalate "\n" commands.toList)
+      (rejectStderr := true)
 
 /-- Run one SQLite batch with the same connection settings for both input
 transports. Send large batches over standard input to fit OS argument limits. -/
 public def query (executable database : System.FilePath) (sql : String)
     (create := false) : IO String :=
-  run executable database sql create
+  run executable database #[sql] create
 
 /-- Resolve a relative database path against the process's working directory. -/
 public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath := do

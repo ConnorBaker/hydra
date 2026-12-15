@@ -55,6 +55,12 @@ public def queryPinned (lineage : LedgerLineage) (executable database : System.F
     (sql : String) : IO String :=
   guarded lineage.domain lineage.identity executable database sql
 
+/-- Execute complete statements in one pinned immediate transaction.
+Each statement must end in a semicolon. The runner supplies the commit. -/
+public def queryPinnedWrite (lineage : LedgerLineage) (executable database : System.FilePath)
+    (statements : Array String) : IO String :=
+  Hydra.Sql.SQLite.Lineage.guardedWrite lineage.domain lineage.identity executable database statements
+
 /-- Pin an optional observation to a lineage and a further adapter predicate
 under the same transaction lock. The busy timeout applies to each SQLite
 lock wait. Zero disables busy retries. -/
