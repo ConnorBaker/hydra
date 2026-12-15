@@ -281,6 +281,12 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     HYDRA_WEB_PSQL="$pg_bin/psql" check_lean --run ${./BuildNotificationJournals.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    "$pg_bin/createdb" publisher_a
+    "$pg_bin/createdb" publisher_b
+    printf '[publisher]\nhost=%s\nport=%s\nuser=%s\ndbname=publisher_a\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/notifications/source.conf"
+    HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
+      seed "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     "$pg_bin/createdb" recoverable_resolution
     PGDATABASE=recoverable_resolution check_lean --run ${./PostgresRecoverableResolution.lean} "$pg_bin/psql"
     "$pg_bin/createdb" native_admission
@@ -355,6 +361,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       -w -m immediate -l "$TMPDIR/postgres.log" restart
     check_lean --run ${./NotificationProviders.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
+      recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"

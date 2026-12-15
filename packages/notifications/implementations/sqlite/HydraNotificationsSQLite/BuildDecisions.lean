@@ -65,12 +65,11 @@ private def Pin.binding : Pin → String
   | .sqlite _ id => id
   | .remote provider id => provider ++ ":" ++ id
 
-/-- Pin the ordered roster before any delivery. The publisher namespace
-belongs to the source registry, even when other publishers share a sender
-and allocate the same numeric request IDs. -/
-public def bindSource (sqlite database : System.FilePath) (sender : Pin)
-    (subscribers : Array (Subscriber × Pin)) : IO String := do
-  let mut paths := #[← Hydra.Sql.SQLite.absoluteDatabasePath database]
+/-- Validate the sender and ordered roster and preserve the original
+binding bytes across source adapters. Exclude any local registry path. -/
+public def rosterBinding (database : Option System.FilePath) (sender : Pin)
+    (subscribers : Array (Subscriber × Pin)) : IO ByteArray := do
+  let mut paths := database.toArray
   let mut identities := #[]
   for journal in #[sender] ++ subscribers.map Prod.snd do
     if let some path := journal.file then
@@ -86,7 +85,15 @@ public def bindSource (sqlite database : System.FilePath) (sender : Pin)
       (subscribers.map (·.1.name)).toList.eraseDups.length == subscribers.size do
     throw (IO.userError "notifications require a nonempty roster of distinct named subscribers")
   let routes := subscribers.map fun (sub, inbox) => (sub, inbox.binding)
-  let binding := Hydra.Sql.encodeBlob (toJson (sender.binding, routes)).compress.toUTF8
+  return (toJson (sender.binding, routes)).compress.toUTF8
+
+/-- Pin the ordered roster before any delivery. The publisher namespace
+belongs to the source registry, even when other publishers share a sender
+and allocate the same numeric request IDs. -/
+public def bindSource (sqlite database : System.FilePath) (sender : Pin)
+    (subscribers : Array (Subscriber × Pin)) : IO String := do
+  let binding := Hydra.Sql.encodeBlob
+    (← rosterBinding (some (← Hydra.Sql.SQLite.absoluteDatabasePath database)) sender subscribers)
   let history ← Hydra.Sql.SQLite.query sqlite database s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (

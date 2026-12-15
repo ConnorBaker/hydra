@@ -369,6 +369,10 @@ private def resolveGuarded (execute : String → IO String) (key : Key)
     {key.request}, {key.generation}, '{assignment}', '{Sql.outcomeName outcome}')"
   Sql.parseAuthorizedResolveResult (← execute command)
 
+/-- Observe the exact guarded generation inside the caller's history checks. -/
+public def readGuardedUsing (read : String → IO String) (key : Key) : IO Observation :=
+  readUsing read "hydra_completion.authorized_requests" key
+
 /-- Open the guarded schema on the configured PostgreSQL writer. Successful
 operations are confirmed after commit. Trusted controllers hold the database
 write role, and the calling protocol controls who may request assignment and
@@ -383,7 +387,7 @@ public def openGuardedWith (execute : Transaction) : IO GuardedStore := do
     reserve := reserveIn (execute · false) table
     assign := assignGuarded (execute · false)
     resolve := resolveGuarded (execute · false)
-    read := readUsing (execute · true) table
+    read := readGuardedUsing (execute · true)
   }
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/

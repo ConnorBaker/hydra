@@ -168,10 +168,21 @@ BEGIN
 END;
 $pin$;"
 
+private def checkAllocation (expected : String) : String :=
+  s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
+
+/-- Recover the exact scope and original launch in a dedicated invocation
+namespace. The caller checks the source history in this transaction. -/
+public def byInvocationUsing (read : String → IO String) (invocation : UInt64) :
+    IO (Option (ByteArray × Run ByteArray ByteArray)) := do
+  let sql := s!"SELECT encode(scope, 'hex') || ':' || {runColumns}
+    FROM hydra_jobset_run_registry.runs WHERE invocation = {invocation};"
+  parseLatest (← read (checkAllocation "NULL" ++ sql))
+
 private def openConfigured (execute : Transaction) (allocation : Option Allocation) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let expected := (allocation.map fun a => blob a.binding).getD "NULL"
-  let verify := s!"DO $$ BEGIN PERFORM hydra_jobset_run_registry.check_allocation({expected}); END $$;"
+  let verify := checkAllocation expected
   unless (← execute (schema ++ (allocation.map pin).getD "" ++ verify) false).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
   let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly

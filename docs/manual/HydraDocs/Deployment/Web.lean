@@ -500,7 +500,7 @@ The {bpref "worker-control-exchange"}[worker model] fixes dispatch and lineage. 
 
 # Build notice inboxes
 
-Ordinary unscheduled SQLite jobsets can opt in to {bpref "build-decision-notification-projection"}[historical build decisions]. Provision one sender journal and a different inbox per subscriber.
+Ordinary unscheduled jobsets on SQLite or a fixed PostgreSQL registry can opt in to {bpref "build-decision-notification-projection"}[historical build decisions]. Provision one sender journal and a different inbox per subscriber.
 
 For SQLite use absolute paths.
 
@@ -517,9 +517,19 @@ nix run .#hydra-web -- --provision-postgres-notifications /etc/hydra/notificatio
 
 Save the printed identities. In `remote.notifications`, set `sender` and each subscriber's `inbox` to their journal configurations. SQLite uses `database` and `identity`. PostgreSQL uses `backend: "postgres"`, `serviceFile`, `service` and `identity`. Each entry in `subscribers` also has `name` and `generation`.
 
-The source registry binds the roster, journal providers and identities on first startup. Choose the provider for each journal before that binding and preserve it through restart. Keep separate protected histories and fence stale copies independently of their identities.
+Choose the provider for each journal before binding the roster and preserve the order, providers and identities through restart. SQLite binds on first startup. Omit `remote.notifications.sourceIdentity` for SQLite.
 
-Set `remote.notifications.wakeOnChange` to `true` to let a file change during a pass skip one two-second wait. Projection watches the registry file. A subscriber with a SQLite sender watches that file independently, so even its own acknowledgement may trigger another pass. Subscribers with a PostgreSQL sender poll periodically. The default is `false`. Changing the setting preserves the journal binding.
+For a {bpref "postgres-build-decision-source"}[fixed PostgreSQL source], set `remote.registry.backend` to `postgres`. Supply `remote.registry.postgres.service` and an absolute `remote.registry.postgres.serviceFile`. Use ordinary realization without a named queue, realization reservation pool (`remote.reservations`), native worker or gateway publication. Omit `sourceIdentity` for this one provisioning command.
+
+```
+nix run .#hydra-web -- --provision-postgres-notification-source ./jobsets.json
+```
+
+Save the printed identity outside the database. Set `remote.notifications.sourceIdentity` to that value before starting any gateway. If the reply is lost, verify the database and roster independently before reading `encode(identity, 'hex')` from `hydra_notification_source.publisher`.
+
+Use durable storage and restrict writes to configured peers. Older gateways and gateways with notifications disabled do not enforce this publisher check. Protect the registry and journals against stale writers, rollback and copies carrying the same identities.
+
+Set `remote.notifications.wakeOnChange` to `true` to let a file change during a pass skip one two-second wait. SQLite projection watches the registry file. PostgreSQL projection polls periodically. A subscriber with a SQLite sender watches that file independently, so even its own acknowledgement may trigger another pass. Subscribers with a PostgreSQL sender poll periodically. The default is `false`. Changing the setting preserves the journal binding.
 
 Modification times can miss changes. A change during sleep does not interrupt that sleep. The {bpref "registration-wake-bound"}[wake policy] always waits after an immediate repeat. Every pass still reads the authoritative inventory.
 

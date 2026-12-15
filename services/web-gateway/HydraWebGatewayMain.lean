@@ -12,6 +12,8 @@ private def usage := String.intercalate "\n" [
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
   "       hydra-web-gateway --provision-notifications ABSOLUTE_DATABASE",
   "       hydra-web-gateway --provision-postgres-notifications SERVICE_FILE SERVICE",
+  "       hydra-web-gateway --provision-postgres-notification-source CONFIG",
+  "Provision the ordinary fixed PostgreSQL source without sourceIdentity, then set it to the printed value.",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "Requires SQLite or a fixed PostgreSQL service, evaluator admission and a reserved fixed worker route.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
@@ -78,4 +80,8 @@ def main : List String → IO Unit
     let writer ← Jobsets.BuildNotifications.postgresService ⟨service, serviceFile⟩
     let history ← Hydra.Controller.Notifications.Postgres.provision writer
     IO.println history.identity
+  | ["--provision-postgres-notification-source", file] => do
+    let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let remote ← IO.ofExcept (config.getObjValAs? Jobsets.RemoteConfig "remote")
+    IO.println (← remote.provisionNotificationSource)
   | args => Command.listen usage readConfig withService args

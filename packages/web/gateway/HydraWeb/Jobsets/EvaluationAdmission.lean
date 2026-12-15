@@ -110,6 +110,12 @@ gateway services. An ordinary evaluator keeps the previous gateway identity. -/
 def PostgresPolicy.poolBinding (policy : PostgresPolicy) : Option ByteArray :=
   policy.pool.map fun _ => policy.binding.toUTF8
 
+/-- Require the original evaluator policy even when no quota was configured. -/
+def PostgresPolicy.checkMode (policy : PostgresPolicy) : String :=
+  s!"PERFORM FROM hydra_web_gateway.evaluation_mode
+       WHERE singleton AND binding = decode('{Sql.encodeBlob policy.binding.toUTF8}', 'hex') FOR SHARE;
+     IF NOT FOUND THEN RAISE EXCEPTION 'PostgreSQL evaluator policy changed'; END IF;"
+
 private def bindPostgres (policy : PostgresPolicy) : String :=
   let binding := Sql.encodeBlob policy.binding.toUTF8
   let pooled := if policy.pool.isSome then "true" else "false"

@@ -30,6 +30,60 @@ private def writer := "
   END;
   $writer$;"
 
+/-- An independently provisioned registry publisher. All orchestration
+commands on this configured path must run through its pinned transaction.
+Deployment must exclude unguarded peers, rollback and same-identity copies. -/
+public structure Publisher where
+  private mk ::
+  identity : String
+  transaction : Hydra.Sql.Postgres.Transaction
+
+/-- Provision once under independent operator control. Retain the returned
+identity outside the database. After a lost provisioning reply, verify the
+database and roster before recovering the identity from the singleton. -/
+public def Publisher.provision (service : Service) (binding : ByteArray) : IO String := do
+  let identity ← service.transaction s!"
+    {writer}
+    CREATE SCHEMA hydra_notification_source;
+    CREATE TABLE hydra_notification_source.publisher (
+      singleton boolean PRIMARY KEY CHECK (singleton),
+      identity bytea NOT NULL CHECK (length(identity) = 32),
+      binding bytea NOT NULL
+    );
+    INSERT INTO hydra_notification_source.publisher VALUES
+      (true, uuid_send(gen_random_uuid()) || uuid_send(gen_random_uuid()),
+       decode('{encodeBlob binding}', 'hex'))
+      RETURNING encode(identity, 'hex')" false
+  unless identity.length == 64 && (decodeBlob identity).isSome do
+    throw (IO.userError "invalid PostgreSQL notification publisher identity")
+  return identity
+
+/-- Check the exact identity and ordered roster before executing any
+statement, including bootstrap. Row locking needs a writable transaction
+even when the command itself only reads. -/
+public def Publisher.resume (service : Service) (identity : String) (binding : ByteArray) :
+    IO Publisher := do
+  unless identity.length == 64 && (decodeBlob identity).isSome do
+    throw (IO.userError "invalid PostgreSQL notification publisher identity")
+  let check := s!"
+    {writer}
+    SET LOCAL row_security = off;
+    DO $publisher$
+    BEGIN
+      PERFORM FROM hydra_notification_source.publisher
+        WHERE singleton AND identity = decode('{identity}', 'hex')
+          AND binding = decode('{encodeBlob binding}', 'hex') FOR SHARE;
+      IF NOT FOUND OR NOT EXISTS (SELECT FROM pg_class
+          WHERE oid = 'hydra_notification_source.publisher'::regclass
+          AND relkind = 'r' AND relpersistence = 'p') THEN
+        RAISE EXCEPTION 'notification publisher or roster differs';
+      END IF;
+    END;
+    $publisher$;"
+  let transaction := fun (statement : String) (_ : Bool) => service.transaction (check ++ statement) false
+  discard <| transaction "SELECT 1" true
+  return ⟨identity, transaction⟩
+
 /-- Pin every operation, including inventory reads, to the configured
 history. The deployment must protect the schema and data, fence old writers
 and exclude rollback or divergent copies carrying the same identity. -/

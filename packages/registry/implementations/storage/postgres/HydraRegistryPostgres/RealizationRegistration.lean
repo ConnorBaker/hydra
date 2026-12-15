@@ -107,13 +107,29 @@ private def ensure (execute : Transaction)
     decode('{selection}', 'hex'), '{intent.ordinal}', decode('{evidence}', 'hex'));"
   RegistrationSql.decodeResult RegistrationSql.decodeUInt64 (← execute command false)
 
+private def selections := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
+      encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
+    FROM hydra_realization_registration.bindings"
+
 private def observe (execute : Transaction) :
     IO (Array (Intent Attempt (List String) String ByteArray × Hydra.Completion.Key)) := do
-  let command := "SELECT concat(invocation, ':', attempt, ':', encode(name, 'hex'), ':',
-      encode(selection, 'hex'), ':', ordinal, ':', encode(evidence, 'hex'), ':', request_id)
-    FROM hydra_realization_registration.bindings ORDER BY request_id;"
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
-    (← execute command true)
+    (← execute (selections ++ " ORDER BY request_id;") true)
+
+/-- Bound a scan by the last committed request without reading evidence. -/
+public def lastRequestUsing (read : String → IO String) : IO (Option UInt64) := do
+  let row ← read "SELECT request_id FROM hydra_realization_registration.bindings
+    ORDER BY request_id DESC LIMIT 1;"
+  if row.isEmpty then return none
+  some <$> RegistrationSql.decodeUInt64 row
+
+/-- Read a bounded keyset page under the caller's history checks.
+Request zero belongs to the first page. -/
+public def pageUsing (read : String → IO String) (after : Option UInt64) (limit : Nat) :
+    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) := do
+  let cursor := after.elim "" fun request => s!" WHERE request_id > {request}"
+  RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
+    (← read (selections ++ cursor ++ s!" ORDER BY request_id LIMIT {min limit 256};"))
 
 /-- Open a durable registry through the configured PostgreSQL transaction port. The
 inclusive request interval is exclusively owned by this registry in the

@@ -4,6 +4,7 @@ import HydraWeb.Jobsets.ReadDetail
 import HydraWeb.Jobsets.Verdict
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Notifications
+import HydraWeb.Jobsets.PostgresNotifications
 import HydraWeb.Jobsets.Sharded
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWeb.Jobsets.PostgresCatalog
@@ -215,6 +216,7 @@ private structure Stores where
   worker : Option NativeWorker.Observer
   driver : Option NativeDriver
   catalog : Option (Array Jobset → String → CatalogQuery → IO CatalogResult) := none
+  notifications : Option (BuildNotifications.PostgresAccess × EvaluationAdmission.PostgresPolicy) := none
 
 private def pinnedTool (executable : Option System.FilePath) (environment : String) : IO System.FilePath := do
   let path ← match executable with
@@ -224,6 +226,23 @@ private def pinnedTool (executable : Option System.FilePath) (environment : Stri
       pure (System.FilePath.mk path)
   unless path.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return path
+
+private def RemoteConfig.checkNotificationMode (remote : RemoteConfig) : IO Unit := do
+  unless !remote.headlessReconciliation && !remote.plannedRealization && remote.namedQueue.isNone &&
+      remote.reservations.isNone && remote.publication.isNone && remote.realizationWorker.isNone do
+    throw (IO.userError "remote.notifications requires ordinary unscheduled realization")
+
+/-- Provision only the fixed publisher and its ordered roster. A later
+gateway must present the returned identity before opening any writer. -/
+def RemoteConfig.provisionNotificationSource (remote : RemoteConfig) : IO String := do
+  remote.checkNotificationMode
+  let some notifications := remote.notifications | throw (IO.userError "expected remote.notifications")
+  let .postgres executable (some target) none := remote.registry
+    | throw (IO.userError "expected a fixed PostgreSQL registry service")
+  unless remote.shards.isEmpty && remote.triggerRegistry.isNone do
+    throw (IO.userError "expected a colocated PostgreSQL source")
+  let service := target.connection (← pinnedTool executable "HYDRA_WEB_PSQL")
+  notifications.provision service
 
 /-- Open the proposal journal only for the planned controller. A detached
 listener still checks the persistent policy during store bootstrap. -/
@@ -244,7 +263,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     (evaluation : Option (EvaluationAdmission.Config × Array String))
     (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
     (policy : NativeWorker.Policy) (readGrants : Bool)
-    (role : Reconciliation) : IO Stores := do
+    (role : Reconciliation) (notifications : Option BuildNotifications.Config) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
   | .sqlite database executable =>
@@ -255,7 +274,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
     if scheduled then
-      return ⟨triggers, intents, completion, none, none, none, none, none, none, none⟩
+      return ⟨triggers, intents, completion, none, none, none, none, none, none, none, none⟩
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
@@ -264,24 +283,24 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let native ← NativeWorker.openSQLite sqlite database declared.pool declared.slots.toUInt64 worker tools policy
       let driver ← openDriver role reservations (some native)
         (SQLiteGrantProposalJournal.openJournal sqlite database)
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, none, none⟩
     match reservations, publication with
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
       let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
       SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
-      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none⟩
+      return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none, none⟩
     | some declared, none =>
       SQLiteMode.bind sqlite database (.sharedResult (SharedResult.binding tools))
       let shared ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
-      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none, none⟩
+      return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none, none, none⟩
     | none, some configuration =>
       let gateway ← Publication.openGateway sqlite database tools configuration
       SQLiteMode.bind sqlite database (.retained gateway.binding)
-      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none, none⟩
+      return ⟨triggers, intents, completion, none, some gateway, none, evaluation, none, none, none, none⟩
     | none, none =>
       SQLiteMode.bind sqlite database .ordinary
-      return ⟨triggers, intents, completion, none, none, none, evaluation, none, none, none⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, none, none, none, none⟩
   | .postgres executable target routed =>
     let some tools := direct | throw (IO.userError "missing direct execution tools")
     if worker.isSome && target.isNone && routed.isNone then
@@ -302,11 +321,17 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let some declared := reservations
         | throw (IO.userError "dynamicScope requires a reservation pool")
       NativeWorker.prepareEvidencePostgres service route declared.pool declared.slots.toUInt64 config tools policy
+    let access ← notifications.mapM fun config => do
+      let some fixed := service | throw (IO.userError "expected a fixed PostgreSQL notification source")
+      config.postgres fixed
     let execute := match managed, route, service with
       | some prepared, _, _ => prepared.execute
       | none, some route, _ => route.transaction
       | none, none, some service => service.transaction
       | none, none, none => Hydra.Sql.Postgres.transactionOn { cmd := psql.toString }
+    -- Bind every handle before schema bootstrap. A projection-only check
+    -- cannot prevent a grant or resolution from crossing publishers.
+    let execute := access.elim execute (·.publisher.transaction)
     let triggers ← PostgresJobsetRunRegistry.openWith execute
     let intents ← PostgresRealizationRegistration.openWith execute 0 last
     let completion ← Hydra.Completion.Postgres.openGuardedWith execute
@@ -315,7 +340,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let catalog := PostgresCatalog.read execute native binding route evaluationPolicy.poolBinding
         evidence.pool evidence.slots.toNat (readGrants := readGrants) (evidence := some evidence)
       let driver ← openDriver role reservations (some native) (PostgresGrantProposalJournal.openWith execute)
-      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, some catalog⟩
+      return ⟨triggers, intents, completion, none, none, none, evaluation, some native.observer, driver, some catalog, none⟩
     let native ← worker.mapM fun worker => do
       let some declared := reservations
         | throw (IO.userError "native worker dispatch requires a reservation pool")
@@ -335,7 +360,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let policy ← binding
       return PostgresCatalog.read execute worker policy route evaluationPolicy.poolBinding
         declared.pool declared.slots (readGrants := readGrants)
-    return ⟨triggers, intents, completion, none, none, none, evaluation, native.map (·.observer), driver, catalog⟩
+    return ⟨triggers, intents, completion, none, none, none, evaluation, native.map (·.observer), driver, catalog,
+      access.map (·, evaluationPolicy)⟩
 
 def RemoteEvaluator.endpoint (evaluator : RemoteEvaluator) : Grpc.Endpoint :=
   { host := evaluator.host, port := evaluator.port.toUInt16 }
@@ -1065,10 +1091,13 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     throw (IO.userError "static sharded evaluation requires SQLite")
   unless remote.triggerRegistry.isNone || shardDatabase.isSome do
     throw (IO.userError "remote.triggerRegistry requires the gateway's colocated SQLite registry")
-  if remote.notifications.isSome then
-    unless shardDatabase.isSome && remote.namedQueue.isNone && remote.reservations.isNone &&
-        remote.publication.isNone && remote.realizationWorker.isNone do
-      throw (IO.userError "remote.notifications requires ordinary unscheduled SQLite realization")
+  if let some notifications := remote.notifications then
+    remote.checkNotificationMode
+    match remote.registry with
+    | .sqlite .. =>
+      if notifications.sourceIdentity.isSome then throw (IO.userError "sourceIdentity requires PostgreSQL")
+    | .postgres _ (some _) none => pure ()
+    | _ => throw (IO.userError "remote.notifications requires SQLite or a fixed PostgreSQL service")
   if remote.namedQueue.isSome then
     unless shardDatabase.isSome && remote.shards.isEmpty && remote.reservations.isNone &&
         remote.publication.isNone && remote.evaluationAdmission.isNone &&
@@ -1131,6 +1160,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     else if remote.headlessReconciliation then .headless else .direct
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants role
+    remote.notifications
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
@@ -1271,7 +1301,11 @@ private def RemoteService.withPolling (service : RemoteService) (use : IO α) : 
   | some notifications, .sqlite database executable => do
     let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
     notifications.withPolling sqlite database scopes serve
-  | _, _ => serve
+  | some _, .postgres .. => do
+    let some (access, policy) := service.stores.notifications
+      | throw (IO.userError "missing pinned PostgreSQL publisher")
+    access.withPolling policy scopes serve
+  | none, _ => serve
 
 private def RemoteService.withGateway (service : RemoteService) (poll : IO α → IO α)
     (use : Hydra.Jobset.Service → IO α) : IO α := do
