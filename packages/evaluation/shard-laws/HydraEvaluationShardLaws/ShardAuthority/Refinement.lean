@@ -1,6 +1,9 @@
 module
 
 public import HydraEvaluationShardSQLite.IetsRun
+public import HydraEvaluationLaws.Remote.PageHistory
+import all HydraEvaluation.IetsJournal.Reader
+import all Init.System.IO
 import all HydraEvaluationApi.Journal
 import all HydraEvaluationShardSQLite.IetsRun
 import all HydraEvaluationShards.ShardAuthority.Materialize
@@ -229,6 +232,117 @@ public theorem checkpoint_probe {Event Outcome : Type}
     | some result =>
       refine .inr ⟨positive, row, result, rows, job, ?_⟩
       cases result <;> simp [job] at projected <;> subst_vars <;> rfl
+
+open Remote.PageHistory IetsJournal
+
+private theorem decoded_probe
+    {raw : Journal.Reader ByteArray ByteArray ByteArray}
+    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
+    {attempt : Journal.Attempt} {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    {page : Journal.Page ByteArray ParallelEvaluation.Row TerminalOutcome}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (protectedAt : Covered state attempt ⟨source, bytes :: rest, some closed⟩)
+    (provider : Probe state raw attempt s)
+    (read : (ParallelEvaluation.readerFor c.input chunk origin raw).readPage attempt 0 1 s =
+      .ok (.page page) t) (same : page.attempt = attempt) (zero : page.start = 0) :
+    ∃ report line observed ordinal,
+      raw.readPage attempt 0 1 s = .ok (.page ⟨attempt, source, 0, #[⟨ordinal, bytes⟩],
+        some ⟨rest.length + 1, closed⟩⟩) t ∧
+      decodeReport bytes = .ok (report, line) ∧
+      decodeObservedTerminal attempt source closed = .ok observed ∧
+      page.source = source ∧ page.reports = #[⟨ordinal, .report report line⟩] ∧
+      page.terminal = some ⟨rest.length + 1, observed.outcome⟩ := by
+  simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true,
+    ↓reduceIte, readWith] at read
+  obtain ⟨answer, u, first, result⟩ := EST.bind_ok.mp read
+  cases answer <;> try cases result
+  rename_i p
+  obtain ⟨snap, served, src, rows, marker⟩ := provider _ _ first
+  have fixed := (monotone protectedAt served).sealed rfl
+  subst snap
+  rcases p with ⟨a, b, start, ⟨_ | ⟨⟨i,row⟩, _ | rest'⟩⟩, m⟩ <;> simp at rows
+  dsimp only [Snapshot.terminal, Option.map, List.length_cons] at src marker
+  subst b row m
+  obtain ⟨rs, v, decoded, after⟩ := EST.bind_ok.mp result
+  obtain ⟨m, w, observed, done⟩ := EST.bind_ok.mp after
+  cases done
+  cases same
+  cases zero
+  have one {α β : Type} (f : α → IO β) (x : α) :
+      Array.mapM f #[x] = (do let y ← f x; pure #[y]) := by
+    rw [Array.mapM, Array.mapM.map, dite_eq_left (by simp)]
+    congr 1
+    funext y
+    rw [Array.mapM.map, dite_eq_right (by simp)]
+    rfl
+  dsimp only at decoded observed
+  erw [one] at decoded
+  obtain ⟨_, _, d, h⟩ := EST.bind_ok.mp decoded
+  cases h
+  cases hd : decodeReport bytes with
+  | error err => simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d; cases d
+  | ok pair =>
+    obtain ⟨report, line⟩ := pair
+    simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d
+    cases d
+    cases he : decodeObservedTerminal a source closed with
+    | error err =>
+      simp only [he, IO.ofExcept, Except.mapError, bind, Functor.map, Except.map, Option.mapM] at observed
+      cases observed
+    | ok obs =>
+      simp only [he, IO.ofExcept, Except.mapError, Functor.map, Except.map, Option.mapM] at observed
+      obtain ⟨_, _, action, fin⟩ := EST.bind_ok.mp observed
+      obtain ⟨_, _, value, ok⟩ := EST.bind_ok.mp action
+      cases value
+      dsimp only [id_eq] at ok
+      split at ok <;> cases ok
+      cases fin
+      exact ⟨report, line, obs, i, first, rfl, rfl, rfl, rfl, rfl⟩
+
+/-- At the ordinary checkpoint call inside replayChecked, a sealed nonempty
+history protects the exact first JSONL record and the marker used to load
+the cursor. The deployment supplies protection and the raw probe association. -/
+public theorem checkpoint_report
+    {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
+    {raw : Journal.Reader ByteArray ByteArray ByteArray}
+    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
+    {identity : JournalBinding.Identity} {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    {marker : TerminalOutcome → Option String}
+    {inspect : ParallelEvaluation.Row → Option (Option (List String × String))}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (protectedAt : Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩)
+    (provider : Probe state raw identity.producerAttempt s)
+    (run : store.verify request (fun key => pure (if key == identity then
+      some (ParallelEvaluation.readerFor c.input chunk origin raw) else none))
+      marker inspect pageLimit budget s = .ok result t)
+    (available : result ≠ .unavailable) :
+    JournalBinding.Identity.parse request.assignment.worker = .ok identity ∧
+    identity.source = some source ∧ ∃ report line observed job outcome v,
+      raw.readPage identity.producerAttempt 0 1 s = .ok (.page
+        ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v ∧
+      decodeReport bytes = .ok (report, line) ∧
+      decodeObservedTerminal identity.producerAttempt source closed = .ok observed ∧
+      inspect (.report report line) = some job ∧ marker observed.outcome = some outcome ∧
+      CheckpointLoad store request (job.map fun (name, fact) =>
+        ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray
+        (rest.length + 1) outcome v := by
+  obtain ⟨_, _, key, input, reader, page, terminal, outcome, positives, u, v, parsed, src,
+    lookup, read, same, binding, zero, term, mark, shape, loaded⟩ := checkpoint_probe run available
+  split at lookup <;> cases lookup
+  rename_i found
+  have eq : key = identity := beq_iff_eq.mp found
+  subst key
+  obtain ⟨report, line, obs, ordinal, first, hd, he, sourceEq, rows, sealEq⟩ :=
+    decoded_probe (c := c) ordinary protectedAt provider read same zero
+  cases term.symm.trans sealEq
+  rw [rows] at shape
+  rcases shape with ⟨empty, _⟩ | ⟨_, row, job, one, inspected, rfl⟩
+  · cases empty
+  cases one
+  exact ⟨parsed, src.trans (congrArg some (binding.symm.trans sourceEq)),
+    report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded⟩
 end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.

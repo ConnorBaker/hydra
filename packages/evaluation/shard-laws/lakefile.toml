@@ -5,6 +5,10 @@ name           = "hydra-lib-evaluation-shard-laws"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-evaluation"
+path = "../runtime"
+
+[[require]]
 name = "hydra-lib-evaluation-api"
 path = "../api"
 
