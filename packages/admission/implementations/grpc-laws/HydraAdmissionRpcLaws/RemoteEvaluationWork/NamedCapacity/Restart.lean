@@ -1,6 +1,7 @@
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraEvaluationRpcLaws.Start.Observation
+import HydraEvaluationRpcLaws.Page.Observation
 
 /-! Discharge the service application in the managed restart exchange
 from the native StartAtAuthority payloads. Transport delivery must match
@@ -125,5 +126,86 @@ theorem replay_without_continuity (work : Descriptor) (marker : ByteArray) :
   have impossible := retained (.producer expected) rfl
   dsimp [copy] at impossible
   cases impossible
+
+/-- Provider evidence for one selected managed invocation. A successful
+callback has the decision of its particular journal begin. -/
+def Owner (i : Invocation) (work : Descriptor) : Prop :=
+  i.service.managedAt work.profile ∧
+  ∀ start, i.service.Managed work.profile start →
+    ∀ (profile : Profiles.Profile) (exe : String) result,
+      profile.binding exe = work.profileBinding.toUTF8 →
+      start work.attempt profile exe work.operation i.initial = .ok result i.final →
+      (Hydra.Evaluation.Prelaunch.begin i.prior
+        (Profiles.journalBinding (profile.binding exe) (some work.operation))).1 = result
+
+/-- Resume a named dispatch after a lost Start reply. The original
+managed creation must account for the protected producer writes. The
+retried Start and single-row read can use a reopened listener. The caller supplies
+physical ordering, the owner’s journal and begin point, pairings for all
+three exchanges and the common protected cut. -/
+theorem resumed_report {old current : Store} {call : GrantCall} {work : Descriptor}
+    {id original server : JournalAuthority.Id} {claimant : UInt64}
+    {before after : Hydra.Evaluator.Grpc.Endpoint} {first last : Invocation}
+    {s t u v x y : Token} {cause : IO.Error} {answer : Profiles.Admission}
+    {state : Hydra.AuthorityPromotion.State Remote.PageHistory.Entry}
+    {journal : Journal.Store ByteArray ByteArray ByteArray} {origin : Token}
+    {written : List ByteArray} {ordinal : Nat} {value : ByteArray}
+    {page : Journal.Page ByteArray ByteArray ByteArray}
+    (decoded : interpret call.request.descriptor = .ok work)
+    (cut : begin old (.bound (Protected.grpc id claimant before)) call s =
+      .ok (.error (.start (.transport cause))) t)
+    (retry : begin current (.bound (Protected.grpc id claimant after)) call u = .ok (.ok answer) v)
+    (stable : ∀ n a m b, old.authority.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted n))) a →
+      current.authority.lookupGrantReceipt call.key call.operation call.request u =
+        .ok (some (.recorded (.granted m))) b → n = m)
+    (hidden : LostReply old call work before original id first cause s t)
+    (heard : Delivered current call work after server id last u v)
+    (codec : Authority.decodeRequest (Authority.encode id (Authority.identity (submission work))) =
+      .ok (id.val, Authority.identity (submission work)))
+    (initial : Owner first work) (fresh : first.prior = none)
+    (again : Owner last work)
+    (kept : Hydra.Evaluation.Prelaunch.Extends (first.after work) last.prior)
+    (produced : ∀ start, first.service.Managed work.profile start →
+      ∀ (profile : Profiles.Profile) (exe : String), profile.binding exe = work.profileBinding.toUTF8 →
+        start work.attempt profile exe work.operation first.initial = .ok .created first.final →
+        ∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source
+          origin written outcome b)
+    (stored : written[ordinal]? = some value)
+    (selected : Hydra.Evaluator.Grpc.Page.Selected state after id work.attempt ordinal x y)
+    (read : (Protected.grpc id claimant after).reader.reader.readPage work.attempt ordinal 1 x =
+      .ok (.page page) y) :
+    work.authority = id.val ∧
+      (∃ n receipt, Sent old (Protected.grpc id claimant before) call work n (.error (.transport cause)) s t ∧
+        Sent current (Protected.grpc id claimant after) call work n (.ok receipt) u v ∧
+        receipt.value = answer) ∧
+      first.Handled work .admitted ∧
+      (∃ outcome b, Remote.PageHistory.Writes state journal work.attempt work.source
+        origin written outcome b) ∧
+      answer = .existing ∧
+      Exchange id last work answer ∧ page.attempt = work.attempt ∧ page.source = work.source ∧
+      page.start = ordinal ∧ page.reports = #[⟨ordinal, value⟩] ∧
+      ∃ snap, Remote.PageHistory.Served state work.attempt snap ∧ snap.rows[ordinal]? = some value ∧
+        page.terminal = snap.terminal := by
+  obtain ⟨n, receipt, sent, visible, confirmed, _, exchange⟩ := accepted
+    (client := ⟨current, Protected.grpc id claimant after, u, v⟩) decoded retry
+    (paired claimant heard codec again.1 again.2)
+  obtain ⟨a, _, grant, _⟩ := sent.2.2
+  obtain ⟨_, reply, sentBefore, applied⟩ := lost (claimant := claimant) (assignment := n) decoded cut
+    (fun m b grant' => stable m b n a grant' grant) hidden codec initial.1 initial.2
+  have admitted : reply = .admitted := by
+    have decision := applied.decision.2.2
+    rw [fresh] at decision
+    cases reply
+    · rfl
+    · cases decision
+  subst reply
+  obtain ⟨start, managed⟩ := (Profiles.Service.managedAt_iff ..).mp applied.1
+  obtain ⟨_, _, profile, exe, binding, ran⟩ :=
+    Profiles.Service.managed_admission (request := ⟨work.attempt, work.profile⟩) managed applied.2.1
+  obtain ⟨outcome, b, writes⟩ := produced start managed profile exe binding ran
+  exact ⟨sent.1, ⟨n, receipt, sentBefore, sent, visible⟩, applied, ⟨outcome, b, writes⟩,
+    applied.existing confirmed kept, exchange,
+    Hydra.Evaluator.Grpc.Page.acknowledged writes stored selected read⟩
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc

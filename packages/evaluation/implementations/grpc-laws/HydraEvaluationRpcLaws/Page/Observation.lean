@@ -3,6 +3,7 @@ import Batteries.Tactic.OpenPrivate
 import Init.Internal.Order.While
 import HydraFoundation.EST
 import HydraEvaluationRpc.Grpc
+import HydraEvaluationLaws.Remote.JournalPrefix
 
 /-! An ordinary qualified page returned by the first unary call. A response
 does not echo the requested limit or authenticate a serving history. -/
@@ -215,7 +216,8 @@ private theorem then_ok {α β ε : Type} {op : Except ε α} {f : α → Except
   | ok x => exact ⟨x, h⟩
 
 private theorem fitted {raw page} (h : fitReply attempt start raw = .ok (.page page)) :
-    ∃ original n, raw = .page original ∧ page = { original with reports := original.reports.extract 0 n } := by
+    ∃ original n, raw = .page original ∧ page = { original with reports := original.reports.extract 0 n } ∧
+      (n = 0 → original.reports.isEmpty = true) := by
   cases raw <;> try cases h
   rename_i original
   unfold fitReply at h
@@ -223,12 +225,15 @@ private theorem fitted {raw page} (h : fitReply attempt start raw = .ok (.page p
   split at h
   · cases h
   obtain ⟨x, next⟩ := then_ok h
-  rcases x with ⟨_, _⟩
+  rcases x with ⟨count, _⟩
   simp only at next
   split at next
   · cases next
+  rename_i enough
   cases next
-  exact ⟨_, _, rfl, rfl⟩
+  refine ⟨_, count, rfl, rfl, ?_⟩
+  intro empty
+  simpa [empty] using enough
 
 /-- A per-response codec obligation. Restrict the round trip to the validated
 observation actually returned by this read and its fitted response. -/
@@ -239,6 +244,25 @@ def ReplyCodec (id : JournalAuthority.Id) (attempt : Journal.Attempt) (start lim
     fitReply attempt start raw = .ok bounded →
     parse id attempt start limit (ReadMethod.page.echo id.val (encodeReply attempt start bounded)) =
       .ok bounded
+
+private theorem paired_rows {page : Journal.Page ByteArray ByteArray ByteArray}
+    (first : First endpoint id attempt start limit s u bytes)
+    (accepted : readPageAtAuthority endpoint id attempt start limit budget s = .ok (.ok receipt) v)
+    (returned : receipt.value = .page page)
+    (served : Served base read server (request id attempt start limit) bytes a b)
+    (req : RequestCodec id attempt start limit)
+    (reply : ReplyCodec id attempt start limit read a b) :
+    server = id ∧ u = v ∧ ∃ raw n,
+      read maxPageBytes attempt start limit a = .ok (some (.page raw)) b ∧
+      validateResult attempt start limit (.page raw) = .ok () ∧
+      page = { raw with reports := raw.reports.extract 0 n } ∧
+      (n = 0 → raw.reports.isEmpty = true) := by
+  obtain ⟨state, _, _, parsed⟩ := canonical first accepted
+  obtain ⟨label, raw, bounded, reached, valid, fit, body⟩ := recorded served req
+  rw [body, reply raw bounded reached valid fit] at parsed
+  rw [(Except.ok.inj parsed).trans returned] at fit
+  obtain ⟨original, n, rfl, shape⟩ := fitted fit
+  exact ⟨label, state, original, n, reached, valid, shape⟩
 
 /-- Given the delivery pairing and codec facts, the first ordinary receipt
 is a prefix of the validated callback page, including the same source and
@@ -254,12 +278,105 @@ theorem paired {page : Journal.Page ByteArray ByteArray ByteArray}
       read maxPageBytes attempt start limit a = .ok (some (.page raw)) b ∧
       validateResult attempt start limit (.page raw) = .ok () ∧
       page = { raw with reports := raw.reports.extract 0 n } := by
-  obtain ⟨state, _, _, parsed⟩ := canonical first accepted
-  obtain ⟨label, raw, bounded, reached, valid, fit, body⟩ := recorded served req
-  rw [body, reply raw bounded reached valid fit] at parsed
-  rw [(Except.ok.inj parsed).trans returned] at fit
-  obtain ⟨original, n, rfl, shape⟩ := fitted fit
-  exact ⟨label, state, original, n, reached, valid, shape⟩
+  obtain ⟨same, done, raw, n, got, valid, shape, _⟩ := paired_rows first accepted returned served req reply
+  exact ⟨same, done, raw, n, got, valid, shape⟩
+
+open private readOrThrow from HydraEvaluationRpc.Grpc.Client
+open private JournalAuthority.Box.get_wrap JournalAuthority.readerBox from HydraEvaluation.JournalAuthority
+
+private theorem received {page : Journal.Page ByteArray ByteArray ByteArray}
+    (got : (readerAtAuthority endpoint id budget).reader.readPage attempt start 1 s =
+      .ok (.page page) v) :
+    ∃ receipt, readPageAtAuthority endpoint id attempt start 1 budget s = .ok (.ok receipt) v ∧
+      receipt.value = .page page := by
+  have unwrap (id : JournalAuthority.Id) (op : Journal.Attempt → Nat → Nat →
+      IO (JournalAuthority.Receipt id BytesResult)) :
+      (JournalAuthority.Wire.ofChecked id op).reader =
+        ⟨fun attempt start limit => do return (← op attempt start limit).value⟩ :=
+    JournalAuthority.Box.get_wrap (JournalAuthority.readerBox id) _
+  unfold readerAtAuthority at got
+  rw [unwrap] at got
+  obtain ⟨r, t, called, done⟩ := Hydra.EST.bind_ok.mp got
+  change EST.Out.ok r.value t = _ at done
+  injection done with same final
+  subst t
+  unfold readOrThrow at called
+  obtain ⟨reply, w, run, out⟩ := Hydra.EST.bind_ok.mp called
+  cases reply with
+  | ok receipt => cases out; exact ⟨_, run, same⟩
+  | error err => cases err <;> cases out
+
+open Remote.PageHistory
+local notation "Cut" => Hydra.AuthorityPromotion.State Entry
+local notation "Raw" => Journal.Page ByteArray ByteArray ByteArray
+
+private theorem shape_one {raw : Raw} {value : ByteArray}
+    (valid : validateResult attempt start 1 (.page raw) = .ok ())
+    (single : raw.reports.toList.map (·.report) = [value]) :
+    raw.attempt = attempt ∧ raw.start = start ∧ raw.reports = #[⟨start, value⟩] := by
+  obtain ⟨r, rows, payload⟩ := List.map_eq_singleton_iff.mp single
+  have shape : raw.reports = #[r] := Array.toList_inj.mp rows
+  obtain ⟨n,b⟩ := r
+  simp [validateResult, shape, Bind.bind, Except.bind] at valid
+  split at valid
+  · rename_i identity
+    have eq : raw.attempt = attempt := by
+      have h : (raw.attempt.invocation == attempt.invocation && raw.attempt.number == attempt.number) = true :=
+        identity.1
+      simp only [Bool.and_eq_true, beq_iff_eq] at h
+      exact congrArg₂ Journal.Attempt.mk h.1 h.2
+    by_cases ordinal : n = start
+    · change b = value at payload
+      exact ⟨eq, identity.2, by rw [shape, ordinal, payload]⟩
+    · simp only [ordinal, ↓reduceIte] at valid
+      cases valid
+  · cases valid
+
+/-- A specific first unary response is paired with the installed callback.
+The callback must expose the selected snapshot's payload at this cursor
+when present. Its attempt, cursor and returned ordinal are checked by the
+protocol. No other read is required to use this snapshot. -/
+def Selected (state : Cut) (endpoint : Endpoint) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (start : Nat) (s t : Token) : Prop :=
+  ∃ base read server bytes a b,
+    First endpoint id attempt start 1 s t bytes ∧
+    Served base read server (request id attempt start 1) bytes a b ∧
+    RequestCodec id attempt start 1 ∧ ReplyCodec id attempt start 1 read a b ∧
+    ∀ raw : Raw, read maxPageBytes attempt start 1 a = .ok (some (.page raw)) b →
+      ∃ snap, Remote.PageHistory.Served state attempt snap ∧ raw.source = snap.source ∧
+        raw.reports.toList.map (·.report) = snap.rows[start]?.toList ∧ raw.terminal = snap.terminal
+
+/-- A one-row retry through the checked reader recovers the acknowledged
+bytes at that ordinal. The write history and selected serving snapshot
+must belong to the same protected cut. The producer can still be open. -/
+theorem acknowledged {state : Cut} {page : Raw} {producer x y source written outcome value}
+    (writes : Writes state producer attempt source x written outcome y)
+    (stored : written[start]? = some value)
+    (routed : Selected state endpoint id attempt start s v)
+    (got : (readerAtAuthority endpoint id budget).reader.readPage attempt start 1 s =
+      .ok (.page page) v) :
+    page.attempt = attempt ∧ page.source = source ∧ page.start = start ∧
+      page.reports = #[⟨start, value⟩] ∧
+      ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
+        page.terminal = snap.terminal := by
+  obtain ⟨receipt, run, returned⟩ := received got
+  obtain ⟨base, read, server, bytes, a, b, first, served, req, reply, reflects⟩ := routed
+  obtain ⟨_, _, raw, n, reached, valid, rfl, enough⟩ :=
+    paired_rows first run returned served req reply
+  obtain ⟨snap, current, binding, single, terminal⟩ := reflects raw reached
+  obtain ⟨bound, pre, _⟩ := writes.prefix current
+  obtain ⟨inside, eq⟩ := List.getElem?_eq_some_iff.mp stored
+  have seen := List.prefix_iff_getElem?.mp pre start inside
+  rw [eq] at seen
+  rw [seen] at single
+  obtain ⟨same, position, rows⟩ := shape_one valid single
+  have positive : 0 < n := by
+    apply Nat.pos_of_ne_zero
+    intro zero
+    simpa [rows] using enough zero
+  exact ⟨same, binding.trans bound, position,
+    (Array.extract_eq_self_of_le (as := raw.reports) (j := n) (by rw [rows]; exact positive)).trans rows,
+    snap, current, seen, terminal⟩
 
 /-- Encoding alone hides mismatches of the embedded attempt and cursor.
 Validation rejects a rival attempt even on an empty observation. -/

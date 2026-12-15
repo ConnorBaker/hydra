@@ -217,14 +217,14 @@ private def checkFragmentedMutations : IO Unit := withListener fun listener port
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.RemoteEvaluationWork
 
--- A managed callback here records one positive and leaves the journal open.
+-- A managed callback here records two positives and leaves the journal open.
 -- No operating system process or execution boundary is assumed.
 private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
   let db := dir / "journal.sqlite"
   let id ← JournalAuthority.SQLite.provision sqlite db
   discard <| IO.Process.run {
     cmd := sqlite.toString, cwd := some dir
-    args := #["journal.sqlite", "VACUUM INTO 'copy.sqlite';"] }
+    args := #["journal.sqlite", "VACUUM INTO 'copy.sqlite'; VACUUM INTO 'rival.sqlite';"] }
   let profile : Profiles.Profile := ⟨request.profile, "/fixture.nix", #[], some ManagedIets.profileDescriptor⟩
   let expected := profile.binding "/bin/iets"
   let work ← IO.ofExcept (Descriptor.create request.attempt id.val profile.key expected operation true)
@@ -236,12 +236,16 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
     | throw (IO.userError "missing original evaluation grant")
   let route := fun port timeout => Endpoint.grpcProtected id 23 ⟨"127.0.0.1", port, timeout⟩
   let report := "{\"attrPath\":[\"job\"],\"drvPath\":\"job.drv\",\"outputs\":{\"out\":null}}"
+  let second := report.replace "job" "second"
+  let changed := report.replace "job" "different"
   let worker := fun (journal : SQLiteJournal.Protected id) =>
     Profiles.openService journal.store "/bin/iets" #[profile] (managedIets := some fun key p exe token => do
       let result ← journal.store.begin key (Profiles.journalBinding (p.binding exe) (some token))
       if result == .created then
         let .appended ← journal.store.append key 0 report.toUTF8
           | throw (IO.userError "could not append the first report")
+        let .appended ← journal.store.append key 1 second.toUTF8
+          | throw (IO.userError "could not append the second report")
       return result)
   let journal ← SQLiteJournal.openProtected sqlite db id
   -- A listening socket with no handler suffices to hide the entire request.
@@ -276,28 +280,46 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
   let copy ← SQLiteJournal.openProtected sqlite (dir / "copy.sqlite") id
   let .created ← copy.prelaunch request.attempt work.source Prelaunch.encodedOutcome
     | throw (IO.userError "copied history did not install a prelaunch fence")
-  -- The original and the copied authority can both confirm an existing
-  -- entry. Only the original retains the report from the interrupted call.
-  for (handle, original) in [(← SQLiteJournal.openProtected sqlite db id, true), (copy, false)] do
+  -- A split copy can preserve the label, source and first row while
+  -- replacing the next report. The prelaunch copy has no rows at all.
+  let rival := dir / "rival.sqlite"
+  let other ← SQLiteJournal.openProtected sqlite rival id
+  let .created ← other.store.begin request.attempt work.source
+    | throw (IO.userError "missing rival begin")
+  for (n, bytes) in [(0, report), (1, changed)] do
+    let .appended ← other.store.append request.attempt n bytes.toUTF8
+      | throw (IO.userError "missing rival report")
+  let reopened ← ResourceReservedSQLite.openStore sqlite (dir / "pool.sqlite") "managed" #[⟨"cpu", 1⟩]
+  for (path, next) in [(db, some second), (dir / "copy.sqlite", none), (rival, some changed)] do
+    let handle ← SQLiteJournal.openProtected sqlite path id
     withListener fun listener port => do
       let endpoint := route port 5000
-      let pages := Grpc.register _root_.Grpc.Server.empty handle.store.reader (some id)
+      let pages := Grpc.registerBounded _root_.Grpc.Server.empty
+        (SQLiteJournal.readBounded sqlite path (some id)) (some id)
       let server := Grpc.Start.register pages (← worker handle) (some (id, handle.prelaunch))
       let retry ← IO.asTask (prio := .dedicated) (serve listener server)
-      let .ok .existing ← NamedCapacity.begin store endpoint call
+      let .ok .existing ← NamedCapacity.begin reopened endpoint call
         | throw (IO.userError "expected a replayed admission")
       IO.ofExcept (← IO.wait retry)
-      let .ok (retained, 0) ← NamedCapacity.confirm store endpoint call
+      let .ok (retained, 0) ← NamedCapacity.confirm reopened endpoint call
         | throw (IO.userError "replay lost the original assignment")
       unless retained == work do throw (IO.userError "the original descriptor changed")
       let read ← IO.asTask (prio := .dedicated) (serve listener server)
-      let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader) retained.attempt retained.source 0 none 2
+      let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader) retained.attempt retained.source 0 none 1
         | throw (IO.userError "no page for the exact operation")
       IO.ofExcept (← IO.wait read)
-      if original then
+      if let some expected := next then
         let #[⟨0, ⟨["job"], .ok _⟩, line⟩] := page.reports
           | throw (IO.userError "the first positive was lost or duplicated")
         unless line == report && page.terminal.isNone do throw (IO.userError "changed open report")
+        let read ← IO.asTask (prio := .dedicated) (serve listener server)
+        let .page resumed ← endpoint.reader.readPage retained.attempt 1 1
+          | throw (IO.userError "missing open continuation")
+        IO.ofExcept (← IO.wait read)
+        let #[⟨1, bytes⟩] := resumed.reports | throw (IO.userError "incorrect continuation ordinal")
+        unless resumed.attempt == retained.attempt && resumed.source == retained.source &&
+            resumed.start == 1 && resumed.terminal.isNone && bytes == expected.toUTF8 do
+          throw (IO.userError "continuation did not match the selected history")
       else
         unless page.reports.isEmpty && page.terminal == some ⟨0, Prelaunch.outcome⟩ do
           throw (IO.userError "the copied history unexpectedly agreed with the original")
@@ -342,6 +364,16 @@ private def checkQualifiedPage : IO Unit := withListener fun listener port => do
   let .error .wrongSource ← Remote.pollFresh reader attempt "expected".toUTF8 0 none 1
     | throw (IO.userError "qualified response bypassed the expected source check")
   IO.ofExcept (← IO.wait peer)
+  -- Correct payload at a wrong ordinal must fail before response fitting.
+  let wrong := { page with reports := #[{ first with ordinal := 1 }] }
+  let invalid := Grpc.registerBounded _root_.Grpc.Server.empty
+    (fun _ _ _ _ => pure (some (.page wrong))) (some id)
+  let peer ← IO.asTask (prio := .dedicated) (serve listener invalid)
+  let .error (.status status) ← Grpc.readPageAtAuthority endpoint id attempt 0 1
+    | throw (IO.userError "wrong report ordinal accepted")
+  IO.ofExcept (← IO.wait peer)
+  unless status.code == .internal && status.message == "report ordinals are not contiguous" do
+    throw (IO.userError "unexpected ordinal refusal")
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected SQLITE")

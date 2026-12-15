@@ -531,6 +531,20 @@ The producer counts acknowledgements at the next ordinal. A lost append reply ca
 
 `EvaluatorReportChunks.lean` serves `[x, x]` and `[y, y]` over qualified gRPC endpoints backed by writable copies of one SQLite journal. Both copies have the same authority, source, attempt, count and seal. Switching after one row completes `[x, y]`. The deployment must establish a single protected history. Capture and application callbacks need their own correspondence.
 
+:::theorem "qualified-acknowledged-report" (parent := "journal-evaluator-implementation") (uses := "qualified-evaluation-first-page, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Page.Selected, Hydra.Evaluator.Grpc.Page.acknowledged")
+Ask the checked reader for one report at an acknowledged ordinal. Suppose it returns a page on the first unary response. Match that physical response to the installed callback and require both codec checks for this request. At the same protected cut as the writer, the callback must supply the selected serving snapshot’s source, payload at that position if present, and visible marker.
+
+The returned page contains exactly the acknowledged bytes at the requested ordinal, with the original attempt and source. The callback validates the ordinal and response fitting cannot silently remove the only report. The snapshot can be open. This result excludes range reconstruction and gives no delivery guarantee.
+:::
+
+:::theorem "managed-restart-report" (parent := "journal-evaluator-implementation") (uses := "managed-start-lost-reply, qualified-acknowledged-report") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Owner, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.resumed_report")
+Match a lost protected Start reply to a successful managed handler on a fresh attempt. Reopen the worker and retry the same named grant. Require stable assignment lookup, a retained winner and the managed begin rule for both calls. Attribute the protected writes to the first callback’s journal and begin point. The deployment must establish physical order, delivery pairing and the shared protected history.
+
+Both submissions followed dispatch checks for the same assignment. The first handler admitted the attempt and the successful retry reports existing. A one-row read on the retry route under {bpref "qualified-acknowledged-report"}[the serving assumptions] recovers the acknowledged report at that ordinal. This does not establish that an evaluator process ran or that its report was true.
+
+`EvaluatorGrpcDeadline.lean` withholds the Start response, reopens the journal and reservation ledger, reads ordinal zero and continues at ordinal one. A split copy with the same label, operation, first row and replay response can return different bytes at ordinal one. A separate callback returning the correct bytes at the wrong ordinal is rejected.
+:::
+
 # Durable shard discovery
 
 :::group "shard-discovery-implementation"
