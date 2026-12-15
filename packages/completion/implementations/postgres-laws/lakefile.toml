@@ -5,6 +5,14 @@ name           = "hydra-lib-completion-postgres-laws"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../../execution/authority"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../api"
+
+[[require]]
 name = "hydra-lib-completion-laws"
 path = "../../laws"
 
@@ -15,6 +23,10 @@ path = "../postgres"
 [[require]]
 name = "hydra-lib-completion-sql"
 path = "../sql"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
 
 [[require]]
 name = "hydra-lib-sql"

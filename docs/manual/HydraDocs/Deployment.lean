@@ -208,7 +208,7 @@ Before delivery an independent acknowledgement authority protects each authorita
 The {ref "partition-fence-fixture"}[static pair] uses a separate acknowledgement register and exclusive process supervisor. Other deployments must justify equivalent observations under their failure model.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement") (tags := "open-obligation")
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement, postgres-dispatch-after-close") (tags := "open-obligation")
 *Open obligation.* For covered failures, preserve a legal real-time history of reserve, resolve and authoritative read by generation. Exclude replaced writers. Preserve decisions exposed by reads even after lost resolution replies. Success followed by pending for one generation violates the history. Retrying interrupted resolution may commit a pending decision, confirm a match or report conflict.
 :::
 

@@ -1,6 +1,7 @@
 import HydraCompletionPostgres.Store
 import HydraCompletionLaws.RecoverableRows
 import HydraCompletionPostgresLaws.RecoverableResolution
+import HydraCompletionPostgresLaws.RoutedDispatch
 import HydraCompletionApi.GrantRecovery.Assignment
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
@@ -59,7 +60,7 @@ tag := "sql-completion-adapter"
 
 Both engines implement basic and recoverable {ref "completion-interfaces"}[stores] with separate schemas per mode. The {ref "check-grant-retry"}[replay checks] cover specific histories. Concurrent calls and failures remain part of {bpref "sql-completion-refinement"}[SQL refinement].
 
-Under `packages/completion/`, `api/` defines the contract, `promotion/` coordinates handoff, and `laws/` contains the history models. `implementations/sqlite/` and `implementations/postgres/` implement the contract independently. They share row decoding in `implementations/sql/`. The PostgreSQL client proof lives in `implementations/postgres-laws/`. Deployments that select a route ledger at runtime use `implementations/routing/`.
+Under `packages/completion/`, `api/` defines the contract, `promotion/` coordinates handoff, and `laws/` contains the history models. `implementations/sqlite/` and `implementations/postgres/` implement the contract independently. They share row decoding in `implementations/sql/`. The PostgreSQL client proofs live in `implementations/postgres-laws/`. Deployments that select a route ledger at runtime use `implementations/routing/`.
 
 :::group "sql-backend"
 SQL completion
@@ -111,6 +112,14 @@ A superseded grant for the same worker is stale even after the winning request c
 After opening the ordinary store, a resolution returns the given reply exactly when the specified read-write client call exits successfully and ASCII trimming leaves empty diagnostics and that reply token. If the token and resulting rows match the decoded transaction on a reachable history, the reply and projected successor agree with the sequential operation.
 
 The SQL function requires one returned row matching the key, winner and decision. A suppressed update or substituted decision aborts the tested transaction. Later trigger effects, the selected writer and storage durability require independent evidence.
+:::
+
+:::theorem "postgres-dispatch-after-close" (parent := "sql-backend") (uses := "postgres-routed-launch-authority, authority-handoff-history, current-dispatch-recovery, recoverable-resolution-rows") (lean := "Hydra.Agent.RecoveryPostgres.dispatchTransaction, Hydra.Agent.RecoveryPostgres.dispatch_returned_iff, Hydra.Agent.RecoveryPostgres.dispatch_after_close")
+For a managed pool opened with the locally routed authority, even an empty dispatch answer requires the locator to select a client and the scoped writer transaction and decoder to succeed. The query joins a pending generation to the winning grant and its own slot by operation.
+
+After a writer closes, suppose this transaction reflects admission and the decoded join at one served snapshot of the same authority. For a pending assigned generation the selected epoch differs from the closed epoch. A protected comparison survives for lookup and exact replay in the recovered history. Dispatch returns the current grant exactly when its slot is held. An earlier operation’s hold cannot substitute.
+
+The {ref "check-promotion"}[physical handoff] exercises these conditions. The deployment must justify route and client identity, fencing, applied history, row decoding and slot accounting. The theorem concerns one dispatch read. A later receipt lookup or launch needs its own admission and evidence.
 :::
 
 :::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client") (tags := "open-obligation")

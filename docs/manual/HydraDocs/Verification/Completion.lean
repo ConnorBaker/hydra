@@ -56,7 +56,9 @@ The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assum
 * Before promotion the pool rejects a fixed writer and foreign scope. A fixed detached reader cannot confirm the claim. Checks include serialized routing and large SQL input under conflicting libpq settings.
 * Disconnecting the coordinator before close or after cutoff receipt with replay paused leaves routing pending. Targeted recovery showing the close without the cutoff transaction still blocks physical promotion.
 * After replay, foreign operation, scope, writer, epoch or source timeline fails. Interrupt the coordinator after promotion before staging, then after staging before publication. Restart the promoted database each time and retry the retained cutoff without the old management path. Changed cutoff fails. The candidate stays closed until receipt release.
-* The applied successor recovers trigger, realization binding, grant receipt and consumed claim. Success commits for that generation while the only slot remains charged. Independent old-route SQL still reads pending. Guarded reads of completion and detached claim fail. The old gate still refuses guarded transactions after successor commit and old-writer restart.
+* After the base backup, grant the adjacent generation with the same operation, claimant and work. Discard the accepted reply and replace that assignment before close.
+* The applied successor recovers trigger, realization binding, grant receipt and consumed claim. Success commits for the original generation while all three slots remain charged. Fresh work cannot enter. The adjacent generation replays the unanswered receipt without replacing its winner. Only the winner appears for dispatch. Retiring and releasing that unused winner removes dispatch availability while the predecessor stays charged.
+* Independent old-route SQL still reads pending. The cached gate rejects completion, claim, receipt, dispatch and hold reads as well as a grant retry. The old gate still refuses guarded transactions after old-writer restart.
 
 # Independent fencing after SQL endpoint loss
 %%%
