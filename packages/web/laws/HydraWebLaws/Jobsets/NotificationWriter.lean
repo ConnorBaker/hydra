@@ -218,6 +218,52 @@ public theorem wrong_first {wrong : Row}
 
 open BuildDecisions.V1 (inboxScope)
 
+/-- Recover the sender outcome from a replacement sweep, even without
+a reply to the original submission. A pending key can change during
+the sweep. An exact receipt persists through every further update.
+Checking the latter still needs an independent continuing admission. -/
+public theorem replacement (v : Visit row)
+    (owed : initial row.id = some ⟨row.binding, none⟩)
+    (writers : Relation.ReflTransGen Step initial v.state) :
+    let test := fun sender inbox => BuildDecisions.retained sender
+      (BuildDecisions.receiver row.id.1.history row.id.2 inbox) row
+    (v.pass.attempted row ∧ v.state row.id = some ⟨row.binding, none⟩ ∧
+      ∀ (sender inbox : Ledger) (s u : Token),
+        sender.lookup row.id s = .ok (v.state row.id) u → test sender inbox s = .ok false u) ∨
+    (row.id ∉ v.results.map Prod.fst ∧ v.state row.id = some ⟨row.binding, some row⟩ ∧
+      v.state.acknowledge row row = (.replayed, v.state) ∧
+      ∀ (sender inbox : Ledger) (s u t : Token) (later admitted checked : History),
+        row.binding.destination = row.id.2 →
+        Relation.ReflTransGen Runtime.Update v.state later →
+        sender.lookup row.id s = .ok (later row.id) u →
+        (∃ receipt, admitted row.id = some ⟨row.binding, receipt⟩) →
+        Relation.ReflTransGen Runtime.Update admitted checked →
+        inbox.lookup row.id u = .ok (checked row.id) t → test sender inbox s = .ok true t) := by
+  obtain ⟨_, _, read, complete, unique⟩ := v.inventory
+  obtain ⟨receipt, hit⟩ := Inbox.present (row := row) ⟨_, owed⟩ (updates writers)
+  obtain ⟨_, keys, retry⟩ := v.pass.retry_iff row hit read complete unique
+  cases receipt with
+  | none =>
+    left
+    refine ⟨retry rfl, hit, ?_⟩
+    intro sender inbox s u lookup
+    rw [hit] at lookup
+    dsimp only
+    unfold BuildDecisions.retained
+    erw [Hydra.EST.bind_apply, lookup]
+    simp
+    rfl
+  | some evidence =>
+    have eq := preserved (pending owed) writers evidence hit
+    subst evidence
+    right
+    refine ⟨(fun member => by cases keys.mp member), hit, by simp [State.acknowledge, hit], ?_⟩
+    intro sender inbox s u t later admitted checked target after lookup bound continued seen
+    obtain ⟨receipt, kept⟩ := Inbox.present (row := row) bound continued
+    rw [Runtime.retained after hit] at lookup
+    rw [kept] at seen
+    exact BuildDecisions.retained_iff.mpr ⟨rfl, rfl, target, u, receipt, lookup, seen⟩
+
 section Admission
 
 local notation "Replies" => List ((Event × Subscriber) × Except IO.Error AttemptResult)
