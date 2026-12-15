@@ -252,6 +252,8 @@ These observations order execution relative to seal. They give no physical start
 
 Settlement is required. Overlap, CPU and memory use and relative performance remain unconstrained.
 
+At `01765811`, evaluation and realization reservations overlapped in all four provider and revision combinations. All eight selected builds had `builderOrder` equal to `after-seal`. Both receivers verified the selected closures offline after worker shutdown.
+
 ### Compare queue wake policies
 %%%
 tag := "scheduled-wake-policies"
