@@ -203,6 +203,8 @@ A process killed after authority commit left a prepared call. Its replacement re
 :::definition "postgres-grant-proposal-journal" (parent := "sql-backend") (uses := "grant-proposal-journal-interface, sql-unit-reserved-grants") (lean := "Hydra.Controller.PostgresGrantProposalJournal.openWith, Hydra.Controller.PostgresGrantProposalJournal.openJournal")
 Controllers using one PostgreSQL caller scope share the first proposal for each request, generation and operation. Separate caller scopes can prepare different calls with the same key. They must still agree on operation identities at a shared authority. Preserve both histories across replacement and authenticate each receipt. Use `READ COMMITTED` transactions on one protected writer. This adapter limits the scope and descriptor to 16 KiB of UTF-8 each.
 
+A journal handle retains a database-local scope number. Two databases can allocate the same number to different labels. Redirecting settlement after a lookup on the first writer can record its answer against an identical prepared call on the second writer, even if the second authority rejected that call. A reservation identity check at lookup alone cannot protect this later settlement.
+
 The admission test loses a grant reply, restarts PostgreSQL and runs two controllers. Both recover the receipt while the slot remains charged. The direct web path reconstructs its calls separately. Failover and general SQL refinement remain open.
 :::
 

@@ -1,7 +1,7 @@
 module
 
 public import HydraQueue.DurableQueue.Capacity.Placements
-public import HydraAdmission.LiveAdmission
+public import HydraQueue.DurableQueue.Capacity.Observation
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 
@@ -12,7 +12,6 @@ Planning reads those demands in the same order as the committed loads. -/
 namespace Hydra.Controller.DurableQueue.Capacity
 
 open Hydra.Completion
-open Hydra.Completion.ResourceReservation (Binding)
 
 public def Mode.requestsTable : Mode → String
   | .unit _ => "hydra_reserved_requests"
@@ -53,15 +52,5 @@ public def Mode.bind (mode : Mode) (sqlite ledger : System.FilePath) : IO Unit :
     COMMIT;"
   unless status == mode.name do
     throw (IO.userError "the scheduler ledger belongs to a different capacity mode")
-
-/-- Read the live named limits and align each frozen exact descriptor's
-charges to those names. An omitted declaration of a configured dimension has
-zero charge. The reservation writer checks these named charges at commit. -/
-public def observeNamed (store : ResourceReservation.Store) : IO (LiveAdmission.CapacityView String) := do
-  let resources := (← store.capacity).map fun load => ⟨load.name, load.limit, load.held⟩
-  return ⟨resources, fun descriptor => do
-    let binding ← Binding.decode descriptor
-    return resources.map fun resource =>
-      (binding.demand.find? (·.name == resource.name)).elim 0 (·.units)⟩
 
 end Hydra.Controller.DurableQueue.Capacity

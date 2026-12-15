@@ -59,6 +59,7 @@ import HydraCompletionSql.Codec
 import HydraAdmission.AdmissionLoop
 import HydraAdmission.AdmissionReport
 import HydraQueueSQLite.DurableQueue
+import HydraQueue.DurableQueue.Capacity.Observation
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueueNix.DurableQueue.RealizationEligibility
@@ -271,7 +272,15 @@ The queue adds forecast dimensions and calls the same planner. Failure, partial 
 Three executable invocations recover the ledger, change placement under advice, enforce quota and admit after release despite unavailable advice. Overlapping registration keys fail startup before opening the authority.
 :::
 
-:::definition "headless-named-capacity-admission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.DurableQueue.Capacity.Mode.bind, Hydra.Controller.DurableQueue.Capacity.Mode.descriptor, Hydra.Controller.DurableQueue.Capacity.observeNamed")
+:::definition "named-capacity-observation" (parent := "queue-admission-implementation") (uses := "live-first-grant-admission, named-capacity-headroom") (lean := "Hydra.Controller.DurableQueue.Capacity.observeNamed")
+The planner reads named limits and current holds from the supplied reservation store. It aligns each offered demand to the returned resource order. An omitted dimension contributes zero. The writer rechecks the original descriptor and capacity at grant time.
+
+`NamedAdmission.lean` runs the admission loop against the {bpref "postgres-named-capacity-ledger"}[PostgreSQL store] and {bpref "postgres-grant-proposal-journal"}[caller journal] in one database. Two other databases in the same PostgreSQL instance supply independent {bpref "sql-realization-registry"}[registration histories]. After an immediate restart the loop settles a committed grant whose reply was lost. A second call stopped after reservation but before comparison. The fixture defers it under changed demand and retries it with its original enrollment.
+
+Both registration sources allocated the same invocation and realization keys. One offered the same exact call for a different job. Matching the offer cannot authenticate the source. Deployment must protect the source binding as well as the journal and grant history. The installed named queue, gateway and worker authority still require SQLite. This fixture exercises no worker activation or writer promotion.
+:::
+
+:::definition "headless-named-capacity-admission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission, named-capacity-observation, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.DurableQueue.Capacity.Mode.bind, Hydra.Controller.DurableQueue.Capacity.Mode.descriptor")
 Replace `slots` with `resourceLimits` entries (`name`, `maximum`). Supply each placement’s `descriptor` and `demand` entries (`name`, `units`). Omitted dimensions cost zero. The binding codec recovers the original work while preserving the exact charged descriptor under the grant operation.
 
 SQLite pins accounting mode before admission. Unit ledgers may stay unchanged. Mode or limit changes require a separate history and migration of claims. Named admission supports inline and remote planning. The remote race test stalls two schedulers at empty capacity. Evaluation and realization compete across workers for one quota. The test interrupts winner settlement, recovers cold and retries after release.
