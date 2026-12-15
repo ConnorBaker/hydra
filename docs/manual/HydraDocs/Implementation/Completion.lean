@@ -94,12 +94,18 @@ Equal writer and epoch can mask different watermarks and reservation decisions. 
 SQLite commits writer, watermark and receipt together. The decoder checks pending scope, operation, route and watermark, then reconstructs receipts from checked requests and evidence. Assumptions include durable synchronized storage, locking, physical fencing and replication.
 :::
 
+:::theorem "decoded-route-comparisons" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.Decoded.observe_project, Hydra.Completion.PromotionRoute.Decoded.begin_project, Hydra.Completion.PromotionRoute.Decoded.install_project, Hydra.Completion.PromotionRoute.Decoded.replay_project, Hydra.Completion.PromotionRoute.Decoded.interrupted_install, Hydra.Completion.PromotionRoute.Decoded.missing_pointer")
+For one provisioned scope, project a reachable route history to the mutable route columns and the operation table. Assume unique keys, exact decoding and comparisons, and atomic companion writes. The decoded join yields the routing view. Reservation and installation yield the modeled reply and the full projected successor. Replaying a finite list of committed operations commutes with this projection.
+
+Immediately after an interrupted first installation, a retry of the exact reservation distinguishes the precommit snapshot from the committed one. Dropping the pending pointer alone exposes the old writer and breaks the retry.
+:::
+
 :::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "sqlite-promotion-route") (tags := "open-obligation")
 *Open obligation.* Map committed SQLite snapshots to ledger states. Linearize reservation, withdrawal, publication and receipt recovery, including lost replies, interrupted commits and covered storage failures. The {ref "verification"}[differential fixture] covers bounded histories.
 :::
 
-:::proof "sqlite-promotion-route-refinement" (uses := "promotion-route-history")
-*Proof plan.* Interpret the committed comparisons as steps of the checked route history. Recover an unobserved install by its exact retained receipt. The history theorem then preserves prior receipts and the protected watermark.
+:::proof "sqlite-promotion-route-refinement" (uses := "decoded-route-comparisons")
+*Proof plan.* Relate schema initialization, provisioning and scope selection to the initial binding. Show that SQLite execution and decoding give the compared rows, companion writes and replies above. Establish a serialization consistent with real time, including which unobserved transactions commit, and show that recovery under each covered fault retains the protected prefix.
 :::
 
 :::theorem "recoverable-resolution-rows" (parent := "sql-backend") (uses := "recoverable-completion-store") (lean := "Hydra.Completion.GrantRecovery.State.assigned_iff, Hydra.Completion.GrantRecovery.resolve_project, Hydra.Completion.GrantRecovery.resolve_orders_agree, Hydra.Completion.GrantRecovery.postgres_resolve_refines, Hydra.Completion.GrantRecovery.sqlite_resolve_refines, Hydra.Completion.GrantRecovery.grant_unique, Hydra.Completion.GrantRecovery.committed_grant, Hydra.Completion.GrantRecovery.stale_even_for_same_worker, Hydra.Completion.GrantRecovery.mismatched_assignment")

@@ -506,3 +506,244 @@ public theorem same_route_different_retry :
   have impossible : 1 = 2 := congrArg (fun r => r.activated.applied.offset) eq
   contradiction
 end Hydra.Completion.PromotionRoute
+
+namespace Hydra.Completion.PromotionRoute.Decoded
+
+open Hydra.Completion.Promotion
+
+/-! Per provisioned scope, interpret the guarded writes to the operations
+and routes tables under unique keys, stable comparisons, exact decoding and
+atomic companion updates. A successful write changes exactly one row. This
+interpretation does not establish that SQL execution satisfies those premises. -/
+
+/-- The mutable route columns and all operations for a single scope.
+A missing operation differs from one with a null receipt. -/
+public structure Rows where
+  scope : String
+  current : Route
+  watermark : Position
+  pending : Option String
+  operations : String → Option (Request × Option Receipt)
+
+/-- The pending pointer and the joined operation represent one reservation. -/
+public def project (s : State) : Rows :=
+  ⟨s.scope, s.current, s.watermark, s.pending.map Request.operation, fun key =>
+    match s.receipt key with
+    | some r => some (r.request, some r)
+    | none => match s.pending with
+      | some q => if q.operation = key then some (q, none) else none
+      | none => none⟩
+
+private def Held (s : State) : Prop :=
+  ∀ q, s.pending = some q → q.valid = true ∧ Matches q s.scope s.current s.watermark ∧
+    s.receipt q.operation = none
+
+private theorem held {s : State} {scope : String} {route : Route} {pos : Position}
+    (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) : Held s := by
+  induction steps with
+  | refl => simp [Held, State.initial]
+  | tail _ step ih =>
+    cases step with
+    | begin => grind [State.begin, Held]
+    | install promotion =>
+      rcases State.install_cases _ promotion with same | ⟨eq, _⟩
+      · rwa [same]
+      rw [eq]
+      simp [State.publish, Held]
+
+/-- A pending view requires an exact join. No observation denotes a malformed join. -/
+public def Rows.observe (r : Rows) : Option View :=
+  match r.pending with
+  | none => some (.active r.current r.watermark)
+  | some op => match r.operations op with
+    | some (q, none) =>
+      if q.valid = true ∧ q.operation = op ∧ Matches q r.scope r.current r.watermark then
+        some (.pending q)
+      else none
+    | _ => none
+
+variable {s : State} {scope : String} {route : Route} {pos : Position}
+
+/-- A reachable joined snapshot always yields the corresponding routing view. -/
+public theorem observe_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s) :
+    (project s).observe = some s.view := by
+  cases h : s.pending with
+  | none => simp [Rows.observe, project, State.view, h]
+  | some q =>
+    obtain ⟨valid, exact, fresh⟩ := held steps q h
+    simp [Rows.observe, project, State.view, h, fresh, valid, exact]
+
+/-- Insert the operation and use the insertion count to set the pointer.
+On a miss, classify the original operation before consulting the predecessor.
+An inconsistent join has no decoded reply. -/
+public def Rows.begin (r : Rows) (q : Request) : Option Begin × Rows :=
+  if q.scope ≠ r.scope then (some .refused, r)
+  else if q.valid = true ∧ r.pending = none ∧ q.expected = r.current ∧
+      q.watermark = r.watermark ∧ r.operations q.operation = none then
+    (some .pending, { r with
+      pending := some q.operation
+      operations := Function.update r.operations q.operation (some (q, none)) })
+  else match r.operations q.operation with
+    | none => (some .refused, r)
+    | some (original, receipt) =>
+      if original ≠ q then (some .conflict, r)
+      else match receipt with
+        | some saved => (some (.completed saved), r)
+        | none =>
+          if r.pending = some q.operation ∧ q.expected = r.current ∧ q.watermark = r.watermark then
+            (some .pending, r)
+          else (none, r)
+
+/-- Update an exact unpublished reservation and advance the route only
+on a changed row. Historical replies return the first stored evidence. -/
+public def Rows.install (r : Rows) (p : VerifiedPromotion) : Install × Rows :=
+  let q := p.ready.request
+  if q.scope ≠ r.scope then (.refused, r)
+  else match r.operations q.operation with
+    | none => (.refused, r)
+    | some (original, receipt) =>
+      if original ≠ q then (.conflict, r)
+      else match receipt with
+        | some saved => (.published saved, r)
+        | none =>
+          if r.pending = some q.operation ∧ q.expected = r.current ∧ q.watermark = r.watermark then
+            (.published p.receipt, {r with
+              current := q.candidate
+              watermark := p.ready.fence.watermark, pending := none,
+              operations := Function.update r.operations q.operation (some (q, some p.receipt)) })
+          else (.refused, r)
+
+private theorem insert_eq (q : Request) (free : s.pending = none) (fresh : s.receipt q.operation = none) :
+    { project s with
+      pending := some q.operation
+      operations := Function.update (project s).operations q.operation (some (q, none)) } =
+    project { s with pending := some q } := by
+  simp only [project, free, Option.map_some, Rows.mk.injEq, true_and]
+  funext k
+  by_cases eq : k = q.operation
+  · subst k
+    simp [fresh]
+  simp [Function.update_of_ne eq, Ne.symm eq]
+
+private theorem publish_eq (p : VerifiedPromotion) (pending : s.pending = some p.ready.request) :
+    { project s with
+      current := p.ready.request.candidate
+      watermark := p.ready.fence.watermark
+      pending := none
+      operations := Function.update (project s).operations p.ready.request.operation
+        (some (p.ready.request, some p.receipt)) } = project (s.publish p) := by
+  simp only [project, State.publish, pending, Option.map_none, Rows.mk.injEq, true_and]
+  funext k
+  by_cases eq : k = p.ready.request.operation
+  · subst k
+    simp [VerifiedPromotion.receipt]
+  simp [Function.update_of_ne eq, Ne.symm eq]
+
+/-- The decoded guarded reservation has the same reply and complete successor
+as the model, even during a different pending reservation. -/
+public theorem begin_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
+    (q : Request) :
+    (project s).begin q = (s.begin q).map some project := by
+  by_cases sc : q.scope = s.scope
+  · cases saved : s.receipt q.operation with
+    | some r =>
+      by_cases eq : r.request = q <;> simp [Rows.begin, State.begin, project, sc, saved, eq, Prod.map]
+    | none =>
+      cases pending : s.pending with
+      | none =>
+        by_cases eligible : q.valid = true ∧ Matches q s.scope s.current s.watermark
+        · have eq := insert_eq q pending saved
+          simp [project, pending] at eq
+          simp [Rows.begin, State.begin, project, sc, saved, pending, eligible,
+            eligible.2.2.1, eligible.2.2.2, Prod.map, eq]
+        · have no : ¬ (q.valid = true ∧ q.expected = s.current ∧ q.watermark = s.watermark) :=
+            fun h => eligible ⟨h.1, sc, h.2⟩
+          simp [Rows.begin, State.begin, project, sc, saved, pending, Matches, no, Prod.map]
+      | some other =>
+        obtain ⟨_, ⟨_, route, pos⟩, _⟩ := held steps other pending
+        by_cases eq : other = q
+        · subst other
+          simp [Rows.begin, State.begin, project, sc, saved, pending, route, pos, Prod.map]
+        by_cases same : other.operation = q.operation <;>
+          simp [Rows.begin, State.begin, project, sc, saved, pending, eq, same, Prod.map]
+  · simp [Rows.begin, State.begin, project, sc, Prod.map]
+
+/-- The decoded companion update publishes the first evidence, preserving
+the whole operation table on every replay, conflict and refusal. -/
+public theorem install_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
+    (p : VerifiedPromotion) :
+    (project s).install p = (s.install p).map id project := by
+  by_cases sc : p.ready.request.scope = s.scope
+  · cases saved : s.receipt p.ready.request.operation with
+    | some r =>
+      by_cases eq : r.request = p.ready.request <;>
+        simp [Rows.install, State.install, project, sc, saved, eq, Prod.map]
+    | none =>
+      cases pending : s.pending with
+      | none => simp [Rows.install, State.install, project, sc, saved, pending, Prod.map]
+      | some other =>
+        by_cases eq : other = p.ready.request
+        · subst other
+          obtain ⟨_, exact, _⟩ := held steps _ pending
+          have eq := publish_eq p pending
+          simp [project, State.publish, pending] at eq
+          simp [Rows.install, State.install, project, State.publish, sc, saved, pending, exact, exact.2.1, exact.2.2,
+            Prod.map, eq]
+        by_cases same : other.operation = p.ready.request.operation <;>
+          simp [Rows.install, State.install, project, sc, saved, pending, eq, same, Prod.map]
+  · simp [Rows.install, State.install, project, sc, Prod.map]
+
+/-- Apply only committed writes in serialization order, retaining a write
+whose reply was lost and omitting a transaction that rolled back. -/
+public def Rows.replay (r : Rows) (log : List Command) : Rows :=
+  log.foldl (fun rows command => match command with
+    | .begin q => (rows.begin q).2
+    | .install p => (rows.install p).2) r
+
+/-- Decoding the full committed prefix gives the same operation table,
+pending pointer, writer and watermark as replaying the route history. -/
+public theorem replay_project (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
+    (log : List Command) :
+    (project s).replay log = project (replay s log) := by
+  induction log generalizing s with
+  | nil => rfl
+  | cons cmd rest ih =>
+    cases cmd with
+    | begin q =>
+      change ((project s).begin q).2.replay rest = project (replay (s.begin q).2 rest)
+      rw [begin_project steps]
+      exact ih (steps.tail (.begin q))
+    | install p =>
+      change ((project s).install p).2.replay rest = project (replay (s.install p).2 rest)
+      rw [install_project steps]
+      exact ih (steps.tail (.install p))
+
+/-- If an exact first install is interrupted, retrying the reservation on
+either immediately recovered snapshot reveals which side committed. -/
+public theorem interrupted_install (steps : Relation.ReflTransGen State.Step (.initial scope route pos) s)
+    (p : VerifiedPromotion) (pending : s.pending = some p.ready.request) :
+    let after := ((project s).install p).2
+    (project s).begin p.ready.request = (some .pending, project s) ∧
+    after.begin p.ready.request = (some (.completed p.receipt), after) ∧
+    after.observe = some (.active p.ready.request.candidate p.ready.fence.watermark) := by
+  obtain ⟨_, exact, fresh⟩ := held steps _ pending
+  obtain ⟨_, view, before, after⟩ := State.unobserved_install_recovery pending fresh exact
+  have next := steps.tail (State.Step.install p)
+  dsimp only
+  rw [install_project steps]
+  change _ ∧ (project (s.install p).2).begin _ = _ ∧ (project (s.install p).2).observe = _
+  rw [begin_project steps, before, begin_project next, after, observe_project next, view]
+  exact ⟨rfl, rfl, rfl⟩
+
+/-- Inserting a pending operation without its companion pointer would leave
+the old writer visible and the exact retry unable to return a valid answer. -/
+public theorem missing_pointer (q : Request) (valid : q.valid = true) :
+    let start := project (State.initial q.scope q.expected q.watermark)
+    let reserved := (start.begin q).2
+    let torn := { reserved with pending := none }
+    reserved.observe = some (.pending q) ∧
+      torn.observe = some (.active q.expected q.watermark) ∧
+      (torn.begin q).1 = none := by
+  simp [Rows.begin, Rows.observe, project, State.initial, valid, Matches]
+
+end Hydra.Completion.PromotionRoute.Decoded
