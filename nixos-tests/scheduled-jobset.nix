@@ -30,8 +30,8 @@ assert !competition || !(paired || repair || sharedSlot);
 assert niks3 == null || (paired && !live);
 assert !producerRecovery || (paired && !sharedSlot && !live && !highs && niks3 == null);
 assert !highs || (paired && !sharedSlot && !live && niks3 == null);
-assert !live || (paired && !sharedSlot);
-assert !compareWake || live;
+assert !live || releaseJob || (paired && !sharedSlot);
+assert !compareWake || (live && paired);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -57,8 +57,8 @@ let
     inherit (pin) rev shortRev;
     source = toString pin.source;
   };
-  # Only the sibling waits on the fixture FIFO. The selected derivation
-  # comes unchanged from the pinned release with no extra dependencies.
+  # Keep the selected release derivation unchanged. The live projection
+  # orders an unselected package family after hello instead of using a FIFO.
   releaseJobs = pkgs.writeText "scheduled-release.nix" ''
     let
       jobs = import ${pin.source}/pkgs/top-level/release.nix {
@@ -74,7 +74,12 @@ let
       };
     in {
       hello.${system} = jobs.hello.${system};
-      hello.zzWaitForVerification = assert import ${state}/release.nix == "release"; { };
+      ${
+        if live then
+          "unselected = jobs.haskellPackages;"
+        else
+          ''hello.zzWaitForVerification = assert import ${state}/release.nix == "release"; { };''
+      }
     }
   '';
   jobs = pkgs.writeText "scheduled-jobs.nix" ''
@@ -139,7 +144,7 @@ let
       lib.mkIf compareWake "!${state}/verified-base";
     # Keep tools needed after collection in the system closure. The
     # scheduled derivations and outputs enter the guest only at runtime.
-    system.extraDependencies = lib.optionals paired [
+    system.extraDependencies = lib.optionals (paired || live) [
       logBuilder
       pkgs.sqlite.bin
     ];
@@ -322,6 +327,9 @@ in
         iets = lib.getExe iets;
       }
       // lib.optionalAttrs releaseJob { workerStdenv = toString pkgs.stdenv; }
+      // lib.optionalAttrs (!paired && !twoHosts && !competition) {
+        liveBuilder = if live then toString logBuilder else "";
+      }
       // lib.optionalAttrs (competition || twoHosts) {
         inherit authorityPort;
         worker = lib.getExe worker;
@@ -399,6 +407,7 @@ in
             (builtins.readFile ./scheduled-paired-output.py)
             (builtins.readFile ./scheduled-paired-delivery.py)
             (builtins.readFile ./scheduled-paired-retention.py)
+            (builtins.readFile ./scheduled-live-drivers.py)
             (builtins.readFile ./scheduled-paired-live.py)
             (builtins.readFile ./scheduled-jobset-comparison.py)
           ]
@@ -407,8 +416,17 @@ in
             ''
               release_pin: dict[str, str] = ${builtins.toJSON releasePin}
             ''
-            (builtins.readFile ./scheduled-jobset.py)
+            (builtins.readFile ./scheduled-jobset-setup.py)
           ]
+          ++ (
+            if live then
+              [
+                (builtins.readFile ./scheduled-live-drivers.py)
+                (builtins.readFile ./scheduled-release-live.py)
+              ]
+            else
+              [ (builtins.readFile ./scheduled-jobset.py) ]
+          )
       )
     );
 }

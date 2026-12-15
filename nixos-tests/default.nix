@@ -230,6 +230,10 @@ in
   );
 
   scheduled-jobset.x86_64-linux = scheduledJobset { };
+  scheduled-jobset-release-live.x86_64-linux = scheduledJobset {
+    releaseJob = true;
+    live = true;
+  };
   scheduled-jobset-release.x86_64-linux = scheduledJobset { releaseJob = true; };
   scheduled-jobset-competition.x86_64-linux = scheduledJobset { competition = true; };
   scheduled-jobset-two-hosts.x86_64-linux = scheduledJobset {
