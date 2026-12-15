@@ -1375,6 +1375,14 @@ After the watched grant at assignment zero reaches a terminal decision, require 
 With the same reports and service windows, a rollback to the pending state can let every other visit commit the same grant again. The deployment must justify the protected history between samples. Physical settlement remains a separate operation.
 :::
 
+:::theorem "held-roster-persistence" (parent := "planning-and-progress") (uses := "framed-polling-progress, held-decision-persistence") (lean := "Hydra.CausalAdmission.Held.stable_roster")
+Keep the finite roster, serialized decisions and service assumptions of framed polling. For each watched candidate, require every sample after a terminal decision to extend the preceding completion state by legal steps on the same authority.
+
+From a common cut onward, every sample contains all the watched decisions. Each candidate has its own earlier commit turn and accepted outcome. Its full key still selects that outcome at assignment zero, the original operation and the grant record for the exact worker and descriptor. The grant and resolution replay checks therefore apply together at each such sample.
+
+The reservation is unchanged at each commit. Later holds may change. The result supplies neither physical release nor available outputs. Applying it to separate database reads requires evidence that they reflect the protected history.
+:::
+
 :::definition "prefix-service-policy" (parent := "planning-and-progress") (uses := "ambiguous-grant-retry") (lean := "Hydra.PrefixService.Observation, Hydra.PrefixService.Policy, Hydra.PrefixService.Policy.Prompt, Hydra.PrefixService.PreparesBy")
 At each tick observe enabledness, visit and evaluation finish for one candidate. A causal policy agrees on equal prefixes through that tick. A prompt policy selects every enabled visit. An idle caller prepares exactly that call for the next tick on a selected enabled visit and stays idle otherwise.
 :::
@@ -1425,7 +1433,7 @@ Without selection the page bound forces a visit with room. Without a joint oppor
 In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, sqlite-held-service, sqlite-held-pairs, named-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, sqlite-held-service, sqlite-held-pairs, named-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
