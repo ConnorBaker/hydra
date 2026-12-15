@@ -152,22 +152,50 @@ instance : FromJson RemoteConfig where
 def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
   remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
-/-- The separate controller requires a fixed registry and both
-reservation authorities. Common startup checks validate profile bindings,
-limits and endpoints before opening the stores. -/
+/-- A separate controller needs both reservation authorities. For routed
+writers require an external authority that every replica can identify. The
+shared route resolver validates the cluster identities and writer roster
+before any application transaction. -/
 def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
   unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
-  match remote.registry with
-  | .sqlite .. | .postgres _ (some _) none => pure ()
-  | _ => throw "headlessReconciliation requires SQLite or a fixed PostgreSQL service"
   let some worker := remote.realizationWorker
     | throw "headlessReconciliation requires a native realizationWorker"
+  match remote.registry with
+  | .sqlite .. | .postgres _ (some _) none => pure ()
+  | .postgres _ none (some route) =>
+    unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone &&
+        !remote.plannedRealization && remote.notifications.isNone && worker.dynamicScope.isNone do
+      throw "routed headlessReconciliation requires an external PostgreSQL authority and fixed profiles without a planner"
+  | _ => throw "headlessReconciliation requires one explicit registry authority"
   unless remote.evaluator.isSome && remote.evaluationAdmission.isSome && remote.reservations.isSome &&
       remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
       remote.shards.isEmpty && remote.shardReplayReports.isNone && worker.movableEndpoint != some true &&
       worker.previousEndpoint.isNone && (if worker.dynamicScope.isSome then worker.profiles.isEmpty
         else !worker.profiles.isEmpty && worker.publication.isNone) do
     throw "headlessReconciliation requires evaluationAdmission and a fixed reserved worker route"
+
+/-- Pin the split controller and listener to the same external route identity
+and data cluster. Service names and the elected writer may change. The
+enclosing PostgreSQL mode also binds the scope and evaluator policy. Keep
+the earlier fixed and direct policy bytes unchanged. -/
+def NativeWorker.Policy.postgresBinding (policy : NativeWorker.Policy) (worker : ByteArray)
+    (route : Option Hydra.Agent.RecoveryPostgres.Routing.Target) : ByteArray :=
+  let binding := policy.binding worker
+  match policy, route with
+  | .headless, some ⟨.postgres _ identity dataSystemId, _, _⟩ =>
+    (Json.mkObj [("routeAuthority", toJson identity), ("dataSystemId", toJson dataSystemId),
+      ("policy", toJson (Hydra.Hex.encode binding))]).compress.toUTF8
+  | _, _ => binding
+
+/-- The two roles can have different local connection files and writer
+rosters. Equality of the stored policy does not establish that either
+roster reaches the right history. -/
+theorem NativeWorker.Policy.headless_postgres_binding (worker : ByteArray)
+    (authority : Hydra.Completion.PromotionRoute.Postgres.Identity) (dataSystemId : Nat)
+    (scope : String) (left right : Hydra.Sql.Postgres.Service)
+    (xs ys : Array Hydra.Agent.RecoveryPostgres.Routing.Writer) :
+    postgresBinding .headless worker (some ⟨.postgres left authority dataSystemId, scope, xs⟩) =
+      postgresBinding .headless worker (some ⟨.postgres right authority dataSystemId, scope, ys⟩) := rfl
 
 /-- A headless gateway registers and reads. Only the separate controller
 may initiate reconciliation. The ordinary gateway keeps both wake paths. -/
@@ -351,7 +379,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       let some service := service
         | throw (IO.userError "native PostgreSQL realization requires an explicit registry service")
       NativeWorker.openPostgres service declared.pool declared.slots.toUInt64 worker tools
-    let binding := worker.map fun config => policy.binding (config.binding tools)
+    let binding := worker.map fun config => policy.postgresBinding (config.binding tools) route
     let evaluation ← EvaluationAdmission.openPostgres execute evaluationPolicy
       (PostgresMode.statement binding scope evaluationPolicy.poolBinding)
     let driver ← openDriver role reservations native (PostgresGrantProposalJournal.openWith execute)

@@ -442,6 +442,33 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     reject "enabled together" (withReconciliation file mode (pure ()) callback)
   if (parse (settings.setObjVal! flag (toJson "true"))).isOk then
     throw (IO.userError "accepted a malformed reconciliation mode")
+  let registry ← IO.ofExcept (Json.parse r#"{
+    "backend":"postgres","postgresRoute":{"scope":"scope",
+      "postgres":{"service":"routes","serviceFile":"/service","systemId":11,"database":"routes","dataSystemId":12},
+      "writers":[{"writer":"primary","service":"data","serviceFile":"/service"}]}}"#)
+  let split ← IO.ofExcept (parse ((settings.setObjVal! flag (toJson true)).setObjVal! "registry" registry))
+  IO.ofExcept split.checkHeadless
+  let .postgres _ none (some route) := split.registry
+    | throw (IO.userError "lost the routed headless registry")
+  let some authority := route.postgres | throw (IO.userError "lost the route authority")
+  let resolve := fun external => { route with postgres := some external }.resolve "/psql" "unused"
+  let pin := NativeWorker.Policy.postgresBinding .headless "worker".toUTF8
+  let target ← resolve authority
+  let original := pin (some target)
+  unless pin none == NativeWorker.Policy.binding .headless "worker".toUTF8 &&
+      NativeWorker.Policy.postgresBinding .direct "worker".toUTF8 (some target) == "worker".toUTF8 do
+    throw (IO.userError "changed the previous PostgreSQL policy bytes")
+  for changed in [{ authority with systemId := 13 }, { authority with database := "other" },
+      { authority with dataSystemId := 13 }] do
+    if pin (some (← resolve changed)) == original then
+      throw (IO.userError "routed headless policy ignored a changed authority")
+  reject "independent of the data writer" (discard <| resolve { authority with dataSystemId := 11 })
+  let some fixed := split.realizationWorker | throw (IO.userError "lost the worker")
+  let dynamic := { fixed with profiles := #[], dynamicScope := some ⟨"key", "local", "local", #["linux"]⟩ }
+  for invalid in [{ split with plannedRealization := true }, { split with realizationWorker := some dynamic },
+      { split with registry := .postgres none none (some { route with database := some "/route" }) },
+      { split with registry := .postgres none none (some { route with postgres := none, database := some "/route" }) }] do
+    if invalid.checkHeadless.isOk then throw (IO.userError "accepted an unsupported split route")
   let routed : Hydra.Agent.RecoveryPostgres.Routing.Config :=
     { database := some "/route", scope := "scope", writers := #[] }
   IO.ofExcept ({ planned with registry := .sqlite "/local" none } : RemoteConfig).checkHeadless
@@ -453,7 +480,7 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     if config.checkHeadless.isOk then
       throw (IO.userError "accepted an incomplete split controller")
 
-  for (mode, expected) in [(active, #[]), (planned, #[]), (legacy, #["poll", "wake"])] do
+  for (mode, expected) in [(active, #[]), (split, #[]), (planned, #[]), (legacy, #["poll", "wake"])] do
     let events ← IO.mkRef (#[] : Array String)
     let wake := fun (_ : DurableReceipt) => do
       events.modify (·.push "wake")
