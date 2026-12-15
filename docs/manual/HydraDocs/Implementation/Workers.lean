@@ -409,6 +409,14 @@ For a first assignment, require the descriptor to identify the watched work and 
 The adapter must justify SQL observations, cursor order, history and work attribution, and actual polling at the protected authority. A configured route can fail. The consumer can advance its cursor even when a worker task fails.
 :::
 
+:::theorem "sqlite-held-roster" (parent := "queue-admission-implementation") (uses := "sqlite-held-service, held-roster-persistence") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan.Authentic.row, Hydra.Completion.ResourceReservedSQLite.Scan.stable_roster, Hydra.Completion.ResourceReservedSQLite.descriptor_alias")
+Watch finitely many live first assignments on one scan. Require successful pinned reads and full receipts for all returned rows on one protected SQLite history, including the commit turns. Two descriptors can project to the same work and ordering tuple while replay of the second conflicts.
+
+Give each claimant a route. For each perpetually pending dispatch require arbitrarily late winning windows with service through its revisit bound and a retained acceptable report. Under the serialized polling and terminal history premises, each decision has a read containing its exact original grant on the commit turn. From a common cut onward the abstract authority retains every decision.
+
+The provider must justify winning cursor updates, relate the SQLite receipts to that authority and explain how concurrent worker completions fit the serialized steps. Physical settlement remains separate.
+:::
+
 :::theorem "sqlite-held-pairs" (parent := "queue-admission-implementation") (uses := "sqlite-held-service") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan.Matching, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.paired, Hydra.Completion.ResourceReservedSQLite.alternating_pair, Hydra.Completion.ResourceReservedSQLite.Scan.recurring_pairs")
 Consider two {bpref "sqlite-held-service"}[winning scan windows] on one protected history. Fix a first assignment, its work interpretation and its configured route. Require the ordered page keys to agree at corresponding offsets through the first target page in either window. The cuts may differ. Arrivals beyond that prefix can join the second round.
 

@@ -1,7 +1,8 @@
 module
 
 public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
-public import HydraQueueLaws.DurableQueue.HeldDecision
+public import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
+public import HydraPlacementLaws.Admission.FramedPolling
 public import HydraQueueSQLite.NamedRealizationConsumer
 import all HydraCompletionSQLite.ResourceReserved
 import all HydraCompletionApi.GrantRecovery
@@ -112,6 +113,27 @@ the returned marker. Winning its cursor update is an external premise. -/
   ∃ u t, heldRound s.exe s.config.ledger s.hi (some (s.marker i))
     (s.config.realizationBatch.getD 8) s.lo (some s.pin) u = .ok (s.rows i, s.next i) t
 
+omit [LinearOrder K] in
+private theorem Scan.Authentic.identify {i : Nat} {row : RecordedGrant}
+    (auth : s.Authentic target) (mem : row ∈ s.rows i)
+    (key : row.call.key = target.call.key) (operation : row.call.operation = target.call.operation) :
+    row = target := by
+  obtain ⟨history, stored, later, snapshots⟩ := auth
+  have steps (i : Nat) : Relation.ReflTransGen GrantRecovery.State.Step (history 0) (history i) := by
+    induction i with
+    | zero => exact .refl
+    | succ i ih => exact ih.trans (later i)
+  have record := snapshots _ row mem
+  rw [key, operation, GrantRecovery.State.records_survive_steps (steps i) stored] at record
+  have same : row = target := by
+    cases row with | mk call assignment =>
+      cases call
+      cases target with | mk goal value =>
+        cases goal
+        simp at key operation record
+        simp [key, operation, record.1, record.2]
+  exact same
+
 private theorem Scan.Wins.first_row (seen : s.Wins target start possible)
     (auth : s.Authentic target) :
     ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
@@ -139,20 +161,7 @@ private theorem Scan.Wins.first_row (seen : s.Wins target start possible)
   obtain ⟨row, listed, eq⟩ := List.mem_map.mp (Nat.find_spec hit)
   have mem := Array.mem_toList_iff.mp listed
   obtain ⟨key, operation⟩ := distinguish row eq
-  obtain ⟨history, stored, later, snapshots⟩ := auth
-  have steps (i : Nat) : Relation.ReflTransGen GrantRecovery.State.Step (history 0) (history i) := by
-    induction i with
-    | zero => exact .refl
-    | succ i ih => exact ih.trans (later i)
-  have record := snapshots _ row mem
-  rw [key, operation, GrantRecovery.State.records_survive_steps (steps (start+d)) stored] at record
-  have same : row = target := by
-    cases row with | mk call assignment =>
-      cases call
-      cases target with | mk goal value =>
-        cases goal
-        simp at key operation record
-        simp [key, operation, record.1, record.2]
+  have same := auth.identify mem key operation
   exact ⟨d, within, ⟨u, t, reading⟩, same ▸ mem, fun _ before => Nat.find_min hit before⟩
 
 /-- The exact comparison and assignment reappear, including the original
@@ -331,6 +340,96 @@ public theorem Scan.continuing {run : ωSequence (Scope R)}
     induction i, later using Nat.le_induction with
     | base => exact result
     | succ i _ ih => exact keep i o ih ok
+
+/-- At any contact, the full original comparison can be recovered from
+its immutable receipt, even if interpretation forgets descriptor details. -/
+public theorem Scan.Authentic.row {i : Nat}
+    (auth : s.Authentic target) (selected : target.selection interpret = some c)
+    (hit : Held.contact (s.pages clients interpret) (s.key target.anchor) c available i = true) :
+    target ∈ s.rows i ∧ available i = true := by
+  simp [Held.contact, Scan.pages] at hit
+  obtain ⟨row, mem, found⟩ := hit.1
+  have selectionEq : row.selection interpret = some c := by
+    cases lookup : clients[row.call.request.claimant]? <;>
+      cases h : row.selection interpret <;> simp [lookup, h] at found
+    exact congrArg some found.2
+  have pos (g : RecordedGrant) (h : g.selection interpret = some c) :
+      g.call.key = c.key ∧ g.call.operation.toNat = c.operation := by
+    cases desc : interpret g.call.request.descriptor <;>
+      simp [RecordedGrant.selection, guard, desc] at h
+    split at h <;> simp at h
+    subst c
+    exact ⟨rfl, rfl⟩
+  obtain ⟨k, op⟩ := pos row selectionEq
+  obtain ⟨k', op'⟩ := pos target selected
+  have same := auth.identify mem (k.trans k'.symm)
+    (UInt64.toNat_inj.mp (op.trans op'.symm))
+  exact ⟨same ▸ mem, hit.2⟩
+
+open GrantAuthorization (Live)
+
+/-- Each roster member has a decision backed by a successful pinned read
+containing its exact grant on one protected SQLite history. The provider
+must justify winning cursor updates and relate the serialized authority
+steps to the SQL reads, including concurrent completions on one page. -/
+public theorem Scan.stable_roster {run : ωSequence (Scope R)}
+    {report : ωSequence (Candidate → Option Outcome)} {accept : Work → Outcome → Bool}
+    {ctx : Context R} {roster : Set Candidate}
+    (finite : roster.Finite) (grant : Candidate → RecordedGrant)
+    (service : Candidate → ωSequence Bool)
+    (opened : s.config.clients connect = .ok clients)
+    (routed : ∀ c ∈ roster, (grant c).call.request.claimant ∈
+      s.config.realizationWorkers.map Route.claimant)
+    (selected : ∀ c ∈ roster, (grant c).selection interpret = some c)
+    (history : Nat → Journal)
+    (stored : ∀ c ∈ roster, (history 0).records ((grant c).call.key, (grant c).call.operation) =
+      some ⟨(grant c).call.request, .granted (grant c).assignment⟩)
+    (later : ∀ i, Relation.ReflTransGen GrantRecovery.State.Step (history i) (history (i+1)))
+    (snapshots : ∀ i, s.Read i ∧ ∀ row ∈ s.rows i,
+      (history i).records (row.call.key, row.call.operation) =
+        some ⟨row.call.request, .granted row.assignment⟩)
+    (initial : ∀ c ∈ roster, Live ctx c.call 0 (run 0))
+    (steps : ∀ c ∈ roster, FramedPolls accept c run
+      (Held.contact (s.pages clients interpret) (s.key (grant c).anchor) c (service c)) report)
+    (fair : ∀ c ∈ roster, (∀ t, (run t).completion.pendingDispatch c.key =
+        some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩) →
+      (∃ᶠ i in atTop, ∃ cut, s.Wins (grant c) i cut ∧
+        ∀ d ≤ s.delay (grant c) i cut, service c (i+d) = true) ∧
+      (∃ t o, report t c = some o ∧ accept c.work o = true) ∧
+      (∀ t o, report t c = some o → accept c.work o = true → report (t+1) c = some o))
+    (order : ∀ c ∈ roster, Held.Ordered c run) :
+    ∃ cut : Nat, ∀ c ∈ roster, ∃ t < cut, ∃ o,
+      s.Read t ∧ grant c ∈ s.rows t ∧ service c t = true ∧
+      report t c = some o ∧ accept c.work o = true ∧ Live ctx c.call 0 (run t) ∧
+      attempt accept c (run t) true (report t) = some (.committed, run (t+1)) ∧
+      (run (t+1)).reservation = (run t).reservation ∧
+      ∀ n ≥ cut, Held.Recorded c o (run n) := by
+  have auth (c) (mem : c ∈ roster) : s.Authentic (grant c) :=
+    ⟨history, stored c mem, later, fun i => (snapshots i).2⟩
+  let calls := fun c => Held.contact (s.pages clients interpret) (s.key (grant c).anchor) c (service c)
+  have continuing (c) (mem : c ∈ roster) : Continuing accept c run (calls c) report :=
+    Scan.continuing opened (routed c mem) (selected c mem) fun pending =>
+      ⟨auth c mem, fair c mem pending⟩
+  obtain ⟨cut, all⟩ := Held.stable_roster finite calls initial steps continuing order
+  refine ⟨cut, fun c mem => ?_⟩
+  obtain ⟨t, before, o, hit, result⟩ := all c mem
+  obtain ⟨row, ready⟩ := (auth c mem).row (selected c mem) hit
+  exact ⟨t, before, o, (snapshots t).1, row, ready, result⟩
+
+/-- Projection can identify distinct requests. Their original comparisons
+are still distinguished by replay on one protected history. -/
+public theorem descriptor_alias (work : Work) :
+    let key : Key := ⟨7, 1⟩
+    let initial : Journal := .empty
+    let original : RecordedGrant := ⟨⟨key, 4, ⟨5, none, "first"⟩⟩, 0⟩
+    let other : RecordedGrant := ⟨⟨key, 4, ⟨5, none, "second"⟩⟩, 0⟩
+    let state := ((initial.reserve key).grant key original.call.operation original.call.request).2
+    let interpret := fun _ : String => some work
+    other.anchor = original.anchor ∧
+      original.selection interpret = some ⟨key, 4, 5, work⟩ ∧
+      other.selection interpret = original.selection interpret ∧
+      state.grant key other.call.operation other.call.request = (.conflict, state) := by
+  exact ⟨rfl, rfl, rfl, rfl⟩
 
 /-- Changing only the original expectation preserves the ordering tuple
 and every field exposed by the current dispatch. Replaying that modified
