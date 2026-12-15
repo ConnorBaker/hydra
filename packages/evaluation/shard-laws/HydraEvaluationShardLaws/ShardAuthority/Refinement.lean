@@ -395,12 +395,185 @@ public theorem checkpoint_probe {Event Outcome : Type}
 
 open Remote.PageHistory IetsJournal
 
+private theorem pure_map {α β : Type} {f : α → IO β} {xs : Array α} {ys : Array β}
+    (R : α → β → Prop)
+    (step : ∀ x y (u v : Token), f x u = .ok y v → R x y ∧ u = v)
+    (run : xs.mapM f s = .ok ys t) :
+    xs.toList.Forall₂ R ys.toList ∧ s = t := by
+  have mapped : xs.toList.mapM f s = .ok ys.toList t := by
+    rw [← Array.toList_mapM, ← bind_pure_comp]
+    exact EST.bind_ok.mpr ⟨ys, t, run, rfl⟩
+  clear run
+  generalize xs.toList = left at mapped ⊢
+  generalize ys.toList = right at mapped ⊢
+  induction left generalizing s right with
+  | nil =>
+    rw [List.mapM_nil] at mapped
+    cases mapped
+    exact ⟨.nil, rfl⟩
+  | cons x xs ih =>
+    rw [List.mapM_cons] at mapped
+    obtain ⟨y, u, first, rest⟩ := EST.bind_ok.mp mapped
+    obtain ⟨ys, v, tail, done⟩ := EST.bind_ok.mp rest
+    cases done
+    obtain ⟨h, rfl⟩ := step _ _ _ _ first
+    obtain ⟨hs, rfl⟩ := ih _ tail
+    exact ⟨.cons h hs, rfl⟩
+
+/-- Read an ordinary report at its stored ordinal, retaining the original line. -/
+@[expose] public def DecodedRow (raw : Journal.ReportAt ByteArray)
+    (typed : Journal.ReportAt ParallelEvaluation.Row) : Prop :=
+  ∃ report line, decodeReport raw.report = .ok (report, line) ∧
+    typed = ⟨raw.ordinal, .report report line⟩
+
+/-- A successful ordinary read with a terminal preserves the raw page's
+coordinates, order and count and decodes each row and the marker. -/
+public theorem ordinary_page
+    {raw : Journal.Reader ByteArray ByteArray ByteArray}
+    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
+    {attempt : Journal.Attempt} {start limit : Nat}
+    {page : Journal.Page ByteArray ParallelEvaluation.Row TerminalOutcome}
+    {terminal : Journal.Terminal TerminalOutcome}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (read : (ParallelEvaluation.readerFor c.input chunk origin raw).readPage attempt start limit s =
+      .ok (.page page) t) (closed : page.terminal = some terminal) :
+    ∃ rows bytes observed,
+      raw.readPage attempt start limit s = .ok (.page ⟨page.attempt, page.source, page.start, rows,
+        some ⟨terminal.reportCount, bytes⟩⟩) t ∧
+      rows.toList.Forall₂ DecodedRow page.reports.toList ∧
+      decodeObservedTerminal page.attempt page.source bytes = .ok observed ∧
+      terminal.outcome = observed.outcome := by
+  simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true,
+    ↓reduceIte, readWith] at read
+  obtain ⟨answer, u, first, result⟩ := EST.bind_ok.mp read
+  cases answer <;> try cases result
+  rename_i p
+  obtain ⟨rs, v, decoded, after⟩ := EST.bind_ok.mp result
+  obtain ⟨m, w, observed, done⟩ := EST.bind_ok.mp after
+  cases done
+  dsimp only at decoded observed closed
+  cases closed
+  obtain ⟨rows, rfl⟩ := pure_map DecodedRow (by
+    intro x y u v d
+    cases hd : decodeReport x.report with
+    | error err => simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d; cases d
+    | ok pair =>
+      obtain ⟨report, line⟩ := pair
+      simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d
+      cases d
+      exact ⟨⟨report, line, hd, rfl⟩, rfl⟩) decoded
+  cases term : p.terminal <;> rw [term] at observed
+  · cases observed
+  rename_i marker
+  cases he : decodeObservedTerminal p.attempt p.source marker.outcome with
+  | error err =>
+    simp only [he, IO.ofExcept, Except.mapError, bind, Functor.map, Except.map, Option.mapM] at observed
+    cases observed
+  | ok obs =>
+    simp only [he, IO.ofExcept, Except.mapError, Functor.map, Except.map, Option.mapM] at observed
+    obtain ⟨_, _, action, fin⟩ := EST.bind_ok.mp observed
+    obtain ⟨_, _, value, ok⟩ := EST.bind_ok.mp action
+    cases value
+    dsimp only [id_eq] at ok
+    split at ok <;> cases ok
+    cases fin
+    refine ⟨p.reports, marker.outcome, obs, ?_, rows, he, rfl⟩
+    rw [first]
+    cases p
+    cases term
+    rfl
+
+/-- For one assigned attempt, every successful raw page comes from a
+served snapshot at the cut. Pages may be shorter than requested. -/
+@[expose] public def ServedPages (state : Hydra.AuthorityPromotion.State Entry)
+    (raw : Journal.Reader ByteArray ByteArray ByteArray) (attempt : Journal.Attempt) : Prop :=
+  ∀ start limit (s t : Token) page,
+    raw.readPage attempt start limit s = .ok (.page page) t →
+    ∃ snap, Served state attempt snap ∧ page.source = snap.source ∧
+      page.reports.toList.map (·.report) <+: snap.rows.drop start ∧ page.terminal = snap.terminal
+
+/-- Bytes actually read by an ordinary resumed pass, in order. The same
+store acknowledgments link the raw calls to the decoded pages. -/
+public inductive ByteSuffix (store : Store) (request : Request)
+    (raw : Journal.Reader ByteArray ByteArray ByteArray)
+    (attempt : Journal.Attempt) (source : ByteArray) (count : Nat) (closed : ByteArray)
+    (outcome : String) (marker : TerminalOutcome → Option String)
+    (inspect : ParallelEvaluation.Row → Option (Option (List String × String)))
+    (limit : Nat) : Nat → Token → Token → List ByteArray → Prop where
+  /-- At a completed cursor this pass reads no further bytes. -/
+  | done {s : Token} : ByteSuffix store request raw attempt source count closed outcome marker inspect
+      limit count s s []
+  /-- Decode one raw page in order and resume after its last row. -/
+  | page {start : Nat} {s u v t : Token} {remaining : List ByteArray}
+      {rows : Array (Journal.ReportAt ByteArray)} {typed : Array (Journal.ReportAt ParallelEvaluation.Row)}
+      {observed : ObservedTerminal}
+      (read : raw.readPage attempt start (min limit (count - start)) s = .ok (.page
+        ⟨attempt, source, start, rows, some ⟨count, closed⟩⟩) u)
+      (decoded : rows.toList.Forall₂ DecodedRow typed.toList)
+      (progress : 0 < typed.size) (bounded : typed.size ≤ min limit (count - start))
+      (ordinals : (typed.zipIdx.all fun (row, i) => row.ordinal == start + i) = true)
+      (sealRead : decodeObservedTerminal attempt source closed = .ok observed)
+      (accepted : marker observed.outcome = some outcome)
+      (advanced : PageAdvance store request count outcome inspect
+        ⟨attempt, source, start, typed, some ⟨count, observed.outcome⟩⟩ u v)
+      (tail : ByteSuffix store request raw attempt source count closed outcome marker inspect
+        limit (start + typed.size) v t remaining) :
+      ByteSuffix store request raw attempt source count closed outcome marker inspect limit start s t
+        (rows.toList.map (·.report) ++ remaining)
+
+/-- A protected sealed history fixes every resumed byte and terminal when
+the ordinary reader's raw calls are served above the same cut. -/
+public theorem ReplayPages.protected_suffix
+    {store : Store} {request : Request} {raw : Journal.Reader ByteArray ByteArray ByteArray}
+    {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
+    {attempt : Journal.Attempt} {state : Hydra.AuthorityPromotion.State Entry}
+    {source closed : ByteArray} {rows : List ByteArray} {outcome : String}
+    {marker : TerminalOutcome → Option String}
+    {inspect : ParallelEvaluation.Row → Option (Option (List String × String))}
+    {start limit : Nat}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (protectedAt : Covered state attempt ⟨source, rows, some closed⟩)
+    (provider : ServedPages state raw attempt)
+    (pages : ReplayPages store request (ParallelEvaluation.readerFor c.input chunk origin raw)
+      attempt source rows.length outcome marker inspect limit start s t) :
+    ByteSuffix store request raw attempt source rows.length closed outcome marker inspect
+      limit start s t (rows.drop start) := by
+  induction pages with
+  | done => rw [List.drop_length]; exact .done
+  | @page start s u v t page terminal read producer input offset progress bounded ordinals
+      term size accepted advanced tail ih =>
+    obtain ⟨payload, bytes, obs, first, decoded, he, value⟩ :=
+      ordinary_page (c := c) ordinary read term
+    obtain ⟨snap, served, _, prefixRows, sealEq⟩ := provider _ _ _ _ _ first
+    have fixed := (monotone protectedAt served).sealed rfl
+    subst snap
+    simp only [Snapshot.terminal, Option.map, Option.some.injEq, Journal.Terminal.mk.injEq] at sealEq
+    obtain ⟨_, rfl⟩ := sealEq
+    have sameLength := decoded.length_eq
+    simp only [Array.length_toList] at sameLength
+    have window := List.prefix_iff_eq_take.mp prefixRows
+    simp only [List.length_map, Array.length_toList, sameLength] at window
+    have pieces : payload.toList.map (·.report) ++ rows.drop (start + page.reports.size) =
+        rows.drop start := by
+      rw [window, ← List.drop_drop, List.take_append_drop]
+    rw [← pieces]
+    rw [producer, input, offset, size] at first
+    rw [producer, input] at he
+    rw [value] at accepted
+    refine .page first decoded progress bounded ordinals he accepted ?_ ih
+    have equal : page =
+        ⟨attempt, source, start, page.reports, some ⟨rows.length, obs.outcome⟩⟩ := by
+      have sealValue : terminal = ⟨rows.length, obs.outcome⟩ := by rw [← size, ← value]
+      rw [← producer, ← input, ← offset, ← sealValue, ← term]
+    exact equal ▸ advanced
+
 private theorem decoded_probe
     {raw : Journal.Reader ByteArray ByteArray ByteArray}
     {chunk : Fin c.geometry.count} {origin : ParallelEvaluation.Attribution}
     {attempt : Journal.Attempt} {state : Hydra.AuthorityPromotion.State Entry}
     {source bytes closed : ByteArray} {rest : List ByteArray}
     {page : Journal.Page ByteArray ParallelEvaluation.Row TerminalOutcome}
+    {terminal : Journal.Terminal TerminalOutcome} (term : page.terminal = some terminal)
     (ordinary : c.input.inventoryRowLimit = none)
     (protectedAt : Covered state attempt ⟨source, bytes :: rest, some closed⟩)
     (provider : Probe state raw attempt s)
@@ -413,52 +586,21 @@ private theorem decoded_probe
       decodeObservedTerminal attempt source closed = .ok observed ∧
       page.source = source ∧ page.reports = #[⟨ordinal, .report report line⟩] ∧
       page.terminal = some ⟨rest.length + 1, observed.outcome⟩ := by
-  simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true,
-    ↓reduceIte, readWith] at read
-  obtain ⟨answer, u, first, result⟩ := EST.bind_ok.mp read
-  cases answer <;> try cases result
-  rename_i p
+  obtain ⟨payload, bytes', obs, first, decoded, he, value⟩ :=
+    ordinary_page (c := c) ordinary read term
   obtain ⟨snap, served, src, rows, marker⟩ := provider _ _ first
   have fixed := (monotone protectedAt served).sealed rfl
   subst snap
-  rcases p with ⟨a, b, start, ⟨_ | ⟨⟨i,row⟩, _ | rest'⟩⟩, m⟩ <;> simp at rows
+  rcases payload with ⟨_ | ⟨⟨i, row⟩, _ | rest'⟩⟩ <;> simp at rows
   dsimp only [Snapshot.terminal, Option.map, List.length_cons] at src marker
-  subst b row m
-  obtain ⟨rs, v, decoded, after⟩ := EST.bind_ok.mp result
-  obtain ⟨m, w, observed, done⟩ := EST.bind_ok.mp after
-  cases done
-  cases same
-  cases zero
-  have one {α β : Type} (f : α → IO β) (x : α) :
-      Array.mapM f #[x] = (do let y ← f x; pure #[y]) := by
-    rw [Array.mapM, Array.mapM.map, dite_eq_left (by simp)]
-    congr 1
-    funext y
-    rw [Array.mapM.map, dite_eq_right (by simp)]
-    rfl
-  dsimp only at decoded observed
-  erw [one] at decoded
-  obtain ⟨_, _, d, h⟩ := EST.bind_ok.mp decoded
-  cases h
-  cases hd : decodeReport bytes with
-  | error err => simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d; cases d
-  | ok pair =>
-    obtain ⟨report, line⟩ := pair
-    simp only [hd, IO.ofExcept, Except.mapError, bind, Except.bind] at d
-    cases d
-    cases he : decodeObservedTerminal a source closed with
-    | error err =>
-      simp only [he, IO.ofExcept, Except.mapError, bind, Functor.map, Except.map, Option.mapM] at observed
-      cases observed
-    | ok obs =>
-      simp only [he, IO.ofExcept, Except.mapError, Functor.map, Except.map, Option.mapM] at observed
-      obtain ⟨_, _, action, fin⟩ := EST.bind_ok.mp observed
-      obtain ⟨_, _, value, ok⟩ := EST.bind_ok.mp action
-      cases value
-      dsimp only [id_eq] at ok
-      split at ok <;> cases ok
-      cases fin
-      exact ⟨report, line, obs, i, first, rfl, rfl, rfl, rfl, rfl⟩
+  cases rows
+  obtain ⟨count, close⟩ := Journal.Terminal.mk.inj (Option.some.inj marker)
+  rw [same, src, zero, count, close] at first
+  rw [same, src, close] at he
+  simp only [List.forall₂_cons_left_iff, List.forall₂_nil_left_iff] at decoded
+  obtain ⟨typed, _, ⟨report, line, hd, rfl⟩, rfl, records⟩ := decoded
+  refine ⟨report, line, obs, i, first, hd, he, src, Array.toList_inj.mp records, ?_⟩
+  rw [term, ← count, ← value]
 
 /-- At the ordinary checkpoint call inside replayChecked, a sealed nonempty
 history protects the exact first JSONL record and the marker used to load
@@ -501,7 +643,7 @@ public theorem checkpoint_report
   have eq : key = identity := beq_iff_eq.mp found
   subst key
   obtain ⟨report, line, obs, ordinal, first, hd, he, sourceEq, rows, sealEq⟩ :=
-    decoded_probe (c := c) ordinary protectedAt provider read same zero
+    decoded_probe (c := c) term ordinary protectedAt provider read same zero
   cases term.symm.trans sealEq
   rw [rows] at shape
   rcases shape with ⟨empty, _⟩ | ⟨_, row, job, one, inspected, rfl⟩
