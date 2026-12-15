@@ -114,7 +114,7 @@ public theorem next_after_prefix (view : View) (scope : Scope) (rows : List Entr
       Nat.not_lt_of_ge (bounds.1 earlier mem) (of_decide_eq_true h)
   unfold Recovery.pending at skipped
   simp [observe, Recovery.page, Recovery.pending, ← split, List.filter_append, skipped,
-    bounds.2, maxPageSize]
+    bounds.2]
 
 /-- Protect the registration before depending on it, even when its
 acknowledgement is lost. A later applied snapshot may lag the writer.

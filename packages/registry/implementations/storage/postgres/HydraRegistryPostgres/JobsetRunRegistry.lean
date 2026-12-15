@@ -191,6 +191,7 @@ private def openConfigured (execute : Transaction) (allocation : Option Allocati
     lookup := lookup checked
     latest := latest checked
     inventory := inventory checked
+    pageCeiling := some ⟨maxPageSize, by decide⟩
     page := page checked
   }
 

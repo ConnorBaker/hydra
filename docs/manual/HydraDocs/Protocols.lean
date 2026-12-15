@@ -373,7 +373,7 @@ A snapshot has distinct triggers and strictly increasing positive invocation num
 * *Inventory* lists every receipt once in any order.
 * *Lookup* returns the scoped trigger’s run if present.
 * *Latest* returns the last registration in invocation order if any.
-* *Page* returns the first receipts strictly after the cursor up to the capped limit.
+* *Page* returns the first receipts strictly after the cursor at the effective row limit, or the entire suffix if shorter. The {bpref "native-registry-page"}[native adapter] retains the original request when applying its ceiling.
 
 The {bpref "accepted-placement-exchange"}[caller session] accepts exactly the request followed by a reply pairing that command with its snapshot observation. Equal data for another query fails. The projected endpoints admit this synchronous exchange.
 :::

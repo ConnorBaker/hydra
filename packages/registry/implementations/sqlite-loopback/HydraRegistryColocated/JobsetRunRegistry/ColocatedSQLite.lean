@@ -89,6 +89,7 @@ def Route.open (route : Route) (history : History) : IO Grpc.ByteRegistry := do
     lookup := fun scope trigger => call fun client => client.lookup scope trigger
     latest := fun scope => call fun client => client.latest scope
     inventory := fun scope => call fun client => client.inventory scope
+    pageCeiling := some ⟨Grpc.maxPageSize, by decide⟩
     page := fun scope after limit => call fun client => client.page scope after limit }
   discard (registry.lookup ByteArray.empty ByteArray.empty)
   return registry

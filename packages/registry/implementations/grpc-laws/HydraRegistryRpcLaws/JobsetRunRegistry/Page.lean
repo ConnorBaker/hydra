@@ -34,7 +34,7 @@ def request (authority scope : ByteArray) (after : UInt64) (limit : Nat) :=
 def Admitted (authority scope : ByteArray) (after : UInt64) (limit : Nat) : Prop :=
   (request authority scope after limit).size ≤ maxRequestBytes ∧ authority.isEmpty = false ∧
   Grpc.Method.decode Grpc.Method.page (request authority scope after limit) =
-    .ok (authority, scope, Grpc.Command.page after (min limit maxPageSize))
+    .ok (authority, scope, Grpc.Command.page after (min limit Grpc.maxPageSize))
 
 variable {authority scope body : ByteArray} {registry : ByteRegistry}
   {endpoint : IO Grpc.Endpoint} {resolve : AddressResolver} {u v s t : Token}
@@ -43,7 +43,7 @@ variable {authority scope body : ByteArray} {registry : ByteRegistry}
 theorem invoked
     (admitted : Admitted authority scope after limit)
     (sent : callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v) :
-    ∃ found, registry.page scope after (min limit maxPageSize) u = .ok found v ∧
+    ∃ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v ∧
       encodeReply authority scope Grpc.Result.observed found = .ok body := by
   obtain ⟨size, named, decoded⟩ := admitted
   simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
@@ -51,8 +51,12 @@ theorem invoked
   have liftBind {α β} (x : BaseIO α) (k : α → IO β) :
       (liftM x >>= k) u = k (x u).val (x u).state := rfl
   simp only [execute, liftBind, EIO.toBaseIO] at sent
+  by_cases exceeds : registry.pageCeiling.any (fun cap => cap.val < min limit Grpc.maxPageSize) = true
+  · rw [ite_eq_left exceeds] at sent
+    cases sent
+  rw [ite_eq_right exceeds] at sent
   erw [EST.bind_apply] at sent
-  cases port : registry.page scope after (min limit maxPageSize) u with
+  cases port : registry.page scope after (min limit Grpc.maxPageSize) u with
   | error e w => rw [port] at sent; cases sent
   | ok answer w =>
     rw [port] at sent
@@ -74,7 +78,7 @@ structure Exchange (authority scope : ByteArray) (after : UInt64) (limit : Nat)
   transferred : ∃ body,
     callback authority registry #[request authority scope after limit] u = .ok (body, .ok) v ∧
     Grpc.PageBody authority endpoint resolve scope after limit s body ∧
-    ∀ found, registry.page scope after (min limit maxPageSize) u = .ok found v →
+    ∀ found, registry.page scope after (min limit Grpc.maxPageSize) u = .ok found v →
       encodeReply authority scope Grpc.Result.observed found = .ok body →
       ObservedRows authority scope body found
 
@@ -83,7 +87,7 @@ the empty case. No agreement with a retained history is assumed here. -/
 theorem Exchange.provider
     (exchange : Exchange authority scope after limit registry endpoint resolve u v s)
     (got : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t) :
-    registry.page scope after (min limit maxPageSize) u = .ok rows v := by
+    registry.page scope after (min limit Grpc.maxPageSize) u = .ok rows v := by
   obtain ⟨body, sent, ⟨_, received⟩, codec⟩ := exchange.transferred
   obtain ⟨found, port, encoded⟩ := invoked exchange.valid sent
   obtain ⟨_, _, other, ⟨_, read⟩, decoded⟩ := Grpc.client_page got
@@ -98,11 +102,10 @@ theorem Exchange.projected
     (got : (Grpc.client authority endpoint resolve).page scope after limit s = .ok rows t)
     (view : View) (old) :
     let q := Command.page (Trigger := ByteArray) scope after limit
-    Hydra.Protocol.AuthorityCall.Projected (Accepts view) q old [.request q, .response ⟨q, rows⟩] ↔
-      registry.page scope after (min limit maxPageSize) u = .ok (observe view q) v := by
-  intro q
-  rw [Hydra.Protocol.AuthorityCall.projected_iff, exchange.provider got]
-  simp [accepted_iff]
+    Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old [.request q, .response ⟨q, rows⟩] ↔
+      registry.page scope after (min limit Grpc.maxPageSize) u = .ok (observe view (.page scope after (min limit Grpc.maxPageSize))) v := by
+  rw [exchange.provider got]
+  simpa only [EST.Out.ok.injEq, and_true] using projected_page view scope after limit old rows
 
 /-- Protect the whole prefix through the next row. If the provider serves
 the page of an applied cut, a successful one-row continuation must return
@@ -155,6 +158,6 @@ theorem changed_prefix (scope a b x y : ByteArray) (apart : a ≠ b) (changed : 
       observe right (.lookup scope a) = some ⟨a, y, ⟨1, 0⟩⟩ ∧
       observe left (.lookup scope a) ≠ observe right (.lookup scope a) := by
   refine ⟨history scope a b x apart, history scope a b y apart, ?_⟩
-  simp [observe, history, Recovery.page, Recovery.pending, invocation, maxPageSize, changed]
+  simp [observe, history, Recovery.page, Recovery.pending, invocation, changed]
 
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page

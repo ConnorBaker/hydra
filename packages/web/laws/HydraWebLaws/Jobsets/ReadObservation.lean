@@ -118,17 +118,28 @@ public theorem history_iff {jobs p n epoch id detail} :
 
 open Hydra.Jobset Hydra.Protocol.JobsetRegistryRead
 
-/-- The gateway’s widest history request fits within the registry row limit. -/
-public theorem history_width : maxHistoryPageSize ≤ Hydra.Controller.JobsetRunRegistry.maxPageSize := by
-  decide +kernel
+/-- Opening the gateway checks the route's declared ceiling. Every
+accepted history request retains its full width on this registry. -/
+public theorem history_width {jobsets registry resolve}
+    (opened : openDurable jobsets registry resolve s = .ok service t)
+    {limit : Nat} (width : limit ≤ maxHistoryPageSize) :
+    registry.pageCeiling.elim limit (fun cap => min limit cap.val) = limit := by
+  unfold openDurable at opened
+  split at opened
+  case isTrue => cases opened
+  rename_i fits
+  cases declared : registry.pageCeiling with
+  | none => rfl
+  | some cap =>
+    simp [declared] at fits
+    exact Nat.min_eq_left (width.trans fits)
 
-/-- The registry model preserves the requested history width. Only an
-exhausted snapshot can supply fewer registrations after this cursor. -/
+/-- At the effective width the registry model returns the exact prefix. -/
 public theorem history_page_rows (view : Snapshot Scope String Bool LaunchBinding)
-    (scope : Scope) (after : UInt64) {limit : Nat} (width : limit ≤ maxHistoryPageSize) :
+    (scope : Scope) (after : UInt64) (limit : Nat) :
     (observe view (.page scope after limit)).toList =
       ((view.rows scope).filter fun row => decide (after.toNat < invocation row)).take limit := by
-  simp only [observe, Nat.min_eq_left (Nat.le_trans width history_width), List.toList_toArray]
+  rw [observe, List.toList_toArray]
   rfl
 
 /-- The durable projection preserves the ordinary history page and its

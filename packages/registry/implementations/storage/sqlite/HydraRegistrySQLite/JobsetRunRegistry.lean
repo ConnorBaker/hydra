@@ -189,6 +189,7 @@ private def opened (executable database : System.FilePath) (access : Access) : B
   lookup := lookup executable database access
   latest := latest executable database access
   inventory := inventory executable database access
+  pageCeiling := some ⟨maxPageSize, by decide⟩
   page := page executable database access
 }
 

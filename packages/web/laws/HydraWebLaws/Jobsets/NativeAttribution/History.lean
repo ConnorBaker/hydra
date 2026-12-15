@@ -51,8 +51,7 @@ theorem protected_page (served : Serves issued before scope view)
     omega
   have keep : invocation (key, run) - 1 < invocation (key, run) := by omega
   simp [observe, Controller.JobsetRunRegistry.Recovery.page,
-    Controller.JobsetRunRegistry.Recovery.pending, split, List.filter_append, cursor, skipped, keep,
-    Controller.JobsetRunRegistry.maxPageSize]
+    Controller.JobsetRunRegistry.Recovery.pending, split, List.filter_append, cursor, skipped, keep]
 
 variable {service : DurableService} {registry : Port} {s t : Token}
   {p n token : String} {r : DurableReceipt}

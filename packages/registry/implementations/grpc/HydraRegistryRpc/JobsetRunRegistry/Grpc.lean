@@ -15,6 +15,9 @@ open Proto.Wire (Field WireType)
 abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev Entry := ByteArray × Run ByteArray ByteArray
 
+/-- Row ceiling for Page in the v1 wire protocol. Oversized replies fail whole. -/
+def maxPageSize : Nat := 256
+
 private def service := "hydra.registry.v1.JobsetRunRegistry"
 private def maxRequestBytes := 64 * 1024
 private def maxReplyBytes := 17 * 1024 * 1024
@@ -165,7 +168,10 @@ private def execute (registry : ByteRegistry) (scope : ByteArray) : Command → 
   | .lookup trigger => return (.observed, (← registry.lookup scope trigger).toArray.map (trigger, ·))
   | .latest => return (.observed, (← registry.latest scope).toArray)
   | .inventory => return (.observed, ← registry.inventory scope)
-  | .page after limit => return (.observed, ← registry.page scope after limit)
+  | .page after limit => do
+    if registry.pageCeiling.any (fun cap => cap.val < limit) then
+      throw (IO.userError "trigger registry cannot serve the requested page width")
+    return (.observed, ← registry.page scope after limit)
 
 private def handle (authority : ByteArray) (registry : ByteRegistry) (method : Method) :
     _root_.Grpc.UnaryHandler := fun bytes => do
@@ -359,6 +365,7 @@ def client (authority : ByteArray) (endpoint : IO Endpoint)
         return run
     latest := fun scope => single (request scope .latest)
     inventory := fun scope => observed (request scope .inventory) >>= checkBatch
+    pageCeiling := some ⟨maxPageSize, by decide⟩
     page := fun scope after limit => do
       let entries ← observed (request scope (.page after limit))
       unless entries.size ≤ min limit maxPageSize do

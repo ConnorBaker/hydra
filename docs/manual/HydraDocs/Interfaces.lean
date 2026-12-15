@@ -187,12 +187,12 @@ Accept a trigger atomically. An exact retry confirms it. A changed request at th
 Register the resolved input by source occurrence. Bind the effective inputs, provenance and specification. Exact retries recover the original completion key and initial attempt. Fresh bindings receive distinct identities or fail on exhaustion. Changed bindings conflict. Either write can commit before reply loss.
 :::
 
-:::definition "scoped-jobset-registration" (parent := "evaluation-contracts") (lean := "Hydra.Controller.JobsetRunRegistry.Registry, Hydra.Controller.JobsetRunRegistry.maxPageSize")
+:::definition "scoped-jobset-registration" (parent := "evaluation-contracts") (lean := "Hydra.Controller.JobsetRunRegistry.Registry")
 *Write.* Within a scope, `ensure` binds a trigger to its request, candidate launch binding and allocated invocation. The same request recovers the original binding even if the candidate changes. A changed request conflicts. Exhaustion prevents new allocations.
 
 *Read.* `lookup` selects by trigger, `latest` selects the latest run in scope and `inventory` lists the scope’s registrations.
 
-*Page.* `page` returns committed receipts strictly after the cursor, in ascending invocation order. Take the first entries up to the requested limit, capped at `maxPageSize` (256). New registrations extend the ordered history. An empty page at a positive limit exhausts only that snapshot. Later pages can see new commits. Restart from the beginning to revisit unresolved work.
+*Page.* `page` returns committed receipts strictly after the cursor, in ascending invocation order. The registry declares a fixed positive row ceiling in `pageCeiling`, or `none` for uncapped reads. Use the smaller of the request and that ceiling, or the request itself when uncapped. Return that many entries or the entire suffix if shorter. A zero request returns no rows and says nothing about exhaustion. New registrations extend the ordered history. An empty page at a positive limit exhausts only that snapshot. Later pages can see new commits. Restart from the beginning to revisit unresolved work.
 :::
 
 Replicas must agree on retries and receipt order within a scope. The deployment specifies persistence, failover and availability. Independent allocators require distinct downstream attempt identities.

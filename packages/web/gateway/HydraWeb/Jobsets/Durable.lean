@@ -136,6 +136,8 @@ trigger. It never runs on an exact retry that already has a committed receipt. -
 public def openDurable (jobsets : Array Jobset)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
     (resolve : Jobset → IO ProducerBinding) : IO DurableService := do
+  if registry.pageCeiling.any (fun cap => cap.val < maxHistoryPageSize) then
+    throw (IO.userError "trigger registry cannot serve the full jobset history page width")
   validateJobsets jobsets
   return ⟨jobsets, registry, resolve, none⟩
 

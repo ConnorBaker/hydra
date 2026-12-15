@@ -489,6 +489,9 @@ private def checkDurable : IO Unit := do
   let make := fun reg => do
     let durable ← openDurable #[job] reg (fun _ => pure producer)
     return durable.gateway (pure #[]) (fun _ _ => pure none) wake
+  let .error narrow ← (make { registry with pageCeiling := some ⟨1, by decide⟩ }).toBaseIO
+    | throw (IO.userError "opened a gateway over a one-row registry")
+  unless narrow.toString.contains "history page width" do throw narrow
   let wrongBinding ← make registry
   let wrongForce ← make { registry with
     ensure := fun _ _ _ binding =>

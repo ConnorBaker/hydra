@@ -279,7 +279,7 @@ private def serveVolume (port : UInt16) (multiframe := false) : IO Unit := do
     page := fun scope after count => do
       let start := after.toNat
       return (observedRows scope).extract start
-        (start + min count JobsetRunRegistry.maxPageSize) }
+        (start + count) }
   let server := if multiframe then
       let payload := Proto.Wire.encodeUInt32 (envelope scope) 3 1
       Grpc.Server.empty.registerServerStream service "Latest" (fun _ => pure (#[payload, payload], .ok))
@@ -331,6 +331,9 @@ private def volumeProbe (interpreter fixture : System.FilePath) : IO Unit := do
       | throw (IO.userError "oversized inventory supplied an observation")
     require (oversized.toString.contains "reply exceeds its size limit")
       "oversized inventory was not distinguished from a complete observation"
+    let capped ← (openAt normal inventoryTimeoutMs).page otherScope 0 300
+    require (capped.size == 256 && capped.back?.any (fun entry => entry.2.attempt.invocation == 256))
+      "the v1 page limit did not preserve the first 256 entries"
     let tail ← client.page otherScope 280 40
     require (tail.size == 20 && tail.back?.any (fun entry => entry.2.attempt.invocation == 300))
       "oversized snapshot did not retain the valid cursor pages"

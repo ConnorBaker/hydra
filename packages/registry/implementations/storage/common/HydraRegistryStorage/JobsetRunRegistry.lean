@@ -9,6 +9,9 @@ namespace Hydra.Controller.JobsetRunRegistrySql
 
 open JobsetRunRegistry
 
+/-- Row ceiling shared by the SQLite and PostgreSQL registry queries. -/
+@[expose] public def maxPageSize : Nat := 256
+
 private def unhex (char : Char) : Option Nat :=
   if '0' ≤ char && char ≤ '9' then some (char.toNat - '0'.toNat)
   else if 'a' ≤ char && char ≤ 'f' then some (char.toNat - 'a'.toNat + 10)

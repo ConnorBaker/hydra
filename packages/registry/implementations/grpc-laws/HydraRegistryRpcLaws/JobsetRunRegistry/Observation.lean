@@ -173,10 +173,44 @@ theorem snapshot_distinct (view : Snapshot ByteArray ByteArray ByteArray ByteArr
       ⟨triggers.perm ((view.complete scope).symm.map _), invocations.perm ((view.complete scope).symm.map _)⟩
   · rw [Grpc.distinct_iff]
     simp only [observe, Recovery.page, Recovery.pending, List.toList_toArray]
-    have sub := (List.take_sublist (min limit maxPageSize)
+    have sub := (List.take_sublist limit
       ((view.rows scope).filter fun row => decide (after.toNat < invocation row))).trans
       (List.filter_sublist ..)
     exact ⟨triggers.sublist (sub.map _), invocations.sublist (sub.map _)⟩
+
+/-- The caller retains the original query, even when the v1 listener
+receives a smaller row limit. Only the response uses that effective width. -/
+def AcceptsNative (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
+    (query : Command ByteArray ByteArray)
+    (response : Σ q : Command ByteArray ByteArray, Reply ByteArray ByteArray q) : Prop :=
+  match query with
+  | .page scope after limit =>
+    response = ⟨.page scope after limit, observe view (.page scope after (min limit Grpc.maxPageSize))⟩
+  | _ => Accepts view query response
+
+/-- Every width supported by this route keeps the exact generic page contract. -/
+theorem page_fits (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
+    (scope : ByteArray) (after : UInt64) {limit : Nat} (fits : limit ≤ Grpc.maxPageSize) :
+    AcceptsNative view (.page scope after limit) = Accepts view (.page scope after limit) := by
+  funext response
+  exact congrArg (fun n => response = ⟨.page scope after limit, observe view (.page scope after n)⟩)
+    (Nat.min_eq_left fits)
+
+theorem projected_page (view : Snapshot ByteArray ByteArray ByteArray ByteArray)
+    (scope : ByteArray) (after : UInt64) (limit : Nat) old (rows : Array (ByteArray × Run ByteArray ByteArray)) :
+    let q := Command.page (Trigger := ByteArray) scope after limit
+    Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old
+      [.request q, .response ⟨q, rows⟩] ↔
+        rows = observe view (.page scope after (min limit Grpc.maxPageSize)) := by
+  intro q
+  rw [Hydra.Protocol.AuthorityCall.projected_iff]
+  constructor
+  · rintro ⟨reply, trace⟩
+    obtain ⟨same, accepted⟩ := Hydra.Protocol.RequestReply.accepted_trace trace
+    cases same
+    exact eq_of_heq (Sigma.mk.inj accepted).2
+  · rintro rfl
+    exact ⟨_, Hydra.Protocol.RequestReply.response_trace rfl⟩
 
 /-- For any proposed snapshot, projection holds exactly when the body
 received by this native page call decodes to its prescribed rows.
@@ -187,14 +221,13 @@ theorem page_projection {endpoint : IO Grpc.Endpoint} {resolve : Hydra.Transport
     ∃ body, Grpc.PageBody authority endpoint resolve scope after limit s body ∧
       ∀ (view : Snapshot ByteArray ByteArray ByteArray ByteArray) old,
         let q := Hydra.Protocol.JobsetRegistryRead.Command.page scope after limit
-        Hydra.Protocol.AuthorityCall.Projected (Accepts view) q old
+        Hydra.Protocol.AuthorityCall.Projected (AcceptsNative view) q old
           [.request q, .response ⟨q, rows⟩] ↔
-            Grpc.ObservedRows authority scope body (observe view q) := by
+            Grpc.ObservedRows authority scope body (observe view (.page scope after (min limit Grpc.maxPageSize))) := by
   obtain ⟨_, _, body, consumed, decoded⟩ := Grpc.client_page returned
   refine ⟨body, consumed, ?_⟩
-  intro view old q
-  rw [Hydra.Protocol.AuthorityCall.projected_iff, decoded]
-  simp [accepted_iff]
+  intro view old
+  exact (projected_page ..).trans (decoded _).symm
 
 /-- One successful Register transfer. The caller consumed the exact
 body sent for this admitted request. Only the actual successful encoding

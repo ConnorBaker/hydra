@@ -32,9 +32,6 @@ public inductive Registration (Request Binding : Type) (Attempt : Type := Evalua
   | exhausted
   deriving Repr
 
-/-- Maximum number of retained occurrences returned from an inventory page. -/
-public def maxPageSize : Nat := 256
-
 /-- Durable registration and observation of dedicated evaluation runs.
 Scope and trigger identity identify one submitted occurrence. A fresh
 occurrence binds the exact request and candidate input and allocates a distinct
@@ -55,16 +52,21 @@ public structure Registry (Scope TriggerId Request Binding : Type) where
   latest : Scope → IO (Option (TriggerId × Run Request Binding))
   /-- Recover every accepted occurrence for this scope at one committed snapshot. -/
   inventory : Scope → IO (Array (TriggerId × Run Request Binding))
-  /-- Observe the first `min limit maxPageSize` retained occurrences strictly
-  after this invocation in the scope, or all of them if fewer are available.
-  Results are in ascending invocation order. Zero is the initial position.
-  Each page observes a committed snapshot and a later page can include newer
-  registrations. -/
+  /-- Largest exact row request this route supports, or none for no ceiling.
+  A smaller ceiling at a replacement requires rechecking the caller's needs. -/
+  pageCeiling : Option {n : Nat // 0 < n} := none
+  /-- A zero limit returns no rows. Otherwise read the first requested
+  registrations strictly after the cursor in ascending invocation order,
+  or the whole suffix if shorter. A provider can declare a fixed positive
+  ceiling, in which case the effective request is the smaller of the two.
+  Zero is the initial cursor.
+  Each page observes one committed snapshot. An empty positive-width page
+  exhausts that snapshot. Later reads can see new registrations. -/
   page : Scope → UInt64 → Nat → IO (Array (TriggerId × Run Request Binding)) :=
     fun scope after limit => do
       if limit == 0 then return #[]
       let later := (← inventory scope).filter (fun entry => after < entry.2.attempt.invocation)
       let ordered := later.qsort (fun left right => left.2.attempt.invocation < right.2.attempt.invocation)
-      return ordered.extract 0 (min limit maxPageSize)
+      return ordered.extract 0 (pageCeiling.elim limit fun cap => min limit cap.val)
 
 end Hydra.Controller.JobsetRunRegistry

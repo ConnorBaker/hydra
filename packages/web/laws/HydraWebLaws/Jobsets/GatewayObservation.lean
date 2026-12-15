@@ -76,6 +76,8 @@ public theorem opened {jobsets registry resolve}
     (opened : openDurable jobsets registry resolve s = .ok service t) :
     service.Uses registry := by
   unfold openDurable at opened
+  split at opened
+  case isTrue => cases opened
   obtain ⟨_, _, _, created⟩ := Hydra.EST.bind_ok.mp opened
   cases created
   rfl
@@ -114,6 +116,8 @@ public theorem opened_resolved {jobsets registry resolve scope jobset producer} 
     (resolved : resolve jobset u = .ok producer v) :
     service.Resolved scope ⟨jobset.source, jobset.arguments, jobset.selections, producer⟩ u v := by
   unfold openDurable at opened
+  split at opened
+  case isTrue => cases opened
   obtain ⟨_, _, _, created⟩ := Hydra.EST.bind_ok.mp opened
   cases created
   exact ⟨_, _, chosen, resolved, rfl⟩
