@@ -138,8 +138,25 @@ def postgres_writer_ip(machine, writer):
 
 def postgres_protect(machine):
     # A replica bootstrap may retry its join job before the third pod starts.
-    writer = postgres_eventually(lambda: postgres_quorum_ready(machine),
-                                 "three placed synchronous PostgreSQL instances", seconds=300)
+    try:
+        writer = postgres_eventually(lambda: postgres_quorum_ready(machine),
+                                     "three placed synchronous PostgreSQL instances", seconds=300)
+    except AssertionError:
+        selector = "cnpg.io/cluster=hydra-db"
+        probes = [
+            ["get", "cluster/hydra-db", "-o",
+             "jsonpath={.status.phase} {.status.phaseReason} {.status.instancesStatus}"],
+            ["get", "pods", "-l", selector, "-o", "wide"],
+            ["logs", "-l", selector, "--all-containers=true", "--prefix=true", "--tail=35", "--limit-bytes=12288"],
+        ]
+        for args in probes:
+            command = postgres_shell_join(["k3s", "kubectl", "-n", "hydra", *args])
+            try:
+                status, output = machine.execute(command, timeout=postgres_datetime.timedelta(seconds=15))
+                print("PostgreSQL bootstrap diagnostic", " ".join(args[:2]), status, output, flush=True)
+            except Exception as error:
+                print("PostgreSQL bootstrap diagnostic unavailable", args[0], error, flush=True)
+        raise
     address = postgres_writer_ip(machine, writer)
     reply = postgres_sql(machine, writer[0], """
         BEGIN;

@@ -227,22 +227,23 @@ class Browser:
     def wait_ready(self):
         self.guest.wait_until_succeeds(self.detail_command(), timeout=self.timeout)
 
-    def _get_once(self, accept):
+    def _get_once(self, accept, *, url=None, expected_status="200"):
         # Ingress can return 502 between successful reads during promotion.
         # Keep transient GET failures inside the caller's single polling budget.
+        url = self.url if url is None else url
         code, output = self.guest.execute(join(self.curl + [
-            "--no-fail-with-body", "--header", f"Accept: {accept}", "--write-out", r"\n%{http_code}", self.url,
+            "--no-fail-with-body", "--header", f"Accept: {accept}", "--write-out", r"\n%{http_code}", url,
         ]))
         body, separator, status = output.rstrip("\r\n").rpartition("\n")
         if code in (7, 28, 52, 55, 56) and status == "000":
-            print(f"Retrying GET {self.url} after curl exit {code}", flush=True)
+            print(f"Retrying GET {url} after curl exit {code}", flush=True)
             return None
         assert code == 0 and separator, (code, output)
         if status in ("502", "503", "504"):
-            print(f"Retrying GET {self.url} after HTTP {status}", flush=True)
+            print(f"Retrying GET {url} after HTTP {status}", flush=True)
             return None
-        assert status == "200" and body, (status, body)
-        return body
+        assert status == expected_status and (status != "200" or body), (status, body)
+        return body if status == "200" else status
 
     def form(self):
         html = postgres_eventually(lambda: self._get_once("text/html"), "evaluation form", self.timeout.total_seconds())
@@ -280,6 +281,25 @@ class Browser:
 
     def latest(self):
         return postgres_eventually(self._latest_once, "latest run", self.timeout.total_seconds())
+
+    def completed_history(self, epoch, invocation):
+        url = f"{self.url}/run/{epoch}/{invocation}"
+
+        def observed():
+            body = self._get_once("application/json", url=url)
+            if body is None:
+                return None
+            run = json.loads(body)
+            assert type(run["id"]) is int and run["id"] == invocation, run
+            assert run["status"] in ("pending", "succeeded"), run
+            return run if run["status"] == "succeeded" else None
+
+        return postgres_eventually(observed, f"historical run {epoch}/{invocation}", self.timeout.total_seconds())
+
+    def reject_history(self, epoch, invocation):
+        url = f"{self.url}/run/{epoch}/{invocation}"
+        postgres_eventually(lambda: self._get_once("application/json", url=url, expected_status="404"),
+                            f"refusal of historical run {epoch}/{invocation}", self.timeout.total_seconds())
 
     def wait_for_evaluation(self, invocation):
         def sealed():

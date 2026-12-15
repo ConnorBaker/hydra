@@ -82,6 +82,7 @@ with subtest("Settle the original charged attempt on the promoted database befor
             [grant["request"], grant["generation"], grant["operation"], False],
             [grant["assignment"], final["occurrence"], final["state"], final["quiescence"]],
         ], observed
+        original_view = live["browser"].wait_for_result(receipt["invocation"], evaluation="succeeded")
     except Exception:
         explain_settlement_failure()
         raise
@@ -257,3 +258,27 @@ with subtest("Join the second occurrence and replay both tokens against both ret
     check_fresh_report(second, new, terminal=True)
     postgres_eventually(lambda: writer_history(before[0], both=True) == [True, *completed[1:]],
                         "both completed executions on the rejoined standby")
+
+
+def settled_view(run):
+    (build,) = run["builds"]
+    result = tuple(build[key] for key in ("selection", "status", "worker", "derivationPath", "outputPath"))
+    return run["id"], run["source"], run["status"], run["evaluation"]["status"], result
+
+
+with subtest("Read both historical run results with distinct issuance and equal outputs"):
+    fresh_view = browser.wait_for_result(second["invocation"], evaluation="succeeded")
+    first_epoch, second_epoch = (
+        json.loads(bytes.fromhex(row["binding"][2:]))["producer"]["historyEpoch"]
+        for row in (first, second)
+    )
+    assert first_epoch != second_epoch, (first_epoch, second_epoch)
+    for epoch, wrong_epoch, expected in ((first_epoch, second_epoch, original_view),
+                                         (second_epoch, first_epoch, fresh_view)):
+        historical = browser.completed_history(epoch, expected["id"])
+        assert settled_view(historical) == settled_view(expected), (historical, expected)
+        browser.reject_history(wrong_epoch, expected["id"])
+    assert fresh_view["id"] != original_view["id"]
+    assert fresh_view["builds"][0]["outputPath"] == original_view["builds"][0]["outputPath"] == output
+    assert settled_view(browser.wait_for_result(second["invocation"], evaluation="succeeded")) == settled_view(fresh_view)
+    assert fresh_execution() == completed
