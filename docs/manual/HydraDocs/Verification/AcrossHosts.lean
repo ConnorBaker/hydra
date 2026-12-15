@@ -347,10 +347,14 @@ Probe the niks3 HTTP read proxy with `curl`. Each positive response must identif
 * * Three more uploads
   * HTTP 200 for all selected paths. Derivations and unselected outputs return 404.
 * * Retry the same order, blocking the Iets sender’s confirmation write
-  * After a second publisher call, the receiver installs only the first closure. For Iets, the receiver confirms while the sender stays pending. For `nix-eval-jobs`, both records agree. Deliver the remaining outputs manually.
-* * Stop the cache and restart the receiver
-  * Retry the pending Iets delivery. For `nix-eval-jobs`, first restore the pending sender record. Delivery and check must each return a fresh observation of the original destination reference without a third publisher call.
+  * The Iets receiver records the exact order and report. The sender receives the reply but cannot save it.
+* * Limit the second listener to the size of its exported order in bytes
+  * For `nix-eval-jobs`, the probe and installation requests fit, as does the reply requesting upload. The receiver saves its report, then rejects the oversized confirmation with gRPC status 8.
+* * Stop the cache and restart each receiver at its original limit
+  * On each run the sender record remains byte-for-byte pending after two publisher calls. Delivery and check each return a fresh observation of the original receiving reference without a third publisher call.
 :::
+
+After automated installation the receiver has the first selected closure. Paths unique to the other selections are still absent. Deliver the remaining outputs manually before stopping the cache.
 
 *Same output, different histories.* Before retrying the pending Iets delivery, keep its receiver online with niks3 stopped.
 

@@ -210,27 +210,32 @@ fi
         refused(self.host, self.check, "no confirmed named delivery")
         self.check_calls(1)
 
+    def restart_listener(self, limit):
+        listener = f"{state}/delivery-listener.json"
+        config = json.loads(self.dest.succeed(f"cat {listener}"))
+        configure(self.dest, listener, config | {"maxBytes": limit})
+        self.dest.succeed("systemctl restart delivery", timeout=timeout)
+        self.dest.wait_for_open_port(tools["receiverPort"], addr=self.address, timeout=timeout)
+
     def install(self):
         if self.first:
-            # The first push failed after upload. Block only the sender's
-            # confirmation write on retry, leaving a real pending order.
+            # The caller gets the reply but cannot save it.
             self.host.succeed(f"mkdir {self.ack}.new")
             refused(self.host, self.deliver, "expected a regular named delivery file")
-            self.host.succeed(f"rmdir {self.ack}.new && cmp {self.ack} {self.ack}.pending")
-            self.prior = self.dest.succeed(f"cat {self.record}")
-            received = json.loads(self.prior)
-            assert received["order"] == self.order and received["report"] is not None
-            raw = json.dumps(received["report"])
-            check_receipt(raw, self.row.output, self.row.closure)
-            self.check_calls(2)
-            return raw
-        raw = retain_selected(self.host, self.deliver, self.row.output, self.row.closure)
-        confirmed = {"order": self.order, "report": json.loads(raw)}
-        assert json.loads(self.host.succeed(f"cat {self.ack}")) == confirmed
-        saved = json.loads(self.dest.succeed(f"cat {self.record}"))
-        assert saved == confirmed
+            self.host.succeed(f"rmdir {self.ack}.new")
+        else:
+            # For this order the JSON size admits the protobuf probe, need
+            # and install. The confirmation also carries the retained report.
+            self.restart_listener(len(self.export.encode()))
+            refused(self.host, self.deliver, "delivery observation unconfirmed: 8 delivery reply exceeds limit")
+        self.host.succeed(f"cmp {self.ack} {self.ack}.pending && test ! -e {self.ack}.new")
+        self.prior = self.dest.succeed(f"cat {self.record}")
+        received = json.loads(self.prior)
+        assert received["order"] == self.order and received["report"] is not None
+        raw = json.dumps(received["report"])
+        check_receipt(raw, self.row.output, self.row.closure)
         self.check_calls(2)
-        return json.dumps(saved["report"])
+        return raw
 
     def stop_cache(self):
         self.host.succeed("systemctl stop niks3.socket niks3.service", timeout=timeout)
@@ -294,11 +299,11 @@ fi
             assert self.host.succeed(f"cat {order}.issuance") == saved
         else:
             self.stop_cache()
-            # Simulate loss on the second controller only.
-            self.host.succeed(f"cp {self.ack}.pending {self.ack}")
         assert self.dest.execute(input_probe(self.source))[0] in (7, 28)
-        self.dest.succeed("systemctl restart delivery", timeout=timeout)
-        self.dest.wait_for_open_port(tools["receiverPort"], addr=self.address, timeout=timeout)
+        self.restart_listener(self.sender["maxBytes"])
+        self.host.succeed(f"cmp {self.ack} {self.ack}.pending")
+        assert self.dest.succeed(f"cat {self.record}") == self.prior
+        check_handover(self.host, self.row)
         observed = json.loads(retain_selected(self.host, self.deliver, self.row.output, self.row.closure))
         assert observed["reference"] == original.token and observed["tag"] != original.tag
         caller = self.host.succeed(f"cat {self.ack}")
