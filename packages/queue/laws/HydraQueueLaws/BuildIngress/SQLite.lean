@@ -4,6 +4,7 @@ public import HydraQueueLaws.BuildIngress
 import all HydraQueueLaws.BuildIngress
 public import HydraQueueSQLite.BuildIngress
 import all HydraQueueSQLite.BuildIngress
+import all HydraQueueSQLite.BuildIngress.Read
 import all HydraCompletionApi.Completion
 import all HydraQueue.BuildIngress
 import all Init.System.ST

@@ -6,6 +6,7 @@ public import HydraCompletionApi.AuthorizedCompletion
 public import HydraAdmission.LiveAdmission.Placement
 import all HydraQueueLaws.BuildIngress.SQLite
 import all HydraQueueSQLite.BuildIngress
+import all HydraQueueSQLite.BuildIngress.Read
 import all HydraCompletionSQLite.ResourceReserved
 public import HydraExecutionLaws.SuccessfulDispatch
 import all HydraExecutionLaws.SuccessfulDispatch

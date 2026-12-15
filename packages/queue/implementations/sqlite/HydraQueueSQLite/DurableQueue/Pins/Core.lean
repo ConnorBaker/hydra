@@ -1,9 +1,11 @@
 module
 
+public import HydraCompletionApi.ResourceReservation
 public import HydraWorkerRecovery.ReservationIdentity
 public import HydraWorker.ReservationScope.Core
 import all HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSql.Codec
+import HydraSqlSQLite.Client
 import HydraWorkerRecoverySQLite.ReservationScope
 
 /-! Observe an existing queue without opening its provisioning or admission
@@ -81,5 +83,19 @@ public theorem decode_ok {registrations observation : String}
   obtain ⟨rfl, h₁, h₂, different⟩ := first
   cases ok
   exact ⟨_, _, _, _, by assumption, by assumption, by assumption, rfl, different, h₁, h₂, second⟩
+
+/-- Check one named registration and ledger pair without opening the
+scheduler or reading its planning options. The caller supplies the executable. -/
+public def readAt (sqlite registrations database : System.FilePath) (pool : String)
+    (limits : Array ResourceReservation.Limit) : IO Hydra.Agent.ReservationIdentity := do
+  IO.ofExcept (ResourceReservedSQLite.validateLimits pool limits)
+  unless [sqlite, registrations, database].all
+      (fun path => path.isAbsolute && !path.toString.contains '\x00') do
+    throw (IO.userError "expected absolute SQLite, registrations and ledger paths")
+  let registrations ← Sql.readOnlySQLite sqlite registrations source
+  let observation ← Sql.readOnlySQLite sqlite database (← ledger pool limits)
+  let some identity := decode registrations observation
+    | throw (IO.userError "uninitialized or inconsistent named queue, limits or registration history")
+  return identity
 
 end Hydra.Controller.DurableQueue.Pins

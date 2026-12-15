@@ -8,6 +8,7 @@ import all HydraEvaluationLaws.Protocol.ReportMaterialization
 import all HydraRegistryLaws.ReportMaterialization.History
 import all HydraRegistrySQLite.RealizationRegistration
 import all HydraQueueSQLite.BuildIngress
+import all HydraQueueSQLite.BuildIngress.Read
 import all HydraQueue.BuildIngress
 import all HydraQueueLaws.BuildIngress.SQLite
 import all HydraCompletionApi.Completion

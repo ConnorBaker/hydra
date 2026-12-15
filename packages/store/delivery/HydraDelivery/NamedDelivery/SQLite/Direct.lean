@@ -1,7 +1,7 @@
 module
 
 public import HydraDelivery.NamedDelivery.Direct.Command
-import HydraQueueSQLite.BuildIngress
+import HydraQueueSQLite.BuildIngress.Read
 
 namespace Hydra.Controller.NamedDelivery.SQLite.Direct
 
