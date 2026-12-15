@@ -13,6 +13,10 @@ name = "hydra-lib-directory-kubernetes"
 path = "../../directory/implementations/kubernetes"
 
 [[require]]
+name = "hydra-lib-directory-memory"
+path = "../../directory/implementations/memory"
+
+[[require]]
 name = "hydra-lib-directory-named"
 path = "../../directory/named"
 

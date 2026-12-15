@@ -69,6 +69,7 @@ public import HydraDirectoryScheduler.ExecutorDirectory.Command
 public import HydraElasticityLaws.ExecutorDirectory.Drain
 public import HydraDirectoryKubernetes.ExecutorDirectory
 public import HydraDirectoryMemory.ExecutorDirectory.Memory
+public import HydraElasticityLaws.ExecutorDirectory.Memory
 public import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
 public import HydraDirectoryNamed.ExecutorDirectory
 public import HydraDirectoryApi.ExecutorDirectory.Observation

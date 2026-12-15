@@ -1,5 +1,6 @@
 import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryMemory.ExecutorDirectory.Memory
+import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraQueueSQLite.DurableQueue
 import HydraAdmission.RemoteEvaluationWork.Descriptor
@@ -141,7 +142,11 @@ def main (args : List String) : IO Unit := do
     let original := fun role entry => address role entry && entry.worker == worker
     let fresh := Provider.localMemory (Snapshot.empty (Route := Address) id)
     let first ← fresh
-    expect (← first.update id build 0 (.register worker endpoint)) "first route missing"
+    let register := fun p => Hydra.Protocol.ExecutorRegistration.submit (fun _ => true) p
+      ⟨id, build, 0, .register worker endpoint⟩
+    expect (← register first) "first route missing"
+    expect (!(← register first)) "exact retry reused a consumed revision"
+    expect (← register (← fresh)) "independent provider shared the consumed revision"
     let before ← first.read
     expect (← first.update id eval 0 (.register newer endpoint)) "evaluator registration failed"
     let concurrent ← first.read

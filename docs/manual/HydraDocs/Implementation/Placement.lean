@@ -10,6 +10,7 @@ import HydraDirectoryApi.ExecutorDirectory
 import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryScheduler.ExecutorDirectory.Command
 import HydraElasticityLaws.ExecutorDirectory.Drain
+import HydraElasticityLaws.ExecutorDirectory.Memory
 import HydraElasticityLaws.ExecutorDirectory.Registration
 import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraElasticityLaws.ExecutorDirectory.Kubernetes.Admission
@@ -272,6 +273,12 @@ In `lean-tests/LiveAdmission.lean` the evaluator’s route disappears during pla
 :::definition "memory-executor-directory" (parent := "placement-implementation") (uses := "executor-directory, executor-directory-observation") (lean := "Hydra.Controller.ExecutorDirectory.Provider.localMemory")
 The in-process provider serializes trusted updates. Restart with an empty directory only under a fresh history so old comparison tokens cannot match.
 :::
+
+:::theorem "executor-registration-memory" (parent := "placement-implementation") (uses := "memory-executor-directory, executor-registration-effect") (lean := "Hydra.Controller.ExecutorDirectory.Provider.LocalComparison, Hydra.Controller.ExecutorDirectory.Provider.localMemory_projected")
+For an authorized call that returns a Boolean, the in-process provider reads a snapshot under its mutex. The comparison on that snapshot gives both the caller’s projected reply and the exact snapshot passed to the setter before unlocking. A rejected comparison passes the unchanged snapshot.
+:::
+
+This result relies on the runtime for exclusion and reference storage. In `lean-tests/ExecutorDirectory.lean`, a fresh provider with the same directory identity and an empty snapshot can accept a revision-zero registration again. The original provider rejects that exact retry.
 
 :::definition "postgres-executor-directory" (parent := "placement-implementation") (uses := "executor-directory") (lean := "Hydra.Controller.ExecutorDirectory.Postgres.provision, Hydra.Controller.ExecutorDirectory.Postgres.openWith, Hydra.Controller.ExecutorDirectory.Postgres.openProvider")
 Provision one PostgreSQL directory for a named reservation history and activation. Controllers open the existing directory. A mismatched identity is refused locally. Each database read or change locks the matching identity through commit. A registration at revision zero competes to insert the role. Later changes compare the stored revision. Withdrawal removes the address and keeps the row.
