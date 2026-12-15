@@ -107,15 +107,19 @@ private def grant (execute : String → IO String) (tablePrefix : String) (key :
 
 private def release (execute : String → IO String) (tablePrefix : String) (key : Key)
     (assignment : Authorized.Assignment) : IO Bool := do
+  -- No changed row can mean a replay or a suppressed update. Check the
+  -- same charge under the pinned write lock before acknowledging settlement.
+  let held := s!"{keyCondition key} AND assignment = '{assignment}' AND slot_held = 1"
   let sql := s!"
     BEGIN IMMEDIATE;
-    UPDATE {tablePrefix}_grants SET slot_held = 0
-    WHERE {keyCondition key} AND assignment = '{assignment}' AND slot_held = 1;
-    SELECT changes();
+    UPDATE {tablePrefix}_grants SET slot_held = 0 WHERE {held};
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {held})
+      THEN 'held' ELSE changes() END;
     COMMIT;"
   match ← execute sql with
   | "1" => return true
   | "0" => return false
+  | "held" => throw (IO.userError "SQLite settlement left the reservation held")
   | _ => throw (IO.userError "unexpected settlement result from SQLite")
 
 private def discover (execute : String → IO String) (tablePrefix : String) : IO (Array Key) := do

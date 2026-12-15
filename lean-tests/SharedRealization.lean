@@ -77,18 +77,43 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let description := Hydra.Web.Jobsets.Publication.describe tools.store 7 work
   let pool ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
   let .acquired lease ← pool.acquire first description.encode | throw (IO.userError "could not acquire observed grant")
-  expect (← Hydra.Web.Jobsets.SharedResult.complete lease tools.store 7 work observed)
-    "the checked historical result did not commit"
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite database "direct evidence" 1
+  let held := #[(first, lease.dispatch.assignment)]
+  expect ((← authority.held) == held) "the original reservation was missing"
+  let admin := fun (statement : String) => discard <| IO.Process.run {
+    cmd := fixture.sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", database.toString, statement] }
+  -- The call finished. Its terminal write commits before the release transaction.
+  admin "CREATE TRIGGER suppress BEFORE UPDATE OF slot_held ON hydra_reserved_evidenced_grants
+         WHEN OLD.slot_held = 1 AND NEW.slot_held = 0 BEGIN SELECT RAISE(IGNORE); END;"
+  let .error _ ← (Hydra.Web.Jobsets.SharedResult.complete lease tools.store 7 work observed).toBaseIO
+    | throw (IO.userError "a suppressed release acknowledged completion")
+  let interrupted ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
+  let (.terminal .succeeded, some _) ← Hydra.Web.Jobsets.SharedResult.observe interrupted first description
+    | throw (IO.userError "suppression erased the historical result")
+  let .error _ ← (Hydra.Web.Jobsets.SharedResult.recover interrupted first description).toBaseIO
+    | throw (IO.userError "a suppressed release acknowledged recovery")
+  expect ((← authority.held) == held) "the failed release changed the exact charge"
+  let .full ← interrupted.acquire fourth "unrelated"
+    | throw (IO.userError "another operation consumed the unreleased slot")
+  admin "DROP TRIGGER suppress;"
   let reopened ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
   let (.terminal .succeeded, some result) ← Hydra.Web.Jobsets.SharedResult.observe reopened first description
     | throw (IO.userError "the exact historical result was not observed")
   expect (result.path == path && result.worker == some "original worker") "the recovered result lost historical identity"
   expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description) "the terminal receipt could not settle replay"
+  expect ((← authority.held).isEmpty && !(← authority.release first lease.dispatch.assignment))
+    "a recovered release left a charge or repeated a fresh change"
+  expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description)
+    "an already released dispatch could not replay"
   let (_, wrong) ← Hydra.Web.Jobsets.SharedResult.observe reopened first { description with ordinal := 8 }
   expect wrong.isNone "a different report ordinal recovered the grant's observation"
   let .terminal (.succeeded bytes) ← reopened.read first | throw (IO.userError "missing original evidence")
   let next : Key := ⟨first.request, first.generation + 1⟩
   let .acquired other ← reopened.acquire next description.encode | throw (IO.userError "could not acquire next generation")
+  expect (!(← authority.release first lease.dispatch.assignment) &&
+    (← authority.held) == #[(next, other.dispatch.assignment)])
+    "replaying the prior settlement changed the new generation"
   expect (← other.complete (.succeeded bytes)) "fixture could not substitute an original receipt using the low-level port"
   let (status, foreign) ← Hydra.Web.Jobsets.SharedResult.observe reopened next description
   expect (status == .terminal .succeeded && foreign.isNone) "another generation acquired the original path and worker"
