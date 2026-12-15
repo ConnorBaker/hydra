@@ -1,3 +1,4 @@
+import HydraForecast.PhaseAdvice
 import HydraPlacementRpc.Grpc.Upload
 import HydraPlacementRpc.Grpc.Upload.Response
 import HydraPlacementRpc.Grpc.Upload.Lifetime
