@@ -145,6 +145,15 @@ class RemoteDelivery:
             return command
 
         configure(host, sender, self.sender)
+        if not first:
+            # Provision before --receive-named creates a root. A listener
+            # cannot adopt an existing reference without a pinned order.
+            (self.later,) = [r for r in retained[2:] if r.selection["job"] == row.selection["job"]]
+            self.later_path = f"{state}/later-order.json"
+            self.later_ack = f"{state}/later-ack.json"
+            exported = issue_additional(host, self.later, route, directory, cache_env, self.later_path)
+            self.later_listener = listen("later", self.later_path, exported, route)
+            dest.succeed("systemctl stop later", timeout=timeout)
         self.listener = listen("delivery", order, raw, route)
         # Complete the first real upload, then interrupt the caller before
         # installation. The worker package intentionally clears PATH.
@@ -173,19 +182,8 @@ fi
         sibling_path = f"{state}/sibling-order.json"
         self.sibling_ack = f"{state}/sibling-ack.json"
         self.sibling_sender = f"{state}/sibling-sender.json"
-        configure(host, f"{state}/sibling-issue.json", {
-            "receiver": route["receiver"], "directory": directory, "source": sibling.reference,
-            "history": sibling.grant["history"], "scope": sibling.grant["scope"], "selection": sibling.selection,
-        })
-        configure(host, f"{state}/sibling-receipt.json", json.loads(sibling.receipt))
-        host.succeed(shlex.join([*env, "--issue-named", f"{boundary}/worker.json", f"{state}/retained",
-                                 f"{state}/sibling-issue.json", f"{state}/sibling-receipt.json", sibling_path]),
-                     timeout=timeout)
-        exported = host.succeed(f"cat {sibling_path}")
+        exported = issue_additional(host, sibling, route, directory, cache_env, sibling_path)
         self.sibling_order = json.loads(exported)
-        assert all(self.sibling_order[key] == value for key, value in sibling.grant.items())
-        assert self.sibling_order["source"] == sibling.reference
-        assert self.sibling_order["receipt"] == json.loads(sibling.receipt)
         refused(host, [*env, "--deliver-named", sender, sibling_path, self.sibling_ack], "named delivery refused")
         assert json.loads(host.succeed(f"cat {self.sibling_ack}")) == {"order": self.sibling_order, "report": None}
         host.succeed(f"test ! -e {self.calls}")
@@ -456,7 +454,7 @@ fi
         check_handover(host, self.row)
         print(f"Timer recovered {self.row.output} without reissuing or republishing", flush=True)
 
-    def recover_worker(self, browser, instance, original_worker):
+    def recover_worker(self, browser, instance, original_worker, deliveries, foreign):
         # Reopen the same managed SQLite authority with an empty process cache.
         host, dest = self.host, self.dest
         paths = [self.ack, self.ack + ".publication", self.sibling_ack, self.sibling_ack + ".publication",
@@ -478,10 +476,10 @@ fi
         dest.succeed(shlex.join(["systemd-run", "--unit=delivery-readback", *self.listener]))
         dest.wait_for_open_port(self.sender["port"], addr=self.address, timeout=timeout)
         check_delivered_run(self, browser, "receiver-reopened")
+        trace_revisions(self, browser, deliveries, foreign)
         assert host.succeed(instance).strip() == replacement
         assert host.succeed(digest) == saved
         assert dest.succeed(f"cat {self.record}") == self.prior
         self.check_calls(2)
         assert self.snapshot() == self.history
-        dest.succeed("systemctl stop delivery-readback", timeout=timeout)
         host.succeed(f"systemctl stop {builder['unit']}", timeout=timeout)

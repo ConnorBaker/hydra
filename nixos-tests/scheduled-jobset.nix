@@ -207,7 +207,12 @@ let
       };
     };
     systemd.services.scheduled-web = {
-      environment.HYDRA_WEB_STATE_DIR = state;
+      environment = {
+        HYDRA_WEB_STATE_DIR = state;
+      }
+      // lib.optionalAttrs (niks3 != null) {
+        PERL5OPT = "-I${pkgs.writeTextDir "ObserveJobset.pm" (builtins.readFile ../lean-tests/ObserveJobset.pm)} -MObserveJobset";
+      };
       serviceConfig = {
         Type = "exec";
         ExecStart = "${lib.getExe web} ${state}/gateway.json 3000 8089";
@@ -436,6 +441,7 @@ in
             (builtins.readFile ./scheduled-paired-gate.py)
             (builtins.readFile ./scheduled-paired-replay.py)
             (builtins.readFile ./scheduled-paired-output.py)
+            (builtins.readFile ./scheduled-paired-browser.py)
             (builtins.readFile ./scheduled-paired-delivery.py)
             (builtins.readFile ./scheduled-paired-retention.py)
             (builtins.readFile ./scheduled-headless.py)

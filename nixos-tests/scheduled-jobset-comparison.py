@@ -508,7 +508,11 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     if live:
         start = submit_live(machine, producer, post, url, revision, invocation, detail, field[1])
     else:
+        if tools["outputCache"] == "niks3":
+            machine.succeed(f": > {gateway_log}")
         submit_and_restart(machine, producer, post, url, detail, invocation, field[1])
+        if tools["outputCache"] == "niks3":
+            check_submissions(machine, invocation, field[1])
     enrolled = read(machine, registry, "SELECT CAST(binding AS TEXT) FROM hydra_jobset_runs "
                     f"WHERE invocation={invocation} AND CAST(trigger AS TEXT)='{field[1]}'")
     assert read(machine, registry, "SELECT DISTINCT CAST(scope AS TEXT) FROM hydra_jobset_runs") == '["demo","main"]'
@@ -671,6 +675,7 @@ if compare_wake:
     alternate_case = "iets-wake"
 results = {}
 pending_delivery = None
+foreign = {}
 for host, remote, destination, name, address, client in (
     (controller, producer, receiver, "iets", tools["producer"], tools["controller"]),
     (alternatecontroller, alternateproducer, alternatereceiver, alternate_case,
@@ -719,6 +724,10 @@ for host, remote, destination, name, address, client in (
         with subtest("Recover the Iets order after another controller retains the same output"):
             first_transfer.challenge(host, targets)
             first_transfer.replay(prior_deliveries[0])
+            # The two evaluators may report the jobs in different orders.
+            foreign = {tuple(row.selection["job"]): (row.selection, json.loads(controller.succeed(f"cat {ack}")))
+                       for row, ack in ((first_transfer.row, first_transfer.ack),
+                                        (first_transfer.sibling, first_transfer.sibling_ack))}
         finish_receiver(controller, receiver, tools["controller"], prior_deliveries, "iets")
         pending_delivery = None
     with subtest(f"{name} delivers selected closures to a cold receiver"):
@@ -756,7 +765,8 @@ for host, remote, destination, name, address, client in (
             result = results[name, "one"]
             check_builds(historical, 1, result["reports"], result["realized"], online=False)
             assert replay_snapshot(host, remote) == replay[-1]
-            transfer.recover_worker(browser, instance, original_worker)
+            with subtest("Trace both historic Perl rows after replacement and reject a crossed confirmation"):
+                transfer.recover_worker(browser, instance, original_worker, deliveries, foreign)
             assert replay_snapshot(host, remote) == replay[-1]
             with subtest("Submit a cold approved build and replay its direct delivery with the worker offline"):
                 deliveries.append(direct_delivery(host, remote, destination, client, transfer))
