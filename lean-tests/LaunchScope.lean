@@ -1,4 +1,6 @@
 import HydraQueueSQLite.DurableQueue
+import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
+import HydraStore.DerivationFootprint
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraCompletionSQLite.ResourceReserved
@@ -14,15 +16,20 @@ private def require (test : Bool) (failure : String) : IO Unit :=
   unless test do throw (IO.userError failure)
 
 private def evalPath (nix : System.FilePath) (store system name field : String)
-    (floating := false) : IO String := do
+    (floating := false) (inputs := false) : IO String := do
   let expression := r#"let job = derivation {
     TEST_DECLARATION
+    TEST_INPUTS
     name = "TEST_NAME"; system = "TEST_SYSTEM"; builder = "/test/builder";
   }; in job.TEST_FIELD"#
   let expression := ((expression.replace "TEST_NAME" name).replace "TEST_SYSTEM" system)
     |>.replace "TEST_FIELD" field
     |>.replace "TEST_DECLARATION" (if floating then
       r#"__contentAddressed = true; outputs = [ "out" "dev" ];"# else "")
+  let expression := expression.replace "TEST_INPUTS" (if inputs then
+    (r#"shared = builtins.toFile "common" "SHARED"; own = builtins.toFile "NAME" "OWN";"#
+      |>.replace "NAME" name |>.replace "SHARED" (String.ofList (List.replicate 256 's'))
+      |>.replace "OWN" (String.ofList (List.replicate 128 'x'))) else "")
   let result ← IO.Process.output {
     cmd := nix.toString
     args := #["--store", store, "--extra-experimental-features", "nix-command",
@@ -135,6 +142,123 @@ private def checkAdmission (nix nixStore sqlite : System.FilePath) (store system
     "eligibility altered the committed grant"
 
 
+
+private inductive Comparison where
+  | detached | scalar | missing | stale | budget | joint
+  deriving BEq, Repr
+
+-- The fixture exclusively owns all three stores. No registrations change
+-- between the first source read and the last authority check. The source
+-- supplies both jobs. A has their shared input, B has both private inputs.
+open Hydra.Controller.Planning.WorkerLocality in
+private def checkRoster (nix nixStore sqlite : System.FilePath) (system source a b : String)
+    (left right : LaunchDescriptor.Expected) (test : Comparison) (dir : System.FilePath) :
+    IO Unit := do
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "grants.sqlite"
+  let limits : Array ResourceReservation.Limit := #[⟨"slot", 2⟩]
+  let demand : Array ResourceReservation.Charge := #[⟨"slot", 1⟩]
+  let route (id : Nat) := Json.mkObj [("claimant", toJson (toString id)),
+    ("host", toJson "127.0.0.1"), ("port", toJson (50000 + id))]
+  let worker (id : Nat) (target : String) :=
+    (route id).setObjVal! "footprintScope" (toJson target) |>.setObjVal! "launchScopes"
+      (toJson #[Json.mkObj [("key", toJson left.profile), ("originStore", toJson source),
+        ("targetStore", toJson target), ("storeDir", toJson left.storeDir), ("systems", toJson #[system])]])
+  let queue : DurableQueue.Config ← IO.ofExcept <| Lean.fromJson? <| Json.mkObj [
+    ("sqlite", toJson sqlite), ("registrations", toJson registrations), ("ledger", toJson ledger),
+    ("pool", toJson "joint"), ("resourceLimits", toJson limits), ("evaluationScopes", .arr #[]),
+    ("realizationWorkers", toJson #[route 1, route 2]),
+    ("realizationEligibility", Json.mkObj [("nix", toJson nix), ("nixStore", toJson nixStore),
+      ("workers", toJson #[worker 1 a, worker 2 b])])]
+  let some policy := queue.realizationEligibility | throw (IO.userError "missing roster policy")
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let launch (job : LaunchDescriptor.Expected) (target : String) :=
+    IO.ofExcept (LaunchDescriptor.encode {job with targetStore := some target})
+  let placement (id : Nat) (work : String) := Json.mkObj [
+    ("id", toJson (toString id)), ("worker", toJson s!"worker-{id}"),
+    ("claimant", toJson (toString id)), ("operation", toJson (toString (10 + id))),
+    ("descriptor", toJson work), ("demand", toJson demand)]
+  let mut keys := #[]
+  for job in [left, right] do
+    let offers := #[placement 1 (← launch job a), placement 2 (← launch job b)]
+    let evidence := (Json.mkObj [("placements", toJson offers)]).compress.toUTF8
+    let .registered key ← jobs.ensure ⟨⟨⟨1, 0⟩, [job.derivationPath], job.outputName⟩, 0, evidence⟩
+      | throw (IO.userError "missing roster job")
+    keys := keys.push (key, job)
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "joint" limits
+  let calls ← IO.mkRef #[]
+  let note := fun (tag : String) => calls.modify (·.push tag)
+  let provider : Roster.Provider := fun q deadline => do
+    note "read"
+    if test == .missing then return none
+    let mut rows := #[]
+    for item in q.items do
+      unless item.store == a || item.store == b do return none
+      let selected ← IO.ofExcept (policy.select item.grant)
+      unless selected.expected.targetStore == some item.store do return none
+      let some paths ← Hydra.Store.DerivationFootprint.missingRoot nix ⟨nixStore, source⟩
+          ⟨nixStore, item.store⟩ "/nix/store" item.root deadline | return none
+      rows := rows.push (⟨q.scope, item, paths⟩ : Roster.Reply)
+    let #[ax, bx, ay, byRow] := rows | return none
+    let cost := fun (row : Roster.Reply) => (row.missing.toList.map Prod.snd).sum
+    let shared := bx.missing.filter (byRow.missing.contains ·)
+    unless ax.item.store == a && ay.item.store == a && bx.item.store == b && byRow.item.store == b &&
+        !ax.missing.any (ay.missing.contains ·) && shared.size == 1 &&
+        cost ax < cost bx && cost ay < cost byRow &&
+        cost bx + cost byRow < cost ax + cost ay + (shared.toList.map Prod.snd).sum do return none
+    note "joint"
+    return some rows
+  let acquire : Roster.Acquire := fun _ => do
+    note "acquire"
+    return some ⟨dir.toString, "isolated-stores", provider,
+      (do note "current"; return test != .stale), note "release"⟩
+  let live := Roster.refine IO.monoMsNow ⟨10000,4⟩ policy (if test == .budget then 3 else 4) acquire
+  if test == .scalar then
+    let observe : Observe := fun _ target call _ => do
+      let selected ← IO.ofExcept (policy.select call)
+      unless selected.expected.targetStore == some target do return none
+      let some bytes ← Hydra.Store.DerivationFootprint.estimate nix ⟨nixStore, source⟩
+          ⟨nixStore, target⟩ "/nix/store" selected.expected.derivationPath | return none
+      note s!"scalar/{target}"
+      return some bytes
+    let scalar := {queue with workerLocality := some ⟨⟨10000,4⟩, .perOffer⟩}
+    discard <| DurableQueue.run scalar true (observeWorker := some observe)
+  else
+    discard <| DurableQueue.run queue true (live := if test == .detached then none else some live)
+  let expected := match test with
+    | .detached | .budget => #[]
+    | .scalar => #[s!"scalar/{a}",s!"scalar/{b}",s!"scalar/{a}",s!"scalar/{b}"]
+    | .missing => #["acquire","read","release"]
+    | .stale | .joint => #["acquire","read","joint","current","release"]
+  let events ← calls.get
+  require (events == expected) s!"{repr test} unexpected roster trace {events}"
+  let held ← store.authority.held
+  require (held.size == 2) "expected two held reservations"
+  for (key, job) in keys do
+    let some grant ← store.authority.dispatch key | throw (IO.userError "missing roster grant")
+    let binding ← IO.ofExcept (ResourceReservation.Binding.encode
+      ⟨← launch job (if test == .joint then b else a), demand⟩)
+    require (grant.assignment == 0 && held.contains (key, grant.assignment) &&
+        grant.claimant == (if test == .joint then 2 else 1) &&
+        grant.operation == grant.claimant + 10 && grant.descriptor == binding)
+      s!"{repr test} changed the wrong reservation"
+  require ((← store.capacity) == #[⟨"slot",2,2⟩]) "joint pricing lost a charge"
+
+private def rosterStores (nix nixStore sqlite : System.FilePath) (system source a b : String)
+    (scope : Scope) : IO Unit := do
+  let path (name field : String) := evalPath nix source system name field false true
+  let left := descriptor scope (← path "joint-x" "drvPath") none
+  let right := descriptor scope (← path "joint-y" "drvPath") none
+  let copy (target : String) (paths : Array String) := do
+    let result ← IO.Process.output {cmd := nix.toString, args :=
+      #["--offline", "copy", "--from", source, "--to", target] ++ paths}
+    require (result.exitCode == 0) result.stderr
+  copy a #[← path "joint-x" "shared"]
+  copy b #[← path "joint-x" "own", ← path "joint-y" "own"]
+  for test in [Comparison.detached, .scalar, .missing, .stale, .budget, .joint] do
+    IO.FS.withTempDir (checkRoster nix nixStore sqlite system source a b left right test)
+
 def main (arguments : List String) : IO Unit := do
   let [nix, nixStore, system, root, sqlite] := arguments
     | throw (IO.userError "expected pinned NIX NIX-STORE SYSTEM and a fresh private STORE directory and SQLITE")
@@ -193,4 +317,5 @@ def main (arguments : List String) : IO Unit := do
 
   IO.FS.withTempDir (checkAdmission nix nixStore sqlite store system known true)
   IO.FS.withTempDir (checkAdmission nix nixStore sqlite store system floating false)
+  rosterStores nix nixStore sqlite system store s!"local?root={root}-a" s!"local?root={root}-b" provisioned
   IO.println "One provisioned scope checked input-addressed and floating outputs without changing its route."

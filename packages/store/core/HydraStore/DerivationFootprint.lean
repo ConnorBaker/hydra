@@ -175,4 +175,24 @@ public def estimate (nix : System.FilePath) (source target : Nix.Client)
     (dir : System.FilePath) (drv : String) : IO (Option Nat) :=
   estimateGroup nix source target dir #[drv]
 
+/-- Missing addresses and lengths for one root, in ascending path order.
+The caller supplies a common absolute monotonic deadline and must coordinate
+a stable observation across all reads. A successful empty array reports
+fully matching registrations. No archive is fetched or verified. -/
+public def missingRoot (nix : System.FilePath) (source target : Nix.Client)
+    (dir : System.FilePath) (drv : String) (deadline : Nat) :
+    IO (Option (Array (String × Nat))) := do
+  try
+    unless dir.toString == "/nix/store" && drv.utf8ByteSize ≤ maxPathBytes &&
+        drv.endsWith ".drv" do return none
+    let untilMs := min deadline ((← IO.monoMsNow) + 2000)
+    let rows := (← closure nix source dir #[drv] untilMs).toList
+    let actual ← query nix target dir (rows.map Prod.fst).toArray true untilMs
+    unless actual.toList.all (fun (_, m) => m.references.all (actual.contains ·)) do return none
+    let some bytes := missing actual rows | return none
+    let absent := rows.filterMap fun (path, m) =>
+      if actual.contains path then none else some (path, m.narSize)
+    return if bytes < UInt64.size && (← IO.monoMsNow) < untilMs then some absent.toArray else none
+  catch _ => return none
+
 end Hydra.Store.DerivationFootprint
