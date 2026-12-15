@@ -847,6 +847,12 @@ If a constituent and its edge both disappear, the surviving list can pass agains
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
+:::proof "release-policy-correspondence"
+In the Nixpkgs release journal fixture, the driver pairs the effective inputs with the invocation, Iets executable and ordered arguments following the fixed `eval-jobs` subcommand. Before opening SQLite the verifier checks this command against the supplied binding. The reader checks the full binding on replay before projecting the original inputs for revision comparison.
+
+The driver still has to choose the right release expression, arguments, environment and independent list of jobs. The fixture transfers only the greeting package. It establishes no joint destination observation for the full selection.
+:::
+
 ## Reconciliation and shared work
 
 :::definition "standing-evaluation-evidence" (parent := "standing-policies") (uses := "evidence-demand, discovery-observation") (lean := "Hydra.StandingDemand.discharged, Hydra.StandingDemand.outstanding")

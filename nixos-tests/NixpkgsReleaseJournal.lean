@@ -9,8 +9,6 @@ import Lean.Data.Json
 open Lean Hydra.Controller Hydra.Evaluator
 
 private abbrev RawReader := Journal.Reader ByteArray ByteArray ByteArray
-private abbrev ReleaseCursor :=
-  Remote.Cursor ByteArray (Iets.Report × String) IetsJournal.TerminalOutcome
 private abbrev ReleaseBinding := UInt64 × ByteArray
 
 private def require (condition : Bool) (message : String) : IO Unit := do
@@ -20,6 +18,7 @@ private def attempt (invocation : String) : IO Journal.Attempt := do
   let some id := invocation.toNat?
     | throw (IO.userError "expected a decimal invocation identifier")
   require (id < UInt64.size) "invocation identifier exceeds UInt64"
+  require (toString id == invocation) "expected a canonical decimal invocation identifier"
   return ⟨id.toUInt64, 0⟩
 
 private def endpoint (address : String) : IO (String × UInt16) := do
@@ -42,18 +41,34 @@ private def withReader (address : String) (action : RawReader → IO Unit) : IO 
       throw (IO.userError message)⟩
   action reader
 
+/-- Only the effective inputs participate in revision comparison.
+The journal retains the entire envelope, including the capture command. -/
+private structure ReleaseInput where
+  invocation : String
+  source : String
+  executable : String
+  args : List String
+  deriving FromJson
+
+private def releaseInput (attempt : Journal.Attempt) (binding : String) : IO ReleaseInput := do
+  let input : ReleaseInput ← IO.ofExcept (Json.parse binding >>= fromJson?)
+  require (input.invocation == toString attempt.invocation) "release invocation mismatch"
+  return input
+
 private def selectedJobs (source : String) : IO (Array (List String)) := do
   let source ← IO.ofExcept (Json.parse source)
   let jobs : Array (List String) ← IO.ofExcept (source.getObjValAs? (Array (List String)) "jobs")
   require (!jobs.isEmpty) "select at least one release job"
   return jobs
 
-private def capture (sqlite database executable invocation source : String) (args : List String) :
+private def capture (sqlite database executable invocation binding : String) (args : List String) :
     IO Unit := do
-  let selected ← selectedJobs source
   let attempt ← attempt invocation
+  let input ← releaseInput attempt binding
+  require (input.executable == executable && input.args == args) "release command mismatch"
+  let selected ← selectedJobs input.source
   let journal ← SQLiteJournal.openJournal sqlite database
-  match ← IetsJournal.capture journal attempt source.toUTF8 executable args.toArray with
+  match ← IetsJournal.capture journal attempt binding.toUTF8 executable args.toArray with
   | .ok (.sealed count (.ok ())) =>
     require (count == selected.size)
       s!"the selected release slice reported {count} jobs, expected {selected.size}"
@@ -64,11 +79,12 @@ private def capture (sqlite database executable invocation source : String) (arg
     .error (.evaluatorFailed _ cause) | .error (.sealFailed _ cause) => throw cause
   | _ => throw (IO.userError "the pinned Nixpkgs release slice did not complete and seal")
 
-private def observe (raw : RawReader) (attempt : Journal.Attempt) (source : String) :
-    IO (ReleaseCursor × Array Json) := do
-  let selected ← selectedJobs source
+private def observe (raw : RawReader) (attempt : Journal.Attempt) (binding : String) :
+    IO ((UInt64 × String) × Array Json) := do
+  let input ← releaseInput attempt binding
+  let selected ← selectedJobs input.source
   let reader := IetsJournal.reader raw
-  let mut cursor := Remote.Cursor.initial attempt source.toUTF8
+  let mut cursor := Remote.Cursor.initial attempt binding.toUTF8
   let mut names : Array (List String) := #[]
   let mut jobs : Array Json := #[]
   for ordinal in [:selected.size] do
@@ -96,40 +112,38 @@ private def observe (raw : RawReader) (attempt : Journal.Attempt) (source : Stri
       ("outputs", Json.mkObj (job.outputs.toList.map fun (name, path) => (name, toJson path)))])
   let .page tail ← reader.readPage attempt cursor.next 1
     | throw (IO.userError "the sealed cursor lost its final offset")
-  require (tail.source == source.toUTF8 && tail.reports.isEmpty &&
+  require (tail.source == binding.toUTF8 && tail.reports.isEmpty &&
     tail.terminal == some ⟨selected.size, .completed⟩) "the closed tail lost its source or marker"
-  return (cursor, jobs)
+  require (cursor.attempt == attempt && cursor.source == binding.toUTF8 &&
+    cursor.outcome == some .completed) "standing demand requires the bound completed observation"
+  return ((cursor.attempt.invocation, input.source), jobs)
 
-private def verify (raw : RawReader) (attempt : Journal.Attempt) (source : String) : IO Unit := do
-  let (_, jobs) ← observe raw attempt source
-  IO.println (Json.mkObj [("invocation", toJson attempt.invocation), ("source", ← IO.ofExcept (Json.parse source)),
+private def verify (raw : RawReader) (attempt : Journal.Attempt) (binding : String) : IO Unit := do
+  let ((invocation, source), jobs) ← observe raw attempt binding
+  IO.println (Json.mkObj [("invocation", toJson invocation), ("source", ← IO.ofExcept (Json.parse source)),
     ("jobs", .arr jobs)]).compress
-
-private def qualifiedBinding (cursor : ReleaseCursor) : IO ReleaseBinding := do
-  require (cursor.outcome == some .completed) "standing demand requires a complete successful observation"
-  return (cursor.attempt.invocation, cursor.source)
 
 private def verifyStanding (raw : RawReader) (earlier : Journal.Attempt) (earlierSource : String)
     (later : Journal.Attempt) (laterSource : String) : IO Unit := do
   -- The fixture supplies two accepted requests. Replay determines their qualifying evidence.
-  let first : ReleaseBinding := (earlier.invocation, earlierSource.toUTF8)
-  let second : ReleaseBinding := (later.invocation, laterSource.toUTF8)
+  let first : ReleaseBinding := (earlier.invocation, (← releaseInput earlier earlierSource).source.toUTF8)
+  let second : ReleaseBinding := (later.invocation, (← releaseInput later laterSource).source.toUTF8)
   require (first.1 < second.1 && first.2 != second.2) "expected two distinct ordered release bindings"
   let recheck (request : ReleaseBinding) :=
     StandingEvaluation.recheck fun id : UInt64 => decide (request.1 ≤ id)
   let everyRevision (request : ReleaseBinding) :=
     StandingEvaluation.everyRevision (fun id : UInt64 => decide (request.1 ≤ id)) request.2
 
-  let (laterCursor, _) ← observe raw later laterSource
-  let laterBinding ← qualifiedBinding laterCursor
+  let ((id, source), _) ← observe raw later laterSource
+  let laterBinding : ReleaseBinding := (id, source.toUTF8)
   let laterOnly : StandingEvaluation.Snapshot ReleaseBinding UInt64 ByteArray :=
     ⟨[first, second], [laterBinding]⟩
   require (laterOnly.outstanding recheck).isEmpty "the later result should discharge both rechecks"
   require (laterOnly.outstanding everyRevision == [first])
     "the first exact release request must remain outstanding"
 
-  let (earlierCursor, _) ← observe raw earlier earlierSource
-  let earlierBinding ← qualifiedBinding earlierCursor
+  let ((id, source), _) ← observe raw earlier earlierSource
+  let earlierBinding : ReleaseBinding := (id, source.toUTF8)
   let both := { laterOnly with qualified := earlierBinding :: laterOnly.qualified }
   require (both.outstanding recheck).isEmpty "the earlier result reopened a recheck"
   require (both.outstanding everyRevision).isEmpty "both exact release requests should be discharged"

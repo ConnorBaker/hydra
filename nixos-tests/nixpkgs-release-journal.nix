@@ -164,9 +164,18 @@ in
     def source_for(run):
         return json.dumps(run["source"], sort_keys=True, separators=(",", ":"))
 
+    def capture_args(run):
+        return ["--gc-roots-dir", run["roots"], *run["args"]]
+
+    def binding_for(run):
+        return json.dumps({
+            "invocation": run["invocation"], "source": source_for(run),
+            "executable": iets, "args": capture_args(run),
+        }, sort_keys=True, separators=(",", ":"))
+
     def observe(run):
         output = controller.succeed(shlex.join([
-            verifier, "verify", endpoint, run["invocation"], source_for(run),
+            verifier, "verify", endpoint, run["invocation"], binding_for(run),
         ]), timeout=rpc_timeout)
         receipt = json.loads(output)
         assert receipt["invocation"] == run["invocation"], receipt
@@ -220,7 +229,7 @@ in
         ]), timeout=timeout)
         evaluator.succeed(shlex.join([
             *evaluation_env, verifier, "capture", "${sqlite}", "${database}", iets,
-            run["invocation"], source_for(run), "--", "--gc-roots-dir", run["roots"], *run["args"],
+            run["invocation"], binding_for(run), "--", *capture_args(run),
         ]), timeout=timeout)
         receipt = observe(run)
         observed = {tuple(job["name"]): (job["drvPath"], job["outputs"]) for job in receipt["jobs"]}
@@ -239,6 +248,20 @@ in
     evaluator.succeed(f"systemctl start {rpc}", timeout=rpc_timeout)
     wait_for_journal()
 
+    with subtest("Reject crossed capture inputs before opening a journal"):
+        unused = "/var/lib/${stateDirectory}/unbound.sqlite"
+        for invocation, executable, args, reason in [
+            (later_invocation, iets, capture_args(earlier), "release invocation mismatch"),
+            (earlier_invocation, nix_eval_jobs, capture_args(earlier), "release command mismatch"),
+            (earlier_invocation, iets, capture_args(later), "release command mismatch"),
+        ]:
+            status, message = evaluator.execute(shlex.join([
+                *evaluation_env, verifier, "capture", "${sqlite}", unused, executable,
+                invocation, binding_for(earlier), "--", *args,
+            ]) + " 2>&1", timeout=rpc_timeout)
+            assert status != 0 and reason in message, message
+            evaluator.fail(shlex.join(["test", "-e", unused]))
+
     with subtest("Capture real Linux package and tarball jobs from the first-parent revision"):
         first = evaluate(earlier)
 
@@ -252,9 +275,14 @@ in
         assert before[("tarball",)] != after[("tarball",)], (before, after)
         assert before[("hello", "${system}")] == after[("hello", "${system}")], (before, after)
         assert before[("coreutils", "${system}")] == after[("coreutils", "${system}")], (before, after)
-        controller.succeed(shlex.join([
-            verifier, "reject-source", endpoint, earlier_invocation, source_for(later),
-        ]), timeout=rpc_timeout)
+        for crossed in [
+            later,
+            dict(earlier, source=later["source"]),
+            dict(earlier, roots=later["roots"]),
+        ]:
+            controller.succeed(shlex.join([
+                verifier, "reject-source", endpoint, earlier_invocation, binding_for(crossed),
+            ]), timeout=rpc_timeout)
 
     with subtest("A fresh remote reader recovers both original bindings after service restart"):
         evaluator.succeed(f"systemctl restart {rpc}", timeout=rpc_timeout)
@@ -264,8 +292,8 @@ in
 
     with subtest("Later-first observation coalesces rechecks and preserves exact revision demand"):
         controller.succeed(shlex.join([
-            verifier, "verify-standing", endpoint, earlier_invocation, source_for(earlier),
-            later_invocation, source_for(later),
+            verifier, "verify-standing", endpoint, earlier_invocation, binding_for(earlier),
+            later_invocation, binding_for(later),
         ]), timeout=rpc_timeout)
 
     nix = "${pkgs.nix}/bin/nix"
