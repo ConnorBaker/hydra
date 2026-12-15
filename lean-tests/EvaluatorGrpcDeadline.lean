@@ -217,7 +217,55 @@ private def checkFragmentedMutations : IO Unit := withListener fun listener port
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.RemoteEvaluationWork
 
--- A managed callback here records two positives and leaves the journal open.
+-- The leading whitespace and the job name differ between copies.
+-- Switching after a full chunk leaves a third, still decodable line.
+private def rangeLine (initial name : String) : String :=
+  let pad := String.fromUTF8! (ByteArray.mk (Array.replicate Grpc.maxChunkBytes 120))
+  initial ++ "{\"padding\":\"" ++ pad ++ "\",\"attrPath\":[\"" ++ name ++
+    "\"],\"drvPath\":\"job.drv\",\"outputs\":{\"out\":null}}\n"
+
+private def checkRange (id : JournalAuthority.Id) (journal rival : SQLiteJournal.Protected id)
+    (worker : Profiles.Service) (ledger : ResourceReservation.Store) (call : GrantCall)
+    (work : Descriptor) (splice : Bool) : IO Unit := withListener fun listener port => do
+  let limits ← IO.mkRef (#[] : Array Nat)
+  let offsets ← IO.mkRef (#[] : Array Nat)
+  -- Simulate a server whose page budget refuses this row. Both range
+  -- callbacks below read the actual SQLite records.
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun _ a n limit => do
+    unless a == work.attempt && n == 2 do throw (IO.userError "different page requested")
+    limits.modify (·.push limit)
+    return none) (some id)
+  let server := Grpc.registerChunks pages (fun a n off size metadata => do
+    offsets.modify (·.push off)
+    if (← offsets.get).size == 2 then throw (IO.userError "interrupt the first suffix")
+    let provider := if splice && off > 0 then rival else journal
+    let result ← provider.reportChunks a n off size metadata
+    if off == 0 && !splice then
+      for handle in [journal, rival] do
+        let .sealed ← handle.store.seal a ⟨3, IetsJournal.encodeTerminal .completed⟩
+          | throw (IO.userError "could not seal between reads")
+    return result) (some id)
+  let peer ← IO.asTask (prio := .dedicated) do
+    serve listener (Grpc.Start.register server worker (some (id, journal.prelaunch)))
+    for _ in [:6] do serve listener server
+  let route := Protected.grpc id 23 ⟨"127.0.0.1", port, 20000⟩
+  let .ok .existing ← NamedCapacity.begin ledger (.bound route) call
+    | throw (IO.userError "missing replay before ranged continuation")
+  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 2 none 5
+    | throw (IO.userError "ranged continuation not accepted")
+  unless (← limits.get) == #[5, 2, 1] && (← offsets.get) == #[0, Grpc.maxChunkBytes, Grpc.maxChunkBytes] do
+    throw (IO.userError "changed fallback request schedule")
+  IO.ofExcept (← IO.wait peer)
+  let #[⟨2, ⟨name, .ok _⟩, line⟩] := page.reports
+    | throw (IO.userError "expected the complete report at ordinal two")
+  let expected := if splice then "rival" else "third"
+  let marker := if splice then some ⟨3, IetsJournal.TerminalOutcome.completed⟩ else none
+  unless name == [expected] && line == rangeLine " " expected && page.terminal == marker do
+    throw (IO.userError "changed retained line or byte-zero observation")
+  if splice && (line == rangeLine " " "third" || line == rangeLine "\t" "rival") then
+    throw (IO.userError "the hybrid should differ from both stored lines")
+
+-- A managed callback here records three positives and leaves the journal open.
 -- No operating system process or execution boundary is assumed.
 private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun dir => do
   let db := dir / "journal.sqlite"
@@ -238,6 +286,7 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
   let report := "{\"attrPath\":[\"job\"],\"drvPath\":\"job.drv\",\"outputs\":{\"out\":null}}"
   let second := report.replace "job" "second"
   let changed := report.replace "job" "different"
+  let third := (rangeLine " " "third").toUTF8
   let worker := fun (journal : SQLiteJournal.Protected id) =>
     Profiles.openService journal.store "/bin/iets" #[profile] (managedIets := some fun key p exe token => do
       let result ← journal.store.begin key (Profiles.journalBinding (p.binding exe) (some token))
@@ -246,6 +295,8 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
           | throw (IO.userError "could not append the first report")
         let .appended ← journal.store.append key 1 second.toUTF8
           | throw (IO.userError "could not append the second report")
+        let .appended ← journal.store.append key 2 third
+          | throw (IO.userError "could not append the ranged report")
       return result)
   let journal ← SQLiteJournal.openProtected sqlite db id
   -- A listening socket with no handler suffices to hide the entire request.
@@ -286,7 +337,7 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
   let other ← SQLiteJournal.openProtected sqlite rival id
   let .created ← other.store.begin request.attempt work.source
     | throw (IO.userError "missing rival begin")
-  for (n, bytes) in [(0, report), (1, changed)] do
+  for (n, bytes) in [(0, report), (1, changed), (2, rangeLine "\t" "rival")] do
     let .appended ← other.store.append request.attempt n bytes.toUTF8
       | throw (IO.userError "missing rival report")
   let reopened ← ResourceReservedSQLite.openStore sqlite (dir / "pool.sqlite") "managed" #[⟨"cpu", 1⟩]
@@ -323,6 +374,10 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
       else
         unless page.reports.isEmpty && page.terminal == some ⟨0, Prelaunch.outcome⟩ do
           throw (IO.userError "the copied history unexpectedly agreed with the original")
+
+  let retained ← SQLiteJournal.openProtected sqlite db id
+  checkRange id retained other (← worker retained) reopened call work false
+  checkRange id retained other (← worker retained) reopened call work true
 
 private def checkQualifiedPage : IO Unit := withListener fun listener port => do
   let id ← JournalAuthority.fresh

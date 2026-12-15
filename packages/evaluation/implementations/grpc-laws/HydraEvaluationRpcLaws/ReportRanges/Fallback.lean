@@ -4,6 +4,7 @@ import Init.Internal.Order.While
 import HydraFoundation.EST
 import HydraEvaluationRpc.Grpc.Client
 import HydraEvaluationLaws.ReportRanges.Poll
+import HydraEvaluationLaws.Remote.JournalPrefix
 
 /-! The native page reader retries the same offset at smaller limits.
 A chain of observed resource refusals down to one report selects the range
@@ -256,5 +257,60 @@ theorem protected_fallback {cursor : Remote.Cursor ByteArray ByteArray ByteArray
   intro p ok
   obtain ⟨fresh, pushed, next, terminal, _⟩ := advance p ok
   exact ⟨fresh, pushed, next, terminal⟩
+
+open Remote.PageHistory (Writes Entry)
+open Hydra.AuthorityPromotion (State)
+
+/-- A successful qualified range pull following actual page refusals.
+For these coordinates each decoded success needs delivery to the given
+handler and each returned chunk must reflect a snapshot above the same
+protected journal cut. The snapshots and server IO states may differ. -/
+def Ranged (state : State Entry) (handler : Journal.ReportChunks ByteArray ByteArray)
+    (metadata : Nat) (endpoint : Endpoint) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (start limit reconstructionBytes : Nat) (s v : World) : Prop :=
+  let r := request (some id) attempt start
+  (0 < limit ∧ limit ≤ maxPageReports) ∧
+  ∃ deadline t u read echo result,
+    Returns (liftM endpoint.deadline : IO Nat) s deadline t ∧
+    Exhausted endpoint deadline (some id) attempt start limit t u ∧
+    UsesClient endpoint deadline (some id) attempt start read reconstructionBytes ∧
+    Returns (ReportRanges.pull r (fuel reconstructionBytes) (retryRange (some id) read)
+      ReadError.invalidReply) u (.ok (echo, result)) v ∧
+    Delivered r read handler metadata ∧
+    ∀ offset a chunk b, Returns (handler attempt start offset r.limit metadata) a (.chunk chunk) b →
+      ∃ snap, Remote.PageHistory.Served state attempt snap ∧
+        readChunk r snap.source snap.rows snap.terminal offset = some chunk
+
+/-- Project the acknowledged prefix to the payload-only model used by
+protected_pull. The promotion below witnesses prefix inclusion in this
+projection. The typed serving premise supplies the actual seal evidence. -/
+theorem acknowledged {state : State Entry} {id : JournalAuthority.Id}
+    {producer x y source written outcome value handler metadata}
+    (writes : Writes state producer attempt source x written outcome y)
+    (stored : written[start]? = some value)
+    (routed : Ranged state handler metadata endpoint id attempt start limit reconstructionBytes s v) :
+    ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
+      (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
+        .ok (.page ⟨attempt, source, start, #[⟨start, value⟩], snap.terminal⟩) v := by
+  obtain ⟨valid, deadline, t, u, read, echo, result,
+    budget, trace, client, pulled, delivered, storage⟩ := routed
+  let cut : State ByteArray := ⟨⟨0, source :: written⟩, source :: written, List.prefix_rfl⟩
+  have observed : Reads (request (some id) attempt start) handler metadata cut
+      (Remote.PageHistory.Served state attempt) := by
+    intro offset a chunk b success
+    obtain ⟨snap, served, slice⟩ := storage offset a chunk b success
+    refine ⟨snap, served, ?_, slice⟩
+    obtain ⟨same, pre, _⟩ := writes.prefix served
+    have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by
+      rw [same]
+      exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
+    let candidate : Hydra.Fencing.State (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
+    have move : cut.CanPromote candidate := ⟨Nat.lt_succ_self 0, prefixRows⟩
+    exact ⟨_, _, .single (.promote _ candidate move), rfl, prefixRows, List.prefix_rfl⟩
+  obtain ⟨_, snap, served, _, _, _, exactRow, page⟩ :=
+    protected_pull (source := source) (rows := written) List.prefix_rfl stored
+      (retry_delivered delivered) observed pulled
+  rw [page] at pulled
+  exact ⟨snap, served, exactRow, linked valid budget trace client pulled⟩
 
 end Hydra.Evaluator.Grpc.Fallback

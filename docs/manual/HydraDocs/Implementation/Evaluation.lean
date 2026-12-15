@@ -475,7 +475,7 @@ Each SQLite query checks the exact ordinal and absence of a seal, and fingerprin
 The `EvaluatorOpenSource.lean` loopback fixture admits a legacy profile whose open page fits exactly at ordinal 9 and exceeds 4 MiB by one byte at 10. It checks the old peer's refusal and recovers the exact source after interrupting the second slice. A separate authority-qualified journal exercises both budgets, append and seal during a read. The fixture also distinguishes unknown, expired and ahead replies.
 :::
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, grpc-evaluation-terminal-ranges, grpc-evaluation-record-ranges, grpc-evaluation-open-source-ranges") (tags := "open-obligation")
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, grpc-evaluation-terminal-ranges, grpc-evaluation-record-ranges, grpc-evaluation-open-source-ranges, managed-restart-producer") (tags := "open-obligation")
 *Open obligation.* Ensure every admitted record fits the promised transport. Records beyond either peer’s configured budget and transports without the required range methods still need coverage or compatible admission limits. Verify ordinary row budgets before wire sizing and recover interrupted reconstructions. Relate successful report, component, terminal and open page reconstruction to the serving handler and its storage observations.
 :::
 
@@ -537,7 +537,21 @@ Ask the checked reader for one report at an acknowledged ordinal. Suppose it ret
 The returned page contains exactly the acknowledged bytes at the requested ordinal, with the original attempt and source. The callback validates the ordinal and response fitting cannot silently remove the only report. The snapshot can be open. This result excludes range reconstruction and gives no delivery guarantee.
 :::
 
-:::theorem "managed-restart-report" (parent := "journal-evaluator-implementation") (uses := "managed-start-lost-reply, qualified-acknowledged-report") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Owner, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.resumed_report")
+:::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "native-evaluation-range-fallback, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Fallback.Ranged, Hydra.Evaluator.Grpc.Fallback.acknowledged")
+A qualified read exhausts its ordinary page requests down to one row, then completes the range pull. For those coordinates require that every decoded success matches a return from the supplied chunk handler. Each successful handler read must supply the corresponding slice, source and marker from a serving snapshot above the writer’s protected cut. Different offsets may use different snapshots.
+
+Protect the requested ordinal itself. Protecting only earlier reports allows two continuations. With the acknowledged row covered, the checked reader recovers exactly that row and its source. The marker comes from byte zero. An open observation stays open when a later fragment sees a seal. Delivery to the actual handler and fidelity of its storage reads remain deployment obligations.
+:::
+
+:::theorem "managed-restart-producer" (parent := "journal-evaluator-implementation") (uses := "managed-start-lost-reply, qualified-acknowledged-range") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.Owner, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.resumed_producer, Hydra.Evaluator.IetsJournal.poll_line")
+Match the lost Start of a fresh attempt and the successful retry to their managed handlers. Require stable grant assignment, retention of the winner, and the owner’s journal begin rule. Attribute acknowledged writes to the first callback at the specified journal and begin point. The caller must establish physical order and delivery. Both calls used the same charged dispatch. The first admitted the attempt and the retry reported existing.
+
+For a successful ranged read on the retry route under {bpref "qualified-acknowledged-range"}[the protected read conditions], suppose the acknowledged bytes are the UTF-8 encoding of a line that parses to a report. With no prior seal, if the byte-zero marker is absent or decodes for the attempt and source with a valid count, `pollFresh` on the Iets reader accepts exactly that ordinal, report and original line. The read uses its own reconstruction budget. This proves neither that the producer reported truthfully nor that every admitted record can be transported.
+
+`EvaluatorGrpcDeadline.lean` uses a managed callback and real SQLite journals. The server refuses page limits 5, 2 and 1 to exercise fallback. The checked reader retries one interrupted suffix at the same offset. The first pull returns the original open row even though the journal sealed after byte zero. A second pull switches to a divergent copy after the first chunk. Both copies now have the same seal and length. The resulting line parses but matches neither stored line.
+:::
+
+:::theorem "managed-restart-report" (parent := "journal-evaluator-implementation") (uses := "managed-restart-producer, qualified-acknowledged-report") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Restart.Grpc.resumed_report")
 Match a lost protected Start reply to a successful managed handler on a fresh attempt. Reopen the worker and retry the same named grant. Require stable assignment lookup, a retained winner and the managed begin rule for both calls. Attribute the protected writes to the first callback’s journal and begin point. The deployment must establish physical order, delivery pairing and the shared protected history.
 
 Both submissions followed dispatch checks for the same assignment. The first handler admitted the attempt and the successful retry reports existing. A one-row read on the retry route under {bpref "qualified-acknowledged-report"}[the serving assumptions] recovers the acknowledged report at that ordinal. This does not establish that an evaluator process ran or that its report was true.
