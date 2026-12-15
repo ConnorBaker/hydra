@@ -74,6 +74,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Start
+import HydraWebLaws.Jobsets.NativeAttribution.Browser
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWebLaws.Jobsets.NativeAttribution.Caller
@@ -917,6 +918,12 @@ A decoded trigger with an explicit token returns a durable 202. Protect its regi
 The receipt is the one supplied to the trigger’s wake callback, with the original token and force flag. Exactly one route names its authority. The reconstructed profile recovers the source, argument list and journal binding. The cancellation check allowed Start, and the selected endpoint returned `admitted` or `existing` for that attempt, profile and operation. This reply alone cannot establish physical launch.
 
 An open or sealed journal can support recovery without Start. A 202 alone does not show that a coordinator ran. Pair the actual replay with the receipt and justify the protected page, endpoint identity and transport separately. Reserved and sharded producers use different admission paths.
+:::
+
+:::theorem "native-browser-start" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, jobset-history-http-body, native-registered-start") (lean := "Hydra.Web.Http.Observation.browser_start")
+The parsed POST targets the ordinary trigger route for a project and jobset with JSON content type. The installed handler reads the stream, submits its bytes to that jobset and renders the result under the gateway’s error handler. Pair the body with the actual invocation of this asynchronous submission. Assume the decoded command from the ordinary form carries an explicit trigger token and sets `force` to false.
+
+With durable trigger wiring, a 202 from that invocation determines the registered run number and replay flag. Under the {bpref "native-registered-start"}[protected page and direct coordination conditions] for this number and flag, the selected endpoint’s Start call succeeded for the recorded attempt, profile, journal source and operation. Equal replies from separate registries cannot identify that history. Authorization, form translation, parsing the request, delivery of the read bytes to the continuation and network delivery of the response remain separate obligations.
 :::
 
 :::theorem "open-run-selection-attribution" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, scheduled-evaluator-selection, ordered-runtime-page, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.checked_grant, Hydra.Web.Jobsets.NativeAttribution.Applied.positive, Hydra.Web.Jobsets.NativeAttribution.Applied.operation, Hydra.Web.Jobsets.NativeAttribution.Seen.from_open")
