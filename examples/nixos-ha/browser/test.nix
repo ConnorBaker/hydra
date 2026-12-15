@@ -57,6 +57,9 @@ pkgs.testers.runNixOSTest (
       controller_ip = "${address "controller"}"
       worker_ip = "${address "worker"}"
 
+      first_probe = "${nodes.first.services.keepalived.vrrpScripts.web.script}"
+      second_probe = "${nodes.second.services.keepalived.vrrpScripts.web.script}"
+      ${builtins.readFile ./wait_for_frontend.py}
       ${builtins.readFile ./browser.py}
     '';
   }

@@ -51,54 +51,54 @@
         server local 127.0.0.1:3004 check inter 200ms
     '';
   };
+  imports = lib.optional (election != null) (
+    let
+      inherit (election)
+        local
+        peer
+        priority
+        routerId
+        ;
+    in
+    {
+      users.groups.hydra-vrrp = { };
+      users.users.hydra-vrrp = {
+        isSystemUser = true;
+        group = "hydra-vrrp";
+      };
+      services.keepalived = {
+        enable = true;
+        openFirewall = true;
+        enableScriptSecurity = true;
+        vrrpScripts.web = {
+          user = "hydra-vrrp";
+          script = toString (
+            pkgs.writeShellScript "hydra-browser-active" ''
+              ${pkgs.systemd}/bin/systemctl is-active --quiet haproxy.service &&
+                ${
+                  if probePath != null then
+                    ''
+                      ${pkgs.curl}/bin/curl -fsS --max-time 3 -o /dev/null \
+                        -H "Host: ${virtualIP}:3003" http://127.0.0.1:3004${lib.escapeShellArg probePath}
+                    ''
+                  else
+                    "${pkgs.systemd}/bin/systemctl is-active --quiet hydra-browser.service"
+                }
+            ''
+          );
+          interval = 2;
+          rise = 2;
+          fall = 2;
+        };
+        vrrpInstances.browser = {
+          inherit priority interface;
+          virtualRouterId = routerId;
+          unicastSrcIp = local;
+          unicastPeers = [ peer ];
+          virtualIps = [ { addr = "${virtualIP}/32"; } ];
+          trackScripts = [ "web" ];
+        };
+      };
+    }
+  );
 }
-// lib.optionalAttrs (election != null) (
-  let
-    inherit (election)
-      local
-      peer
-      priority
-      routerId
-      ;
-  in
-  {
-    users.groups.hydra-vrrp = { };
-    users.users.hydra-vrrp = {
-      isSystemUser = true;
-      group = "hydra-vrrp";
-    };
-    services.keepalived = {
-      enable = true;
-      openFirewall = true;
-      enableScriptSecurity = true;
-      vrrpScripts.web = {
-        user = "hydra-vrrp";
-        script = toString (
-          pkgs.writeShellScript "hydra-browser-active" ''
-            ${pkgs.systemd}/bin/systemctl is-active --quiet haproxy.service &&
-              ${
-                if probePath != null then
-                  ''
-                    ${pkgs.curl}/bin/curl -fsS --max-time 3 -o /dev/null \
-                      -H "Host: ${virtualIP}:3003" http://127.0.0.1:3004${lib.escapeShellArg probePath}
-                  ''
-                else
-                  "${pkgs.systemd}/bin/systemctl is-active --quiet hydra-browser.service"
-              }
-          ''
-        );
-        interval = 2;
-        rise = 2;
-        fall = 2;
-      };
-      vrrpInstances.browser = {
-        inherit priority interface;
-        virtualRouterId = routerId;
-        unicastSrcIp = local;
-        unicastPeers = [ peer ];
-        virtualIps = [ { addr = "${virtualIP}/32"; } ];
-        trackScripts = [ "web" ];
-      };
-    };
-  }
-)

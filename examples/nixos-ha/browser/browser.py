@@ -83,7 +83,8 @@ with subtest("Provision the fixed scheduler and the remote evaluator and builder
     initialize(worker, "worker", controller_ip, history, scope)
     start(worker, "worker")
     controller.wait_for_open_port(18070, addr=worker_ip, timeout=timeout)
-    for edge in (first, second):
+    for edge, probe in ((first, first_probe), (second, second_probe)):
+        wait_for_frontend(edge, probe)
         edge.wait_until_succeeds(shlex.join([
             curl, "-fsS", "-H", "Host: " + origin.removeprefix("http://"),
             "http://127.0.0.1:3004/jobset/demo/hello",

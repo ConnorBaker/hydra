@@ -408,16 +408,15 @@ in
       else if externalRoute then
         ''
           ${lib.optionalString browser ''
-            frontend.wait_for_open_port(3004)
-            frontend.wait_for_unit("haproxy.service")
+            ${builtins.readFile ../examples/nixos-ha/browser/wait_for_frontend.py}
+            wait_for_frontend(frontend${lib.optionalString redundantBrowser '', "${nodes.frontend.services.keepalived.vrrpScripts.web.script}"''})
             machine.wait_for_unit("haproxy.service")
           ''}
           ${lib.optionalString redundantBrowser ''
             owns = "ip -4 addr show dev eth1 | grep -F 'inet ${browserAddress nodes}/32 '"
             posted = ("journalctl -u haproxy.service -o cat --no-pager "
                       "| grep -Fx 'status=303 method=POST path=/jobset/fixed-writer/managed'")
-            backup.wait_for_open_port(3004)
-            backup.wait_for_unit("haproxy.service")
+            wait_for_frontend(backup, "${nodes.backup.services.keepalived.vrrpScripts.web.script}")
             frontend.wait_until_succeeds(owns, timeout=timeout)
             backup.wait_until_fails(owns, timeout=timeout)
           ''}
