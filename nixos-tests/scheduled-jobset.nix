@@ -117,7 +117,23 @@ let
     for argument in "$@"; do
       if test "$argument" = build; then
         printf '%s\n' "$*" >> ${state}/builds
-        break
+        ${
+          if niks3 == null then
+            "break"
+          else
+            ''
+              # Only the gated requests arm this capture. The worker clears PATH.
+              trace=${state}/current-build
+              if test -f "$trace"; then
+                status=0
+                ${pkgs.nix}/bin/nix --log-format internal-json "$@" 2>> "$trace" || status=$?
+                ${pkgs.coreutils}/bin/cat "$trace" >&2
+                ${pkgs.coreutils}/bin/mv "$trace" "$trace.done"
+                exit "$status"
+              fi
+              break
+            ''
+        }
       fi
     done
     exec ${pkgs.nix}/bin/nix "$@"

@@ -20,6 +20,11 @@ def descriptor(provider, revision):
 def inventory(host, path):
     host.succeed(f"{nix} --store local path-info --all > {path} && "
                  f'grep -Fx "$(readlink -f /run/current-system)" {path}', timeout=timeout)
+    if tools["outputCache"] == "niks3":
+        # Include unregistered files and dangling links. Check the snapshot
+        # itself before interpreting a missing name as evidence of absence.
+        host.succeed(f"find /nix/store -mindepth 1 -maxdepth 1 -print0 > {path}.entries && "
+                     f'grep -zFxq "$(readlink -f /run/current-system)" {path}.entries', timeout=timeout)
 
 
 def prepare(machine, producer, provider, address):
@@ -269,6 +274,46 @@ def check_selection(rows, plan, kind, offer, expected):
     assert all(receipt[k] == choice[k] for k in ("request", "generation", "operation")), receipt
 
 
+def check_build_events(raw, drv, common, floating, first):
+    # Pinned Nix internal-json. Type 105 is also used for progress results.
+    # Require a complete local build activity for the selected job even when
+    # the prerequisite is already valid and must have no activity of its own.
+    starts = {}
+    stopped = set()
+    progress = {}
+    for line in raw.splitlines():
+        if not line.startswith("@nix "):
+            continue
+        event = json.loads(line[5:])
+        if event["action"] == "start":
+            assert event["id"] not in starts, event
+            starts[event["id"]] = event
+        elif event["action"] == "stop":
+            assert event["id"] in starts and event["id"] not in stopped, event
+            stopped.add(event["id"])
+        elif event["action"] == "result" and event["type"] == 105:
+            progress[event["id"]] = event["fields"]
+    assert stopped == starts.keys()
+    resolutions = [e["fields"] for e in starts.values() if e["type"] == 111]
+    if floating:
+        ((original, resolved),) = resolutions
+        assert original == drv and resolved != drv and resolved.endswith(".drv")
+    else:
+        assert not resolutions
+        resolved = drv
+    assert resolved != common
+    builds = [e["fields"] for e in starts.values() if e["type"] == 105]
+    # A missing start and stop together would look like a warm cache.
+    # This Nix counts resolution and build activities as completed goals.
+    (group,) = [e["id"] for e in starts.values() if e["type"] == 104]
+    assert group in progress
+    completed, _, running, failed = progress[group]
+    assert (completed, running, failed) == (len(builds) + len(resolutions), 0, 0)
+    expected = [common, resolved] if first else [resolved]
+    assert builds == [[path, "", 1, 1] for path in expected], (drv, expected, builds)
+    print(f"Nix local build starts for {drv}: {expected}", flush=True)
+
+
 def build_next(machine, producer, client, provider, revision, waiting, count, prerequisite):
     # With one shared slot both intents can be eligible after release. Accept
     # either order, removing only the exact request selected by the planner.
@@ -296,9 +341,16 @@ def build_next(machine, producer, client, provider, revision, waiting, count, pr
     floating = outputs["dev"] is None
     if floating:
         inventory(machine, f"{state}/before")
+    trace = f"{state}/current-build"
+    if tools["outputCache"] == "niks3":
+        machine.succeed(f"test ! -e {trace}.done && (set -C && : > {trace})")
     result = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
     machine.wait_until_succeeds(scheduler("execute-realizations") + " && " + result + " | grep -Fx succeeded",
                                 timeout=timeout)
+    if tools["outputCache"] == "niks3":
+        log = f"{state}/build-{request}.events"
+        raw = machine.succeed(f"mv {trace}.done {log} && cat {log}")
+        check_build_events(raw, drv, common, floating, count % 2 == 1)
     return check_join(machine, producer, client, provider, revision, request, grant, inspected, prerequisite, count)
 
 
@@ -331,6 +383,10 @@ def check_join(machine, producer, client, provider, revision, request, grant, in
         for path in outputs.values():
             assert machine.execute(shlex.join(["grep", "-Fx", path, f"{state}/before"]))[0] == 1, path
             assert producer.execute(shlex.join(["grep", "-Fx", path, f"{state}/baseline"]))[0] == 1, path
+            if tools["outputCache"] == "niks3":
+                for host, snapshot in ((machine, "before"), (producer, "baseline")):
+                    command = ["grep", "-zFxq", path, f"{state}/{snapshot}.entries"]
+                    assert host.execute(shlex.join(command))[0] == 1, path
             producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(path))}")
     assert outputs["dev"] == output and output != outputs["out"], built
     assert not _worker_invalid(machine, builder, drv, dependency, *outputs.values())
@@ -352,6 +408,8 @@ def check_join(machine, producer, client, provider, revision, request, grant, in
         assert len(calls) == count and calls[-1] == call
     assert f"--out-link {boundary}/execution/output-{request}-0-0/result " in call, call
     assert "--no-link" not in call.split()
+    if tools["outputCache"] == "niks3":
+        assert "--option substitute false " in call, call
     features = "nix-command ca-derivations" if floating else "nix-command"
     assert f"--option experimental-features {features} --option" in call, call
     assert machine.succeed(shlex.join(["cat", outputs["out"]])) == "out\n"
