@@ -46,6 +46,7 @@ import HydraEvaluationLaws.Protocol.EvaluationPrelaunch
 import HydraRegistryLaws.Protocol.EvaluationRecovery
 import HydraDirectorySession.Protocol.ExecutorRegistration
 import HydraWorkerLaws.Protocol.EvaluationSettlement
+import HydraWorkerLaws.Protocol.ManagedProgress
 import HydraEvaluationLaws.Protocol.EvaluationShard
 import HydraEvaluationLaws.Protocol.EvaluationStart
 import HydraEvaluationLaws.Protocol.EvaluationSweeps
@@ -1557,6 +1558,14 @@ Recovery starts with consumed permission. A replacement may attach to the record
 
 :::theorem "managed-worker-recovery-traces" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session, worker-settlement-quiescence") (lean := "Hydra.Protocol.WorkerControl.Managed.attachment_preserves_execution, Hydra.Protocol.WorkerControl.Managed.consumed_never_rearms, Hydra.Protocol.WorkerControl.Managed.settlement_requires_exact_evidence, Hydra.Protocol.WorkerControl.Managed.settlement_accounts_for_occurrences, Hydra.Protocol.WorkerControl.Managed.recover_committed_quiescence, Hydra.Protocol.WorkerControl.Managed.project_trace")
 No finite recovery trace rearms Start. Release retains exact quiescence evidence for the attempt, occurrence, epoch, declared scope and closed launch boundary. Faithful inventory and complete scope exclude outstanding work and permissions. One trace settles after evidence commits and attachment is lost. Erasing attachment changes projects to physical phases.
+:::
+
+:::theorem "managed-settlement-progress" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-traces") (lean := "Hydra.Protocol.WorkerControl.Managed.Served, Hydra.Protocol.WorkerControl.Managed.Served.settles, Hydra.Protocol.WorkerControl.Managed.served_iff, Hydra.Protocol.WorkerControl.Managed.missed_attachment")
+Start an infinite managed session with one consumed claim and no attachment. If the claim stayed consumed forever, require arbitrarily late attached visits to record or confirm quiescence. Eventually an attached confirmation could no longer return unavailable. This requires progress at the physical boundary as well as service. If the same quiescence evidence waited forever, require arbitrarily late settlement attempts while attached.
+
+These conditions characterize eventual settlement in the session. Exactly one transition reports a fresh release and every later state retains the same exact evidence. The deployment must establish the service conditions, faithful inventory, coverage and closure for the actual occurrence.
+
+After recording valid evidence, a supervisor can repeatedly confirm, lose its attachment before settlement, receive an unknown response and bind again. Confirmations and settlement attempts recur, yet the hold remains charged.
 :::
 
 :::theorem "worker-pending-retirement" (parent := "worker-control-protocol") (uses := "managed-worker-recovery-session, worker-trace-no-rearm") (lean := "Hydra.Protocol.WorkerControl.Managed.Stale.phase, Hydra.Protocol.WorkerControl.Managed.Stale.Step, Hydra.Protocol.WorkerControl.Managed.Stale.session, Hydra.Protocol.WorkerControl.Managed.Stale.Step.project, Hydra.Protocol.WorkerControl.Managed.Stale.project_trace, Hydra.Protocol.WorkerControl.Managed.Stale.no_launch, Hydra.Protocol.WorkerControl.Managed.Stale.exact_or_pending, Hydra.Protocol.WorkerControl.Managed.Stale.retire, Hydra.Protocol.WorkerControl.Managed.Stale.phase_only_ablation")

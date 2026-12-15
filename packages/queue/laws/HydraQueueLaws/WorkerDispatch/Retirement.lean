@@ -81,6 +81,42 @@ theorem retire_sent {result : Settlement}
   all_goals
     exact ⟨u, ⟨b, r, _, _, bound initiated, call_ok revoke, call_ok confirm, by simp⟩, last_call rest⟩
 
+private theorem followed {α β : Type} {x : ExceptT Error IO α}
+    {f : α → ExceptT Error IO β} {a b} {u : Token}
+    (first : Succeeds x a s u) (second : Succeeds (f a) b u t) :
+    Succeeds (x >>= f) b s t := by
+  unfold Succeeds at *
+  rw [ExceptT.run_bind]
+  erw [Hydra.EST.bind_ok]
+  exact ⟨.ok a, u, first, second⟩
+
+private theorem from_sent {command : Command} {reply : Reply}
+    (sent : Sent client grant.handle command reply s t) :
+    Succeeds (Client.call client grant command) reply s t := by
+  change EST.bind (client.send grant.handle command).toIO
+    (fun a => pure (a.mapError (Error.command command))) s = _
+  unfold EST.bind
+  unfold Sent at sent
+  rw [sent]
+  rfl
+
+/-- These four observed calls also suffice for the controller response.
+No claim about the worker or physical release follows without pairing. -/
+theorem retire_iff {result : Settlement} :
+    client.retire grant s = .ok (.ok (.settlement result)) t ↔
+    ∃ u, BeforeSettlement client grant.handle s u ∧
+      Sent client grant.handle .settle (.settlement result) u t := by
+  refine ⟨retire_sent, ?_⟩
+  rintro ⟨u, ⟨b,r,revoked,confirmed,initiated,revoke,confirm,good⟩,settle⟩
+  have bound : Succeeds (Client.bind client grant) .bound s b := by
+    unfold Client.bind
+    exact followed (from_sent initiated) (by rfl)
+  unfold Client.retire
+  refine followed bound ?_
+  refine followed (from_sent revoke) ?_
+  refine followed (from_sent confirm) ?_
+  rcases good with rfl | rfl <;> exact followed (from_sent settle) (by rfl)
+
 /-- The native interpreter uses the same settlement call for this grant,
 preserving both worker IO boundaries. -/
 theorem interpreted_settlement
