@@ -254,6 +254,10 @@ def reconcile_selection(machine, kind, offer, expected):
         (decision,) = decisions()[previous:]
         assert decision["snapshot"] == plan["snapshot"] + "/remote-window", decision
         assert type(decision["selected"]) is int and decision["selected"] == 1, decision
+    check_selection(rows, plan, kind, offer, expected)
+
+
+def check_selection(rows, plan, kind, offer, expected):
     (choice,) = plan["selections"]
     assert choice["kind"] == kind and choice["request"] in expected, choice
     assert choice["operation"] == offer["operation"] and choice["machine"] == offer["worker"], choice
@@ -756,6 +760,8 @@ for host, remote, destination, name, address, client in (
             assert replay_snapshot(host, remote) == replay[-1]
             with subtest("Submit a cold approved build and replay its direct delivery with the worker offline"):
                 deliveries.append(direct_delivery(host, remote, destination, client, transfer))
+            with subtest("Run an approved build on a cold foreground worker and refuse managed publication"):
+                approved_build(host, remote, destination, tools["executor"], inputreplica)
             remote.shutdown()
     finish_receiver(host, destination, client, deliveries, name)
 

@@ -1,22 +1,26 @@
 # Run only after the alternate scheduled delivery has finished its recovery
 # checks. Use a new scoped token, signed derivation, order and sender state.
-def direct_build(host, producer, dest, client):
+def approved_build(host, producer, dest, client, executor):
+    remote = executor is not host
+    name = "direct-remote" if remote else "direct-managed"
+    marker = "echo $dev >> /headless/started; " if remote else ""
+    payload = "approved remote" if remote else "approved"
     expression = f"""
       derivation {{
-        name = "direct-managed";
+        name = "{name}";
         system = "{tools['system']}";
         builder = builtins.storePath "{tools['bash']}" + "/bin/bash";
-        input = builtins.toFile "direct-input" "approved";
+        input = builtins.toFile "direct-input" "{payload}";
         outputs = [ "out" "dev" ];
         allowSubstitutes = false;
-        args = [ "-ec" "echo $input > $dev; echo unselected > $out" ];
+        args = [ "-ec" "{marker}echo $input > $dev; echo unselected > $out" ];
       }}
     """
     instantiate = ["nix-instantiate", "--store", "local", "--eval-store", "local", "--expr", expression]
     drv = producer.succeed(shlex.join(instantiate)).strip()
     paths = producer.succeed(shlex.join([nix_store, "--store", "local", "-q", "--outputs", drv])).splitlines()
-    (dev,) = [path for path in paths if path.endswith("-direct-managed-dev")]
-    (out,) = [path for path in paths if path.endswith("-direct-managed")]
+    (dev,) = [path for path in paths if path.endswith(f"-{name}-dev")]
+    (out,) = [path for path in paths if path.endswith(f"-{name}")]
     refs = producer.succeed(shlex.join([nix_store, "--store", "local", "-q", "--references", drv])).splitlines()
     (dependency,) = [path for path in refs if path.endswith("-direct-input")]
     check_absent(producer, dev, out)
@@ -28,28 +32,46 @@ def direct_build(host, producer, dest, client):
     producer.succeed(f"grep '^Sig: scheduled:' {published}/{narinfo(drv)} && systemctl start scheduled-cache")
     producer.wait_for_open_port(tools["cachePort"], timeout=timeout)
 
-    host.succeed("systemctl stop scheduled-delivery.timer scheduled-delivery.service scheduled-web")
-    host.succeed(f"systemctl start {builder['unit']}")
-    host.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
-    queue = json.loads(host.succeed(f"cat {state}/queue.json"))
-    pins = json.loads(host.succeed(shlex.join([tools["scheduler"], "named-pins", f"{state}/queue.json"])))
+    queue_file = f"{state}/queue.json"
+    queue = json.loads(host.succeed(f"cat {queue_file}"))
+    pins = json.loads(host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file])))
+    if remote:
+        queue_file = f"{state}/foreground-queue.json"
+        queue = foreground_queue(host, producer, executor, pins, queue)
+        configure(host, queue_file, queue)
+    else:
+        host.succeed("systemctl stop scheduled-delivery.timer scheduled-delivery.service scheduled-web")
+        host.succeed(f"systemctl start {builder['unit']}")
+        host.wait_for_open_port(builder["port"], addr="127.0.0.1", timeout=timeout)
+
+    def once(command):
+        return shlex.join([tools["scheduler"], command, queue_file, "--once"])
+
+    prefix = "foreground" if remote else "direct"
     scope = {"authority": "ci", **pins}
-    identity = scope | {"token": "direct-release/dev"}
-    build = {"source": "direct-managed", "inputManifestSha256": digest, "storeDir": "/nix/store",
+    identity = scope | {"token": "foreground/dev" if remote else "direct-release/dev"}
+    build = {"source": name, "inputManifestSha256": digest, "storeDir": "/nix/store",
              "derivationPath": drv, "outputName": "dev", "expectedPath": dev, "policy": "release"}
     target = {"build": build, "originStore": "local", "placements": [placement]}
-    ingress = f"{state}/direct-ingress.json"
-    saved = f"{state}/direct-submission.json"
+    ingress = f"{state}/{prefix}-ingress.json"
+    saved = f"{state}/{prefix}-submission.json"
     configure(host, ingress, scope | {"queue": queue, "targets": [target]})
     configure(host, saved, {"identity": identity, "build": build})
     endpoint = "127.0.0.1:18081"
-    host.succeed(shlex.join(["systemd-run", "--unit=direct-ingress", "--service-type=exec",
+    host.succeed(shlex.join(["systemd-run", f"--unit={prefix}-ingress", "--service-type=exec",
                              tools["ingress"], ingress, endpoint]))
     host.wait_for_open_port(18081, addr="127.0.0.1", timeout=timeout)
     submit = [tools["directClient"], endpoint, saved]
     request = host.succeed(shlex.join([*submit, "registered"])).strip()
     assert request.isdecimal() and int(request) >= 2**63
-    host.succeed(scheduler("reconcile"), timeout=timeout)
+    report = host.succeed(once("reconcile"), timeout=timeout)
+    if remote:
+        rows = [json.loads(line) for line in report.splitlines() if line.startswith("{")]
+        (plan,) = [row for row in rows if row["event"] == "planning"]
+        assert plan["mode"] == "remote" and plan["status"] == "proposed" and plan["readyRequests"] == 1
+        check_selection(rows, plan, "realization", placement, {request})
+        check_absent(executor, drv, dependency, dev, out)
+        executor.succeed("test ! -s /run/headless/started")
     host.succeed(shlex.join([*submit, "held", request]))
     check_absent(host, drv, dependency, dev, out)
     where = f"request_id='{request}' AND generation='0' AND operation='29' AND assignment='0' AND claimant='19'"
@@ -58,23 +80,43 @@ def direct_build(host, producer, dest, client):
     assert json.loads(descriptor)["demand"] == placement["demand"]
     assert charge(host, request, "29") == f"{build_resource}|1"
     done = query(ledger, f"SELECT state FROM hydra_resource_reserved_requests WHERE request_id='{request}'")
-    host.wait_until_succeeds(scheduler("execute-realizations") + " && " + done + " | grep -Fx succeeded",
+    host.wait_until_succeeds(once("execute-realizations") + " && " + done + " | grep -Fx succeeded",
                              timeout=timeout)
     released = query(ledger, f"SELECT slot_held FROM hydra_resource_reserved_grants WHERE {where}")
     host.wait_until_succeeds(released + " | grep -Fx 0", timeout=timeout)
-    host.succeed("systemctl restart direct-ingress")
+    assert executor.succeed(shlex.join(["sha256sum", drv])).split()[0] == digest
+    assert executor.succeed(shlex.join(["cat", dev])).strip() == dependency
+    for path in (drv, dependency):
+        producer.succeed(cache_requests(client, path) + " | grep -F ' 200 '")
+    check_absent(producer, dev, out)
+    if remote:
+        # Replay the submission and rerun the consumer with the worker live.
+        host.succeed(shlex.join([*submit, "released", request]))
+        host.succeed(once("execute-realizations"), timeout=timeout)
+        assert set(selected_closure(executor, dev)) == {dev, dependency}
+        assert executor.succeed("cat /run/headless/started").splitlines() == [dev]
+        (invocation,) = executor.succeed(f"cat {state}/builds").splitlines()
+        assert invocation.split()[-1] == f"{drv}^dev"
+        check_absent(host, drv, dependency, dev, out)
+        check_absent(dest, drv, dependency, dev, out)
+        refuse_foreground_delivery(host, executor, pins, request, ingress, identity, build)
+        executor.shutdown()
+        host.succeed("systemctl stop direct-authority direct-planner")
+        producer.succeed("systemctl stop scheduled-cache")
+    host.succeed(f"systemctl restart {prefix}-ingress")
     host.wait_for_open_port(18081, addr="127.0.0.1", timeout=timeout)
     host.succeed(shlex.join([*submit, "released", request]))
-    host.succeed("systemctl stop direct-ingress")
+    host.succeed(f"systemctl stop {prefix}-ingress")
+    return request, descriptor, ingress, identity, build, out, dependency
+
+
+def direct_build(host, producer, dest, client):
+    request, descriptor, ingress, identity, build, out, dependency = approved_build(host, producer, dest, client, host)
+    drv, dev = build["derivationPath"], build["expectedPath"]
     admission, transcript = builder_join(host, builder, f"{request}-0-0")
     assert admission["descriptor"] == descriptor and admission["operation"] == placement["operation"]
     (result,) = json.loads(json.loads(transcript)["report"])
     assert result["drvPath"] == drv and result["outputs"] == {"dev": dev}
-    assert host.succeed(shlex.join(["sha256sum", drv])).split()[0] == digest
-    assert host.succeed(shlex.join(["cat", dev])).strip() == dependency
-    for path in (drv, dependency):
-        producer.succeed(cache_requests(client, path) + " | grep -F ' 200 '")
-    check_absent(producer, dev, out)
     row = retain_build(host, request, drv, {"dev": dev, "out": out}, dependency, False)
     assert set(row.closure) == {dev, dependency}
     assert all(identity[k] == row.grant[k] for k in ("scope", "history"))
@@ -156,3 +198,64 @@ exec /run/current-system/sw/bin/niks3 "$@"
     root = f"{directory}/received-{json.loads(row.reference)['key']}.root-0"
     assert sole_root(dest, row.output) == root
     return Delivery(row, observe, token, root, confirmed["tag"], recheck)
+
+
+def foreground_queue(host, producer, executor, pins, queue):
+    # The original managed worker remains offline. Only the controller can
+    # open the queue files. The executor gets its pinned authority over RPC.
+    host.fail(f"systemctl is-active --quiet {builder['unit']}")
+    authority = f"{state}/direct-authority.json"
+    managed = json.loads(host.succeed(f"cat {boundary}/worker.json"))
+    configure(host, authority, pins | {"ledger": managed["ledger"]})
+    controller_ip = tools["alternateController"]
+    port = tools["authorityPort"]
+    host.succeed(shlex.join(["systemd-run", "--unit=direct-authority", tools["worker"],
+                             "--serve-named-authority", authority, f"{controller_ip}:{port}"]))
+    executor.wait_for_open_port(port, addr=controller_ip, timeout=timeout)
+    planner = {"host": "127.0.0.1", "port": tools["plannerPort"]}
+    host.succeed(shlex.join(["systemd-run", "--unit=direct-planner", tools["scheduler"],
+                             f"127.0.0.1:{tools['plannerPort']}"]))
+    host.wait_for_open_port(tools["plannerPort"], addr="127.0.0.1", timeout=timeout)
+    executor.succeed(f"install -d -m 0700 {state} && install -d -m 0755 /run/headless && "
+                     "install -m 0666 /dev/null /run/headless/started")
+    public = producer.succeed(f"{nix} key convert-secret-to-public < {key}").strip()
+    trust = configure_trust(executor, "foreground-base", public)
+    config = f"{state}/foreground-worker.json"
+    # This fixture trusts only synchronous foreground success. No managed
+    # execution boundary, retirement proof or provisional root crosses RPC.
+    configure(executor, config, {
+        "nix": tools["buildNix"], "nixStore": nix_store, "launchScopes": managed["launchScopes"],
+        "namedAuthority": pins | {"host": controller_ip, "port": port, "claimant": placement["claimant"],
+                                  "trustDirectSuccess": True},
+    })
+    worker = workers[0] | {"host": tools["executor"]}
+    executor.succeed(shlex.join(["systemd-run", "--unit=direct-worker", f"--setenv=NIX_CONFIG={trust}",
+                                 tools["worker"], config, f"{worker['host']}:{worker['port']}"]))
+    host.wait_for_open_port(builder["port"], addr=tools["executor"], timeout=timeout)
+    return queue | {"realizationWorkers": [worker], "remotePlanner": planner, "reportAuthority": pool["pool"]}
+
+
+def refuse_foreground_delivery(host, executor, pins, request, ingress, identity, build):
+    grant = f"{state}/foreground-grant.json"
+    key = pins | {"request": request, "generation": "0", "operation": placement["operation"], "assignment": "0"}
+    retained = f"{state}/retained"
+    order = f"{state}/foreground-order.json"
+    remote = f"{state}/foreground-worker.json"
+    configure(executor, grant, key)
+    refused(executor, [tools["worker"], "--retain-named", remote, retained, grant],
+            "retention requires a managed named-sqlite worker")
+
+    # Challenge the original managed worker with the exact new winning grant
+    # and the genuine source reference and receipt from the prior delivery.
+    # Reading the shared ledger cannot supply the missing execution claim.
+    configure(host, grant, key)
+    prior = json.loads(host.succeed(f"cat {state}/direct-issue.json"))
+    assert prior["request"] != request and prior["token"] != identity["token"]
+    challenge = f"{state}/foreground-issue.json"
+    configure(host, challenge, prior | identity | key | {"build": build})
+    worker = ["env", host.succeed(f"cat {state}/cache.env").strip(), tools["worker"]]
+    local = f"{boundary}/worker.json"
+    refused(host, [*worker, "--retain-named", local, retained, grant], "missing managed launch claim")
+    refused(host, [*worker, "--issue-direct", local, retained, ingress, challenge,
+                   f"{state}/direct-receipt.json", order], "missing managed launch claim")
+    host.succeed(f"test ! -e {order} && test ! -e {order}.direct")

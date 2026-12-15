@@ -90,6 +90,18 @@ managed worker and retained output can use the separate Lean
 [`NamedDelivery.Direct` API](../../packages/store/delivery/HydraDelivery/NamedDelivery/Direct.lean).
 The foreground example above does not provision this worker or a receiver.
 
+A worker using `namedAuthority` can fetch a signed derivation into its own
+cold store and run the selected build. With `trustDirectSuccess`, a synchronous
+return can settle the grant. The [Niks3 fixture](../../nixos-tests/scheduled-headless.py)
+checks that replay after shutdown still reports success and that borrowing
+another build's receipt cannot issue an order for that grant. Only the separate
+managed case delivers to a receiver.
+
+Remote managed delivery still needs a way to authenticate the winning
+assignment against the executor's joined result and quiescence record,
+hand its provisional root to retention, and verify the original registration
+at issuance without sharing SQLite files.
+
 1. Use the result of `acceptExpectation` from the trusted ingress. The
    `CheckedExpectation` record is publicly constructible. Do not trust
    one supplied by the submitter.

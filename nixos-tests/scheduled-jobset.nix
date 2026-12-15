@@ -167,7 +167,7 @@ let
     systemd.services.${builder.settings.unit}.serviceConfig.EnvironmentFile = "${state}/cache.env";
     networking.firewall.allowedTCPPorts =
       lib.optional paired cachePort
-      ++ lib.optional (competition || twoHosts) authorityPort
+      ++ lib.optional (competition || twoHosts || niks3 != null) authorityPort
       ++ lib.optional competition (authorityPort + 1);
     systemd.services.scheduled-outputs = lib.mkIf (paired && niks3 == null) {
       serviceConfig.ExecStart = "${lib.getExe pkgs.python3} -m http.server --bind 0.0.0.0 --directory ${state}/outputs ${toString cachePort}";
@@ -310,7 +310,27 @@ in
     alternatecontroller = controller;
     alternateproducer = producer;
     inputcache = support.inputCache snapshots;
-    inputreplica = support.inputCache { };
+    # After staging the last input, reuse the replica as a cold foreground
+    # worker. Only this guest can write the test derivation's start counter.
+    inputreplica = {
+      imports = [ (support.inputCache { }) ];
+    }
+    // lib.optionalAttrs (niks3 != null) {
+      virtualisation.memorySize = 1536;
+      system.extraDependencies = [
+        worker
+        logBuilder
+        pkgs.bash
+      ];
+      networking.firewall.allowedTCPPorts = [ builder.settings.port ];
+      nix.distributedBuilds = false;
+      nix.settings = {
+        sandbox = true;
+        extra-sandbox-paths = [ "/headless=/run/headless" ];
+        require-sigs = true;
+        substitute = false;
+      };
+    };
   };
   testScript =
     { nodes, ... }:
@@ -353,11 +373,13 @@ in
       }
       // lib.optionalAttrs paired {
         inherit
+          authorityPort
           gateDirectory
           receiverPort
           siblingPort
           plannerPort
           ;
+        executor = nodes.inputreplica.networking.primaryIPAddress;
         receiver = nodes.receiver.networking.primaryIPAddress;
         alternateReceiver = nodes.alternatereceiver.networking.primaryIPAddress;
         ingress = if niks3 == null then "" else lib.getExe leanPrograms.hydra-build-ingress;
