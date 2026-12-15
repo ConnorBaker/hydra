@@ -95,29 +95,41 @@ nix build --no-link -L --impure --expr 'import ./examples/nixos-ha/routed/test.n
 ```
 
 Set `redundantBrowser = true;` beside `hydra` to exercise both frontends.
+Alternatively, set `headless = true;` to exercise a separate controller.
 The example depends on the fixture's private network and trusted database
-clients. Both variants retain the evaluator, worker, journal and store.
+clients. All variants retain the evaluator, worker, journal and store.
 
 ## Separate reconciliation and execution
 
-The routed test keeps reconciliation inside the gateways on `machine`.
-The independent [headless fixture](../../../nixos-tests/postgres-native-worker-gateway.nix)
-uses a fixed database. A routed headless deployment needs the following
-additional evidence.
+By default both gateways reconcile on `machine`. With `headless = true`,
+the gateways only register and observe work. The seventh guest, `reconciler`,
+runs the first `hydra-web-gateway --reconcile` process. The test uses one
+fixed frontend and a fresh pool for this mode. Its policy pins the external
+PostgreSQL route authority, data cluster and fixed worker profiles. See
+[`RemoteConfig.checkHeadless`](../../../packages/web/gateway/HydraWeb/Jobsets/Remote.lean).
+The controller sees the same service file and private evaluator and worker
+addresses as the gateways. It calls psql directly. The replacement uses
+the execution guest's tracing wrapper to record capacity decisions.
 
-1. Validate the intended route in `RemoteConfig.checkHeadless` in
-   [Remote.lean](../../../packages/web/gateway/HydraWeb/Jobsets/Remote.lean).
-   Start a fresh pool with matching headless policy for every participant.
-   The stored worker policy distinguishes direct and headless modes.
-2. Give the separate controller the same external PostgreSQL authority,
-   service file, named reservation pools and fixed worker profiles.
-   Configure routable evaluator and worker addresses. Keep the journal,
-   source, managed execution boundary and Nix daemon on their execution
-   host. A local SQLite route file cannot coordinate independent machines.
-3. Show both gateways can register and read without a controller while
-   no evaluation or realization starts. Lose the active controller during
-   a charged build. Recover its exact operation from a replacement
-   controller and check settlement and fresh work after writer handoff.
+1. In step 2, observe the pending registration through both gateways before
+   starting the first controller. Check for zero evaluation and launch
+   activity across a polling interval. Start the controller without
+   copying the evaluator source, journal or managed execution directory.
+2. Power off `reconciler` while the build is charged. Check the unchanged
+   execution snapshot and live builder before killing the answering
+   gateway and continuing the writer handoff.
+3. After promotion, replay the first trigger through the reopened gateway.
+   Submit the second jobset in step 6 before starting another controller.
+   Both listeners must observe the second registration. Across another
+   polling interval require only the original settled evaluation and
+   the original live builder with its slot still held.
+4. Start a replacement `--reconcile` process on `machine`. Require the
+   second evaluation to run and its build reservation to be refused until
+   the first attempt joins. Check both terminal outputs, replay and exact
+   settlement after the old database host returns.
+
+This is an orchestrated restart on the surviving execution guest. The test
+does not elect a controller or combine its loss with browser host loss.
 
 Execution host loss, automatic fencing of an unreachable writer, rebuilding
 redundancy and retained delivery to another store remain separate obligations.

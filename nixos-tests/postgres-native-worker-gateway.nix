@@ -17,7 +17,7 @@ assert !redundantBrowser || browserServer != null;
 assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
-assert !headless || !routed;
+assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
 let
@@ -25,7 +25,8 @@ let
   inherit (pkgs) lib;
   postgres = pkgs.postgresql_17;
   # Dynamic preparation and receiving roots use this guest's local store.
-  peerController = headless && !evidenced;
+  routedController = headless && routed;
+  peerController = headless && !evidenced && !routed;
   browser = browserServer != null;
   browserAddress =
     nodes: if redundantBrowser then "192.168.1.200" else nodes.frontend.networking.primaryIPAddress;
@@ -58,7 +59,9 @@ let
           null;
     };
   name =
-    if redundantBrowser then
+    if routedController then
+      "hydra-nixos-ha-routed-headless"
+    else if redundantBrowser then
       "hydra-nixos-ha-routed-frontends"
     else if browser then
       "hydra-nixos-ha-routed-browser"
@@ -244,6 +247,10 @@ in
           20060
           20070
         ]
+        ++ lib.optionals routedController [
+          20060
+          20070
+        ]
         ++ lib.optional (planned && peerController) 20081;
       services.postgresql = lib.mkIf (!routed) (
         provisionDatabase
@@ -274,6 +281,19 @@ in
     peer.virtualisation.memorySize = 1024;
     # Lean reserves a 1 GiB virtual stack for a worker thread at startup.
     peer.boot.kernel.sysctl."vm.overcommit_memory" = 1;
+  }
+  // lib.optionalAttrs routedController {
+    reconciler = {
+      virtualisation = {
+        memorySize = 1024;
+        additionalPaths = [
+          service
+          postgres
+          leanPrograms.hydra-web-gateway
+        ];
+      };
+      boot.kernel.sysctl."vm.overcommit_memory" = 1;
+    };
   }
   // lib.optionalAttrs routed {
     primary = writerNode;
@@ -343,6 +363,7 @@ in
             "HYDRA_FIXTURE_BROWSER=http://${browserAddress nodes}:3003",
             "PYTHONPATH=${pkgs.writeTextDir "RoutedBrowser.py" (builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py)}",
           ''}
+          ${lib.optionalString routedController ''"HYDRA_FIXTURE_ROUTED_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString (planned && evidenced) ''"HYDRA_FIXTURE_HEADLESS_HOST=127.0.0.1",''}
           ${lib.optionalString planned ''
@@ -403,6 +424,26 @@ in
           routes.wait_for_unit("postgresql-setup.service")
           unit = "hydra-external-route-case.service"
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
+          ${lib.optionalString routedController ''
+            # A detached listener can record a trigger before either controller starts.
+            reconciler.wait_for_unit("multi-user.target")
+            machine.wait_until_succeeds("test -f ${state}/start-controller-ready", timeout=timedelta(seconds=100))
+            config = machine.succeed("cat ${state}/remote-controller.json")
+            reconciler.succeed(f"printf %s {shlex.quote(config)} > /run/remote-controller.json")
+            reconciler.succeed("test ! -e ${state}/jobs.nix && test ! -e ${state}/trace-iets")
+            remote_unit = "hydra-routed-controller.service"
+            reconciler.succeed(f"systemd-run --unit={remote_unit} ${lib.getExe leanPrograms.hydra-web-gateway} "
+                               "--reconcile /run/remote-controller.json")
+            try:
+                reconciler.wait_for_unit(remote_unit, timeout=timeout)
+                machine.succeed("touch ${state}/start-controller-done")
+                machine.wait_until_succeeds("test -f ${state}/crash-controller-ready", timeout=timedelta(seconds=90))
+                reconciler.succeed(f"systemctl is-active {remote_unit}")
+            finally:
+                print(reconciler.succeed(f"journalctl --no-pager -u {remote_unit}"))
+            reconciler.crash()
+            machine.succeed("touch ${state}/crash-controller-done")
+          ''}
           def route_sql(statement):
               return sql(statement, "${database}")
 
@@ -485,6 +526,7 @@ in
                                       timeout=timedelta(seconds=40))
           machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")
           ${lib.optionalString browser ''machine.succeed("test -f ${state}/browser-replayed")''}
+          ${lib.optionalString routedController ''machine.succeed("test -f ${state}/replacement-settled")''}
           ${lib.optionalString redundantBrowser ''
             backup.succeed(owns, posted)
           ''}

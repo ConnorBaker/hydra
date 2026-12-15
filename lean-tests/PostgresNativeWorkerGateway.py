@@ -577,11 +577,16 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         from RoutedBrowser import Form
         first_port = 18093
     headless = os.getenv("HYDRA_FIXTURE_HEADLESS_HOST")
+    routed_headless = os.getenv("HYDRA_FIXTURE_ROUTED_HEADLESS_HOST")
+    if routed_headless:
+        assert browser and not headless and promotion
+    execution_host = headless or routed_headless
     scheduler = os.getenv("HYDRA_FIXTURE_SCHEDULER")
     if scheduler:
         assert headless
     if headless:
         assert not promotion
+    if execution_host:
         worker_port, evaluator_port = 20070, 20060
     routed = RoutedPostgres(work, psql, sqlite, service_file, promotion, cut == "external-route-authority") if promotion else None
     detached = DetachedReadGate(work, bash, systemd_run, sqlite) if cut == "before-detached-read" else None
@@ -711,10 +716,16 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         web["remote"]["registry"]["executable"] = capacity.trace_client(work, bash, psql)
     if evaluation_quota:
         web["remote"]["evaluationAdmission"] = {"pool": "gateway-evaluation", "slots": 1}
-    if headless:
+    if execution_host:
         web["remote"]["headlessReconciliation"] = True
-        web["remote"]["evaluator"]["host"] = headless
-        web["remote"]["realizationWorker"]["host"] = headless
+        web["remote"]["evaluator"]["host"] = execution_host
+        web["remote"]["realizationWorker"]["host"] = execution_host
+    if routed_headless:
+        # Keep the route, policy and profiles identical. Only the local tracing
+        # wrapper for capacity observations is absent from the remote guest.
+        remote = json.loads(json.dumps(web))
+        remote["remote"]["registry"]["executable"] = psql
+        json_file(work / "remote-controller.json", remote)
     if scheduler:
         web["remote"]["plannedRealization"] = True
     gateway_config = json_file(work / "gateway.json", web)
@@ -768,7 +779,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         def gateway_at(port, label):
             return start(gateway, gateway_config, port, port, label)
 
-        bind = "0.0.0.0" if headless and not EVIDENCED else "127.0.0.1"
+        bind = "0.0.0.0" if execution_host and not EVIDENCED else "127.0.0.1"
         start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
         if EVIDENCED:
@@ -842,10 +853,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 drop_trigger_reply(disconnected)
             invocation = until(lambda: query("SELECT invocation::text FROM hydra_jobset_run_registry.runs"),
                                "the first HTTP trigger committed without consuming its reply")
-            if headless:
-                # Both gateways serve the registration across a full polling interval.
-                replay = http(second_port, trigger=True)
-                assert replay["replayed"] and str(replay["runId"]) == invocation
+            if execution_host:
+                # Read both listeners before starting the first controller.
+                # The routed browser retains the first successful retry.
+                if not routed_headless:
+                    replay = http(second_port, trigger=True)
+                    assert replay["replayed"] and str(replay["runId"]) == invocation
                 for port in (first_port, second_port):
                     latest = http(port)["jobset"]["latest"]
                     assert str(latest["id"]) == invocation and latest["status"] not in ("failed", "succeeded")
@@ -853,9 +866,12 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 assert not query(evaluation_query) and not query(claim_query)
                 assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.slot_grants") == "0"
                 assert not log_entries(producer_log) and not log_entries(dispatch_log)
-                local = controller("controller-first")
-                if scheduler:
-                    local, prepared = interrupt_issuance(work, query, controller, local)
+                if routed_headless:
+                    routed.host_cut("start-controller")
+                else:
+                    local = controller("controller-first")
+                    if scheduler:
+                        local, prepared = interrupt_issuance(work, query, controller, local)
             if detached:
                 executor_pid, executor_unit = detached.observe_process()
                 original_claim = query(claim_query)
@@ -886,7 +902,11 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             if headless or compete:
                 original = query(winner)
                 assert original and len(original.splitlines()) == 1
-            if headless:
+            if routed_headless:
+                routed.host_cut("crash-controller")
+                assert execution_snapshot(query) == held
+                assert locate_build(occurrence) == (pid, marker)
+            elif headless:
                 assert local.poll() is None
                 local.kill()
                 local.wait(timeout=5)
@@ -954,6 +974,20 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                 next_run = int(receipt["runId"])
                 assert receipt["durable"] and not receipt["replayed"]
             assert next_run != int(invocation)
+            if routed_headless:
+                # Both gateways can serve the second receipt, but the first
+                # controller host is gone and its replacement has not started.
+                for port in (first_port, second_port):
+                    latest = http(port, route=other_route)["jobset"]["latest"]
+                    assert latest["id"] == next_run and latest["status"] not in ("failed", "succeeded")
+                    time.sleep(1.5)
+                assert query(evaluation_query) == f"{invocation}:false"
+                assert query(claim_query) == original_claim and query(winner) == original
+                assert query(f"SELECT count(*) FROM {LAUNCH_SCHEMA}.recoverable_requests") == "1"
+                assert query(f"SELECT held::text FROM {LAUNCH_SCHEMA}.slot_grants") == "true"
+                assert locate_build(occurrence) == (pid, marker)
+                assert log_entries(producer_log) == ["launched"] and len(log_entries(dispatch_log)) == 1
+                replacement = controller("controller-after-promotion")
             request = capacity.wait_for_refusal(work, query, LAUNCH_SCHEMA, next_run, until)
             assert query(winner) == original
             assert locate_build() == (pid, marker) and len(log_entries(dispatch_log)) == 1
@@ -981,7 +1015,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         altered = json.loads(json.dumps(web))
         altered["remote"]["realizationWorker"]["name"] = "different-worker"
         expect_mode_conflict("changed-worker", altered, "native-worker")
-        if headless:
+        if execution_host:
             incompatible = json.loads(json.dumps(web))
             del incompatible["remote"]["plannedRealization" if scheduler else "headlessReconciliation"]
             expect_mode_conflict("changed-reconciliation", incompatible, "native-worker")
@@ -1229,6 +1263,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
                     assert execution_snapshot(query) == completed, "writer restart changed the successor settlement"
                 else:
                     assert capacity.paired_executions(query, LAUNCH_SCHEMA, held) == completed
+                    if routed_headless:
+                        assert replacement.poll() is None
+                        (work / "replacement-settled").touch()
         if detached:
             assert query(claim_query) == original_claim, "settlement changed the original claim"
 
