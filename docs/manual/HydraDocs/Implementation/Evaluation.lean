@@ -973,6 +973,16 @@ Open a protected handle with the configured SQLite executable, database and jour
 This supplies the retry’s owner premise when the service selects this callback and the prior winner has the observed source. Either a producer or a prelaunch refusal can match. Tie the opening and ordered calls to the deployment, match the journal ID to the retry route and establish continuity of the winning history separately. A missing attempt, failed lookup, fresh handoff and subsequent writes remain outside this result.
 :::
 
+:::theorem "detached-owner-begin" (parent := "evaluation-admission-implementation") (uses := "detached-managed-evaluator-capture, detached-managed-replay") (lean := "Hydra.Evaluator.ManagedIets.Detached.Authority.Supplied, Hydra.Evaluator.ManagedIets.Detached.Permits, Hydra.Evaluator.ManagedIets.Detached.Stopped, Hydra.Evaluator.ManagedIets.Detached.Authority.admission, Hydra.Evaluator.ManagedIets.Detached.Authority.sealed")
+Two lookups can miss before either capture begins. Suppose the detached owner reads a handoff decoding to the protected request and returns a capture result. It consumes the file, opens that database under the supplied journal ID and calls begin on the recorded attempt with the profile, executable and operation bound into the source.
+
+Replay returns an existing capture. Conflict and begin error return the corresponding failure. In each case the final IO state agrees with handling the begin, attempting acknowledgement on a decision and cleaning up the observer. A sealed result requires a fresh begin even when the acknowledgement fails. A seal can record a failure before launch.
+
+In `ManagedEvalJobs` a manager wrapper blocks the acknowledgement file and holds the winning command. The caller times out and the retry finds the open attempt. Redelivering the handoff returns an existing capture and changing the token gives a conflict. Before the wrapper releases the command, the open attempt has no reports or terminal marker. One report and exit 23 then reach the journal.
+:::
+
+Pair the file with the actual submission and protect the receipt publisher. A writer of matching acknowledgement text could claim creation without opening the journal. A copy made before begin could accept the same handoff again under the same ID. Establish a single continuing history, process confinement and charge ownership separately.
+
 :::theorem "managed-command-exit-receipt" (parent := "evaluation-admission-implementation") (uses := "managed-provider-arguments, managed-local-evaluator-join") (lean := "Hydra.Evaluator.ManagedIets.ExitClaim, Hydra.Evaluator.ManagedIets.ExitClaim.Supplied, Hydra.Evaluator.ManagedIets.ExitClaim.Issued, Hydra.Evaluator.ManagedIets.ExitClaim.issued, Hydra.Evaluator.ManagedIets.ExitClaim.observe, Hydra.Evaluator.ManagedIets.ExitClaim.Recorded, Hydra.Evaluator.ManagedIets.ExitClaim.recorded, Hydra.Evaluator.ManagedIets.ExitClaim.Recorded.unique, Hydra.Evaluator.ManagedIets.ExitClaim.attributed")
 * Given a handoff that decodes to the claimed command, successful helper execution consumes it, spawns the selected executable with the ordered arguments, forwards lines, waits for that child and writes a new exit receipt with its status and count.
 * A successful supervisor check identifies the exact compact receipt read. Assume the protected read delivers that helper's bytes and the JSON codec preserves that record. The two claims then agree on invocation, attempt, source bytes, provider, executable, options, input, directory and command nonce. The checked count and status agree with the helper.
@@ -980,7 +990,7 @@ This supplies the retry’s owner premise when the service selects this callback
 * Trust the helper, stream integrity, nonce freshness and directory protection. Connecting this command to a reservation and establishing whole-unit drain, including all charged descendants, remain separate obligations.
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "detached-managed-evaluator-capture, worker-replacement-settlement") (tags := "open-obligation")
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "detached-owner-begin, worker-replacement-settlement") (tags := "open-obligation")
 *Open obligation.* Bind reservations to exact producer attempt, permission and process boundary through failure and replacement. Fence delayed Start after retirement. Preserve unused retirement or whole-boundary completion evidence. A successor may release only the original reservation against that evidence. Overlap needs spare capacity and both charges.
 :::
 

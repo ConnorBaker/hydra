@@ -9,6 +9,10 @@ name = "hydra-lib-evaluation"
 path = "../../runtime"
 
 [[require]]
+name = "hydra-lib-evaluation-api"
+path = "../../api"
+
+[[require]]
 name = "hydra-lib-evaluation-sqlite"
 path = "../sqlite"
 

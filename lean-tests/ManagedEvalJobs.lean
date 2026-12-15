@@ -47,6 +47,76 @@ private def awaitCapture (root : System.FilePath) : IO Unit := do
   expect ((← IO.FS.readFile (root / "status")) == "0\n") (← IO.FS.readFile (root / "log"))
   IO.FS.removeFile (root / "finished")
 
+-- Keep the winning owner between begin and command execution. The caller
+-- loses its acknowledgement because the staging file already exists.
+private def duplicateManager := r#"
+set -eu
+dir=${0%/*}
+while [[ $1 != -- ]]; do shift; done
+shift
+if [[ $2 == --capture-managed-iets ]]; then
+  "$tools/cp" "$3" "$dir/saved"
+  : > "${3%.capture.json}.begin.pending"
+  ( "$@" && echo 0 > "$dir/status" || echo 1 > "$dir/status"; : > "$dir/finished" ) > "$dir/log" 2>&1 &
+else
+  echo command >> "$dir/commands"
+  for ((i=0; i<600; i++)); do
+    if [[ -f $dir/release ]]; then exec "$@"; fi
+    "$tools/sleep" .05
+  done
+  exit 1
+fi
+"#
+
+private def checkDuplicate (root : System.FilePath) (worker sqlite manager job : String) : IO Unit := do
+  let owner : ManagedIets.Detached.Authority := ⟨⟨root, manager, worker⟩, sqlite, root / "duplicate.sqlite"⟩
+  owner.validate
+  let id ← JournalAuthority.SQLite.provision sqlite owner.database
+  let start := owner.start none (some id)
+  let attempt : Attempt := ⟨71, 5⟩
+  let profile : Profiles.Profile := ⟨"jobs", "input", #[], ← IetsDurableEvaluator.bindingDescriptor true none⟩
+  let token : ByteArray := ⟨Array.replicate 32 1⟩
+  let source := Profiles.journalBinding (profile.binding job) (some token)
+  try
+    let .error cause ← (start attempt profile job token).toBaseIO
+      | throw (IO.userError "owner acknowledged a blocked begin receipt")
+    expect (cause.toString.contains "begin remains unconfirmed") cause.toString
+    let deadline := (← IO.monoMsNow) + 10000
+    while !(← (root / "commands").pathExists) do
+      if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "missing first command")
+      IO.sleep 20
+    let .replayed ← start attempt profile job token | throw (IO.userError "lost protected begin")
+    let saved ← IO.FS.readFile (root / "saved")
+    let request ← IO.ofExcept (Json.parse saved)
+    let nonce ← IO.ofExcept (request.getObjValAs? String "nonce")
+    let handoff := root / s!"{nonce}.capture.json"
+    let ack := root / s!"{nonce}.begin.json"
+    let rival := (request.setObjVal! "operation" (toJson (Array.replicate 32 2))).compress
+    expect (← (root / s!"{nonce}.begin.pending").pathExists) "missing acknowledgement blocker"
+    for (wire, same) in [(saved, true), (rival, false)] do
+      IO.FS.writeFile handoff wire
+      let (seen, result) ← ManagedIets.Detached.execute handoff.toString
+      expect (seen == attempt && !(← handoff.pathExists) && !(← ack.pathExists)) "unexpected detached receipt"
+      match same, result with
+      | true, .ok .existing | false, .error .beginConflict => pure ()
+      | _, _ => throw (IO.userError "duplicate owner changed begin decision")
+    let reader := (← SQLiteJournal.openProtected sqlite owner.database id).store.reader
+    let .page page ← reader.readPage attempt 0 1 | throw (IO.userError "missing open begin")
+    expect (page.source == source && page.reports.isEmpty && page.terminal.isNone)
+      "duplicate owner changed the open journal"
+  finally
+    IO.FS.writeFile (root / "release") ""
+  awaitCapture root
+  expect ((← IO.FS.readFile (root / "log")).contains "unable to acknowledge managed capture")
+    "winner did not attempt acknowledgement"
+  let reader := (← SQLiteJournal.openProtected sqlite owner.database id).store.reader
+  let .page final ← reader.readPage attempt 0 2 | throw (IO.userError "lost winner")
+  let some marker := final.terminal | throw (IO.userError "winner did not seal")
+  let observed ← IO.ofExcept (IetsJournal.decodeObservedTerminal attempt source marker.outcome)
+  let .commandFailed 23 _ := observed.outcome | throw (IO.userError "wrong command outcome")
+  expect (final.source == source && final.reports.size == 1 && marker.reportCount == 1 &&
+    (← IO.FS.readFile (root / "commands")) == "command\n") "expected one winning command"
+
 -- The worker runs normally. An untrusted wrapper can change the receipt
 -- before the collector reads it, or replace a line while preserving count.
 private def wrapper := r#"
@@ -204,7 +274,9 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
   let prelude := s!"tools='{tools}'\n"
   checkMarker root worker sqlite (← script "metered" (prelude ++ meteredManager))
     (← script "waitForSample" (prelude ++ meteredJob)) (← script "show" showUnit)
-  checkReceipts root worker sqlite (← script "wrapper" wrapper) (← script "oneJob" oneJob)
+  let job ← script "oneJob" oneJob
+  checkReceipts root worker sqlite (← script "wrapper" wrapper) job
+  checkDuplicate root worker sqlite (← script "duplicate" (prelude ++ duplicateManager)) job
   let systemd ← script "manager" manager
   let exe ← script "provider" (s!"nix='{nix}'\n" ++ producer)
   let publication : DerivationPublication.Config := {
