@@ -1,3 +1,5 @@
+import HydraWorkerServer.Grpc
+import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraCompletionSQLite.ResourceReserved
@@ -88,7 +90,94 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   discard <| SQLiteHistory.query sqlite db "DROP TABLE hydra_resource_worker_observations;"
   refused "missing observation table" (get missed)
 
+-- A fresh worker can recover the result of the exact retired winner.
+-- The fixture writes protected terminal reports. No Nix tool may execute.
+private def managed (sqlite directory : System.FilePath) : IO Unit := do
+  let db := directory / "managed.sqlite"
+  let pool := (← ResourceReservedSQLite.openStore sqlite db "managed" #[⟨"cpu", 2⟩]).authority
+  let some lineage := pool.lineage | throw (IO.userError "missing lineage")
+  ReservationScope.openNamedSQLite sqlite db
+  let scope ← ReservationScope.readNamedSQLite sqlite db
+  let journal ← Recovery.openNamedSQLite sqlite db (some lineage)
+  let some claims := journal.managed | throw (IO.userError "missing managed launch authority")
+  let boundary ← ExecutionBoundary.Boundary.openNew (directory / "managed")
+  boundary.pinLedger pool.lineage
+  let key : Key := ⟨1, 0⟩
+  pool.reserve key
+  let inner ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"builder", evidence.derivationPath, "out", some evidence.outputPath, some "/nix/store",
+      some "local", some "local"⟩)
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
+  let report := Lean.Json.mkObj [
+    ("protectedOutput", .bool true),
+    ("work", .mkObj [("originStore", .str "local"), ("targetStore", .str "local"),
+      ("storeDir", .str "/nix/store"), ("derivationPath", .str evidence.derivationPath),
+      ("output", .str "out"), ("expectedPath", .str evidence.outputPath)]),
+    ("derivation", .str r#"{"version":4,"derivations":{"demo.drv":{"version":4,"system":"fixture","outputs":{"out":{"path":"output"}},"inputs":{"drvs":{},"srcs":[]}}}}"#),
+    ("report", .str r#"[{"drvPath":"/nix/store/demo.drv","outputs":{"out":"/nix/store/output"}}]"#)]
+  let issue (op : UInt64) expected : IO Control.DispatchHandle := do
+    let .grant (.recorded (.granted _)) ← pool.grant key op ⟨19, expected, descriptor⟩
+      | throw (IO.userError "missing grant")
+    let some dispatch ← pool.dispatch key | throw (IO.userError "missing dispatch")
+    let binding : ExecutionBoundary.Binding := ⟨key, dispatch⟩
+    let .acquired ← claims.claim key dispatch (boundary.identity binding)
+      | throw (IO.userError "claim refused")
+    let some () ← boundary.runRetaining binding (pure ((), some report.compress))
+      | throw (IO.userError "missing terminal report")
+    return ⟨key, dispatch⟩
+  let quiet (h : Control.DispatchHandle) := do
+    let .claimed ← journal.retire key h.dispatch | throw (IO.userError "missing retirement")
+    let some proof ← boundary.retire ⟨key, h.dispatch⟩ | throw (IO.userError "not joined")
+    unless ← claims.recordQuiet key h.dispatch proof do throw (IO.userError "missing evidence")
+  let old ← issue 7 none
+  let won ← issue 8 (some old.dispatch.assignment)
+  quiet old
+  unless ← pool.release key old.dispatch.assignment do throw (IO.userError "old hold")
+  let .committed ← pool.resolve key 19 won.dispatch.assignment .succeeded
+    | throw (IO.userError "missing success")
+  let unused := directory / "must-not-execute"
+  let client : Hydra.Store.Nix.Client := ⟨unused, "local"⟩
+  let reopen := do
+    let adapter ← NixExecutionBoundary.openExecution
+      ⟨directory / "managed", unused, unused, unused, .sqliteNamed sqlite db⟩
+      (fun encoded => do
+        unless encoded == descriptor do throw (IO.userError "wrong descriptor")
+        return ⟨client, client, "/nix/store",
+          ⟨evidence.derivationPath, #[("out", some evidence.outputPath)]⟩, "out"⟩) true
+    ExecutionAuthority.openManagedWorker pool journal adapter
+  let winner := ResourceReservedSQLite.successfulDispatch sqlite db lineage
+  let miss := fun worker pin h => do
+    let .observation none ← Grpc.managedControl worker winner pin ⟨h, .observe⟩
+      | throw (IO.userError "unexpected historical result")
+  let hit := fun worker => do
+    let .observation (some ⟨.quiescent, some (.ok ev)⟩) ←
+      Grpc.managedControl worker winner scope ⟨won, .observe⟩
+      | throw (IO.userError "lost retired result")
+    unless ev = evidence do throw (IO.userError "changed result")
+    unless (← worker.observe won).isNone do throw (IO.userError "installed live binding")
+    let .unknown ← worker.settle won | throw (IO.userError "observer authorized settlement")
+  let worker ← reopen
+  miss worker scope won
+  quiet won
+  hit worker
+  unless ← pool.release key won.dispatch.assignment do throw (IO.userError "reader took hold")
+  let replacement ← reopen
+  hit replacement
+  miss replacement scope old
+  miss replacement scope { won with dispatch.operation := 7 }
+  miss replacement scope { won with dispatch.descriptor := "other" }
+  let other := (if scope.startsWith "a" then "b" else "a") ++ (scope.drop 1).toString
+  miss replacement other won
+  miss replacement "" won
+  let .bound ← replacement.bind won | throw (IO.userError "could not recover live binding")
+  let noLookup := fun _ _ => throw (IO.userError "live hit consulted historical winner")
+  let .observation (some ⟨.quiescent, some (.ok ev)⟩) ←
+    Grpc.managedControl replacement noLookup scope ⟨won, .observe⟩
+    | throw (IO.userError "lost live hit")
+  unless ev = evidence do throw (IO.userError "changed live hit")
+
 def main (args : List String) : IO Unit := do
   let [sqlite, directory] := args | throw (IO.userError "expected SQLITE DIRECTORY")
   exercise sqlite (System.FilePath.mk directory / "history.sqlite")
+  managed sqlite directory
   IO.println "Named observation history preserved exact successes and refused conflicting writes."

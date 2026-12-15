@@ -270,8 +270,8 @@ structure RouteAuthority where
 
 /-- Register worker control with the ledger identity pinned by this worker.
 Only a decoded, permitted request can reach the command handler. -/
-def registerControl (server : _root_.Grpc.Server) (pinned : Option String)
-    (handle : Request → IO Reply)
+def registerScopedControl (server : _root_.Grpc.Server) (pinned : Option String)
+    (handle : String → Request → IO Reply)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority) : _root_.Grpc.Server :=
   Hydra.Transport.Grpc.registerUnary server serviceName methodName fun bytes => do
     let .ok (request, scope) := decodeRequest bytes
@@ -288,12 +288,18 @@ def registerControl (server : _root_.Grpc.Server) (pinned : Option String)
         { code := .failedPrecondition, message := "worker reservation scope or claimant did not match" })
     unless launchAllowed request.handle.dispatch.descriptor do
       return (ByteArray.empty, { code := .notFound, message := "worker profile or expected selection did not match" })
-    match ← (handle request).toBaseIO with
+    match ← (handle scope request).toBaseIO with
     | .error _ => return (ByteArray.empty, .unavailable "worker command could not be confirmed")
     | .ok reply =>
       match encodeReply request reply scope with
       | .ok bytes => return (bytes, .ok)
       | .error _ => return (ByteArray.empty, .unavailable "worker reply could not be encoded")
+
+/-- Use the same route checks when the command handler needs no scope argument. -/
+def registerControl (server : _root_.Grpc.Server) (pinned : Option String)
+    (handle : Request → IO Reply)
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority) : _root_.Grpc.Server :=
+  registerScopedControl server pinned (fun _ => handle) launchAllowed authority
 
 private def hasSuccessfulTrailers (result : _root_.Grpc.CallResult) : Bool :=
   let name := _root_.Grpc.Metadata.ascii "grpc-status"

@@ -294,6 +294,26 @@ public def observe (worker : Worker OperationId Claimant Descriptor Output Decis
     return some { observed with reply := some (.ok output) }
   return some observed
 
+/-- Recover the observation of a retired managed winner in a private,
+one-read attachment. The same journal and boundary as the serving worker
+supply the quiescence and checked result. A retired claim alone says
+nothing about quiescence, and quiescence does not establish release.
+The caller supplies a successful dispatch reader for this ledger and scope. -/
+public def observeRetired (worker : Worker OperationId Claimant Descriptor Output Decision)
+    (winner : Key → IO (Option (Dispatch OperationId Claimant Descriptor)))
+    (handle : Handle OperationId Claimant Descriptor) : IO (Option (Observation Output)) := do
+  let some (journal, boundary) := worker.managed | return none
+  let some launches := worker.launches | return none
+  worker.verify
+  unless (← winner handle.key) = some handle.dispatch do return none
+  unless (← launches.read handle.key handle.dispatch) = .retiredClaimed do return none
+  let some claim ← managedPermission journal boundary handle | return none
+  unless claim.quiescence.isSome do return none
+  let entries ← Std.Mutex.new #[⟨handle, .quiescent, none⟩]
+  let attached := { worker with entries }
+  let some value ← attached.observe handle | return none
+  return if value.reply.any (·.isOk) then some value else none
+
 /-- Recover the live worker's unsettled bindings without remembered handles.
 The inventory includes bindings whose logical request has already completed. -/
 public def inventory (worker : Worker OperationId Claimant Descriptor Output Decision) :

@@ -83,7 +83,8 @@ theorem invoked (nonempty : scope.isEmpty = false)
       encodeReply q reply scope = .ok body := by
   rw [installed] at ran
   unfold Refusal.RoundTrip at codec
-  simp only [Refusal.serve, Agent.Grpc.registerControl, Refusal.serve_register, codec] at ran
+  simp only [Refusal.serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl,
+    Refusal.serve_register, codec] at ran
   cases read : l.route.read s with
   | error =>
     simp only [Refusal.caught_bind, read] at ran

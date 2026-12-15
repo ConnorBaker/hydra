@@ -102,7 +102,8 @@ theorem served {body : ByteArray} {status : Status}
     Declined guard pinned allowed route q scope body status s t := by
   unfold Declined
   unfold RoundTrip at codec
-  simp only [serve, Agent.Grpc.registerControl, serve_register, codec] at run ⊢
+  simp only [serve, Agent.Grpc.registerControl, Agent.Grpc.registerScopedControl,
+    serve_register, codec] at run ⊢
   cases route
   case' none =>
     simp only [pure_step] at run ⊢

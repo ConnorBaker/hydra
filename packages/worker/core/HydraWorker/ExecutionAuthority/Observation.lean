@@ -126,4 +126,82 @@ public theorem observe_cache {value : Observation Output}
     exact present
   · exact Prod.ext owner (same.trans phase)
 
+/-- Source of a recovered result, including the exact winning dispatch
+and the two protected reads made before opening a private attachment.
+The authority supplies one retained history for these separate reads. -/
+public def RetiredRead (worker : Worker UInt64 UInt64 String Output Decision)
+    (winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch UInt64 UInt64 String)))
+    (handle : DispatchHandle) (value : Observation Output) (s t : Token) : Prop :=
+  ∃ journal boundary launches a b c d claim entries u,
+    worker.managed = some (journal, boundary) ∧ worker.launches = some launches ∧
+    worker.verify s = .ok () a ∧ winner handle.key a = .ok (some handle.dispatch) b ∧
+    launches.read handle.key handle.dispatch b = .ok .retiredClaimed c ∧
+    journal.read handle.key handle.dispatch c = .ok (some claim) d ∧
+    claim.identity = boundary.identity handle ∧
+    claim.quiescence.isSome ∧
+    (Std.Mutex.new #[⟨handle, Phase.quiescent, none⟩] : IO _) d = .ok entries u ∧
+    ({ worker with entries } : Worker UInt64 UInt64 String Output Decision).observe handle u =
+      .ok (some value) t
+
+/-- An unavailable winner, launch record, or quiescence receipt cannot
+supply historical evidence. No release or current path check is implied. -/
+public theorem observeRetired_source
+    {winner : Hydra.Completion.Key → IO (Option (Hydra.Completion.GrantRecovery.Dispatch UInt64 UInt64 String))}
+    {value : Observation Output} (h : worker.observeRetired winner handle s = .ok (some value) t) :
+    worker.RetiredRead winner handle value s t ∧ ∃ output, value.reply = some (.ok output) := by
+  unfold observeRetired at h
+  cases managed : worker.managed with
+  | none => rw [managed] at h; cases h
+  | some pair =>
+    obtain ⟨journal, boundary⟩ := pair
+    rw [managed] at h
+    cases launch : worker.launches with
+    | none => rw [launch] at h; cases h
+    | some launches =>
+      rw [launch] at h
+      obtain ⟨_, a, verify, h⟩ := EST.bind_ok.mp h
+      obtain ⟨win, b, chosen, h⟩ := EST.bind_ok.mp h
+      split at h
+      case isFalse => cases h
+      rename_i same
+      subst win
+      obtain ⟨perm, c, retired, h⟩ := EST.bind_ok.mp h
+      split at h
+      case isFalse => cases h
+      rename_i eq
+      subst perm
+      obtain ⟨seen, d, found, h⟩ := EST.bind_ok.mp h
+      cases seen with
+      | none => cases h
+      | some claim =>
+        unfold managedPermission at found
+        obtain ⟨read, u, actual, checked⟩ := EST.bind_ok.mp found
+        change EST.Out.ok (read.filter _) u = EST.Out.ok (some claim) d at checked
+        obtain ⟨ok, rfl⟩ := EST.Out.ok.inj checked
+        obtain ⟨rfl, identity⟩ := Option.filter_eq_some_iff.mp ok
+        simp only at h
+        split at h
+        case isFalse => cases h
+        rename_i quiet
+        obtain ⟨entries, u, created, h⟩ := EST.bind_ok.mp h
+        obtain ⟨seen, v, result, h⟩ := EST.bind_ok.mp h
+        cases seen with
+        | none => cases h
+        | some row =>
+          simp only at h
+          split at h
+          case isFalse => cases h
+          rename_i success
+          cases h
+          refine ⟨⟨journal, boundary, launches, a, b, c, _, claim, entries, u, managed, launch,
+            verify, chosen, retired, actual, of_decide_eq_true identity, quiet, created, ?_⟩, ?_⟩
+          · simp only [managed, launch]
+            exact result
+          · cases val : value.reply with
+            | none => simp [val] at success
+            | some x =>
+              rw [val] at success
+              cases x with
+              | error => cases success
+              | ok output => exact ⟨output, rfl⟩
 end Hydra.Agent.ExecutionAuthority.Worker

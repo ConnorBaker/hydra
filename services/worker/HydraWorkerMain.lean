@@ -788,7 +788,13 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
         | throw (IO.userError "terminalJoinedFailure requires an exact named claimant")
       pure (worker.withTerminalJoinedFailure claimant)
     else pure worker
-    let server := Agent.Grpc.register base worker accepts authority
+    let server ← match config.managedNix, launches, authority with
+      | some _, some (_, .sqliteNamed sqlite database), some route => do
+        let some lineage := ledger.lineage | throw (IO.userError "missing named worker lineage")
+        let winner := ResourceReservedSQLite.successfulDispatch sqlite database lineage
+        pure <| Agent.Grpc.registerScopedControl base worker.ledgerIdentity
+          (Agent.Grpc.managedControl worker winner) accepts (some route)
+      | _, _, _ => pure <| Agent.Grpc.register base worker accepts authority
     let server := withCheck server worker.ledgerIdentity authority
     serveWorker host port config.managedNix.isSome worker (withActivities server cache worker accepts authority)
 

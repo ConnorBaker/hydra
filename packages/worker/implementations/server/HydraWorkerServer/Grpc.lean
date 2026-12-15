@@ -95,6 +95,54 @@ def ordinaryControl (worker : NixWorker) : Request → IO Reply :=
     completionReply (← worker.complete handle fun result => pure <|
       if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none)
 
+/-- On a clean miss only, consult the managed history of this successful
+dispatch. The worker's private attachment is independent of its live cache.
+A checked output is historical evidence, with no claim of current usability. -/
+def managedControl (worker : NixWorker)
+    (winner : String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)))
+    (scope : String) (request : Request) : IO Reply := do
+  let reply ← ordinaryControl worker request
+  let .observe := request.command | return reply
+  let .observation none := reply | return reply
+  if scope.isEmpty then return reply
+  let some observed ← worker.observeRetired (winner scope) request.handle | return reply
+  let some (.ok bundle) := observed.reply | return reply
+  let some evidence := NativeResult.evidenceOf bundle | return reply
+  return .observation (some ⟨observed.phase, some (.ok evidence)⟩)
+
+/-- A positive Observe after an ordinary miss projects a single checked
+bundle from the retired read on the same dispatch and submitted scope. -/
+theorem managed_after_miss {worker : NixWorker} {handle : DispatchHandle} {scope : String}
+    {winner : String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))}
+    {snap : Snapshot} {s u t : ST.Internal.Void IO.RealWorld}
+    (miss : ordinaryControl worker ⟨handle, .observe⟩ s = .ok (.observation none) u)
+    (hit : managedControl worker winner scope ⟨handle, .observe⟩ s =
+      .ok (.observation (some snap)) t) :
+    ∃ value bundle ev, worker.observeRetired (winner scope) handle u = .ok (some value) t ∧
+      value.reply = some (.ok bundle) ∧ NativeResult.evidenceOf bundle = some ev ∧
+      snap = ⟨value.phase, some (.ok ev)⟩ := by
+  unfold managedControl at hit
+  erw [EST.bind_of_ok _ miss] at hit
+  simp only at hit
+  split at hit
+  case isTrue => cases hit
+  obtain ⟨seen, v, observed, hit⟩ := EST.bind_ok.mp hit
+  cases seen with
+  | none => cases hit
+  | some value =>
+    cases reply : value.reply with
+    | none => simp [reply] at hit; cases hit
+    | some result =>
+      cases result with
+      | error => simp [reply] at hit; cases hit
+      | ok bundle =>
+        cases ev : NativeResult.evidenceOf bundle with
+        | none => simp [reply, ev] at hit; cases hit
+        | some evidence =>
+          simp [reply, ev] at hit
+          cases hit
+          exact ⟨value, bundle, evidence, observed, reply, ev, rfl⟩
+
 /-- A successful proposal through the ordinary callback forwards the exact
 receipt, including a stale or conflicting answer. -/
 theorem ordinary_decided {worker : NixWorker} {h : DispatchHandle} {echo : Evidence}
