@@ -340,6 +340,37 @@ private def checkAttribution (curl : System.FilePath) (url root : String)
   finally
     IO.FS.writeFile path raw
 
+-- Keep both indirect roots registered for the same bytes, but retire only
+-- the second grant. A late root cannot override its release tombstone.
+private def checkRetirement (tools : Tools) (config : Publication.Config)
+    (destination : Publication.Destination) (pool : EvidencedPool) (curl : System.FilePath)
+    (url root : String) (firstLink secondLink : System.FilePath) : IO Unit := do
+  let register (link : System.FilePath) := IO.Process.run {
+    cmd := tools.nixStore.toString
+    args := #["--store", config.store, "--realise", "--add-root", link.toString,
+      "--indirect", "--", root] }
+  discard <| register firstLink
+  checkHttp curl url jobset (some #[root, root])
+  let .terminal (.succeeded ref) ← pool.read second
+    | throw (IO.userError "the second decision lost its reference")
+  let handle ← IO.ofExcept (Retention.Handle.decodeReference ref)
+  let (registry, authority) ← Retention.openLocal tools.nix ⟨tools.nixStore, config.store⟩
+    config.rootDirectory config.destination tools.storeDir
+  require (← authority.release handle) "the second binding was missing at release"
+  -- Simulate a stale GC link in this private registry after release.
+  IO.FS.removeDir secondLink
+  discard <| register secondLink
+  let roots ← IO.Process.run {
+    cmd := tools.nixStore.toString
+    args := #["--store", config.store, "--query", "--roots", "--", root] }
+  for link in #[firstLink, secondLink] do
+    require ((roots.splitOn "\n").contains s!"{link} -> {root}")
+      "the late-root control requires both registered links to the same artifact"
+  let .released ← registry.observe handle "retired"
+    | throw (IO.userError "a late root revived a retired binding")
+  checkSurvivor destination pool key root
+  checkHttp curl url jobset none
+
 private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
   let expected := Publication.describe tools.store 0 (admissionFor (← IO.FS.readFile (directory / "root-path")))
@@ -380,6 +411,8 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
     | throw (IO.userError "the combined read confused historical success and current retention")
   require (!current.retained && current.destination == "publication")
     "the missing indirect GC root changed the destination or exposed a retained path"
+  withHttp tools config sqlite directory jobset fun url =>
+    checkRetirement tools config destination pool curl url root firstLink secondLink
   IO.println "Reserved web publication recovers its grant and exposes paths only for a jointly retained selection."
 
 def main : List String → IO Unit

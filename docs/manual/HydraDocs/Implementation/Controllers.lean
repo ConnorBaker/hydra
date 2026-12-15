@@ -108,6 +108,7 @@ import HydraWeb.Jobsets.Verdict
 import HydraWebLaws.Jobsets.PublicationReads
 import HydraWebLaws.Jobsets.PublicationReads.Capture
 import HydraWebLaws.Jobsets.PublicationReads.Run
+import HydraWebLaws.Jobsets.PublicationReads.Selected
 import HydraWebLaws.Jobsets.PublicationReads.Substitution
 import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLaws.Jobsets.Refusal
@@ -831,6 +832,14 @@ The gateway must still obtain and authenticate the report, bundle and captures. 
 The reserved SQLite gateway reads the original selection and its request keys from protected history. For each key it checks the winning dispatch and its retention reference. The receiving registry compares the retained closures in one joint capture. The display preserves the order and historical status of every row. It exposes current paths only when the entire selection passes.
 
 The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. The {bpref "joint-capture-projections"}[projection theorem] supplies per-job certificates from a common capture under explicit origin and coverage premises.
+:::
+
+:::theorem "reserved-display-capture" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.Publication.Destination.selected_capture")
+Suppose the configured reserved destination opened successfully and its selected read returned even one output path. The displayed selections are a permutation of the supplied inventory. One receiving capture at the configured store supplies the path and retained publication at every position, including distinct rows with the same path. The proof recovers the registry call, verification input and final recursive query.
+
+If that query gives the registrations and direct references at one receiving observation and its policy accepts the verified paths, every displayed root resolves to its exact artifact and all are usable together. A separately checked joint delivery of this same receipt from a coherent origin then gives transfer of those roots. The caller still has to authenticate the inventory, winning grants and their bindings, relate the read to the HTTP reply and justify continuing protection after the lock is released.
+
+The reserved HTTP fixture retires one of two grants for the same artifact. It registers a late indirect root for the retired grant and confirms that Nix lists both links. Both historical successes remain visible, but the release marker still prevents disclosure of either output path.
 :::
 
 :::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Web.Jobsets.Publication.Origin.supports, Hydra.Web.Jobsets.Publication.compatiblePaths, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
