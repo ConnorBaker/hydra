@@ -179,6 +179,20 @@ private def historyPage (service : Jobset.Service) (p n width : String)
 private def withLogFlag (enabled : Bool) (detail : Json) : Json :=
   if enabled then detail.setObjVal! "logsEnabled" true else detail
 
+/-- Serve GET for one historical run after path selection. The caller
+still has to serialize and deliver the response. -/
+def Historical.read (service : Jobset.Service) (project name epoch id : String) :
+    IO (Status × Json) := do
+  let some runId := id.toNat?
+    | return (.badRequest, errorJson "expected a decimal run ID" (some "invalid_run"))
+  if epoch.trimAscii.isEmpty || toString runId != id then
+    return (.badRequest, errorJson "expected a nonblank epoch and canonical run ID" (some "invalid_run"))
+  let .observed answer ← dispatch service (.run project name epoch runId)
+    | return (.internalServerError, errorJson "gateway request failed")
+  match answer with
+  | some detail => return (.ok, withLogFlag detail.2 (toJson detail.1.val))
+  | none => return (.notFound, errorJson "unknown run" (some "unknown_run"))
+
 -- An extra field could silently turn a request for a step into a request
 -- for the enclosing build. Accept exactly the fields of the path token.
 private def token? {α : Type} [FromJson α] [ToJson α] (segment : String) : Option α := do
@@ -270,15 +284,8 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound, epoch], .get =>
     historyPage service p n width (some (after, bound, some epoch))
   | #["api", "v1", "jobsets", project, name, "runs", epoch, id], .get =>
-    let some runId := id.toNat?
-      | errorResponse .badRequest "expected a decimal run ID" (code := some "invalid_run")
-    if epoch.trimAscii.isEmpty || toString runId != id then
-      return ← errorResponse .badRequest "expected a nonblank epoch and canonical run ID"
-        (code := some "invalid_run")
-    let .observed answer ← dispatch service (.run project name epoch runId) | unavailable
-    match answer with
-    | some detail => jsonResponse .ok (withLogFlag detail.2 (toJson detail.1.val))
-    | none => errorResponse .notFound "unknown run" (code := some "unknown_run")
+    let (status, payload) ← Historical.read service project name epoch id
+    jsonResponse status payload
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection], .get =>
     logRequest service p n epoch id selection none
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection, step], .get =>

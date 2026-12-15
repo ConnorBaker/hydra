@@ -903,6 +903,16 @@ Fix a point in one decision history. On the worker side, trace an interpreted co
 A different descriptor can have the same claimant and assignment. A successful resolution and a decodable receipt alone cannot identify the winning dispatch. The result requires both projections. It establishes neither physical launch nor continued retention.
 :::
 
+:::theorem "native-http-historical-publication" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, gateway-protected-history, native-history-inventory, native-trigger-retained-read") (lean := "Hydra.Web.Http.Historical.read, Hydra.Web.Http.Observation.historical_ok_iff, Hydra.Web.Jobsets.NativeAttribution.historical_publication")
+Suppose the trigger handler produces a durable 202 for a request with an explicit token. The response may go unread. A retry can supply the 202 after an uncertain first call. Match the historical GET to the same project, jobset and invocation. The 202 omits the epoch. The historical handler requires a canonical decimal ID and a nonblank epoch.
+
+On the direct dynamic worker route with separate reserved publication disabled, assume the protected trigger page serves the same scope. A 200 payload encodes the checked detail and log capability. The original receipt supplies the epoch and selections even when the build array is empty. Filtering one observed realization inventory by the original attempt gives exactly the displayed length and positions. Identifying an entry with a committed intent still requires inventory reflection.
+
+Each position showing both publication information and an output path traces to its terminal decision, grant receipt, decoded result and receiving observation of that result’s single artifact root. These observations can occur at different times. The proof stops before JSON serialization. Delivery, browser rendering, continued retention and a common capture across builds remain separate obligations.
+:::
+
+`JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.
+
 :::theorem "native-caller-commit" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-reuse-replay, native-trigger-retained-read, native-worker-advertised-commit") (lean := "Hydra.Web.Jobsets.NativeAttribution.caller_commit")
 On a direct dynamic gateway, assume the registry serves the protected history for the trigger’s exact scope. A registered trigger and a historical reply for its invocation then identify the original run receipt. At a build position advertising a publication and path, the reader uses the corresponding attempt-filtered inventory row. If that inventory reflects a registration history containing the same attempt, segmented name and output, the row carries the registered intent and key.
 

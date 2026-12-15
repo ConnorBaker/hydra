@@ -12,6 +12,17 @@ open Lean
 -- registration. Check the HTTP status and full JSON body over loopback.
 private def checkCommands (curl : System.FilePath) : IO Unit := do
   let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
+  let selection : Hydra.Jobset.Selection := ⟨["build"], "out"⟩
+  let retained : Hydra.Jobset.RunDetail := {
+    project := detail.project, name := detail.name, epoch := "71", selections := #[selection]
+    run := { id := 7, source := "old revision", status := .succeeded
+             builds := #[{ selection, status := .succeeded, derivationPath := "/old.drv"
+                           outputPath := some "/old", publication := some ⟨"receiver", true, none⟩ }] } }
+  let pending := { retained with run := { id := 11, source := "pending revision" } }
+  let uncertain := { retained with run := {
+    id := 12, source := "uncertain revision", status := .unconfirmed
+    builds := #[{ selection, status := .unconfirmed, derivationPath := "/retry.drv"
+                  publication := some ⟨"receiver", false, some "recheck pending"⟩ }] } }
   let calls ← IO.mkRef 0
   let submissions ← IO.mkRef (#[] : Array (String × String × Bool × Option String))
   let service : Hydra.Jobset.Service := {
@@ -21,6 +32,13 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       | "absent" => return none
       | "error" => throw (IO.userError "private diagnostic")
       | _ => return some detail
+    -- Return the old record even on another epoch or ID to test the gateway checks.
+    run := fun _ _ _ id => do
+      if id == 9 then return none
+      if id == 10 then throw (IO.userError "private history diagnostic")
+      if id == 11 then return some pending
+      if id == 12 then return some uncertain
+      return some retained
     trigger := fun project name force id => do
       submissions.modify (·.push (project, name, force, id))
       if (project, name, force, id) == ("other", "publication", false, some "foreign") then
@@ -193,7 +211,17 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     -- The retry uses the other JSON member order. The same response can
     -- also follow a different scope, token and force.
     trigger 202 replay #["--json", r#"{"triggerId":"retry","force":true}"#]
+    let history := fun suffix => check ("fixture/publication/runs/" ++ suffix)
+    for row in [retained, pending, uncertain] do
+      history s!"71/{row.run.id}" 200 ((toJson row).setObjVal! "logsEnabled" true) #[]
+    for suffix in ["72/7", "71/8", "71/10"] do history suffix 500 failure #[]
+    history "71/9" 404 (Json.mkObj [("error", toJson "unknown run"), ("code", toJson "unknown_run")]) #[]
+    history "71/07" 400 (Json.mkObj [("error", toJson "expected a nonblank epoch and canonical run ID"),
+      ("code", toJson "invalid_run")]) #[]
+    history "71/bad" 400 (Json.mkObj [("error", toJson "expected a decimal run ID"),
+      ("code", toJson "invalid_run")]) #[]
     check "other/publication/trigger" 202 replay #["--json", r#"{"force":false,"triggerId":"foreign"}"#]
+    check "other/publication/runs/71/7" 500 failure #[]
     let original := ("fixture", "publication", true, some "retry")
     unless (← submissions.get) == #[original, original, ("other", "publication", false, some "foreign")] do
       throw (IO.userError "trigger reply lost its originating request")

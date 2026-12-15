@@ -110,11 +110,48 @@ theorem callerTraces_eq (service : Service) (s : Token) (report : IO.Error → I
     callerTraces (replies service report s) = callerTraces (dispatched service s) :=
   congrArg callerTraces (replies_eq service report reportFailure s)
 
-section Trigger
+section Requests
 
 open Lean
 
 variable {service : Service} {s t : Token}
+
+/-- The historical GET succeeds exactly for a canonical request and a
+present checked run. The caller still needs to associate this request
+with its trigger and authenticate the delivered response. -/
+theorem historical_ok_iff {p n epoch segment : String} {id : Nat} {payload : Json}
+    (parsed : segment.toNat? = some id) :
+    Historical.read service p n epoch segment s = .ok (.ok, payload) t ↔
+      toString id = segment ∧ ¬epoch.trimAscii.isEmpty = true ∧
+      ∃ answer logs,
+        dispatch service (.run p n epoch id) s = .ok (.observed (some (answer, logs))) t ∧
+        payload = if logs then (toJson answer.val).setObjVal! "logsEnabled" true else toJson answer.val := by
+  simp only [Historical.read, parsed]
+  by_cases valid : toString id = segment ∧ ¬epoch.trimAscii.isEmpty = true
+  · obtain ⟨rfl, epochOk⟩ := valid
+    simp only [Bool.not_eq_true] at epochOk
+    simp only [epochOk, bne_self_eq_false, Bool.or_self, Bool.false_eq_true, ite_false]
+    erw [Hydra.EST.bind_ok]
+    constructor
+    · rintro ⟨response, u, called, rendered⟩
+      cases response with
+      | unavailable => cases rendered
+      | observed response =>
+        cases response with
+        | none => cases rendered
+        | some detail =>
+          obtain ⟨answer, logs⟩ := detail
+          cases rendered
+          exact ⟨trivial, by simp, _, _, called, rfl⟩
+    · rintro ⟨_, _, answer, logs, called, rfl⟩
+      exact ⟨_, _, called, rfl⟩
+  · have invalid : epoch.trimAscii.isEmpty || toString id != segment := by
+      simp only [Bool.or_eq_true, bne_iff_ne]
+      tauto
+    simp only [invalid, ite_true]
+    constructor
+    · intro bad; cases bad
+    · exact fun h => (valid ⟨h.1, h.2.1⟩).elim
 
 private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool} :
     Trigger.reply answer = Trigger.reply (.registered id replayed) ↔
@@ -212,7 +249,7 @@ theorem submit_rejected {p n : String} {bytes : ByteArray} {reason : Json}
   simp only [Trigger.submit, invalid]
   rfl
 
-end Trigger
+end Requests
 
 /-- Run number and Boolean alone cannot distinguish local reuse from
 durable replay. Both replies pass the command checks. Only the registered
