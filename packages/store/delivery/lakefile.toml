@@ -23,10 +23,6 @@ name = "hydra-lib-completion-api"
 path = "../../completion/api"
 
 [[require]]
-name = "hydra-lib-completion-postgres"
-path = "../../completion/implementations/postgres"
-
-[[require]]
 name = "hydra-lib-foundation"
 path = "../../foundation"
 

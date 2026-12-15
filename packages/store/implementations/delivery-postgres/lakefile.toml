@@ -1,0 +1,17 @@
+defaultTargets = [ "HydraDeliveryPostgres" ]
+name           = "hydra-lib-delivery-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../delivery"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryPostgres.+" ]
+name  = "HydraDeliveryPostgres"

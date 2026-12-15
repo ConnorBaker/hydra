@@ -104,6 +104,10 @@ name = "hydra-lib-delivery-laws"
 path = "packages/store/implementations/delivery-laws"
 
 [[require]]
+name = "hydra-lib-delivery-postgres"
+path = "packages/store/implementations/delivery-postgres"
+
+[[require]]
 name = "hydra-lib-delivery-sqlite"
 path = "packages/store/implementations/delivery-sqlite"
 
