@@ -23,6 +23,7 @@ import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistryRpcLaws.JobsetRunRegistry.Observation
 import HydraRegistryRpcLaws.JobsetRunRegistry.Inventory
 import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
+import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
 import HydraDelivery.NativePublication
@@ -544,6 +545,14 @@ Increasing invocation IDs alone allow two entries for one trigger. Uniqueness st
 A successful native page read returns the rows decoded from the body consumed by that call, with distinct triggers and invocations and within the capped limit. For any proposed snapshot, the submitted query and attributed reply form a projected exchange exactly when that body decodes to the snapshot’s page for this query.
 
 The caller retains the original limit. Replacing it by the capped limit leaves the body observation unchanged at the same initial IO state. Two different cursors can also return identical empty pages.
+:::
+
+:::theorem "native-registry-page-invocation" (parent := "jobset-web-implementation") (uses := "native-registry-page, grpc-method-lookup, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.Exchange, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.Exchange.provider, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.Exchange.projected, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.Exchange.retained, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Page.changed_prefix")
+Pair a successful Page call with its admitted listener invocation and assume faithful decoding of the reply. The caller gets exactly the rows the provider returned for this scope, exclusive cursor and capped limit. The exchange projects to a proposed snapshot exactly when those rows form its page under the original query.
+
+Protect the prefix through the next registration. If the provider answers from the applied serving cut after the modeled history steps, a successful one-row continuation from the old cursor returns that registration. The scoped history supplies a matching Register invocation, even if its reply was lost.
+
+Two snapshots can agree on a nonempty continuation and the latest run while binding the trigger at the cursor to different inputs at the same attempt. A lookup distinguishes them. Establish prefix retention independently. An empty page alone cannot establish absence of a trigger.
 :::
 
 :::theorem "native-registry-lookup-invocation" (parent := "jobset-web-implementation") (uses := "native-trigger-registry, grpc-method-lookup, invoked-registration-history") (lean := "Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.installed, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.invoked, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.client, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.AtCut, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.observation, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.Exchange.retained, Hydra.Controller.JobsetRunRegistry.GrpcObservation.Lookup.miss_omits_trigger")

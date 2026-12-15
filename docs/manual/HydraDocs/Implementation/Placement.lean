@@ -27,6 +27,7 @@ import HydraPlanning.Planning.LocalityFile
 import HydraPlanning.Planning.Measured
 import HydraForecast.PhaseTelemetry.Advice
 import HydraPlacementLaws.Planning.Measured.Trace
+import HydraPlacementLaws.Planning.RecordingFile.Trace
 import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
 import HydraQueueNix.Planning.WorkerLocality
@@ -805,6 +806,14 @@ The file adapter reads history and sample pairs before one UTC cut. It passes th
 
 Projection retains the execution, worker, kind, event offset, first-reading lag and exclusive `observedEndUsec`. It checks the reference and deadline. Later demand remains unknown. Providers supply aligned clocks, continuous counters and comparable populations. Comparison grants no capacity.
 :::
+
+:::theorem "recording-manifest-trace" (parent := "forecast-implementation") (uses := "queue-recording-forecast, recording-grid-coverage, measured-comparison-trace, metered-recording-cut") (lean := "Hydra.Controller.Planning.RecordingFile.Generated, Hydra.Controller.Planning.RecordingFile.changed_manifest")
+If file advice changes the incumbent, the controller verified the supplied lineage before reading the manifest. One parsed object supplies the matching domain, ledger, pool, snapshot ID and listed calls, a numeric expiry and the coverage choice. With a baseline, the reader uses the report cut. Otherwise the controller reads the clock after generating the report. The {bpref "measured-comparison-trace"}[checked comparison] uses this report and acquisition time.
+
+The theorem checks that the manifest expiry parses. The clock bounds concern the generated report’s guard. Matching supplied labels alone cannot authenticate the recordings or establish their relevance.
+:::
+
+In `lean-tests/RecordingForecast.lean`, both readers retain A without calling the projected planner if the manifest omits expiry. With expiry at 200 ms and a reading of 120 ms before planning, they accept B at 199 ms. A final reading of 200 ms or a reversal to 119 ms retains A after both calls.
 
 # Comparing worker stores
 %%%

@@ -162,7 +162,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "pool" (toJson "pool")
     |>.setObjVal! "offers" (toJson #[one, two])
   let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
-  let check (manifest : Json) (descriptor : String) (changed : Bool) : IO Unit := do
+  let trial (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat) : IO Unit := do
     IO.FS.writeFile path manifest.compress
     let second := { b with request := { b.request with descriptor } }
     let capture ← IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
@@ -172,12 +172,23 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let plan : DurableQueue.Planner := fun snapshot => do
       calls.modify (· + 1)
       pure snapshot.plan
-    let refine := RecordingFile.refine (pure 120) path (some lineage) "pool" plan
+    let clock : IO Nat := do return if (← calls.get) == 2 then after else 120
+    let refine := RecordingFile.refine clock path (some lineage) "pool" plan
     let .ok #[selected] ← candidates capture plan none (some refine)
       | throw (IO.userError "recording comparison lost the checked plan")
-    expect (selected == (if changed then b else a) && (← calls.get) == (if changed then 2 else 1))
+    expect (selected == (if changed then b else a) && (← calls.get) == expectedCalls)
       "recording comparison ignored the local binding or missed a supported placement"
+  let check := fun manifest descriptor changed =>
+    trial manifest descriptor changed (if changed then 2 else 1) 120
+  let deadline := fun manifest => do
+    let fields ← IO.ofExcept (Json.getObj? manifest)
+    trial (.obj (fields.erase "validUntilMs")) "B inputs" false 1 120
+    -- Change only the reading after the projected planner has returned.
+    trial manifest "B inputs" true 2 199
+    trial manifest "B inputs" false 2 200
+    trial manifest "B inputs" false 2 119
   check raw "B inputs" true
+  deadline raw
   -- All offered destinations have a complete first slot when aligned at zero.
   let aligned := #[one, two].map fun item => item.setObjVal! "offsetUsec" (toJson 0)
   let files ← #[left, right].mapM fun row => do
@@ -250,6 +261,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
   check metered "B inputs" false
   IO.FS.writeFile (file "B") (sample "B" (some 0) 119).compress
   check metered "B inputs" true
+  deadline metered
   check (metered.setObjVal! "coverage" (toJson "complete")) "B inputs" false
   check old "B inputs" false
   for clock in [Json.null, toJson "running"] do
