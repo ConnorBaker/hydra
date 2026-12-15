@@ -827,6 +827,18 @@ Fix the cited source and ask for every selected output in one order. If the orig
 One original answer must match all the names read together. For example, suppose two Boolean outputs must agree. A replacement allowing any pair passes every test that reads only one name, even repeatedly. Reading both exposes the difference.
 :::
 
+### When do finite reads determine the whole answer?
+
+:::theorem "publication-read-closure" (parent := "backend-correctness") (uses := "publication-read-substitution") (lean := "Hydra.JobPublication.reads_subset_iff_subset_closure, Hydra.JobPublication.reads_determine_answers_iff")
+Fix a source. Give artifact identities the discrete topology, so each read tests exact equality. A replacement passes every finite read order precisely when each of its answer tables lies in the closure of the original tables in the product topology. This means one original table agrees on any chosen finite set of names. The witness may depend on that set.
+
+Passing these tests forces a single original witness for each whole answer, for every replacement, exactly when the original set of tables at that source is closed.
+:::
+
+:::theorem "finite-reads-miss-answer" (parent := "backend-correctness") (uses := "publication-read-substitution") (lean := "Hydra.JobPublication.finite_reads_miss_answer")
+Index outputs by natural numbers. Require each original table to contain a false entry. A table returning true everywhere passes every finite read order because the original can put a false entry beyond all the names read. No original table matches the whole answer.
+:::
+
 ## Comparing completion authorities
 
 :::theorem "completion-context-substitution" (parent := "backend-correctness") (uses := "completion-store-interface, persistence-contract, finite-backend-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.Correct, Hydra.BackendSubstitution.CompletionContext.Legal, Hydra.BackendSubstitution.CompletionContext.protocol, Hydra.BackendSubstitution.CompletionContext.explains, Hydra.BackendSubstitution.CompletionContext.outcomes, Hydra.BackendSubstitution.CompletionContext.contextual, Hydra.BackendSubstitution.CompletionContext.writes_substitution, Hydra.BackendSubstitution.CompletionContext.Recorded, Hydra.BackendSubstitution.CompletionContext.projected, Hydra.BackendSubstitution.CompletionContext.answered_only, Hydra.BackendSubstitution.CompletionContext.retry_distinguishes")
