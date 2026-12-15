@@ -1093,7 +1093,7 @@ A returned gateway pass reopens the pinned sender and inbox, selects the subscri
 
 If only submissions of exact sender receipts change the first inventory’s state, the replacement attempts each originally pending occurrence exactly when it was absent from those commits. Both passes need complete inventories with unique keys. They may use different clients. A changed lookup can stop an attempt before recipient contact.
 
-The {ref "check-notification-providers"}[paired fixture] produces the same error before one sender write and after another commits. Reopening the journals distinguishes the two. A separate effect that runs on both admission and replay repeats, even though the inbox retains a single binding.
+The {ref "check-notification-providers"}[journal fixture] produces the same error before one sender write and after another commits. Reopening the journals distinguishes the two. A separate effect that runs on both admission and replay repeats, even though the inbox retains a single binding.
 :::
 
 :::theorem "build-decision-service" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-replacement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.returned, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Verified, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Contact, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Responsive, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Corresponds, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Settled, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.answered, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.progress, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.recurring, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.joint, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.alternating")
@@ -1104,6 +1104,8 @@ A joint opportunity requires both conditions in one sweep. For every attempt wit
 If joint opportunities recur, every pending cut eventually reaches permanent settlement. An earlier write with a lost reply can also settle the row. Once settled, the key needs no further contact. The proof assumes no hints. It leaves scheduling, journal continuity and downstream effects to separate obligations.
 
 One checked example records the receipt and reopens to an empty sweep. Another reopens both journals forever. When the inbox verifies a replay, the sender write fails. When the sender would record the receipt, the inbox call fails first. Both opportunities recur separately and every sweep leaves the same row pending.
+
+The {ref "check-notification-providers"}[journal fixture] checks a finite alternation and an interleaved replacement with all four SQLite and PostgreSQL sender and inbox pairings. A competing exact write yields a replay. A competing first receipt for a different occurrence yields a conflict and still removes the key from pending work. An empty sweep alone cannot establish settlement.
 :::
 
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")

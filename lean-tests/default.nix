@@ -326,6 +326,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     mkdir "$TMPDIR/notifications"
     printf '[notifications]\nhost=%s\nport=%s\nuser=%s\ndbname=notifications\n' \
       "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/notifications/service.conf"
+    for name in sp_inbox ps_sender pp_sender pp_inbox; do
+      "$pg_bin/createdb" "$name"
+      printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+        "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/notifications/service.conf"
+    done
     check_lean --run ${./NotificationProviders.lean} seed "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     HYDRA_WEB_PSQL="$pg_bin/psql" check_lean --run ${./BuildNotificationJournals.lean} \

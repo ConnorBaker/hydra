@@ -72,45 +72,44 @@ open Hydra.Web.Jobsets.BuildNotifications
 open BuildDecisions (Event Subscriber Ledger)
 open BuildDecisions.V1 (outboxScope inboxScope)
 
+private def decorate (journal : JournalAccess) (wrap : Ledger → Ledger) : JournalAccess :=
+  {journal with resume := fun identity => do
+    let openLedger ← journal.resume identity
+    return fun scope => wrap (openLedger scope)}
+
+private def decision (history : String) (subscriber : Subscriber) (request : Nat) :
+    BuildDecisions.Row :=
+  let event : Event := ⟨history, "project", "jobset", 1, 0, request, 0, "build-decision"⟩
+  Subscribers.occurrence event subscriber ⟨["job"], "out", "success"⟩
+
 -- The same sender error occurs before one write and after the other.
 -- This log models an independent effect with no deduplication of its own.
-private def exercise (mode dir history : String) (sender inbox : JournalAccess) : IO Unit := do
+private def exercise (mode logPath history : String) (sender inbox : JournalAccess) : IO Unit := do
   let subscriber : Subscriber := ⟨"audit", 1⟩
-  let row := fun (request : Nat) =>
-    let event : Event := ⟨history, "project", "jobset", 1, 0, request, 0, "build-decision"⟩
-    Subscribers.occurrence event subscriber (⟨["job"], "out", "success"⟩ : BuildDecisions.Payload)
-  let a := row 0
-  let b := row 1
+  let a := decision history subscriber 0
+  let b := decision history subscriber 1
   let outbox := (← sender.resume sender.pin.identity) (outboxScope history subscriber)
   let target := (← inbox.resume inbox.pin.identity) inboxScope
-  let log := dir ++ "/" ++ history ++ ".effects"
+  let log := logPath ++ ".effects"
   let calls ← IO.mkRef (#[] : Array (Nat × WriteResult))
-  let observed := {inbox with resume := fun identity => do
-    let openLedger ← inbox.resume identity
-    return fun scope =>
-      let ledger := openLedger scope
-      {ledger with record := fun item => do
-        let reply ← ledger.record item
-        let number := item.id.1.request
-        calls.modify (·.push (number, reply))
-        if reply == .recorded || reply == .replayed then
-          IO.FS.withFile log .append fun handle => handle.putStrLn (toString number)
-        return reply}}
+  let observed := decorate inbox fun ledger => {ledger with record := fun item => do
+    let reply ← ledger.record item
+    let number := item.id.1.request
+    calls.modify (·.push (number, reply))
+    if reply == .recorded || reply == .replayed then
+      IO.FS.withFile log .append fun handle => handle.putStrLn (toString number)
+    return reply}
   let route : Subscription := ⟨subscriber, observed⟩
   if mode == "seed" then
     for item in [a, b] do
       require ((← outbox.record item) == .recorded) "missing publication"
     let forwarded ← IO.mkRef (#[] : Array BuildDecisions.Row)
-    let cut := {sender with resume := fun identity => do
-      let openLedger ← sender.resume identity
-      return fun scope =>
-        let ledger := openLedger scope
-        {ledger with acknowledge := fun item receipt => do
-          require (item == receipt) "submitted a different receipt"
-          forwarded.modify (·.push item)
-          if item == b then
-            require ((← ledger.acknowledge item receipt) == .recorded) "second write did not commit"
-          throw (IO.userError "uncertain acknowledgement")}}
+    let cut := decorate sender fun ledger => {ledger with acknowledge := fun item receipt => do
+      require (item == receipt) "submitted a different receipt"
+      forwarded.modify (·.push item)
+      if item == b then
+        require ((← ledger.acknowledge item receipt) == .recorded) "second write did not commit"
+      throw (IO.userError "uncertain acknowledgement")}
     let [(x, .error left), (y, .error right)] ← route.sweep cut history
       | throw (IO.userError "expected two indistinguishable write errors")
     require (x == a.id && y == b.id && left.toString == "uncertain acknowledgement" &&
@@ -129,17 +128,128 @@ private def exercise (mode dir history : String) (sender inbox : JournalAccess) 
     let [] ← route.sweep sender history | throw (IO.userError "retried a settled occurrence")
     require ((← IO.FS.readFile log) == "0\n1\n0\n") "independent effect did not repeat on replay"
 
-def run (mode dir sqlite : String) (service : Hydra.Sql.Postgres.Service)
-    (pg : Postgres.History) (db : SQLite.History) : IO Unit := do
-  let path := dir ++ "/notifications.sqlite"
-  let localAccess : JournalAccess := ⟨.sqlite path db.identity, fun pin => do
-    let resumed ← SQLite.resume sqlite path pin
+-- The same event addressed to a new subscriber generation has independent
+-- obligations. Neither a downstream receipt nor a wake settles the sender.
+private def service (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
+  let subscriber : Subscriber := ⟨"audit", 2⟩
+  let item := decision history subscriber 0
+  let outbox := (← sender.resume sender.pin.identity) (outboxScope history subscriber)
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  let route : Subscription := ⟨subscriber, inbox⟩
+  if mode == "seed" then
+    require ((← outbox.record item) == .recorded) "new generation not published"
+    let cut := decorate inbox fun ledger => {ledger with lookup := fun key => do
+      require (key == item.id && (← ledger.lookup key) == some ⟨item.binding, none⟩)
+        "missing admission before verification"
+      throw (IO.userError "lost verification reply")}
+    let blocked := decorate sender fun ledger => {ledger with acknowledge := fun _ _ => do
+      throw (IO.userError "offered an unverified receipt")}
+    let [(key, .error e)] ← {route with inbox := cut}.sweep blocked history
+      | throw (IO.userError "expected verification error")
+    require (key == item.id && e.toString == "lost verification reply") "wrong verification cut"
+    require ((← target.acknowledge item item) == .recorded) "consumer could not finish"
+    return
+  let checkPending := do
+    require ((← outbox.pending) == [item] && (← outbox.lookup item.id) == some ⟨item.binding, none⟩)
+      "lost sender obligation"
+    require ((← target.lookup item.id) == some ⟨item.binding, some item⟩) "lost consumer receipt"
+  checkPending
+  -- Reopen both journals each time. Only one side is ready in each pass.
+  for ready in [true, false, true, false] do
+    let recipient := decorate inbox fun ledger => {ledger with record := fun r => do
+      require (r == item) "wrong contact"
+      if !ready then throw (IO.userError "no contact")
+      let result ← ledger.record r
+      require (result == .replayed) "admitted a duplicate"
+      return result}
+    let journal := if !ready then sender else decorate sender fun ledger =>
+      {ledger with acknowledge := fun r evidence => do
+        require (r == item && evidence == item) "unexpected sender receipt"
+        throw (IO.userError "no write")}
+    let [(key, .error e)] ← {route with inbox := recipient}.sweep journal history
+      | throw (IO.userError "alternation unexpectedly settled")
+    require (key == item.id && e.toString == (if ready then "no write" else "no contact"))
+      "wrong alternating failure"
+    checkPending
+  -- Suspend the first worker after verification. A replacement performs
+  -- its own complete pass, then the suspended worker submits its receipt.
+  let verified ← IO.mkRef 0
+  let watched := decorate inbox fun ledger => {ledger with lookup := fun key => do
+    let entry ← ledger.lookup key
+    require (key == item.id && entry == some ⟨item.binding, some item⟩)
+      "verified a different admission"
+    verified.modify (· + 1)
+    return entry}
+  let workers := {route with inbox := watched}
+  let interleaved := decorate sender fun ledger => {ledger with acknowledge := fun r evidence => do
+    require (r == item && evidence == item && (← verified.get) == 1)
+      "incorrect competing submission"
+    let [(key, .ok (.acknowledgement .recorded))] ← workers.sweep sender history
+      | throw (IO.userError "replacement did not settle")
+    require (key == item.id && (← verified.get) == 2) "replacement skipped verification"
+    ledger.acknowledge r evidence}
+  let [(key, .ok (.acknowledgement .replayed))] ← workers.sweep interleaved history
+    | throw (IO.userError "first worker did not replay the replacement receipt")
+  let receiver ← route.receiver history
+  require (key == item.id && (← BuildDecisions.retained outbox receiver item) &&
+    (← target.lookup item.id) == some ⟨item.binding, some item⟩) "lost settlement"
+  let [] ← route.sweep sender history | throw (IO.userError "settled item was retried")
+
+  -- Violate the caller's receipt invariant at exactly the same cut. The
+  -- inbox is genuine, but the first sender receipt belongs to another key.
+  let other := decision history subscriber 1
+  require ((← outbox.record other) == .recorded) "missing second occurrence"
+  let invalid := decorate sender fun ledger => {ledger with acknowledge := fun r evidence => do
+    require (r == other && evidence == other) "incorrect guarded submission"
+    require ((← outbox.acknowledge other item) == .recorded) "missing competing write"
+    ledger.acknowledge r evidence}
+  let [(wrong, .ok (.acknowledgement .conflict))] ← route.sweep invalid history
+    | throw (IO.userError "competing receipt did not conflict")
+  require (wrong == other.id && (← receiver.verify other other) &&
+    (← target.lookup other.id) == some ⟨other.binding, none⟩ &&
+    (← outbox.lookup other.id) == some ⟨other.binding, some item⟩ &&
+    !(← BuildDecisions.retained outbox receiver other)) "invalid receipt became settlement"
+  let [] ← route.sweep sender history | throw (IO.userError "invalid first receipt was retried")
+  let .ok [] ← reconcile outbox receiver [other.id, item.id, other.id]
+    | throw (IO.userError "stale hints reconstructed a suppressed obligation")
+
+private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
+  let file := dir ++ "/" ++ name ++ ".identity"
+  let database := dir ++ "/" ++ name ++ ".sqlite"
+  let service : Hydra.Sql.Postgres.Service := ⟨psql, dir ++ "/service.conf", name⟩
+  if mode == "seed" then
+    let identity ← if remote then do pure (← Postgres.provision service).identity
+      else do pure (← SQLite.provision sqlite database).identity
+    IO.FS.writeFile file identity
+  let identity ← IO.FS.readFile file
+  if remote then
+    return ⟨.remote "postgres" identity, fun pin => do
+      let resumed ← Postgres.resume service pin
+      return fun scope => resumed.publisher scope⟩
+  return ⟨.sqlite database identity, fun pin => do
+    let resumed ← SQLite.resume sqlite database pin
     return fun scope => resumed.publisher scope⟩
-  let remote : JournalAccess := ⟨.remote "postgres" pg.identity, fun pin => do
-    let resumed ← Postgres.resume service pin
-    return fun scope => resumed.publisher scope⟩
-  exercise mode dir "from-postgres" remote localAccess
-  exercise mode dir "from-sqlite" localAccess remote
+
+def run (mode dir psql sqlite : String) : IO Unit := do
+  let mut previous : Array (JournalAccess × JournalAccess) := #[]
+  for (name, pgSender, pgInbox) in [("ss", false, false), ("sp", false, true),
+      ("ps", true, false), ("pp", true, true)] do
+    let sender ← journal mode dir psql sqlite (name ++ "_sender") pgSender
+    let inbox ← journal mode dir psql sqlite (name ++ "_inbox") pgInbox
+    IO.println s!"Checking notification journals {name} ({mode})"
+    exercise mode (dir ++ "/" ++ name) "publisher" sender inbox
+    service mode "publisher" sender inbox
+    -- Equal decision observations do not make the histories interchangeable
+    -- under an existing pin. Redirect just one endpoint after each run.
+    for (original, recipient) in previous do
+      let route : Subscription := ⟨⟨"audit", 2⟩, recipient⟩
+      let swapped := {route with inbox := {recipient with resume := inbox.resume}}
+      reject (discard <| route.sweep {original with resume := sender.resume} "publisher")
+      reject (discard <| swapped.sweep original "publisher")
+      let expected := if mode == "seed" then [decision "publisher" route.subscriber 0] else []
+      let ledger := (← original.resume original.pin.identity) (outboxScope "publisher" route.subscriber)
+      require ((← ledger.pending) == expected) "redirect changed the original sender"
+    previous := previous.push (sender, inbox)
 
 end Gateway
 
@@ -157,14 +267,14 @@ def main (args : List String) : IO Unit := do
     let localDB ← SQLite.provision sqlite database
     IO.FS.writeFile pgFile pg.identity
     IO.FS.writeFile localFile localDB.identity
-    Gateway.run mode dir sqlite service pg localDB
+    Gateway.run mode dir psql sqlite
     seed (pg.publisher outbox) (localDB.store inbox)
     seed (localDB.publisher outbox) (pg.store inbox)
   | "recover" =>
     let identity ← IO.FS.readFile pgFile
     let pg ← Postgres.resume service identity
     let localDB ← SQLite.resume sqlite database (← IO.FS.readFile localFile)
-    Gateway.run mode dir sqlite service pg localDB
+    Gateway.run mode dir psql sqlite
     let recipient : InboxStore := pg.store inbox
     recover (pg.publisher outbox) (localDB.store inbox)
     recover (localDB.publisher outbox) recipient
