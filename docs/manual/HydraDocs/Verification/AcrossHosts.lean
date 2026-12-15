@@ -266,6 +266,10 @@ Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-wa
 * Flush the controller disk and crash the controller VM. Keep the producer and input replica online. After a new kernel boot, verify the closure again under the original settings. Compare the SQLite registration, request, grant descriptor, ledger identity, charge and service settings with the originals. Restart the gateway and worker and observe the same pending run at the Perl URL before starting the live drivers. Elapsed samples include the reboot.
 * Finish the original request before replay. Submit the second revision through the same ingress and read both exact historical results. A mismatched epoch with the original invocation must return 404. Compare reports, realized paths and closures across the two policies for each revision. Verify the selected closures at the separate receivers after worker shutdown.
 
+At `c26b7257`, the VM test passed in 346.81 seconds. Both controllers recovered the original pending grant for request 1, generation 0, operation 17, with one evaluation unit still held. Replaying the first trigger after the second revision left run 2 current. Both historical reads matched the original results in each deployment, and both crossed requests returned 404.
+
+The driver observed overlapping reservations in all four runs. All eight selected builds had `builderOrder` equal to `after-seal` and released their grants. Both receivers verified the matching selected closures after worker shutdown and garbage collection.
+
 Each controller recovers its own disk. Switching a live journal, surviving a torn commit and consuming a particular file hint require separate evidence.
 
 ## Checking the selected results
