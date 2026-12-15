@@ -4,7 +4,7 @@ inputs = {
     "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"],
 }
 route = {"host": tools["producer"], "port": tools["evaluatorPort"], "authority": "managed-journal"}
-selection = {"name": ["ci", "job"], "output": "out"}
+selection = {"name": ["hello", tools["system"]] if release_pin else ["ci", "job"], "output": "out"}
 jobset_scope = '["demo","scheduled"]'
 
 
@@ -157,6 +157,30 @@ with subtest("Only the browser enrolls the invocation, only the queue starts the
     first = json.loads(producer.succeed(query(
         journal, "SELECT CAST(report AS TEXT) FROM hydra_eval_reports WHERE ordinal='0'")))
     assert first["drvPath"] == drv and first["attrPath"] == selection["name"] and first["outputs"] == {"out": output}
+    if release_pin:
+        # Oracle bypasses the fixture expression and does not instantiate.
+        oracle = """
+          { manifest, system }:
+          let
+            pin = builtins.fromJSON manifest;
+            jobs = import (pin.source + "/pkgs/top-level/release.nix") {
+              inherit system;
+              supportedSystems = [ system ];
+              nixpkgs = {
+                inherit (pin) rev shortRev;
+                revCount = 1;
+                revision = pin.rev;
+                outPath = builtins.storePath pin.source;
+              };
+            };
+            job = builtins.getAttr system jobs.hello;
+          in [ job.drvPath job.out.outPath ]
+        """
+        stock = ["nix-instantiate", "--eval", "--json", "--strict",
+                 "--expr", oracle, "--argstr", "manifest", json.dumps(release_pin),
+                 "--argstr", "system", tools["system"]]
+        assert json.loads(producer.succeed(shlex.join(stock), timeout=timeout)) == [drv, output]
+        assert first["system"] == tools["system"]
     early = latest()
     assert early["builds"][0]["derivationPath"] == drv and early["evaluation"]["status"] == "pending", early
 
@@ -277,13 +301,25 @@ with subtest("The evaluator signs the cited closure before its journal seals"):
         assert verified in diagnostic.splitlines(), diagnostic
         assert "unconfirmed derivation publication" not in diagnostic, diagnostic
     refs = producer.succeed(shlex.join([nix_store, "--store", "local", "-qR", drv])).splitlines()
-    assert drv in refs and any(path.endswith("-hydra-scheduled-input") for path in refs), refs
-    for path in refs:
-        info = shlex.quote(f"{published}/{narinfo(path)}")
-        producer.wait_until_succeeds(
-            f"grep -Fx {shlex.quote('StorePath: ' + path)} {info} && grep -q '^Sig: scheduled:' {info}",
-            timeout=timeout,
-        )
+    assert drv in refs
+    if release_pin:
+        # Check all paths in the guest. The release has hundreds of requisites.
+        producer.succeed(f"""
+            set -eo pipefail
+            {nix_store} --store local -qR {shlex.quote(drv)} | while read -r path; do
+                file={published}/${{path:11:32}}.narinfo
+                grep -Fxq "StorePath: $path" "$file"
+                grep -q '^Sig: scheduled:' "$file"
+            done
+        """, timeout=timeout)
+    else:
+        assert any(path.endswith("-hydra-scheduled-input") for path in refs), refs
+        for path in refs:
+            info = shlex.quote(f"{published}/{narinfo(path)}")
+            producer.wait_until_succeeds(
+                f"grep -Fx {shlex.quote('StorePath: ' + path)} {info} && grep -q '^Sig: scheduled:' {info}",
+                timeout=timeout,
+            )
     producer.fail(f"test -e {shlex.quote(published + '/' + narinfo(output))}")
     assert producer.succeed(attempt).strip() == "1|0|1|1"
     if not repair:
@@ -320,8 +356,13 @@ with subtest("A live descendant holds the exact build grant through scheduler re
     producer.wait_until_succeeds(cache_requests(drv) + " | grep -F ' 200 '", timeout=timeout)
     staged = controller.succeed(shlex.join([nix_store, "--store", "local", "-qR", drv])).splitlines()
     assert set(staged) == set(refs), staged
-    controller.succeed(shlex.join([nix_store, "--store", "local", "--verify-path", *refs]))
-    assert controller.succeed(shlex.join(["cat", output])) == "from the evaluator\n"
+    if release_pin:
+        controller.succeed(f"set -o pipefail; {nix_store} --store local -qR {shlex.quote(drv)} | "
+                           f"xargs {nix_store} --store local --verify-path", timeout=timeout)
+        assert controller.succeed(shlex.quote(output + "/bin/hello")) == "Hello, world!\n"
+    else:
+        controller.succeed(shlex.join([nix_store, "--store", "local", "--verify-path", *refs]))
+        assert controller.succeed(shlex.join(["cat", output])) == "from the evaluator\n"
     once("execute-realizations")
     assert read(ledger, claims) == f"17|{producer_held}\n29|1"
     launch = ("SELECT l.state, CAST(e.boundary AS TEXT), CAST(e.occurrence AS TEXT), CAST(e.quiet_evidence AS TEXT) "

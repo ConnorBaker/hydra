@@ -68,6 +68,7 @@ let
 
   scheduledJobset =
     {
+      releaseJob ? false,
       sharedSlot ? false,
       competition ? false,
       example ? null,
@@ -82,6 +83,7 @@ let
     import ./scheduled-jobset.nix {
       inherit
         nixpkgs
+        releaseJob
         sharedSlot
         competition
         example
@@ -228,6 +230,7 @@ in
   );
 
   scheduled-jobset.x86_64-linux = scheduledJobset { };
+  scheduled-jobset-release.x86_64-linux = scheduledJobset { releaseJob = true; };
   scheduled-jobset-competition.x86_64-linux = scheduledJobset { competition = true; };
   scheduled-jobset-two-hosts.x86_64-linux = scheduledJobset {
     example = {

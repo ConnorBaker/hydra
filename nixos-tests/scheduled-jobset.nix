@@ -9,6 +9,7 @@
   evaluator,
   worker,
   iets,
+  releaseJob ? false,
   sharedSlot ? false,
   competition ? false,
   example ? null,
@@ -22,6 +23,7 @@
   niks3 ? null,
 }:
 
+assert !releaseJob || !(paired || competition || repair || sharedSlot || example != null);
 assert !(repair && sharedSlot);
 assert example == null || !(competition || paired || repair || sharedSlot);
 assert !competition || !(paired || repair || sharedSlot);
@@ -50,6 +52,31 @@ let
     inherit pkgs worker;
     port = 18070;
   };
+  pin = (import ./nixpkgs-release-inputs.nix { inherit pkgs; }).earlier;
+  releasePin = lib.optionalAttrs releaseJob {
+    inherit (pin) rev shortRev;
+    source = toString pin.source;
+  };
+  # Only the sibling waits on the fixture FIFO. The selected derivation
+  # comes unchanged from the pinned release with no extra dependencies.
+  releaseJobs = pkgs.writeText "scheduled-release.nix" ''
+    let
+      jobs = import ${pin.source}/pkgs/top-level/release.nix {
+        system = "${system}";
+        supportedSystems = [ "${system}" ];
+        nixpkgs = {
+          outPath = builtins.storePath "${pin.source}";
+          rev = "${pin.rev}";
+          revision = "${pin.rev}";
+          shortRev = "${pin.shortRev}";
+          revCount = 1;
+        };
+      };
+    in {
+      hello.${system} = jobs.hello.${system};
+      hello.zzWaitForVerification = assert import ${state}/release.nix == "release"; { };
+    }
+  '';
   jobs = pkgs.writeText "scheduled-jobs.nix" ''
     let input = builtins.toFile "hydra-scheduled-input" "from the evaluator\n";
     in {
@@ -96,7 +123,14 @@ let
       builder.node
     ]
     ++ lib.optional (niks3 != null) (import ./scheduled-niks3.nix { inherit niks3 cachePort; });
-    virtualisation.memorySize = 3072;
+    virtualisation.memorySize = if releaseJob then 4096 else 3072;
+    # As in nixpkgs-release-journal, seed the toolchain and source only.
+    virtualisation.additionalPaths = lib.optionals releaseJob [
+      pkgs.stdenv
+      pkgs.bashNonInteractive
+      pkgs.versionCheckHook
+      pkgs.hello.src
+    ];
     # Preserve the controller's writable store across the charged reboot.
     virtualisation.writableStoreUseTmpfs = lib.mkIf compareWake false;
     # As on the producer, loading the unsigned image registrations again
@@ -201,7 +235,7 @@ let
     }
     // lib.optionalAttrs (paired && !live) { "fs.lease-break-time" = 240; };
     virtualisation = {
-      memorySize = 2048;
+      memorySize = if releaseJob then 4096 else 2048;
       # The offline direct build must still find the original derivations.
       writableStoreUseTmpfs = lib.mkIf producerRecovery false;
       writableStore = true;
@@ -243,6 +277,7 @@ in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name =
     "hydra-scheduled-jobset"
+    + lib.optionalString releaseJob "-release"
     + lib.optionalString twoHosts "-two-hosts"
     + lib.optionalString competition "-competition"
     + lib.optionalString repair "-repair"
@@ -277,7 +312,7 @@ in
           ;
         producer = nodes.producer.networking.primaryIPAddress;
         controller = nodes.controller.networking.primaryIPAddress;
-        jobs = toString jobs;
+        jobs = toString (if releaseJob then releaseJobs else jobs);
         bash = toString pkgs.bash;
         evaluator = lib.getExe evaluator;
         gateway = pkgs.lib.getExe leanPrograms.hydra-web-gateway;
@@ -367,7 +402,12 @@ in
             (builtins.readFile ./scheduled-jobset-comparison.py)
           ]
         else
-          [ (builtins.readFile ./scheduled-jobset.py) ]
+          [
+            ''
+              release_pin: dict[str, str] = ${builtins.toJSON releasePin}
+            ''
+            (builtins.readFile ./scheduled-jobset.py)
+          ]
       )
     );
 }
