@@ -55,6 +55,28 @@ private def Reader.mk {id : Id} (raw : Journal.Reader ByteArray ByteArray ByteAr
 public def Reader.reader {id : Id} (handle : Reader id) : Journal.Reader ByteArray ByteArray ByteArray :=
   (readerBox id).get handle
 
+/-- Apply an additional page check to the answer of the selected reader.
+The check can refuse a page but cannot replace its contents or origin. -/
+public def checkPages (raw : Journal.Reader ByteArray ByteArray ByteArray)
+    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) :
+    Journal.Reader ByteArray ByteArray ByteArray :=
+  ⟨fun attempt start limit => do
+    let answer ← raw.readPage attempt start limit
+    if let .page page := answer then check page
+    return answer⟩
+
+/-- A rejection-only check preserves the original authority index. -/
+public def Reader.checkPages {id : Id} (handle : Reader id)
+    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) : Reader id :=
+  Reader.mk (JournalAuthority.checkPages handle.reader check)
+
+/-- The restricted reader is exactly the original read followed by the
+additional check, even when a read or the check itself fails. -/
+public theorem Reader.reader_checkPages {id : Id} (handle : Reader id)
+    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) :
+    (handle.checkPages check).reader = JournalAuthority.checkPages handle.reader check :=
+  (readerBox id).get_wrap _
+
 /-- Allocate an independent 256-bit identity for a new journal. The storage
 adapter must persist it before making it available to clients. -/
 public def fresh : IO Id := do

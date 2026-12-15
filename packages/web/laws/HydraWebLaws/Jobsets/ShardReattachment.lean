@@ -274,4 +274,35 @@ theorem opening_after_replay
 
 end History
 
+
+/-- Agreement on an opening probe is directional. A previously unknown row
+or seal can appear, but a known seal must match exactly on every page.
+At zero, a retained first row also fixes the bytes before decoding. -/
+theorem preservesOpening_iff (probe page : Journal.Page ByteArray ByteArray ByteArray) :
+    preservesOpening probe page = true ↔
+      page.attempt = probe.attempt ∧ page.source = probe.source ∧
+      (∀ marker, probe.terminal = some marker → page.terminal = some marker) ∧
+      (page.start = 0 → ∀ first, probe.reports[0]? = some first →
+        ∃ row, page.reports[0]? = some row ∧ row.ordinal = first.ordinal ∧ row.report = first.report) := by
+  simp only [preservesOpening, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, and_assoc]
+  cases probe.terminal <;> cases probe.reports[0]? <;> cases page.reports[0]? <;>
+    simp [Option.all, Option.any, or_iff_not_imp_left]
+
+/-- A page delivered through the protected settlement guard is the same page
+returned by that authority's original reader. The guard has run successfully
+on that exact page before the caller can use it. -/
+theorem checked_page {id : JournalAuthority.Id} {handle : JournalAuthority.Reader id}
+    {check : Journal.Page ByteArray ByteArray ByteArray → IO Unit}
+    {start limit : Nat} {page : Journal.Page ByteArray ByteArray ByteArray}
+    (run : (handle.checkPages check).reader.readPage attempt start limit s = .ok (.page page) t) :
+    ∃ u, handle.reader.readPage attempt start limit s = .ok (.page page) u ∧
+      check page u = .ok () t := by
+  rw [JournalAuthority.Reader.reader_checkPages] at run
+  obtain ⟨answer, u, read, rest⟩ := EST.bind_ok.mp run
+  cases answer with
+  | unknown | offsetAhead | expired => cases rest
+  | page _ =>
+    obtain ⟨_, _, accepted, done⟩ := EST.bind_ok.mp rest
+    cases done
+    exact ⟨u, read, accepted⟩
 end Hydra.Web.Jobsets.Sharded

@@ -738,6 +738,16 @@ Existing encodings keep address and parallelism. New triggers record current rou
 A successful moved opening matches the exact request and attributed binding, passes the supplied guard, and gets its evidence from one checked page exchange. A matching empty page with no seal still supplies that observation. Unknown attempts leave the session unavailable, and interrupted reads preserve its cursor for retry. A malformed response can complete the raw exchange and fail the page checks. For the same attempt and expected source, readers producing the same decoded reply give the same opening result when their IO states are hidden. Different histories can each pass the opening probe, so deployments still need continuity evidence.
 :::
 
+:::theorem "web-shard-opening-consistency" (parent := "shard-discovery-implementation") (uses := "web-shard-page-opening") (lean := "Hydra.Web.Jobsets.Sharded.preservesOpening, Hydra.Web.Jobsets.Sharded.preservesOpening_iff, Hydra.Evaluator.JournalAuthority.Reader.reader_checkPages, Hydra.Web.Jobsets.Sharded.checked_page")
+At the retained attempt and source, every reread at zero must preserve the first observed physical row and its exact bytes. An observed seal fixes the count and raw outcome on subsequent pages. The check allows an initially empty open journal to grow. A successful guarded page on a protected route is exactly the result of the original authority's read followed by a successful check on that page.
+:::
+
+:::definition "web-shard-opening-replay" (parent := "shard-discovery-implementation") (uses := "web-shard-opening-consistency, shared-shard-evaluator-admission") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.Producer.checkPages")
+For one moved shard connection the gateway applies this check before streaming each page and during the reservation's terminal recheck. The `ShardOpening.lean` fixture copies a protected SQLite journal after begin. Under the same authority, operation and attempt, a conflicting first row or seal blocks delivery from the conflicting page. A contradiction during settlement leaves the slot held. Matching pages, new reports after an empty opening and a later seal still allow dispatch.
+
+Earlier effects survive a later conflict. Other connections, unobserved rows and whole-attempt execution still need independent evidence.
+:::
+
 :::theorem "protected-shard-page-history" (parent := "shard-discovery-implementation") (uses := "web-shard-page-opening, runtime-page-delivery") (lean := "Hydra.Evaluator.Remote.PageHistory.served_iff, Hydra.Evaluator.Remote.PageHistory.monotone, Hydra.Evaluator.Remote.PageHistory.missing_seal, Hydra.Evaluator.Remote.PageHistory.replay_prefix, Hydra.Evaluator.Remote.PageHistory.replay_complete, Hydra.Web.Jobsets.Sharded.protected_opening, Hydra.Web.Jobsets.Sharded.opening_after_replay")
 Interpret each raw observation as a read of one served snapshot for the exact attempt and source. At a common protected cut, replay preserves every previously covered report byte in order across promotion. If the terminal marker is covered too, completion preserves the exact journal and outcome. The actual moved opening can be paired with a first-page view of that logical snapshot. A copied journal that agrees on page zero can still diverge on a later row, so the probe needs independent evidence for the history it serves.
 :::
@@ -748,7 +758,7 @@ Optional static `inventoryRowLimit` selects mixed profiles. Paging and settlemen
 Closure checks each journal, overlapping inventories, descendant branches and retained positive paths. Contradiction blocks certification while preserving positives and registrations. Web lookup leaves unreported names unknown.
 :::
 
-:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, protected-shard-page-history, protected-journal-prefixes, durable-shard-runtime-refinement") (tags := "open-obligation")
+:::theorem "web-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "web-shard-orchestration, shared-shard-evaluator-admission, web-shard-opening-replay, protected-shard-page-history, protected-journal-prefixes, durable-shard-runtime-refinement") (tags := "open-obligation")
 *Open obligation.* Relate gateway retries, partition claims and evaluator calls to exact parent and child histories. Placement stays fixed per run. {bpref "shared-shard-evaluator-admission"}[Shared admission] accounts for admitted producers. Dynamic replacement needs fencing and accounting for prior and overlapping work. Settlement requires whole-attempt execution evidence.
 :::
 

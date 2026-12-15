@@ -75,6 +75,34 @@ def openJournal (moved : Bool) (request : Profiles.Request) (expected source : B
   return (← reattach reader request.attempt source).mapError fun cause =>
     .invalidReply s!"Relocated evaluator did not serve the original journal ({repr cause})"
 
+/-- Evidence observed by the one-row probe can only grow. Preserve the
+first physical row when rereading zero and any exact terminal marker on
+every page. An empty open probe fixes only the attempt and source. -/
+def preservesOpening (probe page : Journal.Page ByteArray ByteArray ByteArray) : Bool :=
+  decide (page.attempt = probe.attempt) && page.source == probe.source &&
+    probe.terminal.all (fun marker => decide (page.terminal = some marker)) &&
+    (page.start != 0 || probe.reports[0]?.all fun first =>
+      page.reports[0]?.any fun row => row.ordinal == first.ordinal && row.report == first.report)
+
+-- Each connection has one sequential task. Only a moved opening arms this
+-- check. Ordinary verification reads on separate connections stay independent.
+private def watchOpening :
+    IO ((Journal.Page ByteArray ByteArray ByteArray → IO Unit) ×
+      (Journal.Page ByteArray ByteArray ByteArray → IO Unit)) := do
+  let retained ← IO.mkRef (none : Option (Journal.Page ByteArray ByteArray ByteArray))
+  let observe := fun (page : Journal.Page ByteArray ByteArray ByteArray) => do
+    if let some prior ← retained.get then
+      unless preservesOpening prior page do
+        throw (IO.userError "Relocated evaluator contradicted its earlier page")
+    -- Retain at most the first report. A seal can appear on a later page.
+    if page.start == 0 && (!page.reports.isEmpty || page.terminal.isSome) then
+      retained.set (some { page with reports := page.reports.extract 0 1 })
+    else if page.terminal.isSome then
+      retained.modify (·.map fun prior => { prior with terminal := page.terminal })
+  let active ← IO.mkRef false
+  return (fun page => do observe page; active.set true,
+    fun page => do if ← active.get then observe page)
+
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
     (reconstructionBytes : Nat) (identity : JournalBinding.Identity) :
@@ -92,10 +120,15 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
   let some expected := input.profileBindingFrom origin.binding | return none
   let request : Profiles.Request := ⟨attempt, worker.profile⟩
   let calls := ParallelEvaluation.Calls.attributed route operation
-  let openAt := openJournal moved request expected origin.binding calls.reader
+  let (remember, check) ← watchOpening
+  let probe := JournalAuthority.checkPages calls.reader remember
+  let stream := if moved then JournalAuthority.checkPages calls.reader check else calls.reader
+  let openAt := openJournal moved request expected origin.binding probe
   let some pool := pool | return some { calls with
+    reader := stream
     openJournal := openAt (pure ()) (calls.openJournal request expected) }
   let reserved ← pool.producer worker.authority endpoint request expected operation reconstructionBytes
+  let reserved := if moved then reserved.checkPages check else reserved
   let awaitingTerminal ← IO.mkRef false
   return some { calls with
     openJournal := fun supplied binding => do
@@ -103,7 +136,7 @@ private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Opt
       if result.isOk then awaitingTerminal.set true
       return result
     reader := ⟨fun requested offset limit => do
-      let result ← calls.reader.readPage requested offset limit
+      let result ← stream.readPage requested offset limit
       if let .page page := result then
         if (← awaitingTerminal.get) && page.terminal.isSome && page.attempt == attempt && page.source == origin.binding then
           unless ← reserved.observeTerminal do throw (IO.userError "The original shard terminal marker remains unconfirmed")

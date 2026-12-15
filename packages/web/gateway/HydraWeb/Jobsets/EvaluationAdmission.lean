@@ -34,6 +34,15 @@ structure Producer where
   private endpoint : Endpoint Grpc.Start.Error
   private call : GrantCall
 
+/-- Refuse contradictory journal observations before settling a reservation.
+Keep the original grant and the endpoint's authority checks intact. -/
+def Producer.checkPages (producer : Producer)
+    (check : Journal.Page ByteArray ByteArray ByteArray → IO Unit) : Producer :=
+  let endpoint := match producer.endpoint with
+    | .legacy route => Endpoint.legacy { route with reader := JournalAuthority.checkPages route.reader check }
+    | .bound route => Endpoint.bound { route with reader := route.reader.checkPages check }
+  { producer with endpoint }
+
 private def claimant : UInt64 := 0
 
 private structure Quota where
