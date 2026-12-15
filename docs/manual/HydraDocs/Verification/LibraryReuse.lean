@@ -82,7 +82,7 @@ For unordered comparison with multiplicities, `Multiset.coe_eq_coe` transports l
 
 CSLib provides choreography syntax, participant sets, synchronous endpoint semantics and multistep traces. Hydra reuses these in evaluator, placement, worker, registration, retention and release exchanges. Hydra’s indexed message types preserve phase, request and binding checks. Equal participant sets can include an invalid self-send, so participant membership cannot certify projection. A receiver-side program can forget which different payload an earlier sender chose. The receiver view alone cannot recover the original sender payload.
 
-The installed authority-call proof uses `LTS.IsSimulationMap` to map only visible actions to the caller. A hidden step maps to reflexivity at the caller phase. The generic morphism theorem lifts that one-step proof to finite executions. A reachable uncertain phase can still take arbitrarily many hidden steps. CSLib `LTS.Bisimilarity` distinguishes the blocked branch in Hydra’s example even though its finite traces agree. `LTS.toFLTS_mem_mtr` recovers the set of possible worker states for a command sequence, including uncertainty. Finite trace safety and eventual reply are separate results.
+The installed authority-call proof uses `LTS.IsSimulationMap` to map only visible actions to the caller. A hidden step maps to reflexivity at the caller phase. The generic morphism theorem lifts that one-step proof to finite executions. A reachable uncertain phase can still take arbitrarily many hidden steps. CSLib `LTS.Bisimilarity` distinguishes the blocked branch in Hydra’s example even though its finite traces agree. `LTS.toFLTS_mem_mtr` recovers the set of possible worker states for a command sequence, such as a pending worker that can either stay pending or report quiescence. Finite trace safety and eventual reply are separate results.
 
 Two-step request/reply semantics can use `SetRel.comp` with both exact labels fixed. `Quiver.Path` supplies indexed path composition. CSLib `LTS.MTr` also carries the ordered labels. `FreeMonoid.lift` describes prefixing a finite literal dialogue as composition of endomorphisms, retaining order and duplication. A generic `FreeM` interpreter indexes the return value and does not supply Hydra's source and destination phases.
 
@@ -103,7 +103,7 @@ Batteries and Lean utilities can replace local representation proofs where obser
 Start in the pinned Lean environment. Search a focused library module and typecheck the declarations before comparing them with a Hydra contract. A similarly named theorem can preserve a different observation.
 
 ```
-lake exe loogle --module Mathlib.Logic.Relation 'Relation.ReflTransGen, "lift"'
+lake exe loogle --module Mathlib.Logic.Relation 'Relation.ReflTransGen, "trans_induction_on"'
 lake env lean -DwarningAsError=true --stdin <<'LEAN'
 import Mathlib.Logic.Relation
 #check Relation.ReflTransGen.trans_induction_on
