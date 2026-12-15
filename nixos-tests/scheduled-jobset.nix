@@ -321,6 +321,7 @@ in
         sqlite = "${pkgs.sqlite.bin}/bin/sqlite3";
         iets = lib.getExe iets;
       }
+      // lib.optionalAttrs releaseJob { workerStdenv = toString pkgs.stdenv; }
       // lib.optionalAttrs (competition || twoHosts) {
         inherit authorityPort;
         worker = lib.getExe worker;

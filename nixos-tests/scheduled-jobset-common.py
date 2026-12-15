@@ -23,8 +23,8 @@ def configure(machine, path, value):
     machine.succeed("umask 077; " + shlex.join(["printf", "%s", json.dumps(value)]) + " > " + shlex.quote(path))
 
 
-def configure_trust(machine, label, public_key):
-    keys = cache_keys(machine, nix, state, label, public_key)
+def configure_trust(machine, label, public_key, *seeds):
+    keys = cache_keys(machine, nix, state, label, public_key, *seeds)
     return "extra-trusted-public-keys = " + " ".join(keys)
 
 
@@ -51,7 +51,16 @@ def setup_cache(controller, producer, delayed):
     # The worker's operator provisions the cache address and signer before
     # enrollment. No report or scheduler placement can choose these settings.
     public_key = cache_signer(producer, nix, key)
-    worker_trust = configure_trust(controller, "controller-base", public_key)
+    # The pinned release shares setup scripts with the controller image.
+    # Nix keeps those registrations when it imports the signed derivation.
+    stdenv = tools.get("workerStdenv")
+    seeds = [stdenv] if stdenv else []
+    worker_trust = configure_trust(controller, "controller-base", public_key, *seeds)
+    if seeds:
+        controller.succeed(shlex.join([
+            "env", f"NIX_CONFIG={worker_trust}", nix, "--store", "local", "store", "verify",
+            "--recursive", "--sigs-needed", "1", "--", *seeds,
+        ]), timeout=timeout)
     controller.succeed(shlex.join(["printf", "%s", f"NIX_CONFIG={worker_trust}"]) + f" > {state}/cache.env")
     source_trust = configure_trust(producer, "producer-base", public_key)
     producer.succeed(shlex.join(["printf", "%s", source_trust]) + f" > {state}/store-trust.conf")
