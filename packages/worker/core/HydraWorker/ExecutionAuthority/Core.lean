@@ -142,20 +142,31 @@ public def openWorker (ledger : ReservedStore OperationId Claimant Descriptor De
   openDirectWorker ledger.lineage (fun _ => ledger.execution)
     (fun h => ledger.release h.key h.dispatch.assignment) execute (fun h _ => attestQuiescence h) launches
 
+-- A managed authority may need the whole handle before projecting a
+-- completion or release to narrower ledger coordinates. Keep this internal
+-- until another provider can establish the same ledger and journal binding.
+private def openManagedWorkerAt (lineage : Option LedgerLineage)
+    (execution : Handle OperationId Claimant Descriptor → Execution OperationId Claimant Descriptor Decision)
+    (release : Handle OperationId Claimant Descriptor → IO Bool)
+    (launches : Recovery.Journal OperationId Claimant Descriptor)
+    (boundary : ManagedExecution OperationId Claimant Descriptor Output) :
+    IO (Worker OperationId Claimant Descriptor Output Decision) := do
+  checkLedger lineage (some launches)
+  let some journal := launches.managed
+    | throw (IO.userError "worker launch journal does not support managed execution")
+  boundary.pinLedger lineage
+  return ⟨lineage, execution, release, (fun h => boundary.execute (boundary.identity h) h),
+    (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none, none⟩
+
 /-- Create a worker whose exact execution occurrences survive supervisor
 replacement. The journal and the boundary must be shared by every managed
 worker in this scope. Ordinary launch claims carry no such boundary identity. -/
 public def openManagedWorker (ledger : ReservedStore OperationId Claimant Descriptor Decision Read)
     (launches : Recovery.Journal OperationId Claimant Descriptor)
     (boundary : ManagedExecution OperationId Claimant Descriptor Output) :
-    IO (Worker OperationId Claimant Descriptor Output Decision) := do
-  checkLedger ledger.lineage (some launches)
-  let some journal := launches.managed
-    | throw (IO.userError "worker launch journal does not support managed execution")
-  boundary.pinLedger ledger.lineage
-  return ⟨ledger.lineage, fun _ => ledger.execution,
-    fun h => ledger.release h.key h.dispatch.assignment, (fun handle => boundary.execute (boundary.identity handle) handle),
-    (fun _ _ => pure false), some launches, some (journal, boundary), ← Std.Mutex.new #[], none, none⟩
+    IO (Worker OperationId Claimant Descriptor Output Decision) :=
+  openManagedWorkerAt ledger.lineage (fun _ => ledger.execution)
+    (fun h => ledger.release h.key h.dispatch.assignment) launches boundary
 
 /-- Check work-specific eligibility before a fresh launch consumes its exact
 permission. The check can observe metadata and may decline or fail. Replays

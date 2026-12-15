@@ -249,15 +249,8 @@ public theorem RetirementRoute.opened {Read : Type}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
     (ok : openManagedWorker store launches boundary s = .ok worker t) :
     ∃ journal, launches.managed = some journal ∧ worker.RetirementRoute launches journal boundary := by
-  unfold openManagedWorker at ok
-  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp ok
-  cases found : launches.managed <;> simp only [found] at rest
-  · cases rest
-  · rename_i journal
-    obtain ⟨_, _, _, post⟩ := EST.bind_ok.mp rest
-    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp post
-    cases done
-    exact ⟨journal, rfl, rfl, rfl⟩
+  obtain ⟨journal, found, installed, route, _⟩ := ManagedLaunch.opened ok
+  exact ⟨journal, found, installed, route⟩
 
 /-- Project the retirement call to the configured journal. A reported
 claim alone does not identify a managed occurrence. -/

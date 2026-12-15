@@ -329,6 +329,55 @@ private def separateLedgers (sqlite db : System.FilePath) : IO Unit := do
     "evidenced release cleared the matching ordinary hold"
   IO.println "Separated launch authorities for status-only and evidence-retaining SQLite pools"
 
+-- Same numeric occurrence, different immutable dispatch. Check both the
+-- cache lookup and the real journal's refusal before the valid launch.
+private def exactLaunch (sqlite directory : System.FilePath) : IO Unit := do
+  let db := directory / "worker"
+  let store ← ReservedSQLite.openStore sqlite db "exact" 1
+  let journal ← openSQLite sqlite db
+  let some claims := journal.managed | throw (IO.userError "missing managed journal")
+  let some pin := store.lineage | throw (IO.userError "missing ledger pin")
+  let h ← grant store oldKey 1
+  let events ← IO.mkRef (#[] : Array String)
+  let note := fun tag => events.modify (·.push tag)
+  let observed := { store with lineage := some { pin with verify := note "store" *> pin.verify } }
+  let watched := { journal with lineage := journal.lineage.map fun p =>
+    { p with verify := note "journal" *> p.verify } }
+  let started ← IO.Promise.new (α := Bool)
+  let executor := { boundary (fun _ => pure none) with
+    pinLedger := fun line => do
+      require (line.map (·.identity) == some pin.identity) "wrong ledger at pin"
+      note "pin"
+    execute := fun id work => started.resolve (id == identity h && work == h) }
+  let foreign := { watched with lineage := some { pin with domain := "changed" } }
+  require (!(← (openManagedWorker observed foreign executor).toBaseIO).isOk &&
+    (← events.get).isEmpty) "mismatched origin reached a verifier or pin"
+  require (!(← (openManagedWorker observed { watched with managed := none } executor).toBaseIO).isOk &&
+    (← events.get) == #["journal", "store"]) "missing managed capability reached pinning"
+  events.set #[]
+  let worker ← openManagedWorker observed watched executor
+  require ((← events.get) == #["journal", "store", "pin"]) "changed verification or pin order"
+  let worker := worker.withLaunchCheck (fun _ => pure true)
+  let altered := #[{ h.dispatch with operation := 2 }, { h.dispatch with claimant := 8 },
+                   { h.dispatch with descriptor := "other" }]
+  for dispatch in altered do
+    let wrong : Held := ⟨h.key, dispatch⟩
+    require (identity wrong == identity h) "expected an occurrence collision"
+    let .refused ← claims.claim h.key dispatch (identity wrong)
+      | throw (IO.userError "journal accepted the wrong dispatch")
+    let .unavailable ← worker.bind wrong | throw (IO.userError "bound an unrecorded dispatch")
+  let .bound ← worker.bind h | throw (IO.userError "valid handle refused")
+  let rival ← openManagedWorker store journal executor
+  let .bound ← rival.bind h | throw (IO.userError "rival could not bind before claim")
+  for dispatch in altered do
+    let wrong : Held := ⟨h.key, dispatch⟩
+    let .conflict ← worker.bind wrong | throw (IO.userError "accepted a cache collision")
+    let .unavailable ← worker.start wrong | throw (IO.userError "posted a different handle")
+  let .started ← worker.start h | throw (IO.userError "exact launch refused")
+  require (← IO.wait started.result!) "boundary received a different action"
+  let .unavailable ← rival.start h | throw (IO.userError "rival relaunched the claim")
+  requireProtected store h
+
 -- Bind before a different caller claims. Restoring a snapshot with the
 -- same grant and ledger name defeats the single protected history premise.
 -- The external claimant performs no physical work in this fixture.
@@ -373,6 +422,7 @@ private def pendingRevoke (sqlite directory : System.FilePath) (rollback : Bool)
 
 def main : List String → IO Unit
   | ["pending-revoke", sqlite] => do
+    IO.FS.withTempDir fun dir => exactLaunch sqlite dir
     for rollback in [false, true] do
       IO.FS.withTempDir fun dir => pendingRevoke sqlite dir rollback
   | ["seed", sqlite, database] => seed sqlite database

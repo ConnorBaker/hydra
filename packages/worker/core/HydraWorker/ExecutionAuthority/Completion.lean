@@ -122,7 +122,7 @@ public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt
     {boundary : ManagedExecution UInt64 UInt64 String Output}
     (h : openManagedWorker ledger launches boundary s = .ok worker t) :
     worker.UsesExecution ledger.execution := by
-  unfold openManagedWorker at h
+  unfold openManagedWorker openManagedWorkerAt at h
   obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp h
   cases managed : launches.managed with
   | none => rw [managed] at rest; cases rest

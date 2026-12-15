@@ -159,7 +159,7 @@ public theorem ReleasesTo.opened {execute trust launches}
 public theorem ReleasesTo.managed {launches boundary}
     (opened : openManagedWorker ledger launches boundary s = .ok worker t) :
     worker.ReleasesTo ledger := by
-  unfold openManagedWorker at opened
+  unfold openManagedWorker openManagedWorkerAt at opened
   obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
   cases journal : launches.managed with
   | none => rw [journal] at rest; cases rest

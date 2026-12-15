@@ -314,13 +314,18 @@ public theorem opened {execute attest}
   cases done
   exact ⟨rfl, fun h u v => by simp [Acquired]⟩
 
-/-- A managed worker claims through the configured journal and boundary. -/
-public theorem openedManaged {boundary}
-    (opened : openManagedWorker store journal boundary s = .ok worker t) :
-    worker.Journaled ∧ ∃ j, journal.managed = some j ∧
-      ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
-        j.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v := by
-  unfold openManagedWorker at opened
+/-- The managed claim and the posted action use one journal and one
+boundary. The supplied boundary is responsible for performing that action. -/
+public def ManagedLaunch (worker : Worker UInt64 UInt64 String Output Decision)
+    (launches : Journal UInt64 UInt64 String) (claims : ManagedJournal UInt64 UInt64 String)
+    (boundary : ManagedExecution UInt64 UInt64 String Output) : Prop :=
+  worker.launches = some launches ∧ worker.managed = some (claims, boundary) ∧
+    ∀ h, worker.execute h = boundary.execute (boundary.identity h) h
+
+private theorem managedAt {lineage execution release boundary}
+    (opened : openManagedWorkerAt lineage execution release journal boundary s = .ok worker t) :
+    ∃ j, journal.managed = some j ∧ worker.ManagedLaunch journal j boundary := by
+  unfold openManagedWorkerAt at opened
   obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp opened
   cases found : journal.managed <;> simp only [found] at rest
   · cases rest
@@ -328,7 +333,54 @@ public theorem openedManaged {boundary}
     obtain ⟨_, _, _, post⟩ := EST.bind_ok.mp rest
     obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp post
     cases done
-    exact ⟨rfl, j, rfl, fun _ _ _ => Iff.rfl⟩
+    exact ⟨j, rfl, rfl, rfl, fun _ => rfl⟩
+
+/-- Opening the local worker installs the journal capability and the
+boundary action together, independently of its completion guard. -/
+public theorem ManagedLaunch.opened {boundary}
+    (opened : openManagedWorker store journal boundary s = .ok worker t) :
+    ∃ j, journal.managed = some j ∧ worker.ManagedLaunch journal j boundary :=
+  managedAt opened
+
+/-- A managed worker claims through the configured journal and boundary. -/
+public theorem openedManaged {boundary}
+    (opened : openManagedWorker store journal boundary s = .ok worker t) :
+    worker.Journaled ∧ ∃ j, journal.managed = some j ∧
+      ∀ (h : DispatchHandle) u v, worker.Acquired h u v ↔
+        j.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v := by
+  obtain ⟨j, found, launches, managed, _⟩ := ManagedLaunch.opened opened
+  exact ⟨by simp [Journaled, launches], j, found, fun _ _ _ => by simp [Acquired, managed]⟩
+
+variable {claims : ManagedJournal UInt64 UInt64 String}
+    {boundary : ManagedExecution UInt64 UInt64 String Output}
+
+/-- Preflight can withhold a start but cannot redirect the claim or the action. -/
+public theorem ManagedLaunch.withLaunchCheck (route : worker.ManagedLaunch journal claims boundary)
+    (check) : (worker.withLaunchCheck check).ManagedLaunch journal claims boundary := route
+
+/-- A fresh Start consumes permission for the same full handle and identity
+whose boundary action the worker posts to the task runtime. -/
+public theorem ManagedLaunch.start (route : worker.ManagedLaunch journal claims boundary)
+    (ok : worker.start handle s = .ok .started t) :
+    ∃ u v, claims.claim handle.key handle.dispatch (boundary.identity handle) u = .ok .acquired v ∧
+      worker.Handoff handle s u v t := by
+  obtain ⟨u, v, acquired, posted⟩ := start_handoff ok (by simp [Journaled, route.1])
+  exact ⟨u, v, by simpa [Acquired, route.2.1] using acquired, posted⟩
+
+/-- Even if two handles have the same occurrence name, permission for just
+the expected dispatch cannot authorize a different Start. -/
+public theorem ManagedLaunch.wrong_handle (route : worker.ManagedLaunch journal claims boundary)
+    {expected : DispatchHandle}
+    (sameKey : handle.key = expected.key)
+    (sameAssignment : handle.dispatch.assignment = expected.dispatch.assignment)
+    (unique : ∀ (h : DispatchHandle), h.key = expected.key →
+      h.dispatch.assignment = expected.dispatch.assignment → ∀ u v,
+      claims.claim h.key h.dispatch (boundary.identity h) u = .ok .acquired v → h = expected)
+    (different : handle ≠ expected) :
+    worker.start handle s ≠ .ok .started t := by
+  intro ok
+  obtain ⟨u, v, claimed, _⟩ := route.start ok
+  exact different (unique handle sameKey sameAssignment u v claimed)
 
 /-- The guarded Start could not locate a cache entry for the full handle. -/
 public def Missing (worker : Worker UInt64 UInt64 String Output Decision)
