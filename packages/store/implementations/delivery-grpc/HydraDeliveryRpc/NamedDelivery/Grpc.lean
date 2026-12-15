@@ -1,5 +1,5 @@
 import HydraDelivery.NamedDelivery
-import HydraDelivery.NamedDelivery.Generated
+import HydraDeliveryRpc.NamedDelivery.Generated
 import HydraTransport.Grpc
 
 /-! A bounded call for one configured receiver over a trusted channel.

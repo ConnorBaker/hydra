@@ -12,7 +12,7 @@ import HydraDelivery.NamedDelivery.Direct.Command
 import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
@@ -368,7 +368,7 @@ Without a reference, only a matching probe reply requesting publication permits 
 :::
 
 :::definition "named-delivery-handler" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.handler, Hydra.Controller.NamedDelivery.Grpc.handle, Hydra.Controller.NamedDelivery.Grpc.client")
-The receiver checks the request before invoking the callback. If the reply exceeds the limit, the handler returns `resourceExhausted`. The caller still needs to check whether installation took effect.
+The `HydraDeliveryRpc.NamedDelivery.Grpc` adapter implements the `Call` interface from `store/delivery`. The receiver checks the request before invoking the callback. If the reply exceeds the limit, the handler returns `resourceExhausted`. The caller still needs to check whether installation took effect.
 :::
 
 :::theorem "named-delivery-echo" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.decodeReply_exact")

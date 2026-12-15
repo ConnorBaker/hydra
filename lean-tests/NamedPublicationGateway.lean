@@ -1,5 +1,5 @@
 import HydraDelivery.NamedDelivery.Command
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliverySQLite.NamedDelivery.Registration
 
 /-! Consumer-side fixture. Recover the gateway's real SQLite selection and

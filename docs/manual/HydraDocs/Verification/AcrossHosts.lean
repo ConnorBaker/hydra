@@ -461,7 +461,7 @@ At `e3fb2334`, a replacement reported neither worker result despite successful e
 * `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.
 * `lean-tests/NamedDeliveryGrpc.lean` in `lean-laws` needs no listener or store. With artifact and nonce fixed, the {bpref "named-delivery-echo"}[decoder] rejects an old confirmation after reassignment. Oversized replies fail after simulated installation. A fresh probe succeeds without publication and a read pinned to the recovered reference gives a fresh observation.
 
-For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/store/delivery/HydraDelivery/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
+For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/store/implementations/delivery-grpc/HydraDeliveryRpc/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
 
 # Evaluation shards
 

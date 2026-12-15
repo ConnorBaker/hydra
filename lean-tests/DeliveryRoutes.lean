@@ -2,7 +2,7 @@ import HydraDelivery.NamedDelivery.Publication
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Command
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraCompletionApi.ResourceReservation.Json
 
 /-! Hold the authenticated order and receiver fixed across isolated trials.

@@ -17,7 +17,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraDelivery.NamedRetention
 import HydraDelivery.NamedDelivery.Command
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDeliverySQLite.NamedDelivery.Registration

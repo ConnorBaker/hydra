@@ -5,7 +5,7 @@ import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
 import HydraDelivery.NamedDelivery.Acknowledgement
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Publication
 
 open Lean Hydra.Web Std.Async

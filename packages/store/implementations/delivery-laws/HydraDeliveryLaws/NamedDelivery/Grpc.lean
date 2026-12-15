@@ -1,4 +1,4 @@
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedReceipt.Receiver
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import HydraFoundation.EST

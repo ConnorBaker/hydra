@@ -22,6 +22,10 @@ name = "hydra-lib-delivery"
 path = "../../packages/store/delivery"
 
 [[require]]
+name = "hydra-lib-delivery-rpc"
+path = "../../packages/store/implementations/delivery-grpc"
+
+[[require]]
 name = "hydra-lib-delivery-sqlite"
 path = "../../packages/store/implementations/delivery-sqlite"
 

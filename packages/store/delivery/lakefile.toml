@@ -10,11 +10,6 @@ name = "batteries"
 rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
 
 [[require]]
-git  = "https://github.com/RileyBetts/lean-grpc.git"
-name = "lean-grpc"
-rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
-
-[[require]]
 name = "hydra-lib-admission"
 path = "../../admission/core"
 
@@ -41,10 +36,6 @@ path = "../../queue/core"
 [[require]]
 name = "hydra-lib-store"
 path = "../core"
-
-[[require]]
-name = "hydra-lib-transport"
-path = "../../protocol/implementations/grpc"
 
 [[require]]
 name = "hydra-lib-worker"

@@ -1,6 +1,6 @@
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct.Command
-import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraCompletionApi.ResourceReservation.Json
 
 /-! Exercise the controller, protobuf adapter and unary handler without a
