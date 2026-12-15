@@ -64,6 +64,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.Correspondence
 import HydraPlacementRpc.Grpc.Upload.Delivery
 import HydraPlacementRpcLaws.Grpc.Upload.Edits
 import HydraPlacementRpcLaws.Grpc.Upload.Finish
+import HydraPlacementRpcLaws.Grpc.Upload.FinishReceipt
 import HydraPlacementRpcLaws.Grpc.Upload.Global
 import HydraPlacementRpcLaws.Grpc.Upload.History
 import HydraPlacementRpcLaws.Grpc.Upload.Input
@@ -550,6 +551,16 @@ With {bpref "placement-upload-input"}[matched inputs], this gives the exact coun
 
 `Release` on a nonempty result can acknowledge exactly like an empty `Finish` for that snapshot. Substitution can suppress all reads when empty advice validates. The client discards the cleanup reply. Bytes alone identify neither method, invocation, generation nor cleanup success.
 :::
+
+:::theorem "placement-upload-finish-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-finish, placement-upload-edit-receipts, native-placement-routes") (lean := "Hydra.Scheduler.Grpc.Upload.Server.FinishReceipt, Hydra.Scheduler.Grpc.Upload.Server.finish_receipt, Hydra.Scheduler.Grpc.Upload.Server.beforeEdit, Hydra.Scheduler.Grpc.Upload.Server.FinishReceipt.replay, Hydra.Scheduler.Grpc.Upload.Server.replay_count")
+An OK invocation of the registered `Finish` handler identifies its table and the close it committed. Either close returned a stored success or the handler solved the closed pages and committed those output rows in a separate mutex visit. Other edits can intervene.
+
+Start with a finished entry. Supply a serialized history to the actual table read at close, excluding successful reallocation of that handle. An OK retry must replay the same header and successful rows. It cannot replace a failure. Pair the decoded count with that invocation and require its generated acknowledgement to round trip. Zero then means exactly that the retained rows are empty.
+
+The deployment still has to identify the same table across calls, establish the serialized history and match the delivered bytes to the invoked method. A retained entry alone does not establish which input reached the planner.
+:::
+
+In `lean-tests/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
 
 Opposite request orders can yield identical acknowledgements. An earlier acknowledgement can mask conflicting replay and the wrong input. Retained outcomes require provenance. A lost `Begin` can consume capacity outside a successful session.
 

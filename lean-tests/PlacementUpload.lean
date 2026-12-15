@@ -248,6 +248,30 @@ private def checkDelayedRead : IO Unit := do
   expect (answer == expected && (← calls.get) == #["Begin", "Append", "Finish", "Read", "Release"])
     "the client changed the retained proposal or repeated a call"
 
+  -- Misattribute an actual Release acknowledgment to Finish. Both Finish
+  -- calls reported one row. Only the substituted reply says zero.
+  calls.set #[]
+  let substituted : Upload.Read.Call := fun name request => do
+    calls.modify (·.push name)
+    let (payload, status) ← invoke name request
+    if name == "Release" then
+      expect (status.code == .notFound) "cleanup found an already released result"
+    if status.code != .ok then return .error (.status status)
+    if name != "Finish" then return .ok payload
+    let wire ← IO.ofExcept (UploadPosition.decode request)
+    let (again, retried) ← invoke "Finish" request
+    let count ← IO.ofExcept (UploadAck.decode payload)
+    IO.ofExcept (Upload.Response.checkAck count wire.upload_id input.id 0 1)
+    expect (retried.code == .ok && again == payload) "Finish replay changed the nonempty count"
+    let (other, released) ← invoke "Release" (UploadId.encode ⟨wire.upload_id⟩)
+    expect (released.code == .ok) "missing Release acknowledgment"
+    return .ok other
+  let .ok empty ← Upload.Client.run (fun _ => substituted) 1000 input .default
+    | throw (IO.userError "expected a well-formed but misattributed zero")
+  expect (empty == ⟨input.id, #[]⟩ && expected.selected.size == 1 &&
+    (← calls.get) == #["Begin", "Append", "Finish", "Release"])
+    "substituted zero did not suppress the selection read"
+
 open Hydra.Scheduler.Grpc in
 private def checkBeginBudget : IO Unit := do
   let size := (UploadAck.encode ⟨String.ofList (List.replicate 64 'a'), "s", "0", "0"⟩).size
