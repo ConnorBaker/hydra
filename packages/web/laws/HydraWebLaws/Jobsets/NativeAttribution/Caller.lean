@@ -1,4 +1,5 @@
 import Batteries.Tactic.OpenPrivate
+import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import HydraWebLaws.Http.Endpoint
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
@@ -137,13 +138,18 @@ theorem caller_commit {first front : Jobset.Service} {old current : Port}
   exact advertised_commit called worker dynamic read publication advertised roundtrip writes reads
 
 open Lean (Json toJson)
+open Hydra.Store.PublicationEvidence
 open private position prior_eq from HydraWebLaws.Jobsets.NativeAttribution.Retained
 open Hydra.Web.Http.Observation (submit_registered_iff historical_ok_iff)
 
 /-- Correlate the two HTTP handler results by jobset and invocation.
 The POST need only have produced its durable reply, even if delivery
 failed. Every published path in the historical payload has a receiving
-observation for the selected row of that original attempt. -/
+observation for the selected row of that original attempt. Interpret
+the final query at one receiver with faithful registrations and acceptance
+of the verified paths there. Decoding the exact dispatch separately
+links the receipt to the displayed output name. This gives usability for that artifact at
+that observation. It gives neither a lease nor a joint cut for other rows. -/
 theorem historical_publication {first front : Jobset.Service} {old current : Port}
     {initial : DurableService} {wake} {p n token epoch segment : String}
     {force replayed : Bool} {id : Nat} {t a b c : Token} {body : ByteArray} {payload : Json}
@@ -201,7 +207,30 @@ theorem historical_publication {first front : Jobset.Service} {old current : Por
                   live.captured (Publication.journal pub) g y ∧
                   live.retained.observation.roots = #[result.receipt.result.artifact] ∧
                   info = ⟨(Publication.destination pub).name, true, none⟩ ∧
-                  build.status = .succeeded ∧ path = result.receipt.result.path := by
+                  build.status = .succeeded ∧ path = result.receipt.result.path ∧
+                  (∃ expected, LaunchDescriptor.encode expected = .ok result.handle.dispatch.descriptor ∧
+                    expected.outputName = build.selection.output ∧
+                    (LaunchDescriptor.decode result.handle.dispatch.descriptor = .ok (.exact expected) →
+                      result.receipt.result.derivationPath = build.derivationPath ∧
+                      result.receipt.result.outputName = build.selection.output ∧
+                      Evaluator.Outputs.agrees evidence.outputs build.selection.output path = true)) ∧
+                  ∃ registry tag u v z stdout after,
+                    (Publication.destination pub).targets result registry live.retained.handle.key ∧
+                    result.receipt.result.storeDir = registry.storeDir.toString ∧
+                    Store.PublicationEvidence.Command registry.nix registry.client #["store", "verify", "--stdin"]
+                      (some (String.intercalate "\n"
+                        (live.retained.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+                    Store.PublicationEvidence.Query registry.nix registry.client ⟨registry.destination, tag, registry.storeDir⟩
+                      #[result.receipt.result.artifact] after v z ∧
+                    sameObservation live.retained.observation.table after = true ∧
+                    ∀ receiver : JobPublication.DestinationObservation Artifact String,
+                      (∀ address entry, after[address]? = some entry →
+                        receiver.resolve address = some (entry.artifact address) ∧
+                        receiver.references (entry.artifact address) = {a | a ∈ entry.references}) →
+                      (∀ address ∈ live.retained.observation.table.toList.map Prod.fst, ∀ artifact,
+                        receiver.resolve address = some artifact → artifact ∈ receiver.accepted) →
+                      AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
+                        {result.receipt.result.artifact} := by
   obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted
   rw [decoded] at parsed
   cases parsed
@@ -227,11 +256,23 @@ theorem historical_publication {first front : Jobset.Service} {old current : Por
   refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, ?_⟩
   intro info path publication advertised
   obtain ⟨x, y, called⟩ := queried.called
-  obtain ⟨evidence, store, pub, result, live, assignment, bytes, _, d, e, f, g, decodedRow, owner, openedPub,
-    terminal, decision, grant, active, roots, handle, receipt, _, status, _, _, destination, output, _⟩ :=
+  obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, decodedRow, owner, openedPub,
+    terminal, decision, grant, active, roots, handle, receipt, _, status, _, _, destination, output,
+    encoded, _, selected, _, _, _, _, _, agrees⟩ :=
     published worker dynamic called publication advertised
-  exact ⟨evidence, store, pub, result, live, assignment, bytes, x, d, e, f, g, y, called, decodedRow,
+  refine ⟨evidence, store, pub, result, live, assignment, bytes, x, d, e, f, g, y, called, decodedRow,
     owner, openedPub, terminal, decision,
-    grant, handle, receipt, active, observe_exact active, roots, destination, status, output⟩
+    grant, handle, receipt, active, observe_exact active, roots, destination, status, output,
+    ⟨expected, encoded, ?_⟩, ?_⟩
+  · rw [queried.selection]
+    exact ⟨selected, agrees⟩
+  obtain ⟨registry, tag, _, _, targets, dir, _, _, _, _, captured⟩ := observe_exact active
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verified, final, same⟩ := capture_calls captured
+  refine ⟨registry, tag, _, _, _, _, _, targets, dir, verified, final, same, ?_⟩
+  intro receiver registered trusted
+  have coherent := Store.PublicationRefinement.Joint.verified_rows
+    (receiver := receiver) same registered trusted
+  simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
+    live.retained.usable coherent
 
 end Hydra.Web.Jobsets.NativeAttribution
