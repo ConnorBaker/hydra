@@ -246,7 +246,7 @@ Move the source registry, source store and caches out of the configured paths. A
 
 ## Recover delivery after a partial publication
 
-`NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture.
+`NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture. The direct receiver exercises the same advertisement and copy operations as the {bpref "named-cache-installation"}[configured cache receiver]. This test invokes `NamedReceipt.receive` directly and omits the order protocol.
 
 :::table +header
 * * Receiver
@@ -259,6 +259,8 @@ Move the source registry, source store and caches out of the configured paths. A
   * Receive part of its archive and lose the connection. The receiver has neither the selected path nor its retention record or root. Collect both private stores and check the source and previously retained receiver closure. Retry the same claim, receive the complete archive and verify the closure offline.
 * * Signed cache and two local daemon endpoints
   * Reject an untrusted cache signature. Cut the trusted compressed response or the selected NAR entering the receiving Unix socket. The two trials use the same root and closure under different worker references. Each retries its own claim, checks the receiving closure, releases and collects the protected source separately, then rechecks and releases the receiving root under its own authority. The byte counts describe different transfer stages.
+* * Warm store, new registry and missing prerequisite signature
+  * Verify both paths locally. Keep the root signed and remove only its prerequisite’s signature. With content-address hints omitted and a fresh client cache, require a trust failure naming that prerequisite, zero archive bytes and no binding or pin. Restore the signature.
 * * Another registry on same store after prerequisite archive removal
   * Zero archive bytes. A cold store fails.
 * * Changed dependency metadata or corrupt local bytes

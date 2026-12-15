@@ -64,6 +64,27 @@ private theorem first_read {table : Table}
   case isFalse => cases h
   exact query_returned h
 
+/-- Advertisement checks read the recursive metadata once and pass all
+advertised addresses to Nix trust verification without requesting contents.
+The exit code alone does not identify a signer. -/
+public theorem checkAdvertisement_calls {table : Table}
+    (h : checkAdvertisement nix client scope roots table s = .ok () t) :
+    ∃ u advertised stdout,
+      Query nix client scope roots advertised s u ∧
+      checkClosure advertised roots = true ∧ sameObservation table advertised = true ∧
+      Command nix client #["store", "verify", "--no-contents", "--stdin"]
+        (some (String.intercalate "\n" (advertised.toList.map Prod.fst) ++ "\n")) stdout u t := by
+  unfold checkAdvertisement at h
+  obtain ⟨advertised, u, read, h⟩ := EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  rename_i checked
+  obtain ⟨closed, same⟩ := Bool.and_eq_true_iff.mp checked
+  unfold verifyTrust at h
+  obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp h
+  cases done
+  exact ⟨_, _, _, first_read read, closed, same, command_returned ran⟩
+
 /-- One capture ties the caller's full selection to both recursive reads.
 Between the reads a single verification command received every address in the
 receipt on stdin and returned exit code zero. Both reads agree with the

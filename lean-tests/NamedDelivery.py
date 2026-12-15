@@ -143,6 +143,20 @@ with HTTPServer(("127.0.0.1", 0), partial(Handler, directory=cache)) as server:
         changed = json.loads(json.dumps(second))
         changed["closure"][shared]["narSize"] += 1
         joint(right=changed, failure="joint receipt differs from expected metadata")
+        # Both paths are warm. Keep the root signed and remove only the
+        # dependency signature in a fresh client cache.
+        invoke(store, "--store", target, "--verify-path", one, shared)
+        info = cache / (Path(shared).name[:32] + ".narinfo")
+        signed = info.read_bytes()
+        signatures = [line for line in signed.splitlines(True) if line.startswith(b"Sig: ")]
+        assert len(signatures) == 1
+        info.write_bytes(signed.replace(signatures[0], b""))
+        try:
+            os.environ["XDG_CACHE_HOME"] = str(root / "xdg-unsigned")
+            receive("unsigned", first, [], failure=f"{shared}' is untrusted")
+        finally:
+            info.write_bytes(signed)
+            os.environ["XDG_CACHE_HOME"] = str(root / "xdg-restored")
         # The source still advertises the entire closure but no longer
         # serves its shared prerequisite. A fresh registry with local
         # bytes can retain it. A new store cannot.

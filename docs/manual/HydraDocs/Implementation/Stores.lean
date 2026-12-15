@@ -32,6 +32,7 @@ import HydraStore.NamedReceipt.Handoff
 import HydraStore.NamedReceipt.Probe
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraStoreLaws.NamedReceipt.Guard
+import HydraDeliveryLaws.NamedReceipt.Cache
 import HydraDeliveryLaws.NamedReceipt.Receiver
 import HydraStoreLaws.NamedReceipt.Recovery
 import HydraDeliveryLaws.NamedRetention
@@ -483,6 +484,15 @@ Hold the order, registry, request and input IO world fixed. Changing the route c
 The action has no registry or release capability in its arguments. It is trusted adapter IO. Continued availability after the receiver’s observation requires retention through the caller’s use.
 :::
 
+:::theorem "named-cache-installation" (parent := "retained-publication-implementation") (uses := "named-receiver-confirmation, named-receipt-transfer, managed-retained-read, retained-selection-transfer, publication-capture-calls") (lean := "Hydra.Store.PublicationEvidence.checkAdvertisement_calls, Hydra.Store.NamedReceipt.Receiver.CacheInstallation, Hydra.Store.NamedReceipt.Receiver.openCall_install")
+A confirmed installation through the configured cache receiver follows one of two paths.
+
+* A local hit supplies a {bpref "named-receiver-confirmation"}[receiving confirmation] directly.
+* After a miss the cache client reads the recursive advertisement and submits every advertised path to `store verify --no-contents --stdin`. It requests a copy of the selected root. At the receiver two recursive queries bracket `store verify --stdin` over all paths in the worker claim. The advertisement and both queries describe the same NAR identities and direct reference sets as that claim. These calls establish a staged candidate. A concurrent installer can supply the eventual pin.
+
+In both cases the returned report encodes a confirmation with its own receiving capture. Interpret its final registrations and acceptance of the verified addresses together in one receiving view. A coherent authenticated worker claim then gives {bpref "named-receipt-transfer"}[transfer] for its root. The two traces do not require a common instant or continued protection. Nix trust on the advertisement alone identifies neither a signer nor readable source archives.
+:::
+
 :::theorem "named-receiver-confirmation" (parent := "retained-publication-implementation") (uses := "named-receiver-verified-transfer, named-receipt-active-retry, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Handoff.ensure_capture, Hydra.Store.NamedReceipt.Receiver.openCallWith_confirmed, Hydra.Store.NamedReceipt.Receiver.openCallWith_agree")
 Every positive reply from the configured receiver encodes the confirmation from a live registry observation or a successful pin. A receiving Nix capture checks the selected root and metadata against the retained binding at the returned observation tag.
 
@@ -624,7 +634,7 @@ The private store fixture gives `dev` a dependency with two direct references. D
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
-Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] still needs one interpretation of the verification and final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
+Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
 :::
