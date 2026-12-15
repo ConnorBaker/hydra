@@ -138,31 +138,17 @@ public theorem checkClosure_sound {table : Table} {roots : Array Artifact}
   · intro root requested
     exact of_decide_eq_true (rootsChecked root requested)
   · intro artifact certified
-    change resolve table artifact.path = some artifact at certified
-    unfold resolve at certified
-    cases selected : table[artifact.path]? with
-    | none => simp [selected] at certified
-    | some metadata =>
-      have equal : metadata.artifact artifact.path = artifact := by simpa [selected] using certified
-      exact equal ▸ (coherent selected).2.1
+    obtain ⟨_, selected, equal⟩ := Option.map_eq_some_iff.mp certified
+    exact equal ▸ (coherent selected).2.1
   · intro artifact certified address reference
-    change resolve table artifact.path = some artifact at certified
-    unfold resolve at certified
-    cases selected : table[artifact.path]? with
-    | none => simp [selected] at certified
-    | some metadata =>
-      have equal : metadata.artifact artifact.path = artifact := by simpa [selected] using certified
-      rw [← equal, (coherent selected).2.2] at reference
-      have resolved := referencesChecked (artifact.path, metadata)
-        (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr selected)
-      have existsAt := (Array.all_eq_true_iff_forall_mem.mp resolved) address reference
-      unfold resolve at existsAt
-      cases target : table[address]? with
-      | none => simp [target] at existsAt
-      | some targetMetadata =>
-        refine ⟨targetMetadata.artifact address, ?_, (coherent target).1⟩
-        change resolve table address = some (targetMetadata.artifact address)
-        simp [resolve, target, Metadata.artifact]
+    obtain ⟨metadata, selected, equal⟩ := Option.map_eq_some_iff.mp certified
+    rw [← equal, (coherent selected).2.2] at reference
+    have resolved := referencesChecked (artifact.path, metadata)
+      (Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr selected)
+    have existsAt := (Array.all_eq_true_iff_forall_mem.mp resolved) address reference
+    obtain ⟨_, found⟩ := Option.isSome_iff_exists.mp existsAt
+    obtain ⟨_, row, rfl⟩ := Option.map_eq_some_iff.mp found
+    exact ⟨_, found, (coherent row).1⟩
 
 /-- The caller's logical destination and observation, and the store
 namespace shared by the candidate paths. -/
