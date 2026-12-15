@@ -907,6 +907,126 @@ private def compareMixed (scheduler : String) (sqlite directory : System.FilePat
   expect (reference == optimized) "planner inputs or checked choices differed across matched runs"
   IO.println "First fit and HiGHS agreed across four mixed sweeps, stale refusal and exact retry"
 
+-- Each pair has two unit slots. The evaluator can use either slot.
+-- Even-numbered builders require A. Odd-numbered builders can swap
+-- places with their evaluator, so a full plan need not be unique.
+open Hydra.Scheduler in
+private def compareSlots (scheduler : String) (sqlite directory : System.FilePath)
+    (solver : Highs.Config) (pairs : Nat) (reverse : Bool) : IO Unit := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let slots := (Array.range pairs).flatMap fun i => #[s!"{i}-A", s!"{i}-B"]
+  let limits := slots.map fun name => (⟨name, 1⟩ : ResourceReservation.Limit)
+  let demand (name : String) : Array ResourceReservation.Charge := #[⟨name, 1⟩]
+  let alternatives (i : Nat) (kind : Snapshot.Kind) :=
+    let a := s!"{i}-A"
+    let b := s!"{i}-B"
+    if kind == .realization && i % 2 == 0 then #[a]
+    else if kind == .evaluation && reverse then #[b, a] else #[a, b]
+  let operation (slot : String) := if slot.endsWith "-A" then 1 else 2
+  let claimant (i : Nat) (slot : String) := i * 2 + operation slot
+  let enroll (i : Nat) (kind : Snapshot.Kind) (work : String) :=
+    enrollment ((alternatives i kind).map fun slot =>
+      (alternative slot slot (operation slot) (claimant i slot) work).setObjVal!
+        "demand" (toJson (demand slot)))
+  let mut rows := #[]
+  for i in [:pairs] do
+    let inputs := s!"inputs-{i}"
+    let output := s!"output-{i}"
+    let .accepted run ← registry.ensure "jobs".toUTF8 inputs.toUTF8 ByteArray.empty
+        (enroll i .evaluation inputs) | throw (IO.userError "missing evaluator")
+    let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+    let .registered job ← jobs.ensure ⟨⟨run.attempt, ["ci", output], "out"⟩, 0,
+        enroll i .realization output⟩ | throw (IO.userError "missing builder")
+    rows := rows.push (key, i, Snapshot.Kind.evaluation, inputs)
+    rows := rows.push (job, i, Snapshot.Kind.realization, output)
+  let registrations := rows
+  let run (label : String) (planner : DurableQueue.Planner) := do
+    let ledger := directory / s!"{label}.sqlite"
+    let config := directory / s!"{label}.json"
+    let trace ← IO.mkRef (#[] : Array (Snapshot × Snapshot.Plan))
+    let service := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty fun snapshot => do
+      -- Measure the entire planner callback, including HiGHS process
+      -- startup and its own feasibility check. Time a separate replay.
+      let start ← IO.monoNanosNow
+      let plan ← IO.ofExcept (← planner snapshot)
+      let planned ← IO.monoNanosNow
+      IO.ofExcept (snapshot.validate plan)
+      let checked ← IO.monoNanosNow
+      let count := snapshot.requests.foldl (fun n r => n + r.alternatives.size) 0
+      IO.println <| s!"{label} reverse={reverse} requests={snapshot.requests.size} offers={count}" ++
+        s!" resources={snapshot.resources.size} selected={plan.selected.size}" ++
+        s!" plannerNs={planned-start} validationReplayNs={checked-planned}"
+      trace.modify (·.push (snapshot, plan))
+      return .ok plan
+    withPlannerSocket true fun listener port => do
+      IO.FS.writeFile config (Json.mkObj [
+        ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+        ("pool", toJson "slots"), ("resourceLimits", toJson limits), ("evaluationScopes", toJson #["jobs"]),
+        ("remotePlanner", Json.mkObj [("host", toJson "localhost"), ("port", toJson port.toNat),
+          ("timeoutMs", toJson (10000 : Nat))])]).compress
+      let peer ← IO.asTask (prio := .dedicated) (servePlannerHandler listener service.handlerFor)
+      let result ← launch scheduler config
+      IO.ofExcept (← IO.wait peer)
+      expect (result.exitCode == 0 && result.stderr.isEmpty) s!"{label} failed: {result.stderr}"
+    let #[(input, plan)] ← trace.get | throw (IO.userError "expected one mixed batch")
+    expect (input.resources == slots.map (fun slot => ⟨slot, 1, 0⟩) && input.requests.size == registrations.size)
+      "unexpected initial resources or requests"
+    let store ← ResourceReservedSQLite.openStore sqlite ledger "slots" limits
+    let held ← store.authority.held
+    expect (held.size == plan.selected.size) "unexpected number of granted assignments"
+    for (key, i, kind, work) in registrations do
+      let id := Planning.requestId key
+      let offers := (alternatives i kind).map fun slot =>
+        (⟨slot, slot, slots.map (fun s => if s == slot then 1 else 0)⟩ : Snapshot.Alternative)
+      expect (input.requests.contains ⟨id, kind, offers⟩) "changed offer, kind or charge"
+      let dispatch ← store.authority.dispatch key
+      match plan.selected.find? (·.requestId == id) with
+      | none => expect dispatch.isNone "deferred request received a dispatch"
+      | some selected =>
+        let slot := selected.alternative.machine
+        let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand slot⟩)
+        expect (held.contains (key, 0) &&
+          dispatch == some ⟨(operation slot).toUInt64, (claimant i slot).toUInt64, 0, descriptor⟩)
+          "dispatch changed the selected placement"
+    let loads ← store.capacity
+    expect (loads.map (·.name) == slots) "capacity dimensions changed"
+    for load in loads do
+      let used := (plan.selected.filter (·.alternative.machine == load.name)).size
+      expect (load.held == used && used ≤ 1) "named charge disagrees with plan"
+    return (input, plan)
+  let (input, first) ← run "first-fit" (DurableQueue.planLocal none)
+  let (same, best) ← run "highs" fun snapshot => do
+    let .ok (.candidate plan .optimal) ← Highs.solve solver snapshot
+      | throw (IO.userError "expected optimal named plan")
+    return .ok plan.val
+  -- At most one placement per request. Selecting every request gives
+  -- a direct upper-bound witness independent of the solver's status.
+  expect (input == same && best.selected.size == 2 * pairs) "unequal windows or incomplete optimum"
+  for (key, i, kind, _) in registrations do
+    let actual := first.selected.find? (·.requestId == Planning.requestId key)
+    let expected := match kind with
+      | .evaluation => some (if reverse then s!"{i}-B" else s!"{i}-A")
+      | .realization =>
+        if reverse then some s!"{i}-A" else if i % 2 == 1 then some s!"{i}-B" else none
+    expect (actual.map (·.alternative.machine) == expected) "first fit ignored offer order"
+  -- Exhibit a distinct tied optimum by swapping the two assignments
+  -- on the second pair. Neither particular orientation is required.
+  if pairs ≥ 2 then
+    let swapped ← best.selected.mapM fun selection => do
+      let slot := selection.alternative.machine
+      if slot != "1-A" && slot != "1-B" then return selection
+      let some request := input.requests.find? (·.id == selection.requestId)
+        | throw (IO.userError "unknown selected request")
+      let some other := request.alternatives.find? (·.machine != slot)
+        | throw (IO.userError "missing tied alternative")
+      return { selection with alternative := other }
+    expect (swapped != best.selected && (input.validate ⟨input.id, swapped⟩).isOk)
+      "expected another feasible full placement"
+
 private def entries (bytes : ByteArray) : IO (Array ByteArray) := do
   let fields ← IO.ofExcept (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes))
   return fields.filterMap fun field => if field.number == 1 then some field.payload else none
@@ -1237,6 +1357,9 @@ def main (args : List String) : IO Unit := do
   match args with
   | ["--highs", scheduler, sqlite, directory, solver, timeout] =>
     compareMixed scheduler sqlite directory ⟨solver, timeout, 3000⟩
+    for (pairs, reverse) in [(1, false), (2, false), (2, true), (4, false)] do
+      compareSlots scheduler sqlite (directory / s!"slots-{pairs}-{reverse}")
+        ⟨solver, timeout, 3000⟩ pairs reverse
     highsForecast scheduler sqlite directory ⟨solver, timeout, 3000⟩
   | ["--group", group, scheduler, sqlite, directory] =>
     let some (_, run) := (queueGroups scheduler sqlite directory).find? (·.1 == group)
