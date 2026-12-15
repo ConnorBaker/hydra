@@ -95,12 +95,13 @@ private inductive HandoffCase where
   | moved
   deriving BEq
 
-private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) : IO Unit := do
+private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) (afterRelease := false) : IO Unit := do
   let scenario := match cut with
     | .shared => "same-directory"
     | .copied => "copied-metadata"
     | .moved => "moved-decision"
   let check := fun condition (message : String) => require condition s!"{scenario}: {message}"
+  let scenario := if afterRelease then scenario ++ "-settled" else scenario
   let base := fixture.root / scenario
   let sqlite := fixture.sqlite
   IO.FS.createDir base
@@ -160,6 +161,39 @@ private def Fixture.delayedHandoff (fixture : Fixture) (cut : HandoffCase) : IO 
   let boundary ← Boundary.reopen original
   boundary.requireLedger origin
   check (boundary.identity grant == identity) "reopened occurrence changed"
+  if afterRelease then
+    let .settled true ← first.settle handle | throw (IO.userError "missing settlement")
+    check (← store.held).isEmpty "the settled grant kept a hold"
+    let launches := NixExecutionBoundary.LaunchLedger.sqlite sqlite ledger
+    let some persisted ← launches.readClaim handle origin | throw (IO.userError "claim vanished")
+    check (persisted.identity == identity && persisted.quiescence == prior.quiescence)
+      "the detached lookup lost the prevention record"
+    -- Invoke the detached entry with an inert path for all external commands.
+    let config : NixExecutionBoundary.Configuration := ⟨original, unused, unused, unused, launches⟩
+    let work := Json.mkObj [("originStore", .str "local"), ("targetStore", .str "local"),
+      ("storeDir", .str "/nix/store"), ("derivationPath", .str "/nix/store/selected.drv"),
+      ("output", .str "out"), ("expectedPath", .str "/nix/store/expected")]
+    let request := Json.mkObj [("configuration", toJson config), ("scope", toJson identity.boundary),
+      ("origin", toJson origin), ("request", toJson key.request), ("generation", toJson key.generation),
+      ("operation", toJson handle.dispatch.operation), ("claimant", toJson handle.dispatch.claimant),
+      ("assignment", toJson assignment), ("descriptor", toJson handle.dispatch.descriptor), ("work", work)]
+    let crossed := request.setObjVal! "claimant" (toJson (handle.dispatch.claimant + 1))
+    let .error (.userError "managed Nix launch permission missing or ineligible") ←
+        (NixExecutionBoundary.execute crossed.compress).toBaseIO
+      | throw (IO.userError "the detached entry accepted a different claimant")
+    let .error error ← (NixExecutionBoundary.execute request.compress).toBaseIO
+      | throw (IO.userError "an inert executable succeeded")
+    let entered := cut != .shared
+    check (error.toString == if entered then "managed Nix derivation could not be checked"
+      else "the execution handoff was already reserved or retired") s!"unexpected failure {error}"
+    let some observed ← primary.quiesce identity handle | throw (IO.userError "missing decision")
+    check (observed.evidence == if entered then "whole-action-joined" else "prevented-before-launch")
+      "wrong local decision after the detached attempt"
+    let some retained ← launches.readClaim handle origin | throw (IO.userError "missing receipt")
+    check (retained.quiescence == prior.quiescence && (← store.held).isEmpty)
+      "the delayed executor changed the ledger"
+    IO.println s!"{scenario}: reached derivation check after release = {entered}"
+    return
   -- Resume directly at handoff, modeling an executor delayed after approval.
   let entered ← IO.mkRef false
   let accepted ← boundary.runRetaining grant (do
@@ -505,6 +539,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   fixture.delayedHandoff .shared
   fixture.delayedHandoff .copied
   fixture.delayedHandoff .moved
+  for cut in [HandoffCase.shared, .copied, .moved] do
+    fixture.delayedHandoff cut true
   fixture.cancelledHandoff
 
 def main : List String → IO Unit

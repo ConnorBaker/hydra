@@ -930,6 +930,14 @@ Place a positive retirement read and a delayed handoff in one protected history.
 Admission needs a hard link to publish its decision. The delayed attempt reaches refusal or error before entering the action. Another binding is covered when it resolves to a protected target. Earlier and delegated work still require drain evidence.
 :::
 
+:::theorem "managed-nix-claim-entry" (parent := "worker-control-implementation") (uses := "managed-nix-service-report, managed-nix-decision-fence") (lean := "Hydra.Agent.NixExecutionBoundary.ClaimRead, Hydra.Agent.NixExecutionBoundary.ClaimRead.sqlite, Hydra.Agent.NixExecutionBoundary.ClaimedJoin, Hydra.Agent.NixExecutionBoundary.ClaimedJoin.entry, Hydra.Agent.NixExecutionBoundary.completed_admission")
+A detached `execute` returning `completed` checked the decoded ledger origin and observed the claimed identity for the same dispatch. Its local admission won an exclusive link. The executor wrote the manager’s reported result beside that decision for the work in the handoff. A prior retirement for this dispatch rules out such entry if the retirement and admission share the protected decision history.
+
+A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.
+
+These controls track admission and recorded outcomes. The provider must still justify the physical history, containment and drain of all earlier and delegated work.
+:::
+
 ### CPU arbitration and managed builder routes
 
 The {ref "cpu-arbitration-deployment"}[Linux arbiter] requires exactly two registered managed services. Wrappers lock private registrations and put nonces in unit descriptions. Check invocation, monotonic start and cgroup identity. A demand process suggests holding one follower or clearing. Missing threads, changed incarnation or ambiguous membership invalidate sample history.

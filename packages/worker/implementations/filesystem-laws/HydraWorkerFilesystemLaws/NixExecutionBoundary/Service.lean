@@ -1,6 +1,8 @@
 module
 
 public import HydraNixExecution.NixExecutionBoundary
+public import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
+import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
 import all HydraManagedBuild.NixExecutionBoundary.Build
 import all HydraNixExecution.NixExecutionBoundary
 import all HydraWorkerFilesystem.ExecutionBoundary
@@ -199,17 +201,66 @@ public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String)
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress c = .ok () t
 
+/-- An observation by the configured detached executor. A retained claim
+can already carry quiescence. It need not confer permission to start. -/
+public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
+    (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : Token) : Prop :=
+  ledger.observeClaim ⟨binding.key, binding.dispatch⟩ origin s = .ok (.observed (some claim)) t
+
+/-- SQLite uses the existing pinned lookup even for a delayed handoff. -/
+public theorem ClaimRead.sqlite {executable database binding origin claim s t}
+    (read : ClaimRead (.sqlite executable database) binding origin claim s t) :
+    ∃ u, (LaunchLedger.sqlite executable database).readClaim
+      ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
+  unfold ClaimRead LaunchLedger.observeClaim at read
+  obtain ⟨_, u, _, read⟩ := Hydra.EST.bind_ok.mp read
+  obtain ⟨_, _, got, done⟩ := Hydra.EST.bind_ok.mp read
+  cases done
+  exact ⟨u, got⟩
+
+/-- The same decoded handoff, ledger pin, claim observation and local
+decision used for a completed execution. The terminal write targets the
+join file for the very decision reached from the claim read. -/
+public def ClaimedJoin (request : String) (config : Configuration) (dir : Boundary)
+    (binding : Binding) (report : String) (rooted : Bool) (b t : Token) : Prop :=
+  ∃ json handoff origin claim path c e g k w derivation,
+    Json.parse request = .ok json ∧ handed json handoff ∧
+    handoff.configuration = config ∧ handoff.scope = dir.name ∧
+    handoff.origin = origin ∧ binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
+    dir.requireLedger origin b = .ok () c ∧
+    ClaimRead config.launches binding origin claim e g ∧ claim.identity = dir.identity binding ∧
+    DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
+    let transcript : Transcript := ⟨handoff.work, derivation, report⟩
+    let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
+    writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
+
+/-- Extract the observation and the exclusive publication at its continuation.
+A prior retirement for this dispatch cannot fence this successful entry.
+The caller must justify the order and continuity of the decision history. -/
+public theorem ClaimedJoin.entry {request config dir binding report rooted b t}
+    (joined : ClaimedJoin request config dir binding report rooted b t) :
+    ∃ origin claim path c e g k, dir.requireLedger origin b = .ok () c ∧
+      ClaimRead config.launches binding origin claim e g ∧ claim.identity = dir.identity binding ∧
+      DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
+      ∀ earlier q occupied i j, Observed earlier ⟨binding.key, binding.dispatch⟩ q →
+        ¬ DecisionFence earlier ⟨binding.key, binding.dispatch⟩ q dir binding g occupied i j := by
+  obtain ⟨_, _, origin, claim, path, c, e, g, k, _, _, _, _, _, _, _, _,
+    pinned, read, matched, resolved, won, _⟩ := joined
+  refine ⟨origin, claim, path, c, e, g, k, pinned, read, matched, resolved, won, ?_⟩
+  rintro earlier q occupied i j ⟨_, previous, seen⟩ fence
+  exact fence.exclusive path k resolved won
+    (fence.retained previous path k seen resolved fence.ordered (fence.read previous seen))
+
 set_option maxHeartbeats 1200000 in
-/-- A completed detached execution received this exact report from a
-successful manager command for the unit derived from the request and
-wrote a matching joined transcript under the reopened boundary. -/
-public theorem completed_service {request report : String} {s t : Token}
+/-- A completed invocation checked the ledger and observed the matching
+claim before its exclusive admission. The resulting manager report and
+terminal write belong to that same decoded handoff. -/
+public theorem completed_admission {request report : String} {s t : Token}
     (ok : execute request s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
-      ServiceInput request config scope binding ∧
       Boundary.reopen config.directory a = .ok dir b ∧
-      dir.name = scope ∧ JoinedWrite dir binding report link.isSome t ∧
+      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t ∧
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
@@ -222,11 +273,13 @@ public theorem completed_service {request report : String} {s t : Token}
     case isFalse => cases ok
     obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases forwarded
+    let selected := h.handoff
     have raw : handed json h.handoff := .inr ⟨h, (decoded read).1, rfl⟩
   case' isFalse =>
     obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
     obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases forwarded
+    let selected := h
     have raw : handed json h := .inl (decoded read).1
   all_goals
     obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -234,7 +287,7 @@ public theorem completed_service {request report : String} {s t : Token}
     split at ok
     case isFalse => cases ok
     rename_i sameScope
-    obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨⟨⟩, _, pinned, ok⟩ := Hydra.EST.bind_ok.mp ok
     split at ok
     case isFalse => cases ok
     obtain ⟨work, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -242,13 +295,14 @@ public theorem completed_service {request report : String} {s t : Token}
     case isFalse => cases ok
     obtain ⟨installable, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
     obtain ⟨derivation, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
-    obtain ⟨claim, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨claim, _, observedClaim, ok⟩ := Hydra.EST.bind_ok.mp ok
     split at ok
     case h_2 => cases ok
     split at ok
     case h_2 => cases ok
     split at ok
     case isFalse => cases ok
+    rename_i matched
     obtain ⟨result, _, action, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases result with
     | none => cases ok
@@ -260,9 +314,11 @@ public theorem completed_service {request report : String} {s t : Token}
       cases returned
       unfold Boundary.runRetaining at action
       obtain ⟨decision, _, decisionRead, action⟩ := Hydra.EST.bind_ok.mp action
-      obtain ⟨_, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+      obtain ⟨_, _, admitted, action⟩ := Hydra.EST.bind_ok.mp action
       split at action
       case isFalse => cases action
+      rename_i won
+      rw [won] at admitted
       obtain ⟨⟨output, kept⟩, _, action, endRun⟩ := Hydra.EST.bind_ok.mp action
       obtain ⟨_, _, _, endRun⟩ := Hydra.EST.bind_ok.mp endRun
       obtain ⟨⟨⟩, _, written, endRun⟩ := Hydra.EST.bind_ok.mp endRun
@@ -278,28 +334,51 @@ public theorem completed_service {request report : String} {s t : Token}
         rename_i zero
         have good : observed.exitCode = 0 := by simpa using zero
         have reportEq : observed.report = report ∧
-            ∃ work, kept = some (Transcript.encode ⟨work, captured.json, report⟩ link.isSome) := by
+            kept = some (Transcript.encode ⟨selected.work, captured.json, report⟩ link.isSome) := by
           dsimp only at action
           generalize interpretRealization _ _ _ _ _ _ = answer at action
           cases answer with
           | error => cases action
           | ok bundle =>
             cases enabled : link.isSome with
-            | false => rw [enabled] at action; cases action; exact ⟨rfl, _, rfl⟩
+            | false => rw [enabled] at action; cases action; exact ⟨rfl, rfl⟩
             | true =>
               rw [enabled] at action
               rcases bundle with ⟨_, _, _, _, outputs⟩
               rcases outputs with ⟨_ | ⟨⟨name, path⟩, _ | _⟩⟩ <;>
                 obtain ⟨_, _, checked, done⟩ := Hydra.EST.bind_ok.mp action
               · cases checked
-              · cases done; exact ⟨rfl, _, rfl⟩
+              · cases done; exact ⟨rfl, rfl⟩
               · cases checked
         have reply := manager_reply joined
-        obtain ⟨returned, work, keptEq⟩ := reportEq
+        obtain ⟨returned, keptEq⟩ := reportEq
         subst kept
-        exact ⟨_, _, _, _, _, _, _, _, _, _, _, boundary,
-          ⟨_, _, (decoded parsed).1, raw, rfl, rfl, rfl⟩, reopened, eq_of_beq sameScope,
-          ⟨decision, _, _, _, work, captured.json, decisionRead, written⟩, reply, good, returned⟩
+        exact ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _, boundary,
+          reopened, eq_of_beq sameScope,
+          ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (decoded parsed).1, raw,
+            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, observedClaim, matched,
+            decisionRead, linked_of_decide admitted, written⟩, reply, good, returned⟩
+
+/-- A completed detached execution received this exact report from a
+successful manager command for the unit derived from the request and
+wrote a matching joined transcript under the reopened boundary. -/
+public theorem completed_service {request report : String} {s t : Token}
+    (ok : execute request s = .ok (.completed report) t) :
+    ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
+    ∃ observed u v a b, ∃ dir : Boundary,
+      ServiceInput request config scope binding ∧
+      Boundary.reopen config.directory a = .ok dir b ∧
+      dir.name = scope ∧ JoinedWrite dir binding report link.isSome t ∧
+      let unit := buildUnitName ⟨scope, binding.occurrence⟩
+      ManagerReply config unit installable mode link observed u v ∧
+        observed.exitCode = 0 ∧ observed.report = report := by
+  obtain ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
+    reopened, same, joined, reply⟩ := completed_admission ok
+  obtain ⟨json, handoff, _, _, path, _, _, _, _, _, derivation, parsed, raw, cfg, scopeEq,
+    _, grant, _, _, _, resolved, _, written⟩ := joined
+  exact ⟨config, scope, binding, installable, mode, link, observed, u, v, a, b, dir,
+    ⟨json, handoff, parsed, raw, cfg, scopeEq.trans same, grant⟩, reopened, same,
+    ⟨path, _, _, _, handoff.work, derivation, resolved, written⟩, reply⟩
 
 /-- Matching the reported unit alone cannot identify the full dispatch.
 These bindings disagree on operation, claimant and descriptor
