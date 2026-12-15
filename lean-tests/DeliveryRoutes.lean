@@ -26,12 +26,13 @@ def main (args : List String) : IO Unit := do
   let request : Issuance.Request := ⟨"receiver", directory, token, ident '0', ident 'f', selection⟩
   let citation : Issue.Citation := ⟨request.history, request.scope, 1, 0, selection.job, "out",
     "/nix/store/fixture.drv", some claim.root.path, #[offer]⟩
+  let assignment := if mode == "reassigned" then 3 else 2
   let readers : Issuance.Request → UInt64 → IO Issuance.Readers := fun _ _ =>
     pure ⟨pure (citation, .null), fun key => do
       let (registry, _) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
       let .retained live ← registry.observe claim.source "issue" |
         throw (IO.userError "inactive worker retention")
-      return ⟨request.history, request.scope, key.request, key.generation, 2, offer,
+      return ⟨request.history, request.scope, key.request, key.generation, assignment, offer,
         citation.derivation, citation.output, claim.root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩⟩
   let file := System.FilePath.mk (directory ++ ".order")
   Issuance.run file (some (request, report)) readers

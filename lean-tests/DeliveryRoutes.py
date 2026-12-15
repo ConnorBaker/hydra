@@ -81,7 +81,17 @@ def trial(label, directory, route, previous=None):
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # The files exist outside Nix. A successful action with no import cannot confirm them.
     os.environ["NIX_CONFIG"] = config + "\ntrusted-public-keys ="
-    deliver("substitute", failure="named delivery issuance changed")
+    if previous is None:
+        deliver("substitute", failure="uncaught exception: named delivery issuance changed")
+        deliver("reassigned", failure="uncaught exception: named delivery evidence changed")
+        worker_link, = (root / "worker-pins").glob("*.root-0")
+        worker_link.rename(root / "detached-worker")
+        try:
+            run(store, "--store", source, "--check-validity", path, dep)
+            deliver("install", failure="uncaught exception: inactive worker retention")
+            assert not pins.exists()
+        finally:
+            (root / "detached-worker").rename(worker_link)
     deliver("noop", failure="nix path-info --recursive")
     deliver("install", failure="is untrusted")
     os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
@@ -92,23 +102,28 @@ def trial(label, directory, route, previous=None):
     assert run(store, "--store", target, "--check-validity", "--print-invalid", path, dep) == path
     (root / "withheld").rename(withheld)
     reply = json.loads(deliver("install"))
+    issued = json.loads((root / "pins.order.issuance").read_text())
+    order = json.loads((root / "pins.order").read_text())
+    assert issued["request"]["selection"]["job"] == ["a.b"]
+    assert issued["order"] == order and order["assignment"] == "2" and order["receipt"] == claim
+    assert order == json.loads(next(pins.glob("*.delivery.json")).read_text())["order"]
     run(store, "--store", target, "--gc")
     fresh = json.loads(check("observe"))
     for observed in (reply, fresh):
         assert observed["roots"] == claim["roots"] and observed["closure"] == closure
     assert fresh["reference"] == reply["reference"] and fresh["tag"] != reply["tag"]
     if previous is not None:
-        deliver("observe", previous["reference"], failure="changed receiving reference")
+        deliver("observe", previous["reference"], failure="uncaught exception: changed receiving reference")
     link, = pins.glob("*.root-0")
     link.rename(root / "detached")
     try:
         run(store, "--store", target, "--check-validity", path, dep)
-        deliver("observe", fresh["reference"], failure="destination retention is not active")
+        deliver("observe", fresh["reference"], failure="uncaught exception: destination retention is not active")
     finally:
         (root / "detached").rename(link)
     assert json.loads(check("observe"))["reference"] == fresh["reference"]
     check("release")
-    check("observe", failure="destination retention is not active")
+    check("observe", failure="uncaught exception: destination retention is not active")
     run(store, "--store", target, "--gc")
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # Save the entire retired trial and recreate a cold store at the same configured paths.
