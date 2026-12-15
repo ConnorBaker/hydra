@@ -235,6 +235,10 @@ public def readBeginSource (executable database : System.FilePath) (authority : 
 
 -- Keep payloads out of the window. SQLite needs only lengths and row IDs
 -- to choose a prefix. Emit every ordinal so omissions cannot hide a gap.
+-- SQLite can seek on the expression index for these two disjoint ranges.
+-- A tuple comparison scans earlier reports in the same attempt. Take the
+-- suffix of this digit width first, then fill any spare slots from longer
+-- ordinals. The window and final output still order the combined rows.
 private def boundedQuery (attempt : Attempt) (start limit budget : Nat) : String :=
   let metadata := "length(source) + coalesce(length(outcome), 0)"
   let key := attemptCondition attempt
@@ -249,11 +253,18 @@ private def boundedQuery (attempt : Attempt) (start limit budget : Nat) : String
         ELSE 'sealed:' || lower(hex(source)) || ':' || lower(hex(outcome)) END
       FROM hydra_eval_attempts WHERE {key}
     ), 'unknown');
-    WITH requested AS MATERIALIZED (
+    WITH current_width AS MATERIALIZED (
       SELECT rowid AS k, ordinal, length(report) AS bytes
       FROM hydra_eval_reports
-      WHERE {key} AND (length(ordinal), ordinal) >= (length('{start}'), '{start}')
-      ORDER BY length(ordinal), ordinal LIMIT {limit}
+      WHERE {key} AND length(ordinal) = length('{start}') AND ordinal >= '{start}'
+      ORDER BY ordinal LIMIT {limit}
+    ), longer AS (
+      SELECT rowid AS k, ordinal, length(report) AS bytes
+      FROM hydra_eval_reports
+      WHERE {key} AND length(ordinal) > length('{start}')
+      ORDER BY length(ordinal), ordinal LIMIT ({limit} - (SELECT count(*) FROM current_width))
+    ), requested AS (
+      SELECT * FROM current_width UNION ALL SELECT * FROM longer
     ), sized AS (
       SELECT k, ordinal, sum(bytes) OVER (ORDER BY length(ordinal), ordinal) AS used
       FROM requested
