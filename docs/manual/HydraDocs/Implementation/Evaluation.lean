@@ -485,8 +485,10 @@ Successful open poll witnesses an actual session-valid page at the cursor. Typed
 Propagated I/O exceptions originate in reads, including decoding. Same-cursor retry success fits the session. A first-row job followed by failure at the next cursor implies no end delivery on that first poll. The model inbox preserves the job through all later deliveries.
 :::
 
-:::theorem "resumed-report-prefix" (parent := "journal-evaluator-implementation") (uses := "runtime-page-delivery") (lean := "Hydra.Evaluator.Remote.Poll.Calls, Hydra.Evaluator.Remote.Poll.Calls.prefix_iff, Hydra.Evaluator.Remote.Poll.Calls.complete_iff, Hydra.Evaluator.Remote.Poll.mixed_readers")
-Across finite polls, the consumer’s rows form a prefix of a proposed journal exactly when the resumed prefix agrees and every fresh report matches its ordinal there. Readers and limits may change. Retries after I/O failure keep the cursor.
+:::theorem "resumed-report-prefix" (parent := "journal-evaluator-implementation") (uses := "runtime-page-delivery") (lean := "Hydra.Evaluator.Remote.Poll.Calls, Hydra.Evaluator.Remote.Poll.Calls.positions, Hydra.Evaluator.Remote.Poll.Calls.prefix_iff, Hydra.Evaluator.Remote.Poll.Calls.complete_iff, Hydra.Evaluator.Remote.Poll.mixed_readers")
+Across finitely many polls, the consumer appends exactly the fresh reports. Their ordinals run consecutively from the resumed cursor, which advances by the number of rows received. Readers and limits may change. Empty pages and I/O failures consume no positions. A retry starts at the retained cursor.
+
+The resulting list is a prefix of a proposed journal exactly when the resumed prefix agrees and every fresh report matches its ordinal there.
 
 At completion, equality with the full list additionally requires its length to match the retained count. Two readers can agree on attempt, source, count and outcome yet supply `[false, true]` from `[false, false]` and `[true, true]`.
 :::

@@ -177,14 +177,13 @@ physical row, including repeated bytes and non-job records. -/
 public theorem Reads.positions (reads : Reads state first initial reports last final) :
     last.received.toList = first.received.toList ++ reports.map (·.report) ∧
     last.next = first.next + reports.length := by
-  suffices rows : last.received.toList = first.received.toList ++ reports.map (·.report) from
-    ⟨rows, by simpa [Cursor.next] using congrArg List.length rows⟩
-  induction reads with
-  | start => simp
-  | between _ _ ih | retry _ _ ih => exact ih
-  | step _ active ok _ ih =>
-    obtain ⟨_, _, _, _, raw, appended, _⟩ := Poll.observed active ok
-    simp [raw, appended, ih]
+  have calls : Poll.Calls first initial reports last final := by
+    induction reads with
+    | start => exact .start
+    | between _ ran ih => exact .between ih ran
+    | retry _ cut ih => exact .retry ih cut
+    | step _ active ok _ ih => exact .step ih active ok
+  exact ⟨calls.positions.1, calls.positions.2.1⟩
 
 /-- A fresh begin protects the initial cursor even when neither process
 has seen a report or a seal. -/

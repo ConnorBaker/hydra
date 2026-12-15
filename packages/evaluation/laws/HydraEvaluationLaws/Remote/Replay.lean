@@ -65,21 +65,41 @@ private theorem page_prefix (prior journal : List R) (rows : List (ReportAt R))
 
 variable {first last : Cursor S R O} {initial final : Token} {rows : List (ReportAt R)}
 
-/-- An independent journal explains the retained prefix exactly when it
-agrees with the resumed rows and every newly observed report at its ordinal. -/
-public theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
-    last.received.toList <+: journal ↔
-      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+/-- Starting at any retained cursor, successful polls append precisely the
+fresh reports in ordinal order. Empty pages and I/O failures consume no positions.
+This local check permits changes of reader and page limit. -/
+public theorem Calls.positions (calls : Calls first initial rows last final) :
+    last.received.toList = first.received.toList ++ rows.map (·.report) ∧
+    last.next = first.next + rows.length ∧
+    rows.map ReportAt.ordinal = List.range' first.next rows.length := by
   induction calls with
   | start => simp
   | between _ _ ih | retry _ _ ih => exact ih
   | @step rows cursor s t reader limit p _ active ok ih =>
     obtain ⟨_, raw, _, good, same, appended, _⟩ := observed active ok
-    rw [same, appended, Array.toList_append, Array.toList_map, page_prefix, ih]
-    · simp [or_imp, forall_and, and_assoc]
-    · intro i h
-      rw [Array.getElem_toList, Array.length_toList]
-      exact good.contiguous ⟨i, by simpa using h⟩
+    have page : raw.reports.toList.map ReportAt.ordinal = List.range' cursor.next raw.reports.size := by
+      apply List.ext_getElem (by simp)
+      intro i hi _
+      simpa [position] using good.contiguous ⟨i, by simpa using hi⟩
+    simp only [same, List.map_append, List.length_append, Array.length_toList, page]
+    refine ⟨by simp [appended, ih.1], ?_, ?_⟩
+    · simp only [Cursor.next, appended, Array.size_append, Array.size_map]
+      exact (congrArg (· + raw.reports.size) ih.2.1).trans (Nat.add_assoc _ _ _)
+    · rw [ih.2.2, ih.2.1]
+      simpa only [one_mul] using List.range'_append (s := first.next) (step := 1)
+        (m := rows.length) (n := raw.reports.size)
+
+/-- An independent journal explains the retained prefix exactly when it
+agrees with the resumed rows and every newly observed report at its ordinal. -/
+public theorem Calls.prefix_iff (calls : Calls first initial rows last final) (journal : List R) :
+    last.received.toList <+: journal ↔
+      first.received.toList <+: journal ∧ ∀ row ∈ rows, journal[row.ordinal]? = some row.report := by
+  obtain ⟨appended, _, ordinals⟩ := calls.positions
+  rw [appended]
+  apply page_prefix
+  intro i h
+  have atRow := congrArg (fun xs => xs[i]?) ordinals
+  simpa [List.getElem?_eq_getElem h, h, Cursor.next] using atRow
 
 /-- At completion the retained seal must also declare the journal length.
 The final reader need not have supplied the seal. -/
