@@ -340,7 +340,7 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 
 ## Packaging, interface review, and release
 
-* ☐ Integrate the reviewed placement and typed checkpoint proofs, and record the expanded VM and notification fixture results in the published manual. Run the combined import and proof checks at the integration revision.
+* ☑ Integrated the reviewed placement and typed checkpoint proofs and recorded the expanded VM and notification results. The combined packaged import and Lean-law checks passed at `3979fcb6`.
 * ☐ Audit changed package edges and representative standalone closures. Check unique Lean module roots, direct Lake requirements, source filtering, dynamic library linkage, and platform-specific adapters. Build interface clients without pulling in a service or provider.
 * ☐ Recheck session and choreography coverage against the actual entry points, including exact route, request, reply, retries, and state changes. Review generated diagrams and Lean-backed formulas against the installed types. Keep wire limits and codecs at transport boundaries.
 * ☐ Finish web parity through the jobset interface. Expose diagnostics, pending reasons, and publication evidence per run. Cover project and jobset editing, history and comparison, live steps and attempt-specific logs, queue order and machine liveness and load, dependencies and aggregate views, build controls, products, channels, cache access, and administration. {bpref "jobset-web-gateway"}[Gateway feature inventory]
