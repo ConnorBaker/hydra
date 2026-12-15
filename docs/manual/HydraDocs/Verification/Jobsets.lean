@@ -377,6 +377,29 @@ The opt-in `local-scheduled-hydra` VM runs the {ref "local-hydra-deployment"}[la
   * Bundle stops again. Run and settlement survive. Both planner switches follow settlement.
 :::
 
+## Restart before evaluator dispatch
+%%%
+tag := "alpine-scheduled-replay"
+%%%
+
+At `9a08c8d9`, a fresh account (UID 2142) ran the {ref "local-scheduled-comparison"}[scheduled greeting] in Alpine 3.22.2 x86-64 userspace on a NixOS host kernel. Only loopback was available. An empty home and private Nix state had no host daemon socket. The account ran a trusted Nix 2.35.6 daemon with sandboxing and substitution off. The test registered the pinned input and application closures before launch. This covers neither installation from scratch nor native Darwin execution.
+
+Start in a fresh checkout with a trusted daemon. Keep both profiles and their report selection rules from the first launch. The ledger pins those rules. Copy the configuration so the gateway can change independently.
+
+```
+umask 077
+mkdir -p .lake/tmp _out/comparison-config
+export TMPDIR="$PWD/.lake/tmp"
+config=$(nix build --no-link --print-out-paths .#hydra-evaluator-comparison)
+cp -L "$config"/*.json _out/comparison-config/
+chmod u+w _out/comparison-config/*.json
+nix run .#hydra -- ./examples/evaluator-comparison/scheduled.json
+```
+
+1. Pause the bundle’s `hydra-scheduler execute-evaluations` child with `SIGSTOP`. Submit [compare/iets](http://127.0.0.1:3002/jobset/compare/iets) and save the form’s `triggerId`. After HTTP 303, confirm one registration and no evaluator attempt. Stop the bundle.
+2. In `_out/comparison-config/scheduled-gateway.json`, copy just `profile` and `nixEvalJobs` from the `nix-eval-jobs` entry in `remote.profiles` to the `iets` entry. Repeat only the `nix run` command. Resubmit the saved form at the same URL, wait for success, then submit a fresh form there.
+3. Compare each stored producer binding and operation with its evaluator journal source. Replay preserved run 1 and Iets. Run 2 used `nix-eval-jobs`. Both sealed one report, released both grants and returned the same output path with the expected `greeting.txt` bytes. The second run could reuse the first output.
+
 # Placing evaluations and builds independently
 %%%
 tag := "named-competition-check"
