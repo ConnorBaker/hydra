@@ -161,3 +161,141 @@ fn transfer_matches_nix_and_only_requests_missing_frames() {
     assert!(Manifest::read(trailing.as_slice()).is_err());
     assert!(Manifest::read(&bytes[..bytes.len() - 1]).is_err());
 }
+
+#[test]
+fn shared_frame_bytes_depend_on_the_receiving_cache_at_copy_time() {
+    use std::collections::BTreeSet;
+    use std::path::PathBuf;
+
+    struct Archive {
+        recipe: PathBuf,
+        nar: Vec<u8>,
+        sha: String,
+        bytes: String,
+        hashes: BTreeSet<String>,
+    }
+
+    let directory = tempfile::tempdir().unwrap();
+    let base = directory.path();
+    let sender = base.join("sender");
+    let receiver = base.join("receiver");
+    fs::create_dir(&receiver).unwrap();
+    let mut body = vec![0; 1 << 20];
+    blake3::Hasher::new().finalize_xof().fill(&mut body);
+
+    // Repeat the body inside one archive and across two distinct archives.
+    // Keep both inputs and the sender's encoded frames fixed for every trial.
+    let prepare = |name: &str, members: &[&str]| {
+        let tree = base.join(name);
+        fs::create_dir(&tree).unwrap();
+        for member in members {
+            fs::write(tree.join(member), &body).unwrap();
+        }
+        let nar = nix_dump(&tree);
+        let (sha, bytes) = identity(&nar);
+        let recipe = base.join(format!("{name}.manifest"));
+        checked(transfer(&[Path::new("pack"), &tree, &recipe, &sender]));
+        let manifest = Manifest::read(fs::File::open(&recipe).unwrap()).unwrap();
+        let hashes = manifest
+            .chunks()
+            .iter()
+            .map(|c| hex::encode(c.hash()))
+            .collect::<BTreeSet<_>>();
+        if members.len() > 1 {
+            assert!(hashes.len() < manifest.chunks().len());
+        }
+        Archive {
+            recipe,
+            nar,
+            sha,
+            bytes,
+            hashes,
+        }
+    };
+    let left = prepare("left", &["one", "two"]);
+    let right = prepare("right", &["other"]);
+    assert_ne!(left.sha, right.sha);
+
+    let missing = |archive: &Archive| {
+        let lines = String::from_utf8(checked(transfer(&[
+            Path::new("need"),
+            &archive.recipe,
+            &receiver,
+            Path::new(&archive.sha),
+            Path::new(&archive.bytes),
+        ])))
+        .unwrap();
+        let wanted = lines.lines().map(str::to_owned).collect::<BTreeSet<_>>();
+        assert_eq!(wanted.len(), lines.lines().count());
+        wanted
+    };
+    let frame_bytes = |hashes: &BTreeSet<String>| -> u64 {
+        hashes
+            .iter()
+            .map(|h| fs::metadata(sender.join(h)).unwrap().len())
+            .sum()
+    };
+    let copy = |hashes: &BTreeSet<String>| -> u64 {
+        hashes
+            .iter()
+            .map(|h| fs::copy(sender.join(h), receiver.join(h)).unwrap())
+            .sum()
+    };
+
+    // One cold observation. Adding separate predictions charges shared frames twice.
+    let a = missing(&left);
+    let b = missing(&right);
+    assert_eq!(a, left.hashes);
+    assert_eq!(b, right.hashes);
+    let cold = frame_bytes(&(&a | &b));
+    let shared = &a & &b;
+    let shared_bytes = frame_bytes(&shared);
+    assert!(shared_bytes > 0);
+    assert_eq!(frame_bytes(&a) + frame_bytes(&b), cold + shared_bytes);
+    let first = copy(&a);
+    let remaining = missing(&right);
+    assert_eq!(remaining, &b - &a);
+    let second = copy(&remaining);
+    assert!(second > 0 && second < frame_bytes(&b));
+    assert_eq!(first + second, cold);
+
+    // A zero prediction goes stale when one shared frame changes in place.
+    for item in [&left, &right] {
+        assert!(missing(item).is_empty());
+    }
+    let hash = shared.first().unwrap();
+    let path = receiver.join(hash);
+    let mut damaged = fs::read(&path).unwrap();
+    damaged[0] ^= 1;
+    fs::write(path, damaged).unwrap();
+    let repair = BTreeSet::from([hash.clone()]);
+    let restore = |archive: &Archive, output: &Path| {
+        transfer(&[
+            Path::new("restore"),
+            &archive.recipe,
+            &receiver,
+            Path::new(&archive.sha),
+            Path::new(&archive.bytes),
+            output,
+        ])
+    };
+    for archive in [&left, &right] {
+        assert_eq!(missing(archive), repair);
+        let output = archive.recipe.with_extension("nar");
+        assert!(!restore(archive, &output).status.success());
+        assert!(!output.exists());
+    }
+    let retry = copy(&repair);
+    assert_eq!(retry, frame_bytes(&repair));
+    assert!(retry > 0);
+    for archive in [&left, &right] {
+        assert!(missing(archive).is_empty());
+        let output = archive.recipe.with_extension("nar");
+        checked(restore(archive, &output));
+        assert_eq!(fs::read(output).unwrap(), archive.nar);
+    }
+    // File payloads only. Manifests, requests and network framing are excluded.
+    println!(
+        "zstd frame bytes: cold={cold} shared={shared_bytes} first={first} second={second} repair={retry}"
+    );
+}
