@@ -331,12 +331,19 @@ end Allocation
 The caller identifies the same physical event across all meters and supplies
 an independent roster of incarnations, including any departed members. -/
 public structure CpuWindow where
+  /-- Physical occurrence shared by the roster. -/
   execution : Execution
+  /-- Worker hosting the measured execution. -/
   worker : String
+  /-- Workload class supplied by the caller. -/
   workKey : String
+  /-- Evaluation or realization, fixed across all members. -/
   kind : Kind
+  /-- Event from which both elapsed offsets are measured. -/
   reference : Reference
+  /-- Offset of the first reading in microseconds. -/
   startUsec : Nat
+  /-- Offset of the final reading in microseconds. -/
   endUsec : Nat
 
 namespace CpuWindow
