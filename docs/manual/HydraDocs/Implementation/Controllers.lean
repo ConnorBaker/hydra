@@ -87,6 +87,7 @@ import HydraWeb.Jobsets.NativeAdmission
 import HydraWebLaws.Jobsets.NativeRegistration
 import HydraWebLaws.Jobsets.NotificationSource
 import HydraWebLaws.Jobsets.NotificationDelivery
+import HydraWebLaws.Jobsets.NotificationService
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.Publication
@@ -1089,6 +1090,16 @@ A returned gateway pass reopens the pinned sender and inbox, selects the subscri
 If only submissions of exact sender receipts change the first inventory’s state, the replacement attempts each originally pending occurrence exactly when it was absent from those commits. Both passes need complete inventories with unique keys. They may use different clients. A changed lookup can stop an attempt before recipient contact.
 
 The {ref "check-notification-providers"}[paired fixture] produces the same error before one sender write and after another commits. Reopening the journals distinguishes the two. A separate effect that runs on both admission and replay repeats, even though the inbox retains a single binding.
+:::
+
+:::theorem "build-decision-service" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-replacement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.returned, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Verified, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Contact, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Responsive, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Corresponds, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.Settled, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.answered, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.progress, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.recurring, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.joint, Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.alternating")
+Fix one pending build decision addressed to its subscriber. Count returned gateway sweeps with complete sender inventories and unique keys. Sender clients may change. Each inventory must continue the same protected history. Every receipt stored there for this binding must equal the occurrence, including receipts supplied by competing writers. A returned acknowledgement must agree with a sender update between successive inventories.
+
+A joint opportunity requires both conditions in one sweep. For every attempt with a matching returned result, the sender recheck finds the pending row, the inbox admits or replays it, and the confirming read finds its binding. At every IO state reached by such verification the sender answers the acknowledgement. These conditions quantify over all matching calls. While the row is pending, the inventory supplies an actual attempt. The sender records the receipt or replays a concurrent write. The next sweep retains the receipt and skips the key.
+
+If joint opportunities recur, every pending cut eventually reaches permanent settlement. An earlier write with a lost reply can also settle the row. Once settled, the key needs no further contact. The proof assumes no hints. It leaves scheduling, journal continuity and downstream effects to separate obligations.
+
+One checked example records the receipt and reopens to an empty sweep. Another reopens both journals forever. When the inbox verifies a replay, the sender write fails. When the sender would record the receipt, the inbox call fails first. Both opportunities recur separately and every sweep leaves the same row pending.
 :::
 
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
