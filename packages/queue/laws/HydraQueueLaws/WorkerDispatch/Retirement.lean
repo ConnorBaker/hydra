@@ -189,6 +189,101 @@ theorem retire_supervised
   · exact .inr ⟨rfl, executor.confirmed route identity supervised called⟩
   · exact .inl settled
 
+section Managed
+
+local notation "Named" => Worker UInt64 UInt64 String Store.Realization.Bundle
+local notation "Winner" => String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))
+
+variable {named : Named} {winner : Winner} {scope : String}
+
+open private Hydra.Agent.Grpc.interpret from HydraWorkerServer.Grpc
+
+private theorem confirm_managed {phase}
+    (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, .confirmQuiescence⟩ s =
+      .ok (.phase phase) t) :
+    named.confirmQuiescence h s = .ok phase t := by
+  unfold Hydra.Agent.Grpc.managedControl at ok
+  obtain ⟨_, _, served, ret⟩ := EST.bind_ok.mp ok
+  cases ret
+  unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
+  change (named.confirmQuiescence h >>= fun p => pure (.phase p : Reply)) s = _ at served
+  obtain ⟨_, _, called, reply⟩ := EST.bind_ok.mp served
+  cases reply
+  exact called
+
+private theorem settle_managed
+    (ok : Hydra.Agent.Grpc.managedControl named winner scope ⟨h, .settle⟩ s =
+      .ok (.settlement (.settled true)) t) :
+    named.settle h s = .ok (.settled true) t := by
+  unfold Hydra.Agent.Grpc.managedControl at ok
+  obtain ⟨_, _, served, ret⟩ := EST.bind_ok.mp ok
+  cases ret
+  unfold Hydra.Agent.Grpc.ordinaryControl Hydra.Agent.Grpc.interpret at served
+  change (named.settle h >>= fun p => pure (.settlement p : Reply)) s = _ at served
+  obtain ⟨_, _, called, reply⟩ := EST.bind_ok.mp served
+  cases reply
+  exact called
+
+private theorem released_at {ledger : ReservedStore}
+    (route : named.ReleasesTo ledger)
+    (effect : named.SettlementEffect h true s t) :
+    ∃ a b c, named.SettleRead h s a .quiescent ∧ named.SettlementGate h a b ∧
+      ledger.release h.key h.dispatch.assignment b = .ok true c := by
+  obtain ⟨u, rows, v, i, row, verified, fetched, found, cached | written⟩ := effect
+  · cases cached.2.1
+  obtain ⟨phase, b, c, _, gate, call, _⟩ := written
+  exact ⟨v, b, c, ⟨u, rows, i, row, verified, fetched, found, phase⟩, gate,
+    Worker.Released.at_ledger route call⟩
+
+/-- Match the last two sends of one positive retirement to the ordinary
+managed listener. The caller supplies the invocation pairing and rules
+out a settled cache entry reverting between those calls. The calls need
+not be adjacent on the worker. A cached confirmation needs separate
+attribution, even when the ledger releases the charge now. -/
+theorem retire_managed {ledger : ReservedStore} {launches journal boundary}
+    (route : named.RetirementRoute launches journal boundary)
+    (releases : named.ReleasesTo ledger)
+    (linked : Command → Reply → Token → Token → Token → Token → Prop)
+    (ok : client.retire grant s = .ok (.ok (.settlement (.settled true))) t)
+    (paired : ∀ r u phase,
+      Sent client grant.handle .confirmQuiescence (.phase (some phase)) r u →
+      Sent client grant.handle .settle (.settlement (.settled true)) u t →
+      ∃ a b c d,
+        linked .confirmQuiescence (.phase (some phase)) r u a b ∧
+        linked .settle (.settlement (.settled true)) u t c d ∧
+        Hydra.Agent.Grpc.managedControl named winner scope ⟨grant.handle, .confirmQuiescence⟩ a =
+          .ok (.phase (some phase)) b ∧
+        Hydra.Agent.Grpc.managedControl named winner scope ⟨grant.handle, .settle⟩ c =
+          .ok (.settlement (.settled true)) d ∧
+        (phase = .settled → ∀ x p, named.SettleRead grant.handle c x p → p = .settled)) :
+    ∃ i revoked r u a b c d v prior x y z,
+      Sent client grant.handle .bind (.binding .bound) s i ∧
+      Sent client grant.handle .revoke (.phase (some revoked)) i r ∧
+      Sent client grant.handle .confirmQuiescence (.phase (some .quiescent)) r u ∧
+      Sent client grant.handle .settle (.settlement (.settled true)) u t ∧
+      linked .confirmQuiescence (.phase (some .quiescent)) r u a b ∧
+      linked .settle (.settlement (.settled true)) u t c d ∧
+      named.confirmQuiescence grant.handle a = .ok (some .quiescent) b ∧
+      named.ConfirmationRead grant.handle a v prior ∧
+      (prior = .quiescent ∨ Worker.QuietRead grant.handle launches journal boundary v) ∧
+      named.settle grant.handle c = .ok (.settled true) d ∧
+      named.SettlementEffect grant.handle true c d ∧
+      named.SettleRead grant.handle c x .quiescent ∧ named.SettlementGate grant.handle x y ∧
+      ledger.release grant.handle.key grant.handle.dispatch.assignment y = .ok true z := by
+  obtain ⟨u, ⟨i, r, revoked, phase, bound, stopped, check, accepted⟩, sent⟩ := retire_sent ok
+  obtain ⟨a, b, c, d, first, last, confirmation, settlement, stable⟩ := paired r u phase check sent
+  have call := settle_managed settlement
+  have effect := Worker.settlement_effect call
+  obtain ⟨x, y, z, read, gate, release⟩ := released_at releases effect
+  have quiet := accepted.resolve_right fun done => by cases stable done x .quiescent read
+  subst phase
+  have confirmed := confirm_managed confirmation
+  obtain ⟨v, prior, sample, source⟩ := route.confirmed confirmed
+  exact ⟨i, revoked, r, u, a, b, c, d, v, prior, x, y, z, bound, stopped, check, sent, first, last,
+    confirmed, sample, source, call, effect, read, gate, release⟩
+
+end Managed
+
 private def Cut {α : Type} (act : ExceptT Error IO α) (cause : Failure) (s t : Token) : Prop :=
   act.run s = .ok (.error (.command .settle cause)) t
 

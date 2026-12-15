@@ -145,12 +145,10 @@ variable {Decision : Type} {worker : Worker UInt64 UInt64 String Store.Realizati
 
 /-- Only the replay branch needs a provenance law for a prior receipt.
 The live branch recovers issuance from the worker's own callback. -/
-public theorem confirmed {config : Configuration} {resolve : String → IO NixSelection}
+public theorem observed_of_quiet {config : Configuration} {resolve : String → IO NixSelection}
     {protect : Bool} {a b : Token}
     (opened : openExecution config resolve protect a = .ok adapter b)
-    (route : worker.RetirementRoute launches journal adapter)
-    (pending : worker.PendingConfirmation h s v)
-    (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t)
+    (quiet : Worker.QuietRead h launches journal adapter v)
     (prior : ∀ ref u, journal.read h.key h.dispatch v =
       .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
     ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
@@ -159,7 +157,7 @@ public theorem confirmed {config : Configuration} {resolve : String → IO NixSe
     rintro q ⟨_, _, _, _, _, _, _, _, init, callback⟩
     obtain ⟨dir, _, _, _, _, seen⟩ := observed_of_open init callback
     exact ⟨dir, seen⟩
-  obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := route.quiet pending ok
+  obtain ⟨⟨id, evidence⟩, u, read, same, witness⟩ := quiet
   dsimp only at same witness
   subst id
   rcases witness with already | ⟨noneYet, x, ⟨id, ref⟩, y, z, retired, call, exactId, written⟩
@@ -170,6 +168,20 @@ public theorem confirmed {config : Configuration} {resolve : String → IO NixSe
     subst id evidence
     exact ⟨ref, ⟨u, .inr ⟨read, x, y, z, retired, call, written⟩⟩,
       origin _ ⟨config, resolve, protect, a, b, adapter, x, y, opened, call⟩⟩
+
+/-- The pending case supplies the same evidence as an uncached active
+or stopping confirmation. -/
+public theorem confirmed {config : Configuration} {resolve : String → IO NixSelection}
+    {protect : Bool} {a b : Token}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : worker.RetirementRoute launches journal adapter)
+    (pending : worker.PendingConfirmation h s v)
+    (ok : worker.confirmQuiescence h s = .ok (some .quiescent) t)
+    (prior : ∀ ref u, journal.read h.key h.dispatch v =
+      .ok (some ⟨adapter.identity h, some ref⟩) u → Issued h ⟨adapter.identity h, ref⟩) :
+    ∃ ref, let receipt : Quiescence := ⟨adapter.identity h, ref⟩
+           Logged launches journal adapter h v receipt ∧ ∃ dir, Observed dir h receipt :=
+  observed_of_quiet opened (route.quiet pending ok) prior
 
 /-- Interpret the observations of this confirmation against the same run.
 The provider must establish a single protected decision history across

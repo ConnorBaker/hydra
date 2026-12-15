@@ -1,3 +1,4 @@
+import HydraWorker.WorkerDispatch
 import HydraWorkerServer.Grpc
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerServer.NamedObservationSQLite
@@ -175,6 +176,77 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
     Grpc.managedControl replacement noLookup scope ⟨won, .observe⟩
     | throw (IO.userError "lost live hit")
   unless ev = evidence do throw (IO.userError "changed live hit")
+
+  -- Admit without publishing a join yet. The terminal decision does not
+  -- allow a charge to disappear before the exact receipt and release.
+  let next := { key with generation := key.generation + 1 }
+  pool.reserve next
+  let .grant (.recorded (.granted 0)) ← pool.grant next 9 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing retirement grant")
+  let some grant ← Hydra.Controller.WorkerDispatch.current pool next
+    | throw (IO.userError "missing retirement dispatch")
+  let dispatch := grant.handle.dispatch
+  let binding : ExecutionBoundary.Binding := ⟨next, dispatch⟩
+  let identity := boundary.identity binding
+  let .acquired ← claims.claim next dispatch identity | throw (IO.userError "claim refused")
+  let retiring := (← reopen).withTerminalJoinedFailure 19
+  let controller : Hydra.Controller.WorkerDispatch.Client := {
+    send := fun h cmd => do
+      let reply ← (Grpc.managedControl retiring noLookup scope ⟨h, cmd⟩).toBaseIO
+      return reply.mapError Control.Failure.unobserved }
+  let check := fun quiet held => do
+    let .retiredClaimed ← journal.read next dispatch | throw (IO.userError "claim still open")
+    let some permission ← claims.read next dispatch | throw (IO.userError "missing managed claim")
+    unless permission.identity == identity && permission.quiescence == quiet &&
+        (← pool.held).contains (next, dispatch.assignment) == held do
+      throw (IO.userError "wrong retirement cut")
+  let wait := do
+    let .ok (.unconfirmed (some .active)) ← controller.retire grant
+      | throw (IO.userError "confirmed without durable quiescence")
+    check none true
+  let some () ← boundary.runRetaining binding (do
+      let .committed ← pool.resolve next 19 dispatch.assignment .succeeded
+        | throw (IO.userError "missing terminal decision")
+      wait
+      return ((), some report.compress))
+    | throw (IO.userError "missing joined report")
+  let execute := fun statement => discard <| SQLiteHistory.query sqlite db statement
+  execute "CREATE TRIGGER defer_quiet BEFORE UPDATE OF quiet_evidence
+    ON hydra_resource_worker_executions BEGIN SELECT RAISE(IGNORE); END;"
+  wait
+  execute "DROP TRIGGER defer_quiet;
+    CREATE TRIGGER defer_release BEFORE UPDATE OF slot_held
+    ON hydra_resource_reserved_grants BEGIN SELECT RAISE(IGNORE); END;"
+  let .error (.command .settle (.unobserved _)) ← controller.retire grant
+    | throw (IO.userError "acknowledged suppressed settlement")
+  let joined := some "whole-action-joined"
+  check joined true
+  execute "DROP TRIGGER defer_release;"
+  for fresh in [true, false] do
+    let .ok (.settlement (.settled released)) ← controller.retire grant
+      | throw (IO.userError "unconfirmed settlement")
+    unless released == fresh do throw (IO.userError "wrong release receipt")
+    check joined false
+  let .refused ← claims.claim next dispatch identity | throw (IO.userError "reopened a launch")
+
+  -- Fence a consumed permission before admission, then try the delayed handoff.
+  let late := { next with generation := next.generation + 1 }
+  pool.reserve late
+  let .grant (.recorded (.granted 0)) ← pool.grant late 10 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing delayed grant")
+  let some grant ← Hydra.Controller.WorkerDispatch.current pool late
+    | throw (IO.userError "missing delayed dispatch")
+  let binding : ExecutionBoundary.Binding := ⟨late, grant.handle.dispatch⟩
+  let .acquired ← claims.claim late grant.handle.dispatch (boundary.identity binding)
+    | throw (IO.userError "delayed claim refused")
+  let .committed ← pool.resolve late 19 0 .failed | throw (IO.userError "missing decision")
+  let .ok (.settlement (.settled true)) ← controller.retire grant
+    | throw (IO.userError "missing prevention settlement")
+  let some claim ← claims.read late grant.handle.dispatch | throw (IO.userError "lost claim")
+  unless claim.identity == boundary.identity binding &&
+      claim.quiescence == some "prevented-before-launch" && (← pool.held).isEmpty do
+    throw (IO.userError "missing prevention evidence")
+  let .none ← boundary.run binding (pure ()) | throw (IO.userError "admitted after prevention")
 
 def main (args : List String) : IO Unit := do
   let [sqlite, directory] := args | throw (IO.userError "expected SQLITE DIRECTORY")
