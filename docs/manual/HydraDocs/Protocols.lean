@@ -1047,6 +1047,14 @@ Before append, the worker restores journal answers below the observed frontier. 
 Request order agrees with independent prefix replay given prior membership agreement for selectable names on this page. Splitting preserves order with remembered names, stable ordinals and policy. At frontier one an invented answer at zero passes the bound yet suppresses a request.
 :::
 
+:::theorem "named-report-enrollment" (parent := "report-registration-protocol") (uses := "named-report-visit") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.SelectionRead, Hydra.Controller.NamedEvaluationMaterialization.Visit.checked_iff_perm")
+Suppose the report round opened successfully. Filter that policy by evaluator authority and profile. Suppose the invocation lookup returns an enrollment with an explicit, decodable selections array. The enrollment check succeeds exactly when the requested pairs of segmented name and output are a permutation of the filtered pairs. It leaves the IO state returned by that lookup unchanged.
+
+Opening validates distinct rule identities. Once authority and profile are fixed, the remaining pairs are distinct. Matching the length and finding every configured pair therefore suffices. Without distinctness, two rules for the same pair could pass against one copy and an unrelated pair.
+:::
+
+The configured order still determines the order of output requests. The check alone establishes neither the producer’s authority nor agreement on placements. The branch without a selections field lies outside this equivalence.
+
 Authenticate polling and lookup separately. Positive replies alone cannot prove durable registration or frontier advance. Interrupted append permits committed receipts with old or new cursor. Inventory scan progress implies no particular grant progressed.
 
 The {bpref "named-sqlite-replay"}[SQLite lookup] needs evidence that the returned first answers cover the requested names.

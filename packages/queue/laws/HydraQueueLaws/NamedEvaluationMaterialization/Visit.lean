@@ -213,6 +213,129 @@ a returned append. Even a page with just a marker follows the last branch. -/
 variable {sqlite registrations : System.FilePath} {resolve : String → Option (Endpoint ε)}
   {limits : Array Limit} {config : Config}
 
+/-- The retained enrollment has an explicit selections array. Record the actual
+lookup and preserve every decoded segmented name and output, including repeats. -/
+public def SelectionRead (sqlite registrations : System.FilePath) (grant : RecordedGrant)
+    (requested : List (List String × String)) (s t : Token) : Prop :=
+  ∃ key run text fields selected, ∃ (entries : Array Selection),
+    SQLiteJobsetRunRegistry.byInvocation sqlite registrations grant.call.key.request s =
+      .ok (some (key, run)) t ∧
+    String.fromUTF8? run.binding = some text ∧
+    (Lean.Json.parse text >>= Lean.Json.getObj?) = .ok fields ∧
+    fields.get? "selections" = some selected ∧ Lean.fromJson? selected = .ok entries ∧
+    requested = entries.toList.map fun entry => (entry.name, entry.output)
+
+private theorem eraseDups_length {α : Type} [BEq α] [LawfulBEq α] (ys : List α) :
+    ys.eraseDups.length ≤ ys.length ∧ (ys.eraseDups.length = ys.length → ys.Nodup) := by
+  induction ys using WellFounded.induction (measure (List.length (α := α))).wf with
+  | h ys ih =>
+    cases ys with
+    | nil => simp
+    | cons x xs =>
+      let f := fun y => !(y == x)
+      have sub : (xs.filter f).Sublist xs := List.filter_sublist
+      obtain ⟨le, ok⟩ := ih (xs.filter f) (Nat.lt_succ_of_le sub.length_le)
+      rw [List.eraseDups_cons, List.length_cons, List.length_cons]
+      refine ⟨Nat.succ_le_succ (le.trans sub.length_le), fun eq => ?_⟩
+      have same := sub.eq_of_length_le ((Nat.succ.inj eq).symm.le.trans le)
+      change (xs.filter f).eraseDups.length.succ = xs.length.succ at eq
+      rw [same] at ok eq
+      refine List.nodup_cons.mpr ⟨fun m => ?_, ok (Nat.succ.inj eq)⟩
+      have bad := List.mem_filter.mp (same.symm ▸ m : x ∈ xs.filter f)
+      simp [f] at bad
+
+private def selectionKey (r : Rule) : List String × String := (r.name, r.output)
+
+private theorem distinct_selections (h : validation limits config = .ok ()) :
+    ((rulesFor config.selections work).toList.map selectionKey).Nodup := by
+  unfold validation at h
+  simp only at h
+  split at h
+  · rename_i guard
+    have d := (eraseDups_length _).2 (eq_of_beq (Bool.and_eq_true_iff.mp guard).2)
+    unfold rulesFor
+    rw [Array.toList_filter]
+    unfold List.Nodup at *
+    rw [List.pairwise_map] at d ⊢
+    apply List.Pairwise.imp_of_mem _ (d.filter _)
+    intro r s hr hs ne same
+    have ar := List.mem_filter.mp hr
+    have as' := List.mem_filter.mp hs
+    simp [selectionKey] at ar as' same
+    exact ne (by simp [ar, as', same])
+  · cases h
+
+private theorem selections_match (rules : Array Rule) (entries : Array Selection)
+    (unique : (rules.toList.map selectionKey).Nodup) :
+    (entries.size == rules.size &&
+      rules.all fun r => entries.contains ⟨r.name, r.output⟩) = true ↔
+      (rules.toList.map selectionKey).Perm (entries.toList.map fun e => (e.name, e.output)) := by
+  have contains (r : Rule) : entries.contains ⟨r.name, r.output⟩ = true ↔
+      selectionKey r ∈ entries.toList.map fun e => (e.name, e.output) := by
+    rw [Array.contains_iff_exists_mem_beq, List.mem_map]
+    apply exists_congr
+    rintro ⟨n, o⟩
+    change _ ∧ (r.name == n && r.output == o) = true ↔ _
+    simp only [selectionKey, Bool.and_eq_true, beq_iff_eq, Prod.mk.injEq, Array.mem_toList_iff]
+    simp [eq_comm]
+  simp only [Bool.and_eq_true, beq_iff_eq, Array.all_eq_true', contains]
+  constructor
+  · rintro ⟨len, all⟩
+    apply List.Subperm.perm_of_length_le
+    · apply List.subperm_of_subset unique
+      intro x m
+      obtain ⟨r, hr, rfl⟩ := List.mem_map.mp m
+      exact all r (Array.mem_toList_iff.mp hr)
+    · simp [len]
+  · intro p
+    refine ⟨by simpa using p.length_eq.symm, fun r hr => ?_⟩
+    exact p.subset (List.mem_map.mpr ⟨r, Array.mem_toList_iff.mpr hr, rfl⟩)
+
+/-- With a policy accepted by the round opener, the enrollment check for a
+producer succeeds exactly for a permutation of its configured selections.
+Only the enrollment lookup can advance the IO state. -/
+public theorem checked_iff_perm {ledger maximum batch round a b u requested rules}
+    (opened : openRounds sqlite ledger registrations store limits maximum batch config resolve a =
+      .ok round b)
+    (filtered : rules = config.selections.filter (fun r =>
+      r.authority == work.authority && r.profile == work.profile))
+    (read : SelectionRead sqlite registrations grant requested s u) :
+    Checked sqlite registrations grant rules s t ↔
+      (rules.toList.map fun r => (r.name, r.output)).Perm requested ∧ u = t := by
+  unfold openRounds at opened
+  obtain ⟨⟨⟩, _, check, _⟩ := EST.bind_ok.mp opened
+  have unique := distinct_selections (work := work) (ofExcept_ok check).1
+  change rules = rulesFor config.selections work at filtered
+  rw [← filtered] at unique
+  obtain ⟨_, _, _, _, _, entries, lookup, utf8, json, has, parsed, rfl⟩ := read
+  change _ ↔ (rules.toList.map selectionKey).Perm _ ∧ _
+  rw [← selections_match rules entries unique]
+  unfold Checked checkSelections
+  constructor
+  · intro returned
+    obtain ⟨_, _, found, done⟩ := EST.bind_ok.mp returned
+    rw [lookup] at found
+    cases found
+    simp only [utf8, json] at done
+    obtain ⟨_, _, got, rest⟩ := EST.bind_ok.mp done
+    cases got
+    simp only [has, parsed] at rest
+    obtain ⟨_, _, got, finish⟩ := EST.bind_ok.mp rest
+    cases got
+    split at finish
+    · rename_i same
+      cases finish
+      exact ⟨same, rfl⟩
+    · cases finish
+  · rintro ⟨ok, rfl⟩
+    refine EST.bind_ok.mpr ⟨_, _, lookup, ?_⟩
+    simp only [utf8, json]
+    refine EST.bind_ok.mpr ⟨_, _, rfl, ?_⟩
+    simp only [has, parsed]
+    refine EST.bind_ok.mpr ⟨_, _, rfl, ?_⟩
+    rw [ite_eq_left ok]
+    rfl
+
 /-- Invert the private visit at its input and output IO states. An empty
 policy finishes separately. A selected producer needs the matching route,
 confirmed descriptor and assignment before the consumer reads the journal. -/
