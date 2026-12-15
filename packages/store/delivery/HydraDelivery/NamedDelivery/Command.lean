@@ -1,9 +1,8 @@
 module
 
-public import HydraDelivery.NamedDelivery
+public import HydraDelivery.NamedDelivery.Acknowledgement
 public import HydraDelivery.NamedDelivery.Files
-public import HydraDelivery.NamedDelivery.Publication
-import Std.Data.HashSet.Basic
+import all HydraDelivery.NamedDelivery.Acknowledgement
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -39,11 +38,6 @@ public structure Listener where
   receiver : String
   directory : String
   cache : String
-  deriving FromJson, ToJson
-
-private structure Record where
-  order : Order
-  report : Option Json
   deriving FromJson, ToJson
 
 private def localClaim (order : Order) : IO NamedReceipt.Claim := do
@@ -108,22 +102,6 @@ private def recover (order : Order) (path : System.FilePath) : IO (Option String
   | none => return none
   | some report => return ← IO.ofExcept (order.checkReport report)
 
-private def publicationPath (path : System.FilePath) : System.FilePath :=
-  path.toString ++ ".publication"
-
-/-- The issuer's record precedes the export. Preserve the first worker
-observation across retries, even if the current observation has a new tag. -/
-private def validateEvent (order : Order) (event : Issuance.Stored) : IO Issue.Winner := do
-  unless event.registration?.isSome do throw (IO.userError "missing named delivery registration")
-  let some winner := event.winner? | throw (IO.userError "missing named delivery winner")
-  let r := event.request
-  unless event.order == order && event.citation.history == r.history &&
-      event.citation.scope == r.scope do throw (IO.userError "named delivery issuance changed")
-  let assembled ← IO.ofExcept (Issue.assemble r.selection.job r.selection.output event.citation
-    winner ⟨r.receiver, r.directory⟩ r.source order.receipt)
-  unless assembled == order do throw (IO.userError "named delivery winner changed")
-  return winner
-
 -- Reserve the occurrence before the first pending ACK. If a process exits
 -- between renames, only the same event can finish creating that ACK. Never
 -- infer the occurrence of an older ACK from equality of public orders.
@@ -175,29 +153,6 @@ public structure Inventory where
   entries : Array Entry
   deriving FromJson, ToJson
 
-private def checkPath (path : String) : IO Unit := do
-  unless path.startsWith "/" && !path.contains '\x00' &&
-      ((path.splitOn "/").drop 1).all (fun part => !["", ".", ".."].contains part) do
-    throw (IO.userError "expected canonical absolute named delivery paths")
-
-private def ackNames (path : String) : List String :=
-  [path, path ++ ".new", path ++ ".lock", path ++ ".publication", path ++ ".publication.new"]
-
-/-- Check canonical absolute ACK names, including staging, lock and publication
-companions, against all other ACKs and all protected inputs. Inputs may repeat.
-The deployment must separately exclude filesystem aliases. -/
-public def checkAckPaths (acks : Array String) (reserved : Array String := #[]) : IO Unit := do
-  let mut used : Std.HashSet String := {}
-  for input in reserved do
-    checkPath input
-    used := used.insert input
-  for ack in acks do
-    checkPath ack
-    for name in ackNames ack do
-      let (duplicate, next) := used.containsThenInsert name
-      if duplicate then throw (IO.userError "overlapping named delivery paths")
-      used := next
-
 -- Keep relative input paths usable. Resolve parent directories before
 -- comparing reserved names. Filesystem aliases remain the operator’s concern.
 private def absoluteInput (file : System.FilePath) : IO System.FilePath := do
@@ -228,39 +183,6 @@ public def runSender (file orderFile path : System.FilePath) (observeOnly : Bool
       else pure none
     else pure none
   start order path event (call config) (stage config)
-
-end Hydra.Controller.NamedDelivery.Command
-
-namespace Hydra.Controller.NamedDelivery.Publication
-
-private def readPair (path : System.FilePath) : IO (Option Entry) := do
-  let binding := Command.publicationPath path
-  unless ← Command.regular binding do return none
-  unless ← Command.regular path do return none
-  let event : Issuance.Stored ← Command.readExact binding
-  let saved : Command.Record ← Command.readExact path
-  let winner ← Command.validateEvent saved.order event
-  let some first := saved.report | return none
-  let _ ← IO.ofExcept (event.order.checkReport first)
-  return some ⟨event.toRecord, winner, first, event.registration?⟩
-
-/-- Read the protected pair under the existing sender lock. A missing
-association, interrupted pending write or unconfirmed ACK provides no entry.
-Readers need only read access. Protect all paths against aliasing and rollback. -/
-public def loadAck (path : System.FilePath) : IO (Option Entry) := do
-  Command.checkPath path.toString
-  let lock := System.FilePath.mk (path.toString ++ ".lock")
-  unless ← Command.regular lock do return none
-  IO.FS.withFile lock .read fun h => do
-    unless ← h.tryLock false do throw (IO.userError "named delivery is in progress")
-    try readPair path
-    finally h.unlock
-
-end Hydra.Controller.NamedDelivery.Publication
-
-namespace Hydra.Controller.NamedDelivery.Command
-
-open Lean Store
 
 /-- Reject duplicate or overlapping state names before opening any lock.
 The same protected sender file can appear in multiple entries. -/

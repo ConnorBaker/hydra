@@ -1,8 +1,9 @@
 module
 
 public import HydraDelivery.NamedDelivery.Publication
-public import HydraDelivery.NamedDelivery.Command
-import all HydraDelivery.NamedDelivery.Command
+public import HydraDelivery.NamedDelivery.Acknowledgement
+public import HydraDelivery.NamedDelivery.Files
+import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryLaws.NamedReceipt.Receiver
 public import HydraDeliveryLaws.NamedDelivery.Confirmation

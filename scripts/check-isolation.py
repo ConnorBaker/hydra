@@ -393,7 +393,9 @@ def check_component_imports(graph, roots, libraries):
         "hydra-trigger-registry": (
             *completion_sql, "hydra-lib-registry-realization-api",
         ),
-        "hydra-web-gateway": (*evaluator_service, "hydra-lib-worker-server"),
+        "hydra-web-gateway": (
+            *evaluator_service, "hydra-lib-worker-server", "HydraDelivery.NamedDelivery.Command",
+        ),
         "HydraEvaluationRpc.Grpc.Client": ("HydraEvaluationRpc.Grpc",),
         "HydraEvaluationLaws.Remote.*": ("hydra-lib-evaluation-rpc", "hydra-lib-transport"),
         "HydraEvaluation.Profiles.LaunchBinding": evaluator_launch,

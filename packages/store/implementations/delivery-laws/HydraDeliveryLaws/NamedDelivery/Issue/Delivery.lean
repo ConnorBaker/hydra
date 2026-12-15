@@ -7,6 +7,7 @@ public import HydraDeliveryLaws.NamedReceipt.Receiver
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryLaws.Protocol.NamedDelivery
+import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraDelivery.NamedDelivery.Command
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery

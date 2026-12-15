@@ -4,7 +4,7 @@ import HydraWeb.Jobsets.Remote
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
-import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.Acknowledgement
 import HydraDelivery.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Publication
 
