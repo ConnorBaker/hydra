@@ -127,6 +127,63 @@ private def acceptedOutsideFirstFit (s : Snapshot) (p : Snapshot.Plan) :
     rw [Service.firstFit_iff]
     exact and_congr ⟨response_trace, fun trace => (accepted_trace trace).2⟩ Iff.rfl)
 
+-- Two genuine Begin replies agree on the snapshot id and count. The
+-- resources of the allocation that issued the token decide the solve.
+open Hydra.Scheduler.Grpc in
+private def checkCrossedBegin : IO Unit := do
+  let a : Snapshot.Alternative := ⟨"a", "A", #[1, 0]⟩
+  let b : Snapshot.Alternative := ⟨"b", "B", #[0, 1]⟩
+  let current : Snapshot := ⟨"same", #[⟨"A slots", 1, 0⟩, ⟨"B slots", 1, 0⟩],
+    #[⟨"work", .realization, #[a, b]⟩]⟩
+  let occupied := { current with resources := #[⟨"A slots", 1, 1⟩, ⟨"B slots", 1, 0⟩] }
+  let solved ← IO.mkRef (#[] : Array Snapshot)
+  let planner : Upload.Server.Planner := fun s => do
+    solved.modify (·.push s)
+    firstFitPlanner s
+  let server ← Upload.register (nativeServer planner .default)
+    { active := 2, retainedBytes := 65536 } .default planner
+  let invoke := invokeUpload server
+  let (other, status) ← invoke "Begin" (Upload.Client.header occupied).encode
+  let foreign ← IO.ofExcept (UploadAck.decode other)
+  expect (status.code == .ok) "foreign Begin failed"
+  let saved ← IO.mkRef (none : Option UploadAck)
+  let crossed : Upload.Read.Call := fun method bytes => do
+    let (payload, result) ← invoke method bytes
+    expect (result.code == .ok) s!"unexpected crossed {method} failure"
+    if method == "Begin" then
+      let own ← IO.ofExcept (UploadAck.decode payload)
+      expect (own.upload_id != foreign.upload_id && bytes == (Upload.Client.header current).encode &&
+        bytes != (Upload.Client.header occupied).encode) "expected different live allocations"
+      saved.set (some own)
+      return .ok other
+    return .ok payload
+  let .ok plan ← Upload.Client.run (fun _ => crossed) 1000 current .default
+    | throw (IO.userError "crossed Begin unexpectedly rejected")
+  let (_, gone) ← invoke "Finish" (UploadPosition.encode ⟨foreign.upload_id, "1"⟩)
+  expect (gone.code == .notFound && (← solved.get) == #[occupied] &&
+    plan.selected == #[⟨"work", .realization, b⟩] &&
+    @decide _ (acceptedOutsideFirstFit current plan)) "crossed token did not select and retire foreign input"
+  let some own ← saved.get | throw (IO.userError "missing original response")
+  let .ok opened := Upload.Client.acceptBegin current own | throw (IO.userError "original response rejected")
+  let exact : Upload.Read.Call := fun method bytes => do
+    let (payload, ok) ← invoke method bytes
+    expect (ok.code == .ok) s!"original {method} failed"
+    if method == "Append" then
+      let page ← IO.ofExcept (UploadInputPage.decode bytes)
+      let changed := { page with requests := (encodeRequestBatch current.resources
+        #[⟨"warp", .realization, #[a, b]⟩]) }
+      let (_, conflict) ← invoke method changed.encode
+      expect (changed.encode.size == bytes.size && conflict.code == .failedPrecondition)
+        "accepted a changed fragment at the same offset"
+      let (again, replay) ← invoke method bytes
+      expect (replay.code == .ok && again == payload) "identical Append did not replay"
+    return .ok payload
+  let .ok fresh ← Upload.Client.exchange exact .default opened
+    | throw (IO.userError "original handle did not survive foreign cleanup")
+  let (_, released) ← invoke "Release" (UploadId.encode ⟨own.upload_id⟩)
+  expect (released.code == .ok && (← solved.get) == #[occupied, current] &&
+    fresh.selected == #[⟨"work", .realization, a⟩]) "wrong input after replay"
+
 -- Two forecasts for the same hard batch have identical Begin bytes.
 -- Only their Append pages distinguish the predicted demands.
 private inductive Replay where | current | conflict | substitute | blocked deriving BEq
@@ -740,6 +797,7 @@ private def checkFinishBudget : IO Unit := do
 
 def main : IO Unit := do
   checkUnaryReply
+  checkCrossedBegin
   checkForecastReplay
   checkUploadError
   checkDelayedRead

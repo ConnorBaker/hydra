@@ -230,4 +230,38 @@ public theorem history_trace {inputs : List (List Snapshot.Request)}
   refine .stepL ⟨.finish token extent bound, rfl⟩ ?_
   exact read_trace (selected := []) (by simpa using ordered.symm) received count id valid
 
+private theorem order_at_finish {sent : List Snapshot.Request} {offset : Nat}
+    {inputs : List (List Snapshot.Request)}
+    (trace : (caller snapshot).MTr (.sending token sent)
+      (appends token snapshot.id offset inputs ++
+        .finish token snapshot.id snapshot.requests.size extent :: events) after) :
+    sent ++ inputs.flatten = snapshot.requests.toList := by
+  induction inputs generalizing sent offset with
+  | nil =>
+    cases trace with
+    | stepL first _ =>
+      obtain ⟨msg, eq⟩ := first
+      cases msg with
+      | append => cases eq
+      | finish => simp
+  | cons rows rest ih =>
+    cases trace with
+    | stepL first later =>
+      obtain ⟨_, _, _, _, _, rfl⟩ := append_exact first
+      simpa using ih later
+
+/-- A complete session must have sent the original request list in order,
+independently of the wire codec and the listener's table. -/
+public theorem history_order {inputs : List (List Snapshot.Request)}
+    {outputs : List (List Snapshot.Selection)}
+    (trace : (caller snapshot).MTr .ready
+      (history snapshot token extent inputs outputs plan) (.done plan)) :
+    inputs.flatten = snapshot.requests.toList := by
+  cases trace with
+  | stepL first later =>
+    obtain ⟨msg, eq⟩ := first
+    cases msg
+    cases eq
+    simpa using order_at_finish later
+
 end Hydra.Protocol.Placement.Upload.Session

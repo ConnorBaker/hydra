@@ -243,18 +243,13 @@ private theorem receiving {wire : UploadPosition} {now stamp cost count : Nat}
 
 variable {call : Read.Call} {extent : Nat} {inputs : List (List Snapshot.Request)}
 
-/-- An acknowledged input history ends at the first Finish on a receiving
-entry. Between the two mutex visits only edits of this generation are
-allowed. The delivery continuation applies to the actual computation,
-without assuming the planner result, the count or the published bytes. -/
-def Exchange (host : Listener) (link : Link) (call : Read.Call) (token : String)
-    (snapshot : Snapshot) (inputs : List (List Snapshot.Request))
-    (sent received : World) (payload : ByteArray) (extent : Nat) : Prop :=
+/-- A receiving entry at the original Finish, and the subsequent
+delivery and Read history starting at that handler invocation. -/
+def Following (host : Listener) (link : Link) (call : Read.Call) (token : String)
+    (snapshot : Snapshot) (sent received : World) (payload : ByteArray) (extent : Nat)
+    (a : World) : Prop :=
   let wire := cursor token snapshot.requests.size
-  ∃ start opened reply ready a b original h stamp cost count input pages,
-    (Edit.begin token (common snapshot) (Client.header snapshot).encode.size).commit host.policy
-      opened start = (.ok reply, ready) ∧
-    Appended host.policy token snapshot 0 ready inputs (beforeEdit host.table a) ∧
+  ∃ b original h stamp cost count input pages,
     (beforeEdit host.table a)[token]? = some ⟨h, stamp, .receiving cost count input⟩ ∧
     host.invoked "Finish" wire original a b ∧
     Covers call token snapshot received extent pages ∧
@@ -264,6 +259,19 @@ def Exchange (host : Listener) (link : Link) (call : Read.Call) (token : String)
       (Edit.publish token (.ok rows)).Applied host.table host.policy (.ok rows) last b completed published →
       ReflTransGen (Edit.Change host.policy token) held (beforeEdit host.table last) ∧
       DeliveryPath host link token snapshot.requests.size sent received payload pages original a b published
+
+/-- An acknowledged input history ends at the first Finish on a receiving
+entry. Between the two mutex visits only edits of this generation are
+allowed. The delivery continuation applies to the actual computation,
+without assuming the planner result, the count or the published bytes. -/
+def Exchange (host : Listener) (link : Link) (call : Read.Call) (token : String)
+    (snapshot : Snapshot) (inputs : List (List Snapshot.Request))
+    (sent received : World) (payload : ByteArray) (extent : Nat) : Prop :=
+  ∃ start opened reply ready a,
+    (Edit.begin token (common snapshot) (Client.header snapshot).encode.size).commit host.policy
+      opened start = (.ok reply, ready) ∧
+    Appended host.policy token snapshot 0 ready inputs (beforeEdit host.table a) ∧
+    Following host link call token snapshot sent received payload extent a
 
 /-- The invocation that ran the solver, its publication after reacquiring
 the mutex, and the response attributed to the last Finish call. -/
@@ -292,8 +300,8 @@ theorem Exchange.confirmed
     ∃ first last rows,
       Computed host link token snapshot before after payload first last rows ∧
       Confirmed host.policy host.planner call token snapshot inputs after extent first last rows payload := by
-  obtain ⟨start, opened, reply, ready, a, b, original, _, _, _, _, _, pages,
-    issued, appended, found, invoked, cover, continuous⟩ := linked
+  obtain ⟨start, opened, reply, ready, a, issued, appended, b, original, _, _, _, _, _,
+    pages, found, invoked, cover, continuous⟩ := linked
   obtain ⟨header, rows, receipt, encoded⟩ := Listener.finish invoked
   cases receipt with
   | retained applied => exact (receiving (host := host) found applied.2.1).elim

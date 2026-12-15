@@ -82,6 +82,7 @@ import HydraPlacementRpc.Grpc.Upload.Table
 import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
 import HydraPlacementRpcLaws.Grpc.Upload.Reconnect
+import HydraPlacementRpcLaws.Grpc.Upload.Association
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
@@ -578,7 +579,7 @@ Start with a finished entry. Supply a serialized history to the actual table rea
 The deployment still has to identify the same table across calls, establish the serialized history and match the delivered bytes to the invoked method. A retained entry alone does not establish which input reached the planner.
 :::
 
-:::theorem "placement-upload-reconnect" (parent := "planner-rpc-implementation") (uses := "placement-upload-finish-receipt, placement-upload-finish-fields, placement-upload-read-receipt, placement-upload-input, placement-upload-table, placement-upload-recovery, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.Listener, Hydra.Scheduler.Grpc.Upload.Server.Listener.invoked, Hydra.Scheduler.Grpc.Upload.Server.Link, Hydra.Scheduler.Grpc.Upload.Server.ReadReply, Hydra.Scheduler.Grpc.Upload.Server.Copies, Hydra.Scheduler.Grpc.Upload.Server.Copies.history, Hydra.Scheduler.Grpc.Upload.Server.Covers, Hydra.Scheduler.Grpc.Upload.Server.Covers.paired, Hydra.Scheduler.Grpc.Upload.Server.DeliveryPath, Hydra.Scheduler.Grpc.Upload.Server.ReceiptAt, Hydra.Scheduler.Grpc.Upload.Server.Exchange, Hydra.Scheduler.Grpc.Upload.Server.Computed, Hydra.Scheduler.Grpc.Upload.Server.Exchange.confirmed, Hydra.Scheduler.Grpc.Upload.Client.planBefore_registered")
+:::theorem "placement-upload-reconnect" (parent := "planner-rpc-implementation") (uses := "placement-upload-finish-receipt, placement-upload-finish-fields, placement-upload-read-receipt, placement-upload-input, placement-upload-table, placement-upload-recovery, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.Listener, Hydra.Scheduler.Grpc.Upload.Server.Listener.invoked, Hydra.Scheduler.Grpc.Upload.Server.Link, Hydra.Scheduler.Grpc.Upload.Server.ReadReply, Hydra.Scheduler.Grpc.Upload.Server.Copies, Hydra.Scheduler.Grpc.Upload.Server.Copies.history, Hydra.Scheduler.Grpc.Upload.Server.Covers, Hydra.Scheduler.Grpc.Upload.Server.Covers.paired, Hydra.Scheduler.Grpc.Upload.Server.DeliveryPath, Hydra.Scheduler.Grpc.Upload.Server.ReceiptAt, Hydra.Scheduler.Grpc.Upload.Server.Following, Hydra.Scheduler.Grpc.Upload.Server.Exchange, Hydra.Scheduler.Grpc.Upload.Server.Computed, Hydra.Scheduler.Grpc.Upload.Server.Exchange.confirmed, Hydra.Scheduler.Grpc.Upload.Client.planBefore_registered")
 A successful native `planBefore` upload identifies its Finish call, OK status and trailer, bounded reply, decoded count, Read trace, reconstructed plan and cleanup attempt. The count in field four equals the number of selected rows.
 
 Supply a matching Begin commit and ordered Append history on one registered table. Start the original successful Finish with that handle still receiving. Supply mutex order through publication, any retry and the Read copies, excluding reallocation of the handle. Pair the caller’s Finish and each accepted Read with the corresponding registered invocation. Require faithful request and reply decoding on those exchanges and selection decoding for nonempty results.
@@ -591,6 +592,18 @@ Call identity and serialized history are deployment evidence. The caller does no
 In `lean-tests/PlacementUpload.lean`, the transport drops the first successful Finish response. A second registration with the same planner and policy refuses Finish and Read for the handle. An explicit retry on the original registration returns the byte-identical acknowledgement. Two pages reconstruct the plan after one solve. Release retires the handle.
 
 In `lean-tests/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
+
+:::theorem "placement-upload-association" (parent := "planner-rpc-implementation") (uses := "placement-upload-session, placement-upload-begin, placement-upload-edit-receipts, placement-upload-input, placement-upload-reconnect") (lean := "Hydra.Scheduler.Grpc.Upload.Server.BeginCodec, Hydra.Scheduler.Grpc.Upload.Server.InputDelivery, Hydra.Scheduler.Grpc.Upload.Server.InputOrigin, Hydra.Scheduler.Grpc.Upload.Server.InputDelivery.origin, Hydra.Scheduler.Grpc.Upload.Server.InputOrigin.exchange, Hydra.Scheduler.Grpc.Upload.Client.planBefore_associated")
+A successful native upload fixes the caller’s partition. Its session requires the concatenated pages to equal the entire request list in order.
+
+Match Begin to a successful registered invocation on the exact request and returned bytes, with the listener’s reply limit within the native bound. Require faithful decoding of the outer header, its embedded snapshot and the issued acknowledgement. The handler’s random draw identifies the caller’s token. Its mutex edit installs an empty receiving entry with the original resources and request count, charged for the encoded header.
+
+Match every acknowledged Append to a registered invocation on its exact page and reply. Supply the intervening mutex history without handle reallocation, starting at the table written by Begin and ending at the original Finish. Outer page decoding yields committed input edits, including successful retries. With faithful nested request decoding and the {bpref "placement-upload-reconnect"}[Finish and Read evidence], there is a registered solve on this listener for the exact snapshot and returned plan. This gives the service trace and projections for the caller’s events.
+
+These premises supply call association. The proof does not identify a unique physical invocation from equal bytes.
+:::
+
+*Counterexample.* In `lean-tests/PlacementUpload.lean`, two live allocations have the same snapshot ID and count. One has A occupied. Giving its genuine Begin response to the other caller selects B and releases the occupied allocation. The caller accepts this feasible plan even though first fit on its own snapshot selects A. The original handle still works. The handler refuses a changed fragment of equal size at the same offset and replays the original acknowledgement for an exact duplicate. The original allocation yields A.
 
 Opposite request orders can yield identical acknowledgements. An earlier acknowledgement can mask conflicting replay and the wrong input. Retained outcomes require provenance. A lost `Begin` can consume capacity outside a successful session.
 
