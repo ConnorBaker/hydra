@@ -39,7 +39,7 @@ def open_first():
     assert evaluation(0) == "17|7|0|eval|1|1|pending"
 
 
-with subtest("A starts from its own positive report before the first evaluation seals"):
+with subtest("A gets a grant from its own positive report before the first evaluation seals"):
     first = submit("first")
     drv, output = materialize(0)
     grant(0)
@@ -49,7 +49,43 @@ with subtest("A starts from its own positive report before the first evaluation 
             assert code == 1, path
     assert missing(kube1, drv, output) == {output}
     open_first()
+
+
+with subtest("A single named authority outage leaves the first grant held and unclaimed"):
+    check_routes()
+    authority_port = tools["authorityPort"]
+    authority_file = "/run/authority-0.json"
+    saved = kube2.succeed("cat " + authority_file)
+    assert all(json.loads(saved)[key] == value for key, value in pins.items())
+    before = snapshot()
+    kube2.succeed("systemctl stop authority-0.service")
+    kube2.wait_for_closed_port(authority_port, timeout=timeout)
+    kube2.wait_for_open_port(port, addr=services[0], timeout=timeout)
+    command = shlex.join([tools["scheduler"], "execute-realizations", queue_file, "--once"])
+    code, error = kube2.execute(command + " 2>&1", timeout=timeout)
+    anchor = f"{2**63}:0:{placements[0][0]['operation']}"
+    failure = f"hydra-scheduler: held realization {anchor}: unconfirmed realization worker command"
+    assert code != 0 and failure in error.splitlines(), error
+    check_routes()
+    assert snapshot() == before
+    expect(0, "pending|1|")
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "0"
+    assert missing(kube1, drv, output) == {output}
+    kube1.succeed(f"test ! -s {gates}/started")
+    open_first()
+
+
+with subtest("The same Pod retries the saved grant after the authority reopens the same SQLite ledger"):
+    assert kube2.succeed("cat " + authority_file) == saved
+    kube2.succeed(shlex.join(["systemd-run", "--unit=authority-0-recovered", tools["authority"],
+                              "--serve-named-authority", authority_file, f"0.0.0.0:{authority_port}"]))
+    kube2.wait_for_open_port(authority_port, timeout=timeout)
+    assert json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
+    assert snapshot() == before
+    check_routes()
     launch(0)
+    check_routes()
+    assert kube1.succeed(f"cat {gates}/started") == "job\n"
     pending = json.loads(kube2.succeed(curl("first", "-H", "Accept: application/json")))["latest"]
     assert pending["id"] == 1 and pending["evaluation"]["status"] == "pending"
     early, = pending["builds"]
