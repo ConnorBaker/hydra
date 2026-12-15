@@ -778,6 +778,135 @@ private def highsForecast (scheduler : String) (sqlite directory : System.FilePa
     (← authority.held) == #[(job, dispatch.assignment)]) "lost the original offer or exact hard hold"
   IO.println s!"HiGHS moved {jobId} from {original.alternative.machine} to {advised.alternative.machine}"
 
+-- Reopen the queue at each cut. Insert a competing grant after the
+-- planner returns its two selections but before the queue can submit.
+-- Each policy gets its own ledger and the same sequence of registrations.
+open Hydra.Scheduler in
+private def mixedContention (scheduler : String) (sqlite directory : System.FilePath)
+    (planner : DurableQueue.Planner) : IO (Array (Snapshot × Snapshot.Plan)) := do
+  IO.FS.createDirAll directory
+  let source := directory / "registrations.sqlite"
+  let ledger := directory / "grants.sqlite"
+  let config := directory / "queue.json"
+  let pool := "mixed"
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let enroll (name : String) : IO (Call × Call) := do
+    let .accepted run ← evaluator.ensure "jobs".toUTF8 name.toUTF8 ByteArray.empty
+        (enrollment #[alternative "eval" "A" 10 11 ("inputs-" ++ name)])
+      | throw (IO.userError "could not register evaluation")
+    let .registered job ← jobs.ensure ⟨⟨run.attempt, ["ci", name], "out"⟩, 0,
+        enrollment #[alternative "build" "B" 20 21 ("output-" ++ name)]⟩
+      | throw (IO.userError "could not register realization")
+    return (⟨⟨run.attempt.invocation, run.attempt.number⟩, 10, ⟨11, none, "inputs-" ++ name⟩⟩,
+      ⟨job, 20, ⟨21, none, "output-" ++ name⟩⟩)
+  let (eval, build) ← enroll "old"
+  let authority ← ReservedSQLite.openStore sqlite ledger pool 2
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger pool
+  let rival : Call := ⟨⟨500, 0⟩, 30, ⟨31, none, "rival"⟩⟩
+  let trace ← IO.mkRef (#[] : Array (Snapshot × Snapshot.Plan))
+  let observe (snapshot : Snapshot) := do
+    let plan ← IO.ofExcept (← planner snapshot)
+    IO.ofExcept (snapshot.validate plan)
+    if (← trace.get).isEmpty then
+      authority.reserve rival.key
+      let .grant (.recorded (.granted 0)) ← authority.grant rival.key rival.operation rival.request
+        | throw (IO.userError "rival failed to take the first slot")
+    trace.modify (·.push (snapshot, plan))
+    return plan
+  let sweep (left right : Call) (held : Nat) (expected : List (Call × String)) :=
+      withPlannerSocket true fun listener port => do
+    let previous := (← trace.get).size
+    IO.FS.writeFile config (Json.mkObj [
+      ("reportAuthority", toJson pool), ("sqlite", toJson sqlite), ("registrations", toJson source), ("ledger", toJson ledger),
+      ("pool", toJson pool), ("slots", toJson (2 : Nat)), ("evaluationScopes", toJson #["jobs"]),
+      ("remotePlanner", Json.mkObj [("host", toJson "localhost"), ("port", toJson port.toNat),
+        ("timeoutMs", toJson (10000 : Nat))])]).compress
+    let done ← IO.mkRef false
+    let service := Hydra.Scheduler.Grpc.registerWithPlanner Grpc.Server.empty fun snapshot => do
+      if snapshot.id == "done" then
+        done.set true
+        return .ok ⟨snapshot.id, #[]⟩
+      return .ok (← observe snapshot)
+    let peer ← IO.asTask (prio := .dedicated) do
+      while !(← done.get) do servePlannerHandler listener service.handlerFor
+    let result ← launch scheduler config
+    let endResult ← Hydra.Scheduler.Grpc.planRemote "127.0.0.1"
+      ⟨IPv4Addr.ofParts 127 0 0 1, port⟩ 4000 ⟨"done", #[], #[]⟩
+    IO.ofExcept (← IO.wait peer)
+    expect (result.exitCode == 0 && result.stderr.isEmpty && endResult.isOk)
+      s!"mixed sweep failed: {result.stderr} {result.stdout}"
+    let snapshots ← trace.get
+    let some (input, plan) := snapshots[previous]? | throw (IO.userError "missing planner call")
+    expect (snapshots.size == previous + 1 && input.resources == #[⟨pool, 2, held⟩] &&
+      input.requests == #[⟨Planning.requestId left.key, .evaluation, #[⟨"eval", "A", #[1]⟩]⟩,
+        ⟨Planning.requestId right.key, .realization, #[⟨"build", "B", #[1]⟩]⟩] &&
+      plan.selected.size == 2 - held) "unexpected mixed planning window"
+    let mut submissions := #[]
+    for row in ← reportLines result.stdout do
+      unless (← field row "event") == "admission" do continue
+      if (← field row "stage") == "submission" then
+        submissions := submissions.push (← field row "request", ← field row "generation",
+          ← field row "operation", ← field row "status")
+    let wanted := expected.toArray.map fun (call, status) =>
+      (toString call.key.request, toString call.key.generation, toString call.operation, status)
+    expect (submissions == wanted) s!"unexpected mixed submissions: {result.stdout}"
+  let dispatched (call : Call) := do
+    let some hit ← authority.dispatch call.key | throw (IO.userError "missing grant")
+    expect (hit.operation == call.operation && hit.claimant == call.request.claimant &&
+      hit.assignment == 0 && hit.descriptor == call.request.descriptor)
+      "dispatch did not retain the original call"
+  let settle (call : Call) := do
+    let .committed ← authority.resolve call.key call.request.claimant 0 .succeeded
+      | throw (IO.userError "resolution failed")
+    expect (← authority.release call.key 0) "release failed"
+  let heldPair (left right : Call) := do
+    let held ← authority.held
+    expect (held.size == 2 && held.contains (left.key, 0) && held.contains (right.key, 0))
+      "missing original allocation or unexpected assignment"
+  let blocked := do
+    dispatched rival
+    dispatched eval
+    heldPair rival eval
+    expect ((← journal.pending) == #[build] &&
+      (← authority.dispatch build.key).isNone &&
+      (← authority.lookupGrantReceipt build.key build.operation build.request).isNone)
+      "stale plan changed the winner or lost the exact refused call"
+  sweep eval build 0 [(eval, "grantReceipt"), (build, "capacityRefused")]
+  blocked
+  let (laterEval, laterBuild) ← enroll "new"
+  sweep laterEval laterBuild 2 [(build, "capacityRefused")]
+  blocked
+  settle rival
+  sweep laterEval laterBuild 2 [(build, "grantReceipt")]
+  dispatched eval
+  dispatched build
+  heldPair eval build
+  let .settled original (.granted 0) ← journal.lookup build.key build.operation
+    | throw (IO.userError "retry did not settle the original grant")
+  expect (original == build && (← journal.pending).isEmpty &&
+    (← authority.dispatch laterEval.key).isNone && (← authority.dispatch laterBuild.key).isNone)
+    "fresh requests displaced the retry"
+  settle eval
+  settle build
+  sweep laterEval laterBuild 0 [(laterEval, "grantReceipt"), (laterBuild, "grantReceipt")]
+  dispatched laterEval
+  dispatched laterBuild
+  heldPair laterEval laterBuild
+  expect (← journal.pending).isEmpty "fresh work failed"
+  trace.get
+
+private def compareMixed (scheduler : String) (sqlite directory : System.FilePath)
+    (solver : Hydra.Scheduler.Highs.Config) : IO Unit := do
+  let reference ← mixedContention scheduler sqlite (directory / "reference") (DurableQueue.planLocal none)
+  let optimized ← mixedContention scheduler sqlite (directory / "highs") fun snapshot => do
+    let .ok (.candidate plan .optimal) ← Hydra.Scheduler.Highs.solve solver snapshot
+      | throw (IO.userError "expected optimal mixed plan")
+    return .ok plan.val
+  expect (reference == optimized) "planner inputs or checked choices differed across matched runs"
+  IO.println "First fit and HiGHS agreed across four mixed sweeps, stale refusal and exact retry"
+
 private def entries (bytes : ByteArray) : IO (Array ByteArray) := do
   let fields ← IO.ofExcept (Proto.Wire.decodeFields (Bytes.Slice.ofByteArray bytes))
   return fields.filterMap fun field => if field.number == 1 then some field.payload else none
@@ -1107,6 +1236,7 @@ private def queueGroups (scheduler : String) (sqlite directory : System.FilePath
 def main (args : List String) : IO Unit := do
   match args with
   | ["--highs", scheduler, sqlite, directory, solver, timeout] =>
+    compareMixed scheduler sqlite directory ⟨solver, timeout, 3000⟩
     highsForecast scheduler sqlite directory ⟨solver, timeout, 3000⟩
   | ["--group", group, scheduler, sqlite, directory] =>
     let some (_, run) := (queueGroups scheduler sqlite directory).find? (·.1 == group)
