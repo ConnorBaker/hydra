@@ -560,6 +560,78 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     require (p.attempt == other && p.start == 0 && p.source == bytes && row.ordinal == 0 &&
       row.report == source && p.terminal.isNone) "promoted a later seal"
 
+-- The same row fits a unary page until sealing forces component ranges.
+-- A writable copy with the same authority changes only the last report byte.
+private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir fun dir => do
+  let left := dir / "left.sqlite"
+  let right := dir / "right.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite left
+  let journal ← SQLiteJournal.openProtected sqlite left id
+  let outcome := ByteArray.mk (Array.replicate Grpc.PageWire.maxMetadataBytes 255)
+  let marker : Journal.Terminal ByteArray := ⟨1, outcome⟩
+  let metadata := source.size + outcome.size
+  let report := ByteArray.mk (Array.replicate (metadata + 1) 65)
+  let changed := report.set! metadata 66
+  let m := Grpc.maxChunkBytes
+  require (2 * m < report.size && report.extract 0 (2 * m) == changed.extract 0 (2 * m) &&
+    report != changed) "expected a difference only after two full slices"
+  require ((← journal.store.begin attempt source) == .created) "missing original begin"
+  discard <| IO.Process.run {
+    cmd := sqlite, cwd := some dir,
+    args := #["left.sqlite", "VACUUM INTO 'right.sqlite';"] }
+  let fork ← SQLiteJournal.openProtected sqlite right id
+  require ((← journal.store.append attempt 0 report) == .appended &&
+    (← fork.store.append attempt 0 changed) == .appended) "missing fork reports"
+  let chunks ← IO.mkRef (#[] : Array Nat)
+  let seen ← IO.mkRef (#[] : Array (Journal.RecordField × Nat))
+  let switch ← IO.mkRef false
+  let server := fun budget =>
+    let pages := Grpc.registerBounded _root_.Grpc.Server.empty
+      (SQLiteJournal.readBounded sqlite left (some id)) (some id)
+    let ranges := Grpc.registerChunks pages (fun key n off limit bound => do
+      chunks.modify (·.push off)
+      journal.reportChunks key n off limit bound) (some id) budget
+    Grpc.registerRecordChunks ranges (fun key n field off limit bound => do
+      require (key == attempt && n == 0 && limit == m && bound == budget) "wrong record request"
+      seen.modify (·.push (field, off))
+      let db := if (← switch.get) && field == .report && off > 0 then right else left
+      SQLiteJournal.recordChunks sqlite db (some id) key n field off limit bound) (some id) budget
+  withPeer (server metadata) fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    let .ok receipt ← Grpc.readPageAtAuthority ep id attempt 0 1 metadata
+      | throw (IO.userError "ordinary page inherited the smaller range budget")
+    let .page page := receipt.value | throw (IO.userError "missing open page")
+    require (page.reports.map (·.report) == #[report] && page.terminal.isNone &&
+      (← chunks.get).isEmpty && (← seen.get).isEmpty) "unexpected open range read"
+    for store in [journal.store, fork.store] do
+      require ((← store.seal attempt marker) == .sealed) "missing fork seal"
+    let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 0 1 report.size
+      | throw (IO.userError "server accepted a report one byte over budget")
+    require (rpc.code == .resourceExhausted && (← chunks.get) == #[0] &&
+      (← seen.get) == #[(.source, 0)]) "wrong server refusal"
+  withPeer (server report.size) fun ep => do
+    let ep := { ep with timeoutMs := 120000 }
+    seen.set #[]
+    let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 0 1 metadata
+      | throw (IO.userError "reader accepted a report one byte over budget")
+    require ((← seen.get) == #[(.source, 0)]) "reader continued after learning the report size"
+    seen.set #[]
+    switch.set true
+    let .error (.invalidReply "record identity changed") ← Grpc.readPageAtAuthority ep id attempt 0 1 report.size
+      | throw (IO.userError "accepted a changed report fingerprint")
+    require ((← seen.get) == #[(.source, 0), (.report, 0), (.report, m)])
+      "reader reached the differing tail before detecting the switch"
+    seen.set #[]
+    switch.set false
+    let .ok receipt ← Grpc.readPageAtAuthority ep id attempt 0 1 (report.size + 1)
+      | throw (IO.userError "failed to restart at the exact server budget")
+    let .page page := receipt.value | throw (IO.userError "missing sealed page")
+    let #[row] := page.reports | throw (IO.userError "expected one retained row")
+    require (page.attempt == attempt && page.start == 0 && page.source == source && row.ordinal == 0 &&
+      row.report == report && page.terminal == some marker && (← chunks.get) == #[0, 0, 0, 0] &&
+      (← seen.get) == #[(.source, 0), (.report, 0), (.report, m), (.report, 2 * m), (.outcome, 0), (.outcome, m)])
+      "wrong record or component order after restart"
+
 /-- Crossing component boundaries must retain the original record. -/
 private def checkRecordIdentity : IO Unit := do
   let pages := Grpc.registerBounded _root_.Grpc.Server.empty fun _ _ _ _ => pure none
@@ -685,6 +757,7 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "expected pinned SQLite, an isolated database and a diagnostic producer")
   checkTerminal sqlite ⟨database ++ ".terminal"⟩
   checkRecordIdentity
+  checkRecordBudget sqlite
   checkGatewayBudget
   checkBinding sqlite ⟨database ++ ".binding"⟩ producer
   checkLargeDiagnostic sqlite ⟨database ++ ".diagnostic"⟩ producer
