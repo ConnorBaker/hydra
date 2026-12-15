@@ -2,6 +2,7 @@ import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.NamedPublication
 import HydraWebLaws.Jobsets.NamedPublication.History
+import HydraWebLaws.Jobsets.NamedPublication.Enrollment
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraWorkerRpcLaws.NamedObservation.Replay
@@ -786,6 +787,14 @@ Pair the installed historical GET callback with its scheduled gateway and receiv
 The gateway observes terminal success, decodes that intent and reads the winning worker result in sequence. The optional observer uses the same receipt, grant, intent, worker query and result. Its response passes the page deadline check. With the bound observer, the selected registration key, cited report, assignment, displayed job, derivation and worker path agree with the request to the receiving reader and its returned root.
 
 No evaluator seal is required. Even a failed journal probe can leave the assigned jobs available. To identify a prior protected Start or replay, establish continuity of the complete registration JSON including scheduler enrollment, the charged grant and dispatch history, and the authority that served that attempt and source. Two registrations can have the same epoch, trigger, typed launch and producer operation but different grant operations. Separately establish the authentic worker observation, first delivery reference, receiving interpretation and physical delivery. The HTTP body alone cannot establish these facts.
+:::
+
+:::theorem "scheduled-publication-enrollment" (parent := "jobset-web-implementation") (uses := "scheduled-publication-history, remote-jobset-registration-recovery, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.NamedPublication.Assigned, Hydra.Web.Jobsets.NamedPublication.protected_assignment, Hydra.Web.Jobsets.NamedPublication.Assigned.begin")
+Pair an accepted durable trigger with the historical page and evaluator assignment recovered by {bpref "scheduled-publication-history"}[the GET]. The page and the scheduler lookup must each reflect a serving view extending protection of that trigger. Use their respective IO states and the installed `readAssignment` callback. The views can differ and either can include newer invocations. Both operations identify the same original registration, including the enrollment bytes. The gateway scans the decoded offers in order and requests reports for the selected authority, grant operation and assignment.
+
+Separately observe a protected `begin` on that attempt key and grant operation which reaches admission, replay or a Start error. Require faithful positive grant lookups at states that can extend to one common grant ledger state. The charged request belongs to the original roster and the dispatch checked before Start carries the assignment recovered by the GET. The selected authority equals the protected endpoint identity.
+
+To identify the evaluator inputs, check the proposal against the descriptor constructed from the original attempt, authority, profile, profile binding and producer operation. Under this compatibility condition Start uses those inputs and the work has the registered report source. The numeric grant operation and producer operation serve different roles. The association does not establish the chronology of separate calls, wire delivery, a new launch or which replay produced a report.
 :::
 
 :::definition "named-sqlite-observation" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-retained-observation") (lean := "Hydra.Agent.Recovery.DirectObservation.write, Hydra.Agent.Recovery.DirectObservation.read, Hydra.Agent.NamedObservation.readUsing")

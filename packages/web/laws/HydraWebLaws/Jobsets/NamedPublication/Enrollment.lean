@@ -1,0 +1,256 @@
+import Batteries.Tactic.OpenPrivate
+import HydraWebLaws.Jobsets.NativeAttribution.History
+import HydraWebLaws.Jobsets.ScheduledRead
+import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
+import HydraFoundation.EST
+
+/-! Correlate the historical page and the subsequent evaluator enrollment
+lookup with one protected trigger. The two reads can use different serving
+cuts. The Start callback remains a separate runtime observation. -/
+
+namespace Hydra.Web.Jobsets.NamedPublication
+
+open Hydra.Controller Hydra.Completion Hydra.Evaluator
+open RealizationHandoff (SelectedIntent)
+open EvaluationEnrollment ScheduledRead NativeAttribution DurableService
+open Hydra.Web.Http.ReadRecovery
+open Hydra.Web.Http.Observation (registration_iff)
+open Hydra.Protocol.JobsetRegistryRead (observe)
+open private Hydra.Web.Http.ReadRecovery.lookup_saved from HydraWebLaws.Http.ReadRecovery
+open private NativeAttribution.singleton from HydraWebLaws.Jobsets.NativeAttribution.History
+open private NamedQueue.parse NamedQueue.offers from HydraWeb.Jobsets.NamedQueue
+open private ScheduledRead.Scan.positive from HydraWebLaws.Jobsets.ScheduledRead
+open private EvaluationEnrollment.recorded from HydraAdmission.EvaluationEnrollment.Selection
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+local notation "Raw" => JobsetRunRegistry.Run ByteArray ByteArray
+local notation "Port" => JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray
+local notation "Log" => Hydra.AuthorityPromotion.State (ByteArray × Raw)
+local notation "View" => Hydra.Protocol.JobsetRegistryRead.Snapshot ByteArray ByteArray ByteArray ByteArray
+local notation "Issued" => Hydra.Protocol.JobsetRegistration.Service.Command (ByteArray × ByteArray)
+  ByteArray ByteArray → Journal.Attempt → Prop
+local notation "Rows" => Array (SelectedIntent × Key)
+local notation "Reports" => DurableReceipt → String → UInt64 → Nat → IO Rows
+
+variable {s t : World} {cfg : NamedQueue.Config} {registry : Port} {raw : Raw}
+  {store : ReservedStore} {reports : Reports} {run : DurableReceipt}
+  {grant : NamedQueue.EvaluationGrant} {selected : Rows}
+
+private theorem enrollment {roster : Array GrantOffer} {u : World}
+    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
+    (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
+    NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
+  unfold NamedQueue.registeredOffers at read
+  obtain ⟨_, _, lookup, read⟩ := Hydra.EST.bind_ok.mp read
+  cases hit.symm.trans lookup
+  obtain ⟨_, _, parsed, read⟩ := Hydra.EST.bind_ok.mp read
+  obtain ⟨_, _, launch, read⟩ := Hydra.EST.bind_ok.mp read
+  split at read <;> try cases read
+  have ok {α : Type} {x : Except String α} {y : α} {a b : World}
+      (h : IO.ofExcept x a = .ok y b) : x = .ok y ∧ b = a := by
+    cases x <;> cases h
+    exact ⟨rfl, rfl⟩
+  have done := ok read
+  obtain ⟨json, rfl⟩ := ok parsed
+  obtain ⟨_, rfl⟩ := ok launch
+  unfold NamedQueue.decodeOffers
+  rw [json]
+  exact done
+
+/-- The original roster, its ordered grant scan and the report read that
+immediately followed it. No choice of a latest run is involved. -/
+def Assigned (cfg : NamedQueue.Config) (store : ReservedStore) (reports : Reports)
+    (run : DurableReceipt) (raw : Raw) (grant : NamedQueue.EvaluationGrant)
+    (selected : Rows) (s t : World) : Prop :=
+  ∃ roster answers u, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
+    Scan store (attemptKey run) roster.toList s answers u ∧
+    selectGrant answers = .ok (some (grant.authority, grant.operation, grant.assignment)) ∧
+    reports run grant.authority grant.operation grant.assignment u = .ok selected t
+
+private theorem assigned {u : World}
+    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
+    (ok : NamedQueue.readAssignment registry cfg store reports run s = .ok (some (grant, selected)) t) :
+    Assigned cfg store reports run raw grant selected u t := by
+  unfold NamedQueue.readAssignment at ok
+  obtain ⟨choice, v, winner, rest⟩ := Hydra.EST.bind_ok.mp ok
+  rcases choice with _ | ⟨authority, operation, assignment⟩
+  · cases rest
+  obtain ⟨_, _, rows, done⟩ := Hydra.EST.bind_ok.mp rest
+  cases done
+  have first := winner
+  unfold NamedQueue.winner at first
+  obtain ⟨roster, _, enrolled, _⟩ := Hydra.EST.bind_ok.mp first
+  obtain ⟨decode, rfl⟩ := enrollment hit enrolled
+  obtain ⟨answers, scan, picked⟩ := (winner_iff enrolled).mp winner
+  exact ⟨roster, answers, v, decode, scan, picked, rows⟩
+
+/-- Pair an accepted trigger with the page and assignment recovered from
+the later GET. Each read has its own serving view and IO states. Either
+view may already contain newer registrations. -/
+theorem protected_assignment {front : Hydra.Jobset.Service} {initial replacement : DurableService}
+    {wake} {old current : Port} {p n token : String} {force replayed : Bool} {id : Nat}
+    {issued : Issued} {before : Log} {pageView lookupView : View} {page : Array DurableReceipt}
+    {a b u v w : World} {gateway : NamedQueue.Gateway}
+    (start : @Hydra.Jobset.Service.trigger front = initial.trigger wake)
+    (uses : initial.Uses old)
+    (triggered : Hydra.Web.Http.dispatch front (.trigger p n force (some token)) s =
+      .ok (.observed (.registered id replayed)) t)
+    (covered : Protects before initial old p n token force replayed s)
+    (pages : Serves issued before (scopeBytes (p, n)) pageView)
+    (opened : replacement.Uses current)
+    (served : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (observe pageView (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (read : replacement.inventoryPage (p, n) (id - 1).toUInt64 1 a = .ok page b)
+    (first : page[0]? = some run)
+    (lookups : Serves issued before (scopeBytes (p, n)) lookupView)
+    (lookup : registry.lookup (scopeBytes (p, n)) token.toUTF8 u =
+      .ok (observe lookupView (.lookup (scopeBytes (p, n)) token.toUTF8)) v)
+    (installed : gateway.evaluation = NamedQueue.readAssignment registry cfg store reports)
+    (chosen : gateway.evaluation run u = .ok (some (grant, selected)) w) :
+    ∃ raw x, initial.Recorded old (p, n) token force replayed raw s x ∧
+      run.scope = (p, n) ∧ run.triggerId = token ∧ run.force = force ∧
+      Decodes (p, n) token raw run ∧ (wake run x).state = t ∧
+      raw.attempt.invocation.toNat = id ∧ page = #[run] ∧
+      registry.lookup (scopeBytes (p, n)) token.toUTF8 u = .ok (some raw) v ∧
+      Assigned cfg store reports run raw grant selected v w := by
+  obtain ⟨valid, submit⟩ := registration_iff.mp triggered
+  rw [start] at submit
+  obtain ⟨receipt, x, accepted, number, woke⟩ := (registered_iff valid).mp submit
+  obtain ⟨raw, saved, decoded⟩ := register_recorded uses accepted
+  have protectedRow := covered _ _ saved
+  have hit := protected_page pages protectedRow
+  rw [← decoded.attempt, number] at hit
+  rw [hit] at served
+  cases read.symm.trans (NativeAttribution.singleton opened decoded served)
+  simp only [Array.getElem?_singleton] at first
+  cases first
+  obtain ⟨scope, key, force⟩ := receipt.property
+  rw [Hydra.Web.Http.ReadRecovery.lookup_saved lookups protectedRow] at lookup
+  rw [installed] at chosen
+  refine ⟨raw, x, saved, scope, key, force, decoded, woke, by rw [← decoded.attempt, number], rfl, lookup,
+    assigned ?_ chosen⟩
+  · rwa [scope, key]
+
+open RemoteEvaluationWork
+open private RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing
+  from HydraAdmission.RemoteEvaluationWork
+
+local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
+
+private theorem reflected {key : Key} {op : UInt64} {request : GrantRecovery.Request UInt64 String}
+    {n : Nat} {cut : Ledger}
+    (faithful : Faithful store key (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (hit : store.lookupGrantReceipt key op request s = .ok (some (.recorded (.granted n))) t) :
+    cut.records (key, op) = some ⟨request, .granted n⟩ := by
+  obtain ⟨ledger, steps, observed⟩ := faithful _ _ _ _ _ hit
+  exact EvaluationEnrollment.recorded
+    (GrantRecovery.State.lookupGrantReceipt_survives_steps steps key op request observed)
+
+private theorem step {α β : Type} {x : Except String α} {f : α → Except String β} {y : β}
+    (h : (x >>= f) = .ok y) : ∃ v, x = .ok v ∧ f v = .ok y := by
+  cases x with
+  | error => cases h
+  | ok v => exact ⟨v, rfl, h⟩
+
+private theorem source {α β : Type} {xs : Array α} {ys : Array β} {v : β}
+    {f : α → Except String β} (ok : xs.mapM f = .ok ys) (mem : v ∈ ys.toList) :
+    ∃ x, f x = .ok v := by
+  rw [Array.mapM_eq_mapM_toList, ← bind_pure_comp] at ok
+  obtain ⟨values, done, ret⟩ := step ok
+  cases ret
+  rw [List.toList_toArray] at mem
+  clear ok
+  generalize xs.toList = l at done
+  induction l generalizing values with
+  | nil => rw [List.mapM_nil] at done; cases done; cases mem
+  | cons x xs ih =>
+    rw [List.mapM_cons] at done
+    obtain ⟨y, first, rest⟩ := step done
+    obtain ⟨_, tail, final⟩ := step rest
+    cases final
+    rcases List.mem_cons.mp mem with rfl | prior
+    · exact ⟨x, first⟩
+    · exact ih _ prior tail
+
+private theorem label {request : GrantRecovery.Request UInt64 String}
+    {roster : Array GrantOffer} {work : Descriptor}
+    (decode : NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster)
+    (offered : (grant.authority, grant.operation, request) ∈ roster.toList)
+    (valid : NamedCapacity.interpret request.descriptor = .ok work) :
+    work.authority = grant.authority ∧ request.expected = none := by
+  unfold NamedQueue.decodeOffers at decode
+  obtain ⟨_, _, h⟩ := step decode
+  unfold NamedQueue.offers at h
+  obtain ⟨_, _, h⟩ := step h
+  split at h <;> try cases h
+  obtain ⟨_, _, h⟩ := step h
+  obtain ⟨_, _, h⟩ := step h
+  obtain ⟨_, h⟩ := source h offered
+  obtain ⟨_, _, h⟩ := step h
+  obtain ⟨_, _, h⟩ := step h
+  obtain ⟨_, _, h⟩ := step h
+  unfold grantOffer at h
+  obtain ⟨w, parsed, h⟩ := step h
+  simp only [pure, Except.pure, Except.ok.injEq, Prod.mk.injEq] at h
+  obtain ⟨same, _, rfl⟩ := h
+  cases valid.symm.trans parsed
+  exact ⟨same, rfl⟩
+
+/-- Compare separate observations of the same grant operation. Neither the
+charged request nor the assignment is assumed equal. The two positive
+lookups must be faithful to states that extend to one common grant cut.
+The final specialization requires the selected charge to decode the
+registered inputs. The result can be admission, replay or Start failure. -/
+theorem Assigned.begin {e : Type} {id : JournalAuthority.Id}
+    {route : Protected e id} {writer : ResourceReservation.Store}
+    {request : GrantRecovery.Request UInt64 String} {cut : Ledger}
+    {a b : World} {result : Except e Profiles.Admission}
+    (chosen : Assigned cfg store reports run raw grant selected s t)
+    (historical : Faithful store (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (original : Faithful writer.authority (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (began : NamedCapacity.begin writer (.bound route)
+      ⟨attemptKey run, grant.operation, request⟩ a = .ok (result.mapError Error.start) b) :
+    ∃ roster work answer,
+      NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
+      (grant.authority, grant.operation, request) ∈ roster.toList ∧
+      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ ∧
+      NamedCapacity.interpret request.descriptor = .ok work ∧
+      NamedCapacity.Sent writer route ⟨attemptKey run, grant.operation, request⟩ work grant.assignment answer a b ∧
+      answer.map JournalAuthority.Receipt.value = result ∧
+      grant.authority = id.val ∧ request.expected = none ∧
+      ∀ token, run.binding.producer.operation = some token →
+        Compatible run.attempt run.binding.producer.profile run.binding.producer.journalSource token
+          (grant.authority, grant.operation, request) →
+        work.source = run.binding.producer.reportSource ∧
+        ∃ u, route.start ⟨run.attempt, run.binding.producer.profile⟩
+          run.binding.producer.journalSource token u = .ok answer b := by
+  obtain ⟨roster, answers, _, decode, scan, picked, _⟩ := chosen
+  obtain ⟨_, _, split, _, _⟩ := (selectGrant_some ..).mp picked
+  have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers :=
+    by rw [split]; simp
+  obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
+  have stored := reflected historical hit
+  cases decoded : NamedCapacity.interpret request.descriptor with
+  | error =>
+    unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing at began
+    simp only [decoded] at began
+    cases result <;> cases began
+  | ok work =>
+    obtain ⟨n, answer, sent, response⟩ := NamedCapacity.begin_sent (call := ⟨attemptKey run,
+      grant.operation, request⟩) decoded began
+    have emitted := sent
+    obtain ⟨authority, _, _, u, checked, _, invoked⟩ := emitted
+    have issued := reflected original checked
+    cases stored.symm.trans issued
+    obtain ⟨name, predecessor⟩ := label decode offered decoded
+    refine ⟨roster, work, answer, decode, offered, stored, rfl, sent, response,
+      name.symm.trans authority, predecessor, ?_⟩
+    rintro token operation ⟨_, _, built, made, matched⟩
+    cases decoded.symm.trans matched
+    obtain ⟨attempt, _, profile, bytes, op, sourceEq, _⟩ := created made
+    rw [attempt, profile, bytes, op] at invoked
+    exact ⟨by rw [ProducerBinding.reportSource, operation]; exact sourceEq, u, invoked⟩
+
+end Hydra.Web.Jobsets.NamedPublication
