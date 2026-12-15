@@ -108,9 +108,11 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
   let a : Snapshot.Alternative := ⟨"a", "A", #[1, 0]⟩
   let b : Snapshot.Alternative := ⟨"b", "B", #[0, 1]⟩
   let hard : Snapshot := ⟨"history", #[⟨"A slots", 2, 0⟩, ⟨"B slots", 2, 0⟩],
-    #[⟨"left", .evaluation, #[a]⟩, ⟨"right", .evaluation, #[b]⟩, ⟨"job", .evaluation, #[a, b]⟩]⟩
+    #[⟨"left", .evaluation, #[a]⟩, ⟨"right", .realization, #[b]⟩, ⟨"job", .evaluation, #[a, b]⟩]⟩
   let plan (choice : Snapshot.Alternative) : Snapshot.Plan :=
-    ⟨hard.id, #[⟨"left", .evaluation, a⟩, ⟨"right", .evaluation, b⟩, ⟨"job", .evaluation, choice⟩]⟩
+    ⟨hard.id, #[⟨"left", .evaluation, a⟩, ⟨"right", .realization, b⟩, ⟨"job", .evaluation, choice⟩]⟩
+  let firstFit ← IO.ofExcept hard.plan
+  require (firstFit == plan a && (hard.validate firstFit).isOk) "unexpected first-fit placement"
   let incumbent ← optimum solver hard
   require (incumbent == plan a || incumbent == plan b) "expected all three hard requests"
   let workers := #["A", "B"]
@@ -125,7 +127,8 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
   let offers := hard.requests.flatMap fun r => r.alternatives.map fun alt =>
     let w := alt.machine
     let id := r.id ++ "-" ++ w
-    (⟨r.id, alt.id, 0, ⟨w, r.id, .evaluation, ⟨id, w, r.id, 9⟩,
+    let kind : Hydra.Usage.PhaseProfile.Kind := if r.kind == .evaluation then .evaluation else .realization
+    (⟨r.id, alt.id, 0, ⟨w, r.id, kind, ⟨id, w, r.id, 9⟩,
       ⟨"producer", r.id, id⟩, .launch, 1⟩⟩ : RecordingForecast.Offer)
   let config : Config := ⟨"history", ⟨hard.id, 10, 10, 12, bindings⟩, 500, 2, budgets, offers⟩
   let replay := fun history => do
@@ -144,7 +147,7 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
       let first := if offer.request == "job" && offer.alternative == late.id then 0 else 250
       (⟨⟨s.profile, s.execution, #[⟨500, some first, none, none⟩,
         ⟨500, some (250 - first), none, none⟩], some .elapsed,
-        some ⟨"groups", s.profile.build, .resourceGroup, none⟩, .evaluation⟩,
+        some ⟨"groups", s.profile.build, .resourceGroup, none⟩, s.kind⟩,
         .launch, 0, .sampleLimit⟩ : Recording)
     missing (rows.filter fun row => row.profile.citation.build != "job-" ++ late.machine)
     -- Hold the history, all three requests and their hard charges fixed.
@@ -154,21 +157,6 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
     let idle ← IO.ofExcept (HeldLoad.project config zero rows 10)
     require ((idle.checkCoverage .complete).isOk &&
       idle.report.resources.map (·.held) == #[0, 0, 0, 0]) "measured idle workers lost coverage"
-    let reset := samples.map fun s => { s with last := { s.last with cpuUsec := some 16 } }
-    let replaced := samples.map fun s =>
-      { s with last := { s.last with incarnation := s.last.incarnation ++ "-new" } }
-    for (reason, readings) in [("reset", reset), ("replacement", replaced), ("missing", #[])] do
-      -- Keep A measured. Without B there is no common CPU slot for
-      -- comparing destinations, even though A's raw samples survive.
-      let mixed := samples.extract 0 1 ++ readings.extract 1 2
-      let lost ← IO.ofExcept (HeldLoad.project config mixed rows 10)
-      let fallback ← IO.ofExcept (PhaseAdvice.prepare hard incumbent
-        (lost.report.forecast hard.id (some 10)))
-      require (lost.report.series.map (·.held) == #[#[some 500, some 500], #[none, none]] &&
-        lost.checkCoverage .common == .error .noCommon &&
-        lost.checkCoverage .complete == .error .noCommon && fallback.projection.isNone &&
-        PhaseAdvice.finishObserved fallback none == (incumbent, .unavailable))
-        s!"{reason} on B changed the hard placement or lost the measured slots on A"
     let (feed, comparison) ← replay rows
     let some projected := comparison.projection | throw (IO.userError "expected complete comparison")
     require ((feed.checkCoverage .complete).isOk && feed.alignment.size == 4 &&
@@ -182,16 +170,43 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
     let (#[l], #[r], #[x, y]) := (left.alternatives, right.alternatives, job.alternatives)
       | throw (IO.userError "lost projected alternatives")
     let fits := fun choice => (projected.validate ⟨projected.id,
-      #[⟨"left", .evaluation, l⟩, ⟨"right", .evaluation, r⟩, ⟨"job", .evaluation, choice⟩]⟩).isOk
+      #[⟨"left", .evaluation, l⟩, ⟨"right", .realization, r⟩, ⟨"job", .evaluation, choice⟩]⟩).isOk
     require (fits x == (late == a) && fits y == (late == b))
       "expected only the placement avoiding the early peak to fit"
     let reply ← optimum solver projected
     require (reply.selected.map (·.alternative) == #[l, r, if late == a then x else y])
       "HiGHS missed the only full projected placement"
-    let effect := if plan late == incumbent then PhaseAdvice.Effect.preserved else .changed
-    require (PhaseAdvice.finishObserved comparison (some reply) == (plan late, effect) &&
-      (hard.validate (plan late)).isOk) "phase order failed to determine the full placement"
-    IO.println s!"HiGHS historical replay placed job on {late.machine} ({repr effect})"
+    -- The same measured comparison is valid until 12, exclusively.
+    -- Keep both planners' own hard incumbents even if their ties coincide.
+    let reference ← IO.ofExcept projected.plan
+    let policies := [("first fit", firstFit, reference), ("HiGHS", incumbent, reply)]
+    for (label, original, answer) in policies do
+      let fresh ← IO.ofExcept (PhaseAdvice.prepare hard original (feed.report.forecast hard.id (some 11)))
+      let effect := if plan late == original then PhaseAdvice.Effect.preserved else .changed
+      require (fresh.projection == some projected &&
+        PhaseAdvice.finishObserved fresh (some answer) == (plan late, effect) &&
+        (hard.validate (plan late)).isOk) s!"{label} missed the only full placement"
+      IO.println s!"{label} historical replay placed job on {late.machine} ({repr effect})"
+    let unavailable := fun (reason : String) forecast => do
+      for (label, original, answer) in policies do
+        let fallback ← IO.ofExcept (PhaseAdvice.prepare hard original forecast)
+        require (fallback.projection.isNone &&
+          PhaseAdvice.finishObserved fallback none == (original, .unavailable) &&
+          PhaseAdvice.finishObserved fallback (some answer) == (original, .unavailable))
+          s!"{reason} changed {label} placement or admitted a stale reply"
+    unavailable "expiry" (feed.report.forecast hard.id (some 12))
+    let reset := samples.map fun s => { s with last := { s.last with cpuUsec := some 16 } }
+    let replaced := samples.map fun s =>
+      { s with last := { s.last with incarnation := s.last.incarnation ++ "-new" } }
+    for (reason, readings) in [("reset", reset), ("replacement", replaced), ("missing", #[])] do
+      -- Keep A measured. Without B there is no common CPU slot for
+      -- comparing destinations, even though A's raw samples survive.
+      let mixed := samples.extract 0 1 ++ readings.extract 1 2
+      let lost ← IO.ofExcept (HeldLoad.project config mixed rows 10)
+      require (lost.report.series.map (·.held) == #[#[some 500, some 500], #[none, none]] &&
+        lost.checkCoverage .common == .error .noCommon &&
+        lost.checkCoverage .complete == .error .noCommon) s!"unexpected coverage after {reason} on B"
+      unavailable reason (lost.report.forecast hard.id (some 10))
 
 -- A one-request gap can fit within the solver's relative tolerance.
 -- Validate a fixed witness even if a later solver closes the gap.

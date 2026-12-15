@@ -476,8 +476,8 @@ The pinned HTTP/2 client could time out after 200 receive attempts with time and
   * Exercise time limit with and without incumbent, malformed columns and declared feasibility exceeding capacity.
 * * `SchedulerHighs.lean` passed with HiGHS 1.16.0
   * Scratch and machine slots select evaluation and build. Re-solve only those requests with synthetic CPU forecasts. Exchanging early and late availability on A and B reverses placement. Validate both complete plans against original offers. If only build fits, retain whole first plan.
-* * Same HiGHS offers and held load
-  * Keep per-offer CPU total, peak and duration fixed. Reversing the flexible request’s peak timing on both workers forces opposite complete proposals. Missing history keeps the hard proposal. This uses synthetic measurements and stops at planning.
+* * Matched mixed offers for first fit and HiGHS
+  * Keep per-offer CPU total, peak and duration fixed. Reversing the flexible request’s peak timing on both workers forces opposite complete proposals. Fresh advice at 11 ms lets both planners choose the only full placement in the projection. At expiry (12 ms) or with missing, reset or replaced B readings, each keeps its own hard proposal even if an earlier reply arrives. These synthetic measurements stop at planning.
 * * Durable queue, loopback gRPC
   * Single evaluation fits either worker. Before reply, synthetic CPU estimates exclude the first choice regardless of tie. Check SQLite records the other worker’s original operation, claimant, descriptor and one held slot. Stop at grant.
 :::
