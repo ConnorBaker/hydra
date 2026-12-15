@@ -306,6 +306,9 @@ def check_component_imports(graph, roots, libraries):
         "HydraAdmission.SharedRealization": (*sql, "hydra-lib-worker-recovery-sqlite"),
         "hydra-lib-admission-sqlite": ("hydra-lib-sql-postgres", "hydra-lib-completion-postgres"),
         "hydra-lib-admission-postgres": (*completion_providers, "hydra-lib-sql-sqlite"),
+        "HydraWorkerLaws.WorkerDispatch.Retirement": (
+            *worker_providers, "hydra-lib-worker-rpc", "hydra-lib-transport", "hydra-lib-queue",
+        ),
         "HydraWorkerRpc.Grpc": worker_providers,
         "HydraWorkerRpc.Grpc.RouteCheck": worker_providers,
         "HydraWorkerRpc.NamedObservation": worker_providers,
