@@ -70,9 +70,9 @@ for address, row in closure.items():
 def trial(label, directory, route, previous=None):
     os.environ["XDG_CACHE_HOME"] = str(root / label)
 
-    def deliver(mode, *args, **kwargs):
+    def deliver(mode, *args, evidence=claim, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", receiver, nix, store, target,
-                   pins, route, source, mode, *args, data=json.dumps(claim), **kwargs)
+                   pins, route, source, mode, *args, data=json.dumps(evidence), **kwargs)
 
     def check(action, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", worker, nix, store, target,
@@ -112,21 +112,59 @@ def trial(label, directory, route, previous=None):
     for observed in (reply, fresh):
         assert observed["roots"] == claim["roots"] and observed["closure"] == closure
     assert fresh["reference"] == reply["reference"] and fresh["tag"] != reply["tag"]
+    state = root / "pins.sender"
+    saved = state.read_bytes()
+    first = json.loads(saved)
+    assert first["order"] == order and first["report"]["reference"] == fresh["reference"]
     if previous is not None:
-        deliver("observe", previous["reference"], failure="uncaught exception: changed receiving reference")
+        deliver("handoff", root / "http-sender", failure="uncaught exception: changed receiving reference")
     link, = pins.glob("*.root-0")
     link.rename(root / "detached")
     try:
         run(store, "--store", target, "--check-validity", path, dep)
-        deliver("observe", fresh["reference"], failure="uncaught exception: destination retention is not active")
+        deliver("handoff", failure="uncaught exception: destination retention is not active")
     finally:
         (root / "detached").rename(link)
     assert json.loads(check("observe"))["reference"] == fresh["reference"]
+    if previous is not None:
+        # The second worker handle protects only the common dependency.
+        origin = root / "worker-pins"
+        sibling = json.loads(run(lean, "-DwarningAsError=true", "--run", worker, nix, store, source,
+                                 origin, "worker", dep, "2"))
+        assert sibling["closure"] == {dep: closure[dep]}
+        mixed = dict(first["report"], roots=sibling["roots"], closure=sibling["closure"])
+        (root / "mixed").write_text(json.dumps(dict(first, report=mixed)))
+        deliver("handoff", root / "mixed", failure="uncaught exception: saved retention report mismatch")
+        selected, = origin.glob("*-1-0.root-0")
+        other, = origin.glob("*-2-0.root-0")
+        assert selected.is_symlink() and other.is_symlink() and not list(origin.glob("*.released"))
+        run(store, "--store", source, "--gc")
+        run(store, "--store", source, "--check-validity", path, dep)
+        # Reopen the protected sender, then replay release as after an uncertain reply.
+        for _ in range(2):
+            current = json.loads(deliver("handoff"))
+            assert current["reference"] == fresh["reference"] and current["closure"] == closure
+            assert state.read_bytes() == saved
+            assert selected.is_dir() and other.is_symlink()
+            assert list(origin.glob("*.released")) == [selected.with_suffix(".released")]
+        run(store, "--store", source, "--gc")
+        assert run(store, "--store", source, "--check-validity", "--print-invalid", path, dep) == path
+        assert not (root / "worker" / path[1:]).exists()
+        live = json.loads(deliver("sibling", evidence=sibling))
+        assert live["reference"] == sibling["reference"] and live["closure"] == sibling["closure"]
+        # Neither source registry, source store nor transfer route is available on recovery.
+        for location in (origin, root / "worker", cache, local):
+            location.rename(root / (location.name + "-offline"))
+        run(store, "--store", target, "--gc")
+        resumed = json.loads(deliver("restart"))
+        assert resumed["reference"] == fresh["reference"] and resumed["closure"] == closure
+        assert resumed["roots"] == claim["roots"] and state.read_bytes() == saved
     check("release")
     check("observe", failure="uncaught exception: destination retention is not active")
     run(store, "--store", target, "--gc")
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # Save the entire retired trial and recreate a cold store at the same configured paths.
+    state.rename(root / (label + "-sender"))
     pins.rename(root / (label + "-pins"))
     (root / "target").rename(root / (label + "-store"))
     return fresh
