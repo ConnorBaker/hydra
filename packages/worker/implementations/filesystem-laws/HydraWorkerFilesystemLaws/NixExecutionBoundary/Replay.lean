@@ -128,4 +128,38 @@ theorem replay_after_takeover (descriptor : String)
   refine ⟨rfl, rfl, rfl, ?_⟩
   exact (replay_iff decoded rfl).mpr ⟨rfl, rfl, rfl⟩
 
+/-- A managed Observe served after an ordinary miss returns the named
+output of the retained transcript. The configured winner and journal
+callbacks must still account for these reads in one protected history. -/
+theorem retired_observation {serving : Worker UInt64 UInt64 String Store.Realization.Bundle}
+    {config : Configuration} {resolve : String → IO NixSelection} {protect : Bool}
+    {adapter : ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
+    {launches : Recovery.Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
+    {winner : String → Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))}
+    {a b u : Token} {scope : String} {snap : Control.Snapshot}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : serving.RetirementRoute launches journal adapter)
+    (fresh : FreshAttachment serving h)
+    (miss : Hydra.Agent.Grpc.ordinaryControl serving ⟨h, .observe⟩ s = .ok (.observation none) u)
+    (hit : Hydra.Agent.Grpc.managedControl serving winner scope ⟨h, .observe⟩ s =
+      .ok (.observation (some snap)) t) :
+    ∃ ev bundle v w x z ref y,
+      snap = ⟨.quiescent, some (.ok ev)⟩ ∧
+      serving.observeRetired (winner scope) h u = .ok (some ⟨.quiescent, some (.ok bundle)⟩) t ∧
+      FallbackSample serving h u v z y ∧
+      winner scope h.key v = .ok (some h.dispatch) w ∧
+      launches.read h.key h.dispatch w = .ok .retiredClaimed x ∧
+      journal.read h.key h.dispatch x = .ok (some ⟨adapter.identity h, some ref⟩) z ∧
+      Readback config resolve protect b journal h (adapter.identity h) bundle y t ∧
+      bundle.derivationPath = ev.derivationPath ∧
+      bundle.outputs.toList = [(ev.outputName, ev.outputPath)] := by
+  obtain ⟨⟨phase, reply⟩, bundle, ev, observed, same, evidence, rfl⟩ :=
+    Hydra.Agent.Grpc.managed_after_miss miss hit
+  dsimp only at same
+  subst reply
+  obtain ⟨rfl, v, w, x, z, ref, y, sample, won, retired, permission, checked⟩ :=
+    retired_readback opened route fresh observed
+  exact ⟨ev, bundle, v, w, x, z, ref, y, rfl, observed, sample, won, retired, permission, checked,
+    NativeResult.evidenceOf_exact evidence⟩
+
 end Hydra.Agent.NixExecutionBoundary

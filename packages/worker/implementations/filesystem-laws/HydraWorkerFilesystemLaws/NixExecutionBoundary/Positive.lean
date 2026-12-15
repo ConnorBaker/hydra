@@ -228,7 +228,8 @@ physical origin or continued availability of the retained bytes. -/
     Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
       payload.derivation payload.report = .ok bundle
 
-private theorem readback {u v : Token}
+private theorem readback {Decision : Type} {worker : Worker UInt64 UInt64 String Bundle Decision}
+    {u v : Token}
     (opened : openExecution config resolve protect a = .ok adapter b)
     (route : worker.RetirementRoute launches journal adapter)
     (saved : worker.Recovered h bundle u v) :
@@ -402,5 +403,64 @@ public theorem ordered_taskless_completion {launcher : Native} {original : Adapt
   obtain ⟨lt, identity⟩ := fresh.before present
   exact ⟨lt, identity.trans same, fresh, p, output, z, y, x, r, present, same, sample, read,
     readback opened route got⟩
+
+/-- The first locked read of this private attachment sees its initialized
+row after worker verification. This requires fresh and isolated storage. -/
+public def FreshAttachment (serving : Worker UInt64 UInt64 String Bundle)
+    (h : DispatchHandle) : Prop :=
+  ∀ (entries : Std.Mutex (Array (Entry UInt64 UInt64 String Bundle))) d u x,
+    (Std.Mutex.new #[⟨h, .quiescent, none⟩] : IO _) d = .ok entries u →
+    serving.verify u = .ok () x →
+    ((entries.ref.get : BaseIO _) (entries.mutex.lock x).state).val = #[⟨h, .quiescent, none⟩]
+
+/-- The fallback verifies its worker before the winner lookup and samples
+a new private attachment between the two managed permission reads. -/
+public def FallbackSample (serving : Worker UInt64 UInt64 String Bundle)
+    (h : DispatchHandle) (s v z y : Token) : Prop :=
+  serving.verify s = .ok () v ∧
+  ∃ entries u point,
+    (Std.Mutex.new #[⟨h, .quiescent, none⟩] : IO _) z = .ok entries u ∧
+    ({ serving with entries } : Worker UInt64 UInt64 String Bundle).AtSample h u point y
+
+/-- The initial permission supplies a quiet reference. The later read
+checks the same execution identity and recovers a checked bundle. -/
+public theorem retired_readback {serving : Worker UInt64 UInt64 String Bundle}
+    {winner : Key → IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String))}
+    {phase : WorkerExecution.Phase}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (route : serving.RetirementRoute launches journal adapter)
+    (fresh : FreshAttachment serving h)
+    (observed : serving.observeRetired winner h s = .ok (some ⟨phase, some (.ok bundle)⟩) t) :
+    phase = .quiescent ∧ ∃ v w x z ref y,
+      FallbackSample serving h s v z y ∧
+      winner h.key v = .ok (some h.dispatch) w ∧
+      launches.read h.key h.dispatch w = .ok .retiredClaimed x ∧
+      journal.read h.key h.dispatch x = .ok (some ⟨adapter.identity h, some ref⟩) z ∧
+      Readback config resolve protect b journal h (adapter.identity h) bundle y t := by
+  obtain ⟨⟨j, m, l, v, w, x, z, claim, entries, u, managed, launch, verify, won, retired,
+    read, matched, quiet, created, obs⟩, _⟩ := Worker.observeRetired_source observed
+  rw [route.1] at launch
+  cases launch
+  rw [route.2] at managed
+  cases managed
+  obtain ⟨k, y, row, check, seen, same, why⟩ := Worker.recover_or_local obs
+  have actual := congrArg ST.Out.val seen
+  obtain ⟨rows, i, entry, arr, found, _⟩ := Worker.local_read actual
+  have mem := (Worker.member found).1
+  rw [← arr] at found
+  have eq : rows = #[⟨h, .quiescent, none⟩] := arr.symm.trans (fresh entries z u k created check)
+  rw [eq] at mem
+  simp at mem
+  subst entry
+  have localRow := Worker.get_row found actual
+  subst row
+  rcases why with ⟨impossible, _⟩ | ⟨_, saved⟩
+  · cases impossible
+  obtain ⟨id, _ | ref⟩ := claim
+  · contradiction
+  dsimp only at matched
+  subst id
+  refine ⟨same.symm, v, w, x, z, ref, y, ?_, won, retired, read, readback opened route saved⟩
+  exact ⟨verify, entries, u, _, created, k, check, rfl, congrArg ST.Out.state seen⟩
 
 end Hydra.Agent.NixExecutionBoundary

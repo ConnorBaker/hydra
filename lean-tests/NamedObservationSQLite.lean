@@ -138,14 +138,15 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
     | throw (IO.userError "missing success")
   let unused := directory / "must-not-execute"
   let client : Hydra.Store.Nix.Client := ⟨unused, "local"⟩
-  let reopen := do
+  let reopenWith (source : Recovery.Journal UInt64 UInt64 String) := do
     let adapter ← NixExecutionBoundary.openExecution
       ⟨directory / "managed", unused, unused, unused, .sqliteNamed sqlite db⟩
       (fun encoded => do
         unless encoded == descriptor do throw (IO.userError "wrong descriptor")
         return ⟨client, client, "/nix/store",
           ⟨evidence.derivationPath, #[("out", some evidence.outputPath)]⟩, "out"⟩) true
-    ExecutionAuthority.openManagedWorker pool journal adapter
+    ExecutionAuthority.openManagedWorker pool source adapter
+  let reopen := reopenWith journal
   let winner := ResourceReservedSQLite.successfulDispatch sqlite db lineage
   let miss := fun worker pin h => do
     let .observation none ← Grpc.managedControl worker winner pin ⟨h, .observe⟩
@@ -159,11 +160,35 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
     let .unknown ← worker.settle won | throw (IO.userError "observer authorized settlement")
   let worker ← reopen
   miss worker scope won
+  -- Binding before retirement preserves a different ordinary cache phase.
+  let bound ← reopen
+  let .bound ← bound.bind won | throw (IO.userError "missing active binding")
   quiet won
+  let noLookup := fun _ _ => throw (IO.userError "live hit consulted historical winner")
+  let .observation (some ⟨.active, some (.ok active)⟩) ←
+    Grpc.managedControl bound noLookup scope ⟨won, .observe⟩
+    | throw (IO.userError "lost ordinary active observation")
+  unless active = evidence do throw (IO.userError "changed active evidence")
   hit worker
   unless ← pool.release key won.dispatch.assignment do throw (IO.userError "reader took hold")
   let replacement ← reopen
   hit replacement
+  -- Alter one returned permission without modifying the SQLite history.
+  let changeRead (atRead : Nat) (change : Recovery.ManagedPermission → Recovery.ManagedPermission)
+      (expectHit : Bool) := do
+    let reads ← IO.mkRef (0 : Nat)
+    let altered := { claims with read := fun k dispatch => do
+      unless k == key && dispatch == won.dispatch do throw (IO.userError "wrong claim target")
+      let some p ← claims.read k dispatch | throw (IO.userError "lost retired claim")
+      unless p.quiescence.isSome do throw (IO.userError "lost retained reference")
+      let n ← reads.modifyGet fun n => (n + 1, n + 1)
+      return some (if n == atRead then change p else p) }
+    let fresh ← reopenWith { journal with managed := some altered }
+    if expectHit then hit fresh else miss fresh scope won
+    unless (← reads.get) == atRead do throw (IO.userError "unexpected claim read count")
+  changeRead 1 (fun p => { p with quiescence := none }) false
+  changeRead 2 (fun p => { p with quiescence := none }) true
+  changeRead 2 (fun p => { p with identity.boundary := "other" }) false
   miss replacement scope old
   miss replacement scope { won with dispatch.operation := 7 }
   miss replacement scope { won with dispatch.descriptor := "other" }
@@ -171,7 +196,6 @@ private def managed (sqlite directory : System.FilePath) : IO Unit := do
   miss replacement other won
   miss replacement "" won
   let .bound ← replacement.bind won | throw (IO.userError "could not recover live binding")
-  let noLookup := fun _ _ => throw (IO.userError "live hit consulted historical winner")
   let .observation (some ⟨.quiescent, some (.ok ev)⟩) ←
     Grpc.managedControl replacement noLookup scope ⟨won, .observe⟩
     | throw (IO.userError "lost live hit")
