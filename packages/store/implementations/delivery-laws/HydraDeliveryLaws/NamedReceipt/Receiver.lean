@@ -202,6 +202,36 @@ public theorem openCallWith_probe_record {outcome : Outcome}
 through an actual observation in that registry. The report comes from the
 new capture even when the receiver already has a saved confirmation.
 Delivery can outlive this observation and the root can be released. -/
+public theorem openCallWith_observe
+    (opened : openCallWith order registry transfer a = .ok call b)
+    (action : q.action = .observe reference)
+    (accepted : call q s = .ok ⟨echoed, .confirmed report⟩ t) :
+    echoed = q ∧ (q.order == order) = true ∧ q.check.isOk = true ∧
+    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination ∧
+      registry.directory.toString = order.directory ∧
+      ∃ u v, ∃ result : Confirmed claim, observe claim registry reference u = .ok result v ∧
+        encode result.retained = .ok report ∧
+        ∃ m n tag, registry.matchesReference claim.key reference.toUTF8 #[claim.root] u = .ok true m ∧
+          Handoff.Tagged m tag n ∧ registry.observeReference reference.toUTF8 tag n =
+            .ok (.retained result.retained) v ∧ (Handoff.answer result).tag = tag ∧
+          ∃ x y, PublicationEvidence.capture registry.nix registry.client
+            ⟨registry.destination, tag, registry.storeDir⟩ result.retained.observation.roots
+            (some result.retained.original) x = .ok result.retained.observation y := by
+  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
+  rw [action] at ran
+  unfold run at ran
+  obtain ⟨answer, _, step, ran⟩ := EST.bind_ok.mp ran
+  cases answer with
+  | none => cases ran
+  | some value =>
+    cases ran
+    obtain ⟨u, v, result, observed, encoded⟩ := local_observe step
+    obtain ⟨m, n, tag, matched, generated, current, label⟩ := Handoff.observe_active observed
+    obtain ⟨_, capture⟩ := Handoff.active_capture current
+    exact ⟨echo, agreed, valid, claim, selected, dest, dir, u, v, result, observed,
+      encoded, m, n, tag, matched, generated, current, label, capture⟩
+
+/-- The configured cache receiver uses the same observation rule. -/
 public theorem openCall_observe
     (opened : openCall order registry origin a = .ok call b)
     (action : q.action = .observe reference)
@@ -217,20 +247,7 @@ public theorem openCall_observe
           ∃ x y, PublicationEvidence.capture registry.nix registry.client
             ⟨registry.destination, tag, registry.storeDir⟩ result.retained.observation.roots
             (some result.retained.original) x = .ok result.retained.observation y := by
-  unfold openCall at opened
-  obtain ⟨echo, agreed, valid, claim, selected, dest, dir, ran⟩ := served opened accepted (by simp)
-  rw [action] at ran
-  unfold run at ran
-  obtain ⟨answer, _, step, ran⟩ := EST.bind_ok.mp ran
-  cases answer with
-  | none => cases ran
-  | some value =>
-    cases ran
-    obtain ⟨u, v, result, observed, encoded⟩ := local_observe step
-    obtain ⟨m, n, tag, matched, generated, current, label⟩ := Handoff.observe_active observed
-    obtain ⟨_, capture⟩ := Handoff.active_capture current
-    exact ⟨echo, agreed, valid, claim, selected, dest, dir, u, v, result, observed,
-      encoded, m, n, tag, matched, generated, current, label, capture⟩
+  exact openCallWith_observe opened action accepted
 
 /-- The configured cache route checks the advertisement and trust before
 copying the selected path. A successful copy may reuse every local path. -/

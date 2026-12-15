@@ -1,6 +1,7 @@
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.Grpc
 import HydraCompletionApi.ResourceReservation.Json
 
 /-! Hold the authenticated order and receiver fixed across isolated trials.
@@ -10,10 +11,27 @@ open Hydra.Store Hydra.Controller.NamedDelivery
 
 private def ident (digit : Char) := String.ofList (List.replicate 64 digit)
 
+-- Run the actual unary payload handler locally. The same receipt and pin
+-- cannot authorize a request naming a different receiver.
+private def replay (call : Call) : Call := fun q => do
+  let .observe _ := q.action | throw (IO.userError "expected pinned observation")
+  let limit := 65536
+  let wrong := { q with order := { q.order with receiver := "other" } }
+  let (body, status) ← Grpc.handle limit call (Grpc.encodeRequest wrong)
+  let some ⟨_, .refused⟩ := Grpc.decodeReply limit wrong body
+    | throw (IO.userError "expected a correlated wrong-receiver refusal")
+  unless status.code == .ok do throw (IO.userError "expected a successful refusal response")
+  let (bytes, status) ← Grpc.handle limit call (Grpc.encodeRequest q)
+  if status.code == .unavailable && bytes.isEmpty && status.message == "delivery unconfirmed" then
+    throw (IO.userError "unconfirmed observation")
+  unless status.code == .ok do throw (IO.userError "unexpected observation status")
+  let some reply := Grpc.decodeReply limit q bytes | throw (IO.userError "uncorrelated observation")
+  return reply
+
 -- The fixture owns both registries and authorizes release of this one issued
 -- source. A restart never reissues, republishes or reinstalls the order.
 private def recover (nix store target directory worker : String)
-    (state : System.FilePath) (release : Bool) : IO Unit := do
+    (state : System.FilePath) (mode : String) : IO Unit := do
   let order : Order ← Command.readExact (directory ++ ".order")
   let issued : Issuance.Record ← Command.readExact (directory ++ ".order.issuance")
   unless issued.order == order && order.directory == directory do
@@ -22,9 +40,10 @@ private def recover (nix store target directory worker : String)
   let (registry, _) ← Retention.openLocal nix ⟨store, target⟩ directory claim.destination "/nix/store"
   let call ← NamedReceipt.Receiver.openCallWith order registry fun _ _ _ =>
     throw (IO.userError "unexpected restart transfer")
-  let observe := Command.run order state true call fun _ =>
+  let route := if mode == "wire" then replay call else call
+  let observe := Command.run order state true route fun _ =>
     throw (IO.userError "unexpected restart publication")
-  let report ← if release then do
+  let report ← if mode == "handoff" then do
     let report ← observe
     let (_, authority) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
     let result ← NamedReceipt.Handoff.recheck claim registry report
@@ -38,8 +57,8 @@ def main (args : List String) : IO Unit := do
   let nix :: store :: target :: directory :: source :: worker :: mode :: prior := args |
     throw (IO.userError "expected NIX NIX-STORE TARGET DIRECTORY SOURCE WORKER MODE [PRIOR]")
   let state := System.FilePath.mk (directory ++ ".sender")
-  if mode == "restart" || mode == "handoff" then
-    return ← recover nix store target directory worker (prior.headD state.toString) (mode == "handoff")
+  if mode == "restart" || mode == "handoff" || mode == "wire" then
+    return ← recover nix store target directory worker (prior.headD state.toString) mode
   let report ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
   let token ← IO.ofExcept (report.getObjValAs? String "reference")
   let claim ← IO.ofExcept (NamedReceipt.decode report token)

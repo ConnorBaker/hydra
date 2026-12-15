@@ -10,6 +10,7 @@ import HydraDelivery.NamedDelivery.Command
 import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
 import HydraDelivery.NamedDelivery.Grpc
+import HydraDeliveryLaws.NamedDelivery.Grpc
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
@@ -429,8 +430,16 @@ For a provisioned receiver, a probe returning a request for upload or a confirma
 Consider replacing a registry at the same directory after reply loss. Restoring the delivery record alone pins the old reference even if the replacement holds identical output bytes under a new reference. Ignoring that pin could authorize another upload or confirm the wrong binding. Recovery depends on protecting the order record and registry together. This check neither authorizes source release nor ensures availability after capture.
 :::
 
-:::theorem "named-receiver-observe" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff") (lean := "Hydra.Store.NamedReceipt.Receiver.openCall_observe")
+:::theorem "named-receiver-observe" (parent := "retained-publication-implementation") (uses := "named-receiver-probe, named-receipt-handoff") (lean := "Hydra.Store.NamedReceipt.Receiver.openCallWith_observe, Hydra.Store.NamedReceipt.Receiver.openCall_observe")
 A provisioned receiver confirming an Observe for a pinned reference checks the exact provisioned order and emits the fresh, recursively captured closure for that reference. An existing saved confirmation still requires this capture. Release and collection can occur after capture and before the caller receives the reply.
+:::
+
+:::theorem "named-delivery-unary-observation" (parent := "retained-publication-implementation") (uses := "named-delivery-handler, named-delivery-echo, named-receiver-observe, managed-retained-read") (lean := "Hydra.Controller.NamedDelivery.Grpc.handle_observe")
+Suppose the {bpref "named-delivery-handler"}[unary handler] uses the callback opened for one order and registry. It decodes an Observe request with a pinned reference. Its successful response decodes as a confirmation for that same request under the same byte limit.
+
+The handler called the provisioned receiver, which compared the order and observed that reference. The response bytes encode both the accepted confirmation and the actual callback answer. The two reports pass the JSON comparison. The callback encoded a {bpref "managed-retained-read"}[verified read] with the selected root and matching metadata at every address. This holds for any provisioned transfer action.
+
+A caller must still pair the request and response with that handler invocation over an authenticated channel. Re-encoding a saved report with a fresh challenge can pass the decoder alone. Preserve the order history and registry identity and justify store acceptance at the observed view. Protection after the read is a separate obligation.
 :::
 
 :::theorem "retention-lock-calls" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff, nix-retention-registry") (lean := "Hydra.Store.Retention.Registry.withRetained_guarded, Hydra.Store.Retention.RecordedRelease, Hydra.Store.Retention.ReleaseAuthority.release_recorded")

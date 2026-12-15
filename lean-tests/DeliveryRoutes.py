@@ -123,10 +123,14 @@ def trial(label, directory, route, previous=None):
     try:
         run(store, "--store", target, "--check-validity", path, dep)
         deliver("restart", failure="uncaught exception: destination retention is not active")
+        deliver("wire", failure="uncaught exception: unconfirmed observation")
         deliver("handoff", failure="uncaught exception: destination retention is not active")
     finally:
         (root / "detached").rename(link)
     assert json.loads(check("observe"))["reference"] == fresh["reference"]
+    replayed = json.loads(deliver("wire"))
+    assert replayed["reference"] == fresh["reference"] and replayed["closure"] == closure
+    assert replayed["roots"] == claim["roots"] and state.read_bytes() == saved
     if previous is not None:
         # The second worker handle protects only the common dependency.
         origin = root / "worker-pins"
