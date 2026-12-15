@@ -683,7 +683,7 @@ Authenticate the proposal, associate calls with occurrences, preserve comparison
 ## Which grant retries survive every handoff?
 
 :::theorem "protected-replay-criterion" (parent := "completion-contracts") (uses := "grant-receipt-replay, authority-handoff-history") (lean := "Hydra.AuthorityHandoff.protected_replay_iff")
-Fix a generation, operation and exact request at a fenced cut. The protected journal returns a given recorded grant or refusal on lookup if and only if every authorized snapshot in every continuation of the handoff model returns that receipt on retry without changing the recovered state.
+Fix a generation, operation and exact request at a fenced cut. The protected journal returns a given recorded grant or refusal on lookup if and only if every snapshot eligible for authorization in every continuation of the handoff model returns that receipt on retry without changing the recovered state.
 
 Every such snapshot extends the protected prefix. Conversely, the model permits a successor that serves exactly that prefix. A missing comparison there would make the retry write a new record.
 :::
@@ -693,7 +693,7 @@ A writer applied a grant but protected only the reservation. A successor serves 
 :::
 
 :::theorem "recurring-grant-replay" (parent := "completion-contracts") (uses := "protected-replay-criterion") (lean := "Hydra.AuthorityHandoff.recurring_replay")
-Follow one handoff history sampled across finite intervals. Suppose a fenced cut protects the receipt and arbitrarily late retry attempts coincide with authorization of the very snapshot and epoch they use. At arbitrarily late such attempts, the epoch exceeds the fenced one and replay yields the protected receipt without changing state. Different attempts can use different successors.
+Follow one handoff history sampled across finite intervals. Suppose a fenced cut protects the receipt and arbitrarily late retry attempts use a snapshot and epoch the authority can authorize at that tick. At arbitrarily late such attempts, the epoch exceeds the fenced one and replay yields the protected receipt without changing state. Different attempts can use different successors.
 
 The premise requires joint opportunities. The result concerns the comparison at that cut. Delivery, current launch permission and the hold on capacity require separate evidence.
 :::
