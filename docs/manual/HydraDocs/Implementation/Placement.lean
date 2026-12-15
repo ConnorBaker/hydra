@@ -38,6 +38,7 @@ import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
 import HydraPlacementLaws.Locality.Grouped.Minimum
 import HydraQueueLaws.Planning.WorkerLocality.Roster
 import HydraQueueLaws.Planning.WorkerLocality.Roster.Selection
+import HydraQueueLaws.Planning.WorkerLocality.Roster.Price
 import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 import HydraStore.DerivationFootprint
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
@@ -1094,6 +1095,14 @@ Fix a snapshot with distinct request IDs and a validated incumbent. Suppose the 
 The two enumerations can visit tied improvements in different orders. Give the first job alternatives A then B and the second B then A. Suppose both need the same one-byte path at each receiver and all four plans pass validation. Starting from AB, the roster reaches AA first and the reference reaches BB first. Both cost one byte. If any eligible plan lacks a roster price, selection returns no plan even after finding a cheaper one. A successful selection can still fail the window checks.
 :::
 
+:::theorem "worker-locality-roster-price" (parent := "worker-locality-implementation") (uses := "worker-locality-roster-selection, worker-locality-roster") (lean := "Hydra.Controller.Planning.WorkerLocality.Roster.planCost_eq, Hydra.Controller.Planning.WorkerLocality.Roster.eligible_price, Hydra.Controller.Planning.WorkerLocality.Roster.captured_minimum")
+Fix the roster request resolved from the captured offers, its invocation and observation pin. Assume distinct request IDs and one inventory explaining the complete missing sets and sizes in every accepted row. Every hard-valid placement of the incumbent’s ordered work then has a runtime price. Each selection resolves to a row by request and alternative. The price loop adds each path’s length once per receiving store, even when several roots need that path.
+
+For example, two roots missing three and two private bytes and the same seven-byte dependency cost twelve together or nineteen at separate receivers. Changing a charge while keeping the lookup keys can leave the price unchanged and invalidate the placement. The hard check is still necessary.
+
+When the preflight passes and the reference succeeds on those rows, pure selection returns a valid plan with the same minimum cost and preserves the incumbent on ties. This derives price agreement from the rows. The provider still has to establish the common observation.
+:::
+
 :::definition "worker-locality-accounting" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped") (lean := "Hydra.Controller.DurableQueue.WorkerComparison, Hydra.Controller.DurableQueue.Accounting, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.Planning.WorkerLocality.Grouped.validate")
 Named queue locality defaults to `perOffer`. `perStore` requires distinct pins and the scheduler’s group observer. It can veto changes independently of eligibility and admission. See {ref "worker-locality-deployment"}[configuration and upgrades].
 :::
@@ -1106,6 +1115,6 @@ For a measured direct profile, dispatch the proposal’s key, operation, claiman
 
 Changing profiles can redirect identical descriptors. Eligibility can use independent metadata. Bind selectors to intended stores and authenticate authority. The two observations establish no ordering, common Pod, stable registration, grant, availability or transfer size.
 
-:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-selection, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
-*Open obligation.* Derive roster price agreement for every covered eligible plan from the captured proposals and returned rows. Relate the pure selection to the complete window execution, including refusal and release. Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
+:::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-price, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
+*Open obligation.* Relate the pure selection to the complete window execution, including refusal and release. Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::
