@@ -1,0 +1,9 @@
+[
+  "coreutils"
+  "diffutils"
+  "findutils"
+  "gawk"
+  "gnugrep"
+  "gnused"
+  "hello"
+]

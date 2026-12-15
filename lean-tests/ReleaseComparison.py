@@ -130,7 +130,8 @@ def check(root, mode, expected):
     driver, comparator, iets, nej, meter, timeout = sys.argv[1:]
     root.mkdir()
     # Only the path is observed. Use a known executable distinct from the ambient SHELL.
-    config = dict(comparator=comparator, time=meter, timeout=timeout, shell=sys.executable, revisions={})
+    config = dict(comparator=comparator, time=meter, timeout=timeout, shell=sys.executable,
+                  releaseJobs=["hello"], revisions={})
     for provider, key, tool in [('iets', 'iets', iets), ('nix-eval-jobs', 'nixEvalJobs', nej)]:
         probe = root / provider
         probe.write_text(f'#!{sys.executable} -I\ntool = {tool!r}\nmode = {mode!r}\n' + PROBE)
@@ -168,6 +169,7 @@ def check(root, mode, expected):
         directory = output / release
         summary = read(directory / 'comparison/summary.json')
         assert summary['scope'] == ('controls' if mode == 'controls' else 'full')
+        assert summary['releaseTargets'] == [['hello', 'x86_64-linux']]
         assert not summary['invalid'] and len(summary['pairs']) == 6
         assert summary['mismatch'] == (mode == 'mismatch')
         assert summary['incomplete'] == (mode == 'partial')
@@ -176,6 +178,8 @@ def check(root, mode, expected):
                 first, fixed = (info['visibility'][key] for key in ('firstKnownOut', 'hello'))
                 assert first['line'] == 4 and first['attrPath'] == ['coreutils', 'x86_64-linux']
                 assert fixed['line'] == 5 and fixed['attrPath'] == ['hello', 'x86_64-linux']
+                selected = info['visibility']['firstSelectedOut']
+                assert selected['line'] == fixed['line'] and selected['sha256'] == fixed['sha256']
                 if first['sizeWindowSeconds'] is not None:
                     lo, hi = first['sizeWindowSeconds']
                     assert 0.2 <= hi and 0 <= lo <= hi
@@ -247,7 +251,44 @@ def test_size_windows():
     assert sample([[6, 0, 1]], float('inf')) == [None] * 3
 
 
+def test_selected():
+    comparator = runpy.run_path(sys.argv[2])
+    read_run = comparator['read_run']
+    system = 'x86_64-linux'
+    target = ('a.b', system)
+    row = dict(attrPath=target, system=system, drvPath='/nix/store/test.drv', outputs={'out': '/nix/store/test'})
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / '1-iets'
+        directory.mkdir()
+        def observe(rows, samples, complete=True, newline=True):
+            data = b'\n'.join(json.dumps(r).encode() for r in rows) + (b'\n' if newline else b'')
+            (directory / 'reports.jsonl').write_bytes(data)
+            status = dict(provider='iets', complete=complete, exit=0 if complete else 124,
+                          revision='a', elapsed=10, sizeWindows=samples(len(data)))
+            (directory / 'status.json').write_text(json.dumps(status))
+            return read_run(directory, lambda **entry: None, {target})[1]['visibility']['firstSelectedOut']
+
+        def sample(n):
+            return [[n, 2, 3]]
+
+        assert observe([dict(row, attrPath=['a', 'b', system])], sample) is None
+        assert observe([dict(row, outputs={'out': None})], sample) is None
+        assert observe([dict(row, system='aarch64-linux')], sample) is None
+        assert observe([row], sample, newline=False) is None
+        assert observe([row], sample, complete=False)['remainingRunSeconds'] is None
+        controls = [dict(row, attrPath=name) for name in comparator['JOBS']]
+        controls.append(dict(attrPath=comparator['FAILURE'], error='expected', fatal=False))
+        rows = [*controls, row]
+        assert observe(rows, sample)['remainingRunSeconds'] == [7, 8]
+        assert observe(rows, lambda n: [[n, 10, 10]])['remainingRunSeconds'] == [0, 0]
+        assert observe(rows, lambda n: [[1, 0, 4], [2, 1, 5], [n, 4, 6]])['remainingRunSeconds'] == [4, 6]
+        for bad in (lambda n: None, lambda n: [[n - 1, 2, 3]], lambda n: [[n, 4, 3]], lambda n: [[n, 1, 11]],
+                    lambda n: [[1, 0, 4], [2, 1, 5], [n, 2, 6]]):
+            assert observe(rows, bad)['remainingRunSeconds'] is None
+
+
 test_size_windows()
+test_selected()
 with tempfile.TemporaryDirectory() as tmp:
     for mode, expected in [('clean', 0), ('partial', 2), ('mismatch', 1), ('visibility', 0), ('controls', 0)]:
         check(Path(tmp) / mode, mode, expected)

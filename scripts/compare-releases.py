@@ -238,6 +238,7 @@ def experiment(config, args):
         for i, provider in enumerate(ORDER, 1):
             run(directory / f"{i}-{provider}", config, pin, provider, i, args)
         compare = [sys.executable, "-I", config["comparator"], directory]
+        compare.extend(f"--release-job={job}" for job in config["releaseJobs"])
         if release == "later" and codes.get("earlier") == 0:
             compare.extend(["--earlier", output / "earlier"])
         comparison = subprocess.run(compare)

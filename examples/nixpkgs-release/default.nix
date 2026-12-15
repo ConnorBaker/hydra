@@ -5,15 +5,7 @@ let
   pins = import ../../nixos-tests/nixpkgs-release-inputs.nix { inherit pkgs; };
   project = "nixpkgs";
   release = pin: "${pin.source}/pkgs/top-level/release.nix";
-  builds = [
-    "coreutils"
-    "diffutils"
-    "findutils"
-    "gawk"
-    "gnugrep"
-    "gnused"
-    "hello"
-  ];
+  builds = import ./builds.nix;
   selections = map (name: {
     name = [
       name

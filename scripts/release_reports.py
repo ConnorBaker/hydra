@@ -91,22 +91,25 @@ def add_windows(visibility, samples, end, elapsed):
     if (not isinstance(samples, list) or type(elapsed) not in (int, float)
             or not 0 <= elapsed < math.inf):
         return
-    previous = low = high = 0
+    # The lower bound starts at the previous size read. Adjacent windows
+    # can overlap, but two intervening reads cannot run concurrently.
+    previous = low = high = prior_high = 0
     for sample in samples:
         if not isinstance(sample, list) or len(sample) != 3:
             return
         size, lower, upper = sample
         if not (type(size) is int and previous < size <= end and type(lower) in (int, float)
-                and type(upper) in (int, float) and low <= lower <= upper <= elapsed and high <= upper):
+                and type(upper) in (int, float) and low <= lower <= upper <= elapsed and high <= upper
+                and prior_high <= lower):
             return
-        previous, low, high = sample
+        previous, low, prior_high, high = size, lower, high, upper
     for observation in visibility.values():
         if observation is not None:
             observation["sizeWindowSeconds"] = next(
                 ([lo, hi] for size, lo, hi in samples if size >= observation["endBytes"]), None)
 
 
-def read_run(directory, log):
+def read_run(directory, log, targets=()):
     name = directory.name
     counts = Counter()
     systems = Counter()
@@ -116,7 +119,7 @@ def read_run(directory, log):
     revision = None
     scope = None
     samples = elapsed = None
-    visibility = {"firstKnownOut": None, "hello": None}
+    visibility = {"firstKnownOut": None, "hello": None, "firstSelectedOut": None}
     end = 0
     try:
         status = decode((directory / "status.json").read_bytes())
@@ -166,7 +169,8 @@ def read_run(directory, log):
                     counts["warnings"] += len(report.warnings)
                 if report.error is None:
                     if data.endswith(b"\n") and report.system == "x86_64-linux" and report.outputs.get("out"):
-                        for field, matches in (("firstKnownOut", True), ("hello", key == JOBS[0])):
+                        for field, matches in (("firstKnownOut", True), ("hello", key == JOBS[0]),
+                                               ("firstSelectedOut", key in targets)):
                             if matches and visibility[field] is None:
                                 visibility[field] = dict(
                                     attrPath=list(key), line=n, endBytes=end,
@@ -193,6 +197,13 @@ def read_run(directory, log):
                 log(run=name, attrPath=key, issue="missing or wrong control report")
                 counts["failedControls"] += 1
     invalid = bool(counts["malformed"] or counts["duplicates"] or counts["failedControls"])
+    selected = visibility["firstSelectedOut"]
+    if selected is not None:
+        # Report-file availability and wrapper wait use one monotonic clock.
+        # A partial stream can witness a row without witnessing completion.
+        crossing = selected["sizeWindowSeconds"] if complete and not invalid else None
+        selected["remainingRunSeconds"] = (
+            [elapsed - crossing[1], elapsed - crossing[0]] if crossing is not None else None)
     return rows, dict(revision=revision, complete=complete, invalid=invalid, keys=len(rows),
                       scope=scope, visibility=visibility,
                       counts=counts, systems=systems, sha256=digest.hexdigest() if path.exists() else None)
@@ -279,14 +290,15 @@ def revision_changes(earlier, current, revision, scope):
                 common=len(before.keys() & current.keys()), changes=changes)
 
 
-def main(directory, earlier=None):
+def main(directory, earlier=None, release_jobs=()):
+    targets = {(job, "x86_64-linux") for job in release_jobs}
     output = directory / "comparison"
     output.mkdir(exist_ok=True)
     with (output / "differences.jsonl").open("w") as stream:
         def log(**entry):
             print(json.dumps(entry), file=stream)
 
-        runs = {name: read_run(directory / name, log) for name in RUNS}
+        runs = {name: read_run(directory / name, log, targets) for name in RUNS}
         summaries = {name: info for name, (_, info) in runs.items()}
         revisions = {s["revision"] for s in summaries.values()} - {None}
         scopes = {s["scope"] for s in summaries.values()} - {None}
@@ -303,7 +315,8 @@ def main(directory, earlier=None):
     mismatch = any(pair["mismatch"] for pair in pairs)
     code = 1 if invalid or mismatch else 2 if incomplete else 0
     scope = next(iter(scopes)) if len(scopes) == 1 else None
-    result = dict(scope=scope, runs=summaries, pairs=pairs, invalid=invalid, incomplete=incomplete,
+    result = dict(scope=scope, releaseTargets=sorted(targets), runs=summaries, pairs=pairs,
+                  invalid=invalid, incomplete=incomplete,
                   mismatch=mismatch, agrees=code == 0, exit=code)
     if earlier and code == 0:
         result["revisionChanges"] = revision_changes(earlier, runs[RUNS[0]][0], summaries[RUNS[0]]["revision"], scope)
@@ -315,5 +328,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
     parser.add_argument("--earlier", type=Path, help="previously compared release directory")
+    parser.add_argument("--release-job", action="append", default=[],
+                        help="track the first concrete out among these x86_64-linux package names")
     args = parser.parse_args()
-    raise SystemExit(main(args.directory, args.earlier))
+    raise SystemExit(main(args.directory, args.earlier, args.release_job))
