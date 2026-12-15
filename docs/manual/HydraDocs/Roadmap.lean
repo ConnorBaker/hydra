@@ -329,8 +329,8 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 
 ## Placement, worker operation, and portability
 
-* ☐ Run both reference and HiGHS planners on the same offers for evaluation and realization. Measure planning, validation, wait, and execution as inputs grow. Exercise multi-request batches, ties, missing telemetry, stale advice, and contention for the final available unit.
-  * {ref "scheduled-host-competition"}[Compared mixed batches] with two, four and eight requests. The common live-workload comparison still needs wait and execution timings.
+* ☑ Run both reference and HiGHS planners on the same offers for evaluation and realization. Measure planning, validation, wait, and execution as inputs grow. Exercise multi-request batches, ties, missing telemetry, stale advice, and contention for the final available unit.
+  * The {ref "check-measurement"}[scheduler VM] passed six paired trials at `2434940d`. Both planners settled every request in batches of two, four and eight. The fixture reports planning, validation and bounded process timings separately. The same VM derivation and the paired native advice and contention checks passed at `cc1b13f9`.
 * ☐ Show that persistent reconciliation finds late reports and already-held grants under continued arrivals, a lost registration reply, and fresh scheduler processes. With spare capacity, dispatch before evaluation closes. With one shared slot, show that realization waits for evaluation to settle. In an ungated run, measure physical starts separately from dispatch markers. Prove the conditions under which a visited request progresses.
 * ☐ Compare placement with and without forecasts, including counter resets, changed meter identity, and missing samples. Compare estimated locality with actual transfer bytes after store changes, shared inputs, and retries.
   * {bpref "resumed-cpu-endpoints"}[Proved collector handoff accounting] for a continuous meter history. Production recovery still needs continuity evidence and a durable cursor.
