@@ -7,6 +7,7 @@ import all Init.System.IO
 import Batteries.Lean.LawfulMonad
 import Init.Internal.Order.While
 import all HydraEvaluationApi.Journal
+import all HydraEvaluationApi.Remote
 import all HydraEvaluationShardSQLite.IetsRun
 import all HydraEvaluationShards.ShardAuthority.Materialize
 import all HydraEvaluationShards.ParallelEvaluation
@@ -444,7 +445,7 @@ public theorem ordinary_page
       decodeObservedTerminal page.attempt page.source bytes = .ok observed ∧
       terminal.outcome = observed.outcome := by
   simp only [ParallelEvaluation.readerFor, ordinary, Option.isSome_none, Bool.false_eq_true,
-    ↓reduceIte, readWith] at read
+    ↓reduceIte, readWith, payloadDecoder, Remote.PayloadDecoder.reader] at read
   obtain ⟨answer, u, first, result⟩ := EST.bind_ok.mp read
   cases answer <;> try cases result
   rename_i p
@@ -472,10 +473,9 @@ public theorem ordinary_page
   | ok obs =>
     simp only [he, IO.ofExcept, Except.mapError, Functor.map, Except.map, Option.mapM] at observed
     obtain ⟨_, _, action, fin⟩ := EST.bind_ok.mp observed
-    obtain ⟨_, _, value, ok⟩ := EST.bind_ok.mp action
-    cases value
-    dsimp only [id_eq] at ok
-    split at ok <;> cases ok
+    simp only [Bind.bind, Except.bind, id_eq] at action
+    by_cases valid : obs.outcome.validReportCount marker.reportCount = true <;>
+      simp only [valid, ↓reduceIte] at action <;> cases action
     cases fin
     refine ⟨p.reports, marker.outcome, obs, ?_, rows, he, rfl⟩
     rw [first]

@@ -160,7 +160,7 @@ public theorem poll_line {attempt : Attempt} {source : ByteArray} {ordinal limit
     have single {α β : Type} (f : α → IO β) (a : α) :
         Array.mapM f #[a] = (do return #[← f a]) := by simp [Array.mapM, Array.mapM.map]
     have bind {α β : Type} (a : α) (k : α → IO β) : (pure a >>= k) = k a := rfl
-    unfold reader readWith
+    unfold reader readWith payloadDecoder Remote.PayloadDecoder.reader
     simp only
     erw [EST.bind_apply, read]
     simp only [single, decoded, IO.ofExcept, Except.mapError, Remote.PageHistory.Snapshot.terminal, bind, logical]
@@ -168,8 +168,8 @@ public theorem poll_line {attempt : Attempt} {source : ByteArray} {ordinal limit
     | none => rfl
     | some bytes =>
       obtain ⟨observed, ok, count⟩ := marker _ h
-      simp only [Option.map_some, Option.mapM, Option.bind_some, ok, bind, Functor.map,
-        Except.map, id_eq, count, ↓reduceIte]
+      simp only [Option.map_some, Option.mapM, Option.bind_some, ok, Functor.map,
+        Except.map, Bind.bind, Except.bind, id_eq, count, ↓reduceIte]
       rfl
   unfold Remote.pollFresh
   simp only [beq_eq_false_iff_ne.mpr (Nat.ne_of_gt valid), Bool.false_eq_true, ↓reduceIte]
