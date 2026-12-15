@@ -360,6 +360,10 @@
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
           nixos-ha-browser = import ./examples/nixos-ha/browser/test.nix { hydra = self; };
           nixos-ha-routed-browser = import ./examples/nixos-ha/routed/test.nix { hydra = self; };
+          nixos-ha-routed-frontends = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            redundantBrowser = true;
+          };
           scheduled-jobset-release-live = hydraJobs.nixosTests.scheduled-jobset-release-live.${system};
           scheduled-jobset-release = hydraJobs.nixosTests.scheduled-jobset-release.${system};
           scheduled-jobset-comparison-highs =

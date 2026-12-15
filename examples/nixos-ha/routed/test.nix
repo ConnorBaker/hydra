@@ -1,9 +1,10 @@
 {
   hydra,
+  redundantBrowser ? false,
   system ? "x86_64-linux",
 }:
 import ../../../nixos-tests/postgres-native-worker-gateway.nix {
-  inherit system;
+  inherit system redundantBrowser;
   inherit (hydra.inputs) nixpkgs;
   leanPrograms = hydra.packages.${system}.hydra-lean-runtime.components;
   iets = hydra.inputs.iets.packages.${system}.default;

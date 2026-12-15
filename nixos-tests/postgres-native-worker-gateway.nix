@@ -10,8 +10,10 @@
   beforeDetachedRead ? false,
   externalRoute ? false,
   browserServer ? null,
+  redundantBrowser ? false,
 }:
 
+assert !redundantBrowser || browserServer != null;
 assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
@@ -25,8 +27,40 @@ let
   # Dynamic preparation and receiving roots use this guest's local store.
   peerController = headless && !evidenced;
   browser = browserServer != null;
+  browserAddress =
+    nodes: if redundantBrowser then "192.168.1.200" else nodes.frontend.networking.primaryIPAddress;
+  frontendHosts =
+    nodes:
+    lib.concatStringsSep " " (
+      [ nodes.frontend.networking.primaryIPAddress ]
+      ++ lib.optional redundantBrowser nodes.backup.networking.primaryIPAddress
+    );
+  frontendNode =
+    local: peer: priority:
+    { nodes, ... }:
+    import ../examples/nixos-ha/browser/frontend.nix {
+      inherit pkgs lib;
+      server = browserServer;
+      caller = nodes.machine.networking.primaryIPAddress;
+      gateway = "http://${nodes.machine.networking.primaryIPAddress}:18094";
+      virtualIP = browserAddress nodes;
+      interface = "eth1";
+      logRequests = redundantBrowser;
+      election =
+        if redundantBrowser then
+          {
+            inherit priority;
+            local = nodes.${local}.networking.primaryIPAddress;
+            peer = nodes.${peer}.networking.primaryIPAddress;
+            routerId = 65;
+          }
+        else
+          null;
+    };
   name =
-    if browser then
+    if redundantBrowser then
+      "hydra-nixos-ha-routed-frontends"
+    else if browser then
       "hydra-nixos-ha-routed-browser"
     else if planned && evidenced then
       "hydra-postgres-planned-evidenced-worker-gateway"
@@ -185,7 +219,7 @@ in
         sandbox-build-dir = "/build";
         substitute = false;
       };
-      # Keep the Lean listener private. Only the web guest can reach its forwarded port.
+      # Keep the Lean listener private. Only web guests can reach its forwarded port.
       networking.firewall.interfaces.eth1.allowedTCPPorts = lib.mkIf browser [ 18094 ];
       services.haproxy = lib.mkIf browser {
         enable = true;
@@ -198,7 +232,7 @@ in
             retries 0
           frontend jobsets
             bind :18094
-            http-request deny unless { src ${nodes.frontend.networking.primaryIPAddress} }
+            http-request deny unless { src ${frontendHosts nodes} }
             default_backend lean
           backend lean
             server local 127.0.0.1:18093
@@ -231,13 +265,10 @@ in
     };
   }
   // lib.optionalAttrs browser {
-    frontend =
-      { nodes, ... }:
-      import ../examples/nixos-ha/routed/frontend.nix {
-        inherit browserServer;
-        address = nodes.frontend.networking.primaryIPAddress;
-        gateway = nodes.machine.networking.primaryIPAddress;
-      };
+    frontend = frontendNode "frontend" "backup" 150;
+  }
+  // lib.optionalAttrs redundantBrowser {
+    backup = frontendNode "backup" "frontend" 100;
   }
   // lib.optionalAttrs peerController {
     peer.virtualisation.memorySize = 1024;
@@ -309,7 +340,7 @@ in
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
           ${lib.optionalString browser ''
-            "HYDRA_FIXTURE_BROWSER=http://${nodes.frontend.networking.primaryIPAddress}:3003",
+            "HYDRA_FIXTURE_BROWSER=http://${browserAddress nodes}:3003",
             "PYTHONPATH=${pkgs.writeTextDir "RoutedBrowser.py" (builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py)}",
           ''}
           ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
@@ -360,6 +391,15 @@ in
             frontend.wait_for_unit("haproxy.service")
             machine.wait_for_unit("haproxy.service")
           ''}
+          ${lib.optionalString redundantBrowser ''
+            owns = "ip -4 addr show dev eth1 | grep -F 'inet ${browserAddress nodes}/32 '"
+            posted = ("journalctl -u haproxy.service -o cat --no-pager "
+                      "| grep -Fx 'status=303 method=POST path=/jobset/fixed-writer/managed'")
+            backup.wait_for_open_port(3004)
+            backup.wait_for_unit("haproxy.service")
+            frontend.wait_until_succeeds(owns, timeout=timeout)
+            backup.wait_until_fails(owns, timeout=timeout)
+          ''}
           routes.wait_for_unit("postgresql-setup.service")
           unit = "hydra-external-route-case.service"
           machine.succeed(f"systemd-run --unit={unit} --remain-after-exit {fixture}")
@@ -381,6 +421,14 @@ in
             else
               ''
                 machine.wait_until_succeeds("test -f ${state}/pause-route-ready", timeout=timedelta(seconds=100))
+                ${lib.optionalString redundantBrowser ''
+                  # The first gateway has stopped with a real builder still charged.
+                  frontend.wait_until_succeeds(posted, timeout=timeout)
+                  frontend.succeed(owns)
+                  backup.fail(owns)
+                  frontend.crash()
+                  backup.wait_until_succeeds(owns, timeout=timeout)
+                ''}
                 await_route("SELECT (SELECT pending_operation IS NULL FROM hydra_promotion_route.routes) "
                             "AND NOT EXISTS (SELECT FROM hydra_promotion_route.operations)")
               ''
@@ -437,6 +485,9 @@ in
                                       timeout=timedelta(seconds=40))
           machine.succeed(f"test x$(systemctl show --property=Result --value {unit}) = xsuccess")
           ${lib.optionalString browser ''machine.succeed("test -f ${state}/browser-replayed")''}
+          ${lib.optionalString redundantBrowser ''
+            backup.succeed(owns, posted)
+          ''}
         ''
       else
         ''

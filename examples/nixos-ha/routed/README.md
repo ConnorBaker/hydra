@@ -15,7 +15,7 @@ through the same origin. Both runs must finish.
 | `primary`, `replica` | Synchronous data pair for registration, evaluation admission, grants, launches and settlement |
 | `routes`, `routesreplica` | Independent synchronous pair for route reservations and promotion receipts |
 
-The [frontend module](frontend.nix) uses `HYDRA_WEB_PUBLIC_ORIGIN` and
+The [frontend module](../browser/frontend.nix) uses `HYDRA_WEB_PUBLIC_ORIGIN` and
 `HYDRA_JOBSET_GATEWAY_ENDPOINT` as in the [browser example](../browser).
 Its only upstream is the original gateway address. The peer gateway
 provides an independent observation.
@@ -66,6 +66,22 @@ Neither participates in this test.
    invocation the former writer never saw. Replay the second form and
    verify both settled execution snapshots remain unchanged.
 
+## Add a second browser host
+
+With `redundantBrowser = true`, a seventh guest named `backup` shares
+`192.168.1.200:3003` with `frontend` through Keepalived. Both use the
+same Perl and HAProxy role as the fixed-controller browser example.
+Here the VRRP health check follows the local proxy and UI processes.
+Both replicas depend on the same gateway address. They must still
+return HTTP 502 while the gateway process is down.
+
+At step 3, before attempting promotion, require a logged 303 for the
+original POST on the sole address owner. Power off that host while
+the first builder is charged. Check that the backup owns the address
+before the promotions and again after the writer returns. Check its access
+log for the successful replay. The original HTTP client keeps the request bytes,
+so it can retry without transferring a frontend session.
+
 ## Run
 
 From a pinned x86_64 Linux checkout with KVM, run the following.
@@ -78,8 +94,30 @@ nix build --no-link -L --impure --expr 'import ./examples/nixos-ha/routed/test.n
 }'
 ```
 
-This test depends on the fixture's private network and trusted database
-clients. Its fixed frontend, evaluator, worker, journal and store survive.
-Combined frontend and writer loss, remote execution host loss, automatic
-fencing of an unreachable writer, restoration of redundancy and retained
-delivery to another store require additional evidence.
+Set `redundantBrowser = true;` beside `hydra` to exercise both frontends.
+The example depends on the fixture's private network and trusted database
+clients. Both variants retain the evaluator, worker, journal and store.
+
+## Separate reconciliation and execution
+
+The routed test keeps reconciliation inside the gateways on `machine`.
+The independent [headless fixture](../../../nixos-tests/postgres-native-worker-gateway.nix)
+uses a fixed database. A routed headless deployment needs the following
+additional evidence.
+
+1. Validate the intended route in `RemoteConfig.checkHeadless` in
+   [Remote.lean](../../../packages/web/gateway/HydraWeb/Jobsets/Remote.lean).
+   Start a fresh pool with matching headless policy for every participant.
+   The stored worker policy distinguishes direct and headless modes.
+2. Give the separate controller the same external PostgreSQL authority,
+   service file, named reservation pools and fixed worker profiles.
+   Configure routable evaluator and worker addresses. Keep the journal,
+   source, managed execution boundary and Nix daemon on their execution
+   host. A local SQLite route file cannot coordinate independent machines.
+3. Show both gateways can register and read without a controller while
+   no evaluation or realization starts. Lose the active controller during
+   a charged build. Recover its exact operation from a replacement
+   controller and check settlement and fresh work after writer handoff.
+
+Execution host loss, automatic fencing of an unreachable writer, rebuilding
+redundancy and retained delivery to another store remain separate obligations.
