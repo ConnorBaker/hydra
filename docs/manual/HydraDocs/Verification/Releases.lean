@@ -46,8 +46,10 @@ These observations cover a fresh local run of the two pinned inputs. Store warmt
 
 The opt-in `nixpkgs-release-matrix` VM runs pinned Iets with `--no-instantiate` and import from derivation disabled. The x86-64 Linux package systems argument retains upstream bootstrap and cross jobs.
 
-* Each revision yielded 79,331 derivations and 4,408 nonfatal diagnostics with unique attribute paths and totals matching the producer summary.
-* Stock Nix matched system, derivation and named output paths for four jobs per revision. `hello` and `coreutils` stayed stable. `ivm` and `tarball` changed derivations. The deliberate upstream failure reproduced. Intended name coverage and general agreement remain open.
+* In the earlier VM run, each revision yielded 79,331 derivations and 4,408 nonfatal diagnostics with unique attribute paths and totals matching the producer summary.
+* In that run, stock Nix matched system, derivation and named output paths for four jobs per revision. `hello` and `coreutils` stayed stable. `ivm` and `tarball` changed derivations. The deliberate upstream failure reproduced.
+
+The matrix now checks the seven configured selectors plus `ivm` and `tarball`. The separate {ref "check-report-backlog"}[archived stock comparison] covers the seven configured selectors at the same two pins. Intended name coverage and general agreement remain open.
 
 # Compare two evaluators on the pinned releases
 %%%
