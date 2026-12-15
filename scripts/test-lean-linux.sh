@@ -31,7 +31,7 @@ build_lean_checks() {
   nix build -L --no-link --keep-going --max-jobs 1 "${build_flags[@]}" "${targets[@]}" || result=1
 }
 
-build_lean_checks lean-laws evaluator-comparison nar-transfer iets-inventory-journal hydra-lean-interface-client
+build_lean_checks lean-laws evaluator-comparison nar-transfer iets-inventory-journal hydra-lean-interface-client delivery-routes
 build_lean_checks lean-denotation iets-evaluator evaluator-journal evaluator-registration evaluator-start
 build_lean_checks managed-iets-evaluator evaluation-shards nixpkgs-release-journal
 build_lean_checks jobset-gateway local-hydra stock-nix-distribution
@@ -49,5 +49,6 @@ build_lean_checks postgres-routed-worker-gateway postgres-routed-worker-first-re
 build_lean_checks postgres-routed-evidenced-worker-gateway
 build_lean_checks scheduled-jobset-comparison-highs
 build_lean_checks scheduled-jobset-comparison-producer-recovery
+build_lean_checks scheduled-jobset-release
 build_lean_checks sharded-jobset-gateway sharded-inventory-gateway
 exit "$result"

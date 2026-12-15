@@ -98,5 +98,6 @@ jobs:
         mkdir -p .lake/tmp
         export TMPDIR="$PWD/.lake/tmp"
         nix build -L --no-link .#hydra-design-manual
+        nix eval --offline --impure --json --file scripts/check-platforms.nix
     - name: Run Lean laws and NixOS VM checks
       run: bash scripts/test-lean-linux.sh
