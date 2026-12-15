@@ -58,14 +58,7 @@ public theorem observed_ranges (wire : Delivered r read handler metadata)
     rcases List.mem_cons.mp mem with rfl | prev
     · obtain ⟨u, v, served⟩ := wire _ _ _ _ returned
       obtain ⟨snap, authentic, applied, chunk⟩ := store _ _ _ _ served
-      have offset : g.chunk.offset = prior.bytes.size := by
-        unfold Session.accept at accepted
-        split at accepted
-        · rename_i valid
-          simp [Session.valid] at valid
-          grind
-        · contradiction
-      exact ⟨snap, authentic, applied, by rw [offset]; exact chunk⟩
+      exact ⟨snap, authentic, applied, by rw [(Session.checked accepted).2.2.2.1]; exact chunk⟩
     · exact ih _ prev
 
 /-- When a completed page carries a seal, every observed range has a
@@ -89,25 +82,6 @@ public theorem observed_seal (wire : Delivered r read handler metadata)
   obtain ⟨outcome, present, rfl⟩ := Option.map_eq_some_iff.mp eq
   simpa [Snapshot.terminal, present] using chunk
 
-private theorem first_header (trace : Trace r fs s) :
-    (s.header = none ∧ s.bytes = .empty) ∨
-      ∃ f ∈ fs, f.chunk.offset = 0 ∧
-        s.header = some ⟨f.chunk.source, f.chunk.size, f.chunk.terminal⟩ := by
-  induction trace with
-  | start => exact .inl ⟨rfl, rfl⟩
-  | @step prior next f fs _ accepted ih =>
-    unfold Session.accept at accepted
-    split at accepted
-    · rename_i valid
-      cases accepted
-      right
-      rcases ih with ⟨no, empty⟩ | ⟨g, mem, zero, old⟩
-      · refine ⟨f, by simp, ?_, by simp [no]⟩
-        simp [Session.valid, empty] at valid
-        grind
-      · exact ⟨g, by simp [mem], zero, by simp [old]⟩
-    · contradiction
-
 variable {source report : ByteArray} {rows : List ByteArray}
   {fuel : Nat} {invalid : String → ε} {echo : Option String}
   {result : ReadResult ByteArray ByteArray ByteArray}
@@ -129,9 +103,12 @@ public theorem protected_pull (covered : source :: rows <+: start.protectedLog)
     obtain ⟨snap, _, ⟨finish, epoch, steps, applied⟩, chunk⟩ := observed f mem
     exact ⟨finish, epoch, _, _, _, _, steps, applied, chunk⟩
   obtain ⟨marker, eq, _⟩ := protected_page covered stored trace served done
-  rcases first_header trace with ⟨empty, _⟩ | ⟨f, mem, zero, header⟩
-  · simp [Session.finish, empty] at done
-  obtain ⟨snap, authentic, applied, chunk⟩ := observed f mem
+  obtain ⟨later, f, rfl⟩ : ∃ later f, fs = later ++ [f] := by
+    cases fs using List.reverseRecOn with
+    | nil => cases trace; contradiction
+    | append_singleton later f => exact ⟨later, f, rfl⟩
+  obtain ⟨zero, header⟩ := trace.first_header
+  obtain ⟨snap, authentic, applied, chunk⟩ := observed f (by simp)
   obtain ⟨finish, epoch, steps, snapshot⟩ := applied
   obtain ⟨more, extendsRows⟩ := covered.trans (State.served_prefix_of_steps steps snapshot)
   rw [List.cons_append] at extendsRows

@@ -76,10 +76,8 @@ public theorem ingest_rebuild (history batch : Batch Time Key) :
 /-- Every prefix can be replaced by a rebuild, including at restart. -/
 public theorem ingest_exact (history : Batch Time Key) (batches : List (Batch Time Key)) :
     batches.foldl (ingest stamp charge) (rebuild stamp charge history) =
-      rebuild stamp charge (batches.foldl Batch.merge history) := by
-  induction batches generalizing history with
-  | nil => rfl
-  | cons batch tail ih => rw [List.foldl_cons, ingest_rebuild, List.foldl_cons, ih]
+      rebuild stamp charge (batches.foldl Batch.merge history) :=
+  List.foldl_hom _ (ingest_rebuild stamp charge)
 
 /-- Any serialization of the same batches yields the same retained keys
 and charges. This assumes each update sees its predecessor's full state. -/

@@ -53,18 +53,42 @@ public theorem Session.checked {next : Session r} {f : Fragment}
     omega
   · contradiction
 
+/-- A transition accepts one fragment at the request fixed for this pull.
+A rejected fragment has no successor. -/
+@[expose] public def reducer (r : Request) : Cslib.LTS (Session r) Fragment where
+  Tr prior f next := prior.accept f = some next
+
+/-- The reader keeps its newest fragment first. The reducer consumes the
+same observations in chronological order. -/
+public theorem trace_iff_mtr :
+    Trace r fs s ↔ (reducer r).MTr (Session.start r) fs.reverse s := by
+  induction fs generalizing s with
+  | nil =>
+    rw [List.reverse_nil, Cslib.LTS.MTr.nil_iff]
+    constructor
+    · intro h; cases h; rfl
+    · rintro rfl; exact .start
+  | cons f fs ih =>
+    rw [List.reverse_cons, Cslib.LTS.MTr.append_iff]
+    simp only [Cslib.LTS.MTr.singleton_iff, ← ih]
+    constructor
+    · intro h
+      cases h with
+      | step prior accepted => exact ⟨_, prior, accepted⟩
+    · rintro ⟨_, prior, accepted⟩
+      exact .step prior accepted
+
 /-- Every accepted fragment addresses the requested position. This
 discharges the identity premises in the provider obligation. -/
 public theorem Trace.position (trace : Trace r fs s) {f : Fragment} (mem : f ∈ fs) :
     f.echo = r.authority ∧ f.chunk.attempt = r.attempt ∧ f.chunk.ordinal = r.ordinal := by
-  induction trace with
-  | start => contradiction
-  | step _ accepted ih =>
-    cases mem with
-    | head =>
-      obtain ⟨echo, attempt, ordinal, _⟩ := Session.checked accepted
-      exact ⟨echo, attempt, ordinal⟩
-    | tail _ later => exact ih later
+  obtain ⟨_, _, split⟩ := List.append_of_mem (List.mem_reverse.mpr mem)
+  have run := trace_iff_mtr.mp trace
+  rw [split] at run
+  obtain ⟨_, _, rest⟩ := run.split
+  obtain ⟨_, accepted, _⟩ := Cslib.LTS.MTr.cons_iff.mp rest
+  obtain ⟨echo, attempt, ordinal, _⟩ := Session.checked accepted
+  exact ⟨echo, attempt, ordinal⟩
 
 private theorem accept_header {next : Session r} {f : Fragment}
     (accepted : s.accept f = some next) :
@@ -74,18 +98,21 @@ private theorem accept_header {next : Session r} {f : Fragment}
   · cases accepted; rfl
   · contradiction
 
-private theorem initial_header {later : List Fragment} {first : Fragment}
+/-- The first accepted fragment starts at byte zero. Its header survives
+every subsequent accepted transition. -/
+public theorem Trace.first_header {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) :
-    s.header = some ⟨first.chunk.source, first.chunk.size, first.chunk.terminal⟩ := by
-  induction later generalizing s with
-  | nil =>
-    cases trace with
-    | step previous accepted =>
-      cases previous
-      exact accept_header accepted
-  | cons _ _ ih =>
-    cases trace with
-    | step previous accepted => rw [accept_header accepted, ih previous]; rfl
+    first.chunk.offset = 0 ∧
+      s.header = some ⟨first.chunk.source, first.chunk.size, first.chunk.terminal⟩ := by
+  have run := trace_iff_mtr.mp trace
+  rw [List.reverse_append, List.reverse_singleton, List.singleton_append] at run
+  obtain ⟨next, accepted, rest⟩ := Cslib.LTS.MTr.cons_iff.mp run
+  refine ⟨(Session.checked accepted).2.2.2.1, ?_⟩
+  refine Cslib.LTS.mtrInv_of_trInv (p := fun t => t.header = _) ?_ _ _ _ rest
+    (accept_header accepted)
+  intro prior f next step known
+  rw [accept_header step, known]
+  rfl
 
 /-- Independently of byte provenance, a completed pull returns the input
 binding and seal from offset zero. Later markers cannot promote an open
@@ -94,7 +121,7 @@ public theorem Trace.first_snapshot {later : List Fragment} {first : Fragment}
     (trace : Trace r (later ++ [first]) s) (done : s.finish = some page) :
     page.source = first.chunk.source ∧ page.terminal = first.chunk.terminal := by
   unfold Session.finish at done
-  rw [initial_header trace] at done
+  rw [trace.first_header.2] at done
   simp only at done
   split at done
   · cases done; exact ⟨rfl, rfl⟩
