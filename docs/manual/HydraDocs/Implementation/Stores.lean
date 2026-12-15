@@ -1,4 +1,5 @@
 import HydraNixExecution.Agent
+import HydraNixExecution.NixExecutionBoundary.Result
 import HydraNixExecution.NixExecutionBoundary.OutputRoot
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.ManagedRetention
@@ -116,8 +117,18 @@ On success, the child derivation path equals the producer output identified as a
 Accepted bindings extend one partial interpretation without conflicts. Output selection on the generated chain agrees with lookup there. Path coherence leaves provenance, admissibility, bytes and destination unchecked.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-generated-path-coherence, nix-exact-publication-selection") (tags := "open-obligation")
-*Open obligation.* Establish provenance and admissibility of each build bundle. Interpret a selected producer output as the next derivation. Show that repeated calls for one demand share a coherent interpretation. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
+:::theorem "nix-selected-path-agreement" (parent := "nix-realization-backend") (uses := "nix-realization-agent") (lean := "Hydra.Agent.interpretRealization_sound, Hydra.Agent.NixExecutionBoundary.Result.Payload.check_selection, Hydra.Agent.NixExecutionBoundary.Result.Payload.shared_iff, Hydra.Agent.NixExecutionBoundary.Result.Payload.literal_shared")
+A successful worker payload check recovers the requested derivation, target store and one selected output. Two successful checks for the same selection share a path interpretation of that output iff their returned paths agree. A literal path in the admitted job forces agreement.
+
+With no literal in either the job or a floating declaration, separate reports can pass the checker with different paths. Combining them would assign two paths to one name. Agreement on the selection says nothing about unselected siblings or artifact bytes.
+:::
+
+:::theorem "nix-realization-acceptance" (parent := "nix-realization-backend") (uses := "nix-selected-path-agreement, nix-generated-path-coherence, accepted-realization-substitution") (lean := "Hydra.Store.Realization.Bundle.accepted_output_iff, Hydra.Store.Realization.observeGeneratedChain_accepted_iff")
+Consider one evidence record carrying the checked interpretation. For a selected path, or for a checked generated chain with all requested outputs read from its terminal report, the answer belongs to the results of this record alone iff the record matches the input and root and satisfies validity, trust and freshness. The generated case uses the chain’s own partial conversion of paths to derivations.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-exact-publication-selection") (tags := "open-obligation")
+*Open obligation.* Establish provenance and admissibility of each build bundle. Justify the generated derivation lookup against the provider. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 :::
 
 # Nix artifact store adapter

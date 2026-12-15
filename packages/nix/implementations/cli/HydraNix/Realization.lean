@@ -164,6 +164,14 @@ public theorem Bundle.output_mem {bundle : Bundle} {name path : String}
   subst readName
   exact Array.mem_of_find?_eq_some found
 
+/-- A projected bundle supplies exactly its one named path. -/
+public theorem Bundle.singleton_output_iff {bundle : Bundle} {output path : String}
+    (single : bundle.outputs = #[(output, path)]) (name value : String) :
+    bundle.output? name = some value ↔ name = output ∧ value = path := by
+  by_cases same : name = output
+  · simp [output?, single, same, eq_comm]
+  · simp [output?, single, same, Ne.symm same]
+
 /-- Resolve an observed output as a generated derivation when the supplied v4
 document contains that exact path's derivation entry. The caller supplies a
 document obtained for the same store directory after the producer build. -/

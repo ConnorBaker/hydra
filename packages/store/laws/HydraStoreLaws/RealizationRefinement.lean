@@ -1,6 +1,7 @@
 module
 
 public import HydraNix.Realization
+public import HydraExecutionLaws.RealizationAcceptance
 import Std.Data.HashMap.Lemmas
 import Std.Data.HashSet.Lemmas
 
@@ -312,5 +313,53 @@ public theorem observeGeneratedChain_output
     result.terminal.derivationPath name path
     ((result.terminal.interpretation_output_iff _ _ _).mpr ⟨rfl, reported⟩)
   simpa only [Hydra.Realization.Interpretation.resolveOutput_eq, resolved, Option.bind_some] using supplies
+
+open Hydra.Realization Hydra.Realization.Acceptance
+
+variable {I P : Type*}
+local notation "Record" => Evidence I String String String P
+
+private theorem accepted_singleton (policy : Policy Record) (input : I) (e : Record)
+    (root : String) (asDrv : String → Option String) (chain : List String)
+    {names : Set String} (answer : names → String)
+    (supplied : Supplies root asDrv chain e answer) :
+    answer ∈ admissibleResults (allowed policy input root) asDrv root chain names {e} ↔
+      Accepts policy input root e := by
+  rw [answer_iff]
+  simp [supplied]
+
+/-- For the one record interpreting a selected bundle, a checked lookup
+settles supply. Input, root and all three policy checks remain necessary. -/
+public theorem Bundle.accepted_output_iff (policy : Policy Record) (input : I) (e : Record)
+    {bundle : Bundle} {root name path : String}
+    (read : bundle.interpretation.output root name = some path)
+    (same : e.interpretation = bundle.interpretation) (asDrv : String → Option String) :
+    (fun _ => path) ∈ admissibleResults (allowed policy input root)
+      asDrv root [] {name} {e} ↔ Accepts policy input root e := by
+  apply accepted_singleton
+  refine ⟨root, Interpretation.resolveChain_nil .., ?_⟩
+  rintro ⟨n, hn⟩
+  rw [Set.mem_singleton_iff] at hn
+  rw [same]
+  exact hn.symm ▸ read
+
+/-- A checked chain and one terminal report supply the whole answer. Acceptance
+still tests the record for this input and root, even for an empty selection. -/
+public theorem observeGeneratedChain_accepted_iff (policy : Policy Record) (input : I) (e : Record)
+    {root : Bundle} {reports : List GeneratedReport} {result : ChainObservation}
+    (ok : observeGeneratedChain root reports = .ok result)
+    (same : e.interpretation = result.observed.interpretation)
+    {names : Set String} (answer : names → String)
+    (read : ∀ n : names, result.terminal.output? n = some (answer n)) :
+    answer ∈ admissibleResults (allowed policy input root.derivationPath)
+      result.observed.asDerivation root.derivationPath (reports.map GeneratedReport.outputName)
+      names {e} ↔ Accepts policy input root.derivationPath e := by
+  apply accepted_singleton
+  obtain ⟨_, ext, _, _, resolved⟩ := observeGeneratedChain_sound ok
+  refine ⟨result.terminal.derivationPath, same ▸ resolved, ?_⟩
+  intro n
+  rw [same]
+  exact (Interpretation.extends_iff _ _).mp ext _ _ _
+    ((result.terminal.interpretation_output_iff _ _ _).mpr ⟨rfl, read n⟩)
 
 end Hydra.Store.Realization
