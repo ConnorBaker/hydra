@@ -1,0 +1,131 @@
+# Private EC2 jobset with an RDS writer
+
+This operator example uses the [fixed PostgreSQL gateway](../../lean-tests/PostgresNativeWorkerGateway.py)
+and the [local greeting](../local/jobs.nix). Two NixOS frontends serve
+the same jobset behind an internal Application Load Balancer (ALB).
+Each runs a separate polling controller. A third NixOS host runs both
+the evaluator and the managed realization worker in the same Nix store.
+The example renders Hydra configuration and services. Provision the
+network, instances, disks, ALB and RDS separately. **Managed failover
+and the live AWS topology remain unverified.**
+
+## Configure the hosts
+
+Pin this repository as the `hydra` input in your fleet flake and follow
+its nixpkgs. Import one role per machine alongside the existing host
+modules. All three hosts need the same revision and settings.
+
+```nix
+let
+  roles = import (hydra + "/examples/managed-cloud/roles.nix") {
+    inherit hydra;
+    writer = "db.example.invalid";
+    executor = "10.12.0.4";
+  };
+in {
+  nixosConfigurations = builtins.mapAttrs (_: modules: nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    inherit modules;
+  }) {
+    frontA = [ ./front-a.nix roles.frontend ];
+    frontB = [ ./front-b.nix roles.frontend ];
+    build = [ ./build.nix roles.execution ];
+  };
+}
+```
+
+1. Replace the example DNS name with the RDS PostgreSQL Multi-AZ DB
+   instance writer endpoint and set the execution host's private IPv4.
+   Use a dedicated empty database `hydra` with role `hydra` able to
+   create and own the Hydra schemas. Test the required DDL and privileges
+   on the chosen engine version before opening ingress.
+2. Install the trusted CA bundle at `/etc/hydra-cloud/rds-ca.pem`.
+   Provision `/run/hydra-cloud/pgpass` before service start on every boot,
+   mode 0600, owned by `hydra-cloud` on frontends and root on the execution
+   host. Keep credentials outside Nix. The [libpq service](default.nix)
+   names both absolute paths because Hydra starts psql with an empty
+   inherited environment. Keep the service file and client paths available
+   during detached execution.
+3. Restrict access to trusted operators. Route the stable private HTTPS
+   name through ALB to port 8080 on both frontends in separate zones.
+   Check HTTP GET `/api/v1/jobsets`. nginx proxies jobset API calls to
+   loopback 8089. The Perl browser interface stays local on
+   loopback 3000. Permit 8080 only from the ALB. Permit cleartext gRPC
+   ports 20060 and 20070 only from the frontends to the execution host,
+   and PostgreSQL 5432 only from the Hydra hosts to the writer. Configure
+   host firewalls and security groups separately. There is no public
+   authentication layer in this example.
+4. Use a dedicated trusted execution host with persistent
+   `/var/lib/hydra-cloud` and `/nix`. The execution services run as root
+   for this fixed, operator-controlled workload. The [bundle](package.nix)
+   retains the source, derivation and inputs without requiring the output.
+   Activate the execution role. Initialize **only a new installation**
+   with `sudo hydra-realization-worker --init-managed-nix /var/lib/hydra-cloud/execution`,
+   then `sudo systemctl start hydra-cloud-worker`. Preserve the directory,
+   journal, roots and store across reboots. Never give a second machine
+   an independent copy of a live execution identity.
+5. Activate one frontend, check the web and controller logs, then add
+   its peer. Verify `/api/v1/jobsets/demo/hello` through the ALB. POST
+   `{"force":false,"triggerId":"canary-1"}` as JSON to
+   `/api/v1/jobsets/demo/hello/trigger`. Save the intent before sending.
+   Retry with the same token and check the same run ID. Confirm the
+   selected output on the execution host. This example provides no
+   independent publication or artifact retention service.
+
+## Local recovery check
+
+From the checkout root on Linux with the pinned flake inputs available,
+build the packaged profile and gateway together. The check supplies
+PostgreSQL 17 and Python. It can reuse an existing Lean runtime build.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build --no-link --impure --expr '
+  let
+    hydra = builtins.getFlake (toString ./.);
+    system = builtins.currentSystem;
+  in import ./examples/managed-cloud/check.nix {
+    pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
+    leanRuntime = hydra.packages.${system}.hydra-lean-runtime;
+  }'
+```
+
+The [check](check.py) compares role bindings, replaces the writer
+connection with a private Unix socket, and starts the controller on an
+empty inventory. With controllers stopped it drops a trigger reply,
+observes the committed invocation in PostgreSQL, replaces the gateway,
+retries the intent and admits fresh work. It uses loopback HTTP and
+does not contact AWS, evaluate jobs or launch builds.
+
+## Live acceptance still required
+
+* Stop both controllers, register work, replace one frontend and retry
+  through the same ALB name. Recover the original committed invocation
+  before accepting a distinct token. Start a replacement controller
+  without sending a wake-up. Check one evaluation and realization grant,
+  one consumed launch and release only after the corresponding work joins.
+  Repeat during active work and record outage and recovery times.
+* The fixed service has no per-transaction epoch gate. DNS changes,
+  reconnects and a read-write session check cannot establish old-writer
+  exclusion or applied history. Require a provider guarantee or an
+  independent admission barrier covering **every** authoritative reader
+  and writer, including existing sessions and detached workers. Establish
+  that the old incarnation cannot serve or rejoin, determine its final
+  committed prefix including lost replies, and verify that the successor
+  has applied it before serving. If these conditions cannot be established,
+  keep the deployment out of service. The profile cannot enforce this
+  automatically. A successful resolution read followed by a pending read
+  for the same generation after failover is a failure, even if the new
+  writer accepts fresh work.
+* Test ingress, controller, database, evaluator, worker and store loss
+  separately. Compare exact runs, grants, charges and launch occurrences
+  across each cut. An unreachable worker can still build. Hold capacity
+  until quiescence is established. Distinguish a reboot with intact disk
+  from loss of journal, execution records or output bytes. RDS cannot
+  reconstruct the latter.
+* Polling remains necessary if wake-ups disappear. SQS could signal a
+  rescan, Lambda could consume duplicate hints and Step Functions could
+  supervise retries with the original operation identity. None supplies
+  the launch or settlement history. This example enables none of them.
+  See the [provider comparisons and open obligations](../../docs/manual/HydraDocs/Deployment.lean).
