@@ -76,6 +76,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Retained
 import HydraWebLaws.Jobsets.NativeAttribution.Completion
 import HydraWebLaws.Jobsets.NativeAttribution.Caller
+import HydraWebLaws.Jobsets.NativeAttribution.Policy
 import HydraWebLaws.Jobsets.NativeAttribution.Recovery
 import HydraWeb.Jobsets.NamedCatalog
 import HydraWeb.Jobsets.NamedQueue
@@ -912,6 +913,14 @@ Each position showing both publication information and an output path traces to 
 :::
 
 `JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.
+
+:::theorem "native-historical-reuse-policy" (parent := "jobset-web-implementation") (uses := "native-http-historical-publication, native-advertised-artifact, request-evidence-guard") (lean := "Hydra.Web.Jobsets.NativeAttribution.Reuse.policy, Hydra.Web.Jobsets.NativeAttribution.Reuse.necessary, Hydra.Web.Jobsets.NativeAttribution.Reuse.historical_proposal")
+Take a historical build position with both publication information and an advertised output. Require the observed inventory to reflect a registration for the original attempt, job name and output. Assume the dynamic route’s encoded launch descriptors decode to the same offers.
+
+For this receiving observation, a policy permitting reuse proposes success exactly for the registered request key, generation, selected intent and terminal receipt bytes, with neither freshness bound. The receipt identifies the worker grant. The receiving observation checks one artifact root with its path, NAR hash and size. Identical output bytes do not permit changing the reference. No choice of input observation time supplies a missing execution start.
+
+This interpretation of a positive read leaves {bpref "request-policy-refinement"}[policy enforcement at commit] open. It supplies no owner authorization, failure classification, execution time or future retention guarantee. The {ref "check-native-publication-providers"}[paired browser check] exercises rejection at the historical read.
+:::
 
 :::theorem "native-caller-commit" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-reuse-replay, native-trigger-retained-read, native-worker-advertised-commit") (lean := "Hydra.Web.Jobsets.NativeAttribution.caller_commit")
 On a direct dynamic gateway, assume the registry serves the protected history for the trigger’s exact scope. A registered trigger and a historical reply for its invocation then identify the original run receipt. At a build position advertising a publication and path, the reader uses the corresponding attempt-filtered inventory row. If that inventory reflects a registration history containing the same attempt, segmented name and output, the row carries the registered intent and key.

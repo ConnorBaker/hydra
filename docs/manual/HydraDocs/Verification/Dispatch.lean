@@ -872,6 +872,8 @@ tag := "check-native-publication-providers"
 
 The fixture compares the derivation, named output, grant, execution receipt and receiving closure across the two runs. Both guests replay the original trigger, retire the original hold after worker recovery and hide the path when the receiving root is removed. Each retains its own writable registry and completion history throughout.
 
+After settlement and controller shutdown, deliberately corrupt the generation and then the assignment inside the success reference, one field per trial. Change both persisted copies together. Leave the actual grant, receiving reference, live root and output unchanged. The historical gateway JSON and Perl page must still report recorded success but withhold the worker and output path. Restore the original bytes after each trial and require the verified publication to reappear before testing root loss. This tests {bpref "native-historical-reuse-policy"}[reference attribution] under controlled corruption. It assumes the grant authority itself stays intact.
+
 ## Check eligibility before submission
 
 :::table +header
