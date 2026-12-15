@@ -1,3 +1,4 @@
+import HydraPlacementHighs.Highs
 import HydraWorkerRecoverySQLite.Recovery
 import HydraMeteringLinux.SystemdTelemetry
 import HydraWorkerFilesystem.ExecutionBoundary
@@ -19,7 +20,9 @@ settlement. Evaluation runs Iets without instantiation. With the four
 build arguments, the managed worker realizes an independent job in a
 private Nix store. Omitting those arguments selects a synthetic callback.
 The guest observes live CPU load for the initial evaluation placement.
-Follow-up sweeps use hard capacity alone. Histories are synthetic. -/
+Follow-up sweeps use hard capacity alone. Histories are synthetic.
+The paired mode replays growing mixed batches with tied placements
+and times local callbacks and child processes without telemetry. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
@@ -47,7 +50,8 @@ private structure Build where
   execute : String → IO Unit
 
 open Hydra.Agent Hydra.Store in
-private def localBuild (dir bin : System.FilePath) (bash system : String) : IO Build := do
+private def localBuild (dir bin : System.FilePath) (bash system : String)
+    (trace : Option System.FilePath := none) : IO Build := do
   expect (dir.isAbsolute && dir.toString.toList.all fun c => c.isAlphanum || "/_.-".contains c)
     "expected a private absolute directory with a simple name"
   let root := dir / "store"
@@ -55,7 +59,9 @@ private def localBuild (dir bin : System.FilePath) (bash system : String) : IO B
   let client : Nix.Client := ⟨bin / "nix-store", uri⟩
   let expr := "derivation { name = \"measured-queue\"; system = " ++ (toJson system).compress ++
     "; builder = " ++ (toJson bash).compress ++
-    r#"; args = [ "-c" "printf realized > \"$out\"" ]; }"#
+    match trace with
+    | some file => "; args = [ " ++ (toJson file.toString).compress ++ " ]; }"
+    | none => r#"; args = [ "-c" "printf realized > \"$out\"" ]; }"#
   let run := fun (cmd : System.FilePath) (args : Array String) => do
     let result ← IO.Process.output { cmd := cmd.toString, args := #["--store", uri] ++ args }
     unless result.exitCode == 0 do throw (IO.userError result.stderr)
@@ -81,18 +87,20 @@ private structure Inputs where
   evaluation : ByteArray
   build : Build
 
-private def work (kind : Snapshot.Kind) (w : String) (binding : Inputs) : Except String String := do
+private def work (kind : Snapshot.Kind) (w : String) (binding : Inputs)
+    (invocation : UInt64) : Except String String := do
   match kind with
   | .evaluation =>
-    return (← RemoteEvaluationWork.Descriptor.create ⟨1, 0⟩ w "job" binding.evaluation
+    return (← RemoteEvaluationWork.Descriptor.create ⟨invocation, 0⟩ w "job" binding.evaluation
       ⟨Array.replicate 32 7⟩).encode
   | .realization =>
     Hydra.Agent.LaunchDescriptor.encode binding.build.launch
 
-private def enrollment (kind : Snapshot.Kind) (source : Inputs) : IO ByteArray := do
+private def enrollment (kind : Snapshot.Kind) (source : Inputs)
+    (invocation : UInt64 := 1) : IO ByteArray := do
   let placements ← workers.mapM fun w => do
     let op := operation kind w
-    let descriptor ← IO.ofExcept (work kind w source)
+    let descriptor ← IO.ofExcept (work kind w source invocation)
     return Json.mkObj [("id", toJson w), ("worker", toJson w), ("operation", toJson (toString op)),
       ("claimant", toJson (toString (op + 100))), ("descriptor", toJson descriptor),
       ("demand", toJson (demand w))]
@@ -100,9 +108,11 @@ private def enrollment (kind : Snapshot.Kind) (source : Inputs) : IO ByteArray :
 
 private abbrev Call := Hydra.GrantProposal.Call UInt64 UInt64 String
 
-private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : Inputs) : IO Call := do
+private def expected (key : Key) (kind : Snapshot.Kind) (w : String) (source : Inputs)
+    (invocation : UInt64 := 1) : IO Call := do
   let op := operation kind w
-  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨← IO.ofExcept (work kind w source), demand w⟩)
+  let inner ← IO.ofExcept (work kind w source invocation)
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, demand w⟩)
   return ⟨key, op, ⟨op + 100, none, descriptor⟩⟩
 
 -- Independent fixture histories for each work class and destination.
@@ -151,13 +161,13 @@ private def checkGrant (store : ReservedStore) (call : Call) (kind : Snapshot.Ki
 
 open Hydra.Agent in
 private def realize (job : Build) (sqlite ledger : System.FilePath)
-    (store : ReservedStore) (call : Call) : IO Unit := do
+    (store : ReservedStore) (call : Call) (boundaryPath : Option System.FilePath := none) : IO Unit := do
   let some dispatch ← store.dispatch call.key | throw (IO.userError "missing realization")
   let handle : ExecutionAuthority.Handle UInt64 UInt64 String := ⟨call.key, dispatch⟩
   let journal ← Recovery.openNamedSQLite sqlite ledger store.lineage
   let launches ← IO.mkRef 0
   let quiet ← IO.mkRef false
-  let boundary ← ExecutionBoundary.Boundary.openNew (ledger.withExtension "boundary")
+  let boundary ← ExecutionBoundary.Boundary.openNew (boundaryPath.getD (ledger.withExtension "boundary"))
   let direct := boundary.managed fun h => do
     launches.modify (· + 1)
     expect (h == handle && h.dispatch.descriptor == call.request.descriptor) "wrong realization"
@@ -190,12 +200,13 @@ private def realize (job : Build) (sqlite ledger : System.FilePath)
 
 open Hydra.Evaluator RemoteEvaluationWork in
 private def evaluate (sqlite dir : System.FilePath) (iets worker : String) (store : ResourceReservation.Store)
-    (call : Call) (whileHeld : IO Unit := pure ()) : IO Seal := do
+    (call : Call) (whileHeld : IO Unit := pure ())
+    (selectedProfile := profile) (sole := true) : IO Seal := do
   -- The selected worker is a logical endpoint with its own local journal.
   -- Iets runs here, outside both background services in the guest.
   let journal ← SQLiteJournal.openJournal sqlite (dir / s!"evaluation-{worker}.sqlite")
   let captured ← IO.Promise.new (α := Option Journal.Attempt)
-  let service ← Profiles.openService journal iets #[profile] fun attempt result => do
+  let service ← Profiles.openService journal iets #[selectedProfile] fun attempt result => do
     if let .ok (.sealed 1 (.ok ())) := result then captured.resolve (some attempt)
   let route : Legacy Profiles.Refusal := {
     authority := worker, claimant := operation .evaluation worker + 100
@@ -221,7 +232,8 @@ private def evaluate (sqlite dir : System.FilePath) (iets worker : String) (stor
   expect (evidence.call == call && evidence.descriptor.authority == worker &&
     evidence.descriptor.attempt == attempt && page.attempt == attempt &&
     page.source == evidence.descriptor.source && row.ordinal == 0) "wrong journal attribution"
-  expect ((← store.authority.held) == #[(call.key, evidence.assignment)]) "lost evaluation hold"
+  let held ← store.authority.held
+  expect (held.contains (call.key, evidence.assignment) && (!sole || held.size == 1)) "lost evaluation hold"
   whileHeld
   -- For this fixed expression, completion of the local capture supplies
   -- the fixture's join. It cannot attest to arbitrary producer descendants.
@@ -500,7 +512,116 @@ private def runTrial (job : Build) (sqlite : System.FilePath) (iets : String) (t
     discard <| evaluate sqlite dir iets "B" store blocked
     discard finish
 
+namespace Paired
+
+private def batch (sqlite bin dir : System.FilePath) (iets builder system : String)
+    (solver : Highs.Config) (pairs : Nat) (optimized : Bool) : IO Snapshot := do
+  IO.FS.createDirAll (dir / "home")
+  let registrations := dir / "registrations.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let evaluator ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let jobs ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let mut requests := #[]
+  for i in [:pairs] do
+    let path := dir / toString i
+    IO.FS.createDirAll path
+    let job ← localBuild path bin builder system (some (path / "build.json"))
+    let p := { profile with source := profile.source.replace "fixture" s!"fixture-{i}" }
+    let original : Inputs := ⟨p.binding iets, job⟩
+    let invocation := (i + 1).toUInt64
+    let .accepted eval ← evaluator.ensure "jobs".toUTF8 (toString i).toUTF8 ByteArray.empty
+      (← enrollment .evaluation original invocation) | throw (IO.userError "evaluation enrollment")
+    let evaluation : Key := ⟨eval.attempt.invocation, eval.attempt.number⟩
+    expect (evaluation == ⟨invocation, 0⟩) "unexpected invocation"
+    let .registered build ← jobs.ensure
+      ⟨⟨⟨55 + invocation, 0⟩, ["ci", "job"], "out"⟩, 0, ← enrollment .realization original⟩
+      | throw (IO.userError "realization enrollment")
+    for (key, kind) in [(evaluation, Snapshot.Kind.evaluation), (build, .realization)] do
+      requests := requests.push (key, kind, path, original, invocation, p)
+  let limits : Array ResourceReservation.Limit :=
+    #[⟨"A", pairs⟩, ⟨"B", pairs⟩, ⟨"shared", 2 * pairs⟩]
+  let config : DurableQueue.Config := {
+    sqlite := some sqlite, registrations, ledger, pool := "pool",
+    resourceLimits := some limits, evaluationScopes := #["jobs"],
+    remotePlanner := some { host := "localhost", port := 1 } }
+  let trace ← IO.mkRef #[]
+  -- Both policies use the same adapter seam. No network hop in either timing.
+  let planner : DurableQueue.Planner := fun snapshot => do
+    let start ← IO.monoNanosNow
+    let plan ← if optimized then do
+        let .ok (.candidate result .optimal) ← Highs.solve solver snapshot
+          | throw (IO.userError "expected optimal plan")
+        pure result.val
+      else IO.ofExcept (← DurableQueue.planLocal none snapshot)
+    let proposed ← IO.monoNanosNow
+    IO.ofExcept (snapshot.validate plan)
+    let checked ← IO.monoNanosNow
+    trace.modify (·.push (snapshot, plan, proposed - start, checked - proposed))
+    return .ok plan
+  let ready ← IO.monoNanosNow
+  let .stopped ← DurableQueue.run config true (some fun _ _ => pure fun _ => pure planner)
+    | throw (IO.userError "queue cancelled")
+  let #[(input, plan, plannerNs, replayNs)] ← trace.get | throw (IO.userError "expected one batch")
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "pool" limits
+  let authority := store.authority
+  let held ← authority.held
+  expect (input.requests.size == 2 * pairs && plan.selected.size == requests.size &&
+    held.size == requests.size && (← store.capacity).map (·.held) == #[pairs, pairs, 2 * pairs])
+    "expected full plan and exact charges"
+  -- Precheck all grants, then give each worker its selected subsequence.
+  let actions ← requests.mapM fun (key, kind, path, original, invocation, p) => do
+    let id := requestId key
+    expect (input.requests.contains ⟨id, kind,
+      #[⟨"A", "A", #[1, 0, 1]⟩, ⟨"B", "B", #[0, 1, 1]⟩]⟩ && held.contains (key, 0))
+      "wrong offers or missing assignment"
+    let some selected := plan.selected.find? (·.requestId == id) | throw (IO.userError "missing selection")
+    let w := selected.alternative.machine
+    let call ← expected key kind w original invocation
+    checkGrant authority call kind
+    let evaluation := kind == .evaluation
+    let execute := do
+      let before ← IO.monoNanosNow
+      if evaluation then
+        discard <| evaluate sqlite path iets w store call (selectedProfile := p) (sole := false)
+      else
+        realize original.build sqlite ledger authority call (some (path / "boundary"))
+      let settled ← IO.monoNanosNow
+      expect (!(← authority.held).contains (key, 0)) "settlement left a charge"
+      return Json.mkObj [
+        ("id", toJson id), ("worker", toJson w), ("operation", toJson call.operation),
+        ("evaluation", toJson evaluation), ("pair", toJson (invocation.toNat - 1)),
+        ("beforeNs", toJson before), ("settledNs", toJson settled)]
+    return (w, execute)
+  let tasks ← workers.mapM fun worker => IO.asTask (prio := .dedicated) do
+    (actions.filter (·.1 == worker)).mapM (·.2)
+  let results ← tasks.mapM fun task => do pure (← IO.wait task)
+  let observations := (← results.mapM IO.ofExcept).flatten
+  expect ((← authority.held).isEmpty && (← store.capacity).all (·.held == 0))
+    "unexpected final charges"
+  let result := Json.mkObj [("readyNs", toJson ready), ("plannerNs", toJson plannerNs),
+    ("validationReplayNs", toJson replayNs), ("actions", toJson observations)]
+  IO.FS.writeFile (dir / "trial.json") result.compress
+  return input
+
+private def run (sqlite bin root : System.FilePath) (iets builder system : String)
+    (solver : Highs.Config) : IO Unit := do
+  let dir := root / "current"
+  for n in [1, 2, 4] do
+    let trial := fun optimized => do
+      let input ← batch sqlite bin dir iets builder system solver n optimized
+      let policy := if optimized then "highs" else "first-fit"
+      IO.FS.rename dir (root / s!"{n}-{policy}")
+      pure input
+    let first ← trial (n == 2)
+    let second ← trial (n != 2)
+    expect (first == second) "initial windows differ"
+
+end Paired
+
 def main (args : List String) : IO Unit := do
+  if let ["--paired", sqlite, iets, bin, builder, system, root, solver, timeout] := args then
+    return ← Paired.run sqlite bin root iets builder system ⟨solver, timeout, 5000⟩
   let synthetic : Build := {
     launch := { profile := "build", derivationPath := "/nix/store/fixture.drv", outputName := "out" }
     execute := fun _ => pure () }

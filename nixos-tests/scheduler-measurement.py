@@ -4,12 +4,107 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import socket
 import sqlite3
 import subprocess
 import sys
 import time
+
+
+def physical(path, argv):
+    path = Path(path)
+    root = path.parent.parent
+    arrived = time.monotonic_ns()
+    with path.open("x") as log:
+        # Each worker runs one action at a time. The second distinct trace
+        # must belong to the other worker. Both traces remain for later jobs.
+        while sum(1 for name in ("eval.json", "build.json") for _ in root.glob(f"*/{name}")) < 2:
+            if time.monotonic_ns() - arrived > 5_000_000_000:
+                raise TimeoutError("missing second worker")
+            time.sleep(0.001)
+        before = time.monotonic_ns()
+        child = subprocess.Popen(argv)
+        started = time.monotonic_ns()
+        code = child.wait()
+        finished = time.monotonic_ns()
+        json.dump([arrived, before, started, finished, code], log)
+    return code
+
+
+def summarize(root):
+    # The same absolute paths are reused after moving each complete trial.
+    for n in (1, 2, 4):
+        original = None
+        for policy in (("highs", "first-fit") if n == 2 else ("first-fit", "highs")):
+            trial = root / f"{n}-{policy}"
+            data = json.loads((trial / "trial.json").read_text())
+            registry, ledger = trial / "registrations.sqlite", trial / "ledger.sqlite"
+            offers = rows(registry, "SELECT * FROM hydra_jobset_runs ORDER BY invocation")
+            builds = rows(registry, "SELECT * FROM hydra_realization_intents ORDER BY request_id")
+            assert len(offers) == len(builds) == n
+            grants = rows(ledger, """
+                SELECT g.request_id, g.operation FROM hydra_resource_reserved_grants g
+                JOIN hydra_grant_proposals p USING (request_id,generation,operation,claimant,descriptor)
+                JOIN hydra_resource_reserved_requests r USING (request_id,generation)
+                WHERE g.generation='0' AND g.assignment='0' AND p.receipt='0' AND g.slot_held=0
+                  AND r.state='succeeded' AND r.winning_operation=g.operation
+            """)
+            quiet = rows(ledger, """
+                SELECT request_id FROM hydra_resource_worker_launches
+                JOIN hydra_resource_worker_executions USING (request_id,generation,assignment)
+                WHERE generation='0' AND assignment='0' AND state='retired-claimed'
+                  AND quiet_evidence IS NOT NULL
+            """)
+            assert len(quiet) == n and len(data["actions"]) == len(grants) == 2 * n
+            ready = data["readyNs"]
+            previous = dict.fromkeys(("A", "B"), ready + data["plannerNs"] + data["validationReplayNs"])
+            first = {}
+            actions = sorted(data["actions"], key=lambda a: (a["pair"], not a["evaluation"]))
+            reports = []
+            for index, action in enumerate(actions):
+                pair, role = divmod(index, 2)
+                assert action["pair"] == pair and action["evaluation"] == (role == 0)
+                job = trial / str(pair)
+                if action["evaluation"]:
+                    key = str(offers[pair][0])
+                    path = job / "eval.json"
+                    journal = job / f'evaluation-{action["worker"]}.sqlite'
+                    [(invocation, number, ordinal, raw)] = rows(
+                        journal, "SELECT invocation,number,ordinal,report FROM hydra_eval_reports")
+                    assert (invocation, number, ordinal) == (key, "0", "0")
+                    report = json.loads(raw)
+                    assert report["name"] == f"fixture-{pair}" and report["attrPath"] == ["job"]
+                    assert report["drvPath"] and report["outputs"]["out"]
+                    reports.append({k: report[k] for k in ("name", "attrPath", "system", "drvPath", "outputs")})
+                else:
+                    # SQLite stores the offset from the first realization key.
+                    key = str((1 << 63) + builds[pair][0])
+                    assert (key,) in quiet
+                    path = job / "build.json"
+                    [output] = (job / "store").glob("*-measured-queue")
+                    assert output.read_bytes() == b"realized"
+                assert action["id"] == f"{key}/0"
+                operation = (10 if action["evaluation"] else 20) + {"A": 1, "B": 2}[action["worker"]]
+                assert action["operation"] == str(operation) and (key, str(operation)) in grants
+                arrived, before, started, waited, code = json.loads(path.read_text())
+                begin, settled = action.pop("beforeNs"), action.pop("settledNs")
+                worker = action["worker"]
+                assert code == 0 and previous[worker] <= begin <= arrived <= before <= started <= waited <= settled
+                previous[worker] = settled
+                first.setdefault(worker, (arrived, before, started, waited))
+                action["rendezvousNs"] = before - arrived
+                action["readyToLaunchNs"] = [before - ready, started - ready]
+                action["launchToWaitNs"] = [waited - started, waited - before]
+            a, b = first["A"], first["B"]
+            assert max(a[0], b[0]) <= min(a[1], b[1])
+            data["firstWaitOverlapNs"] = max(0, min(a[3], b[3]) - max(a[2], b[2]))
+            if original is None:
+                original = offers, builds, reports
+            assert original == (offers, builds, reports)
+            del data["readyNs"]
+            print("HYDRA_MIXED_PLACEMENT " + json.dumps(dict(data, policy=policy, pairs=n)), flush=True)
 
 
 def meter(argv):
@@ -194,6 +289,16 @@ def main(tools, root):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "--summarize":
+        if not __debug__:
+            raise RuntimeError("measurement requires Python assertions")
+        sys.exit(summarize(Path(sys.argv[2])))
+    if sys.argv[1] == "--evaluation":
+        # Each --expr source carries a unique pair number.
+        [pair] = re.findall(r'name = "fixture-([0-9]+)"', sys.argv[-1])
+        sys.exit(physical(Path(sys.argv[2]) / pair / "eval.json", sys.argv[3:]))
+    if sys.argv[1] == "--physical":
+        sys.exit(physical(sys.argv[2], sys.argv[3:]))
     if sys.argv[1] == "--meter":
         sys.exit(meter(sys.argv[2:]))
     main(json.loads(Path(sys.argv[1]).read_text()), Path(sys.argv[2]))

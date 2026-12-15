@@ -37,6 +37,12 @@ let
   producer = pkgs.writeShellScript "meter-iets" ''
     exec ${python} ${driver} --meter ${pkgs.lib.getExe iets} "$@"
   '';
+  pairedProducer = pkgs.writeShellScript "timed-iets" ''
+    exec ${python} ${driver} --evaluation "$HYDRA_IETS_TRACE" ${pkgs.lib.getExe iets} "$@"
+  '';
+  pairedBuilder = pkgs.writeShellScript "timed-builder" ''
+    exec ${python} ${driver} --physical "$1" ${pkgs.bash}/bin/bash -c 'printf realized > "$out"'
+  '';
   iterations = 40000;
   source = pkgs.writeText "scheduler-measurement.nix" ''
     let
@@ -97,6 +103,19 @@ in
     output = Path(os.environ["out"])
     output.mkdir(exist_ok=True)
     (output / "measurement.json").write_text(json.dumps(metrics, indent=2, sort_keys=True) + "\n")
+
+    mixed = "/var/lib/hydra-mixed"
+    paired = shlex.join([
+        "env", f"HOME={mixed}/current/home", f"XDG_CACHE_HOME={mixed}/current/cache",
+        f"HYDRA_IETS_TRACE={mixed}/current", "NIX_CONF_DIR=${localConfig}",
+        "NIX_USER_CONF_FILES=", "NIX_CONFIG=", "IETS_CACHE=false", "IETS_OFFLINE=1",
+        "${pkgs.lib.getExe leanPrograms.hydra-lean}", "-DwarningAsError=true", "--run",
+        "${../lean-tests/MeasuredQueue.lean}", "--paired", "${pkgs.sqlite.bin}/bin/sqlite3",
+        "${pairedProducer}", "${pkgs.nix}/bin", "${pairedBuilder}", "${system}", mixed,
+        "${pkgs.highs}/bin/highs", "${pkgs.coreutils}/bin/timeout",
+    ])
+    machine.succeed(paired, timeout=timedelta(seconds=240))
+    print(machine.succeed(f"${python} ${driver} --summarize {mixed}"), flush=True)
 
     # Capture identities independently of the Lean telemetry adapter.
     def witness(unit: str) -> list[str]:
