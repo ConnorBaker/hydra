@@ -1,0 +1,182 @@
+module
+
+public import HydraEvaluationLinux.ManagedIets
+import all HydraEvaluationLinux.ManagedIets
+import all HydraEvaluation.ManagedIets.Descriptor
+import HydraFoundation.EST
+import all Init.System.ST
+import all Init.System.IO
+
+namespace Hydra.Evaluator.ManagedIets
+
+open Lean Journal
+
+/-- Inputs to the private command check, before provider-specific argument
+assembly. The nonce names the command, not its detached capture service. -/
+public structure ExitClaim where
+  attempt : Attempt
+  source : ByteArray
+  provider : Provider
+  executable : System.FilePath
+  options : Array String
+  input : String
+  directory : System.FilePath
+  nonce : String
+
+namespace ExitClaim
+
+private def command (c : ExitClaim) : Command :=
+  ⟨c.attempt.invocation, c.attempt.number, c.source.data.map UInt8.toNat,
+    c.provider, c.executable, c.provider.argv c.options c.input, c.directory, c.nonce⟩
+
+/-- One read of the actual supervisor's command receipt. -/
+public def observe (c : ExitClaim) (reports : Nat) : IO UInt32 :=
+  c.command.observe reports
+
+/-- Both the decoded fields and the compact JSON must match. -/
+public def Recorded (c : ExitClaim) (reports : Nat) (code : UInt32) (wire : String) : Prop :=
+  let record : CommandExit := ⟨c.command, code.toNat, reports⟩
+  (Json.parse wire).bind fromJson? = .ok record ∧ (toJson record).compress = wire
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+private theorem eq_command {x y : Command} (same : (x == y) = true) : x = y := by
+  cases x; cases y
+  change (_ && _) = true at same
+  simp at same
+  obtain ⟨rfl, rfl, rfl, eq, rfl, rfl, rfl, rfl⟩ := same
+  rename_i provider _ _ _ _ rival
+  cases provider <;> cases rival <;> first | rfl | cases eq
+
+/-- Acceptance identifies an actual file read, its canonical encoding, the
+full command, local report count and untruncated command exit code. -/
+public theorem recorded {c : ExitClaim} {reports code} {s t : Token}
+    (ok : c.observe reports s = .ok code t) :
+    ∃ wire, IO.FS.readFile (c.directory / s!"{c.nonce}.exit.json") s = .ok wire t ∧
+      c.Recorded reports code wire := by
+  unfold observe Command.observe at ok
+  obtain ⟨wire, u, file, ok⟩ := EST.bind_ok.mp ok
+  cases parsed : (Json.parse wire).bind (fromJson? (α := CommandExit)) <;> rw [parsed] at ok
+  · cases ok
+  rename_i record
+  change ((if _ then _ else _) : IO UInt32) u = _ at ok
+  split at ok
+  · rename_i valid
+    cases ok
+    simp only [Bool.and_eq_true, decide_eq_true_eq, beq_iff_eq] at valid
+    obtain ⟨⟨⟨cmd, count⟩, bound⟩, canonical⟩ := valid
+    refine ⟨wire, file, ?_⟩
+    unfold Recorded
+    change (_ ∧ _)
+    rw [show record.exitCode.toUInt32.toNat = record.exitCode from UInt32.toNat_ofNat_of_lt bound,
+      ← count, ← eq_command cmd]
+    exact ⟨parsed, canonical⟩
+  · cases ok
+
+private theorem command_injective {c d : ExitClaim} (same : c.command = d.command) : c = d := by
+  rcases c with ⟨⟨i, j⟩, src, p, exe, opts, input, dir, nonce⟩
+  rcases d with ⟨⟨k, l⟩, other, q, exe', opts', input', dir', nonce'⟩
+  obtain ⟨rfl, rfl, bytes, rfl, rfl, argv, rfl, rfl⟩ := Command.mk.inj same
+  obtain ⟨rfl, rfl⟩ := Provider.argv_injective argv
+  have source : src = other := by
+    apply ByteArray.ext
+    simpa [Function.comp_def] using congrArg (Array.map UInt8.ofNat) bytes
+  cases source
+  rfl
+
+/-- Even when providers can produce the same argv, a single observed
+receipt fixes the provider, ordered options, source and command nonce. -/
+public theorem Recorded.unique {c d : ExitClaim} {n m code alt wire}
+    (left : c.Recorded n code wire) (right : d.Recorded m alt wire) :
+    c = d ∧ n = m ∧ code = alt := by
+  obtain ⟨cmd, result, count⟩ := CommandExit.mk.inj (Except.ok.inj (left.1.symm.trans right.1))
+  exact ⟨command_injective cmd, count, UInt32.toNat_inj.mp result⟩
+
+/-- Relate the handoff read at helper entry to the command named by this claim.
+The helper accepts decoded fields without checking canonical input text. -/
+public def Supplied (c : ExitClaim) (s : Token) : Prop :=
+  ∃ wire u, IO.FS.readFile c.command.handoff s = .ok wire u ∧
+    (Json.parse wire).bind fromJson? = .ok c.command
+
+/-- Compact exit receipt emitted by the helper. A later read requires a
+separate link to this write in the protected directory. -/
+public def payload (c : ExitClaim) (reports : Nat) (code : UInt32) : String :=
+  (toJson (⟨c.command, code.toNat, reports⟩ : CommandExit)).compress
+
+private def launch (c : ExitClaim) (env : Array (String × Option String)) : IO.Process.SpawnArgs :=
+  { stdin := .null, stdout := .piped, cmd := c.executable.toString,
+    args := c.provider.argv c.options c.input, env, inheritEnv := false }
+
+/-- Count the lines forwarded by the helper. A count does not authenticate
+the JSONL contents reaching the supervisor. -/
+public def forwarded (input : IO.FS.Handle) (output : IO.FS.Stream) : IO Nat :=
+  forIn Lean.Loop.mk 0 fun _ n => do
+    let line ← input.getLine
+    if line.isEmpty then return .done n
+    output.putStr line
+    output.flush
+    return .yield (n + 1)
+
+/-- After consuming the decoded command, the helper spawns the selected
+executable with its ordered arguments and waits for that same child. It
+writes the child's status and forwarded count to a new receipt. This trace
+does not assert that the manager joined the whole process group. -/
+public def Issued (c : ExitClaim) (reports : Nat) (code : UInt32) (s t : Token) : Prop :=
+  ∃ wire u env child x y z out v a b file d e,
+    IO.FS.readFile c.command.handoff s = .ok wire u ∧
+    (Json.parse wire).bind fromJson? = .ok c.command ∧
+    IO.FS.removeFile c.command.handoff u = .ok () x ∧
+    IO.Process.spawn (launch c env) x = .ok child y ∧
+    (liftM (Telemetry.markStarted c.directory c.nonce) : IO Unit) y = .ok () z ∧
+    (liftM IO.getStdout : IO IO.FS.Stream) z = .ok out v ∧
+    forwarded child.stdout out v = .ok reports a ∧
+    child.wait a = .ok code b ∧
+    IO.FS.Handle.mk c.command.receipt .writeNew b = .ok file d ∧
+    file.putStr (c.payload reports code) d = .ok () e ∧
+    file.flush e = .ok () t
+
+/-- The command file used by the helper. -/
+public def handoff (c : ExitClaim) : String := c.command.handoff.toString
+
+public theorem issued {c : ExitClaim} {s t : Token} (input : c.Supplied s)
+    (done : execute c.handoff s = .ok () t) :
+    ∃ reports code, c.Issued reports code s t := by
+  obtain ⟨wire, u, raw, parsed⟩ := input
+  unfold execute at done
+  erw [Hydra.EST.bind_of_ok _ raw] at done
+  erw [parsed] at done
+  obtain ⟨cmd, v, ok, checks⟩ := Hydra.EST.bind_ok.mp done
+  cases ok
+  split at checks
+  case isFalse => cases checks
+  obtain ⟨⟨⟩, w, removed, run⟩ := Hydra.EST.bind_ok.mp checks
+  obtain ⟨child, x, launched, aux⟩ := Hydra.EST.bind_ok.mp run
+  obtain ⟨⟨⟩, y, marked, aux⟩ := Hydra.EST.bind_ok.mp aux
+  obtain ⟨out, z, stdout, aux⟩ := Hydra.EST.bind_ok.mp aux
+  obtain ⟨n, a, pump, aux⟩ := Hydra.EST.bind_ok.mp aux
+  obtain ⟨code, b, waited, aux⟩ := Hydra.EST.bind_ok.mp aux
+  obtain ⟨receipt, d, opened, aux⟩ := Hydra.EST.bind_ok.mp aux
+  obtain ⟨⟨⟩, e, wrote, flushed⟩ := Hydra.EST.bind_ok.mp aux
+  exact ⟨n, code, wire, u, _, child, w, x, y, out, z, a, b, receipt, d, e,
+    raw, parsed, removed, launched, marked, stdout, pump, waited, opened, wrote, flushed⟩
+
+/-- Relate the successful helper and supervisor observations. The protected
+read must deliver this helper's receipt, and JSON decoding must preserve
+that particular record. Neither fact follows from equal path names. -/
+public theorem attributed {c d : ExitClaim} {s t u v : Token} {reports code}
+    (input : c.Supplied s)
+    (done : execute c.handoff s = .ok () t)
+    (delivery : ∀ n z, c.Issued n z s t →
+      IO.FS.readFile (d.directory / s!"{d.nonce}.exit.json") u = .ok (c.payload n z) v)
+    (codec : ∀ n z, c.Issued n z s t → c.Recorded n z (c.payload n z))
+    (seen : d.observe reports u = .ok code v) :
+    c = d ∧ c.Issued reports code s t := by
+  obtain ⟨n, z, run⟩ := issued input done
+  obtain ⟨wire, read, accepted⟩ := recorded seen
+  rw [delivery n z run] at read
+  cases read
+  obtain ⟨same, rfl, rfl⟩ := (codec n z run).unique accepted
+  exact ⟨same, run⟩
+
+end ExitClaim
+end Hydra.Evaluator.ManagedIets

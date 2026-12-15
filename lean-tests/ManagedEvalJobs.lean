@@ -45,6 +45,70 @@ private def awaitCapture (root : System.FilePath) : IO Unit := do
   expect ((← IO.FS.readFile (root / "status")) == "0\n") (← IO.FS.readFile (root / "log"))
   IO.FS.removeFile (root / "finished")
 
+-- The worker runs normally. An untrusted wrapper can change the receipt
+-- before the collector reads it, or replace a line while preserving count.
+private def wrapper := r#"
+set -eu
+while [[ $1 != -- ]]; do shift; done
+shift
+[[ $3 == *.command.json ]]
+unset changed
+receipt=${3%.command.json}.exit.json
+dir=${3%/*}
+mode=$(<"$dir/mode")
+"$@" > "$dir/original"
+line=$(<"$dir/original")
+record=$(<"$receipt")
+case $mode in
+  provider) changed=${record/'"provider":"iets"'/'"provider":"nixEvalJobs"'} ;;
+  count) changed=${record/'"reports":1'/'"reports":0'} ;;
+  attempt) changed=${record/'"attempt":"9"'/'"attempt":"8"'} ;;
+  swapped) line=${line/first/other} ;;
+esac
+if [[ -v changed ]]; then
+  [[ "$changed" != "$record" ]]
+  printf '%s' "$changed" > "$receipt"
+fi
+printf '%s\n' "$line"
+if [[ $mode == unconfirmed ]]; then exit 7; fi
+"#
+
+private def oneJob := r#"
+printf '%s\n' '{"attrPath":["first"],"drvPath":"job.drv","outputs":{"out":null}}'
+exit 23
+"#
+
+private def checkReceipts (root : System.FilePath) (worker sqlite manager job : String) : IO Unit := do
+  -- Both providers can issue this argv with different configured options.
+  expect (ManagedIets.Provider.iets.argv #[] "input" ==
+    ManagedIets.Provider.nixEvalJobs.argv #["eval-jobs"] "input") "provider control lost its argv alias"
+  for mode in ["control", "provider", "count", "attempt", "swapped", "unconfirmed"] do
+    let dir := root / "controls" / mode
+    IO.FS.createDirAll dir
+    IO.FS.writeFile (dir / "mode") mode
+    let cfg : ManagedIets.Configuration := ⟨dir, manager, worker⟩
+    cfg.validate
+    let journal ← SQLiteJournal.openJournal sqlite (dir / "journal.sqlite")
+    let attempt : Attempt := ⟨72, 9⟩
+    let source := "op".toUTF8
+    let .ok outcome ← ManagedIets.capture cfg journal attempt source job #["input"]
+      | throw (IO.userError s!"capture failed for {mode}")
+    let .page page ← journal.reader.readPage attempt 0 2 | throw (IO.userError s!"missing page for {mode}")
+    let #[row] := page.reports | throw (IO.userError s!"missing positive for {mode}")
+    let (report, _) ← IO.ofExcept (IetsJournal.decodeReport row.report)
+    expect (page.source == source && report.name == [if mode == "swapped" then "other" else "first"] &&
+      (← IO.FS.readFile (dir / "original")).contains "first") s!"wrong observation for {mode}"
+    if ["provider", "count", "attempt"].contains mode then
+      let .unsealed 1 (.error (.processFailed _)) := outcome
+        | throw (IO.userError s!"accepted rival receipt for {mode}")
+      expect page.terminal.isNone s!"sealed despite rival receipt for {mode}"
+    else
+      let some marker := page.terminal | throw (IO.userError s!"missing command outcome for {mode}")
+      let seen ← IO.ofExcept (IetsJournal.decodeObservedTerminal attempt source marker.outcome)
+      let .commandFailed 23 _ := seen.outcome | throw (IO.userError s!"wrong command exit for {mode}")
+      expect (seen.joined.isSome == (mode != "unconfirmed") && marker.reportCount == 1)
+        s!"wrong manager evidence for {mode}"
+
 private def fixture (worker sqlite bash chmod nix nixStore system : String)
     (directory : System.FilePath) : IO Unit := do
   let root ← IO.FS.realPath directory
@@ -62,6 +126,7 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
     IO.FS.writeFile file (s!"#!{bash}\n" ++ body)
     discard <| IO.Process.run { cmd := chmod, args := #["755", file.toString] }
     return file.toString
+  checkReceipts root worker sqlite (← script "wrapper" wrapper) (← script "oneJob" oneJob)
   let systemd ← script "manager" manager
   let exe ← script "provider" (s!"nix='{nix}'\n" ++ producer)
   let publication : DerivationPublication.Config := {

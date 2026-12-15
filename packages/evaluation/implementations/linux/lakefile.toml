@@ -13,6 +13,10 @@ name = "hydra-lib-evaluation-sqlite"
 path = "../sqlite"
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
 name = "hydra-lib-metering"
 path = "../../../metering/core"
 

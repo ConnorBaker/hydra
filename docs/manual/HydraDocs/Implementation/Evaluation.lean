@@ -85,6 +85,7 @@ import HydraEvaluation.JournalAuthority
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationLinux.ManagedIets
 import HydraEvaluationLinux.ManagedIets.Detached
+import HydraEvaluationLinux.ManagedIets.Observation
 import HydraEvaluation.NixEvalJobs
 import HydraEvaluationPostgres.Journal
 import HydraEvaluation.Prelaunch
@@ -858,6 +859,13 @@ Successful manager acknowledgement of cgroup drain adds independent execution ev
 Managed v2 delegates capture to an independent systemd service. gRPC submits attempt, profile and token. Capture rechecks provider and executable and owns SQLite begin. Only fresh committed begin authorizes production, even across competing submissions.
 
 The adapter checks for replay using the same database path and authority identity it passes to the transient owner. It checks identity and reads the source in one transaction. A miss permits a separate competing begin, and submission waits for its bounded acknowledgement. Loss leaves capture uncertain. Replacement can recover the attempt and stream while capture continues. Both services check and consume exact private requests via short paths in the protected authority directory, avoiding argument limits. Uncertain submission can strand files. Match helper versions throughout because private commands and receipts encode provider and full arguments. Quota binding fixes v2 evidence interpretation across replacement.
+:::
+
+:::theorem "managed-command-exit-receipt" (parent := "evaluation-admission-implementation") (uses := "managed-provider-arguments, managed-local-evaluator-join") (lean := "Hydra.Evaluator.ManagedIets.ExitClaim, Hydra.Evaluator.ManagedIets.ExitClaim.Supplied, Hydra.Evaluator.ManagedIets.ExitClaim.Issued, Hydra.Evaluator.ManagedIets.ExitClaim.issued, Hydra.Evaluator.ManagedIets.ExitClaim.observe, Hydra.Evaluator.ManagedIets.ExitClaim.Recorded, Hydra.Evaluator.ManagedIets.ExitClaim.recorded, Hydra.Evaluator.ManagedIets.ExitClaim.Recorded.unique, Hydra.Evaluator.ManagedIets.ExitClaim.attributed")
+* Given a handoff that decodes to the claimed command, successful helper execution consumes it, spawns the selected executable with the ordered arguments, forwards lines, waits for that child and writes a new exit receipt with its status and count.
+* A successful supervisor check identifies the exact compact receipt read. Assume the protected read delivers that helper's bytes and the JSON codec preserves that record. The two claims then agree on invocation, attempt, source bytes, provider, executable, options, input, directory and command nonce. The checked count and status agree with the helper.
+* In `ManagedEvalJobs`, a wrapper substitutes a rival provider with a plausible identical argument vector, a stale count or a different attempt. Each leaves a positive report and no seal. With the receipt intact, command exit 23 and wrapper exit 7 give logical failure without a join. A substituted report with unchanged count can still seal.
+* Trust the helper, stream integrity, nonce freshness and directory protection. Connecting this command to a reservation and establishing whole-unit drain, including all charged descendants, remain separate obligations.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "detached-managed-evaluator-capture, worker-replacement-settlement") (tags := "open-obligation")
