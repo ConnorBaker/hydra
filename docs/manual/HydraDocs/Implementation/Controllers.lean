@@ -1,6 +1,7 @@
 import HydraWorkerRpc.Grpc
 import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.NamedPublication
+import HydraWebLaws.Jobsets.NamedPublication.History
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraWorkerRpcLaws.NamedObservation.Replay
@@ -777,6 +778,14 @@ The historical GET collects worker rows and activities before trying these obser
 Protect the registration history, epoch, ledger lineage, launch scope and issuance records. The deployment must authenticate the receiver and interpret its answer against the saved order and first reference. Separate outputs can be observed at different times. No joint capture or future availability follows.
 
 The named queue gateway fixture exercises a historical HTTP read with a real registered selection and a gRPC peer supplying synthetic retention evidence. Changing the recorded epoch, placement, assignment, trigger or ordinal prevents the receiving call. Losing the peer leaves the worker result visible.
+:::
+
+:::theorem "scheduled-publication-history" (parent := "jobset-web-implementation") (uses := "scheduled-publication-observation, jobset-history-http-body") (lean := "Hydra.Web.Jobsets.NamedPublication.Witness, Hydra.Web.Jobsets.NamedPublication.published_get, Hydra.Web.Jobsets.NamedPublication.Witness.confirmed")
+Pair the installed historical GET callback with its scheduled gateway and receiving observer, with direct reserved publication disabled. A 200 response identifies the encoded detail, the first receipt on the requested page, the matching invocation and epoch, and one input state for the scheduler lookup. Each published build comes from the same index in the jobs returned with that evaluator grant. This index need not equal the evaluator report ordinal.
+
+The gateway observes terminal success, decodes that intent and reads the winning worker result in sequence. The optional observer uses the same receipt, grant, intent, worker query and result. Its response passes the page deadline check. With the bound observer, the selected registration key, cited report, assignment, displayed job, derivation and worker path agree with the request to the receiving reader and its returned root.
+
+No evaluator seal is required. Even a failed journal probe can leave the assigned jobs available. To identify a prior protected Start or replay, establish continuity of the complete registration JSON including scheduler enrollment, the charged grant and dispatch history, and the authority that served that attempt and source. Two registrations can have the same epoch, trigger, typed launch and producer operation but different grant operations. Separately establish the authentic worker observation, first delivery reference, receiving interpretation and physical delivery. The HTTP body alone cannot establish these facts.
 :::
 
 :::definition "named-sqlite-observation" (parent := "jobset-web-implementation") (uses := "scheduled-result-reader, scheduled-retained-observation") (lean := "Hydra.Agent.Recovery.DirectObservation.write, Hydra.Agent.Recovery.DirectObservation.read, Hydra.Agent.NamedObservation.readUsing")

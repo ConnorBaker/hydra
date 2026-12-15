@@ -1,0 +1,312 @@
+import Batteries.Tactic.OpenPrivate
+import HydraWeb.Jobsets.Remote
+import HydraWebLaws.Jobsets.NamedPublication
+import HydraWebLaws.Jobsets.ReadObservation
+import HydraWebLaws.Http.Historical
+import HydraRegistryLaws.RealizationInventory
+import HydraFoundation.EST
+
+namespace Hydra.Web.Jobsets.NamedPublication
+
+open Hydra.Controller Hydra.Completion Hydra.Jobset
+open scoped Hydra.Controller.RealizationInventory
+open RealizationHandoff (SelectedIntent)
+open RealizationInventory (mapped)
+open private RemoteService RemoteService.readRun RemoteService.readBuild RemoteService.scheduled
+  RemoteService.namedPublication RemoteService.stores RemoteService.remote RemoteService.durable
+  RemoteService.targets Stores.reservedPublication RunObservation RunObservation.reportConflict classifyEvaluation
+  from HydraWeb.Jobsets.Remote
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+variable {s t : World} {index : Nat}
+
+private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
+    {y : β} (done : xs.mapIdxM f s = ⟨ys, t⟩) (row : ys[index]? = some y) :
+    ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+  have loop (n j : Nat) (h : n + j = xs.size) (acc : Array β) (len : acc.size = j)
+      (u : World)
+      (out : Array.mapFinIdxM.map xs (fun i x _ => f i x) n j h acc u = ⟨ys, t⟩) :
+      acc[index]? = some y ∨ ∃ x a b, xs[index]? = some x ∧ f index x a = ⟨y, b⟩ := by
+    induction n generalizing j acc u with
+    | zero =>
+      rw [Array.mapFinIdxM.map.eq_1] at out
+      cases out
+      exact .inl row
+    | succ n ih =>
+      rw [Array.mapFinIdxM.map.eq_2] at out
+      have bound : j < xs.size := by omega
+      let step := f j xs[j] u
+      obtain first | later := ih (j + 1) (by omega) (acc.push step.val)
+        (by simp [len]) step.state out
+      · rw [Array.getElem?_push, len] at first
+        split at first
+        · rename_i eq
+          subst index
+          cases first
+          exact .inr ⟨_, u, step.state, Array.getElem?_eq_getElem bound, rfl⟩
+        · exact .inl first
+      · exact .inr later
+  exact (loop xs.size 0 rfl _ (show (Array.emptyWithCapacity xs.size : Array β).size = 0 from rfl)
+    s done).resolve_left (by simp)
+
+private theorem before {α β : Type} {xs : Array α} {ys : Array β} {f : α → IO β}
+    {y : β} (done : xs.mapM f s = .ok ys t) (row : ys[index]? = some y) :
+    ∃ x a b, xs[index]? = some x ∧ f x a = .ok y b := by
+  have rel := mapped done
+  obtain ⟨h, rfl⟩ := Array.getElem?_eq_some_iff.mp row
+  have lt : index < xs.size := by simpa using
+    (show index < xs.toList.length by rw [rel.length_eq]; simpa)
+  obtain ⟨a, b, action⟩ := rel.get (i := index) (by simpa) (by simpa)
+  exact ⟨_, a, b, Array.getElem?_eq_getElem lt, by simpa using action⟩
+
+private theorem base {α : Type} {x : BaseIO α} {y : α}
+    (h : (liftM x : IO α) s = .ok y t) : x s = ⟨y, t⟩ := by
+  change EST.Out.ok (x s).val (x s).state = _ at h
+  cases h
+  rfl
+
+private def Consulted (pending : Pending) (original build : Build) (pub : Publication) : Prop :=
+  original.publication = some pub ∨
+  ∃ read deadline a b now c,
+    pending.observe = some read ∧ read deadline a = ⟨some pub, b⟩ ∧
+    IO.monoMsNow b = ⟨now, c⟩ ∧ now < deadline ∧ build = display original (some pub)
+
+variable {build : Build} {pub : Publication}
+
+private theorem enriched {budget : Nat} {pending : Array Pending} {original builds : Array Build}
+    (h : (liftM (enrich budget pending original) : IO _) s = .ok builds t)
+    (shown : builds[index]? = some build) (published : build.publication = some pub)
+    : ∃ raw, original[index]? = some raw ∧
+      ∀ p, pending[index]? = some p → Consulted p raw build pub := by
+  have run := base h
+  unfold enrich at run
+  change (Array.mapIdxM _ original : BaseIO (Array Build)) (IO.monoMsNow s).state = ⟨builds, t⟩ at run
+  obtain ⟨raw, a, b, hx, call⟩ := mappedAt run shown
+  refine ⟨raw, hx, ?_⟩
+  intro p deferred
+  rw [deferred] at call
+  cases obs : p.observe with
+  | none =>
+    simp only [Option.bind_some, obs] at call
+    cases call
+    exact .inl published
+  | some read =>
+    simp only [Option.bind_some, obs] at call
+    have step {α β : Type} {x : BaseIO α} {f : α → BaseIO β} {u : World} :
+        (x >>= f) u = f (x u).val (x u).state := rfl
+    rw [step] at call
+    split at call
+    · cases call
+      exact .inl published
+    rw [step, step] at call
+    split at call
+    · cases call
+      exact .inl published
+    rename_i timely
+    cases call
+    cases answer : (read ((IO.monoMsNow s).val + budget) (IO.monoMsNow a).state).val with
+    | none =>
+      rw [answer] at published
+      exact .inl published
+    | some value =>
+      rw [answer] at published
+      cases published
+      exact .inr ⟨read, _, (IO.monoMsNow a).state, _, _, _, obs, by rw [← answer], rfl, Nat.lt_of_not_ge timely, rfl⟩
+
+variable {service : RemoteService} {gateway : NamedQueue.Gateway} {observer : Observer}
+  {run : DurableReceipt} {grant : NamedQueue.EvaluationGrant}
+
+/-- One worker result and timely observation at the same selected row. -/
+def Witness (gateway : NamedQueue.Gateway) (observer : Observer)
+    (run : DurableReceipt) (grant : NamedQueue.EvaluationGrant)
+    (row : SelectedIntent × Key) (build : Build) (pub : Publication) : Prop :=
+  ∃ q : NamedResult.Query, ∃ result : NamedResult.Result q, ∃ started evidence message a b c d deadline u v now w,
+    q.key = row.2 ∧ q.selection = ⟨row.1.origin.name, row.1.origin.selection⟩ ∧
+    gateway.progress q.key a = .ok (.terminal q.assignment .succeeded, message) b ∧
+    WorkEvidence.decode row.1 b = .ok evidence c ∧
+    q.derivationPath = evidence.derivationPath ∧ q.outputs = evidence.outputs ∧
+    gateway.results started q c = .ok (some result) d ∧
+    observer.read run grant row.1 q result deadline u = ⟨some pub, v⟩ ∧
+    IO.monoMsNow v = ⟨now, w⟩ ∧ now < deadline ∧
+    build.selection = q.selection ∧ build.derivationPath = q.derivationPath ∧
+    build.outputPath = some result.evidence.outputPath ∧ build.status = .succeeded
+
+private theorem unchanged {q : NamedResult.Query} (r : NamedResult.Result q)
+    (scope route ms) (u : World) :
+    ((r.withActivities scope route ms) u).val.evidence = r.evidence := by
+  unfold NamedResult.Result.withActivities
+  split
+  · rfl
+  have step {α β : Type} {x : BaseIO α} {f : α → BaseIO β} :
+      ((x >>= f) u).val = (f (x u).val (x u).state).val := rfl
+  rw [step]
+  split <;> rfl
+
+private theorem worker {observed : Option RunObservation} {started deadline : Nat}
+    {intent : SelectedIntent} {key : Key} {p : Pending} {raw : Build} {a b : World}
+    (queue : RemoteService.scheduled service = some gateway)
+    (installed : RemoteService.namedPublication service = some observer)
+    (read : RemoteService.readBuild service observed started intent key (some (run, grant)) s = .ok p t)
+    (done : (liftM (p.finish deadline) : IO Build) a = .ok raw b)
+    (seen : Consulted p raw build pub) :
+    Witness gateway observer run grant (intent, key) build pub := by
+  unfold RemoteService.readBuild at read
+  simp only [queue, installed] at read
+  obtain ⟨⟨entry, msg⟩, v, progress, read⟩ := Hydra.EST.bind_ok.mp read
+  obtain ⟨evidence, w, decoded, read⟩ := Hydra.EST.bind_ok.mp read
+  dsimp only at read
+  split at read
+  · obtain ⟨result, x, checked, read⟩ := Hydra.EST.bind_ok.mp read
+    cases result with
+    | none =>
+      cases read
+      cases done
+      rcases seen with h | ⟨_, _, _, _, _, _, h, _⟩ <;> cases h
+    | some r =>
+      dsimp only at read
+      rcases h : gateway.activityRoute r.handle.dispatch.claimant with _ | ⟨scope, route⟩
+      all_goals
+        rw [h] at read
+        cases read
+        cases done
+        rcases seen with impossible | ⟨read, time, u, v', now, z, obs, call, tick, timely, rfl⟩
+        · cases impossible
+        cases obs
+        refine ⟨_, r, started, evidence, msg, s, v, w, _, time, u, v', now, z, rfl, rfl, progress,
+          decoded, rfl, rfl, checked, call, tick, timely, rfl, rfl, ?_, rfl⟩
+      · rfl
+      · exact congrArg (fun e : Hydra.Agent.Control.Evidence => some e.outputPath)
+          (unchanged r scope route _ _)
+  all_goals
+    cases read
+    cases done
+    rcases seen with h | ⟨_, _, _, _, _, _, h, _⟩ <;> cases h
+
+private theorem origin {shown : DurableService.Displayed run}
+    (queue : RemoteService.scheduled service = some gateway)
+    (installed : RemoteService.namedPublication service = some observer)
+    (ordinary : Stores.reservedPublication (RemoteService.stores service) = none)
+    (read : RemoteService.readRun service run s = .ok shown t)
+    : ∃ u, ∀ (index : Nat) (build : Build) (pub : Publication), shown.val.builds[index]? = some build → build.publication = some pub →
+        ∃ grant selected entry v, gateway.evaluation run u = .ok (some (grant, selected)) v ∧
+          selected[index]? = some entry ∧ Witness gateway observer run grant entry build pub := by
+  unfold RemoteService.readRun at read
+  simp only [queue, installed, ordinary] at read
+  obtain ⟨observed, u, _, read⟩ := Hydra.EST.bind_ok.mp read
+  refine ⟨u, ?_⟩
+  intro index build pub row published
+  obtain ⟨found, v, inspected, h⟩ := Hydra.EST.bind_ok.mp read
+  rcases found with _ | ⟨grant, rows, result⟩
+  all_goals simp only [pure_bind] at h
+  all_goals
+    obtain ⟨started, a, clock, h⟩ := Hydra.EST.bind_ok.mp h
+    obtain ⟨pending, b, first, h⟩ := Hydra.EST.bind_ok.mp h
+  case' some =>
+    rcases answer : (classifyEvaluation result).2 with _ | ⟨terminal, session⟩
+    all_goals rw [answer] at h
+    case' some =>
+      cases conflict : observed.bind RunObservation.reportConflict
+      all_goals rw [conflict] at h
+  all_goals
+    split at h
+  case' some.some.none.isFalse => obtain ⟨_, _, _, h⟩ := Hydra.EST.bind_ok.mp h
+  all_goals
+    obtain ⟨_, _, _, h⟩ := Hydra.EST.bind_ok.mp h
+    obtain ⟨_, _, second, h⟩ := Hydra.EST.bind_ok.mp h
+    obtain ⟨_, _, third, h⟩ := Hydra.EST.bind_ok.mp h
+    cases h
+    obtain ⟨raw, original, receipt⟩ := enriched third row published
+    obtain ⟨p, _, _, deferred, finished⟩ := before second original
+    obtain ⟨⟨intent, key⟩, _, _, entry, checked⟩ := before first deferred
+    try simp at entry
+  all_goals
+    unfold RemoteEvaluator.inspect at inspected
+    obtain ⟨response, _, granted, inspected⟩ := Hydra.EST.bind_ok.mp inspected
+    rcases response with _ | ⟨g, items⟩
+    · cases inspected
+    obtain ⟨_, _, _, done⟩ := Hydra.EST.bind_ok.mp inspected
+    cases done
+    exact ⟨_, _, _, _, granted, entry, worker queue installed checked finished (receipt _ deferred)⟩
+
+open Std.Http (URI)
+open Hydra.Web.Http.Observation
+open private Std.Http.Body.Full.data from Std.Http.Data.Body.Full
+
+/-- One successful GET fixes the exact displayed bytes, historical receipt
+and input to the scheduler lookup. Each publication follows the worker and
+receiver at its own index. A failed evaluator probe need not hide the
+historical jobs, so no journal seal is inferred here. -/
+theorem published_get {front : Hydra.Jobset.Service}
+    {req : Std.Http.Request Std.Http.Body.Stream} {p n epoch segment : String} {id : Nat}
+    {path : URI.Path} {query : Option URI.Query} {ctx : Std.CancellationContext} {bytes : ByteArray}
+    (queue : RemoteService.scheduled service = some gateway)
+    (installed : RemoteService.namedPublication service = some observer)
+    (ordinary : Stores.reservedPublication (RemoteService.stores service) = none)
+    (route : front.run = (RemoteService.durable service).readHistory (RemoteService.targets service)
+      (RemoteService.readRun service))
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
+    (parsed : segment.toNat? = some id)
+    (ok : ∃ response u, handleRequest front req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body = bytes) :
+    ∃ detail t page a receipt shown u,
+      front.run p n epoch id s = .ok (some detail) t ∧
+      bytes = (if front.logsEnabled then (Lean.toJson detail).setObjVal! "logsEnabled" true
+        else Lean.toJson detail).compress.toUTF8 ∧
+      (RemoteService.durable service).inventoryPage (p, n) (id - 1).toUInt64 1 s = .ok page a ∧
+      page[0]? = some receipt ∧ receipt.attempt.invocation.toNat = id ∧
+      receipt.binding.producer.historyEpoch = some epoch ∧
+      RemoteService.readRun service receipt a = .ok shown t ∧
+      detail = ⟨p, n, epoch, receipt.binding.selections, shown.val, DurableService.restartParent receipt⟩ ∧
+      ∀ (index : Nat) (build : Build) (pub : Publication), detail.run.builds[index]? = some build → build.publication = some pub →
+        ∃ grant selected entry v, gateway.evaluation receipt u = .ok (some (grant, selected)) v ∧
+          selected[index]? = some entry ∧ Witness gateway observer receipt grant entry build pub := by
+  obtain ⟨_, _, answer, t, _, served, rendered⟩ :=
+    (historical_body_iff front ctx s target method parts parsed bytes).mp ok
+  have get := served
+  rw [route] at get
+  obtain ⟨_, _, _, _, _, _, _, page, head, invocation, epoch, read, detail⟩ := DurableService.history_iff.mp get
+  obtain ⟨u, atIndex⟩ := origin queue installed ordinary read
+  refine ⟨answer.val, t, _, _, _, _, u, served, rendered, page, head, invocation, epoch, read, detail, ?_⟩
+  rw [detail]
+  exact atIndex
+
+/-- At the scheduled binding the selected key, grant, dispatched worker and
+observed receiving root agree with this displayed job and output. A reader
+must still substantiate its reply from a protected delivery record. -/
+theorem Witness.confirmed {cap : Capability} {sqlite db : System.FilePath} {cfg : NamedQueue.Config}
+    {lineage : LedgerLineage} {scope : String} {entry : SelectedIntent × Key}
+    (seen : Witness gateway (bind cap sqlite db cfg lineage scope) run grant entry build pub) :
+    ∃ q : NamedResult.Query, ∃ r : NamedResult.Result q, ∃ started c d raw citation evidence
+      a b registered remaining u v, ∃ root : Hydra.Store.PublicationEvidence.Artifact,
+      gateway.results started q c = .ok (some r) d ∧
+      r.handle.key = entry.2 ∧ r.handle.dispatch.assignment = q.assignment ∧
+      build.selection = ⟨entry.1.origin.name, entry.1.origin.selection⟩ ∧
+      build.derivationPath = q.derivationPath ∧ build.outputPath = some root.path ∧
+      NamedDelivery.SQLite.Registration.read sqlite db cfg.ledger lineage.identity scope cfg.resourceLimits
+        run.scope.1 run.scope.2 run.triggerId run.attempt.invocation
+        build.selection.name build.selection.output a = .ok (citation, evidence, registered) b ∧
+      (registered == raw) = true ∧
+      NamedQueue.citedReport run grant.authority grant.operation grant.assignment
+        { entry.1 with evidence := (Lean.Json.mkObj [("headlessReport", evidence)]).compress.toUTF8 } =
+        .ok (build.derivationPath, q.outputs) ∧
+      citation.request = entry.2.request ∧ citation.generation = entry.2.generation ∧
+      0 < remaining ∧
+      cap.reader remaining {
+        selection := ⟨db.toString, run.scope.1, run.scope.2, run.triggerId,
+          toString run.attempt.invocation, build.selection.name, build.selection.output⟩
+        attempt := run.attempt.number, citation, evidence, winner := r.handle, receiver := cap.receiver
+        workerPath := some r.evidence.outputPath, registration := some raw } u = ⟨.observed root, v⟩ ∧
+      root.path = r.evidence.outputPath ∧ pub = ⟨cap.receiver, true, none⟩ := by
+  obtain ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, key, job, _, _, _, _, result,
+    observation, _, _, selection, drv, path, _⟩ := seen
+  obtain ⟨_, _, _, _, _, _, _, _, root, _, read, same, cited, request, generation, _, time,
+    answered, output, destination⟩ := read_confirmed observation
+  rw [selection, drv]
+  exact ⟨q, r, _, _, _, _, _, _, _, _, _, _, _, _, root, result, r.supported.1.trans key,
+    r.supported.2.1, job, rfl, path.trans (congrArg some output.symm), read, same, cited,
+    by rw [← key]; exact request, by rw [← key]; exact generation, time, answered, output, destination⟩
+
+end Hydra.Web.Jobsets.NamedPublication
