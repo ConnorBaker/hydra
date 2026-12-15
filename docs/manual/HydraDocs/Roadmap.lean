@@ -190,7 +190,7 @@ Configured jobset execution
 *Open obligation.* Link the configured jobset’s durable trigger to observed publication. An eligible positive must be able to reach realization during evaluation. Gateway replacement must recover outstanding work from retained authority and resume the same attributed attempt when the evaluator is available. After covered failures the web view must cite the exact decision and publication evidence.
 :::
 
-:::proof "web-jobset-publication" (uses := "native-http-historical-publication, native-caller-commit, native-trigger-retained-read, native-worker-advertised-commit, gateway-protected-history, remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict, displayed-publication-reads, reserved-publication-origin, joint-capture-projections, displayed-release-eligibility, guarded-outcome-refinement, open-run-selection-attribution, native-history-inventory, native-advertised-artifact, sql-realization-inventory-reflection")
+:::proof "web-jobset-publication" (uses := "native-opened-publication, native-http-historical-publication, native-caller-commit, native-trigger-retained-read, native-worker-advertised-commit, gateway-protected-history, remote-jobset-registration-recovery, gateway-retained-publication, scheduled-evaluator-selection, scheduled-journal-route, scheduled-journal-observation, scheduled-worker-result, durable-run-verdict, displayed-publication-reads, reserved-publication-origin, joint-capture-projections, displayed-release-eligibility, guarded-outcome-refinement, open-run-selection-attribution, native-history-inventory, native-advertised-artifact, sql-realization-inventory-reflection")
 *Proposed argument.* Recover the original offers and winning journal. Bind trigger, first citation, dispatch, decision and receipt to one request. Verify the citation and decision authority at commit. A first-page seal can cover unread rows.
 
 The {bpref "native-http-historical-publication"}[historical GET handler] connects the durable trigger handler’s response to a checked run in the same project and jobset. The run ID alone cannot identify the epoch. Match each browser request and delivered JSON body to these handlers and preserve the registration’s source and selection through evaluation. A successful historical read can still show pending work or unconfirmed retention.
@@ -206,6 +206,10 @@ Authenticate the winning dispatch for a {bpref "scheduled-worker-result"}[worker
 
 :::theorem "replicated-web-jobset-publication" (parent := "running-jobset") (uses := "web-jobset-publication, recoverable-dispatch-refinement, worker-execution-refinement, database-failover-refinement, evidenced-session-handoff") (tags := "open-obligation")
 *Open obligation.* Preserve observations across gateway contention, worker replacement and authority changes. Check shared capacity at grant, keep uncertain attempts charged and recover the committed prefix before the successor serves authoritative reads. Mutable names require a {bpref "mutable-publication-refinement"}[destination guard].
+:::
+
+:::proof "replicated-web-jobset-publication" (uses := "shared-gateway-recovery")
+The {bpref "shared-gateway-recovery"}[historical callback law] identifies the dispatch, decision and release used by the shared gateway. An independent history can report the same result for a coincident dispatch. The deployment must recover the original authority and establish quiescence and receiving-store evidence through the handoff.
 :::
 
 :::theorem "replicated-jobset-service" (parent := "running-jobset") (uses := "replicated-web-jobset-publication, scheduler-progress, partition-promotion-provider-refinement, replay-unacknowledged-delivery, trace-equivalence-allows-deadlock") (tags := "open-obligation")

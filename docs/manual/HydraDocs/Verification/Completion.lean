@@ -112,6 +112,8 @@ Each of the following three scenarios uses four guests.
 4. Replay both tokens before and after read-only rejoin. Each token returns its original ID. The latest run stays pending without a reported path. The worker remains stopped with one invocation. The standby retains both registrations and the original settlement.
 5. Delete the shared output, retain the valid derivation and restart without substitution or remote builds. The new charge survives output creation until descendant join. Replay returns both IDs and latest success. Both databases show two settlements and released holds. This worker ran twice.
 
+All five steps passed at `4eaaa5a6` on the four-guest fixture. The NixOS driver recorded 644.65 seconds through cleanup. Both requests reached the same output path through independently recorded occurrences.
+
 ## Lose the evaluator or active builder
 %%%
 tag := "check-split-evaluators"
