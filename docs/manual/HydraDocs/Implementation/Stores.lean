@@ -7,6 +7,7 @@ import HydraDelivery.ManagedPublication
 import HydraDeliveryLaws.ManagedPublication.Reclaim
 import HydraDelivery.NamedDelivery
 import HydraDelivery.NamedDelivery.Command
+import HydraDelivery.NamedDelivery.Direct
 import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
 import HydraDelivery.NamedDelivery.Grpc
@@ -396,6 +397,10 @@ Assembly requires the cited segments and output. Citation and winner agree on hi
 For floating `out`, the {bpref "named-delivery-controller"}[order check] can accept a `dev` descriptor. Assembly rejects it even if both offer and winner agree. The order preserves target and original report. Live evidence matches reference, root and all closure entries. Tags may differ.
 
 Readers must establish run provenance, successful dispatch and worker observation. Only the winner supplies the assignment. Protect inputs and issuance record.
+:::
+
+:::theorem "direct-named-delivery" (parent := "retained-publication-implementation") (uses := "build-ingress-local-representation, named-delivery-attribution, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Direct.Selection, Hydra.Controller.NamedDelivery.Direct.Matches, Hydra.Controller.NamedDelivery.Direct.issue, Hydra.Controller.NamedDelivery.Direct.issue_matches, Hydra.Controller.NamedDelivery.Direct.Entry, Hydra.Controller.NamedDelivery.Direct.observe")
+Direct issuance checks the saved registration identity, key, build and expected path against the frozen offers, winning assignment and original worker receipt. A caller can construct the expectation record, so its provenance requires separate evidence. Observation checks a retained first confirmation and the pinned authority and directory before checking current availability. The caller binds the call to that authenticated receiver. The combined RPC and a cold remote publication trial remain open.
 :::
 
 :::definition "named-delivery-issuance" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-registration, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Issuance.Selection, Hydra.Controller.NamedDelivery.Issuance.Request, Hydra.Controller.NamedDelivery.Issuance.Record, Hydra.Controller.NamedDelivery.Issuance.Stored, Hydra.Controller.NamedDelivery.Issuance.Readers, Hydra.Controller.NamedDelivery.Issuance.run")

@@ -1459,7 +1459,7 @@ Without selection the page bound forces a visit with room. Without a joint oppor
 In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, sqlite-held-first-page, sqlite-held-service, sqlite-held-pairs, sqlite-held-roster, named-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.

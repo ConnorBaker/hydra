@@ -1025,6 +1025,15 @@ When the dynamic native branch of `readUnreserved` returns publication details a
 A terminal read reflected in the attributed history identifies the same dispatch and artifact. The reader takes an intent and key. Changing only the segmented name can leave the path unchanged. The caller must establish the inventory association and connect the decoded evidence to the original report. Physical launch, rendering and retention after this observation remain separate obligations.
 :::
 
+:::theorem "native-receiving-display" (parent := "jobset-web-implementation") (uses := "native-retained-publication, native-advertised-artifact") (lean := "Hydra.Controller.NativePublication.read_observe_lineage, Hydra.Controller.NativePublication.changed_identity, Hydra.Web.Jobsets.NativeAttribution.observer_independent_of_client, Hydra.Web.Jobsets.NativeAttribution.receiving_display, Hydra.Web.Jobsets.NativeAttribution.changed_identity_hides_path")
+On the direct route with publication configured, changing the worker client preserves the historical observer when the opened stores, publication journal and destination, worker configuration and tools stay fixed. After decoding the selected work and recovering its terminal receipt, the gateway keeps the successful status and worker name for every outcome of the receiving check.
+
+* A live capture exposes the receipt’s path. Its sole root is the committed artifact.
+* An absent observation hides the path and reports unconfirmed retention. An error hides the path and reports verification failure. A local cache cannot restore the path.
+
+*Changed identity.* Keep the exact terminal receipt. Replace the journal with one naming another ledger in the same domain. Even an ordinary absence requires the ledger names to agree, so this check fails and the gateway hides the path. Matching ledger names alone cannot establish a shared history. This display requires a successful terminal store read. Showing the path also requires the journal and receiver checks to succeed.
+:::
+
 :::theorem "native-publication-acknowledgment" (parent := "jobset-web-implementation") (uses := "native-retained-publication, named-receipt-active-retry, publication-capture-calls, native-advertised-artifact") (lean := "Hydra.Controller.NativePublication.Destination.targets, Hydra.Controller.NativePublication.Journal.accepted, Hydra.Controller.NativePublication.Journal.names, Hydra.Controller.NativePublication.publish_exact, Hydra.Controller.NativePublication.read_publish_lineage")
 A successful native publish either reads a recorded reference and checks its binding, or captures the root in the configured receiving registry and submits that same reference to the publication journal. When publish immediately follows the successful terminal read, the journal’s domain and identity match the pinned lineage of the completion store.
 

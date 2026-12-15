@@ -200,7 +200,7 @@ Admission reports separate authority disposition from caller receipt settlement.
 :::definition "live-first-grant-admission" (parent := "queue-admission-implementation") (uses := "validated-placement-candidates, scoped-grant-admission-loop") (lean := "Hydra.Controller.LiveAdmission.evaluations, Hydra.Controller.LiveAdmission.realizations, Hydra.Controller.LiveAdmission.observeOffersUsing, Hydra.Controller.LiveAdmission.runUsing, Hydra.Controller.LiveAdmission.run")
 Each sweep recovers preparations and checks exact placements against durable evaluation and realization registrations. Each replan excludes deferred calls, rereads holds and assignments and validates a new batch. Held completions consume capacity. Inventory bounds the batch count. The caller authorizes eligibility. The authority checks named charges, capacity and expected assignment at reservation.
 
-In SQLite tests, a concurrent hold fills the pool between batches. After release, two denied evaluation offers leave room for a realization in the same sweep. {bpref "scheduler-progress"}[Progress under churn] remains open.
+In SQLite tests, a concurrent hold fills the pool between batches. After release, two denied evaluation offers leave room for a realization in the same sweep. A separate four-sweep fixture gives first fit and HiGHS the same evaluation and realization offers in fresh scheduler processes. A competing hold between planning and reservation causes the same capacity refusals. With either planner, reconciliation recovers the original journal entry and admits a fresh pair after release. {bpref "scheduler-progress"}[Progress under churn] remains open.
 :::
 
 ## Checking eligibility before placement
@@ -414,7 +414,7 @@ Watch finitely many live first assignments on one scan. Require successful pinne
 
 Give each claimant a route. For each perpetually pending dispatch require arbitrarily late winning windows with service through its revisit bound and a retained acceptable report. Under the serialized polling and terminal history premises, each decision has a read containing its exact original grant on the commit turn. From a common cut onward the abstract authority retains every decision.
 
-The provider must justify winning cursor updates, relate the SQLite receipts to that authority and explain how concurrent worker completions fit the serialized steps. Physical settlement remains separate.
+The provider must justify winning cursor updates, relate the SQLite receipts to that authority and explain how concurrent worker completions fit the serialized steps. This supplies provider evidence for the {bpref "scheduler-progress"}[generic progress obligation]. Physical settlement remains separate.
 :::
 
 :::theorem "sqlite-held-pairs" (parent := "queue-admission-implementation") (uses := "sqlite-held-service") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan.Matching, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.paired, Hydra.Completion.ResourceReservedSQLite.alternating_pair, Hydra.Completion.ResourceReservedSQLite.Scan.recurring_pairs")

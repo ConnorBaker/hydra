@@ -178,10 +178,14 @@ Both revisions reported the same 83,739 segmented names. Six derivations changed
   * Three
 :::
 
-An earlier Linux experiment ran both pins concurrently with unfiltered matrix arguments, `--workers 4 --max-memory-size 1280`, separate caches and a 960 second deadline. Relative speed requires controlled runs in both orders.
+An earlier Linux experiment ran both pins concurrently with unfiltered matrix arguments, `--workers 4 --max-memory-size 1280`, separate caches and a 960 second deadline. The later trial controls provider order.
 
 * Each provider returned 83,739 distinct segmented names per revision. Only three positions matched. All 79,331 jobs agreed by name on system, derivation and output mapping, including 36 jobs targeting other platforms. All 134,005 output entries had known paths spanning 119,411 distinct paths. Both found six derivation and seven output changes across revisions.
 * Both reported 4,408 nonfatal diagnostics per revision. All full messages differed. The first nonempty message after `error:` agreed after whitespace trimming. `nix-eval-jobs` attached 31 warnings to 24 reports. Iets stderr matched messages and multiplicities. Job attribution requires a stronger contract.
 * At `--workers 2 --max-memory-size 768`, Iets completed twice. Both `nix-eval-jobs` runs timed out at 480 seconds. The earlier stream included all four stock Nix controls yet lacked 49 names. The later lacked 272. Positive reports can support builds while missing names remain unknown.
+
+On 15 December 2026, a full trial at `70dde5a9` explicitly set `SHELL` to the pinned runtime Bash before the driver pinned it automatically. Both provider orders ran on each input pin with `--workers 4 --max-memory-size 1280`. Each of the eight runs returned 83,739 distinct segmented names, comprising 79,331 jobs with 134,005 known output entries and 4,408 nonfatal diagnostics. All 669,912 reports matched the corresponding `35b041ba` evaluator journal on system, job or diagnostic status, severity, derivation and named outputs by segmented name. All 4,408 diagnostic texts differed in every cross-provider pair. Each `nix-eval-jobs` stream attached 33 warnings.
+
+In all four ordered pairs Iets finished the traversal sooner and `nix-eval-jobs` reached the `hello` line’s final byte sooner. On the later pin with `nix-eval-jobs` first, its `hello` window was 33.226–33.237 seconds and it finished in 106.41 seconds. Iets reached the same job in 34.692–34.703 seconds and finished in 35.95 seconds. The bounds round outwards. Host load varied. The windows measure when the report became available in the raw output file. Physical build start was outside this trial.
 
 Agreement leaves discovery coverage uncertified. These runs exercised neither nonempty aggregate membership nor release realization. Paired scheduled tests cover paths first learned at build time.
