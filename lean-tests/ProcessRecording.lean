@@ -311,6 +311,75 @@ private def checkShared (solver : Highs.Config) (sqlite ledger : System.FilePath
   check ((← store.capacity) == #[⟨"A", 1, 0⟩, ⟨"B", 1, 1⟩, ⟨"shared", 1, 1⟩]) "wrong retry charges"
   IO.println "HiGHS chose B, shared-only grant blocked submission, refreshed candidate empty, retry granted"
 
+-- Replay the exact-fit projection with a controlled second request using
+-- A's profile. Only the first three dimensions are hard reservations.
+open Hydra.Scheduler in
+private def checkFrontier (solver : Highs.Config) (sqlite ledger : System.FilePath)
+    (phase : Snapshot) (key : Key) : IO Unit := do
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "pair" #[⟨"shared", 2⟩, ⟨"A", 1⟩, ⟨"B", 1⟩]
+  let authority := store.authority
+  let #[request] := phase.requests | throw (IO.userError "expected one measured request")
+  let #[left, right] := request.alternatives | throw (IO.userError "expected both workers")
+  let a := { left with charges := #[1, 0] ++ left.charges }
+  let b := { right with charges := #[0, 1] ++ right.charges }
+  let pinned := { request with id := "2/0", alternatives := #[a] }
+  let x : Snapshot.Selection := ⟨request.id, request.kind, a⟩
+  let y : Snapshot.Selection := ⟨request.id, request.kind, b⟩
+  let z : Snapshot.Selection := ⟨pinned.id, pinned.kind, a⟩
+  let singles := #[#[x], #[y], #[z]]
+  let choices := #[#[]] ++ singles ++ #[#[x,z], #[y,z]]
+  let inspect (held : Nat) : IO (Snapshot × Snapshot.Plan) := do
+    let rows ← store.capacity
+    check (rows == #[⟨"A", 1, 0⟩, ⟨"B", 1, 0⟩, ⟨"shared", 2, held⟩]) "unexpected quota baseline"
+    let hard := rows.map fun r => (⟨r.name, r.limit, r.held⟩ : Snapshot.Resource)
+    let snapshot : Snapshot := ⟨s!"pair/{held}", hard ++ phase.resources.extract 1 phase.resources.size,
+      #[{ request with alternatives := #[a,b] }, pinned]⟩
+    -- One original offer or deferral per request, in request order.
+    let feasible := choices.filter fun xs => (snapshot.validate ⟨snapshot.id, xs⟩).isOk
+    let best := if held == 0 then #[#[y,z]] else singles
+    check (feasible == #[#[]] ++ singles ++ (if held == 0 then #[#[y,z]] else #[]))
+      "unexpected feasible combinations"
+    let first ← IO.ofExcept snapshot.plan
+    check (first.selected == #[x] && (snapshot.validate first).isOk) "unexpected first fit in A-first order"
+    let .ok (.candidate result _) ← Highs.solve solver snapshot
+      | throw (IO.userError "missing HiGHS pair candidate")
+    check ((snapshot.validate result.val).isOk && best.contains result.val.selected)
+      "unexpected HiGHS selection on the measured pair"
+    IO.println s!"{snapshot.id}: {feasible.size} feasible, first fit 1, HiGHS {result.val.selected.size}"
+    return (snapshot, result.val)
+  let settle (k : Key) (claimant : UInt64) := do
+    let .committed ← authority.resolve k claimant 0 .succeeded | throw (IO.userError "failed resolution")
+    check (← authority.release k 0) "failed release"
+  let rival : Key := ⟨100, 0⟩
+  authority.reserve rival
+  let other ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"rival", #[⟨"shared", 1⟩]⟩)
+  let .grant (.recorded (.granted 0)) ← authority.grant rival 90 ⟨90, none, other⟩
+    | throw (IO.userError "missing rival hold")
+  discard <| inspect 1
+  settle rival 90
+  let (free, pair) ← inspect 0
+  for selection in pair.selected do
+    let flexible := selection.requestId == request.id
+    let k : Key := if flexible then key else ⟨2, 0⟩
+    let op : UInt64 := if flexible then 2 else 1
+    let claimant : UInt64 := if flexible then 42 else 41
+    let demand := (free.resources.zip selection.alternative.charges).extract 0 3
+      |>.filterMap fun (r, n) => if n > 0 then some (⟨r.name, n⟩ : ResourceReservation.Charge) else none
+    check (demand == #[⟨if flexible then "B" else "A", 1⟩, ⟨"shared", 1⟩]) "wrong hard projection"
+    let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨expression, demand⟩)
+    authority.reserve k
+    for _ in [:2] do
+      let .grant (.recorded (.granted 0)) ← authority.grant k op ⟨claimant, none, descriptor⟩
+        | throw (IO.userError "missing grant or replay")
+    let some grant ← authority.dispatch k | throw (IO.userError "missing pair dispatch")
+    check (grant.operation == op && grant.claimant == claimant && grant.assignment == 0 &&
+      grant.descriptor == descriptor) "pair dispatch changed after replay"
+  check ((← store.capacity) == #[⟨"A", 1, 1⟩, ⟨"B", 1, 1⟩, ⟨"shared", 2, 2⟩]) "wrong pair charges"
+  settle key 42
+  check ((← store.capacity) == #[⟨"A", 1, 1⟩, ⟨"B", 1, 0⟩, ⟨"shared", 2, 1⟩]) "wrong surviving charge"
+  settle ⟨2, 0⟩ 41
+  check ((← store.capacity) == #[⟨"A", 1, 0⟩, ⟨"B", 1, 0⟩, ⟨"shared", 2, 0⟩]) "unreleased pair charge"
+
 -- Reuse the two historical files with a fresh authority per control.
 private def trial (solver : Hydra.Scheduler.Highs.Config) (sqlite : System.FilePath) (a b : Recording) (files : Array System.FilePath)
     (busyA busyB : Nat) (left right : Load) (missing : Bool) (expected : UInt64) (effect : String)
@@ -374,6 +443,9 @@ private def trial (solver : Hydra.Scheduler.Highs.Config) (sqlite : System.FileP
   if mode == .oneOver then
     let #[_, phase] ← seen.get | throw (IO.userError "missing comparison")
     checkShared solver sqlite (dir / "replay.sqlite") phase key
+  if mode == .exact then
+    let #[_, phase] ← seen.get | throw (IO.userError "missing exact comparison")
+    checkFrontier solver sqlite (dir / "pair.sqlite") phase key
   let first ← IO.FS.withFile report .read fun input => input.getLine
   let plan ← IO.ofExcept (Json.parse first)
   check ((← IO.ofExcept (plan.getObjValAs? String "phaseAdvice")) == effect)

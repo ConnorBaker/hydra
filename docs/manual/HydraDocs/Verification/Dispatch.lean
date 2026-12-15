@@ -343,6 +343,13 @@ Two more trials inject the reference planner through the remote planner interfac
 
 Replay the over-budget CPU projection against a separate SQLite ledger with one slot per worker and one shared slot. First fit and HiGHS select B. Before submission, another grant consumes only the shared slot. The authority refuses B without recording a receipt or charging either worker. Recheck the same selection under the refreshed snapshot identifier. It now fails validation, and both planners return a checked empty plan. After the competing charge settles, the same proposal obtains B and the shared slot.
 
+In a second replay, both workers fit the exact CPU projection. Add a controlled request pinned to A using A’s recorded profile. Give each worker one slot and the pair two shared slots. Check all six combinations of original offers and deferrals in request order against the snapshot validator.
+
+* When a rival holds one shared slot, the empty plan and all three single selections fit. HiGHS returns one selection. Any of the three suffices.
+* After the rival releases its charge, one more combination fits. HiGHS places the flexible request on B and the pinned request on A. First fit takes A for the flexible request in the given order in both trials.
+
+Submit the pair’s worker and shared charges to SQLite. Replaying each grant preserves assignment zero. Releasing B leaves only A and one shared charge. Releasing A restores the baseline. This checks reservations for the constructed pair. The fixture does not execute that pair or measure its throughput.
+
 Rates need not persist through planning. Relative speed and safe physical capacity remain unknown.
 
 `HeldLoad.lean` supplies two simulated meters on separate clocks. {bpref "held-load-projection"}[Existing load] of 334 milli-threads plus 667 exceeds 1,000. The reference planner switches to the free worker unless observation is missing, prediction ends a microsecond early or the hard slot is occupied.
