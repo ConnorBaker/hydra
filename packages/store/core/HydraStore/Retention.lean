@@ -400,6 +400,27 @@ public def Registry.observe (registry : Registry) (handle : Handle) (observation
     unless ← rootsRegistered registry binding do return .pending
     return .retained (← receipt handle binding (← capture registry binding observation))
 
+-- Called inside the same registry lock as the receiving capture.
+private def selectedBindings (registry : Registry) (handles : Array Handle) :
+    IO (Option (Array Artifact × Array (Option String) × Table)) := do
+  let mut roots := #[]
+  let mut attachments := #[]
+  let mut expected : Table := {}
+  for handle in handles do
+    registry.checkHandle handle
+    let some binding ← readForHandle registry handle | return none
+    if ← released registry handle.key then return none
+    let #[root] ← binding.roots | return none
+    let table := binding.table
+    unless checkClosure table #[root] && (← rootsRegistered registry binding) do return none
+    for (address, metadata) in table do
+      match expected[address]? with
+      | some previous => unless previous.normalized == metadata.normalized do return none
+      | none => expected := expected.insert address metadata
+    roots := roots.push root
+    attachments := attachments.push binding.attachment?
+  return some (roots, attachments, expected)
+
 /-- Check the single-output bindings in request order under one registry
 lock. Equal roots can belong to different handles. Each closure must be
 complete on its own and agree on shared dependencies. A successful result
@@ -410,22 +431,7 @@ public def Registry.observeSelectedWithAttachments (registry : Registry) (handle
     (observation : String) : IO (Option (PublicationEvidence.Receipt × Array (Option String))) := do
   if handles.isEmpty then return none
   registry.withLock do
-    let mut roots := #[]
-    let mut attachments := #[]
-    let mut expected : Table := {}
-    for handle in handles do
-      registry.checkHandle handle
-      let some binding ← readForHandle registry handle | return none
-      if ← released registry handle.key then return none
-      let #[root] ← binding.roots | return none
-      let table := binding.table
-      unless checkClosure table #[root] && (← rootsRegistered registry binding) do return none
-      for (address, metadata) in table do
-        match expected[address]? with
-        | some previous => unless previous.normalized == metadata.normalized do return none
-        | none => expected := expected.insert address metadata
-      roots := roots.push root
-      attachments := attachments.push binding.attachment?
+    let some (roots, attachments, expected) ← selectedBindings registry handles | return none
     let scope : Scope := ⟨registry.destination, observation, registry.storeDir⟩
     return some (← PublicationEvidence.capture registry.nix registry.client scope roots (some expected), attachments)
 

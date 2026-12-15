@@ -598,8 +598,10 @@ One-time publication pairs one allowed realization of all selected names, includ
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
-:::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment")
+:::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment, retained-selection-transfer")
 The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The link to the authorized grant and the coherence of an observation across calls require further evidence.
+
+A {bpref "retained-selection-transfer"}[checked joint registry read] identifies the recursive queries and verification input for the selected roots. Transfer requires a coherent origin and the final registrations and verified objects to describe one accepted receiving view.
 
 On the capture path, the native publication journal accepts the exact reference from the observation. Durable recording requires its own adapter evidence. Historical replay checks the recorded binding. A receiver can release the root between capture and reply, so availability at a later use needs its own evidence.
 :::

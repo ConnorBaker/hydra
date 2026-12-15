@@ -59,9 +59,11 @@ private def rejects (act : IO α) (report : String) : IO Unit := do
   catch _ => pure true
   require rejected report
 
+private def rootExpression :=
+  "let a = builtins.toFile \"a\" \"a\"; b = builtins.toFile \"b\" \"b\"; in builtins.toFile \"root\" \"${a} ${b}\""
+
 private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO Unit := do
-  let path ← artifact nix directory
-    "let a = builtins.toFile \"a\" \"a\"; b = builtins.toFile \"b\" \"b\"; in builtins.toFile \"root\" \"${a} ${b}\""
+  let path ← artifact nix directory rootExpression
   -- Prepare a historical binding with a different enumeration of the same references.
   let original ← evidence nix directory path "prepare" (reverseReferences := true)
   require (original.table.size == 3) "the test requires two direct dependencies"
@@ -75,10 +77,38 @@ private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO U
   IO.FS.writeBinFile (directory / "reference") reference
   IO.FS.writeFile (directory / "root") path
 
+-- A second retained output depends on the first. Its recursive query sees
+-- the first root as a dependency, including both of its outgoing edges.
+private def joint (nix : System.FilePath) (directory : System.FilePath)
+    (registry : Registry) (authority : ReleaseAuthority) (first : Retained) : IO Unit := do
+  let path ← artifact nix directory
+    ("let root = (" ++ rootExpression ++ "); in builtins.toFile \"dev\" (toString root)")
+  let second ← evidence nix directory path "second"
+  let #[dependency] := first.observation.roots | throw (IO.userError "expected one retained root")
+  let some row := second.table[dependency.path]? | throw (IO.userError "missing shared dependency")
+  require (row.references.size == 2 && second.table.size == 4) "expected the nested reference graph"
+  let changed := second.table.insert dependency.path { row with references := row.references.pop }
+  require (checkClosure changed second.roots) "the shortened graph should still be internally closed"
+  let mismatch ← try
+    let _ ← capture nix registry.client second.scope second.roots (some changed)
+    pure false
+  catch e => pure (e.toString == "Nix publication metadata differs from the expected exact closure")
+  require mismatch "the first recursive query did not reject a changed dependency edge"
+  let other ← registry.ensure "second" second (some "dev")
+  let handles := #[first.handle, other.handle]
+  let some (receipt, attachments) ← registry.observeSelectedWithAttachments handles "joint" |
+    throw (IO.userError "expected a joint capture from two live bindings")
+  require (receipt.roots == first.observation.roots ++ second.roots &&
+    attachments == #[none, some "dev"] && sameObservation receipt.table second.table &&
+    receipt.table[dependency.path]? == first.original[dependency.path]? &&
+    !sameMetadata receipt.table second.table) "joint capture lost selection order or historical rows"
+  require (← authority.release other.handle) "could not release the second binding"
+  require (← registry.observeSelected handles "retired").isNone "a retired selection still passed"
+
 private def recover (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
-  let (registry, _) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+  let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
     (scope "recover").destination (scope "recover").storeDir
   let .retained got ← registry.resumeReference reference "recover" |
     throw (IO.userError "expected to resume an exact durable preparation in a fresh process")
@@ -91,6 +121,7 @@ private def recover (nix nixStore : System.FilePath) (directory : System.FilePat
   require (sameMetadata got.original again.observation.table) "retry rewrote the original representation"
   rejects (registry.ensure operation original (some "changed")) "retry changed the attachment"
   require (again.handle.reference == reference) "retry changed the durable reference"
+  joint nix directory registry authority got
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
   rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))
     "a retry rebound the operation to a different closure"

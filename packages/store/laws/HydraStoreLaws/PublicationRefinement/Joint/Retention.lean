@@ -1,0 +1,148 @@
+module
+
+public import HydraStoreLaws.PublicationRefinement.Joint
+public import HydraStore.Retention
+import all HydraStoreLaws.NamedReceipt.Recovery
+import all HydraStore.Retention
+import all HydraStore.PublicationEvidence
+import all Init.System.IO
+import all Init.System.ST
+import HydraFoundation.EST
+
+/-!
+# Reading retained outputs at a receiving store
+
+The registry reads all selected bindings under its lock and asks one Nix
+client to verify the merged closure. The final metadata read must describe
+one receiving view. Acceptance of the verified paths in that view requires
+the caller's trust policy and a guarantee against intervening replacement.
+-/
+
+namespace Hydra.Store.PublicationRefinement.Joint
+
+open PublicationEvidence JobPublication
+open Hydra.Protocol.JointObservation
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+variable {registry : Retention.Registry} {handles : Array Retention.Handle}
+  {tag : String} {s t : World} {receiving : Receipt} {attachments : Array (Option String)}
+
+/-- Recover the one receiving capture used by the registry, including the
+actual scope and the expected merged metadata. -/
+public theorem selected_capture
+    (observed : registry.observeSelectedWithAttachments handles tag s =
+      .ok (some (receiving, attachments)) t) :
+    handles.isEmpty = false ∧
+      ∃ expected a b, capture registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ receiving.roots (some expected) a =
+          .ok receiving b := by
+  unfold Retention.Registry.observeSelectedWithAttachments at observed
+  split at observed
+  · cases observed
+  rename_i nonempty
+  obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv observed
+  obtain ⟨bounds, _, _, rest⟩ := EST.bind_ok.mp ran
+  rcases bounds with _ | ⟨roots, extra, expected⟩
+  · cases rest
+  obtain ⟨receipt, _, ok, out⟩ := EST.bind_ok.mp rest
+  cases out
+  obtain ⟨_, _, same⟩ := capture_result ok
+  exact ⟨by simpa using nonempty, expected, _, _, by rw [same]; exact ok⟩
+
+/-- A row of the retained table has a live counterpart with the same exact
+artifact and reference set. Order and repeated references may differ. -/
+public theorem live_row {table live : Table} (same : sameObservation table live = true)
+    {path : String} {row : Metadata} (found : table[path]? = some row) :
+    ∃ current, live[path]? = some current ∧ current.artifact path = row.artifact path ∧
+      ∀ address, address ∈ current.references ↔ address ∈ row.references := by
+  have matched := (sameObservation_iff ..).mp same path
+  rw [found, Option.map_some] at matched
+  obtain ⟨current, present, equal⟩ := Option.map_eq_some_iff.mp matched.symm
+  obtain ⟨hash, size, refs⟩ := (Metadata.normalized_eq_iff ..).mp equal
+  exact ⟨current, present, by simp [Metadata.artifact, hash, size], refs⟩
+
+/-- If the first recursive read differs from the retained binding on even
+one edge, this capture cannot succeed. The changed row need not be a root. -/
+public theorem changed_reference {nix : System.FilePath} {client : Nix.Client}
+    {scope : Scope} {roots : Array Artifact} {expected before : Table}
+    {path address : String} {old current : Metadata}
+    (read : PublicationEvidence.Query nix client scope roots before s t)
+    (saved : expected[path]? = some old) (now : before[path]? = some current)
+    (changed : ¬ (address ∈ current.references ↔ address ∈ old.references)) :
+    ¬ ∃ receipt finish, capture nix client scope roots (some expected) s = .ok receipt finish := by
+  rintro ⟨receipt, finish, ok⟩
+  obtain ⟨_, _, _, retained, _, _, _, _, _, first, same, _⟩ := capture_calls ok
+  obtain ⟨_, ⟨_, process, _, rfl⟩, parsed⟩ := read
+  obtain ⟨_, ⟨_, actual, _, rfl⟩, decoded⟩ := first
+  rw [process] at actual
+  cases actual
+  rw [parsed] at decoded
+  cases decoded
+  have exactRows : sameMetadata receipt.table expected = true :=
+    decide_eq_true (retained _ (by simp))
+  obtain ⟨row, found, _, refs⟩ := live_row same now
+  have equal := Option.some.inj (found.symm.trans ((sameMetadata_lookup exactRows).trans saved))
+  exact changed (equal ▸ (refs address).symm)
+
+/-- Interpret the final live query and the paths sent to verification in
+the same view. The first assumption supplies complete address resolution
+and direct references. The second supplies acceptance of the resolved
+objects under the caller's content and trust policy at that observation. -/
+public theorem verified_rows {table live : Table} {receiver : DestinationObservation Artifact String}
+    (same : sameObservation table live = true)
+    (registration : ∀ path row, live[path]? = some row →
+      receiver.resolve path = some (row.artifact path) ∧
+        receiver.references (row.artifact path) = {a | a ∈ row.references})
+    (trusted : ∀ path ∈ table.toList.map Prod.fst, ∀ artifact,
+      receiver.resolve path = some artifact → artifact ∈ receiver.accepted) :
+    Coherent table receiver.references receiver.resolve receiver.accepted := by
+  intro path row found
+  obtain ⟨current, present, identity, refs⟩ := live_row same found
+  obtain ⟨resolved, direct⟩ := registration path current present
+  rw [identity] at resolved direct
+  have sent : path ∈ table.toList.map Prod.fst :=
+    List.mem_map.mpr ⟨(path, row), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩
+  exact ⟨resolved, trusted path sent _ resolved, direct.trans (Set.ext refs)⟩
+
+/-- The registry's positive joint read followed by a checked selection
+identifies the receiver, the exact verification input and both recursive
+queries. A coherent origin, faithful final registrations and acceptance
+of those verified paths in one view suffice for the whole transfer. -/
+public theorem selected_transfer
+    {request : Capabilities.Request String String} {transcript : Realization.ChainObservation}
+    {origin : Receipt} {q : Query request transcript origin}
+    (observed : registry.observeSelectedWithAttachments handles tag s =
+      .ok (some (receiving, attachments)) t)
+    (delivery : Delivered check q receiving) :
+    registry.destination = q.scope.destination ∧ tag = q.scope.observation ∧
+    registry.storeDir = q.scope.storeDir ∧ registry.client.store = q.selector ∧
+    {a | a ∈ receiving.roots} = Set.range q.selected.result.output ∧
+    ∃ a u v b stdout before after,
+      PublicationEvidence.Query registry.nix registry.client q.scope receiving.roots before a u ∧
+      sameObservation before receiving.table = true ∧
+      Command registry.nix registry.client #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (receiving.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      PublicationEvidence.Query registry.nix registry.client q.scope receiving.roots after v b ∧
+      sameObservation receiving.table after = true ∧
+      ∀ worker receiver : DestinationObservation Artifact String,
+        Coherent origin.table worker.references worker.resolve worker.accepted →
+        (∀ path row, after[path]? = some row →
+          receiver.resolve path = some (row.artifact path) ∧
+            receiver.references (row.artifact path) = {p | p ∈ row.references}) →
+        (∀ path ∈ receiving.table.toList.map Prod.fst, ∀ artifact,
+          receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
+        Transfer worker receiver (Set.range q.selected.result.output) := by
+  obtain ⟨_, _, _, _, ok⟩ := selected_capture observed
+  obtain ⟨dest, label, dir, _, selector, _⟩ := (capture_iff ok).mp delivery
+  have scope : (⟨registry.destination, tag, registry.storeDir⟩ : Scope) = q.scope := by
+    dsimp only at dest label dir
+    rw [dest, label, dir]
+  rw [scope] at ok
+  obtain ⟨_, _, _, _, _, _, _, _, _, first, left, verify, last, right⟩ := capture_calls ok
+  refine ⟨dest, label, dir, selector, roots_eq delivery, _, _, _, _, _, _, _,
+    first, left, verify, last, right, ?_⟩
+  intro worker receiver source registration trusted
+  exact transfer delivery source (verified_rows right registration trusted)
+
+end Hydra.Store.PublicationRefinement.Joint

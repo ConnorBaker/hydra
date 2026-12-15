@@ -40,6 +40,7 @@ import HydraStoreLaws.PublicationRecovery
 import HydraStoreLaws.PublicationRefinement
 import HydraStoreLaws.PublicationRefinement.Joint
 import HydraStoreLaws.PublicationRefinement.Joint.Projection
+import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
@@ -115,7 +116,7 @@ On success, the child derivation path equals the producer output identified as a
 Accepted bindings extend one partial interpretation without conflicts. Output selection on the generated chain agrees with lookup there. Path coherence leaves provenance, admissibility, bytes and destination unchecked.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-generated-path-coherence") (tags := "open-obligation")
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-generated-path-coherence, nix-exact-publication-selection") (tags := "open-obligation")
 *Open obligation.* Establish provenance and admissibility of each build bundle. Interpret a selected producer output as the next derivation. Show that repeated calls for one demand share a coherent interpretation. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 :::
 
@@ -500,9 +501,23 @@ Swapping names can preserve the root set. The request fixes their mapping. Authe
 A coherent receiving capture of the entire selection supplies a certificate for each job. Each selected root needs a closed binding whose rows match both the merged capture and that job’s origin. Restrict the roots and rows to those bindings. Every projected certificate describes the same receiving view. The projection theorem uses literal row equality. Fresh live reads normalize reference order. Older retained bindings can agree as observations while still requiring a representation bridge for this theorem.
 :::
 
+:::theorem "retained-selection-transfer" (parent := "retained-publication-implementation") (uses := "joint-capture-transfer, nix-retention-registry, publication-capture-calls") (lean := "Hydra.Store.Retention.Registry.observeSelectedWithAttachments, Hydra.Store.PublicationRefinement.Joint.selected_capture, Hydra.Store.PublicationRefinement.Joint.live_row, Hydra.Store.PublicationRefinement.Joint.verified_rows, Hydra.Store.PublicationRefinement.Joint.selected_transfer")
+A successful registry read of selected bindings supplies one joint capture. If the caller’s {bpref "joint-capture-transfer"}[selection check] accepts that receipt, the registry destination, observation label, directory of store paths and Nix selector match the query. The roots are exactly the range of the selected answer.
+
+Two recursive metadata queries surround one successful `nix store verify --stdin` call. Its input lists every address in the receipt. Both queries agree with the receipt on identities and reference sets, even when a binding preserves an older reference order.
+
+To conclude transfer, establish a coherent origin. Interpret the final query’s identities and complete direct references in one receiving view. Establish that verification admits the objects at the listed addresses under the caller’s trust policy in that same view. These assumptions give usability and matching dependency closures by {bpref "retained-job-transfer"}[transfer]. The registry lock alone cannot prevent replacement of store contents or a change of trust between commands. Selection provenance and protection after capture remain separate obligations.
+:::
+
+:::theorem "retained-reference-change" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.changed_reference")
+If a dependency row in the first recursive query adds or omits a direct reference relative to the expected table, capture from that same initial state cannot succeed. This comparison also applies outside the selected roots.
+
+The private store fixture gives `dev` a dependency with two direct references. Dropping one edge from the expected dependency row leaves an internally closed table. The first live comparison rejects it. A joint read of the unmodified bindings accepts a different reference order and returns the requested attachments. Releasing the second binding prevents another successful joint read even while the first remains active.
+:::
+
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
 Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
 :::

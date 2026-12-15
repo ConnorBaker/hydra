@@ -353,6 +353,7 @@ public import HydraStoreLaws.PublicationRecovery
 public import HydraStoreLaws.PublicationRefinement
 public import HydraStoreLaws.PublicationRefinement.Joint
 public import HydraStoreLaws.PublicationRefinement.Joint.Projection
+public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 public import HydraStoreLaws.PublicationTransfer
 public import HydraNix.Realization
 public import HydraStoreLaws.RealizationRefinement
