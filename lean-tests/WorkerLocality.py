@@ -45,6 +45,21 @@ def check_grants(ledger, offers):
         return [row[:3] for row in rows]
 
 
+def check_proposal(ledger, receipt):
+    # One preparation and one authoritative grant with byte-for-byte identical inputs.
+    with closing(sqlite3.connect(ledger)) as db:
+        proposal, = db.execute("""
+            SELECT scope, request_id, generation, operation, claimant, expected, descriptor, receipt
+            FROM hydra_grant_proposals
+        """)
+        grant, = db.execute("""
+            SELECT request_id, generation, operation, claimant, expected, descriptor
+            FROM hydra_resource_reserved_grants
+        """)
+        assert grant[4] is None and proposal == (b"build", *grant, receipt), (proposal, grant)
+        return grant
+
+
 def fixture(helpers, scheduler, worker, sqlite, nix, nix_store, system, bash, key, directory, lean, probe, server_script, cache_script):
     native = runpy.run_path(helpers)
     work = Path(directory)
@@ -139,6 +154,7 @@ os.execv({nix!r}, [{nix!r}, *args])
 
     def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
         http = name.startswith("http-")
+        delayed = name == "http-delayed-receipt"
         pair = seed is not None
         batch = jobs if pair else [paths]
         root = work / name
@@ -258,7 +274,22 @@ os.execv({nix!r}, [{nix!r}, *args])
         if name == "scope-mismatch":
             queue["realizationEligibility"]["workers"][1]["footprintScope"] = "wrong-store"
         assert all(not read_cache(server) for server in servers)
-        events = [json.loads(line) for line in run().splitlines()]
+        if delayed:
+            # Fail the proposal journal write only. The authority has already
+            # committed its comparison in a separate transaction.
+            with closing(sqlite3.connect(ledger)) as db, db:
+                db.execute("""
+                    CREATE TRIGGER delay_receipt BEFORE UPDATE OF receipt ON hydra_grant_proposals
+                    BEGIN SELECT RAISE(ABORT, 'injected journal delay'); END
+                """)
+            config.write_text(json.dumps(queue))
+            result = subprocess.run([scheduler, "reconcile", config, "--once"], capture_output=True,
+                                    text=True, timeout=30)
+            assert result.returncode == 1 and "injected journal delay" in result.stderr, result
+            report = result.stdout
+        else:
+            report = run()
+        events = [json.loads(line) for line in report.splitlines()]
         plan, = [event for event in events if event["event"] == "planning" and event["readyRequests"]]
         assert plan["mode"] == ("forecastConfigured" if advice else "inline"), plan
         assert plan.get("phaseAdvice") == advice, plan
@@ -304,9 +335,25 @@ os.execv({nix!r}, [{nix!r}, *args])
             tool(nix_store, "--store", targets[1], "--delete", "--", builder)
             at_dispatch = [{path: inputs[path] for path in (payload, builder)}, {}]
 
-        # Reconcile again without the provider. Even a changed selection is now durable.
+        # Keep the committed placement without consulting locality again.
         queue.pop("workerLocality", None)
-        run()
+        if delayed:
+            assert receipt["journalSettlement"] == "uncertain", receipt
+            original = check_proposal(ledger, None)
+            # A held charge alone cannot contact a worker absent from the roster.
+            routes = queue["realizationWorkers"]
+            queue["realizationWorkers"] = routes[:1]
+            config.write_text(json.dumps(queue))
+            missing = subprocess.run([scheduler, "execute-realizations", config, "--once"],
+                                     capture_output=True, text=True, timeout=30)
+            anchor = ":".join(original[:3])
+            assert missing.returncode == 1 and (
+                f"held realization {anchor}: no route for this realization claimant" in missing.stderr
+            ), missing
+            assert check_proposal(ledger, None) == original
+            queue["realizationWorkers"] = routes
+        else:
+            run()
         assert check_grants(ledger, winners) == [("pending", 1, None)]
         assert [inventory(nix, target) for target in targets] == at_dispatch
 
@@ -352,6 +399,26 @@ os.execv({nix!r}, [{nix!r}, *args])
 
         native["wait_for"](completed, "named settlement")
         responses = [read_cache(server) for server in servers]
+        if delayed:
+            assert check_proposal(ledger, None) == original
+            with closing(sqlite3.connect(ledger)) as db, db:
+                db.execute("DROP TRIGGER delay_receipt")
+                # Even an attempted duplicate preparation must fail the trial.
+                db.execute("""
+                    CREATE TRIGGER forbid_reissue BEFORE INSERT ON hydra_grant_proposals
+                    BEGIN SELECT RAISE(ABORT, 'unexpected preparation'); END
+                """)
+            # The worker is already retired. Recover a historical receipt,
+            # without new advice, another submission or a renewed hold.
+            empty, recovered = [json.loads(line) for line in run().splitlines()]
+            assert empty["event"] == "planning" and empty["mode"] == "inline"
+            assert empty["readyRequests"] == 0 and empty["selections"] == [], empty
+            assert empty["resources"] == [{"name": "slot", "held": "0", "limit": "1"}]
+            assert empty["session"] != receipt["session"]
+            assert recovered == dict(receipt, session=empty["session"], stage="recovery",
+                                     journalSettlement="settled"), recovered
+            assert check_proposal(ledger, "0") == original
+            assert check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")]
         assert completed()
         assert [read_cache(server) for server in servers] == responses
         after = [inventory(nix, target) for target in targets]
@@ -403,7 +470,7 @@ os.execv({nix!r}, [{nix!r}, *args])
     assert inputs[drv][0] < warm < moved == warm + inputs[builder][0]
 
     for name, winner, expected_size in [("http-inline", 0, cold), ("http-locality", 1, warm),
-                                         ("http-moved-builder", 1, moved)]:
+                                         ("http-moved-builder", 1, moved), ("http-delayed-receipt", 1, warm)]:
         with ExitStack() as stack:
             assert trial(stack, name, winner, "changed" if winner else None) == expected_size
 

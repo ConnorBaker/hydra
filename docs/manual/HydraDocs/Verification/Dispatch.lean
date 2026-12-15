@@ -627,6 +627,10 @@ The signed HTTP variant gives each worker its own loopback cache endpoint. Plann
 
 In the stable HTTP locality trial, cross the two live ports after granting work to the second claimant. The held sweep reports an unconfirmed command for that grant. A separate `Bind` using the stored handle and pinned scope receives `scopeRejected` at the first listener. The same assignment retains its charge without a launch record. Neither inventory nor cache log changes. Restore the routes and the second worker completes that assignment. An earlier footprint observation cannot establish where a later command goes.
 
+In another trial the authority grants the second worker assignment zero, but a SQLite trigger blocks recording the receipt in the proposal journal. The scheduler reports the grant and exits unsuccessfully. Omitting that worker’s route leaves the exact charge held without a launch. Restoring the route lets the held consumer build and release the assignment while the journal entry is still pending.
+
+Remove the fault and restart reconciliation without locality advice. The authority supplies the same historical receipt. The journal settles, the slot stays free and no new preparation is allowed. These {bpref "scheduler-progress"}[progress checks] exercise a finite recovery schedule with a restored worker and responsive authority.
+
 Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2000 and 4160 bytes for job one, 2120 and 2000 for job two. Check inequalities since sizes vary.
 
 :::table +header
