@@ -248,9 +248,11 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 2. Stop the scaler. Start the NixOS observer timer on the ledger host. Check B’s Pod UID, replace the Pod and wait for the observer to record the new UID. Require `START` through the same Service to return application `UNAVAILABLE` while the launch gate still names the old Pod.
 3. Stop the observer, drain B and restart the observer. Check that it reports `disabled` and {bpref "executor-drain-readback"}[preserves the drain]. Restart the scaler and require the replacement to launch the already granted build.
 4. Stop the scaler before releasing B to prevent scale-down. Keep A busy. B now has free capacity, but the next request must stay pending until the same Pod and Service are registered again. Require that request to run once on B.
-5. Delete B after claim and wait for the observer to refresh the enrolled route. The scaler admits the replacement UID. The replacement refuses recovery of the former worker’s binding. Fresh work completes on A while B’s exact grant, launch and charge stay unchanged. This sequence passed at `57c46804`.
+5. Drain B while its second launch holds capacity. Restart the scaler and verify the same Pod stays up while charged. Settle the launch and require one contraction, with no remaining Pod, endpoint or charge for B.
+6. Submit another request while B is cold and drained. Require zero grants for that request even after a stale registration retry. Register from the current directory revision, then require a fresh Pod and the request’s first grant.
+7. Delete B after claim and wait for the observer to refresh the route. The scaler admits the replacement UID. The replacement refuses the old binding. Fresh work completes on A while B’s original grant, launch and charge stay unchanged.
 
-Helm installs the workers. The test assumes one controller, one observer and correct Service routing. It leaves continued readiness and safe handoff open.
+The full sequence passed at `a9c316ce`. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
 
 # Warming a standby before the next grant
 %%%

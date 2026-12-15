@@ -136,9 +136,14 @@ redundancy and retained delivery to another store remain separate obligations.
 
 ## Run the route authority on a NixOS pair
 
-Set `managedRoute = true;` beside `hydra` in the test command. This option
-uses the fixed frontend and the same six guests. It replaces the test-only
-route database setup with [two NixOS roles](authority.nix). The data pair
+Run the opt-in six-guest test on x86-64 Linux with KVM.
+
+```sh
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-route-authority
+```
+
+It uses the fixed frontend and replaces the test-only route database setup
+with [two NixOS roles](authority.nix). The data pair
 still uses the fixture's bootstrap. The route database tracks which data
 writer may serve a scope, its protected position and the operations that
 reserve and publish a successor. The data database controls admission to
