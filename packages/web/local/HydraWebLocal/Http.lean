@@ -284,7 +284,9 @@ private def route (service : Jobset.Service) (request : Request Body.Stream) :
   | #["api", "v1", "jobsets", p, n, "runs", "page", width, after, bound, epoch], .get =>
     historyPage service p n width (some (after, bound, some epoch))
   | #["api", "v1", "jobsets", project, name, "runs", epoch, id], .get =>
-    let (status, payload) ← Historical.read service project name epoch id
+    -- The IO read has already finished when its JSON body is built.
+    -- Lift directly without scheduling another task for that value.
+    let (status, payload) ← EAsync.lift (Historical.read service project name epoch id)
     jsonResponse status payload
   | #["api", "v1", "jobsets", p, n, "logs", epoch, id, selection], .get =>
     logRequest service p n epoch id selection none

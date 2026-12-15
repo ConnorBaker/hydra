@@ -8,6 +8,86 @@ import HydraWebLocal.Http
 
 open Lean
 
+private def sendHistory (socket : Std.Async.TCP.Socket.Client) (key : String) : IO Unit := do
+  let path := s!"/api/v1/jobsets/%66ixture/pub%6Cication/runs/{key}"
+  (socket.send s!"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8).block
+
+-- Read exactly one fixed-length JSON response, allowing arbitrary TCP splits.
+private def expectHistory (socket : Std.Async.TCP.Socket.Client) (key : String)
+    (status : Nat) (payload : Json) : IO Unit := do
+  sendHistory socket key
+  let expected := payload.compress
+  let mut bytes := ByteArray.empty
+  while bytes.size < 16384 do
+    let some chunk ← (Std.Async.Async.race (socket.recv? 8192) (do
+        Std.Async.sleep 5000
+        throw (IO.userError s!"timed out reading {key}"))).block
+      | throw (IO.userError s!"connection closed during {key}")
+    bytes := bytes ++ chunk
+    let some text := String.fromUTF8? bytes | continue
+    let [head, body] := text.splitOn "\r\n\r\n" | continue
+    let headers := head.toLower.splitOn "\r\n"
+    unless head.startsWith s!"HTTP/1.1 {status} " &&
+        headers.contains "content-type: application/json" &&
+        headers.contains s!"content-length: {expected.utf8ByteSize}" do
+      throw (IO.userError s!"wrong historical response for {key}: {text}")
+    if body.utf8ByteSize < expected.utf8ByteSize then continue
+    unless body == expected do throw (IO.userError s!"wrong body for {key}: {body}")
+    return
+  throw (IO.userError s!"oversize response for {key}")
+
+private def awaitHistory (signal : IO.Promise Unit) : IO Unit := do
+  for _ in [:500] do
+    if ← signal.isResolved then return
+    IO.sleep 10
+  throw (IO.userError "timed out waiting for historical lookup")
+
+-- Reuse run 7 in several epochs. Close one peer with a read still pending.
+private def checkPersistentHistory : IO Unit := do
+  let row (epoch : String) : Hydra.Jobset.RunDetail := {
+    project := "fixture", name := "publication", epoch, selections := #[]
+    run := { id := 7, source := s!"révision {epoch}", status := .succeeded } }
+  let body := fun epoch => toJson (row epoch)
+  let entered ← IO.Promise.new
+  let release ← IO.Promise.new (α := Unit)
+  let finished ← IO.Promise.new
+  let calls ← IO.mkRef (#[] : Array (String × String × String × Nat))
+  let service : Hydra.Jobset.Service := {
+    list := pure #[]
+    read := fun _ _ => pure none
+    trigger := fun _ _ _ _ => pure .unknown
+    run := fun p n epoch id => do
+      calls.modify (·.push (p, n, epoch, id))
+      if epoch == "72" then
+        entered.resolve ()
+        discard <| IO.wait release.result?
+        finished.resolve ()
+      return some (row (if epoch == "stale" then "72" else epoch)) }
+  Hydra.Web.Http.withServer service 0 fun server => do
+    let some address := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
+    let peer ← Std.Async.TCP.Socket.Client.mk
+    let live ← Std.Async.TCP.Socket.Client.mk
+    try
+      try
+        (peer.connect address).block
+        (live.connect address).block
+        expectHistory peer "71/7" 200 (body "71")
+        sendHistory peer "%37%32/7"
+        awaitHistory entered
+        expectHistory live "73/7" 200 (body "73")
+      finally
+        try peer.close finally release.resolve ()
+      awaitHistory finished
+      expectHistory live "stale/7" 500 (Json.mkObj [("error", toJson "gateway request failed")])
+      expectHistory live "73/07" 400 (Json.mkObj [("code", toJson "invalid_run"),
+        ("error", toJson "expected a nonblank epoch and canonical run ID")])
+      expectHistory live "74/7" 200 (body "74")
+      unless (← calls.get) == #["71", "72", "73", "stale", "74"].map
+          (fun epoch => ("fixture", "publication", epoch, 7)) do
+        throw (IO.userError "historical request dispatched under the wrong identity or count")
+    finally
+      live.close
+
 -- Keep the first handler open until a retry on another connection has
 -- received its response. Arrival order cannot identify the caller.
 private def checkOverlappingRetry (curl : System.FilePath) : IO Unit := do
@@ -890,6 +970,6 @@ private def checkLocal : IO Unit := do
 
 def main : List String → IO Unit
   | [curl] =>
-    checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+    checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError "expected CURL or --logs NIX-STORE ROOT")
