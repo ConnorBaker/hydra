@@ -160,6 +160,8 @@ Four `scheduled-evaluator-live` records use the preceding guest clock and pollin
   * First only. Marker and seal windows overlapped in the second.
 * * `38786519`
   * Neither. All four provider trials sealed before the marker even with one tick of marker uncertainty each way.
+* * `01765811`
+  * Neither. In all four trials the intent window ended before the seal window began. Each Nix build marker (`offsetMs.build`) followed its seal window even with one tick of marker uncertainty.
 :::
 
 No `nix-eval-jobs` trial observed an open journal after the marker. Neither provider observed one after join. At `38786519` the longest interval in each submission → report → intent → marker → join sequence was intent to marker. Bounds spanned 1.63–1.74 seconds including scheduling and managed helper startup. The post-pass sleep sets no upper bound. The marker precedes Nix. Either overlap outcome passes. These checks establish neither simultaneous CPU use, physical builder start nor provider ranking.
