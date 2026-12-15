@@ -145,4 +145,67 @@ public theorem selected_transfer
   intro worker receiver source registration trusted
   exact transfer delivery source (verified_rows right registration trusted)
 
+/-- Fresh reference order and duplicate edges are invisible in the
+recorded view. Every resolved identity and direct edge remains visible. -/
+public theorem recordedView_eq {table live : Table} (same : sameObservation table live = true) :
+    recordedView table = recordedView live := by
+  have resolution : resolve table = resolve live := by
+    funext p
+    have rows := (sameObservation_iff ..).mp same p
+    cases h : table[p]? <;> cases k : live[p]? <;>
+      simp [h, k, Metadata.normalized_eq_iff] at rows
+    · simp [resolve, h, k]
+    · simp [resolve, h, k, Metadata.artifact, rows.1, rows.2.1]
+  unfold recordedView
+  rw [resolution]
+  congr 1
+  funext x
+  ext address
+  have rows := (sameObservation_iff ..).mp same x.path
+  cases h : table[x.path]? <;> cases k : live[x.path]? <;>
+    simp [h, k, Metadata.normalized_eq_iff] at rows
+  · simp
+  · simp [Metadata.artifact, rows.1, rows.2.1, rows.2.2 address]
+
+open Availability
+
+/-- The final recursive query of the retained capture determines the exact
+reachable set. Its accepted identities require a faithful interpretation
+of the query and verification together at that receiving observation. -/
+@[expose] public def VerifiedRead (registry : Retention.Registry) (tag : String)
+    (pin : Retention.Retained) (t : World) : Prop :=
+    ∃ u v stdout live,
+      Command registry.nix registry.client #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (pin.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      PublicationEvidence.Query registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots live v t ∧
+      recordedView pin.original = recordedView live ∧
+      ∀ receiver : DestinationObservation Artifact String,
+        (∀ path row, live[path]? = some row →
+          receiver.resolve path = some (row.artifact path) ∧
+            receiver.references (row.artifact path) = {a | a ∈ row.references}) →
+        (∀ path ∈ pin.observation.table.toList.map Prod.fst, ∀ artifact,
+          receiver.resolve path = some artifact → artifact ∈ receiver.accepted) →
+        let roots := {a | a ∈ pin.observation.roots}
+        referenceClosure receiver.resolved.refersTo roots =
+          referenceClosure (recordedView live).resolved.refersTo roots ∧
+        referenceClosure (recordedView live).resolved.refersTo roots ⊆ receiver.accepted
+
+/-- A successful capture for the retained binding supplies this verification
+trace and closure at the end of the final query. -/
+public theorem retained_read {pin : Retention.Retained}
+    (captured : capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots
+      (some pin.original) s = .ok pin.observation t) :
+    VerifiedRead registry tag pin t := by
+  obtain ⟨_, _, _, _, _, _, _, _, live, _, _, verify, last, same⟩ := capture_calls captured
+  have views : recordedView pin.original = recordedView live := recordedView_eq
+    ((sameObservation_iff ..).mpr fun p => by
+      rw [sameMetadata_lookup pin.exactMetadata]
+      exact (sameObservation_iff ..).mp same p)
+  refine ⟨_, _, _, _, verify, last, views, ?_⟩
+  intro receiver registered trusted
+  rw [← views]
+  exact retained_closure pin (verified_rows same registered trusted)
+
 end Hydra.Store.PublicationRefinement.Joint

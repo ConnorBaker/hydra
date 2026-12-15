@@ -536,6 +536,14 @@ Two recursive metadata queries surround one successful `nix store verify --stdin
 To conclude transfer, establish a coherent origin. Interpret the final query’s identities and complete direct references in one receiving view. Establish that verification admits the objects at the listed addresses under the caller’s trust policy in that same view. These assumptions give usability and matching dependency closures by {bpref "retained-job-transfer"}[transfer]. The registry lock alone cannot prevent replacement of store contents or a change of trust between commands. Selection provenance and protection after capture remain separate obligations.
 :::
 
+:::theorem "managed-retained-read" (parent := "retained-publication-implementation") (uses := "managed-nix-publication, retained-selection-transfer, retained-closure-loss") (lean := "Hydra.Controller.ManagedPublication.nix_observe, Hydra.Store.PublicationRefinement.Joint.VerifiedRead, Hydra.Store.PublicationRefinement.Joint.recordedView_eq, Hydra.Store.PublicationRefinement.Joint.retained_read")
+A managed Nix observation returning a pin checks its canonical bytes and the key for the supplied namespace, request, generation and operation. The handle matches the registry destination and directory. The capture uses the configured store selector and path namespace and the tag returned by the observation action.
+
+The final recursive query and the original binding describe the same artifacts and direct reference sets, even if reference order or multiplicity changed. Interpret those registrations faithfully in one receiving view and establish acceptance of the identities at the verified addresses there. The retained roots then reach exactly the same artifacts in that view and in the final query, and the receiver accepts every reachable artifact.
+
+The caller must still identify the physical destination and establish the current dispatch and generation. The authority must bind each operation to an immutable dispatch. Changing only its descriptor leaves the checked key unchanged. A successful read grants no permission to release and provides no interval guarantee. Protect each admitted use through its lifetime.
+:::
+
 :::theorem "retained-reference-change" (parent := "retained-publication-implementation") (uses := "retained-selection-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.changed_reference")
 If a dependency row in the first recursive query adds or omits a direct reference relative to the expected table, capture from that same initial state cannot succeed. This comparison also applies outside the selected roots.
 
@@ -544,7 +552,7 @@ The private store fixture gives `dev` a dependency with two direct references. D
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
-Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
+Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] still needs one interpretation of the verification and final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
 :::

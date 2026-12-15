@@ -2,6 +2,7 @@ module
 
 public import HydraDelivery.ManagedPublication
 public import HydraStoreLaws.NamedReceipt.Guard
+public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import all HydraCompletionApi.ManagedRetention
 import all HydraDelivery.ManagedPublication
 import all HydraDelivery.RetainedPublication.Nix
@@ -299,5 +300,57 @@ public theorem nix_reclaim_retain {authority : Authority UInt64 Claimant Descrip
   rw [exactRef] at seen
   have eq := Except.ok.inj (same.symm.trans decoded)
   exact ⟨handle, decoded, canonical, original, eq ▸ key, marked done, resumed decoded seen⟩
+
+/-- The managed observation uses the exact canonical reference and dispatch
+key. Its retained result comes from a fresh verification in the configured
+registry. Admission, current generation and later protection need independent
+authority and store evidence. -/
+public theorem nix_observe {registry : Registry} {observation : IO String}
+    {key : Completion.Key} {dispatch : Completion.GrantRecovery.Dispatch UInt64 Claimant Descriptor}
+    {pin : Retained}
+    (ok : (nixPreparation registry namespaceId observation).observe key dispatch reference s =
+      .ok (some pin) t) :
+    Handle.decodeReference reference = .ok pin.handle ∧ pin.handle.reference = reference ∧
+    pin.handle.key = RetainedPublication.nixKey namespaceId key dispatch.operation ∧
+    pin.handle.destination = registry.destination ∧
+    pin.handle.directory = registry.directory.toString ∧
+    ∃ tag u a b, observation s = .ok tag u ∧
+      registry.observe pin.handle tag u = .ok (.retained pin) t ∧
+      pin.observation.scope = ⟨registry.destination, tag, registry.storeDir⟩ ∧
+      pin.observation.selector = registry.client.store ∧
+      Store.PublicationEvidence.capture registry.nix registry.client
+        ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots
+        (some pin.original) a = .ok pin.observation b ∧
+      Store.PublicationRefinement.Joint.VerifiedRead registry tag pin b := by
+  unfold nixPreparation at ok
+  obtain ⟨checked, _, check, ok⟩ := Hydra.EST.bind_ok.mp ok
+  cases h : checkOwner namespaceId ⟨key, dispatch.operation⟩ reference with
+  | error e => simp [h, IO.ofExcept, io_throw] at check
+  | ok handle =>
+    simp [h, IO.ofExcept, io_pure] at check
+    obtain ⟨rfl, rfl⟩ := check
+    obtain ⟨tag, u, tagged, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨reply, _, seen, done⟩ := Hydra.EST.bind_ok.mp ok
+    cases reply <;> cases done
+    obtain ⟨decoded, canonical, named⟩ := handle.property
+    have read : registry.observeReference reference tag u = .ok (.retained pin) t := by
+      unfold Registry.observeReference
+      exact Hydra.EST.bind_ok.mpr ⟨_, u, by simp [IO.ofExcept, decoded, io_pure], seen⟩
+    obtain ⟨actual, a, b, captured⟩ := Store.NamedReceipt.Handoff.active_capture read
+    have same := Except.ok.inj (decoded.symm.trans actual)
+    rw [same] at canonical named seen
+    obtain ⟨scope, selector, _⟩ := Store.PublicationEvidence.capture_result captured
+    have valid := seen
+    unfold Registry.observe at valid
+    obtain ⟨_, _, checked, _⟩ := Hydra.EST.bind_ok.mp valid
+    unfold Registry.checkHandle at checked
+    obtain ⟨_, _, _, checked⟩ := Hydra.EST.bind_ok.mp checked
+    split at checked
+    case isFalse => cases checked
+    rename_i matched
+    simp only [Bool.and_eq_true, beq_iff_eq] at matched
+    exact ⟨actual, canonical, named, matched.1, matched.2, tag, u, a, b, tagged, seen, scope, selector,
+      captured,
+      Store.PublicationRefinement.Joint.retained_read captured⟩
 
 end Hydra.Controller.ManagedPublication
