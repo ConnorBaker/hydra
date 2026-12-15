@@ -147,6 +147,28 @@ private def checkHistory (solver : Highs.Config) : IO Unit := do
         some ⟨"groups", s.profile.build, .resourceGroup, none⟩, .evaluation⟩,
         .launch, 0, .sampleLimit⟩ : Recording)
     missing (rows.filter fun row => row.profile.citation.build != "job-" ++ late.machine)
+    -- Hold the history, all three requests and their hard charges fixed.
+    -- An unchanged counter is measured zero. A reset or a new incarnation
+    -- between readings cannot supply the same evidence.
+    let zero := samples.map fun s => { s with last := { s.last with cpuUsec := s.first.cpuUsec } }
+    let idle ← IO.ofExcept (HeldLoad.project config zero rows 10)
+    require ((idle.checkCoverage .complete).isOk &&
+      idle.report.resources.map (·.held) == #[0, 0, 0, 0]) "measured idle workers lost coverage"
+    let reset := samples.map fun s => { s with last := { s.last with cpuUsec := some 16 } }
+    let replaced := samples.map fun s =>
+      { s with last := { s.last with incarnation := s.last.incarnation ++ "-new" } }
+    for (reason, readings) in [("reset", reset), ("replacement", replaced), ("missing", #[])] do
+      -- Keep A measured. Without B there is no common CPU slot for
+      -- comparing destinations, even though A's raw samples survive.
+      let mixed := samples.extract 0 1 ++ readings.extract 1 2
+      let lost ← IO.ofExcept (HeldLoad.project config mixed rows 10)
+      let fallback ← IO.ofExcept (PhaseAdvice.prepare hard incumbent
+        (lost.report.forecast hard.id (some 10)))
+      require (lost.report.series.map (·.held) == #[#[some 500, some 500], #[none, none]] &&
+        lost.checkCoverage .common == .error .noCommon &&
+        lost.checkCoverage .complete == .error .noCommon && fallback.projection.isNone &&
+        PhaseAdvice.finishObserved fallback none == (incumbent, .unavailable))
+        s!"{reason} on B changed the hard placement or lost the measured slots on A"
     let (feed, comparison) ← replay rows
     let some projected := comparison.projection | throw (IO.userError "expected complete comparison")
     require ((feed.checkCoverage .complete).isOk && feed.alignment.size == 4 &&

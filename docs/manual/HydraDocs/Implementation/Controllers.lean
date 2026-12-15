@@ -1093,6 +1093,14 @@ For this receiving observation, a policy permitting reuse proposes success exact
 This interpretation of a positive read leaves {bpref "request-policy-refinement"}[policy enforcement at commit] open. It supplies no owner authorization, failure classification, execution time or future retention guarantee. The {ref "check-native-publication-providers"}[paired browser check] exercises rejection at the historical read.
 :::
 
+:::theorem "native-browser-commit" (parent := "jobset-web-implementation") (uses := "native-browser-start, jobset-history-http-body, gateway-protected-history, native-history-inventory, native-worker-advertised-commit") (lean := "Hydra.Web.Jobsets.NativeAttribution.browser_commit")
+Assume the ordinary POST continuation returns the durable registration reply for an explicit token and `force = false`. After a successful intervening action, the historical GET for the returned invocation may use a replacement gateway. If its registry page serves the protected registration, the HTTP 200 body encodes the original selections and the run checked against that registration’s epoch.
+
+For each row with publication information and a path on the direct dynamic route, match its position in the attempt’s inventory. Supply a registration for that origin, a faithful inventory, the committed worker call, its receipt round trip and both projections of one completion history. The displayed path agrees with the worker’s answer. The receiving capture for that dispatch has the committed artifact as its sole root. A coherent receiver observation gives usability of its closure then.
+
+The common completion history orders the decision and the terminal read. It does not place the worker call inside the intervening action. A successful build can lose its path when retention is unconfirmed. Neither delivery to the browser nor continued retention follows from the handler response.
+:::
+
 :::theorem "native-caller-commit" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-reuse-replay, native-trigger-retained-read, native-worker-advertised-commit") (lean := "Hydra.Web.Jobsets.NativeAttribution.caller_commit")
 On a direct dynamic gateway, assume the registry serves the protected history for the trigger’s exact scope. A registered trigger and a historical reply for its invocation then identify the original run receipt. At a build position advertising a publication and path, the reader uses the corresponding attempt-filtered inventory row. If that inventory reflects a registration history containing the same attempt, segmented name and output, the row carries the registered intent and key.
 

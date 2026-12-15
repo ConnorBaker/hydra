@@ -517,4 +517,126 @@ theorem opened_publication {config : Config} {remote : RemoteConfig}
     pub, result, live, g, y, inventory, slot, identity, destination, congrArg (·.key) handle,
     active, captured, roots, label, status, agree⟩
 
+open Std.Async (ContextAsync)
+
+/-- Follow the ordinary POST continuation across intervening work to a
+historical GET, possibly served by a replacement. A protected page fixes
+the original registration. For each advertised row, inventory reflection
+and the worker and gateway projections identify the committed artifact
+in the receiving capture. The response bytes are those of the handler.
+Stream scheduling, delivery and later retention remain separate. -/
+theorem browser_commit {first front : Jobset.Service} {old current : Port}
+    {initial : DurableService} {wake} {p n token epoch segment : String}
+    {replayed : Bool} {id : Nat} {a b : Token} {body bytes : ByteArray}
+    {issued : Issued} {before : Log} {view : View} {between : IO Unit}
+    {req : Std.Http.Request Std.Http.Body.Stream} {uri : Std.Http.URI.Path}
+    {query : Option Std.Http.URI.Query} {post get : Std.CancellationContext}
+    (start : @Jobset.Service.trigger first = initial.trigger wake)
+    (uses : initial.Uses old)
+    (decoded : Http.Trigger.decode body = .ok (false, some token))
+    (taken : ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).val.get =
+      .ok (Http.Trigger.reply (.registered id replayed)))
+    (continued : between ((liftM (Http.Trigger.submit first p n body) : ContextAsync _) post s).state =
+      .ok () a)
+    (covered : Protects before initial old p n token false replayed s)
+    (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : (RemoteService.durable service).Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = (RemoteService.durable service).readHistory
+      (RemoteService.targets service) (RemoteService.readRun service))
+    (direct : RemoteService.scheduled service = none)
+    (unreserved : Stores.reservedPublication (RemoteService.stores service) = none)
+    (worker : Stores.worker (RemoteService.stores service) = some pool.observer)
+    (dynamic : (Pool.config pool).dynamicScope = some scope)
+    (target : req.line.uri = .originForm uri query) (method : req.line.method = .get)
+    (parts : uri.segments.mapM Std.Http.URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n, "runs", epoch, segment])
+    (parsed : segment.toNat? = some id)
+    (response : ∃ response u, handleRequest front req get a = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body = bytes) :
+    toString id = segment ∧ ∃ (r : Matched (p, n) token false) (run : Raw) (u : Token),
+      initial.Recorded old (p, n) token false replayed run s u ∧
+      Decodes (p, n) token run r.val ∧ between (wake r.val u).state = .ok () a ∧
+      r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
+      ∃ (detail : Jobset.RunDetail) (shown : Displayed r.val), ∃ c all observed v w,
+        front.run p n epoch id a = .ok (some detail) c ∧
+        RemoteService.readRun service r.val b = .ok shown c ∧
+        detail = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩ ∧
+        bytes = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true
+          else toJson detail).compress.toUTF8 ∧
+        (Stores.intents (RemoteService.stores service)).observe v = .ok all w ∧
+        ∀ (i : Nat) (build : Build) (info : Jobset.Publication) (path : String),
+          detail.run.builds[i]? = some build → build.publication = some info →
+          build.outputPath = some path →
+          ∃ row x y, (all.filter (·.1.origin.attempt == r.val.attempt))[i]? = some row ∧
+            ReadRow service observed all r.val row build ∧
+            RemoteService.readUnreserved service observed row.1 row.2 x = .ok build y ∧
+            ∀ base calls (prior : SelectedIntent) (h : NativeResult.Dispatch),
+              Registered base calls (prior, h.key) →
+              Reflects (ReportMaterialization.Runtime.history base calls) all →
+              prior.origin = ⟨r.val.attempt, build.selection.name, build.selection.output⟩ →
+              row = (prior, h.key) ∧
+              ∀ (writer : Native) (reader : Reader) (cut : Ledger) (nix : System.FilePath)
+                (echo : Control.Evidence) (j k : Token),
+                InterpretedCompletion writer reader nix h echo .committed j k →
+                (∀ receipt history m, reader h.key j = .ok history m →
+                  Agent.Grpc.Completion.Fresh writer nix h echo receipt .committed m k →
+                  NativeResult.read h receipt.encode = some receipt) →
+                WriterProjection cut writer reader nix h echo j k →
+                GatewayProjection cut pool prior h.key x →
+                ∃ (receipt : NativeResult.Receipt h), ∃ pub result live z,
+                  completed cut h.key = some (.completed h (.succeeded receipt.encode)) ∧
+                  receipt.result.evidence = echo ∧ path = receipt.result.path ∧
+                  path = echo.outputPath ∧ build.status = .succeeded ∧
+                  Pool.publication pool = some pub ∧
+                  NativePublication.observe (Publication.journal pub) (Publication.destination pub) result z =
+                    .ok (some live) y ∧
+                  live.captured (Publication.journal pub) z y ∧
+                  result.handle = h ∧ result.receipt.result = receipt.result ∧
+                  live.retained.observation.roots = #[receipt.result.artifact] ∧
+                  ∀ receiver : JobPublication.DestinationObservation Artifact String,
+                    Coherent live.retained.observation.table receiver.references receiver.resolve receiver.accepted →
+                    AddressedClosure.usable receiver.references receiver.resolve receiver.accepted
+                      {receipt.result.artifact} := by
+  obtain ⟨result, state⟩ := Http.Observation.direct_lift (Http.Trigger.submit first p n body) post s
+  rw [result] at taken
+  rw [state] at continued
+  change ((Http.Trigger.submit first p n body).toBaseIO s).val = _ at taken
+  change between ((Http.Trigger.submit first p n body).toBaseIO s).state = _ at continued
+  cases submitted : Http.Trigger.submit first p n body s <;>
+    simp only [EIO.toBaseIO, submitted] at taken continued <;> cases taken
+  obtain ⟨_, _, parsedPost, accepted⟩ := submit_registered_iff.mp submitted
+  rw [decoded] at parsedPost
+  cases parsedPost
+  obtain ⟨canonical, _, answer, c, reply, served, rendered⟩ :=
+    (historical_body_iff front get a target method parts parsed bytes).mp response
+  obtain ⟨r, run, u, shown, _, saved, matched, woke, invocation, _, singleton, era,
+    read, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  obtain ⟨_, _, _, _, all, observed, v, w, raw, found, _, _, _, _, inventory, pairs⟩ :=
+    history direct unreserved worker read
+  rw [singleton] at raw
+  cases raw
+  cases found
+  rw [← woke] at continued
+  refine ⟨canonical, r, run, u, saved, matched, continued, invocation, era, answer.val, shown, c,
+    all, observed, v, w, served, reading, detail, rendered, inventory, ?_⟩
+  intro i build info path index publication advertised
+  obtain ⟨row, slot, queried⟩ := position pairs index
+  obtain ⟨x, y, called⟩ := queried.called
+  refine ⟨row, x, y, slot, queried, called, ?_⟩
+  intro base calls prior h registered reflected origin
+  have exactRow := prior_eq queried registered reflected origin
+  rw [exactRow] at called
+  refine ⟨exactRow, ?_⟩
+  intro writer reader cut nix echo j k committed roundtrip writes reads
+  obtain ⟨receipt, _, _, _, pub, result, live, _, _, _, _, z, _, _, evidence, closed, _, _, _, _, _, _,
+    installed, active, captured, handle, same, roots, output, echoed, status⟩ :=
+    advertised_commit committed worker dynamic called publication advertised roundtrip writes reads
+  refine ⟨receipt, pub, result, live, z, closed, evidence, output, echoed, status, installed,
+    active, captured, handle, same, roots, ?_⟩
+  intro receiver coherent
+  simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
+    live.retained.usable coherent
+
 end Hydra.Web.Jobsets.NativeAttribution

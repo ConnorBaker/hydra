@@ -119,6 +119,38 @@ theorem failure_trace {err : PlanError}
   | status => exact .stepL RequestReply.request_step (.stepL ⟨.refused, rfl⟩ .refl)
   | invalidReply => exact .stepL RequestReply.request_step (.stepL ⟨.invalidReply, rfl⟩ .refl)
 
+/-- The queue's window callback renders a typed failure only for a nonempty
+window. Preserve its actual cause, transport evidence and caller projection
+before attributing any effect to a planner. -/
+theorem window_failure {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
+    {parentId message : String} {window : Snapshot}
+    (bad : planWindowBefore host address deadline limits parentId window before =
+      .ok (.error message) after) :
+    window.requests.isEmpty = false ∧ ∃ err,
+      planRemoteBefore host address deadline window limits before = .ok (.error err) after ∧
+      message = s!"remote planner: {err.message}" ∧
+      Failed limits (attempt host address deadline limits) window err before after ∧
+      match err with
+      | .invalidRequest _ =>
+        (Placement.caller window).MTr .ready [.failed .invalidRequest] (.failed .invalidRequest)
+      | .transport _ =>
+        (Placement.caller window).MTr .ready [.request window, .cut] .cut
+      | .status _ =>
+        (Placement.caller window).MTr .ready [.request window, .failed .rejected] (.failed .rejected)
+      | .invalidReply _ =>
+        (Placement.caller window).MTr .ready [.request window, .failed .invalidReply] (.failed .invalidReply) := by
+  unfold planWindowBefore at bad
+  split at bad
+  · cases bad
+  rename_i nonempty
+  obtain ⟨result, _, called, mapped⟩ := EST.bind_ok.mp bad
+  cases result with
+  | ok => cases mapped
+  | error err =>
+    cases mapped
+    refine ⟨Bool.eq_false_iff.mpr nonempty, err, called, rfl, ?_⟩
+    cases err <;> exact failure_trace called
+
 open private Hydra.Scheduler.Grpc.encodeReply Hydra.Scheduler.Grpc.decodeReply
   from HydraPlacementRpc.Grpc
 open Hydra.Scheduler.Grpc (encodeReply decodeReply)

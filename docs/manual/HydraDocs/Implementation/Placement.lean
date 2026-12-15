@@ -409,10 +409,12 @@ Preflight rejects an invalid snapshot or oversized request before the call. Afte
 Success gives a caller trace. A projected service exchange additionally requires production for that snapshot. A constant transport can replay any successful answer. If first fit chooses differently, that answer cannot represent the first-fit exchange.
 :::
 
-:::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success")
+:::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success, Hydra.Scheduler.Grpc.Unary.window_failure")
 The queue adapter filters the parent’s request array by selected IDs. It preserves order, complete offers, limits and holds. On a retry it applies the retained IDs to the current parent. Assume that parent is well formed.
 
 A successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
+
+A failure from `planWindowBefore` requires a nonempty window. Its diagnostic comes from a typed error. The caller trace for that window distinguishes a local request refusal, a cut, a rejected request and an invalid reply. The diagnostic alone does not identify a server invocation.
 
 In `lean-tests/PlacementUpload.lean` the window after request `a` contains only `b`. Either request fits alone. The restored plan selects `b` while first fit on the parent selects `a`. Increasing the hold exhausts capacity and invalidates the same plan.
 :::
@@ -489,7 +491,7 @@ Successful `planBefore` realizes the {bpref "placement-upload-session"}[caller s
 
 A decoded `Begin` reply passes exactly with a 64-digit lowercase hexadecimal handle, matching snapshot ID, position zero and the declared request count in canonical decimal. Rejection returns at the end of that call. Exchange and cleanup require the checked opening.
 
-Even after an ordinary exchange error the client attempts `Release`. Its deadline is the earlier of the original deadline and 250 ms from the cleanup clock reading. Release can fail. Thrown IO exceptions remain outside this result.
+Even after an ordinary exchange error the client attempts `Release`. Its deadline is the earlier of the original deadline and 250 ms from the cleanup clock reading. Release can fail. The {bpref "placement-upload-cleanup"}[native caller] catches transport exceptions, including those during Release.
 :::
 
 In `lean-tests/PlacementUpload.lean`, a crossed `Begin` reply names another live upload. Checking only handle format before cleanup erased that upload. The client now leaves it intact and still attempts cleanup after a matching opening and failed `Finish`. Equal IDs and counts can hide different offers. Correct reply routing remains necessary.
@@ -648,8 +650,10 @@ Opposite request orders can yield identical acknowledgements. An earlier acknowl
 
 In `lean-tests/PlacementUpload.lean`, two phase forecasts have identical `Begin` bytes and different offer charges. The handler rejects a conflicting `Append`. Forwarding that rejection ends the upload without a solve. The fixture then tests what happens if an earlier success receipt masks the rejection. Repeating `Finish` returns the same count after one solve of the earlier input. Its `Read` selects B, and the caller recovers B’s current charges. When B fits, the caller accepts it even though {bpref "snapshot-placement-service"}[first fit] on the current input selects A. When B exceeds the current limit, the caller rejects it. The fixture injects the receipt substitution directly.
 
-:::theorem "placement-upload-cleanup" (parent := "planner-rpc-implementation") (uses := "placement-upload-association, placement-upload-allocation, placement-upload-edit-receipts") (lean := "Hydra.Scheduler.Grpc.Upload.Client.run_after_exchange, Hydra.Scheduler.Grpc.Upload.Server.Removed, Hydra.Scheduler.Grpc.Upload.Server.Computed.removed, Hydra.Scheduler.Grpc.Upload.Server.Removed.stale")
-After a checked Begin and a returned exchange, the client returns that same plan or error whenever Release returns normally, including a reported transport failure. A thrown IO exception can still interrupt the caller.
+:::theorem "placement-upload-cleanup" (parent := "planner-rpc-implementation") (uses := "placement-upload-association, placement-upload-allocation, placement-upload-edit-receipts") (lean := "Hydra.Scheduler.Grpc.Upload.Client.run_after_exchange, Hydra.Scheduler.Grpc.Upload.Client.planBefore_returns, Hydra.Scheduler.Grpc.Upload.Client.planBefore_cleanup, Hydra.Scheduler.Grpc.Upload.Client.run_release_exception, Hydra.Scheduler.Grpc.Upload.Server.Removed, Hydra.Scheduler.Grpc.Upload.Server.Computed.removed, Hydra.Scheduler.Grpc.Upload.Server.Removed.stale")
+In Lean’s IO model, the native upload `planBefore` caller returns a plan or a typed error. Its unary adapter catches IO exceptions. Once Finish fits and Begin passes the client checks, the caller attempts Release for the checked handle and preserves the exchange result, even if Release reports a transport failure. This gives no wall-clock bound.
+
+A replacement callback can throw during Release. In that case `Client.run` propagates the exception and hides the exchange result, whether it was a plan or an earlier error.
 
 To establish removal, match the cleanup attempt to a successful registered Release on the same handle. Require faithful request decoding and a serialized history from the producing Finish to that edit on the same table without reallocation. The edit erases the exact published rows even if its reply is lost. Until reallocation, a repeated Release or new Read at the table returns `notFound` and preserves absence. Both edits still sweep idle entries. An earlier copy can still arrive.
 :::
