@@ -20,13 +20,6 @@ import HydraAdmission.ReservationGrantTrace
 import HydraWorker.WorkerDispatch
 import HydraQueue.WorkerDispatch.Projected
 import HydraQueueLaws.BuildIngress
-import HydraQueueLaws.BuildIngress.Acknowledgment
-import HydraQueueLaws.BuildIngress.Binding
-import HydraQueueLaws.BuildIngress.Default
-import HydraQueueLaws.BuildIngress.Grant
-import HydraQueueLaws.BuildIngress.Grpc
-import HydraQueueLaws.BuildIngress.SQLite
-import HydraQueueLaws.BuildIngress.Served
 import HydraCompletionApi.Delivery
 import HydraIngestion.ReportDelivery
 import HydraIngestion.ReportStream
@@ -431,88 +424,19 @@ Build ingress exchanges
 Submit and Observe have independent request and reply sessions. After one interrupted attempt, the caller repeats the original request. Each accepted retry projects to the final request and reply exchange. A Submit reply echoes the full request. Observe can start with just a submission identity. It checks the echoed query and requires an expected key for a mismatch. A registered reply agrees with any supplied key. Absence describes the current read.
 :::
 
+:::theorem "local-build-ingress-replay" (parent := "build-ingress-exchanges") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")
+An accepted replay returns the original key exactly when the immutable build agrees.
+:::
+
 :::theorem "build-ingress-receipt-recovery" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.Recovers, Hydra.Controller.BuildIngress.Session.retry_recovers_iff, Hydra.Controller.BuildIngress.Session.missing_path")
 After a cut, a registered observation recovers the receipt for the saved submission exactly when the echoed query and original scoped identity agree, the optional expected key agrees, and replaying the full saved build against the returned binding gives that key. A reply with the same identity and key can pass the Observe checks while dropping a requested output path. Recovering the original receipt requires that path in the returned build.
 :::
 
-:::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered, Hydra.Controller.BuildIngress.Session.observe_answered, Hydra.Controller.BuildIngress.Native.submit_received")
-Pair the decoded answer with the service invocation in the configured scope. A successful Submit establishes the correlated answer. A successful SQLite Observe also establishes agreement with any expected key for a registered reply. Absence and key mismatch remain distinct. The native handlers have separate proofs of their registered method, scoped invocation and encoder result.
-
-The native Submit receipt checker validates the entire echoed request and all four result alternatives, including the full two-part registration key. With successful unary status and the response paired to the exact Submit invocation, the checker returns that invocation’s result.
+:::theorem "build-ingress-invocation" (parent := "build-ingress-exchanges") (uses := "build-ingress-retry, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Invoked, Hydra.Controller.BuildIngress.Session.SubmittedAt, Hydra.Controller.BuildIngress.Session.ObservedAt, Hydra.Controller.BuildIngress.Session.submit_answered")
+For a configured scope, the answer relation pairs the caller’s accepted reply with the application invocation that produced its result. A successful scoped Submit invocation with an exact echo gives a projected answer, including a refusal. A paired Observe answer must also satisfy the caller’s acceptance predicate.
 :::
 
-:::theorem "build-ingress-local-representation" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, local-build-ingress-replay") (lean := "Hydra.Controller.BuildIngress.Session.LocalBuild, Hydra.Controller.BuildIngress.Session.registered_local, Hydra.Controller.BuildIngress.Native.Observe.roundtrip, Hydra.Controller.BuildIngress.Native.Observe.received, Hydra.Controller.BuildIngress.Native.Observe.destination_erased, Hydra.Controller.BuildIngress.Native.Observe.expectationQuery, Hydra.Controller.BuildIngress.Native.Observe.CheckedExpectation, Hydra.Controller.BuildIngress.Native.Observe.acceptExpectation, Hydra.Controller.BuildIngress.Native.Observe.acceptExpectation_iff")
-A registered observation from the SQLite ingress returns a build without a destination and with a canonical hex encoding of a 32-byte manifest digest. These are the representation premises of the native Observe decoder. The served handler and checker agree on registered, absent and key-mismatch answers for a paired successful unary reply within a bound below 2⁶⁴ bytes. A destination alone can distinguish two builds with the same encoded reply.
-
-For a saved local build with an expected path, the native reader checks OK status and decodes the bounded reply for the exact scoped query. It returns the saved expected path with the observed grant when the returned build and registration key agree and the decision reports success. Either grant charge state is possible. The reply establishes neither the worker’s realized path nor current availability at the receiving store.
-:::
-
-:::theorem "build-ingress-served" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Native.streamHandler, Hydra.Controller.BuildIngress.Native.requestHeaders, Hydra.Controller.BuildIngress.Native.Framed, Hydra.Controller.BuildIngress.Native.successResponse, Hydra.Controller.BuildIngress.Native.submit_served, Hydra.Controller.BuildIngress.Native.observe_served, Hydra.Controller.BuildIngress.Native.submit_served_iff, Hydra.Controller.BuildIngress.Native.observe_served_iff")
-What does the listener return for a particular service call? Take a completed request with the six loopback POST headers in `requestHeaders`, no response compression offer and no response headers sent yet. Assume one uncompressed frame with a matching length, a payload of at most 64 KiB, successful deframing and a parsed request. Given the scoped service invocation, the actual stream callback returns HTTP 200, the identity-framed Submit receipt or encoded Observe result, and OK trailers. Observe requires the local representation above.
-
-Conversely, assume the same headers and frame, including the deframer’s exact singleton result. For either method, the complete successful callback result holds iff the installed handler returns that payload and OK status on the decoded input, from the dispatch state to the callback’s final state. This direction recovers the handler invocation without assuming the request parsed. A Submit refusal can have OK status. Recovering a typed Observe answer still needs the representation conditions.
-
-A byte-identical query can return absence before registration and a pending build afterwards. Both replies echo the query. The callback result fixes what the server returned for one invocation. It cannot tell the caller which attempt supplied a received reply.
-:::
-
-:::theorem "build-ingress-default-gzip" (parent := "build-ingress-exchanges") (uses := "build-ingress-served, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Native.default_start, Hydra.Controller.BuildIngress.Native.submit_default, Hydra.Controller.BuildIngress.Native.observe_default, Hydra.Transport.Grpc.Gzip.encoded, Hydra.Transport.Grpc.Gzip.decoded, Hydra.Transport.Grpc.Gzip.received")
-What changes with the pinned client’s defaults? For h2c with no extra metadata, `startUnaryAsync` constructs an uncompressed request advertising four response encodings. The listener selects gzip. Keep the same framing, parsing and scoped invocation assumptions. Suppose the compressor produces fewer than 2³² bytes and the caller’s bounded decompressor restores the original payload.
-
-For the listener’s exact headers, body and trailers delivered without a reset, Hydra’s `unaryResult` reads one message with OK status. The Submit checker recovers the invoked result. The Observe checker recovers the encoded local observation when its payload fits the caller’s limit below 2⁶⁴ bytes. The server and caller have separate IO states. These steps assume the codec round trip and response pairing. They establish neither delivery nor durable registration.
-:::
-
-:::theorem "build-ingress-binding" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-local-representation") (lean := "Hydra.Controller.BuildIngress.Session.SubmittedBy, Hydra.Controller.BuildIngress.Session.ObservedBy, Hydra.Controller.BuildIngress.Session.submit_origin, Hydra.Controller.BuildIngress.Session.observe_origin, Hydra.Controller.BuildIngress.Native.submit_binding, Hydra.Controller.BuildIngress.Native.observe_binding")
-Pair an accepted registration reply with its invocation on the configured SQLite service. Which build and placement evidence explains it?
-
-* An initial lookup can replay an exact build. Its saved target need no longer appear in the current approval list.
-* After a miss, the requested build must match a configured target. A successful `ensure` may allocate a key or return a prior registration.
-* After a conflict, only a second lookup of the same build can return a registered receipt. The winning placement evidence can differ from the attempted evidence.
-* A registered Observe starts with the checked lookup and agrees with any expected key. The decision and grant come from a later read.
-
-The evidence bytes are witnesses from these operations. The receipt alone does not supply the saved placements.
-:::
-
-:::theorem "build-ingress-refusals" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-binding, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Session.RefusedBy, Hydra.Controller.BuildIngress.Session.refusal_iff, Hydra.Controller.BuildIngress.Native.submit_refusal")
-Pair a decoded unary response with the exact Submit invocation on the configured SQLite service. If the receipt checker accepts a refusal, the payload echoes the input and the handler took one of three paths. At the service boundary these paths also suffice for the corresponding answer.
-
-* `rejected` means the first lookup missed and no approved target matched the build.
-* `exhausted` means the first lookup missed, a target matched and the allocator returned exhaustion for its evidence.
-* `conflict` requires a different saved build. The first lookup found it, or a miss led to an approved allocation attempt that conflicted and a second lookup found it.
-
-The loopback test repeats two rejected requests after another build binds their token. With approvals removed both now conflict. A fresh token is rejected, remains absent and later registers when approval returns. The test compares the allocator and every registration row across refusals. A rejection describes that invocation only. Neither the echo nor these separate reads establish continuous custody of the history.
-:::
-
-:::theorem "build-ingress-confirmation" (parent := "build-ingress-exchanges") (uses := "build-ingress-binding, ordered-runtime-inventory") (lean := "Hydra.Controller.BuildIngress.Session.directIntent, Hydra.Controller.BuildIngress.Session.direct_origin, Hydra.Controller.BuildIngress.Session.Confirmation, Hydra.Controller.BuildIngress.Session.confirmation, Hydra.Controller.BuildIngress.Session.same_binding")
-The direct origin includes authority, history, worker scope and caller token. A separate `Inventory.confirm` can check this origin, the exact evidence and the full key against an ordered inventory. If it succeeds, both inventories reconstruct under the realization range, the earlier rows remain a prefix and a reference history can end in an exact replay. In one protected history the identity fixes the evidence and key.
-
-This diagnostic is conditional. A copy of the registry can confirm the same row. Neither the physical writer nor continuity across a replacement follows from the check.
-:::
-
-:::theorem "build-ingress-observe-after-submit" (parent := "build-ingress-exchanges") (uses := "build-ingress-binding, build-ingress-receipt-recovery, build-ingress-confirmation") (lean := "Hydra.Controller.BuildIngress.Native.observe_after_submit, Hydra.Controller.BuildIngress.Native.split_registration")
-Suppose the Submit handler returned a registration for the saved request, but the caller might have missed its reply. A later Observe response passes the bounded unary decoder and reports a registration. Pair it with the Observe handler for the same scoped token. The SQLite service and its configuration may have changed. Assume the winning Submit evidence belongs to the earlier registry state and the indexed Observe evidence belongs to a continuation of that state.
-
-The two operations then agree on the exact evidence and the full key. The received Observe has a projected application exchange. It recovers the original receipt exactly when its build equals the saved build, even if the query omitted the key. This argument requires a successful first handler result. An unavailable status after a possible commit leaves that result unknown.
-
-Two independent empty registries can allocate the same first realization key to the same scoped token with different evidence. No single registration history contains both rows.
-:::
-
-:::theorem "build-ingress-observed-grant" (parent := "build-ingress-exchanges") (uses := "build-ingress-observe-after-submit") (lean := "Hydra.Controller.BuildIngress.Session.Compared, Hydra.Controller.BuildIngress.Session.grant_read, Hydra.Controller.BuildIngress.Native.observe_grant")
-Which placement explains a grant in a paired Observe reply? Suppose the earlier registry contains the scoped token, frozen evidence and full key. Place the indexed lookup in a continuation of that registry. For a bounded reply accepted from the configured SQLite service, the decision page uses the saved target’s named offers. The offer at the matching receipt’s position supplies the operation, claimant and descriptor for the query. The receipt records a grant for the reported assignment. The same page entry reports that assignment and the pending or terminal decision.
-
-The reply decoder alone accepts a syntactically valid unknown decision with a grant. A paired successful read rules this out because an unknown entry has no assignment. The page parser also leaves the winner row’s claimant unchecked. Relating the returned rows to actual grants requires faithful SQL reads of the full key and requests on the protected history. The charge flag can be false. Observing this receipt does not authorize another launch or attest to a worker phase or retained artifact.
-:::
-
-:::theorem "build-ingress-successful-dispatch" (parent := "build-ingress-exchanges") (uses := "build-ingress-observed-grant, successful-dispatch-history, recovered-worker-report, reconciliation-winner") (lean := "Hydra.Controller.BuildIngress.Session.GrantPage, Hydra.Controller.BuildIngress.Session.Reflects, Hydra.Controller.BuildIngress.Session.SuccessfulOffer, Hydra.Controller.BuildIngress.Session.Compared.successful, Hydra.Controller.BuildIngress.Native.observe_success")
-Suppose the paired Observe reports success with a grant. Keep the same registration history as above. Require the decision entry and every indexed receipt lookup for the frozen offers to reflect one reachable grant ledger at one cut. Each lookup includes the claimant, no prior assignment and the exact descriptor.
-
-The ledger retains the request and grant. An earlier state had that dispatch pending. A replacement would increase the assignment, so the successful assignment still selects the original operation, claimant and descriptor. Every finite extension of this grant history selects that same dispatch for this key. The evidence it reads can still be absent.
-
-Independent ledgers can agree on the key, operation, claimant and assignment while selecting different descriptors. Matching those fields cannot establish the shared history.
-:::
-
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-refusals, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
-*Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Show that the decision and indexed receipt reads reflect one reachable grant ledger. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
-:::
+See {ref "build-ingress-implementation"}[the native adapter] for evidence tying these exchanges to its configured service.
 
 # Discovery and early dispatch
 

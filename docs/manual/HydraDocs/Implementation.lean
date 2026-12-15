@@ -37,7 +37,7 @@ The default {ref "local-hydra-deployment"}[`hydra` app] can start several roles 
   * {ref "remote-evaluation-protocol"}[Report pages] from {bpref "durable-jobset-evaluator-adapter"}[Iets or `nix-eval-jobs`]
   * {ref "remote-evaluator-deployment"}[`hydra-evaluator-worker`]
 * * {ref "realization-registration-interface"}[Build registration]
-  * {ref "report-registration-protocol"}[Selected reports] or {bpref "local-build-ingress-replay"}[approved local submissions]
+  * {ref "report-registration-protocol"}[Selected reports] or {ref "build-ingress-implementation"}[approved local submissions]
   * {ref "local-build-ingress-deployment"}[`hydra-build-ingress`] for {ref "external-realization-ingress"}[external callers]
 * * {bpref "phase-measurement-source"}[Load samples]
   * {ref "forecast-adapters"}[Measurement and forecasting]
