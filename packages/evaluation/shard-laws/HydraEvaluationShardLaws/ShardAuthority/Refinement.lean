@@ -9,6 +9,7 @@ import HydraFoundation.EST
 import all Init.System.ST
 import all HydraEvaluationShardSQLite.Registry
 import all HydraEvaluationShardSQLite.Sealing
+import all HydraEvaluationShardSQLite.ReplayCheckpoint
 import all HydraEvaluationShardSQLite.IetsCoverage
 public import HydraExecutionLaws.DistributedEvaluation
 public import HydraEvaluationLaws.ShardAuthority.Positive
@@ -105,6 +106,130 @@ private theorem attempt_eq {x y : Journal.Attempt} (h : (x == y) = true) : x = y
   rename_i xi xn yi yn
   change (xi == yi && xn == yn) = true at h
   simp_all
+
+section
+open ReplayCheckpoint
+
+/-- The actual checkpoint lookup for the marker and ordinal-zero projection
+of this page returned an in-range cursor. This may be the default zero
+when the checkpoint row is absent. -/
+public def CheckpointLoad (store : Store) (request : Request)
+    (positives : Array SQLite.Report) (count : Nat) (outcome : String) (u : Token) : Prop :=
+  ∃ start v,
+    load store ⟨request, count, outcome⟩ positives u = .ok (some start) v ∧ start ≤ count
+
+private theorem probe {Event Outcome : Type} {reader : Journal.Reader ByteArray Event Outcome}
+    {attempt : Journal.Attempt} {source : ByteArray} {page : Journal.Page ByteArray Event Outcome}
+    (ok : readBound reader attempt source 0 1 s = .ok (some page) t) :
+    reader.readPage attempt 0 1 s = .ok (.page page) t ∧
+      page.attempt = attempt ∧ page.source = source ∧ page.start = 0 ∧
+      ∀ terminal ∈ page.terminal, (terminal.reportCount = 0 ∧ page.reports = #[]) ∨
+        (0 < terminal.reportCount ∧ ∃ row, page.reports = #[⟨0, row⟩]) := by
+  unfold readBound at ok
+  obtain ⟨answer, u, read, checked⟩ := EST.bind_ok.mp ok
+  cases answer <;> try cases checked
+  rename_i observed
+  dsimp only at checked
+  split at checked <;> try cases checked
+  cases term : observed.terminal <;> rw [term] at checked <;> try cases checked
+  dsimp only at checked
+  split at checked <;> try cases checked
+  split at checked <;> cases checked
+  rename_i marker header bound seq
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at header
+  refine ⟨read, attempt_eq header.1.1.1, header.1.1.2, header.1.2, ?_⟩
+  intro x h
+  rw [term] at h
+  cases h
+  have size := header.2
+  generalize eq : page.reports = arr at seq bound size
+  rcases arr with ⟨_ | ⟨⟨ordinal, row⟩, _ | rest⟩⟩
+  · simp at bound
+    exact .inl ⟨bound.symm, rfl⟩
+  · simp at bound seq
+    exact .inr ⟨bound, row, by rw [seq]⟩
+  · simp at size
+
+/-- Pausing and verification both require a fresh first-page check,
+including when a retained cursor has already reached the terminal count. -/
+public theorem checkpoint_probe {Event Outcome : Type}
+    {store : Store} {request : Request} {pageLimit budget : Nat} {result : ReplayCheckpoint.Result}
+    {resolve : JournalBinding.Identity → IO (Option (Journal.Reader ByteArray Event Outcome))}
+    {marker : Outcome → Option String} {inspect : Event → Option (Option (List String × String))}
+    (run : store.verify request resolve marker inspect pageLimit budget s = .ok result t)
+    (available : result ≠ .unavailable) :
+    (∃ covered evidence children, request.settlement =
+      .settle request.obligation.id request.assignment covered evidence children) ∧
+    0 < pageLimit ∧ ∃ identity source reader page terminal outcome positives u v,
+      JournalBinding.Identity.parse request.assignment.worker = .ok identity ∧
+      identity.source = some source ∧ resolve identity s = .ok (some reader) u ∧
+      reader.readPage identity.producerAttempt 0 1 u = .ok (.page page) v ∧
+      page.attempt = identity.producerAttempt ∧ page.source = source ∧ page.start = 0 ∧
+      page.terminal = some terminal ∧ marker terminal.outcome = some outcome ∧
+      ((terminal.reportCount = 0 ∧ page.reports = #[] ∧ positives = #[]) ∨
+       (0 < terminal.reportCount ∧ ∃ row job, page.reports = #[⟨0, row⟩] ∧
+         inspect row = some job ∧ positives = (job.map fun (name, fact) =>
+           ⟨request.parent, request.obligation.id, request.assignment, 0, name, fact⟩).toArray)) ∧
+      CheckpointLoad store request positives terminal.reportCount outcome v := by
+  have reject {v : Token} (eq : (pure .unavailable : IO ReplayCheckpoint.Result) v = .ok result t) :
+      False := available (EST.Out.ok.inj eq).1.symm
+  unfold Store.verify at run
+  cases settlement : request.settlement <;> rw [settlement] at run <;>
+    try exact (reject run).elim
+  rename_i shard assignment covered evidence children
+  dsimp only at run
+  split at run
+  case isFalse => exact (reject run).elim
+  rename_i checks
+  simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq] at checks
+  obtain ⟨⟨hs, ha⟩, positive⟩ := checks
+  refine ⟨⟨covered, evidence, children, ?_⟩, positive, ?_⟩
+  · rw [← hs, ← ha]
+  cases parsed : JournalBinding.Identity.parse request.assignment.worker <;> rw [parsed] at run
+  case error => exact (reject run).elim
+  rename_i identity
+  dsimp only at run
+  cases src : identity.source <;> rw [src] at run
+  case none => exact (reject run).elim
+  rename_i source
+  dsimp only at run
+  obtain ⟨_ | reader, u, lookup, read⟩ := EST.bind_ok.mp run
+  · exact (reject read).elim
+  dsimp only at read
+  obtain ⟨_ | page, v, checked, resume⟩ := EST.bind_ok.mp read
+  · exact (reject resume).elim
+  dsimp only at resume
+  cases closed : page.terminal <;> rw [closed] at resume
+  case none => exact (reject resume).elim
+  rename_i terminal
+  dsimp only at resume
+  cases marked : marker terminal.outcome <;> rw [marked] at resume
+  case none => exact (reject resume).elim
+  rename_i outcome
+  dsimp only at resume
+  cases projected : checkedPositives request inspect page <;> rw [projected] at resume
+  case none => exact (reject resume).elim
+  dsimp only at resume
+  obtain ⟨_ | start, w, loaded, rest⟩ := EST.bind_ok.mp resume
+  · exact (reject rest).elim
+  dsimp only at rest
+  split at rest
+  case isFalse => exact (reject rest).elim
+  obtain ⟨observed, child, input, zero, shape⟩ := probe checked
+  refine ⟨identity, source, reader, page, terminal, outcome, _, u, v, rfl, src, lookup, observed,
+    child, input, zero, closed, marked, ?_, _, _, loaded, by assumption⟩
+  unfold checkedPositives at projected
+  rcases shape terminal closed with ⟨empty, rows⟩ | ⟨positive, row, rows⟩
+  · rw [rows] at projected
+    simp at projected
+    exact .inl ⟨empty, rows, projected⟩
+  · rw [rows] at projected
+    cases job : inspect row with
+    | none => simp [job] at projected
+    | some result =>
+      refine .inr ⟨positive, row, result, rows, job, ?_⟩
+      cases result <;> simp [job] at projected <;> subst_vars <;> rfl
+end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
 The observed row, including its original JSONL text, justifies a citation in

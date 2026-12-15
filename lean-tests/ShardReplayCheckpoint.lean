@@ -19,6 +19,7 @@ private def marker (value : ByteArray) : Option String :=
 
 private def inspect (value : ByteArray) : Option (Option (List String × String)) := do
   let name ← String.fromUTF8? value
+  if name == "also a" then some (some (["a"], "fact-a")) else
   if name == "changed fact" then some (some (["a"], "changed")) else
   if name == "unrelated advisory" then some none else
     if name == "a" || name == "z" then some (some ([name], s!"fact-{name}")) else none
@@ -107,9 +108,30 @@ private def finish (sqlite database : System.FilePath) : IO Unit := do
       (fun value => if value == events[2]! then some none else inspect value) 1 1
     | throw (IO.userError "omitting a frozen positive advanced the checkpoint")
   let seen ← IO.mkRef (#[] : Array (Nat × Nat))
+  -- A separate journal can match the first projection and still disagree
+  -- at the last ordinal. At cursor two, that ordinal is checked.
+  let fork : Producer ← SQLiteJournal.openJournal sqlite (database.withExtension "fork")
+  let alternate := "also a".toUTF8
+  check (alternate != events[0]! && inspect alternate == inspect events[0]!) "expected equal first projections"
+  check ((← fork.begin attempt source) == .created) "could not bind the second journal"
+  for (event, ordinal) in #[alternate, events[1]!, "changed fact".toUTF8].zipIdx do
+    check ((← fork.append attempt ordinal event) == .appended) "could not append to the second journal"
+  check ((← fork.seal attempt ⟨3, terminal⟩) == .sealed) "could not seal the second journal"
+  let changed := resolve (recordReads fork.reader seen)
+  let .unavailable ← checkpoints.verify request changed marker inspect 1 3
+    | throw (IO.userError "the changed final projection passed verification")
+  check ((← seen.get) == #[(0, 1), (2, 1)]) "the fork failed before the final ordinal"
+  seen.set #[]
   let .verified done ← checkpoints.verify request (resolve (recordReads producer.reader seen)) marker inspect 1 1
     | throw (IO.userError "the last prefix did not produce exact child evidence")
   check ((← seen.get) == #[(0, 1), (2, 1)]) "the final bounded replay was not resumed"
+  -- At cursor three, the same fork passes the probe alone. The original
+  -- evidence is reusable only under the caller's history guarantee.
+  seen.set #[]
+  let .verified reused ← checkpoints.verify request changed marker inspect 1 3
+    | throw (IO.userError "the completed lookup lost the matching first projection")
+  check ((← seen.get) == #[(0, 1)] && reused.request == done.request && reused.count == done.count &&
+    reused.positives == done.positives) "unexpected completed checkpoint observation"
   rejectProbe checkpoints producer.reader 0
   let compacted := ⟨fun key ordinal limit =>
     if ordinal == 0 then pure (.expired 1) else producer.reader.readPage key ordinal limit⟩
