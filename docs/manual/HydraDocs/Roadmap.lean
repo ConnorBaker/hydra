@@ -314,19 +314,26 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 ## Workflow and backend changes
 
 * ☐ Follow the same trigger through both grants, launches, result and retained closure to the exact browser response. Compare the result with a direct build at each revision. Repeat across a lost reply and gateway and worker replacement. Use different requests producing identical bytes to test attribution.
+  * {ref "retained-publication-check"}[Verified exact launch and receipt attribution] in serialized requests, including rejection of a sibling’s same-content receipt. The joined browser and replacement run is pending.
 * ☐ Repeat two-revision publication with cold stores. Stage inputs from a verified replica after losing the origin. Fetch the cited derivation on a worker that lacks both derivation and output, with output substitution disabled. Check that the delayed sibling can reuse the shared prerequisite.
 * ☐ Compare both evaluators on the complete Nixpkgs streams with identical effective inputs. Compare segmented names, diagnostics, systems, derivations, and output maps. Run both orders with controlled cache warmth and worker budgets, recording first usable report, physical build start, evaluation end, CPU, memory, transfer, and missing readings.
+  * {ref "full-release-streams"}[Measured the first selected report] across both revisions and evaluator orders. The controlled release-job comparison still needs physical starts, memory and transfer measurements.
 * ☐ Compare whole evaluation, static shards, delegation, and subtree replacement. Exercise an omitted producer, incompatible answers, reboot with disk retained, and journal loss. Connect the configured replay result to the checked typed checkpoint.
+  * {bpref "shard-checkpoint-frontier"}[Proved ordered recovery of the supplied frontier]. Coverage still needs the authoritative roster and valid delegation.
 * ☐ Repeat SQLite/PostgreSQL persistence and notification comparisons across authority loss. Recover exact receipts, verify both existing and fresh work through original ingress, and keep subscriber effects distinct from inbox acknowledgement.
+  * {bpref "terminal-read-handoff"}[Proved replay from one protected history]. The paired original-ingress failover run still needs the provider to supply that history.
 * ☐ Share one build across two subscribers. Withdraw one subscriber's reason while the other still needs the work. Check that the remaining reason preserves the build and that independent acknowledgements survive replacement.
 * ☐ Compare delivery and store adapters without requiring a Nix client plugin or SSH store transport. Exercise lost replies, interrupted uploads and root handoffs, omitted pending orders, source collection, and retained receiving closures. Include a cache-backed path and a replaceable direct transfer path.
 * ☐ Extend headless gRPC submission from approved build registration and observation through selected artifact publication. Define the permitted inputs, destination, and retry contract. Verify it with a cold remote executor and a caller without the Nix store plugin.
+  * {ref "scheduled-niks3-checks"}[Verified a cold separate executor and status replay after shutdown]. Publication still needs a retired managed claim from that executor and confirmation from the receiver.
 
 ## Placement, worker operation, and portability
 
 * ☐ Run both reference and HiGHS planners on the same offers for evaluation and realization. Measure planning, validation, wait, and execution as inputs grow. Exercise multi-request batches, ties, missing telemetry, stale advice, and contention for the final available unit.
+  * {ref "scheduled-host-competition"}[Compared mixed batches] with two, four and eight requests. The common live-workload comparison still needs wait and execution timings.
 * ☐ Show that persistent reconciliation finds late reports and already-held grants under continued arrivals, a lost registration reply, and fresh scheduler processes. With spare capacity, dispatch before evaluation closes. With one shared slot, show that realization waits for evaluation to settle. In an ungated run, measure physical starts separately from dispatch markers. Prove the conditions under which a visited request progresses.
 * ☐ Compare placement with and without forecasts, including counter resets, changed meter identity, and missing samples. Compare estimated locality with actual transfer bytes after store changes, shared inputs, and retries.
+  * {bpref "resumed-cpu-endpoints"}[Proved collector handoff accounting] for a continuous meter history. Production recovery still needs continuity evidence and a durable cursor.
 * ☐ Validate Linux freeze and thaw with real workload and telemetry, holding capacity until the whole attempt is quiescent. Validate comparable scheduler inputs and missing-data behavior on real Darwin hardware, including delegated work and departed processes where the adapter claims coverage.
 * ☐ Verify the local launcher with separately built services on the supported platform profiles. Publish a reproducible Darwin result or state exactly which capabilities need a remote provider.
 * ☐ Keep reusable mechanisms from Tribuchet independently buildable and replaceable. Compare transfer, execution, and reporting components through their interfaces, including acceptance and replay after interruption.
@@ -334,7 +341,9 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 ## Failure domains and deployment profiles
 
 * ☐ *Bare-metal NixOS HA.* Ship a runnable fleet example and declarative NixOS role modules for redundant ingress, controllers, evaluator and worker hosts, a self-hosted replicated authority, and artifact services. Run the same modules in a multi-guest failure fixture. Use stable browser and RPC addresses. Recover exact committed receipts and admit fresh work after individual role and host losses. Require old-writer exclusion and applied history before promotion. Run with NixOS services alone. {ref "bare-metal-nixos-ha"}[Bare-metal acceptance criteria]
+  * {ref "bare-metal-nixos-ha"}[Verified controlled route promotion and guarded reboot]. Automatic partition fencing and independent execution-host replacement remain pending.
 * ☐ Complete the Helm/Kubernetes topology using real distributed evaluation and builds, replicated authorities, gateway replicas, and warm workers. Verify enrollment, scaler reconciliation after worker or coordinator loss, safe removal of busy workers, and fresh work after failover. Retain the Envoy and HAProxy ingress recovery checks.
+  * {ref "warm-jobset-checks"}[Verified scaler replacement while busy] and {ref "warm-worker-checks"}[drain before contraction]. The combined Helm topology still needs replicated authorities and replacement across hosts.
 * ☑ {ref "aws-reconciliation-options"}[Compared SQS, Lambda and Step Functions] for wake-ups and supervision. The example retains polling.
 * ☐ Validate a representative managed-cloud deployment with stable ingress, managed persistence, and replaceable reconciliation or wake-ups. Exercise the same fault and recovery contract.
 * ☐ Run the failure matrix for each supported HA profile. Lose ingress, controller, writer or route authority, evaluator, worker, and source store independently before combining failures. Distinguish unreachable from fenced, and reboot with intact disk from loss of durable state. Record which promises survive each fault and how long recovery takes.
@@ -343,9 +352,11 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 
 * ☑ Integrated the reviewed placement and typed checkpoint proofs and recorded the expanded VM and notification results. The combined packaged import and Lean-law checks passed at `3979fcb6`.
 * ☐ Audit changed package edges and representative standalone closures. Check unique Lean module roots, direct Lake requirements, source filtering, dynamic library linkage, and platform-specific adapters. Build interface clients without pulling in a service or provider.
+  * {ref "interface-client-check"}[Built the standalone client] and checked 26 Linux executable closures across 66 source variants at `acb271ff`. The independent delivery protocol law package reuses the shared retention dependencies.
 * ☐ Recheck session and choreography coverage against the actual entry points, including exact route, request, reply, retries, and state changes. Review generated diagrams and Lean-backed formulas against the installed types. Keep wire limits and codecs at transport boundaries.
 * ☐ Finish web parity through the jobset interface. Expose diagnostics, pending reasons, and publication evidence per run. Cover project and jobset editing, history and comparison, live steps and attempt-specific logs, queue order and machine liveness and load, dependencies and aggregate views, build controls, products, channels, cache access, and administration. {bpref "jobset-web-gateway"}[Gateway feature inventory]
 * ☐ On one revision run the required Nix package, Lean conformance, local, and multi-host acceptance checks. Have an independent reviewer exercise a missing premise for each new guarantee and review boundaries, names, and layout.
+  * `010b5278` verified the local launcher, route authority and import inventory. Its native conformance and evaluator comparison derivations match the passing `acb271ff` checks. The wider failure and provider matrix is pending.
 * ☑ Built and published `ac4972bb` after checking graph links and open prerequisites, proof attachments, diagrams, formulas and table layout. Verified the commit link on the public site. {ref "verification-commands"}[Publishing evidence]
 
 ## Open Blueprint claims
