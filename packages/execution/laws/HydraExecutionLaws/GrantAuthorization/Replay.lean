@@ -76,10 +76,8 @@ public theorem recurring_replay (run : Nat → Writer) (cut : Nat)
   refine (joint.and_eventually (eventually_ge_atTop cut)).mono ?_
   rintro i ⟨⟨epoch, snapshot, tried, served⟩, later⟩
   have steps : Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step (run cut) (run i) := by
-    clear tried served
-    induction later with
-    | refl => exact .refl
-    | step _ ih => exact ih.trans (history _)
+    exact Nat.rel_of_forall_rel_succ_of_le
+      (Relation.ReflTransGen Hydra.AuthorityHandoff.State.Step) history later
   have le := (AuthorityPromotion.State.preserves_of_steps
     (Hydra.AuthorityHandoff.State.refines steps)).1
   have advanced : (run cut).authority.writer.epoch < epoch := by
