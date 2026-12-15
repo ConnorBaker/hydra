@@ -83,6 +83,7 @@ import HydraWeb.Jobsets.PostgresCatalog
 import HydraWebLocal.Jobsets.Timing
 import HydraWeb.Jobsets.NativeAdmission
 import HydraWebLaws.Jobsets.NativeRegistration
+import HydraWebLaws.Jobsets.NotificationSource
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.Publication
@@ -1022,6 +1023,14 @@ The fixture switches from periodic polling to file hints on the same sender. Aft
 
 The fixture also interrupts one subscriber’s sender insert. The other subscriber finishes, leaving an empty pending inventory. After replacement a new projection pass recovers the missing subscriber from the retained decision. Each inbox admits the decision once.
 :::
+
+:::theorem "build-decision-handoff" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection, authority-handoff-history, guarded-completion-preserves-decisions") (lean := "Hydra.Web.Jobsets.BuildNotifications.Source.project_after_handoff, Hydra.Web.Jobsets.BuildNotifications.Source.copied_assignment")
+Fix the publisher identity, selected intent, request key and scope filter. Suppose a projection returns an event and payload. Both invocation lookups must return the same scope bytes and run. Interpret the completion reads at authorized snapshots in one handoff history, protecting the earlier read. Each entry through the later snapshot must project to zero or more guarded completion steps. Then the second projection returns the exact event and payload.
+
+Copies of one pending assignment can commit opposite decisions and authorize their own reads at the same epoch. No single handoff history connects those protected observations. Establishing the adapter premises requires identifying that history, the selected page entry and the original registration. Progress depends on future scans and delivery opportunities.
+:::
+
+The `BuildNotificationJournals` fixture independently projects the two terminal outcomes through in-memory sources with the same publisher identity and registration. It observes the same event with failure and success payloads. The same-epoch authority steps belong to the model above.
 
 :::definition "postgres-build-decision-source" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection") (lean := "Hydra.Controller.Notifications.Postgres.Publisher.provision, Hydra.Controller.Notifications.Postgres.Publisher.resume, Hydra.Web.Jobsets.RemoteConfig.provisionNotificationSource, Hydra.Web.Jobsets.BuildNotifications.Config.postgres, Hydra.Web.Jobsets.BuildNotifications.postgresSource, Hydra.Web.Jobsets.BuildNotifications.PostgresAccess.withPolling")
 A fixed PostgreSQL registry binds one publisher identity to the ordered journal roster. The configured gateway locks and checks that row in each source transaction, starting before registry bootstrap. This covers trigger and intent registration, assignment and completion writes. Checking only the projection would let a redirected writer resolve a matching assignment in another history.

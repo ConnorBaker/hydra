@@ -11,18 +11,7 @@ import all HydraAuthority.AuthorityPromotion
 namespace Hydra.Agent.ExecutionAuthority.CompletionHistory
 open Hydra.AuthorityHandoff (State)
 open Hydra.Agent.Control (DispatchHandle)
-variable {E : Type} {view : List E → Ledger} {xs ys snapshot : List E}
-
-private theorem extend
-    (valid : ∀ l e, l ++ [e] <+: snapshot → Relation.ReflTransGen Step (view l) (view (l ++ [e])))
-    (earlier : xs <+: ys) (later : ys <+: snapshot) :
-    Relation.ReflTransGen Step (view xs) (view ys) := by
-  obtain ⟨rest, rfl⟩ := earlier
-  induction rest using List.reverseRecOn with
-  | nil => simp; exact .refl
-  | append_singleton rest e ih =>
-    rw [← List.append_assoc] at later ⊢
-    exact (ih ((List.prefix_append _ _).trans later)).trans (valid _ e later)
+variable {E : Type} {view : List E → Ledger} {snapshot : List E}
 
 /-- A protected dispatch may be resolved by a successor. Interpret each
 entry on the final served prefix by zero or more decision transitions.
@@ -61,10 +50,10 @@ public theorem served_after_handoff
     ⟨admitted, admitted.2, writer.authority.covers, List.prefix_rfl⟩
   have previous := State.authorized_reply_survives allowed before full
   have next := covers.trans (AuthorityPromotion.State.served_prefix_of_steps (State.refines after) observed.2)
-  have suffix := extend valid next List.prefix_rfl
+  have suffix := State.steps_of_prefix valid next List.prefix_rfl
   rw [recorded] at suffix
   obtain ⟨a, b, c⟩ := confirmed (h := h) pending
-    (extend valid previous ((List.prefix_append _ _).trans next)) positive suffix
+    (State.steps_of_prefix valid previous ((List.prefix_append _ _).trans next)) positive suffix
   have le := (AuthorityPromotion.State.preserves_of_steps (State.refines
     ((protectedByCut.head (.append writer e₂ [entry] admitted)).trans after))).1
   have prior := (AuthorityPromotion.State.preserves_of_steps (State.refines before)).1

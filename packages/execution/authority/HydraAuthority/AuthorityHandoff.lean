@@ -146,6 +146,20 @@ public theorem cached_route_fenced {before after : State Entry} (closed : before
     have older := (AuthorityPromotion.State.preserves_of_steps (refines preceding)).1
     exact fun admitted => ih (step.prior_admission older admitted)
 
+/-- If each entry up to the served snapshot projects to zero or more
+legal transitions, so does the interval between any two of its prefixes. -/
+public theorem steps_of_prefix {Model : Type*} {R : Model → Model → Prop}
+    {view : List Entry → Model} {xs ys snapshot : List Entry}
+    (valid : ∀ l e, l ++ [e] <+: snapshot → Relation.ReflTransGen R (view l) (view (l ++ [e])))
+    (earlier : xs <+: ys) (later : ys <+: snapshot) :
+    Relation.ReflTransGen R (view xs) (view ys) := by
+  obtain ⟨rest, rfl⟩ := earlier
+  induction rest using List.reverseRecOn with
+  | nil => simp; exact .refl
+  | append_singleton rest e ih =>
+    rw [← List.append_assoc] at later ⊢
+    exact (ih ((List.prefix_append _ _).trans later)).trans (valid _ e later)
+
 /-- A reply authorized before handoff can arrive later. Every later
 authoritative snapshot extends the observation authorized by that reply. -/
 public theorem authorized_reply_survives {before after : State Entry} {epoch : Nat}

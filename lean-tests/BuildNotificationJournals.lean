@@ -10,11 +10,40 @@ open Hydra.Controller.Notifications.SQLite.BuildDecisions (Pin bindSource outbox
 private def scope : Scope := ("demo", "main")
 private def subscriber : Subscriber := ⟨"audit", 3⟩
 
+private def binding : LaunchBinding :=
+  ⟨"source", #[], #[⟨["job"], "out"⟩], {profile := "jobs", journalSource := "source".toUTF8}⟩
+
+-- Each copy starts with the same pending assignment. Keep the publisher,
+-- selected intent and registration fixed while projecting both decisions.
+private def copiedAssignment : IO Unit := do
+  let key : Hydra.Completion.Key := ⟨0, 0⟩
+  let pending := ((Hydra.Completion.Authorized.State.empty.reserve key).assign key none).2
+  let intent : RealizationHandoff.SelectedIntent := ⟨⟨⟨2, 3⟩, ["job"], "out"⟩, 0, "drv".toUTF8⟩
+  let run : JobsetRunRegistry.Run ByteArray ByteArray :=
+    ⟨"false".toUTF8, (toJson binding).compress.toUTF8, intent.origin.attempt⟩
+  let project := fun (outcome : Hydra.Completion.Outcome) => do
+    let (.committed, state) := pending.resolve key 0 outcome
+      | throw (IO.userError "copied assignment did not commit")
+    let source : BuildNotifications.Source := {
+      history := "copied"
+      lastRequest := pure (some key.request)
+      page := fun _ _ => pure #[(intent, key)]
+      completion := fun k => pure (state.read k)
+      byInvocation := fun i => pure (if i == run.attempt.invocation then
+        some ((toJson scope).compress.toUTF8, run) else none) }
+    let some row ← source.project #[scope] intent key
+      | throw (IO.userError "missing projected decision")
+    return row
+  let (first, failed) ← project .failed
+  let (second, succeeded) ← project .succeeded
+  let expected : Event := ⟨"copied", scope.1, scope.2, 2, 3, 0, 0, "build-decision"⟩
+  unless first == expected && second == expected && failed == ⟨["job"], "out", "failure"⟩ &&
+      succeeded == ⟨["job"], "out", "success"⟩ do
+    throw (IO.userError "expected the same event with opposite decisions")
+
 private def publish (sqlite database : System.FilePath) (history : String) : IO Row := do
   let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite database
   let intents ← SQLiteRealizationRegistration.openRegistration sqlite database 17 18
-  let binding : LaunchBinding :=
-    ⟨"source", #[], #[⟨["job"], "out"⟩], {profile := "jobs", journalSource := "source".toUTF8}⟩
   let .accepted run ← runs.ensure (toJson scope).compress.toUTF8 "trigger".toUTF8
       "false".toUTF8 (toJson binding).compress.toUTF8 | throw (IO.userError "registration")
   let .registered key ← intents.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, "drv".toUTF8⟩
@@ -78,6 +107,7 @@ private def exercise (sqlite : System.FilePath) (root : System.FilePath)
     | throw (IO.userError "changed the pinned journal provider")
 
 def main (args : List String) : IO Unit := do
+  copiedAssignment
   let [sqlite, dir] := args | throw (IO.userError "expected sqlite and the provisioned journals directory")
   let target : Hydra.Sql.Postgres.ServiceTarget := ⟨"notifications", dir ++ "/service.conf"⟩
   let service ← BuildNotifications.postgresService target
