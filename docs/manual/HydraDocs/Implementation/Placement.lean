@@ -81,6 +81,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.Session
 import HydraPlacementRpc.Grpc.Upload.Table
 import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
+import HydraPlacementRpcLaws.Grpc.Upload.Reconnect
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
@@ -576,6 +577,18 @@ Start with a finished entry. Supply a serialized history to the actual table rea
 
 The deployment still has to identify the same table across calls, establish the serialized history and match the delivered bytes to the invoked method. A retained entry alone does not establish which input reached the planner.
 :::
+
+:::theorem "placement-upload-reconnect" (parent := "planner-rpc-implementation") (uses := "placement-upload-finish-receipt, placement-upload-finish-fields, placement-upload-read-receipt, placement-upload-input, placement-upload-table, placement-upload-recovery, placement-upload-conversation") (lean := "Hydra.Scheduler.Grpc.Upload.Server.Listener, Hydra.Scheduler.Grpc.Upload.Server.Listener.invoked, Hydra.Scheduler.Grpc.Upload.Server.Link, Hydra.Scheduler.Grpc.Upload.Server.ReadReply, Hydra.Scheduler.Grpc.Upload.Server.Copies, Hydra.Scheduler.Grpc.Upload.Server.Copies.history, Hydra.Scheduler.Grpc.Upload.Server.Covers, Hydra.Scheduler.Grpc.Upload.Server.Covers.paired, Hydra.Scheduler.Grpc.Upload.Server.DeliveryPath, Hydra.Scheduler.Grpc.Upload.Server.ReceiptAt, Hydra.Scheduler.Grpc.Upload.Server.Exchange, Hydra.Scheduler.Grpc.Upload.Server.Computed, Hydra.Scheduler.Grpc.Upload.Server.Exchange.confirmed, Hydra.Scheduler.Grpc.Upload.Client.planBefore_registered")
+A successful native `planBefore` upload identifies its Finish call, OK status and trailer, bounded reply, decoded count, Read trace, reconstructed plan and cleanup attempt. The count in field four equals the number of selected rows.
+
+Supply a matching Begin commit and ordered Append history on one registered table. Start the original successful Finish with that handle still receiving. Supply mutex order through publication, any retry and the Read copies, excluding reallocation of the handle. Pair the caller’s Finish and each accepted Read with the corresponding registered invocation. Require faithful request and reply decoding on those exchanges and selection decoding for nonempty results.
+
+The original Finish closed the input, ran the planner on this snapshot and published its encoded rows. The caller received that acknowledgement directly or through a retained Finish with the same bytes. The planner returned exactly the reconstructed plan, including when zero rows suppressed all Reads. The same events give a service trace and role projections.
+
+Call identity and serialized history are deployment evidence. The caller does not automatically retry a lost Finish. This argument gives no persistence across listener replacement or receipt for Release.
+:::
+
+In `lean-tests/PlacementUpload.lean`, the transport drops the first successful Finish response. A second registration with the same planner and policy refuses Finish and Read for the handle. An explicit retry on the original registration returns the byte-identical acknowledgement. Two pages reconstruct the plan after one solve. Release retires the handle.
 
 In `lean-tests/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
 

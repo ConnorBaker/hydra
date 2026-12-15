@@ -495,13 +495,19 @@ private def refused (rpc : Rpc) (method : String) (data : ByteArray)
   | .error cause => throw (IO.userError s!"{method}: {cause.message}")
   | .ok _ => throw (IO.userError s!"{method} unexpectedly exposed a response")
 
-private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler) : IO Unit := do
+private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler)
+    (cut : IO.Ref Bool) : IO Unit := do
   repeat
     if ← IO.checkCanceled then return
     let socket ← listener.accept.block
     try
-      (H2.serveTransportAsync (H2.tcpTransportAsync socket) handler).block
+      let tcp := H2.tcpTransportAsync socket
+      let transport : H2.AsyncByteTransport := { tcp with
+        send := fun bytes => do unless ← cut.get do tcp.send bytes
+        recv? := fun n => do if ← cut.get then return none else tcp.recv? n }
+      (H2.serveTransportAsync transport handler).block
     finally
+      cut.set false
       socket.close
 
 private def checkSingleRequest (address : SocketAddressV4) (deadline : Nat) (begin : UploadHeader) :
@@ -518,7 +524,8 @@ private def checkSingleRequest (address : SocketAddressV4) (deadline : Nat) (beg
   expect (status.code == .invalidArgument && status.message.contains "one complete unary message")
     "a two-message upload request reached the unary handler"
 
-private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := do
+private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddressV4)
+    (calls : IO.Ref Nat) : IO Unit := do
   let snapshot := fixtureSnapshot
   expect ((Hydra.Scheduler.Grpc.encodeRequest snapshot).size > Hydra.Scheduler.Grpc.maxRequestBytes)
     "the logical upload did not exceed the unary envelope"
@@ -550,7 +557,17 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   let late ← call rpc "Append" (chunk 0 1).encode UploadAck.decode
   expect (late.position == "1") "late replay acknowledged the cursor instead of the original page"
   refused rpc "Finish" (close "7").encode .failedPrecondition
-  let done ← call rpc "Finish" (close "8").encode UploadAck.decode
+  -- Drop all response frames after the original handler published the result.
+  let .error (.transport _) ← rpc "Finish" (close "8").encode
+    | throw (IO.userError "expected a disconnect after Finish")
+  let some original ← lost.get | throw (IO.userError "missing original Finish")
+  let peer := Hydra.Scheduler.Grpc.unaryPayloadBefore "127.0.0.1" other deadline .default
+    Hydra.Scheduler.Grpc.Upload.service
+  refused peer "Finish" (close "8").encode .notFound
+  refused peer "Read" (close "0").encode .notFound
+  let replayed ← call rpc "Finish" (close "8").encode (fun bytes => .ok bytes)
+  expect (replayed == original) "the same listener changed the retained Finish"
+  let done ← IO.ofExcept (UploadAck.decode replayed)
   let recovered ← call rpc "Finish" (close "8").encode UploadAck.decode
   expect (done.total == "8" && recovered.total == done.total && (← calls.get) == 1)
     "the exact close did not retain one result"
@@ -563,6 +580,7 @@ private def check (address : SocketAddressV4) (calls : IO.Ref Nat) : IO Unit := 
   expect (decide (head ++ tail = reference.selected)) "positional response changed the full plan"
   discard <| call rpc "Release" (UploadId.encode ⟨token⟩) UploadAck.decode
   refused rpc "Read" (close "0").encode .notFound
+  refused rpc "Finish" (close "8").encode .notFound
 
   let deadline := (← IO.monoMsNow) + 20000
   let plan ← match ← Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address deadline snapshot with
@@ -604,26 +622,48 @@ private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : 
 -- A previous client's best-effort Release need not free this fixture's slot.
 private def withServer (expected : Snapshot)
     (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit)
-    (decorate : Grpc.Server → Grpc.Server := id) : IO Unit := do
+    (decorate : Grpc.Server → Grpc.Server := id) (cut : Option (IO.Ref Bool) := none) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
-  let server ← Hydra.Scheduler.Grpc.Upload.register Grpc.Server.empty
-    { active := 1, retainedBytes := 1024 * 1024 } .default fun snapshot => do
+  let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       calls.modify (· + 1)
       return snapshot.plan.mapError fun cause => .invalidArgument cause
+  let server ← Hydra.Scheduler.Grpc.Upload.register (Hydra.Scheduler.Grpc.nativeServer planner .default)
+    { active := 1, retainedBytes := 1024 * 1024 } .default planner
   let handler := Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
     listener.listen 8
     let .v4 address ← listener.getSockName | throw (IO.userError "expected IPv4")
-    let peer ← IO.asTask (prio := .dedicated) (serve listener handler)
+    let flag ← match cut with
+      | some flag => pure flag
+      | none => IO.mkRef false
+    let peer ← IO.asTask (prio := .dedicated) (serve listener handler flag)
     try
       exercise address calls
     finally
       IO.cancel peer
   finally
     listener.close
+
+-- Each unary call opens a socket. Close only the connection carrying the first
+-- successful Finish, then retry explicitly against each registered table.
+private def checkReconnect : IO Unit := do
+  let lost ← IO.mkRef (none : Option ByteArray)
+  let drop ← IO.mkRef false
+  let wrap := fun (method : Grpc.ServiceMethod) => Id.run do
+    if method.method != "Finish" then return method
+    let .clientStream handle := method.handler | return method
+    return { method with handler := .clientStream fun messages => do
+      let reply ← handle messages
+      if reply.2.code == .ok && (← lost.get).isNone then
+        lost.set (some reply.1)
+        drop.set true
+      return reply }
+  withServer fixtureSnapshot fun other unused => do
+    withServer fixtureSnapshot (check lost other) (fun s => { s with methods := s.methods.map wrap }) (some drop)
+    expect ((← unused.get) == 0) "a replacement listener solved an unknown upload"
 
 private inductive FinishCase
   | empty | extension | missing | padded | duplicate | falseZero
@@ -713,6 +753,6 @@ def main : IO Unit := do
   checkResults
   checkLifetime
   checkLargePlan
-  withServer fixtureSnapshot check
+  checkReconnect
   withServer largePlacement.1 checkLargeUpload
   IO.println "positional native placement upload passed"
