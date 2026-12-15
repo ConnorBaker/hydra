@@ -347,8 +347,16 @@ After epoch installation and any finite sequence of installs and guarded publica
 An old assignment can pass a precheck, pause through successor installation and publication, then overwrite the new value unconditionally. The destination guard preserves the successor state.
 :::
 
-:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, publication-acknowledgment-refinement, unmatched-retention-release") (tags := "open-obligation")
+:::theorem "delayed-publication-order" (parent := "deployment-refinement") (uses := "destination-publication-authority") (lean := "Hydra.Fencing.State.steps_iff_epoch_le, Hydra.Fencing.State.publish_preserves_iff, Hydra.Fencing.State.delayed_preserves_iff")
+Assign each visible value a natural number for its release order. At the write, the epoch guard preserves that order exactly when the request epoch differs from the current one or the proposed release is at least as new as the visible release.
+
+Any state with an equal or greater epoch is reachable by installing that epoch and publishing there. A request that matched the epoch at its precheck therefore preserves release order after *every* finite delay allowed by this model exactly when its proposed release ranks at least as high as every possible value. At one epoch a writer can publish release two before a delayed request for release one arrives. Equal ranks alone do not establish value identity.
+:::
+
+:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, delayed-publication-order, publication-acknowledgment-refinement, unmatched-retention-release") (tags := "open-obligation")
 *Open obligation.* Interpret each committed name update at its authoritative observation point. Preserve epoch and release order. Justify the acknowledgement even if artifacts become unusable between validation and commit.
+
+{bpref "native-publication-acknowledgment"}[Native publication] records a retained reference for a request and generation. Replaying that link can succeed after release. A mutable name still needs a destination operation that compares the installed epoch and visible release while replacing the pointer.
 
 The {bpref "unmatched-retention-release"}[retention guard] tests binding identity. It provides no ordering between epochs. Replacing the lock directory during handoff can also defeat exclusion even when every release checks the exact handle.
 :::
