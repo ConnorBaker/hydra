@@ -451,4 +451,111 @@ public theorem safe_history_without_interruption_check :
     quiet, still, finish, safe_history policy (path.tail finish) initial,
     by simp [settled, ExecutionAuthority.State.advance, quiet, still, Phase.advance]⟩
 
+section SubscriberReplay
+
+variable [DecidableEq P]
+
+/-- At a fixed cut of recorded occurrences, distinguish an authenticated
+withdrawal attempt from a verified receipt for one particular occurrence. -/
+public inductive Change (P O : Type) where
+  /-- Ask to remove demand for one generation under its recorded owner. -/
+  | withdraw (key : Key) (principal : P)
+  /-- Present evidence of the required effect for this generation and occurrence. -/
+  | acknowledge (key : Key) (occurrence : O)
+
+/-- Withdrawal changes demand but supplies no receipt. Only a known
+occurrence can enter the delivery journal's acknowledgements. -/
+@[expose] public def applyChange
+    (state : Ledger P O I W D × Delivery.Journal (Key × O)) (change : Change P O) :
+    Ledger P O I W D × Delivery.Journal (Key × O) :=
+  match change with
+  | .withdraw key principal => (state.1.withdraw key principal, state.2)
+  | .acknowledge key occurrence => (state.1, state.2.acknowledge {(key, occurrence)})
+
+omit [DecidableEq O] in
+private theorem withdrawn_iff (a : Subscriber P O) (member : a ∈ ledger.members)
+    (key : Key) (principal : P) :
+    a.key ∈ (ledger.withdraw key principal).withdrawn ↔
+      a.key ∈ ledger.withdrawn ∨ (a.key = key ∧ a.owner = principal) := by
+  unfold withdraw
+  split
+  · rename_i valid
+    obtain ⟨b, hb, accepted⟩ := List.any_eq_true.mp valid.2
+    obtain ⟨rfl, rfl⟩ := of_decide_eq_true accepted
+    simp only [List.mem_cons]
+    constructor
+    · rintro (same | old)
+      · have eq := List.inj_on_of_nodup_map ledger.unique member hb same
+        exact .inr ⟨same, congrArg Subscriber.owner eq⟩
+      · exact .inl old
+    · rintro (old | ⟨same, _⟩)
+      · exact .inr old
+      · exact .inl same
+  · rename_i denied
+    refine ⟨Or.inl, ?_⟩
+    rintro (old | ⟨rfl, rfl⟩)
+    · exact old
+    by_contra live
+    exact denied ⟨live, List.any_eq_true.mpr ⟨a, member, by simp⟩⟩
+
+variable (journal : Delivery.Journal (Key × O)) (changes : List (Change P O))
+    (a : Subscriber P O) (member : a ∈ ledger.members)
+    (known : (a.key, a.occurrence) ∈ journal.occurred)
+
+include member known in
+omit [DecidableEq O] in
+/-- For a registered and recorded occurrence, recovery distinguishes the
+owner's exact withdrawal from payment. Each observation depends only on
+membership in the replay, so reordering and duplicates are harmless. -/
+public theorem subscriber_replay :
+    let final := changes.foldl applyChange (ledger, journal)
+    final.1.execution = ledger.execution ∧ final.1.members = ledger.members ∧
+    (a.key ∈ final.1.withdrawn ↔
+      a.key ∈ ledger.withdrawn ∨ .withdraw a.key a.owner ∈ changes) ∧
+    ((a.key, a.occurrence) ∈ final.2.recover.acknowledged ↔
+      (a.key, a.occurrence) ∈ journal.acknowledged ∨ .acknowledge a.key a.occurrence ∈ changes) := by
+  induction changes generalizing ledger journal with
+  | nil => simp [Delivery.Journal.recover]
+  | cons change rest ih =>
+    rw [List.foldl_cons]
+    cases change with
+    | withdraw key owner =>
+      have same : (ledger.withdraw key owner).execution = ledger.execution ∧
+          (ledger.withdraw key owner).members = ledger.members := by
+        unfold withdraw
+        split <;> exact ⟨rfl, rfl⟩
+      have h := ih (ledger.withdraw key owner) journal (same.2.symm ▸ member) known
+      simpa [applyChange, same.1, same.2, withdrawn_iff ledger a member, or_assoc] using h
+    | acknowledge key token =>
+      have h := ih ledger (journal.acknowledge {(key,token)}) member known
+      simpa [applyChange, Delivery.Journal.acknowledge, known, or_assoc] using h
+
+include member known in
+/-- Rebuild receipts for this subscriber from the retained journal.
+While its exact reason survives, even permission to interrupt the matched
+execution leaves every phase alone and the ledger still proposes the original call. -/
+public theorem replay_reason [DecidableEq I] [DecidableEq W] [DecidableEq D] :
+    let final := changes.foldl applyChange (ledger, journal)
+    ∀ paid : List (Key × O),
+      ((a.key, a.occurrence) ∈ paid ↔ (a.key, a.occurrence) ∈ final.2.recover.acknowledged) →
+      ((a.key, a.occurrence) ∈ final.1.reasons paid ↔
+        a.key ∉ ledger.withdrawn ∧ (a.key, a.occurrence) ∉ journal.acknowledged ∧
+        .withdraw a.key a.owner ∉ changes ∧ .acknowledge a.key a.occurrence ∉ changes) ∧
+      ((a.key, a.occurrence) ∈ final.1.reasons paid →
+        final.1.check paid true = (some ledger.execution, .pending) ∧
+        ∀ phase, final.1.interrupt paid ledger.binding true phase = phase) := by
+  intro final paid exactReceipt
+  obtain ⟨bound, members, gone, ack⟩ := ledger.subscriber_replay journal changes a member known
+  constructor
+  · have listed : (a.key, a.occurrence) ∈ final.1.members.map (fun s => (s.key, s.occurrence)) :=
+      List.mem_map.mpr ⟨a, members.symm ▸ member, rfl⟩
+    simp only [reasons, List.mem_filter, listed, true_and, decide_eq_true_eq, exactReceipt]
+    tauto
+  · intro live
+    have nonempty := List.ne_nil_of_mem live
+    simp [check, interrupt, nonempty]
+    exact bound
+
+end SubscriberReplay
+
 end Hydra.SharedAdmission.Ledger

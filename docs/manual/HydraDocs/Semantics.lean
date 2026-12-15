@@ -968,6 +968,14 @@ Replay any finite list of generation and principal pairs against the ledger and 
 Compare two subscribers with neither paid against the same group with only the second paid. The initial interruption agrees in every phase. After the first withdraws, the unpaid sibling keeps active work running in one history. In the other, permitted interruption starts stopping the work. Saving only whether any reason remains loses this distinction.
 :::
 
+:::theorem "shared-receipt-replay" (parent := "standing-policies") (uses := "shared-withdrawal-replay, standing-delivery-recovery") (lean := "Hydra.SharedAdmission.Ledger.Change, Hydra.SharedAdmission.Ledger.applyChange, Hydra.SharedAdmission.Ledger.subscriber_replay, Hydra.SharedAdmission.Ledger.replay_reason")
+Fix the closed roster and recorded occurrences. Interleave withdrawal attempts by authenticated principals with verified receipts. Reordering or repeating these changes preserves each subscriber’s withdrawal and payment status. For each registered and recorded occurrence, recovery preserves prior acknowledgments and adds exactly the receipts for that generation and occurrence. Withdrawal by the registered owner removes demand without creating a receipt.
+
+For example, two generations share a build and use the same occurrence token. Withdraw the first generation twice and replay its receipt. The still active and unpaid second generation protects the original call, even if the first owner also tried to withdraw it without authority. Paying the second generation later leaves both receipts recoverable. A receipt for another occurrence under the second key cannot pay this one.
+
+At the interruption check, require the receipt list to agree with the recovered journal on the surviving occurrence. The comparison needs no assumption about other entries in that list. While it remains unpaid and its generation has not withdrawn, every phase stays unchanged. The {bpref "shared-gateway-lease-withdrawals"}[gateway] still lacks a deployed subscriber ledger and withdrawal command. A notification inbox receipt alone does not establish the required subscriber effect.
+:::
+
 :::theorem "shared-revocation-and-capacity" (parent := "standing-policies") (uses := "shared-withdrawal-replay, authority-history-safety") (lean := "Hydra.SharedAdmission.Ledger.interrupt_holds_iff, Hydra.SharedAdmission.Ledger.safe_history_without_interruption_check")
 For every phase, the ledger’s interruption check preserves whether the execution is charged. Capacity accounting alone leaves a separate question open. Does a withdrawal justify revoking this launch?
 
