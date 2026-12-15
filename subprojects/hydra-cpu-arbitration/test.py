@@ -3,10 +3,12 @@ from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest.mock import Mock, patch
+import errno
 import fcntl
 import io
 import os
 import runpy
+import select
 import sys
 import time
 
@@ -56,13 +58,16 @@ def test(case):
             old, peer = adapter["pair"]()
             assert manager.call_count == 1
             manager.reset_mock()
+            delay = {"slow preflight": 0.25, "expired in preflight": 0.5, "expired in poll": 0.5}.get(case)
+            if delay:
+                clock = resources.enter_context(patch("time.monotonic", return_value=8.0))
             if case == "aged during recheck":
                 resources.enter_context(patch("time.monotonic", return_value=1.0))
             issued = time.monotonic()
             calls = []
             path = old.path / "cgroup.freeze"
 
-            def control(fd, _, __, deadline):
+            def control(fd, _, __, sampled, deadline):
                 def pipe():
                     r, w = os.pipe()
                     return (resources.enter_context(os.fdopen(r, "rb", buffering=0)),
@@ -73,10 +78,25 @@ def test(case):
                     ack.close()
                 if case == "already closed":
                     writer.close()
-                write = os.pwrite
+                read, write = os.pread, os.pwrite
+
+                def readback(handle, size, offset):
+                    if delay and not calls and case != "expired in poll":
+                        clock.return_value = issued + delay
+                    if case == "thaw retry" and calls == [b"1", b"0", b"0"]:
+                        raise OSError(errno.EIO, "thaw verification failed")
+                    return read(handle, size, offset)
+
+                def replace_group():
+                    old.path.rename(root / "original")
+                    old.path.mkdir()
+                    path.write_text("1")
 
                 def effect(handle, b, offset):
                     calls.append(b)
+                    if case == "thaw retry" and calls == [b"1", b"0"]:
+                        replace_group()
+                        raise OSError(errno.EIO, "thaw write failed")
                     result = write(handle, b, offset)
                     if b == b"1":
                         assert path.read_text() == "1"
@@ -84,16 +104,26 @@ def test(case):
                             raise OSError("uncertain write")
                         if case == "expired wrapper":
                             owners[0].close()
-                        if case == "lost arbiter":
+                        if case == "lost arbiter" or delay:
                             writer.close()
                         if case == "replaced":
-                            old.path.rename(root / "original")
-                            old.path.mkdir()
-                            path.write_text("1")
+                            replace_group()
                     return result
 
-                with patch("os.pwrite", side_effect=effect):
-                    return hold(fd, reader.fileno(), sender.fileno(), min(deadline, time.monotonic() + 0.03))
+                with patch("os.pwrite", side_effect=effect), patch("os.pread", side_effect=readback):
+                    if delay:
+                        wait = select.select
+
+                        def poll(readers, writers, errors, timeout):
+                            if case == "expired in poll":
+                                clock.return_value = issued + delay
+                            assert timeout == (adapter["LEASE"] - delay if calls else 0)
+                            return wait(readers, writers, errors, timeout)
+
+                        with patch("select.select", poll):
+                            return hold(fd, reader.fileno(), sender.fileno(), sampled, deadline)
+                    return hold(fd, reader.fileno(), sender.fileno(), sampled,
+                                min(deadline, time.monotonic() + 0.03))
 
             def run():
                 stream = io.StringIO()
@@ -115,6 +145,8 @@ def test(case):
             report = run()
             reason = {
                 "stale": "stale", "aged during recheck": "stale",
+                "slow preflight": "control-closed", "expired in preflight": "stale",
+                "expired in poll": "stale", "thaw retry": "deadline",
                 "lost ack": "control-error", "lost write": "write-error",
                 "expired wrapper": "deadline", "lost arbiter": "control-closed",
                 "deadline": "deadline", "replaced": "deadline", "already closed": "withdrawn",
@@ -125,22 +157,30 @@ def test(case):
                 if reason == "stale":
                     assert int(report["age_ms"]) >= 500
                     assert manager.call_count == (0 if case == "stale" else 2)
-                    assert old.record.read_text() == old.nonce
+                    if delay:
+                        assert old.record.read_text() == old.nonce + "+"
+                        issued = time.monotonic()
+                        assert run()["reason"] == "unavailable" and not calls
+                    else:
+                        assert old.record.read_text() == old.nonce
             else:
                 assert manager.call_count == 2  # Before and after pinning the group
                 assert report["requested"] == ("uncertain" if case == "lost write" else "1")
                 assert report["release"] == "cleared"
+                if delay:
+                    assert int(report["age_ms"]) == 250
                 assert run()["requested"] == "0"
-                assert calls == [b"1", b"0"]
-            assert path.read_text() == ("1" if case in {"foreign", "replaced"} else "0")
-            if case == "replaced":
+                assert calls == [b"1"] + [b"0"] * (3 if case == "thaw retry" else 1)
+            assert path.read_text() == ("1" if case in {"foreign", "replaced", "thaw retry"} else "0")
+            if case in {"replaced", "thaw retry"}:
                 assert (root / "original/cgroup.freeze").read_text() == "0"
             assert (peer.path / "cgroup.freeze").read_text() == "0"
             print(case, calls)
 
 
 for scenario in ("deadline", "stale", "aged during recheck", "restarted", "orphan",
-                 "already closed", "foreign",
+                 "already closed", "foreign", "expired in preflight", "expired in poll",
+                 "slow preflight", "thaw retry",
                  "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced"):
     test(scenario)
 

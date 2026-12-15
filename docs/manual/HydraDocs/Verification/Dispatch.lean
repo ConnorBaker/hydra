@@ -800,7 +800,9 @@ Use `nix build -L --no-link .#checks.x86_64-linux.cpu-policy .#checks.x86_64-lin
 * * `subprojects/hydra-cpu-policy/src/tests.rs`, synthetic threads and cgroups
   * Younger build qualifies at five seconds despite reversed IDs. Lower leader demand or host memory clears recommendation. Gap, changed invocation, moved thread, existing freeze or missing frozen-time counter discards comparison.
 * * `subprojects/hydra-cpu-arbitration/test.py`, files, pipes and simulated manager
-  * Exercise expiry, lost acknowledgements and ambiguous writes. Replacing frozen path thaws original file only. No writes for stale sample, missing owner lock or existing freeze. Proposal age 500 ms before first or at second query leaves registration unspent.
+  * Exercise expiry, lost acknowledgements and ambiguous writes. After path replacement, retry a failed thaw write and a failed readback on the original file alone. A missing owner lock or existing freeze prevents writes.
+* * Watchdog sample age
+  * Expiry at 500 ms before the first or during the second manager query leaves the registration unspent. Expiry while reading the freezer or polling the control pipe consumes the opportunity without a write. A 250 ms read counts toward reported age and leaves 1.75 s on the original timer. Age measures the last userspace check before requesting a pause. Kernel latency remains outside this check.
 * * Helper ready four ticks late
   * Discard earlier choices. Clear tick sends nothing. Forward only subsequent fresh choice. Changed or missing pair, expiry, malformed frames or closed pipe blocks new holds. Timely activation under contention remains open.
 :::

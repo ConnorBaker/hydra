@@ -202,12 +202,16 @@ def restore(fd):
         time.sleep(0.02)
 
 
-def hold(fd, control, ack, deadline):
+def hold(fd, control, ack, sampled, deadline):
     # No manager call, log sink, child or runtime lookup in the release path.
     os.set_blocking(ack, False)
     require(os.pread(fd, 16, 0).strip() == b"0")
-    if time.monotonic() >= deadline or select.select([control], [], [], 0)[0]:
-        return "withdrawn", "0", "none"
+    withdrawn = select.select([control], [], [], 0)[0]
+    # Reading the freezer and polling the pipe can outlive the sample.
+    # This last userspace check cannot bound scheduling or kernel latency.
+    at = fresh(sampled)
+    if withdrawn or at >= deadline:
+        return "withdrawn", "0", "none", at
     requested = "uncertain"
     try:
         require(os.pwrite(fd, b"1", 0) == 1)
@@ -219,7 +223,7 @@ def hold(fd, control, ack, deadline):
         reason = "control-error" if requested == "1" else "write-error"
     finally:
         release = restore(fd)
-    return reason, requested, release
+    return reason, requested, release, at
 
 
 class Stale(ValueError):
@@ -257,9 +261,8 @@ def watchdog(index, sampled, first, second):
             with target.record.open("r+") as spent:
                 require(spent.read() == target.nonce)
                 spent.write("+")
-            now = fresh(sampled)
-            reason, requested, release = hold(fd, 0, 1, now + LEASE)
-            return reason, requested, release, now
+            deadline = fresh(sampled) + LEASE
+            return hold(fd, 0, 1, sampled, deadline)
 
 
 def run_watchdog(index, sampled, first, second):
