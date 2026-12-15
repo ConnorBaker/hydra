@@ -537,19 +537,32 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 1 1 budget
       | throw (IO.userError "ignored server budget")
     require (rpc.code == .resourceExhausted) "wrong terminal budget refusal"
-  -- A second history can have the same lengths and a different snapshot.
-  for missing in [false, true] do
+  -- A changed snapshot, a missing suffix and a failed reader all stop
+  -- after one accepted slice. Matching NOT_FOUND by itself could hide a
+  -- second refusal from the open-source method.
+  for expected in [none, some _root_.Grpc.StatusCode.notFound, some .unavailable] do
+    offsets.set #[]
+    let opened ← IO.mkRef false
     let changed : Journal.TerminalChunks := fun key count offset limit bound => do
+      offsets.modify (·.push offset)
       let result ← ranges key count offset limit bound
       if offset == 0 then return result
-      if missing then return .absent
-      let .chunk c := result | return result
-      return .chunk { c with snapshot := "other snapshot".toUTF8 }
-    withPeer (Grpc.registerTerminalChunks server changed (some id)) fun ep => do
+      match expected with
+      | some .notFound => return .absent
+      | some _ => throw (IO.userError "interrupted terminal suffix")
+      | none =>
+        let .chunk c := result | return result
+        return .chunk { c with snapshot := "other snapshot".toUTF8 }
+    let monitored := Grpc.registerOpenSourceChunks
+      (Grpc.registerTerminalChunks server changed (some id))
+      (fun _ _ _ _ _ => do opened.set true; return .absent) (some id)
+    withPeer monitored fun ep => do
       match ← Grpc.readPageAtAuthority { ep with timeoutMs := 120000 } id attempt 1 1 with
-      | .error (.status rpc) => require (missing && rpc.code == .notFound) "wrong missing terminal refusal"
-      | .error (.invalidReply _) => require (!missing) "wrong snapshot refusal"
+      | .error (.status rpc) => require (expected == some rpc.code) "wrong terminal suffix refusal"
+      | .error (.invalidReply _) => require expected.isNone "wrong snapshot refusal"
       | _ => throw (IO.userError "accepted missing or mismatched terminal suffix")
+    require ((← offsets.get) == #[0, Grpc.maxChunkBytes] && !(← opened.get))
+      "a terminal suffix failure changed the route or continued the read"
 
   -- The protected reader can also restart from ordinal zero after sealing.
   -- Stop midway through the oversized outcome before retrying the same read.

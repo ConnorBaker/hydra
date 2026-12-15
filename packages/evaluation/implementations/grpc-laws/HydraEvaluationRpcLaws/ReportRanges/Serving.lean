@@ -708,6 +708,104 @@ theorem first_status
     cases next
     rfl
 
+local notation "AtCount" id:max attempt:max count:max =>
+  Session (ReportRanges.Request.mk (some (Subtype.val id)) attempt count maxChunkBytes)
+
+/-- A chain of qualified terminal calls ending in a unary error at a
+positive byte offset. Count the failing request in the loop budget. -/
+inductive Interrupted (endpoint : Endpoint) (deadline : Nat) (id : JournalAuthority.Id)
+    (attempt : Journal.Attempt) (count budget : Nat) (failure : ReadError) (t : World) :
+    AtCount id attempt count → Option Nat → World → Nat → Prop where
+  /-- The exact request at the retained offset fails on the qualified route. -/
+  | stop {prior : AtCount id attempt count} {boundary s}
+      (later : prior.bytes.size ≠ 0)
+      (small : (body attempt count prior.bytes.size).size ≤ maxRequestBytes)
+      (unary : Returns (readUnary endpoint deadline ReadMethod.terminal.qualified
+        (ReadMethod.wrap .terminal id.val (body attempt count prior.bytes.size))
+        (maxPageBytes + ReadMethod.terminal.allowance)) s (.error failure) t) :
+      Interrupted endpoint deadline id attempt count budget failure t prior boundary s 1
+  /-- Advance only after decoding and accepting an incomplete slice with
+  the same source/outcome boundary. -/
+  | more {prior next : AtCount id attempt count} {boundary : Option Nat} {s u echo c n}
+      (read : Decoded endpoint deadline id attempt count prior.bytes.size budget s u echo c)
+      (same : boundary.any (· != c.sourceSize) = false)
+      (accepted : prior.accept ⟨echo, ⟨c.attempt, c.reportCount, c.offset,
+        c.sourceSize + c.outcomeSize, c.snapshot, none, c.bytes⟩⟩ = some next)
+      (partialRead : next.bytes.size ≠ c.sourceSize + c.outcomeSize)
+      (tail : Interrupted endpoint deadline id attempt count budget failure t next (some c.sourceSize) u n) :
+      Interrupted endpoint deadline id attempt count budget failure t prior boundary s (n + 1)
+
+private abbrev Value := Except ReadError (Option String × BytesResult)
+private abbrev Cursor (id : JournalAuthority.Id) (attempt : Journal.Attempt) (count : Nat) :=
+  Option Value × AtCount id attempt count × Option Nat
+
+private theorem interruptedLoop {failure : ReadError} {prior : AtCount id attempt count}
+    {boundary : Option Nat} {n : Nat} {xs : List Nat}
+    {step : Nat → Cursor id attempt count → IO (ForInStep (Cursor id attempt count))}
+    {finish : Cursor id attempt count → IO Value}
+    (calls : Interrupted endpoint deadline id attempt count clientBudget failure t prior boundary s n)
+    (fits : n ≤ xs.length)
+    (stop : ∀ i (p : AtCount id attempt count) b a,
+      p.bytes.size ≠ 0 →
+      Returns (callRead endpoint deadline .terminal (some id) (body attempt count p.bytes.size))
+        a (.error failure) t →
+      step i (none, p, b) a = .ok (.done (some (.error failure), p, b)) t)
+    (advance : ∀ i (p q : AtCount id attempt count) (b : Option Nat) a v tag c,
+      Decoded endpoint deadline id attempt count p.bytes.size clientBudget a v tag c →
+      b.any (· != c.sourceSize) = false →
+      p.accept ⟨tag, ⟨c.attempt, c.reportCount, c.offset, c.sourceSize + c.outcomeSize,
+        c.snapshot, none, c.bytes⟩⟩ = some q →
+      q.bytes.size ≠ c.sourceSize + c.outcomeSize →
+      step i (none, p, b) a = .ok (.yield (none, q, some c.sourceSize)) v)
+    (done : ∀ p b, finish (some (.error failure), p, b) t = .ok (.error failure) t) :
+    (forIn xs (none, prior, boundary) step >>= finish) s = .ok (.error failure) t := by
+  induction calls generalizing xs with
+  | @stop p b a later small unary =>
+    cases xs with
+    | nil => cases fits
+    | cons i xs =>
+      have call : Returns (callRead endpoint deadline .terminal (some id) (body attempt count p.bytes.size))
+          a (.error failure) t := by
+        unfold Returns callRead
+        split
+        · exact False.elim (Nat.not_lt_of_le small (by assumption))
+        exact ioStep.mpr ⟨_, _, unary, rfl⟩
+      rw [List.forIn_cons]
+      exact ioStep.mpr ⟨_, _, ioStep.mpr ⟨_, _, stop i p b a later call, rfl⟩, done p b⟩
+  | more read same accepted partialRead _ ih =>
+    cases xs with
+    | nil => cases fits
+    | cons i xs =>
+      obtain ⟨endState, last, run, finish⟩ := ioStep.mp (ih (xs := xs) (Nat.le_of_succ_le_succ fits))
+      rw [List.forIn_cons]
+      exact ioStep.mpr ⟨endState, last,
+        ioStep.mpr ⟨_, _, advance i _ _ _ _ _ _ _ read same accepted partialRead, run⟩, finish⟩
+
+/-- A later unary error ends terminal reconstruction with the same error
+and final IO state. No status at this point selects open-source recovery. -/
+theorem interrupted {failure : ReadError} {n : Nat}
+    (calls : Interrupted endpoint deadline id attempt count clientBudget failure t (.start _) none s n)
+    (within : n ≤ rangeFuel clientBudget) :
+    Returns (readTerminal endpoint deadline attempt count (some id) clientBudget refused)
+      s (.error failure) t := by
+  unfold Returns readTerminal
+  dsimp only
+  rw [Std.Legacy.Range.forIn_eq_forIn_range']
+  refine interruptedLoop calls ?_ ?_ ?_ ?_
+  · have len (k : Nat) : ([:k] : Std.Legacy.Range).size = k := by simp [Std.Legacy.Range.size]
+    rw [List.length_range', len]
+    exact within
+  · intro i p b a later call
+    refine ioStep.mpr ⟨_, _, call, ?_⟩
+    cases failure <;> simp only [beq_eq_false_iff_ne.mpr later, Bool.false_and] <;> rfl
+  · intro i p q b a v tag c read same accepted partialRead
+    obtain ⟨_, call, decoded⟩ := read
+    refine ioStep.mpr ⟨_, _, call, ?_⟩
+    simp only [decoded, same, accepted, beq_eq_false_iff_ne.mpr partialRead]
+    rfl
+  · intros; rfl
+
+
 /-- Observable refusals produced by the terminal reader, before transport. -/
 inductive Refusal (op : IO Journal.TerminalChunkResult) (before after : World) : _root_.Grpc.Status → Prop
   /-- The reader reported no terminal at the requested count. -/
