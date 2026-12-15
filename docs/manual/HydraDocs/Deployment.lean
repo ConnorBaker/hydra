@@ -5,6 +5,7 @@ import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
 import HydraCompletionPostgres.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
+import HydraCompletionLaws.TerminalHandoff
 import HydraCompletionSql.RouteObservation
 import HydraDocs.Deployment.Web
 import HydraDocs.Deployment.Queue
@@ -35,7 +36,7 @@ Entry points include the {ref "lean-web-deployment"}[web app] and {ref "headless
   * Check
 * * Share capacity
   * {ref "named-queue-deployment"}[Browser registration] and {ref "queue-loops-deployment"}[scheduler loops]
-  * {ref "local-scheduled-checks"}[Evaluator comparison]
+  * {ref "local-scheduled-checks"}[Local scheduled jobset]
 * * Separate hosts
   * {ref "remote-evaluator-deployment"}[Evaluators] and {ref "named-authority-deployment"}[direct workers]
   * {ref "scheduled-cross-host-checks"}[Remote evaluation]
@@ -213,7 +214,15 @@ Before delivery an independent acknowledgement authority protects each authorita
 The {ref "partition-fence-fixture"}[static pair] uses a separate acknowledgement register and exclusive process supervisor. Other deployments must justify equivalent observations under their failure model.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close") (tags := "open-obligation")
+:::theorem "terminal-read-handoff" (parent := "authority-promotion") (uses := "authority-handoff-history, guarded-resolution-retry") (lean := "Hydra.Completion.GrantRecovery.terminal_origin, Hydra.Completion.GrantRecovery.record_origin, Hydra.Completion.GrantRecovery.terminal_handoff, Hydra.Completion.GrantRecovery.unprotected_terminal_read")
+Protect a terminal read in one recoverable completion journal, even if the resolver lost its reply. The observed prefix contains the fresh winning grant followed by the resolution that committed under that grant. The journal supplies the operation, claimant, assignment and descriptor. The terminal status alone omits them.
+
+Close admission and consider any later snapshot eligible for authorization in the same handoff history. Its epoch has advanced and the closed epoch cannot admit a cached client. The terminal decision and winning operation survive. Grant replay leaves the state unchanged and dispatch remains empty for this generation. Both decoded resolution orders return `alreadyCommitted` for an exact retry, `conflict` for a changed outcome with the original authority and `stale` for a changed claimant or assignment.
+
+Eligibility alone leaves a gap. A writer can apply success and close at the earlier grant without protecting the terminal read. The successor can then serve pending and accept the same resolution as a first commit. Providers must establish the call order, admission checks, protection before reply and correspondence of the decoded rows to these journal cuts.
+:::
+
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, terminal-read-handoff, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close") (tags := "open-obligation")
 *Open obligation.* For covered failures, preserve a legal real-time history of reserve, resolve and authoritative read by generation. Exclude replaced writers. Preserve decisions exposed by reads even after lost resolution replies. Success followed by pending for one generation violates the history. Retrying interrupted resolution may commit a pending decision, confirm a match or report conflict.
 :::
 
