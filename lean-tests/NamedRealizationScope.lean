@@ -131,7 +131,7 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
   let source := dir / "registrations"
   let db := dir / "ledger"
   let config := dir / "queue.json"
-  let capacity : Array ResourceReservation.Limit := #[⟨"cpu", 5⟩]
+  let capacity : Array ResourceReservation.Limit := #[⟨"cpu", 7⟩]
   let route := Json.mkObj [("claimant", toJson "4"), ("host", toJson "127.0.0.1"), ("port", toJson 1)]
   IO.FS.writeFile config (Json.mkObj [("sqlite", toJson sql), ("registrations", toJson source),
     ("ledger", toJson db), ("pool", toJson "fixture"), ("resourceLimits", toJson capacity),
@@ -156,6 +156,10 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
   let initial ← cursor
   expect initial.after.isNone "unexpected initial marker"
   let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨8, 4, 0, outer⟩
+  let journal ← Recovery.openNamedSQLite sql db (some lineage) (some scope)
+  let .acquired ← journal.claim a dispatch | throw (IO.userError "missing claim for A")
+  let evidence : Control.Evidence := ⟨"/nix/store/demo.drv", "out", "/nix/store/demo"⟩
+  let report ← IO.mkRef (none : Option Control.Evidence)
   let commands ← Std.Mutex.new (#[] : Array (String × Control.DispatchHandle × Control.Command))
   let marker := fun (row cut : Key) => (Json.mkObj [
     ("after", toJson s!"{row.request}:{row.generation}:8"), ("through", toJson cut.request)]).compress
@@ -165,13 +169,23 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
     let ready := (← passes.get) % 2 == 1
     passes.modify (· + 1)
     commands.atomically (modify fun _ => #[])
+    let expected : Control.DispatchHandle := ⟨row, dispatch⟩
+    let available ← report.get
     let worker : WorkerDispatch.ScopedTransport := ⟨fun pin handle command => do
       commands.atomically (modify (·.push (pin, handle, command)))
+      unless pin == scope && handle == expected do return .error .scopeRejected
       match command with
       | .bind => return .ok (.binding .bound)
       | .observe =>
         if !ready then return .error (.unobserved (IO.userError "fixture unavailable"))
-        return .ok (.observation (some ⟨.active, none⟩))
+        let result := if handle.key == a then available.map Except.ok else none
+        return .ok (.observation (some ⟨.active, result⟩))
+      | .complete proof =>
+        unless handle.key == a && available == some proof do return .error .scopeRejected
+        let .ok .committed ← (store.authority.resolve handle.key handle.dispatch.claimant
+            handle.dispatch.assignment .succeeded).toBaseIO | return .error .scopeRejected
+        return .ok (.completion (.decided .committed))
+      | .revoke | .confirmQuiescence => return .ok (.phase (some .active))
       | _ => return .error .scopeRejected⟩
     let result ← (runFile config DurableQueue.firstRealization DurableQueue.lastRealization true
       (fun _ => worker)).toBaseIO
@@ -182,8 +196,11 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
     | .error cause =>
       expect (!ready && cause.toString.contains "realization pass had unavailable observations")
         s!"unexpected pass failure: {cause}"
-    let expected : Control.DispatchHandle := ⟨row, dispatch⟩
-    expect ((← commands.atomically get) == #[(scope, expected, .bind), (scope, expected, .observe)])
+    let sequence : Array Control.Command :=
+      if row == a && ready && available.isSome then
+        #[.bind, .observe, .complete evidence, .bind, .revoke, .confirmQuiescence]
+      else #[.bind, .observe]
+    expect ((← commands.atomically get) == sequence.map fun command => (scope, expected, command))
       s!"wrong held visit at {row.request}"
     let saved := if stuck then marker a b else marker row cut
     expect ((← cursor).after == some saved) "unexpected cursor anchor or cut"
@@ -218,6 +235,35 @@ private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : 
   for key in [a, b, c, d, e] do
     expect (held.contains (key, 0) && (← store.authority.dispatch key) == some dispatch)
       "a poll changed a grant or its hold"
+
+  -- The fourth round freezes at F. After the active observation at
+  -- turn ten, A's result stays available and G joins the next round.
+  let f ← append "f"
+  turn a f
+  report.set (some evidence)
+  let g ← append "g"
+  for key in [b, c, d, e, f] do turn key f
+  expect ((← store.authority.dispatch a) == some dispatch)
+    "a report without a visit resolved A"
+  turn a g
+  let checkDecision := do
+    let expected := if stuck then some dispatch else none
+    expect ((← store.authority.dispatch a) == expected && (← store.authority.read a) ==
+      (if stuck then .pending else .terminal .succeeded) &&
+      (← journal.read a dispatch) == .claimed) "unexpected decision or retirement on A"
+  checkDecision
+  let h ← append "h"
+  turn b g
+  turn c g
+  checkDecision
+  let finalHolds ← store.authority.held
+  expect (e.request < f.request && f.request < g.request && g.request < h.request &&
+    (← store.authority.dispatch h).isNone && finalHolds.size == 7 &&
+    finalHolds.contains (a, 0) && (← store.capacity).map (·.held) == #[7])
+    "the active worker did not retain its charge"
+  for key in [b, c, d, e, f, g] do
+    expect (finalHolds.contains (key, 0) && (← store.authority.dispatch key) == some dispatch)
+      "A's report changed a sibling or later grant"
 
 -- A real SQLite sweep with a controlled worker. Both false acknowledgements
 -- are deliberate. The consumer rereads dispatch after completion, but a
