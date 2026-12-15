@@ -668,6 +668,35 @@ def cold_restart():
     return peer_renewal(renewed)
 
 
+def check_pending_successor():
+    latest = browser.latest()
+    assert latest["id"] == second["invocation"] and latest["status"] == latest["evaluation"]["status"] == "pending"
+    (building,) = latest["builds"]
+    assert building["status"] in ("pending", "running") and building.get("outputPath") is None, latest
+    assert building["selection"] == {"name": lane["output"], "output": "out"}, latest
+    assert building["derivationPath"] == derivation, latest
+
+
+def worker_identity():
+    unit = settings["unit"]
+    fields = builder.succeed(f"systemctl show {unit} -p ActiveState -p MainPID -p InvocationID -p NRestarts")
+    status = dict(line.split("=", 1) for line in fields.splitlines())
+    assert status["ActiveState"] == "active" and status["NRestarts"] == "0", status
+    pid = int(status["MainPID"])
+    assert pid > 1 and status["InvocationID"], status
+    return pid, status["InvocationID"]
+
+
+def check_worker_down():
+    # The listener and the execution unit have independent lifetimes.
+    unit = settings["unit"]
+    builder.succeed(f"systemctl is-failed --quiet {unit}")
+    assert builder.succeed(f"systemctl show --property=ExecMainStatus --value {unit}").strip() == "9"
+    builder.wait_for_closed_port(settings["port"], timeout=timeout)
+    assert claim() == held and descendant() == original_descendant
+    assert history_tables() == [runs, bindings_by_run, *charged]
+
+
 def verify_unrelated():
     other_browser.wait_for_result(other_receipt["invocation"], evaluation="succeeded")
     assert history_tables(other) == other_final
@@ -703,7 +732,14 @@ if lose_writer:
         check_artifact()
         after_cold = cold_restart()
 
-    with subtest("Build a different jobset on the cold gateway while the original worker remains charged"):
+    with subtest("Lose the managed worker daemon while the promoted writer retains the charged build"):
+        original_worker = worker_identity()
+        builder.succeed(f"kill -KILL {original_worker[0]}")
+        builder.wait_until_succeeds(f"systemctl is-failed --quiet {settings['unit']}", timeout=timeout)
+        check_worker_down()
+        check_survivor()
+
+    with subtest("Build a different jobset through the cold gateway while the original worker daemon is down"):
         other_builder = servers[other["node"]]
         other_output = other["realization"]["outputPath"]
         assert _worker_invalid(other_builder, settings, other_output) == {other_output}
@@ -755,8 +791,7 @@ if lose_writer:
         check_artifact(other)
         other_attempt = check_evaluator_journal(kube4, seeded["profiles"], other["name"])
         check_citations(sealed=False, extra=(other_rows, other_attempt, False))
-        assert claim() == held and descendant() == original_descendant
-        assert history_tables() == [runs, bindings_by_run, *charged]
+        check_worker_down()
         release_builder(other_builder, settings, timeout)
         other_browser.wait_for_result(other_receipt["invocation"], evaluation="pending")
         other_final = [[row] for row in other_rows[:2] + settled_rows(other_rows[2:])]
@@ -771,8 +806,17 @@ if lose_writer:
         replay_receipt(other_token, other_receipt, other_browser)
         verify_unrelated()
         check_survivor()
+        check_pending_successor()
+        check_worker_down()
+
+    with subtest("Restart the managed worker against the promoted writer and retain the original execution"):
+        builder.succeed(f"systemctl start {settings['unit']}")
+        builder.wait_for_open_port(settings["port"], timeout=timeout)
+        restarted_worker = worker_identity()
+        assert all(old != new for old, new in zip(original_worker, restarted_worker, strict=True))
+        assert claim() == held and descendant() == original_descendant
         assert history_tables() == [runs, bindings_by_run, *charged]
-        assert browser.latest()["id"] == second["invocation"]
+        check_pending_successor()
 
     with subtest("Observe and remove the original output before its descendant releases the slot"):
         assert claim() == held and descendant() == original_descendant
@@ -804,12 +848,7 @@ if lose_writer:
         commands = builder.succeed(f"cat {state}/build-invocations").splitlines()
         assert len(commands) == 2 and commands[0] == held[3]
         check_artifact()
-        latest = browser.latest()
-        assert latest["id"] == second["invocation"] and latest["status"] == latest["evaluation"]["status"] == "pending"
-        (building,) = latest["builds"]
-        assert building["status"] in ("pending", "running") and building.get("outputPath") is None, latest
-        assert building["selection"] == {"name": lane["output"], "output": "out"}, latest
-        assert building["derivationPath"] == derivation, latest
+        check_pending_successor()
         check_ingress()
         assert executions() == (fresh_rows, original_final)
         builder.succeed(f"mv {state}/descendant-joined {state}/first-descendant-joined")
@@ -834,5 +873,6 @@ if lose_writer:
         check_artifact()
         check_ingress()
         assert postgres_writer(observer) == writer
+        assert worker_identity() == restarted_worker
         last_observed = peer_renewal(after_cold)
         print("Final peer renewal", peer_renewal(last_observed), flush=True)
