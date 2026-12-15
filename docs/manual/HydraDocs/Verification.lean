@@ -408,7 +408,8 @@ nix build -L --no-link --print-out-paths .#hydraJobs.nixosTests.scheduler-measur
 The printed store path for `scheduler-measurement` contains `measurement.json` with the workload, forecast, common result and placement decisions. The adjacent `live-placement.json` records the three live placement decisions, report counts and charges through settlement. The CPU readings appear in `HYDRA_LIVE_PLACEMENT` log entries. Six `HYDRA_MIXED_PLACEMENT` lines give planner and validation replay times and child launch and completion bounds, wrapper rendezvous costs and overlap of the first two waits in nanoseconds for the paired mixed batches. Timing and resource samples for the four forecast benchmark runs appear together on one labeled line in the build log. A cache hit collects no new samples. To extract the JSON if the build log is available, run
 
 ```
-nix log .#hydraJobs.nixosTests.scheduler-measurement.x86_64-linux | sed -n 's/^.*HYDRA_SCHEDULER_MEASUREMENT //p'
+nix log .#hydraJobs.nixosTests.scheduler-measurement.x86_64-linux \
+  | sed -n -e 's/^.*HYDRA_SCHEDULER_MEASUREMENT //p' -e 's/^.*HYDRA_MIXED_PLACEMENT //p'
 ```
 
 For fresh samples after a cached build, add `--rebuild` to the measurement build command above and read the line in the live `-L` output.
