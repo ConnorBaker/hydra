@@ -1,6 +1,7 @@
 module
 
 public import HydraWorkerLaws.SupervisedExecution
+public import HydraWorkerLaws.ExecutionAuthority.Settlement
 public import HydraExecutionLaws.ExecutionAuthority
 import HydraFoundation.EST
 import all HydraWorkerLaws.SupervisedExecution
@@ -201,6 +202,74 @@ public theorem managed_quiet {executor : Executor Operation Claimant Descriptor 
   have drain := meaning closed joined calls (fence.trans join.symm) ref
   rw [fence] at drain
   exact ⟨rfl, History.quiet drain⟩
+
+open Hydra.Agent.ExecutionAuthority (Worker ManagedExecution)
+open Hydra.Agent.Recovery (Journal ManagedJournal)
+open Hydra.Agent.Control (DispatchHandle)
+
+/-- A cold reattachment of a consumed grant returned a settlement reply.
+The provider must trace the recovered reference to an earlier accepted
+supervisor call and journal write, and interpret the matched fence and join
+over all delegated routes. The ledger effect must occur at or after the
+drain cut for physical quiet there. -/
+public theorem reattached_quiet {Decision Read : Type}
+    {worker : Worker UInt64 UInt64 String Output Decision}
+    {ledger : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
+    {executor : Executor UInt64 UInt64 String Output}
+    {boundary : ManagedExecution UInt64 UInt64 String Output}
+    {launches : Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
+    {h : DispatchHandle} {s t b x y : Token} {released : Bool}
+    (route : worker.RetirementRoute launches journal boundary)
+    (releases : worker.ReleasesTo ledger)
+    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t)
+    (settled : worker.settle h x = .ok (.settled released) y)
+    (kept : ∀ p q u, worker.Attachment h s t true p →
+      Worker.Restore h launches journal boundary b p → worker.SettleRead h x u q → p = q)
+    (used : ∀ u, launches.read h.key h.dispatch b ≠ .ok .retiredUnused u)
+    (linked : Token → Token → String → Token → Token → Token → Prop)
+    (prior : ∀ kind u v ref, launches.read h.key h.dispatch b = .ok kind u →
+      (kind = .claimed ∨ kind = .retiredClaimed) → journal.read h.key h.dispatch u =
+      .ok (some ⟨boundary.identity h, some ref⟩) v → ∃ a c d,
+        linked u v ref a c d ∧ executor.managed.quiesce (boundary.identity h) h a =
+          .ok (some ⟨boundary.identity h, ref⟩) c ∧
+        journal.recordQuiet h.key h.dispatch ⟨boundary.identity h, ref⟩ c = .ok true d)
+    (history : Binding UInt64 UInt64 String → History Route Work) (cut : Nat)
+    (meaning : ∀ u v ref a c d, linked u v ref a c d →
+      ∀ closed joined, Calls executor ⟨boundary.identity h, h⟩ a c closed joined →
+      closed.binding = joined.binding → joined.fence = closed.reference →
+      (history closed.binding).Drain cut) :
+    (∃ kind u v ref a c d,
+      launches.read h.key h.dispatch b = .ok kind u ∧
+      (kind = .claimed ∨ kind = .retiredClaimed) ∧ linked u v ref a c d ∧
+      journal.read h.key h.dispatch u = .ok (some ⟨boundary.identity h, some ref⟩) v ∧
+      executor.managed.quiesce (boundary.identity h) h a =
+        .ok (some ⟨boundary.identity h, ref⟩) c ∧
+      journal.recordQuiet h.key h.dispatch ⟨boundary.identity h, ref⟩ c = .ok true d) ∧
+    (∃ i j k, worker.SettleRead h x i .quiescent ∧ worker.SettlementGate h i j ∧
+      ledger.release h.key h.dispatch.assignment j = .ok released k) ∧
+    ∀ effect ≥ cut, ((history ⟨boundary.identity h, h⟩).actual effect).outstanding = ∅ := by
+  obtain ⟨_, ⟨kind, u, status, choice⟩, callback⟩ :=
+    route.reattached releases cold bound settled kept
+  have retained : (kind = .claimed ∨ kind = .retiredClaimed) ∧ ∃ ref v,
+      journal.read h.key h.dispatch u = .ok (some ⟨boundary.identity h, some ref⟩) v := by
+    cases kind with
+    | retiredUnused => exact (used u status).elim
+    | unknown => contradiction
+    | unrecorded => cases choice
+    | claimed | retiredClaimed =>
+      refine ⟨by simp, ?_⟩
+      obtain ⟨⟨identity, quiet⟩, v, found, same, phase⟩ := choice
+      cases quiet with
+      | none => cases phase
+      | some ref =>
+        change identity = boundary.identity h at same
+        subst identity
+        exact ⟨ref, v, found⟩
+  obtain ⟨claimed, ref, v, found⟩ := retained
+  obtain ⟨a, c, d, same, observed, written⟩ := prior kind u v ref status claimed found
+  exact ⟨⟨kind, u, v, ref, a, c, d, status, claimed, same, found, observed, written⟩, callback,
+    (managed_quiet (b := ⟨boundary.identity h, h⟩) observed history cut
+      (meaning u v ref a c d same)).2⟩
 
 private def late : History Bool Bool where
   actual t :=

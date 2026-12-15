@@ -368,12 +368,46 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       "replaying retained or cached confirmation called the supervisor"
     require ((← store.held).contains (handle.key, handle.dispatch.assignment))
       "confirmation alone released the recovered occurrence"
-    let later ← openManagedWorker (← fixture.store) (← fixture.journal)
-      (adapter : ManagedExecution UInt64 UInt64 String UInt32)
-    require (decide ((← later.bind handle) = .bound)) "a later worker could not reuse durable evidence"
-    require (decide ((← later.settle handle) = .settled true)) "the joined payload's hold stayed live"
-    require (!(← store.held).contains (handle.key, handle.dispatch.assignment))
-      "settled capacity remained reserved"
+    let alternate := { handle with key.generation := handle.key.generation + 1 }
+    store.reserve alternate.key
+    let .grant (.recorded (.granted _)) ← store.grant alternate.key handle.dispatch.operation
+        ⟨handle.dispatch.claimant, none, handle.dispatch.descriptor⟩
+      | throw (IO.userError "missing rival generation")
+    require ((← store.dispatch alternate.key) == some handle.dispatch)
+      "the alternate dispatch differed beyond generation"
+    let releases ← IO.mkRef 0
+    let reconnect := fun (authority : ManagedExecution UInt64 UInt64 String UInt32) => do
+      let ledger ← fixture.store
+      let measured := { ledger with release := fun k assignment => do
+        require (k == handle.key && assignment == handle.dispatch.assignment)
+          "settlement crossed the request generation"
+        releases.modify (· + 1)
+        ledger.release k assignment }
+      openManagedWorker measured (← fixture.journal) authority
+    let wrong := { adapter with occurrence := fun _ => "other occurrence" }
+    let rival ← reconnect wrong
+    let .unavailable ← rival.bind handle | throw (IO.userError "borrowed another occurrence")
+    let later ← reconnect adapter
+    let .bound ← later.bind alternate | throw (IO.userError "alternate bind")
+    let .busy ← later.settle alternate | throw (IO.userError "borrowed terminal evidence across generations")
+    let .bound ← later.bind handle | throw (IO.userError "could not recover durable evidence")
+    require ((← releases.get) == 0) "release before settling the recovered grant"
+    let .settled true ← later.settle handle | throw (IO.userError "the joined payload's hold stayed live")
+    require ((← releases.get) == 1) "missing initial ledger callback"
+    let again ← reconnect adapter
+    let .bound ← again.bind handle | throw (IO.userError "could not bind after release")
+    let .settled false ← again.settle handle | throw (IO.userError "reattachment repeated the release")
+    require ((← releases.get) == 2) "cold negative settlement skipped the ledger"
+    let .bound ← again.bind handle | throw (IO.userError "cached binding lost")
+    let .settled false ← again.settle handle | throw (IO.userError "cached settlement repeated release")
+    require ((← releases.get) == 2) "cached negative settlement called the ledger again"
+    require ((← store.held) == #[(alternate.key, alternate.dispatch.assignment)])
+      "wrong generation's hold after replay"
+    let some .quiescent ← later.revoke alternate | throw (IO.userError "unused revoke")
+    let cleanup ← openManagedWorker store (← fixture.journal) wrong
+    let .bound ← cleanup.bind alternate | throw (IO.userError "unused bind")
+    let .settled true ← cleanup.settle alternate | throw (IO.userError "unused release")
+    require (← store.held).isEmpty "settled capacity remained reserved"
     require (decide ((← boundary.retire binding) = some expected)) "terminal evidence changed"
     require ((← boundary.run binding (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
       "a delayed executor passed an already consumed handoff"

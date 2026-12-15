@@ -708,10 +708,10 @@ In `lean-tests/WorkerDispatch.lean`, lose the positive settlement reply after SQ
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution, supervised-confirmation-trace")
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution, supervised-confirmation-trace, worker-reattached-settlement")
 *Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
 
-For a {bpref "supervised-confirmation-trace"}[paired confirmation], distinguish a fresh join from a retained receipt or cached phase. Trace retained evidence to the earlier write and justify physical coverage through the independent settlement effect.
+For a {bpref "supervised-confirmation-trace"}[paired confirmation], distinguish a fresh join from a retained receipt or cached phase. On {bpref "worker-reattached-settlement"}[reattachment], trace retained evidence to the earlier write and justify physical coverage through the independent settlement effect.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
 :::
@@ -780,6 +780,18 @@ Given a return from that action, the configured realization call returned the sa
 Follow the two pending reads around staging. The dynamic lookup during action selection uses the same descriptor and provisioned scope as preparation. Invert worker construction to identify the posted action. Trace its return through both branches of activity capture.
 
 The SQLite fixture in `NamedAuthority.lean` uses a controlled action. Losing the claim reply after commit leaves the cache pending with no task. In a separate grant, a crossed operation fails before consumption. Hide the outer Start reply after successful handoff and pause the action across instance replacement. Only the original worker sees an existing task. The hold survives until the action returns and that worker confirms and settles under its direct trust policy.
+:::
+
+:::theorem "worker-reattached-settlement" (parent := "worker-control-implementation") (uses := "worker-settlement-effect, supervised-confirmation-trace, remote-executor-retirement") (lean := "Hydra.Agent.ExecutionAuthority.Worker.BindMiss, Hydra.Agent.ExecutionAuthority.Worker.Attachment.miss, Hydra.Agent.ExecutionAuthority.Worker.Restore, Hydra.Agent.ExecutionAuthority.Worker.RetirementRoute.restored, Hydra.Agent.ExecutionAuthority.Worker.SettleRead, Hydra.Agent.ExecutionAuthority.Worker.RetirementRoute.reattached, Hydra.Agent.RemoteExecution.reattached_quiet")
+A managed worker binds an absent entry. Suppose Settle reads the phase that Bind installed and returns `settled`. Then Bind restored quiescence from retired unused permission or an exact managed occurrence with a retained reference. With the ledger release adapter, Settle called release on the key and assignment for either Boolean result.
+
+For consumed permission, require the journal read to come from an earlier successful supervisor observation and recording for this dispatch and occurrence. If the matched fence and join establish drain across all routes by a given cut, outstanding work and start rights are absent thereafter. Applying this at release requires ordering the ledger effect at or after that cut. The retained string and local IO boundaries alone cannot establish provenance or ordering.
+:::
+
+:::proof "worker-reattached-settlement"
+Follow the verified cache miss through the permission reads. The restored phase excludes a settled cache hit. Phase continuity and the settlement effect force a quiescent insertion. For a claimed grant, recover the exact identity and retained reference, then apply the remote drain theorem to the supplying observation.
+
+In `ExecutionBoundary.lean` the supervisor goes offline after recording the join. A different occurrence fails to bind. A second generation with identical dispatch fields keeps its hold while the first settles. Reattaching after release returns `settled false` through the ledger. Repeating on that cache returns the same value without another release call. Retiring the unused second generation requires no managed join.
 :::
 
 :::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement, operator-executor-registration, named-staged-task") (tags := "open-obligation")

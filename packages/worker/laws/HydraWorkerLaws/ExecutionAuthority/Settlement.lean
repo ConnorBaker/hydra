@@ -1,7 +1,9 @@
 module
 
+public import HydraWorkerLaws.ExecutionAuthority.Retirement
 public import HydraWorkerLaws.ExecutionAuthority.Launch
 public import HydraWorker.Protocol.WorkerControl
+import all HydraWorkerLaws.ExecutionAuthority.Retirement
 import all HydraWorkerLaws.ExecutionAuthority.Launch
 import all HydraWorker.ExecutionAuthority.Core
 import all Init.System.ST
@@ -178,5 +180,136 @@ public theorem Released.at_ledger (route : worker.ReleasesTo ledger) (released :
   unfold Released at released
   rw [route] at released
   exact released
+
+open Hydra.Agent.Recovery (Journal ManagedJournal)
+
+/-- The verified Bind read had no entry for this key and assignment.
+The launch journal is consulted at the resulting token. -/
+public def BindMiss (worker : Worker UInt64 UInt64 String Output Decision)
+    (h : DispatchHandle) (s b : Token) : Prop :=
+  ∃ a rows, worker.verify (worker.entries.mutex.lock s).state = .ok () a ∧
+    (worker.entries.ref.get : BaseIO _) a = ⟨rows, b⟩ ∧ findEntry rows h = none
+
+/-- The phase selected by the launch and managed reads on a cold cache.
+A claimed permission needs the same execution identity, even on replay. -/
+@[expose] public def Restore (h : DispatchHandle)
+    (launches : Journal UInt64 UInt64 String) (journal : ManagedJournal UInt64 UInt64 String)
+    (boundary : ManagedExecution UInt64 UInt64 String Output) (b : Token) (phase : Phase) : Prop :=
+  ∃ kind u, launches.read h.key h.dispatch b = .ok kind u ∧
+    match kind with
+    | .unknown => False
+    | .unrecorded => phase = .pending
+    | .retiredUnused => phase = .quiescent
+    | .claimed | .retiredClaimed => ∃ permission v,
+      journal.read h.key h.dispatch u = .ok (some permission) v ∧
+      permission.identity = boundary.identity h ∧
+      phase = if permission.quiescence.isSome then .quiescent else .active
+
+variable {launches : Journal UInt64 UInt64 String} {journal : ManagedJournal UInt64 UInt64 String}
+  {boundary : ManagedExecution UInt64 UInt64 String Output} {b x y : Token}
+
+/-- A cold managed Bind installs the phase selected by its own reads. -/
+public theorem RetirementRoute.restored
+    (route : worker.RetirementRoute launches journal boundary)
+    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t) :
+    ∃ phase, worker.Attachment h s t true phase ∧ Restore h launches journal boundary b phase := by
+  obtain ⟨a, rows, verified, fetched, miss⟩ := cold
+  unfold bind at bound
+  obtain ⟨z, locked, released⟩ := atomic_ok bound
+  obtain ⟨value, aa, checked, rest⟩ := atomic_bind locked
+  change worker.verify (worker.entries.mutex.lock s).state = .ok value aa at checked
+  rw [verified] at checked
+  cases checked
+  obtain ⟨_, _, got, branch⟩ := atomic_bind rest
+  have read := read_ok got
+  rw [fetched] at read
+  cases read
+  rw [miss] at branch
+  simp only [route.1, route.2] at branch
+  obtain ⟨perm, c, status, consider⟩ := atomic_bind branch
+  change (launches.read h.key h.dispatch >>= fun kind => pure (some kind)) b = .ok perm c at status
+  obtain ⟨kind, u, looked, returned⟩ := EST.bind_ok.mp status
+  cases returned
+  have inserted (p : Phase) (adm : p = .pending ∨ p = .active ∨ p = .quiescent)
+      (v : Token) (done : Atomic (do
+        set (rows.push ⟨h, p, none⟩)
+        pure BindResult.bound) worker.entries.ref v .bound z) :
+      worker.Attachment h s t true p := by
+    obtain ⟨_, _, put, done⟩ := atomic_bind done
+    cases done
+    refine ⟨a, rows, b, z, verified, fetched, released, ?_⟩
+    rw [miss]
+    exact ⟨rfl, adm, v, put⟩
+  simp only [atomic_pure_bind] at consider
+  cases kind with
+  | unknown => cases consider
+  | unrecorded =>
+    obtain ⟨current, v, _, rest⟩ := atomic_bind consider
+    by_cases now : current = some h.dispatch
+    · simp only [now, ↓reduceIte] at rest
+      exact ⟨_, inserted _ (.inl rfl) v rest, _, c, looked, rfl⟩
+    · simp only [now, ↓reduceIte] at rest
+      cases rest
+  | retiredUnused =>
+    exact ⟨_, inserted _ (.inr (.inr rfl)) c consider, _, c, looked, rfl⟩
+  | claimed | retiredClaimed =>
+    obtain ⟨permission, v, read, rest⟩ := atomic_bind consider
+    cases permission with
+    | none => cases rest
+    | some claim =>
+      have facts := permission_read (journal := journal) (boundary := boundary) (handle := h)
+        (s := c) (t := v) (p := claim) read
+      exact ⟨_, inserted (if claim.quiescence.isSome then .quiescent else .active)
+        (.inr (by split <;> simp)) v rest, _, c, looked, claim, v, facts.1, facts.2, rfl⟩
+
+/-- An insertion witness fixes the verified miss, without assuming that
+arbitrary insertion witnesses identify the same phase. -/
+public theorem Attachment.miss {phase}
+    (installed : worker.Attachment h s t true phase) : ∃ b, worker.BindMiss h s b := by
+  obtain ⟨a, rows, b, _, ok, got, _, fresh⟩ := installed
+  refine ⟨b, a, rows, ok, got, ?_⟩
+  cases found : findEntry rows h with
+  | none => rfl
+  | some pair =>
+    rw [found] at fresh
+    cases fresh.1
+
+/-- Phase of the entry actually read under the settlement lock. -/
+public def SettleRead (worker : Worker UInt64 UInt64 String Output Decision)
+    (h : DispatchHandle) (x u : Token) (phase : Phase) : Prop :=
+  ∃ a rows i row, worker.verify (worker.entries.mutex.lock x).state = .ok () a ∧
+    (worker.entries.ref.get : BaseIO _) a = ⟨rows, u⟩ ∧
+    findExact rows h = some (i, row) ∧ row.phase = phase
+
+/-- If Settle sees the phase recovered on a cold Bind, a settled response
+requires a quiescent insertion and a ledger callback, even for false.
+A cache hit on a prior settlement cannot witness this path. -/
+public theorem RetirementRoute.reattached
+    (route : worker.RetirementRoute launches journal boundary)
+    (releases : worker.ReleasesTo ledger)
+    (cold : worker.BindMiss h s b) (bound : worker.bind h s = .ok .bound t)
+    (settled : worker.settle h x = .ok (.settled released) y)
+    (kept : ∀ p q u, worker.Attachment h s t true p → Restore h launches journal boundary b p →
+      worker.SettleRead h x u q → p = q) :
+    worker.Attachment h s t true .quiescent ∧ Restore h launches journal boundary b .quiescent ∧
+    ∃ u v w, worker.SettleRead h x u .quiescent ∧ worker.SettlementGate h u v ∧
+      ledger.release h.key h.dispatch.assignment v = .ok released w := by
+  obtain ⟨p, inserted, source⟩ := route.restored cold bound
+  obtain ⟨a, rows, u, i, row, verified, fetched, found, hit | write⟩ := settlement_effect settled
+  · have same := kept p .settled u inserted source ⟨a, rows, i, row, verified, fetched, found, hit.1⟩
+    subst p
+    obtain ⟨kind, _, _, choice⟩ := source
+    cases kind <;> simp only [reduceCtorEq] at choice
+    all_goals
+      obtain ⟨_, _, _, _, impossible⟩ := choice
+      split at impossible <;> contradiction
+  · obtain ⟨quiet, v, w, _, gate, call, _⟩ := write
+    have sample : worker.SettleRead h x u .quiescent :=
+      ⟨a, rows, i, row, verified, fetched, found, quiet⟩
+    have same := kept p .quiescent u inserted source sample
+    subst p
+    unfold ReleasesTo at releases
+    rw [releases] at call
+    exact ⟨inserted, source, u, v, w, sample, gate, call⟩
 
 end Hydra.Agent.ExecutionAuthority.Worker
