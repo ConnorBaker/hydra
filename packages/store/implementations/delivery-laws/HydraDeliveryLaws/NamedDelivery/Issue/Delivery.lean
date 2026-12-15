@@ -2,6 +2,9 @@ module
 
 public import HydraDelivery.NamedDelivery.Command
 public import HydraDelivery.NamedDelivery.Issue
+public import HydraDelivery.NamedDelivery.SQLite.Worker
+public import HydraDeliveryLaws.NamedReceipt.Receiver
+public import HydraStoreLaws.PublicationRefinement.Joint.Retention
 public import HydraDeliveryLaws.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery
@@ -101,5 +104,92 @@ public theorem substitute_job (replacement : List String)
     assemble replacement output {c with job := replacement} w target source receipt = .ok o := by
   have h := (attributed issued).1
   simpa only [assemble, h, true_and, eq_self] using issued
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+open Protocol.NamedDelivery in
+private theorem confirmed_call {expected : Option String} {call : Call} {publish : Publish}
+    {s t : World} {json : Json}
+    (done : deliver o expected call publish s = .ok json t) :
+    ∃ action nonce echo u, call ⟨o, nonce, action⟩ u = .ok ⟨echo, .confirmed json⟩ t := by
+  obtain ⟨session, ack, _, rfl, order, _, history⟩ := delivered done
+  have last : ∃ phase u, Exchange phase (session.send call phase) (.confirmed ack) u t := by
+    unfold Conversation at history
+    split at history
+    · exact ⟨.observe, _, history⟩
+    · rcases history with direct | ⟨_, v, _, _, installed⟩
+      · exact ⟨.probe, _, direct⟩
+      · exact ⟨.install, v, installed⟩
+  obtain ⟨_, _, step⟩ := last
+  obtain ⟨action, nonce, ⟨echo, outcome⟩, u, _, actual, accepted, _⟩ := send_origin step
+  change outcome = .confirmed ack.json at accepted
+  subst outcome
+  rw [order] at actual
+  exact ⟨action, nonce, echo, u, exchange_iff.mp actual⟩
+
+open Store.PublicationRefinement.Joint in
+/-- With the actual worker reader and the locally provisioned receiver, the
+issued order follows a successful dispatch and reaches a verified receiving
+read. These two reads need not overlap. The citation and the provenance of
+the databases and registries are supplied by the caller. -/
+public theorem delivered_reads {id : NamedRealizationConsumer.Identity}
+    {sqlite database : System.FilePath} {claimant : UInt64}
+    {ledger : NamedRealizationConsumer.Ledger id}
+    {boundary : Agent.ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
+    {worker registry : Store.Retention.Registry} {transfer : Transfer}
+    {expected : Option String} {call : Call} {publish : Publish}
+    {p q a b s t : World} {json : Json}
+    (winner : SQLite.Worker.read sqlite database claimant ledger boundary worker
+      ⟨c.request, c.generation⟩ source p = .ok w q)
+    (issued : assemble job output c w target source receipt = .ok o)
+    (opened : Receiver.openCallWith o registry transfer a = .ok call b)
+    (done : deliver o expected call publish s = .ok json t) :
+    c.job = job ∧ c.output = output ∧
+    c.history = id.history ∧ c.scope = id.scope ∧ w.offer ∈ c.offers ∧
+    ∃ lineage dispatch identity built u v z,
+      ledger.store.authority.lineage = some lineage ∧
+      Completion.ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope
+        ⟨c.request, c.generation⟩ u = .ok (some dispatch) v ∧
+      NamedRetention.selection ledger boundary worker
+          ⟨⟨c.request, c.generation⟩, dispatch.operation, ⟨claimant, none, dispatch.descriptor⟩⟩ v =
+        .ok (identity, dispatch.assignment, built) z ∧
+      dispatch.claimant = claimant ∧ built.outputName = output ∧ built.outputPath = w.path ∧
+      o = ⟨target.receiver, target.directory, id.history, id.scope, toString c.request,
+        toString c.generation, toString dispatch.operation, toString dispatch.assignment,
+        toString claimant, dispatch.descriptor, source, receipt⟩ ∧
+      ∃ (current : Store.Retention.Retained) (tag : String) (x : World) (held claim : Claim)
+          (result : Confirmed claim) (y : World),
+        current.handle.reference = source.toUTF8 ∧
+        current.handle.key = NamedRetention.retentionKey id ⟨c.request, c.generation⟩ ∧
+        current.observation.roots.map (·.path) = #[w.path] ∧
+        VerifiedRead worker tag current x ∧ encode current = .ok w.retained ∧
+        decode w.retained source = .ok held ∧ held.root.path = w.path ∧
+        o.check = .ok claim ∧ registry.directory.toString = target.directory ∧
+        registry.destination = claim.destination ∧ encode result.retained = .ok json ∧
+        result.retained.observation.roots = #[held.root] ∧
+        (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
+        VerifiedRead registry (Handoff.answer result).tag result.retained y := by
+  obtain ⟨lineage, dispatch, identity, built, _, current, _, _, _, _, _, origin, _, success,
+    selection, _, seen, _, owner, won, encoded, canonical, key, roots⟩ := SQLite.Worker.read_winner winner
+  obtain ⟨_, _, x, first⟩ := Handoff.active_capture seen
+  obtain ⟨name, out, history, scope, _, _, member, order, _, _, original, held, _, _, _, _, _, chosen, _, checked,
+    observed, _, _, path, root, rows⟩ := attributed issued
+  obtain ⟨_, _, _, _, accepted⟩ := confirmed_call done
+  obtain ⟨_, _, _, claim, selected, dest, dir, result, report, _, _, _, y, cap⟩ :=
+    Receiver.openCallWith_confirmed opened accepted
+  have eq := Except.ok.inj (selected.symm.trans checked)
+  subst claim
+  rw [won] at history scope chosen
+  refine ⟨name, out, history.symm, scope.symm, member, lineage, dispatch, identity, built, _, _, _,
+    origin, success, selection, owner, chosen, by rw [won], ?_, current, _, x,
+    held, original, result, y, canonical, key, ?_, retained_read first, encoded, observed,
+    by rw [root, path], checked, ?_, dest, report, by rw [root, result.roots],
+    fun address => (rows address).symm.trans (result.metadata_eq address), ?_⟩
+  · rw [order, won]
+  · rw [won]; exact roots
+  · rw [dir, order]
+  · apply retained_read
+    rw [result.roots]
+    exact cap
 
 end Hydra.Controller.NamedDelivery.Issue

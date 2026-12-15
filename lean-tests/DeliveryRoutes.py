@@ -67,12 +67,12 @@ for address, row in closure.items():
     assert (local / url).read_bytes() == (cache / url).read_bytes()
 
 
-def trial(label, directory, route):
+def trial(label, directory, route, previous=None):
     os.environ["XDG_CACHE_HOME"] = str(root / label)
 
-    def deliver(mode, **kwargs):
+    def deliver(mode, *args, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", receiver, nix, store, target,
-                   pins, route, mode, data=json.dumps(claim), **kwargs)
+                   pins, route, source, mode, *args, data=json.dumps(claim), **kwargs)
 
     def check(action, **kwargs):
         return run(lean, "-DwarningAsError=true", "--run", worker, nix, store, target,
@@ -81,6 +81,7 @@ def trial(label, directory, route):
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
     # The files exist outside Nix. A successful action with no import cannot confirm them.
     os.environ["NIX_CONFIG"] = config + "\ntrusted-public-keys ="
+    deliver("substitute", failure="named delivery issuance changed")
     deliver("noop", failure="nix path-info --recursive")
     deliver("install", failure="is untrusted")
     os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
@@ -96,6 +97,16 @@ def trial(label, directory, route):
     for observed in (reply, fresh):
         assert observed["roots"] == claim["roots"] and observed["closure"] == closure
     assert fresh["reference"] == reply["reference"] and fresh["tag"] != reply["tag"]
+    if previous is not None:
+        deliver("observe", previous["reference"], failure="changed receiving reference")
+    link, = pins.glob("*.root-0")
+    link.rename(root / "detached")
+    try:
+        run(store, "--store", target, "--check-validity", path, dep)
+        deliver("observe", fresh["reference"], failure="destination retention is not active")
+    finally:
+        (root / "detached").rename(link)
+    assert json.loads(check("observe"))["reference"] == fresh["reference"]
     check("release")
     check("observe", failure="destination retention is not active")
     run(store, "--store", target, "--gc")
@@ -112,7 +123,7 @@ with HTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=ca
         http = trial("http", cache, f"http://127.0.0.1:{server.server_port}")
     finally:
         server.shutdown()
-native = trial("local", local, local.as_uri())
+native = trial("local", local, local.as_uri(), http)
 assert http["reference"] != native["reference"]
 assert http["roots"] == native["roots"] and http["closure"] == native["closure"]
 print("Both delivery routes retained the same root, dependency and complete direct references.")

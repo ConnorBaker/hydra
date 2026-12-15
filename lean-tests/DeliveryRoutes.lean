@@ -1,4 +1,6 @@
 import HydraDelivery.Store.NamedReceipt.Receiver
+import HydraDelivery.NamedDelivery.Issuance
+import HydraDelivery.NamedDelivery.Files
 import HydraCompletionApi.ResourceReservation.Json
 
 /-! Hold the authenticated order and receiver fixed across isolated trials.
@@ -9,8 +11,8 @@ open Hydra.Store Hydra.Controller.NamedDelivery
 private def ident (digit : Char) := String.ofList (List.replicate 64 digit)
 
 def main (args : List String) : IO Unit := do
-  let [nix, store, target, directory, source, mode] := args |
-    throw (IO.userError "expected NIX NIX-STORE TARGET DIRECTORY SOURCE MODE")
+  let nix :: store :: target :: directory :: source :: worker :: mode :: prior := args |
+    throw (IO.userError "expected NIX NIX-STORE TARGET DIRECTORY SOURCE WORKER MODE [PRIOR]")
   let report ← IO.ofExcept (Lean.Json.parse (← (← IO.getStdin).readToEnd))
   let token ← IO.ofExcept (report.getObjValAs? String "reference")
   let claim ← IO.ofExcept (NamedReceipt.decode report token)
@@ -18,8 +20,30 @@ def main (args : List String) : IO Unit := do
     ⟨"worker", "/nix/store/fixture.drv", "out", some claim.root.path,
       some "/nix/store", some "local", some "local"⟩)
   let descriptor ← IO.ofExcept (Hydra.Completion.ResourceReservation.Binding.encode ⟨launch, #[]⟩)
-  let order : Order := ⟨"receiver", directory, ident '0', ident 'f', "1", "0", "4", "2", "7",
-    descriptor, token, report⟩
+  -- Supply the registration and dispatch locally, but read the live worker registry.
+  let offer : Issue.Offer := ⟨4, 7, descriptor⟩
+  let selection : Issuance.Selection := ⟨directory ++ ".db", "p", "j", "t", "1", ["a.b"], "out"⟩
+  let request : Issuance.Request := ⟨"receiver", directory, token, ident '0', ident 'f', selection⟩
+  let citation : Issue.Citation := ⟨request.history, request.scope, 1, 0, selection.job, "out",
+    "/nix/store/fixture.drv", some claim.root.path, #[offer]⟩
+  let readers : Issuance.Request → UInt64 → IO Issuance.Readers := fun _ _ =>
+    pure ⟨pure (citation, .null), fun key => do
+      let (registry, _) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
+      let .retained live ← registry.observe claim.source "issue" |
+        throw (IO.userError "inactive worker retention")
+      return ⟨request.history, request.scope, key.request, key.generation, 2, offer,
+        citation.derivation, citation.output, claim.root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩⟩
+  let file := System.FilePath.mk (directory ++ ".order")
+  Issuance.run file (some (request, report)) readers
+  let order : Order ← Command.readExact file
+  if mode == "substitute" then
+    let job := ["a", "b"]
+    let winner ← (← readers request 1).worker ⟨1, 0⟩
+    let same ← IO.ofExcept (Issue.assemble job "out" {citation with job} winner
+      ⟨request.receiver, directory⟩ token report)
+    unless same == order do throw (IO.userError "expected identical orders")
+    let changed := {request with selection := {selection with job}}
+    return ← Issuance.run file (some (changed, report)) readers
   let client : Nix.Client := ⟨store, target⟩
   let (registry, _) ← Retention.openLocal nix client directory claim.destination "/nix/store"
   let transfers ← IO.mkRef 0
@@ -30,6 +54,10 @@ def main (args : List String) : IO Unit := do
       throw (IO.userError "changed transfer request")
     unless mode == "noop" do
       NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
+  if let [ref] := prior then
+    let saved ← IO.ofExcept (prepare order (some ref))
+    discard <| saved.run call (fun _ => throw (IO.userError "unexpected publication"))
+    throw (IO.userError "stale reference accepted")
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
   let publish : Publish := fun _ => throw (IO.userError "unexpected publication")
   unless (← other.run call publish).isNone && (← transfers.get) == 0 do
