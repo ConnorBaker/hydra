@@ -82,6 +82,8 @@ At `8c3e722f` the driver observed the worker’s join record at 49.273475–49.3
 
 In two separate local Iets runs of the same projection, 183 of 8,204 JSON records differed only in `stats.wallMs` or `stats.allocBytes`. The production report decoder returned identical ordered reports. The cause of the VM digest differences remains unknown.
 
+With single-transfer staging at `ae9ba070`, the VM selected the same derivation and output. The producer served exactly one successful GET for each of the 778 distinct archives, compared with 1,542 successful GETs for those same archives at `19063d00`. These are request counts. The driver observed the worker's join record before reading the journal open at 5,948 reports. The later seal covered all 8,204 reports. The {ref "worker-locality-checks"}[locality fixture] separately checks a missing source archive while the worker already has the bytes.
+
 In each trial evaluation operation 17 and build operation 29 succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
 
 ## Repairing a missing export
