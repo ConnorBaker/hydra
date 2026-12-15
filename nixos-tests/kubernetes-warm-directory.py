@@ -62,15 +62,7 @@ def observed(expected):
     return any(json.loads(line) == expected for line in lines if line.startswith("{"))
 
 
-def replace_standby(previous_uid, version):
-    (old,) = pods(1)
-    assert old["metadata"]["uid"] == previous_uid
-    kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
-                              old["metadata"]["name"], "--timeout=90s"]), timeout=timeout)
-    until(lambda: ready_pod(1) is not None)
-    new_uid = pod_identity(1)[0]
-    assert new_uid != previous_uid
-
+def wait_serving(new_uid, version):
     def replaced():
         dep = get("deployment/" + names[1])
         assert dep["metadata"]["uid"] == deployments[1]
@@ -86,7 +78,18 @@ def replace_standby(previous_uid, version):
     service = get("service/" + names[1])
     assert service["metadata"]["uid"] == service_ids[1] and service["spec"]["clusterIP"] == services[1]
     until(lambda: observed({"status": "ready"} | route(1, new_uid)))
-    active = observe(1, version, new_uid)
+    return observe(1, version, new_uid)
+
+
+def replace_standby(previous_uid, version):
+    (old,) = pods(1)
+    assert old["metadata"]["uid"] == previous_uid
+    kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
+                              old["metadata"]["name"], "--timeout=90s"]), timeout=timeout)
+    until(lambda: ready_pod(1) is not None)
+    new_uid = pod_identity(1)[0]
+    assert new_uid != previous_uid
+    active = wait_serving(new_uid, version)
     assert admitted_uid(1) == previous_uid.encode() and not ready(1)
     return new_uid, active
 
@@ -149,14 +152,95 @@ with subtest("A drained worker with free capacity accepts fresh work only after 
 
     # Reconcile the same intent against the same Pod, Service and launch gate.
     run_directory("register", drained, new_uid, services[1], str(port))
-    observe(1, 5, new_uid)
+    registered = observe(1, 5, new_uid)
     once()
     expect(2, "pending|1|")
     launch(2)
-    finish(2)
     assert identity(1) == replacement
     expect(0, "pending|1|claimed")
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst", "reuse"]
+
+
+def standby_absent():
+    if not cold():
+        return False
+    dep = get("deployment/" + names[1])
+    assert dep["metadata"]["uid"] == deployments[1]
+    status = dep.get("status", {})
+    slices = get("endpointslices", "-l", "kubernetes.io/service-name=" + names[1])
+    return (status.get("observedGeneration") == dep["metadata"]["generation"]
+            and not status.get("replicas") and not status.get("terminatingReplicas")
+            and not any(item.get("endpoints") for item in slices["items"]))
+
+
+def drain_actions():
+    lines = kube2.succeed("journalctl -q -b -o cat -u scaler-drain.service --no-pager").splitlines()
+    rows = [json.loads(line) for line in lines if line.startswith("{")]
+    return [row["action"] for row in rows if row["claimant"] == claimants[1] and row["name"] == names[1]]
+
+
+with subtest("Drain a busy standby and contract only after its original launch settles"):
+    # Serialize operator edits and observer refreshes. Admission runs only
+    # in explicit passes, so no earlier plan can commit after the drain.
+    kube2.succeed(f"systemctl stop {observer}.timer {observer}.service")
+    run_directory("drain", registered)
+    refresh(1, {"status": "disabled"})
+    retiring = observe(1, 6, new_uid, draining=True)
+    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-drain", *scaler]))
+    until(lambda: "running" in drain_actions())
+    expect(2, "pending|1|claimed")
+    assert identity(1) == replacement
+    finish(2)
+    until(standby_absent)
+    kube2.succeed("systemctl stop scaler-drain")
+    actions = drain_actions()
+    assert actions.count("scaledDown") == 1 and "waiting" in actions, actions
+    assert actions.index("running") < actions.index("waiting") < actions.index("scaledDown"), actions
+    assert standby_absent()
+    assert sql("SELECT count(*),sum(slot_held) FROM hydra_resource_reserved_grants "
+               f"WHERE claimant='{claimants[1]}'") == "2|0"
+    expect(2, "succeeded|0|retired-claimed")
+    observe(1, 6, new_uid, draining=True)
+
+
+def check_deferred():
+    expect(0, "pending|1|claimed")
+    assert sql("SELECT count(*) FROM hydra_resource_reserved_grants") == "3"
+    assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "3"
+    assert sql(f"SELECT count(*) FROM hydra_resource_reserved_grants WHERE request_id='{2**63 + 3}'") == "0"
+    assert standby_absent()
+
+
+with subtest("Only the latest drained revision can enroll the cold route for the next request"):
+    enroll(3)
+    once()
+    check_deferred()
+    # Revisions 4 and 6 describe the same Pod, endpoint and drain flag.
+    # Replaying the earlier observation must leave the new drain intact.
+    registration = ["return-20", services[1], str(port)]
+    stale = shlex.join([tools["scheduler"], "directory", queue_file, "register", drained, *registration])
+    assert "stale or inconsistent directory observation" in kube2.fail(stale + " 2>&1", timeout=timeout)
+    observe(1, 6, new_uid, draining=True)
+    once()
+    check_deferred()
+
+    generation = get("deployment/" + names[1])["metadata"]["generation"]
+    run_directory("register", retiring, *registration)
+    refresh(1, {"status": "unavailable"})
+    observe(1, 7, registration[0])
+    once()
+    expect(3, "pending|1|")
+    assert standby_absent()
+    kube2.succeed(f"systemctl start {observer}.timer")
+    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-return", *scaler]))
+    until(lambda: ready(1))
+    kube2.succeed("systemctl stop scaler-return")
+    returned = identity(1)
+    assert returned[0] not in (first_uid, new_uid) and returned[1] != replacement[1]
+    wait_serving(returned[0], 8)
+    (active_pod,) = pods(1)
+    assert active_pod["metadata"]["labels"]["hydra.io/activation"] == f"active-{generation}"
+    expect(3, "pending|1|")
 
 
 def lost_descriptor():
@@ -184,20 +268,19 @@ def sweep_with_loss():
 
 
 with subtest("Refreshing a lost worker after claim preserves the original charge"):
-    admit(3)
     launch(3)
     original_descriptor = lost_descriptor()
     assert original_descriptor
     finish(0)
-    assert identity(1) == replacement
+    assert identity(1) == returned
     check_lost()
     # Keep B's FIFO closed. Losing the Pod cannot prove its daemon stopped.
-    successor_uid, _ = replace_standby(new_uid, 6)
+    successor_uid, _ = replace_standby(returned[0], 9)
     check_lost()
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-successor", *scaler]))
     until(lambda: ready(1))
     successor = identity(1)
-    assert successor[0] == successor_uid and successor[1] != replacement[1]
+    assert successor[0] == successor_uid and successor[1] != returned[1]
     kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
     sweep_with_loss()
 
@@ -205,7 +288,7 @@ with subtest("Refreshing a lost worker after claim preserves the original charge
 with subtest("A completes fresh work while B's replacement refuses the old binding"):
     assert identity(0) == baseline
     observe(0, 1, baseline[0])
-    observe(1, 6, successor_uid)
+    observe(1, 9, successor_uid)
     admit(4)
     sweep_with_loss()
     kube1.wait_until_succeeds(f"grep -Fx fresh {gates}/started", timeout=timeout)
