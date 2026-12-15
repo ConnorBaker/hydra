@@ -308,6 +308,66 @@ public theorem replay_admission {a b c d : Token} {prior : Row}
   cases tried
   exact ⟨record, lookup, tail, eq⟩
 
+/-- A recheck can find a receipt written since the inventory was read.
+Even a wrong receipt suppresses this attempt. No other sender operation
+or receiver behavior is needed to determine the result and final IO state. -/
+public theorem recheck {sender : Ledger} {evidence : Row} {v : Token}
+    (found : sender.lookup row.id u = .ok (some ⟨row.binding, some evidence⟩) v)
+    (recipient : Receiver (Event × Subscriber) Subscriber Payload Row) :
+    attempt sender recipient row u = .ok .alreadyAcknowledged v := by
+  unfold attempt
+  erw [Hydra.EST.bind_apply, found]
+  simp
+  rfl
+
+private theorem after_prefix {sender : Ledger}
+    {recipient : Receiver (Event × Subscriber) Subscriber Payload Row}
+    {front : List Row} {prior : Replies}
+    (headWalk : Runtime.Walk sender recipient s front prior u)
+    (allRows : Runtime.Walk sender recipient s (front ++ rest) results t) :
+    ∃ tail, results = prior ++ tail ∧ Runtime.Walk sender recipient u rest tail t := by
+  induction headWalk generalizing results with
+  | nil => exact ⟨results, rfl, allRows⟩
+  | cons first _ ih =>
+    cases allRows with
+    | cons actual later =>
+      cases first.symm.trans actual
+      obtain ⟨tail, rfl, suffix⟩ := ih later
+      exact ⟨tail, rfl, suffix⟩
+
+/-- When the lookup observes a peer’s reported write in the same
+sender history, the current sweep keeps all earlier results,
+reports that the entry is acknowledged, and continues from the lookup’s IO state. -/
+public theorem settled_before_lookup {front : List Row} {prior : Replies}
+    {checked : History} {a b : Token}
+    (current : Visit row)
+    (read : (current.pass.sender (outboxScope row.id.1.history row.id.2)).pending current.pass.start =
+      .ok (front ++ row :: rest) u)
+    (earlier : Runtime.Walk (current.pass.sender (outboxScope row.id.1.history row.id.2))
+      (BuildDecisions.receiver row.id.1.history row.id.2 (current.pass.inbox inboxScope)) u front prior a)
+    (peer : Visit row)
+    (written : (row.id, .ok (.acknowledgement .recorded)) ∈ peer.results)
+    (continued : peer.Corresponds checked)
+    (lookup : (current.pass.sender (outboxScope row.id.1.history row.id.2)).lookup row.id a =
+      .ok (checked row.id) b) :
+    ∃ tail, current.results = prior ++ (row.id, .ok .alreadyAcknowledged) :: tail ∧
+      Runtime.Walk (current.pass.sender (outboxScope row.id.1.history row.id.2))
+        (BuildDecisions.receiver row.id.1.history row.id.2 (current.pass.inbox inboxScope))
+        b rest tail current.finish := by
+  have trace := Runtime.reconcile_trace (current.pass.sender (outboxScope row.id.1.history row.id.2))
+    (BuildDecisions.receiver row.id.1.history row.id.2 (current.pass.inbox inboxScope)) [] current.pass.start
+  rw [read] at trace
+  obtain ⟨_, _, ran, walk⟩ := trace
+  cases ran.symm.trans current.pass.reconciled
+  simp [prioritize] at walk
+  obtain ⟨_, equal, next⟩ := after_prefix earlier walk
+  rw [peer.recorded_receipt written continued] at lookup
+  cases next with
+  | cons tried suffix =>
+    rw [EIO.toBaseIO, recheck lookup] at tried
+    cases tried
+    exact ⟨_, equal, suffix⟩
+
 end Admission
 
 end Writer

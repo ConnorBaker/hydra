@@ -268,6 +268,72 @@ private def admission (mode history : String) (sender inbox : JournalAccess) : I
   require ((← calls.get) == #[admitted, absent] && (← BuildDecisions.retained outbox receiver settled))
     "settled occurrence was lost or attempted again"
 
+-- Stop the outer worker between its inventory and a middle lookup.
+-- A competing pass settles one row. A foreign receipt on another row
+-- gives the same early answer, even though only the first is retained.
+private def recheck (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
+  let sub : Subscriber := ⟨"audit", 4⟩
+  let route : Subscription := ⟨sub, inbox⟩
+  let early := decision history sub 0
+  let won := decision history sub 1
+  let wrong := decision history sub 2
+  let last := decision history sub 3
+  let rows := [early, won, wrong, last]
+  let outbox := (← sender.resume sender.pin.identity) (outboxScope history sub)
+  if mode == "seed" then
+    for row in rows do
+      require ((← outbox.record row) == .recorded) "missing race publication"
+    return
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  require ((← outbox.pending) == rows) "wrong race inventory"
+  let peer := decorate sender fun ledger => {ledger with lookup := fun key => do
+    if key != won.id then throw (IO.userError "deferred by peer")
+    ledger.lookup key}
+  let reads ← IO.mkRef #[]
+  let deposits ← IO.mkRef #[]
+  let checks ← IO.mkRef #[]
+  let writes ← IO.mkRef #[]
+  let watched := decorate inbox fun ledger => {ledger with
+    record := fun row => do
+      deposits.modify (·.push row)
+      ledger.record row
+    lookup := fun key => do
+      checks.modify (·.push key)
+      ledger.lookup key}
+  let outer := decorate sender fun ledger => {ledger with
+    lookup := fun key => do
+      reads.modify (·.push key)
+      if key == early.id then throw (IO.userError "early lookup failed")
+      if key == won.id then
+        let [(a, .error e), (b, .ok (.acknowledgement .recorded)), (c, .error g), (d, .error h)] ←
+          route.sweep peer history | throw (IO.userError "peer did not win the race")
+        require ([a, b, c, d] == rows.map (·.id) &&
+          [e, g, h].all (·.toString == "deferred by peer")) "unexpected peer inventory or error"
+        require ((← target.acknowledge won won) == .recorded) "wrong peer admission"
+      if key == wrong.id then
+        require ((← target.record wrong) == .recorded) "missing comparison admission"
+        require ((← outbox.acknowledge wrong won) == .recorded) "missing foreign receipt"
+      ledger.lookup key
+    acknowledge := fun row receipt => do
+      writes.modify (·.push (row, receipt))
+      ledger.acknowledge row receipt}
+  let [(a, .error cause), (b, .ok .alreadyAcknowledged), (c, .ok .alreadyAcknowledged),
+      (d, .ok (.acknowledgement .recorded))] ← {route with inbox := watched}.sweep outer history
+    | throw (IO.userError "unexpected lookup race results")
+  require ([a, b, c, d] == rows.map (·.id) && cause.toString == "early lookup failed" &&
+    (← reads.get).toList == [a, b, c, d]) "lost a row during the race"
+  require ((← deposits.get) == #[last] && (← checks.get) == #[last.id] &&
+    (← writes.get) == #[(last, last)]) "recheck crossed the lookup boundary"
+  let receiver ← route.receiver history
+  require ((← outbox.pending) == [early] && (← outbox.lookup won.id) == some ⟨won.binding, some won⟩ &&
+    (← outbox.lookup wrong.id) == some ⟨wrong.binding, some won⟩ &&
+    (← target.lookup won.id) == some ⟨won.binding, some won⟩ &&
+    (← target.lookup wrong.id) == some ⟨wrong.binding, none⟩ &&
+    (← target.lookup last.id) == some ⟨last.binding, none⟩ &&
+    (← receiver.verify wrong wrong) && (← BuildDecisions.retained outbox receiver won) &&
+    !(← BuildDecisions.retained outbox receiver wrong) &&
+    (← BuildDecisions.retained outbox receiver last)) "confused early answers with settlement"
+
 private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
   let file := dir ++ "/" ++ name ++ ".identity"
   let database := dir ++ "/" ++ name ++ ".sqlite"
@@ -295,6 +361,7 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     exercise mode (dir ++ "/" ++ name) "publisher" sender inbox
     service mode "publisher" sender inbox
     admission mode "publisher" sender inbox
+    recheck mode "publisher" sender inbox
     -- Equal decision observations do not make the histories interchangeable
     -- under an existing pin. Redirect just one endpoint after each run.
     for (original, recipient) in previous do

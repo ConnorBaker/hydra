@@ -129,6 +129,14 @@ private theorem kept {initial : History} (v : Visit row) {receipt : Row}
     Runtime.retained_receipt row known steps read full unique v.pass.reconciled
   exact ⟨same, omitted⟩
 
+/-- A reported sender write pins the exact receipt in every subsequent
+state covered by the same sender history, including a concurrent lookup. -/
+public theorem recorded_receipt (v : Visit row) {later : History}
+    (written : (row.id, .ok (.acknowledgement .recorded)) ∈ v.results)
+    (faithful : v.Corresponds later) : later row.id = some ⟨row.binding, some row⟩ := by
+  obtain ⟨_, _, answer, after⟩ := faithful .recorded written
+  exact Runtime.retained after (committed (.inl rfl) answer)
+
 /-- Once a sweep reports a new sender receipt, any later complete
 inventory in that sender history skips the occurrence. A second reported
 write for the same key rules out that continuation, even if the two
@@ -136,8 +144,7 @@ senders later return identical receipts. -/
 public theorem recorded_settles (v next : Visit row)
     (written : (row.id, .ok (.acknowledgement .recorded)) ∈ v.results)
     (faithful : v.Corresponds next.state) : next.Settled := by
-  obtain ⟨writing, _, answer, after⟩ := faithful .recorded written
-  exact next.kept (committed (.inl rfl) answer) after
+  exact next.kept (v.recorded_receipt written faithful) .refl
 
 /-- A joint opportunity while pending records the receipt or replays
 a concurrent submission. The next inventory retains the exact evidence. -/

@@ -1217,6 +1217,12 @@ After a decision leaves the pending inventory, a caller can still check one occu
 The {ref "check-notification-inbox"}[SQLite fixture] deliberately restores an older inbox snapshot with the same identity after acknowledgement. With absent or repeated hints, the sender keeps its receipt and each sweep returns no attempts. The check succeeds before rollback, fails on the older snapshot and succeeds again after restoration. Deployment must still exclude rollback.
 :::
 
+:::theorem "build-decision-recheck" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-service, build-decision-retention") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Visit.recorded_receipt, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.recheck, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.settled_before_lookup")
+Two workers can inventory the same pending occurrence. Suppose one reports a new sender acknowledgement. At any position in the other's inventory, take the actual attempts through the preceding rows. If the next sender lookup observes a continuation of the reported write in the same history, it finds the exact receipt. The sweep preserves the earlier results, returns `alreadyAcknowledged` for this occurrence and starts the remaining attempts in the IO state returned by the lookup. The worker needs no new inbox contact or sender submission for this row.
+
+The early answer requires only a matching binding with some receipt. In the {ref "check-notification-providers"}[journal fixture], the test runs a competing sweep inside the sender lookup before reading that row. A different row has a genuine admission but the sender stores the winner's receipt for it. Both early answers agree. Only the winner passes the retention check. In all four SQLite and PostgreSQL pairings an earlier lookup error remains visible and the worker contacts the inbox and submits a receipt only for the last row. A race after verification can instead return a replay.
+:::
+
 :::theorem "local-build-ingress-replay" (parent := "recoverable-dispatch-implementation") (uses := "selection-registration-interface") (lean := "Hydra.Controller.BuildIngress.replay_registered_iff")
 An accepted replay returns the original key exactly when the immutable build agrees.
 :::
