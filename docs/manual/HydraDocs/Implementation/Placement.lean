@@ -767,6 +767,18 @@ Before join, an external observer checks the admitted assignment, derives the bu
 `--recording` requires positive `ExecMainStartTimestampMonotonic` for that invocation, distinct invocations per start, a shared monotonic clock and a complete interval. Service main-process `launch` can precede Nix. The {bpref "aligned-recording-forecast"}[recording] includes unit, first-reading lag and stop reason. Both tails remain unmeasured. Missing start or interval fails without output.
 :::
 
+:::theorem "meter-population-cpu" (parent := "forecast-implementation") (uses := "consecutive-phase-accounting, usage-provider-partitions, usage-owner-attribution") (lean := "Hydra.Usage.PhaseRecording.CpuWindow, Hydra.Usage.PhaseRecording.CpuWindow.charge, Hydra.Usage.PhaseRecording.CpuWindow.charge_iff, Hydra.Usage.PhaseRecording.CpuWindow.total, Hydra.Usage.PhaseRecording.CpuWindow.total_iff, Hydra.Usage.PhaseRecording.CpuWindow.reconcile, Hydra.Usage.PhaseRecording.CpuWindow.omit_zero")
+Fix an occurrence, worker, work key, kind and elapsed interval from a reference event. Supply the expected incarnations and their meter scopes independently of the readings. A CPU total requires a nonempty roster and one valid recording per member spanning exactly that interval. Sampling cadences may differ.
+
+For consecutive readings each member contributes its endpoint increase exactly when the metadata and span match and every adjacent pair has known nondecreasing counters. With faithful CPU measurements and a disjoint cover of the physical increments, every complete roster yields the same total for that work. This comparison determines neither owner shares nor the timing of bursts.
+:::
+
+:::proof "meter-population-cpu"
+Sum the checked increments over the roster and apply the partition law. Removing a member’s recording after measuring zero loses the total even if every other reading survives. Counting both a process and its enclosing group can double its charge. Omitting departed members from the roster can hide work entirely.
+
+The provider must bind readings to the cited incarnation, meter epoch and common event. A ten-microsecond interval with a CPU increase of two can come from clocks 50 and 60 on a different process. The points alone cannot establish the claimed offset. A retired child with only a short prefix needs independent coverage for the requested window. The comparison supplies no conversion between physical footprint and charged memory.
+:::
+
 :::definition "macos-process-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.Darwin.source, Hydra.Usage.Darwin.reading")
 A supervisor supplies its child handle and an independently obtained start token on this boot. Each read checks for observed exit around a trusted libproc helper. A single `RUSAGE_INFO_V0` result must match the start token and carry no exit time. Exit can race the last observation.
 
@@ -775,7 +787,7 @@ For this process only, convert cumulative user and system ticks to microseconds 
 On Apple silicon run `nix build .#checks.aarch64-darwin.hydra-darwin-process-telemetry`. The check exercises a child waiting on a pipe, a mismatched token, a CPU interval and exit. Cross-compilation alone leaves these runtime checks open.
 :::
 
-:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "macos-process-meter, phase-forecast-feed") (tags := "open-obligation")
+:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "macos-process-meter, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
 *Open obligation.* Establish the supervisor’s launch binding to the admitted execution and retire the source with that child across retries and restarts. The process meter excludes descendants and delegated builds. Missing members invalidate unaccounted population readings. Population CPU must include departed members. Terminal `wait4` totals and largest-process RSS cannot substitute for live metrics. Tribuchet illustrates reaped usage and owned-UID sampling. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
 :::
 

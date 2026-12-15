@@ -326,4 +326,145 @@ public theorem resume_unmeasured {prior next : Allocation Owner}
       contradiction
 
 end Allocation
+
+/-- A CPU comparison for one occurrence over a common elapsed interval.
+The caller identifies the same physical event across all meters and supplies
+an independent roster of incarnations, including any departed members. -/
+public structure CpuWindow where
+  execution : Execution
+  worker : String
+  workKey : String
+  kind : Kind
+  reference : Reference
+  startUsec : Nat
+  endUsec : Nat
+
+namespace CpuWindow
+
+/-- One member must cover the requested interval exactly. Short prefixes
+remain useful for other windows. Stop reasons carry no coverage evidence. -/
+public def charge (w : CpuWindow) (id : String) (scope : Scope)
+    (recording : Option Recording) : Option Nat := do
+  let r ← recording
+  guard (r.validate.isOk ∧ r.profile.citation.build = id ∧ r.reference = w.reference ∧
+    r.offsetUsec = w.startUsec ∧ w.startUsec < w.endUsec ∧
+    r.offsetUsec + (r.profile.points.toList.map Point.runningUsec).sum = w.endUsec)
+  r.profile.cpuFor scope .elapsed w.execution w.kind w.worker w.workKey
+
+/-- For a sampler chain the window checks the actual retained span and every
+counter transition. A later counter cannot bridge a missing middle one.
+The provider binds the chain to the incarnation named by the citation. -/
+public theorem charge_iff {w : CpuWindow} {id : String} {scope : Scope} {r : Recording}
+    {first last : Reading} {tail : List Reading} {n : Nat}
+    (chain : PhaseAccounting.Chain first tail r.profile.points.toList last) :
+    w.charge id scope (some r) = some n ↔
+      (r.validate.isOk ∧ r.profile.citation.build = id ∧ r.reference = w.reference ∧
+        r.offsetUsec = w.startUsec ∧ w.startUsec < w.endUsec ∧
+        r.offsetUsec + last.clockUsec = w.endUsec + first.clockUsec) ∧
+      r.profile.validate = .ok () ∧ r.profile.scope = some scope ∧
+      r.profile.clock = some .elapsed ∧ r.profile.execution = w.execution ∧
+      r.profile.kind = w.kind ∧ r.profile.citation.worker = w.worker ∧
+      r.profile.citation.key = w.workKey ∧ r.profile.points.toList ≠ [] ∧
+      (first :: tail).IsChain PhaseAccounting.Advances ∧
+      ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) := by
+  have span : r.offsetUsec + (r.profile.points.toList.map Point.runningUsec).sum = w.endUsec ↔
+      r.offsetUsec + last.clockUsec = w.endUsec + first.clockUsec := by
+    have := chain.elapsed
+    omega
+  rw [← RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain]
+  simp [charge, guard, span]
+  split
+  · rename_i h
+    rw [and_iff_right h]
+    rfl
+  · rename_i h
+    simp [h]
+
+/-- Sum each expected member once. Neither an empty roster nor a missing
+member supplies a measured zero. Different sampling cadences are allowed. -/
+public def total (w : CpuWindow) (members : Finset String) (scope : String → Scope)
+    (recording : String → Option Recording) : Option Nat :=
+  let read := fun id => w.charge id (scope id) (recording id)
+  if members.Nonempty ∧ ∀ id ∈ members, (read id).isSome then
+    some (∑ id ∈ members, (read id).getD 0)
+  else none
+
+variable {w : CpuWindow} {members : Finset String} {scope : String → Scope}
+  {recording : String → Option Recording} {n : Nat}
+
+/-- Successful reconciliation has a measured charge for every member.
+The sum alone does not determine an allocation to owners. -/
+public theorem total_iff :
+    w.total members scope recording = some n ↔ members.Nonempty ∧
+      ∃ used : String → Nat, (∀ id ∈ members,
+        w.charge id (scope id) (recording id) = some (used id)) ∧
+        (∑ id ∈ members, used id) = n := by
+  unfold total
+  dsimp only
+  split
+  · rename_i valid
+    constructor
+    · intro h
+      refine ⟨valid.1, fun id => (w.charge id (scope id) (recording id)).getD 0,
+        ?_, Option.some.inj h⟩
+      intro id member
+      obtain ⟨value, measured⟩ := Option.isSome_iff_exists.mp (valid.2 id member)
+      simp [measured]
+    · rintro ⟨_, used, measured, rfl⟩
+      congr 1
+      exact Finset.sum_congr rfl fun id member => by simp [measured id member]
+  · rename_i invalid
+    refine ⟨by simp, ?_⟩
+    rintro ⟨nonempty, used, measured, _⟩
+    exact (invalid ⟨nonempty, fun id member =>
+      Option.isSome_iff_exists.mpr ⟨_, measured id member⟩⟩).elim
+
+/-- Given a disjoint cover of the same physical increments and faithful
+CPU values whenever present, the only possible total is their sum. Even
+a missing member with no physical cost leaves the comparison unavailable. -/
+public theorem reconcile {Atom : Type*} [DecidableEq Atom]
+    {population : String → Finset Atom} {physical : Finset Atom}
+    (partition : UsageWindow.Partitions members population physical)
+    (cost : Atom → Nat)
+    (faithful : ∀ id ∈ members, ∀ value,
+      w.charge id (scope id) (recording id) = some value →
+        value = ∑ a ∈ population id, cost a) :
+    w.total members scope recording = some n ↔ members.Nonempty ∧
+      (∀ id ∈ members, (w.charge id (scope id) (recording id)).isSome) ∧
+      (∑ a ∈ physical, cost a) = n := by
+  rw [total_iff, ← (UsageWindow.partitions_iff _ _ _).mp partition cost]
+  refine and_congr_right fun _ => ⟨?_, ?_⟩
+  · rintro ⟨used, measured, rfl⟩
+    exact ⟨fun id h => Option.isSome_iff_exists.mpr ⟨_, measured id h⟩,
+      Finset.sum_congr rfl fun id h => (faithful id h _ (measured id h)).symm⟩
+  · rintro ⟨available, rfl⟩
+    refine ⟨fun id => ∑ a ∈ population id, cost a, ?_, rfl⟩
+    intro id h
+    obtain ⟨value, measured⟩ := Option.isSome_iff_exists.mp (available id h)
+    exact measured.trans (congrArg some (faithful id h value measured))
+
+/-- An observed zero cannot be dropped when all other charges survive.
+The two calls differ only in the availability of this one recording. -/
+public theorem omit_zero {id : String} (present : id ∈ members)
+    (zero : w.charge id (scope id) (recording id) = some 0)
+    (complete : ∀ i ∈ members, i ≠ id →
+      (w.charge i (scope i) (recording i)).isSome) :
+    (w.total members scope recording).isSome ∧
+    w.total members scope (fun i => if i = id then none else recording i) = none := by
+  have measured : ∀ i ∈ members, (w.charge i (scope i) (recording i)).isSome := by
+    intro i hi
+    by_cases same : i = id
+    · simp [same, zero]
+    exact complete i hi same
+  refine ⟨?_, ?_⟩
+  · simp [total]
+    exact ⟨⟨id, present⟩, measured⟩
+  unfold total
+  dsimp only
+  split
+  · rename_i valid
+    simpa [charge] using valid.2 id present
+  · rfl
+
+end CpuWindow
 end Hydra.Usage.PhaseRecording
