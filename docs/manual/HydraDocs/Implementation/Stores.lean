@@ -482,6 +482,18 @@ The caller supplies the citation and trusted histories. The theorem places no ti
 Preserve sender file, receiver order, registry and release markers. Lost history can conceal release. Control store identities, cache route, per-key locks and atomic replacement. Protect the source through confirmation. Neither command releases roots.
 :::
 
+:::theorem "named-delivery-restart" (parent := "retained-publication-implementation") (uses := "named-delivery-command, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Issue.ReadConfirmation, Hydra.Controller.NamedDelivery.Issue.restart_pinned")
+On a successful observation-only restart the sender read a state file whose order compared equal to the requested order. It checked the saved report and passed that exact reference to {bpref "named-delivery-session"}[delivery]. An unconfirmed state cannot start an unpinned transfer on this path.
+:::
+
+:::theorem "named-delivery-source-handoff" (parent := "retained-publication-implementation") (uses := "named-delivery-restart, issued-delivery-report, named-recheck-source-release, managed-retained-read") (lean := "Hydra.Controller.NamedDelivery.Issue.restart_release")
+Start with a successfully assembled order and its checked claim. Consider a caller authorized to release that one source. After {bpref "named-delivery-restart"}[observing the saved reference], it opens the source authority at the claim’s directory, {bpref "named-recheck-source-release"}[rechecks the answer locally] and requests release inside the receiving guard.
+
+Success ties the saved report, returned report and live receiving handle to one reference. The {bpref "managed-retained-read"}[verified receiving read] matches the worker’s decoded root and metadata at every address. The release call addresses exactly the source reference used at issuance. It can be a successful retry.
+
+This composition requires access to both registries. The caller protects the issuance and sender files, authenticates the worker observation, preserves independent registry and store identities, and obtains release consent from other holders. The guard covers the local handoff. It gives no guarantee of later use or eventual collection.
+:::
+
 :::definition "named-delivery-reconciliation" (parent := "retained-publication-implementation") (uses := "named-delivery-command") (lean := "Hydra.Controller.NamedDelivery.Command.Entry, Hydra.Controller.NamedDelivery.Command.Inventory, Hydra.Controller.NamedDelivery.Command.Summary, Hydra.Controller.NamedDelivery.Command.reconcile")
 `hydra-worker --reconcile-named INVENTORY.json` visits each listed sender state once. Protect the inventory, sender configurations and ACK files against substitution and filesystem aliases. The ACK already contains the authorized order. A missing ACK cannot start delivery.
 
