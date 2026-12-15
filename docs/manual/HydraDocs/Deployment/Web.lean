@@ -468,7 +468,7 @@ Check the two ARM package sets from a checkout with cached flake inputs.
 nix eval --offline --impure --json --file scripts/check-platforms.nix
 ```
 
-This evaluates the launcher and production derivations for `aarch64-linux` and `aarch64-darwin`. It checks role order, worker and evaluator tool paths and the dependencies of six shared libraries. Only Linux supplies `systemd-run` through those wrappers and includes `hydra-managed-build` and `hydra-phase-collect` in production. The Darwin evaluator can still contain Linux adapter code.
+This evaluates the launcher and production derivations for `aarch64-linux` and `aarch64-darwin`. It checks role order, worker and evaluator tool paths and the dependencies of six shared libraries. Only Linux supplies `systemd-run` through those wrappers and includes `hydra-managed-build` and `hydra-phase-collect` in production. At `bd385719`, the Darwin evaluator’s executable still compiles the Linux telemetry adapter. Its managed route permits an explicit `systemdRun` configuration. Selecting the meter at executable assembly remains open. That change must handle configured telemetry explicitly.
 
 Cross-compilation on Linux produced arm64 Mach-O binaries for the two {bpref "macos-process-meter"}[process meter] helpers. Checking the meter on a live process requires an Apple silicon host.
 
