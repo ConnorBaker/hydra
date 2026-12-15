@@ -64,6 +64,42 @@ private theorem replay_live {state : Focus R} {ctx : Context R} (contact : Conta
     cases contact <;> simpa [cycle, pending, GrantProposal.State.retry, replay] using live
   · cases contact <;> simpa [cycle, settled, GrantProposal.State.retry] using live
 
+private theorem live_interval {first last : Nat} {events : ωSequence Batch}
+    (steps : Reconciles states contacts c 0 last)
+    (track : Tracked states contacts events c last)
+    (bound : first ≤ last) (sent : contacts first ≠ .unavailable)
+    (waiting : (states first).caller = .pending c.call)
+    (admitted : Admitted (states first).authority c) :
+    ∀ k, first < k → k ≤ last+1 →
+      Live (states first).authority.reservation.context c.call 0 (states k).authority := by
+  have accepted := (commit steps (Nat.zero_le first) bound sent waiting admitted).1
+  suffices ∀ k, first + 1 ≤ k → k ≤ last+1 →
+      Accepted (states k) c.call 0 ∧
+      Live (states first).authority.reservation.context c.call 0 (states k).authority from
+    fun k lo upper => (this k lo upper).2
+  intro k lower
+  induction k, lower using Nat.le_induction with
+  | base =>
+    intro _
+    have called : (retryStep (states first) (contacts first)).authority =
+        (submit (states first).authority c).2 := by
+      cases h : contacts first with
+      | unavailable => contradiction
+      | lost | observed => simp [cycle, waiting, GrantProposal.State.retry, submit, Candidate.call]
+    have kept := track first bound (by rw [← (steps first (Nat.zero_le _) bound).1, accepted.1]; simp)
+    exact ⟨accepted, kept.live (called.symm ▸ admitted.2.1)⟩
+  | succ k _ ih =>
+    intro upper
+    obtain ⟨prior, live⟩ := ih (by omega)
+    have next := cycle_preserves_acceptance Context.limit Context.charge authorize eligible
+      (states k) c.call 0 (contacts k) prior
+    have within : k ≤ last := by omega
+    have kept := track k within (by rw [next.1]; simp)
+    refine ⟨?_, kept.live (replay_live _ prior live)⟩
+    obtain ⟨record, caller⟩ := steps k (Nat.zero_le _) within
+    unfold Accepted at next ⊢
+    rwa [record, caller]
+
 /-- An uninterrupted authority history recovers the original dispatch and
 its charge context together with the receipt. This says nothing about
 whether a separate single-use launch permission has been consumed. -/
@@ -81,34 +117,7 @@ public theorem Retry.live {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selec
   intro last
   obtain ⟨first, hi, sent, waiting, _, admitted, known, _⟩ := retry.first_grant planned chosen
   have bound : first ≤ last := by unfold last; omega
-  have accepted := (commit retry.steps (Nat.zero_le first) bound sent waiting admitted).1
-  refine ⟨known, first, hi, sent, admitted, ?_⟩
-  suffices ∀ k, first + 1 ≤ k → k ≤ last+1 →
-      Accepted (states k) c.call 0 ∧
-      Live (states first).authority.reservation.context c.call 0 (states k).authority from
-    fun k lo upper => (this k lo upper).2
-  intro k lower
-  induction k, lower using Nat.le_induction with
-  | base =>
-    intro _
-    have called : (retryStep (states first) (contacts first)).authority =
-        (submit (states first).authority c).2 := by
-      cases h : contacts first with
-      | unavailable => contradiction
-      | lost | observed => simp [cycle, waiting, GrantProposal.State.retry, submit, Candidate.call]
-    have kept := track first bound (by rw [← (retry.steps first (Nat.zero_le _) bound).1, accepted.1]; simp)
-    exact ⟨accepted, kept.live (called.symm ▸ admitted.2.1)⟩
-  | succ k _ ih =>
-    intro upper
-    obtain ⟨prior, live⟩ := ih (by omega)
-    have next := cycle_preserves_acceptance Context.limit Context.charge authorize eligible
-      (states k) c.call 0 (contacts k) prior
-    have within : k ≤ last := by omega
-    have kept := track k within (by rw [next.1]; simp)
-    refine ⟨?_, kept.live (replay_live _ prior live)⟩
-    obtain ⟨record, caller⟩ := retry.steps k (Nat.zero_le _) within
-    unfold Accepted at next ⊢
-    rwa [record, caller]
+  exact ⟨known, first, hi, sent, admitted, live_interval retry.steps track bound sent waiting admitted⟩
 
 /-- First occurrence at or after a cut, in the clock of the given trace. -/
 @[expose] public def FirstSince (cut : Nat) (p : Nat → Prop) (t : Nat) : Prop :=
@@ -358,5 +367,221 @@ public theorem live_binding {ctx : Context R} {s : Scope R} (live : Live ctx c.c
     s.completion.pendingDispatch c.key =
       some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ :=
   ⟨live.1, live.2.1⟩
+
+/-- Retry history and conditional service of one exact prepared operation.
+An opportunity includes actual authorization and capacity at contact.
+No retry tick after the first observed grant is constrained. -/
+public structure RecurringRetry (states : ωSequence (Focus R)) (contacts : ωSequence Contact)
+    (events : ωSequence Batch) (c : Candidate) : Prop where
+  /-- Retry time starts with preparation of this call. -/
+  pending : (states 0).caller = .pending c.call
+  /-- There is no prior comparison. -/
+  fresh : (states 0).record c.call = none
+  /-- Keep the projection, independent intervening events and the initial
+  comparison through the first observation at or after an opportunity. -/
+  history : ∀ last, (∀ g u, g ≤ u → u < last →
+    Opportunity (states g).authority c (contacts g) → contacts u ≠ .observed) →
+    Reconciles states contacts c 0 last ∧ Tracked states contacts events c last ∧
+    ∀ t ≤ last, Opportunity (states t).authority c (contacts t) →
+      (states t).record c.call = none → (states t).authority.completion.authority c.key = .pending none
+  /-- If no comparison ever arrives, serviced opportunities recur. -/
+  service : (∀ t, (states t).caller = .pending c.call ∧ (states t).record c.call = none) →
+    ∃ᶠ t in atTop, Opportunity (states t).authority c (contacts t)
+  /-- A recorded but unheard grant cannot be cut off from observations forever. -/
+  observe : (∀ᶠ t in atTop, (states t).caller = .pending c.call ∧
+    (states t).record c.call = some ⟨c.call.request, .granted 0⟩) →
+    ∃ᶠ t in atTop, contacts t = .observed
+
+/-- The first joint opportunity grants the call. The first observation
+from then on settles it, even after earlier observed refusals or lost
+replies. The reservation and dispatch survive through that state. -/
+public theorem RecurringRetry.settles {events : ωSequence Batch}
+    (retry : RecurringRetry states contacts events c) :
+    ∃ g v, FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
+      FirstSince g (fun t => contacts t = .observed) v ∧
+      Admitted (states g).authority c ∧
+      (states (v+1)).caller = .settled c.call (.granted 0) ∧
+      ∀ k, g < k → k ≤ v+1 →
+        Live (states g).authority.reservation.context c.call 0 (states k).authority := by
+  let joint := fun t => Opportunity (states t).authority c (contacts t)
+  have hit : ∃ t, 0 ≤ t ∧ joint t := by
+    by_contra missing
+    have waiting (t : Nat) : (states t).caller = .pending c.call ∧ (states t).record c.call = none := by
+      have steps := (retry.history t fun g _ _ _ yes => (missing ⟨g, Nat.zero_le _, yes⟩).elim).1
+      exact wait_until steps retry.pending retry.fresh (Nat.zero_le t) le_rfl
+        fun g lo _ yes => missing ⟨g, lo, yes⟩
+    obtain ⟨t, yes⟩ := (retry.service waiting).exists
+    exact missing ⟨t, Nat.zero_le _, yes⟩
+  obtain ⟨g, first⟩ := firstSince_exists hit
+  have through (last : Nat) (lo : g ≤ last) (notYet : ∀ t, g ≤ t → t < last → contacts t ≠ .observed) :
+      Reconciles states contacts c 0 last ∧ Tracked states contacts events c last ∧
+      Admitted (states g).authority c ∧ Accepted (states (last+1)) c.call 0 ∧
+      ((states (last+1)).caller = .settled c.call (.granted 0) ↔
+        ∃ t, g ≤ t ∧ t ≤ last ∧ contacts t = .observed) := by
+    obtain ⟨steps, track, current⟩ := retry.history last fun i j le lt yes =>
+      notYet j (by by_contra! early; exact first.2.2 i (Nat.zero_le _) (by omega) yes) lt
+    have w : Window states contacts c 0 last :=
+      ⟨retry.fresh, steps, ⟨g, first.1, lo, first.2.1⟩, fun t _ => current t⟩
+    obtain ⟨t, low, _, ok, earlier, admitted, retained⟩ := w.outcome retry.pending
+    have eq : t = g := le_antisymm
+      (le_of_not_gt fun lt => earlier g first.1 lt first.2.1)
+      (le_of_not_gt fun lt => first.2.2 t low lt ok)
+    subst t
+    exact ⟨steps, track, admitted, retained⟩
+  have heard : ∃ v, g ≤ v ∧ contacts v = .observed := by
+    by_contra missing
+    have waiting : ∀ᶠ t in atTop, (states t).caller = .pending c.call ∧
+        (states t).record c.call = some ⟨c.call.request, .granted 0⟩ := by
+      apply eventually_atTop.mpr
+      refine ⟨g+1, ?_⟩
+      rintro (_ | t) later
+      · omega
+      obtain ⟨_, _, _, accepted, knows⟩ :=
+        through t (by omega) fun u lo _ yes => missing ⟨u, lo, yes⟩
+      refine ⟨accepted.2.resolve_right (fun h => ?_), accepted.1⟩
+      obtain ⟨u, lo, _, yes⟩ := knows.mp h
+      exact missing ⟨u, lo, yes⟩
+    exact missing (frequently_atTop.mp (retry.observe waiting) g)
+  obtain ⟨v, seen⟩ := firstSince_exists heard
+  obtain ⟨steps, track, admitted, _, knows⟩ := through v seen.1 seen.2.2
+  have waiting := (wait_until steps retry.pending retry.fresh first.1 seen.1 first.2.2).1
+  exact ⟨g, v, first, seen, admitted, knows.mpr ⟨v, seen.1, le_rfl, seen.2.1⟩,
+    live_interval steps track seen.1 first.2.1.1 waiting admitted⟩
+
+open Snapshot in
+/-- Watch a realization across continuing arrivals. Only if first fit never
+selects it must source turns continue and predecessor budgets cover visits
+in arbitrarily late windows. The adapter prepares the first selection and
+hands its recovered authority to the worker trace. Each stage has its own
+clock. Neither a latency bound nor physical launch follows. -/
+public theorem recurring_decision {n : Nat} {i : Fin (n+1)} {snapshots : Nat → Snapshot}
+    (w : Visits.Watch i snapshots) (key : Key) (work : Work) (start : Nat)
+    (candidate : Nat → Alternative → Candidate) (events : ωSequence Batch)
+    (kind : w.kind = .realization) :
+    let picked := fun t => (w.page t).visits w.rank ∧
+      Visits.Selected (snapshots (Visits.slot i t)) ⟨w.id, .realization, w.offers t⟩
+    ((∀ t ≥ start, ¬picked t) →
+      (∀ t ≥ start, Visits.Step w.rank (w.page t) (w.page (t+1)) ∧ w.submitted t) ∧
+      ∃ᶠ b in atTop, ∀ t, b ≤ t → t ≤ b + (w.page b).delay w.rank →
+        (w.page t).visits w.rank →
+          Visits.Room (snapshots (Visits.slot i t)) (w.offers t) (w.allowance t)) →
+    (∀ t, FirstSince start picked t →
+      ∀ p, (snapshots (Visits.slot i t)).plan = .ok p →
+      ∀ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ p.selected →
+      let target := candidate t a
+      target.key = key ∧ target.work = work ∧ RecurringRetry states contacts events target ∧
+      ∀ g v, FirstSince 0 (fun u => Opportunity (states u).authority target (contacts u)) g →
+        FirstSince g (fun u => contacts u = .observed) v →
+        run 0 = (states (v+1)).authority ∧ Polls accept target run reached report intervening ∧
+          Continuing accept target run reached report) →
+    ∃ t, FirstSince start picked t ∧
+      ∃ p, (snapshots (Visits.slot i t)).plan = .ok p ∧
+      ∃ a ∈ (w.offers t).toList, Selection.mk w.id .realization a ∈ p.selected ∧
+      let target := candidate t a
+      target.key = key ∧ target.work = work ∧ (states 0).caller = .pending target.call ∧
+      ∃ g v, FirstSince 0 (fun u => Opportunity (states u).authority target (contacts u)) g ∧
+        FirstSince g (fun u => contacts u = .observed) v ∧ Admitted (states g).authority target ∧
+        (states (v+1)).caller = .settled target.call (.granted 0) ∧ run 0 = (states (v+1)).authority ∧
+        ∃ j o, reached j = true ∧ report j target = some o ∧ accept work o = true ∧
+          Live (states g).authority.reservation.context target.call 0 (run j) ∧
+          attempt accept target (run j) (reached j) (report j) = some (.committed, run (j+1)) ∧
+          (run (j+1)).completion.authority key = .terminal 0 o ∧
+          (run (j+1)).reservation = (run j).reservation := by
+  intro picked progress prepare
+  have hit : ∃ t, start ≤ t ∧ picked t := by
+    by_contra missing
+    obtain ⟨turns, windows⟩ := progress fun t lo yes => missing ⟨t, lo, yes⟩
+    obtain ⟨b, later, room⟩ := frequently_atTop.mp windows start
+    obtain ⟨t, lo, hi, visit⟩ := Visits.bounded (pages := w.page) (k := w.rank) b
+      (fun u ge _ => (turns u (later.trans ge)).1)
+    have fits := room t lo hi visit
+    have listed := (turns t (later.trans lo)).2 visit (List.ne_nil_of_mem fits.choose_spec.1)
+    have chosen := Visits.selected listed fits
+    rw [kind] at chosen
+    exact missing ⟨t, later.trans lo, visit, chosen⟩
+  obtain ⟨t, first⟩ := firstSince_exists hit
+  obtain ⟨p, planned, a, offered, chosen⟩ := first.2.1.2
+  obtain ⟨rfl, rfl, retry, next⟩ := prepare t first p planned a offered chosen
+  obtain ⟨g, v, admitted, seen, grant, receipt, held⟩ := retry.settles
+  obtain ⟨handoff, steps, continuing⟩ := next g v admitted seen
+  have live : Live (states g).authority.reservation.context (candidate t a).call 0 (run 0) := by
+    rw [handoff]
+    exact held _ (Nat.lt_succ_of_le seen.1) le_rfl
+  refine ⟨t, first, p, planned, a, offered, chosen, rfl, rfl, retry.pending,
+    g, v, admitted, seen, grant, receipt, handoff, steps.decision live ?_⟩
+  by_contra absent
+  obtain ⟨fair, evidence⟩ := continuing fun j =>
+    (steps.live_until live j (fun k _ found => absent ⟨k, found⟩)).2.1
+  exact absent (fair.and_eventually evidence).exists
+
+open Snapshot in
+/-- Extend the one-slot stale-budget example to a focused retry history.
+The original plan selects the realization. Every free tick is unavailable
+and every observed contact finds a competing hold. The watched projections
+persist, without asserting a history for the competing worker. -/
+public theorem separated_capacity :
+    let job : Job := ⟨"drv", [("out", none)]⟩
+    let seed : Reports := .initial ⟨1, 2, 3⟩
+    let reports := (seed.offer ["a"] (.ok job)).2
+    let c : Candidate := ⟨⟨1, 0⟩, 7, 1, ⟨4, (1, 2, 3), ["a"], job, "out"⟩⟩
+    let a : Alternative := ⟨"7", "1", #[1]⟩
+    let s : Snapshot := ⟨"s", #[⟨"pool", 1, 0⟩], #[⟨"a", .realization, #[a]⟩]⟩
+    let x : Selection := ⟨"a", .realization, a⟩
+    let p : Plan := ⟨"s", #[x]⟩
+    let context : Context Unit := ⟨fun _ => reports, fun _ _ _ => true,
+      fun _ _ => true, fun _ _ => true, fun _ => 1, fun _ _ => 1⟩
+    let free : Focus Unit :=
+      ⟨⟨⟨∅, context⟩, GrantRecovery.State.empty.reserve c.key⟩, .pending c.call⟩
+    let busy := { free with authority.reservation.held := {(⟨0, 0⟩, 0)} }
+    let trace : ωSequence (Focus Unit) := ⟨fun t => if t % 2 = 0 then busy else free⟩
+    let contact : ωSequence Contact := ⟨fun t => if t % 2 = 0 then .observed else .unavailable⟩
+    s.validate ⟨"s", #[]⟩ = .ok () →
+    s.plan = .ok p ∧ x ∈ p.selected ∧
+      (∀ n, Reconciles trace contact c 0 n ∧ Tracked trace contact ⟨fun _ => []⟩ c n) ∧
+      (∃ᶠ t in atTop, Ready (trace t).authority c) ∧ (∃ᶠ t in atTop, contact t = .observed) ∧
+      ∀ t, (trace t).caller = .pending c.call ∧ (trace t).record c.call = none ∧
+        (trace t).authority.completion.authority c.key = .pending none ∧
+        ¬ Opportunity (trace t).authority c (contact t) := by
+  intro job seed reports c a s x p context free busy trace contact checked
+  obtain ⟨planned, chosen, ready, _, refused, blocked⟩ := stale_budget checked
+  have state (t : Nat) : trace t = if t % 2 = 0 then busy else free := rfl
+  have callAt (t : Nat) : contact t = if t % 2 = 0 then .observed else .unavailable := rfl
+  have same (t : Nat) : retryStep (trace t) (contact t) = trace t := by
+    by_cases even : t % 2 = 0
+    · rw [state, callAt, ite_eq_left even, ite_eq_left even]
+      exact blocked
+    · rw [state, callAt, ite_eq_right even, ite_eq_right even]
+      rfl
+  have waiting (t : Nat) : (trace t).caller = .pending c.call ∧
+      (trace t).record c.call = none ∧ (trace t).authority.completion.authority c.key = .pending none := by
+    rw [state]
+    split <;> exact ⟨rfl, ready.1, ready.2.1⟩
+  refine ⟨planned, chosen, ?_, ?_, ?_, ?_⟩
+  · intro n
+    constructor
+    · intro t _ _
+      dsimp only
+      rw [same, (waiting _).1, (waiting _).1, (waiting _).2.1, (waiting _).2.1]
+      exact ⟨rfl, rfl⟩
+    · intro t _ _ recorded
+      exact (recorded ((congrArg (fun q => State.record q c.call) (same t)).trans (waiting t).2.1)).elim
+  · apply frequently_atTop.mpr
+    intro n
+    exact ⟨2*n+1, by omega, by simpa [trace] using ready⟩
+  · apply frequently_atTop.mpr
+    intro n
+    exact ⟨2*n, by omega, by simp [contact]⟩
+  · intro t
+    obtain ⟨pending, fresh, current⟩ := waiting t
+    refine ⟨pending, fresh, current, ?_⟩
+    intro yes
+    have possible : Ready (trace t).authority c := (enabled_iff ..).mp
+      (Bool.and_eq_true_iff.mpr ⟨Bool.and_eq_true_iff.mpr
+        ⟨Option.isNone_iff_eq_none.mpr fresh, decide_eq_true current⟩, yes.2⟩)
+    by_cases even : t % 2 = 0
+    · have accepted := (admit possible).1
+      rw [state, ite_eq_left even] at accepted
+      cases refused.symm.trans accepted
+    · exact yes.1 (by simp [contact, even])
 
 end Hydra.CausalAdmission

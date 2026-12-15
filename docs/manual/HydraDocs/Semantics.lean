@@ -1385,7 +1385,21 @@ Admission occurs by `u`, possibly before recovery. The caller knows assignment z
 If no selection occurred through the bound, the whole page window would be available and first fit would select the request there. Take the earliest selecting visit, then the earliest serviced and observed contacts in their respective intervals. Apply the live retry result with a one-tick service window at `u`. Separate recurring {bpref "missed-page-budget"}[capacity and visits] or {bpref "bounded-prepared-grant-progress"}[readiness and replies] can miss each other forever.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "recurring-watched-decision" (parent := "planning-and-progress") (uses := "paged-first-fit-progress, grant-retry-window, paged-grant-recovery-window, watched-dispatch-decision") (lean := "Hydra.CausalAdmission.RecurringRetry, Hydra.CausalAdmission.RecurringRetry.settles, Hydra.CausalAdmission.recurring_decision, Hydra.CausalAdmission.separated_capacity")
+Watch one realization from a chosen source turn. If first fit never selects it, require continuing page progress and submission on eligible visits. In arbitrarily late windows through the rank bound, require room on visits after budgeting for predecessors. The adapter must map the first selection to a fresh preparation for the same generation and work.
+
+Retry time starts at preparation. A joint opportunity requires authority contact while the reservation passes the permission, input and capacity checks. Require recurring joint opportunities if the caller stays pending with no comparison, and recurring observations if a grant stays recorded but unheard. Preserve the focused caller and receipt, protect the initial assignment comparison at fresh opportunities and account for independent events after grant through recovery.
+
+The first joint opportunity grants assignment zero. The first observation from then on settles the call. Hand that exact live authority to the {bpref "watched-dispatch-decision"}[polling trace]. If a perpetually current dispatch would receive recurring polls and eventually retain acceptable evidence, a policy decision commits while the charge remains held. The three clocks give no common deadline.
+:::
+
+:::proof "recurring-watched-decision"
+Without selection the page bound forces a visit with room. Without a joint opportunity every retry leaves the call pending and unrecorded. Without a later or simultaneous observation the granted call would stay pending. Each case contradicts the corresponding service premise.
+
+In the one-slot counterexample first fit selects the realization. An observed retry always meets a competing hold. Every free turn lacks contact. The caller and receipt projections agree with every retry, but no grant occurs. This models the competing load at each sample. It leaves the competitor’s own history open.
+:::
+
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "recurring-watched-decision, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, held-decision-persistence, sqlite-held-service, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
