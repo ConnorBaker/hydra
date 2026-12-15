@@ -1189,7 +1189,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             print("Recovered the managed Iets selection before seal, verified its destination after source deletion "
                   "and hid the path after root loss", flush=True)
             return
-        start(worker, worker_config, f"127.0.0.1:{worker_port}", "replacement-worker", worker_port)
+        replacement_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", "replacement-worker", worker_port)
         select(second[0])
         unrelated = request(replacement_port, "second")
         await_success(second[1], "unrelated derivation on the same worker scope")
@@ -1223,6 +1223,11 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             for column in zip(*origins):
                 assert len(set(column)) == len(runs), column
             stop(publisher)
+            stop(replacement_worker)
+            # The third run recreated the first source output. Remove it again
+            # before asking a cold gateway which occurrence is still retained.
+            run_tool(nix, "--store", store, "store", "delete", "--ignore-liveness", str(first[1]))
+            assert not first[1].exists()
             cold_port, _ = start_gateway("gateway-after-identical-output")
             assert request(cold_port, "first", timeout=20) == replay
             try:
@@ -1232,6 +1237,34 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                     assert error.code == 404 and json.load(error)["code"] == "unknown_run"
             else:
                 raise AssertionError("third run accepted the first run's epoch")
+
+            # Cross only the first run's reference. The third run has the same
+            # output and a live root, but its handle names a different dispatch.
+            def replace_first_reference(expected, replacement):
+                with closing(sqlite3.connect(database)) as db, db:
+                    changed = db.execute(
+                        "UPDATE hydra_native_publications SET retention_reference = ? "
+                        "WHERE request_id = ? AND generation = ? AND retention_reference = ?",
+                        (replacement, first_receipt["binding"]["request"],
+                         first_receipt["binding"]["generation"], expected))
+                    assert changed.rowcount == 1
+
+            live_reference = origins[2][2]
+            replace_first_reference(reference, live_reference)
+            try:
+                crossed = request(cold_port, path=f"/runs/{origins[0][0]}/{first_id}", timeout=20)
+                assert crossed["epoch"] == origins[0][0] and crossed["run"]["id"] == first_id, crossed
+                hidden, = crossed["run"]["builds"]
+                assert hidden == historical | {"publication": historical["publication"] | {
+                    "message": "Current retention verification failed",
+                }}, crossed
+                third = request(cold_port, path=f"/runs/{origins[2][0]}/{repeated['runId']}", timeout=20)
+                assert third["epoch"] == origins[2][0] and third["run"]["id"] == repeated["runId"], third
+                visible, = third["run"]["builds"]
+                assert visible["publication"]["retained"] and visible["outputPath"] == str(first[1]), third
+            finally:
+                replace_first_reference(live_reference, reference)
+
             for (token, run_id, receipt), (epoch, _, ref) in zip(runs, origins):
                 detail = request(cold_port, path=f"/runs/{epoch}/{run_id}", timeout=20)
                 assert detail["epoch"] == epoch and detail["run"]["id"] == run_id
@@ -1244,7 +1277,11 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 assert root.is_symlink() == live
                 assert build["publication"]["destination"] == "verified-receiver"
                 assert build["publication"]["retained"] is live
+                if not live:
+                    assert build == historical, detail
                 assert build["outputPath"] == (receipt["result"]["path"] if live else None), detail
+            assert not first[1].exists() and closure_metadata(receiver) == closure
+            assert received.read_text() == contents and received_input.read_text() == "dependency bytes"
             assert request(cold_port, timeout=20)["jobset"]["latest"]["id"] == repeated["runId"]
             assert [publication_origin(*run) for run in runs] == origins
             assert receipts() == [first_receipt, second_receipt, third_receipt]
