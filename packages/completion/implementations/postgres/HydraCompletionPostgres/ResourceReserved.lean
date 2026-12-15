@@ -1,0 +1,197 @@
+module
+
+public import HydraCompletionApi.ResourceReservation.Json
+public import HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Store
+import all HydraCompletionPostgres.Reserved
+import HydraCompletionSql.Codec
+import Std.Data.HashMap.Basic
+
+/-! A named reservation pool on one protected PostgreSQL writer. Each
+receipt retains a charge vector in immutable resource order. An omitted
+resource has a null entry, distinct from an explicit zero. -/
+
+namespace Hydra.Completion.ResourceReservedPostgres
+
+open ResourceReservation (Binding Limit Load)
+
+private def scope : Postgres.RecoverableNamespace := .resourceReserved
+private def table := scope.sqlName
+private def maximum : Nat := 9223372036854775807
+
+private def bytes (value : String) := s!"decode('{Sql.encodeBlob value.toUTF8}', 'hex')"
+
+private def vector (values : Array String) :=
+  s!"ARRAY[{String.intercalate "," values.toList}]::bigint[]"
+
+private def charges (limits : Array Limit) (descriptor : String) : Except String String := do
+  let binding ← Binding.decode descriptor
+  let amounts := Std.HashMap.ofList (binding.demand.toList.map fun c => (c.name, c.units))
+  let entries := limits.map fun l => amounts[l.name]?
+  unless (entries.filter Option.isSome).size == amounts.size &&
+      binding.demand.all (·.units ≤ maximum) do
+    throw "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
+  return vector (entries.map fun n => n.elim "NULL" toString)
+
+-- Only a fresh namespace may acquire a new identity. Lock schema creation
+-- before deciding freshness, including across concurrent first opens.
+private def configure (execute : Postgres.Transaction) (binding : String) : IO String := do
+  let prepare := s!"
+    DO $prepare$ BEGIN
+      PERFORM pg_advisory_xact_lock(hashtext('{table}.schema'));
+      IF to_regnamespace('{table}') IS NOT NULL AND (
+          to_regclass('{table}.recoverable_requests') IS NULL OR
+          to_regclass('{table}.recoverable_grants') IS NULL OR
+          to_regclass('{table}.pool') IS NULL OR
+          to_regclass('{table}.slot_grants') IS NULL) THEN
+        RAISE EXCEPTION 'incomplete PostgreSQL named reservation history';
+      END IF;
+      PERFORM set_config('hydra.fresh_pool', (to_regnamespace('{table}') IS NULL)::text, true);
+    END $prepare$;"
+  let install := s!"
+    DO $install$ BEGIN
+      IF current_setting('hydra.fresh_pool')::boolean THEN
+        CREATE TABLE {table}.pool (
+          singleton boolean PRIMARY KEY CHECK (singleton),
+          lineage uuid NOT NULL DEFAULT gen_random_uuid(),
+          binding bytea NOT NULL
+        );
+        INSERT INTO {table}.pool (singleton, binding) VALUES (true, {binding});
+        CREATE TABLE {table}.slot_grants (
+          request_id numeric(20,0) NOT NULL, generation numeric(20,0) NOT NULL,
+          operation numeric(20,0) NOT NULL, held boolean NOT NULL, charges bigint[] NOT NULL,
+          PRIMARY KEY (request_id, generation, operation),
+          FOREIGN KEY (request_id, generation, operation)
+            REFERENCES {table}.recoverable_grants (request_id, generation, operation)
+        );
+        CREATE INDEX held_grants ON {table}.slot_grants (held) WHERE held;
+        ALTER TABLE {table}.recoverable_grants ADD FOREIGN KEY (request_id, generation, operation)
+          REFERENCES {table}.slot_grants (request_id, generation, operation)
+          DEFERRABLE INITIALLY DEFERRED;
+      END IF;
+    END $install$;
+    SELECT encode(uuid_send(lineage), 'hex') FROM {table}.pool WHERE singleton AND binding = {binding}"
+  let id ← execute (prepare ++ Postgres.recoverableSchema scope ++ install) false
+  unless id.length == 32 && (Sql.decodeBlob id).isSome do
+    throw (IO.userError "PostgreSQL named reservation pool or limits changed")
+  return id
+
+-- The next statement must see commits made while the pool lock was
+-- pending. The transaction port supplies READ COMMITTED throughout.
+private def lock := s!"
+  DO $lock$ BEGIN
+    PERFORM 1 FROM {table}.pool WHERE singleton FOR UPDATE;
+    IF NOT FOUND THEN RAISE EXCEPTION 'missing resource pool'; END IF;
+  END $lock$;"
+
+private def heldUnits := s!"
+  SELECT COALESCE(sum(s.charges[i]), 0) FROM {table}.slot_grants s WHERE s.held"
+
+private def grant (execute : Postgres.Transaction) (limits : Array Limit) (key : Key)
+    (operation : UInt64) (request : GrantRecovery.Request UInt64 String) : IO ReservedGrant.Result := do
+  let demand ← IO.ofExcept (charges limits request.descriptor)
+  let quota := vector (limits.map fun l => toString l.maximum)
+  let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
+  let expected := Sql.assignmentLiteral request.expected
+  let input := s!"decode('{descriptor}', 'hex')"
+  let receipt := Postgres.classifyGrantReceipt "g" (toString request.claimant) expected input
+  let address := s!"{key.request}, {key.generation}, {operation}"
+  let atOperation := s!"(request_id, generation, operation) = ({address})"
+  let answer ← execute (lock ++ s!"
+    DO $grant$
+    DECLARE demand bigint[] := {demand}; quota bigint[] := {quota};
+    BEGIN
+      IF NOT EXISTS (SELECT FROM {table}.recoverable_grants WHERE {atOperation})
+        AND NOT EXISTS (SELECT FROM generate_subscripts(quota, 1) AS i
+          WHERE demand[i] > quota[i] - ({heldUnits})) THEN
+        PERFORM {table}.record_grant_request({address}, {request.claimant}, {expected}, {input});
+        INSERT INTO {table}.slot_grants (request_id, generation, operation, held, charges)
+          SELECT request_id, generation, operation, assignment IS NOT NULL, demand
+          FROM {table}.recoverable_grants WHERE {atOperation};
+        IF NOT FOUND THEN RAISE EXCEPTION 'missing named grant comparison or charges'; END IF;
+      END IF;
+    END $grant$;
+    SELECT COALESCE((SELECT {receipt} FROM {table}.recoverable_grants g WHERE {atOperation}),
+      'reservation-refused')") false
+  if answer == "reservation-refused" then return .reservationRefused
+  return .grant (← Sql.parseGrantResult answer)
+
+private def release (execute : Postgres.Transaction) (key : Key)
+    (assignment : Authorized.Assignment) : IO Bool := do
+  match ← execute (lock ++ s!"
+    WITH settled AS (
+      UPDATE {table}.slot_grants AS s SET held = false FROM {table}.recoverable_grants AS g
+      WHERE (s.request_id, s.generation, s.operation) = (g.request_id, g.generation, g.operation)
+        AND s.held AND (g.request_id, g.generation) = ({key.request}, {key.generation})
+        AND g.assignment::text = '{assignment}' RETURNING 1)
+    SELECT count(*) FROM settled") false with
+  | "0" => return false
+  | "1" => return true
+  | _ => throw (IO.userError "invalid PostgreSQL named release")
+
+private def capacity (execute : Postgres.Transaction) (limits : Array Limit) : IO (Array Load) := do
+  let answer ← execute s!"
+    SELECT ({heldUnits}) FROM generate_series(1, {limits.size}) AS i ORDER BY i" true
+  let rows := if answer.isEmpty then #[] else (answer.splitOn "\n").toArray
+  let invalid := IO.userError "invalid PostgreSQL named capacity"
+  unless rows.size == limits.size do throw invalid
+  (limits.zip rows).mapM fun (l, row) => do
+    let some held := row.toNat? | throw invalid
+    unless held ≤ l.maximum do throw invalid
+    return ⟨l.name, l.maximum, held⟩
+
+private abbrev Dispatch := GrantRecovery.Dispatch UInt64 UInt64 String
+
+private def winnerWhileHeld (execute : Postgres.Transaction) (limits : Array Limit) (key : Key)
+    (held : Dispatch) : IO (Option Dispatch) := do
+  let demand := (charges limits held.descriptor).toOption.getD "NULL::bigint[]"
+  let descriptor ← Sql.encodeDispatchDescriptor held.descriptor
+  Sql.parseDispatch (← execute s!"
+    SELECT COALESCE((
+      SELECT concat(g.operation, ':', g.claimant, ':', g.assignment, ':', encode(g.descriptor, 'hex'))
+      FROM {table}.recoverable_requests AS r {Postgres.winningGrantJoin scope}
+      JOIN {table}.recoverable_grants AS h ON (r.request_id, r.generation) = (h.request_id, h.generation)
+      JOIN {table}.slot_grants AS s ON (s.request_id, s.generation, s.operation) =
+        (h.request_id, h.generation, h.operation)
+      WHERE (h.request_id, h.generation, h.operation) = ({key.request}, {key.generation}, {held.operation})
+        AND h.claimant = {held.claimant} AND h.assignment::text = '{held.assignment}'
+        AND h.descriptor = decode('{descriptor}', 'hex') AND s.held AND s.charges = {demand}
+    ), 'none')" true)
+
+/-- Open an immutable named pool. The transaction port must provide one
+protected writable history, trusted schema and READ COMMITTED transactions
+acknowledged only after durable commit. The caller authenticates claimants
+and settlement. Quantities must fit signed 64-bit integers. Each grant
+descriptor occupies at most 16384 UTF-8 bytes. -/
+public def openWith (transaction : Postgres.Transaction) (pool : String) (limits : Array Limit) :
+    IO ResourceReservation.Store := do
+  let names := limits.toList.map (·.name)
+  unless !pool.trimAscii.isEmpty && names.eraseDups.length == names.length &&
+      limits.all (fun l => !l.name.trimAscii.isEmpty && l.maximum ≤ maximum) do
+    throw (IO.userError "configure distinct named resources and signed 64-bit limits")
+  let limits := limits.qsort (fun a b => a.name < b.name)
+  let binding := bytes (Lean.toJson (pool, limits)).compress
+  let id ← configure transaction binding
+  let execute : Postgres.Transaction := fun sql _ => transaction s!"
+    DO $pin$ BEGIN
+      IF NOT EXISTS (SELECT FROM {table}.pool WHERE singleton AND binding = {binding}
+          AND uuid_send(lineage) = decode('{id}', 'hex')) THEN
+        RAISE EXCEPTION 'PostgreSQL named reservation history changed';
+      END IF;
+    END $pin$;
+    {sql}" false
+  return ⟨{
+    lineage := some ⟨table, id, discard (execute "SELECT 1" true)⟩
+    reserve := Postgres.reserveRecoverable scope execute
+    grant := grant execute limits
+    lookupGrantReceipt := ReservedPostgres.lookupGrantReceipt table execute
+    dispatch := ReservedPostgres.dispatch scope execute
+    discover := ReservedPostgres.discover scope execute
+    authority := ReservedPostgres.authority table execute
+    resolve := Postgres.resolveRecoverable scope execute
+    read := Postgres.readUsing (execute · true) s!"{table}.recoverable_requests"
+    release := release execute
+    held := ReservedPostgres.held table execute
+  }, capacity execute limits, winnerWhileHeld execute limits⟩
+
+end Hydra.Completion.ResourceReservedPostgres

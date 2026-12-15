@@ -562,8 +562,10 @@ A peer can declare zero where reference planning selected two. Empty remains fea
   * Abort preparation or receipt retention after grant and on recovery. Each unavailable pass reports failure and exits unsuccessfully. Committed grant remains visible in ledger and output. Next successful pass restores dispatch.
 * * {bpref "headless-named-capacity-admission"}[Named capacity]
   * Separate queue processes place on different workers sharing one I/O limit. Both remote planners see free capacity. One grant remains charged through restart and settlement repair. Loser retains proposal until exact release permits acquisition.
-* * Storage controls
-  * Takeover with outstanding predecessor charges and maximum signed integer quantity.
+* * {bpref "sqlite-named-capacity-ledger"}[SQLite] and {bpref "postgres-named-capacity-ledger"}[PostgreSQL] reservation stores
+  * Race for one shared unit. Retain predecessor charges through takeover. Check maximum signed quantity, explicit zero versus omission and a settled winner observed through its predecessor.
+* * PostgreSQL storage controls
+  * Suppress the charge insert and require rollback of the comparison. Redirect a live handle to an identically configured pool and require refusal. After immediate writer restart recover the original grant, rejected comparison and exact load.
 :::
 
 The {bpref "scheduler-admission-reporting"}[structured report] uses decimal strings for unsigned IDs above signed range. Another scheduler session recovers exact operation and assignment after aborted receipt retention. Empty proposal is valid. First plan failing local validation gives `invalidPlan`. Returned planner error gives `plannerError`, thrown exception `plannerUnavailable`. Remote adapters can reject malformed input before returning plans. Reports omit protected input and raw errors. Observer returns even on simulated diagnostic write failure.

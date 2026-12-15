@@ -395,6 +395,11 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     echo "Checking shared PostgreSQL grant proposals across controller and writer restart"
     "$pg_bin/createdb" grant_proposals
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} seed "$pg_bin/psql"
+    echo "Checking named PostgreSQL reservation races, rollback and ledger identity"
+    "$pg_bin/createdb" resource_pool
+    "$pg_bin/createdb" resource_peer
+    "$pg_bin/createdb" resource_large
+    PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} seed "$pg_bin/psql" resource_large resource_peer
     echo "Checking exact PostgreSQL worker launch recovery"
     check_lean --run ${./PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
@@ -429,6 +434,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} recover "$pg_bin/psql"
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"

@@ -6,6 +6,7 @@ import HydraCompletionApi.GrantRecovery.Assignment
 import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
+import HydraCompletionPostgres.ResourceReserved
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
@@ -46,7 +47,7 @@ A grant receipt records a decision. In reservation modes, capacity remains charg
   * {bpref "sqlite-promotion-route"}[SQLite] or {bpref "postgres-route-authority"}[PostgreSQL] route ledger
   * External fencing and replication
 * * Charge work
-  * {bpref "sql-unit-reserved-grants"}[Unit pool] or {bpref "sqlite-named-capacity-ledger"}[named limits]
+  * {bpref "sql-unit-reserved-grants"}[Unit pool] or named limits in {bpref "sqlite-named-capacity-ledger"}[SQLite] or {bpref "postgres-named-capacity-ledger"}[PostgreSQL]
   * Holds survive resolution
 * * Record evidence
   * {bpref "sqlite-reserved-evidence"}[SQLite] or {bpref "postgres-evidenced-launch-authority"}[managed PostgreSQL] pool
@@ -234,7 +235,13 @@ A one-slot process test recovers either winner after reply loss. Retirement perm
 :::definition "sqlite-named-capacity-ledger" (parent := "sql-backend") (uses := "named-capacity-headroom, atomic-reservation-and-grant") (lean := "Hydra.Completion.ResourceReservedSQLite.openStore, Hydra.Completion.ResourceReservation.Binding.encode, Hydra.Completion.ResourceReservation.Store.capacity")
 A separate SQLite history fixes named limits. One write transaction checks every resource and commits comparison and charges together. Reordering charges preserves the proposal. Changed demand conflicts on replay. Holds count through supersession and resolution until exact assignment release.
 
-Two offers race for one I/O quota. Tests cover refusal without partial charges, replay, release after takeover and signed maximum arithmetic. One protected SQLite authority is required. PostgreSQL vectors and promotion refinement remain open.
+Two offers race for one I/O quota. Tests cover refusal without partial charges, replay, release after takeover and signed maximum arithmetic. One protected SQLite authority is required.
+:::
+
+:::definition "postgres-named-capacity-ledger" (parent := "sql-backend") (uses := "postgres-recoverable-grants, named-capacity-headroom, atomic-reservation-and-grant") (lean := "Hydra.Completion.ResourceReservedPostgres.openWith, Hydra.Completion.ResourceReservation.Store.winnerWhileHeld")
+One PostgreSQL namespace binds a pool identity and ordered limits. A grant locks the pool before reading held totals under `READ COMMITTED`. Replay checks the original request even at full capacity. Fresh comparisons commit with the entire vector, distinguishing omitted resources from zero. Only successful comparisons hold capacity. Exact release takes the same lock.
+
+The store requires one protected writable history, trusted schema and clients, durable commits and authenticated settlement. Quantities fit nonnegative signed 64-bit integers. A descriptor fits 16384 UTF-8 bytes. Worker activation, named queue integration, transaction refinement and promotion of this history remain open.
 :::
 
 # Evidence-bearing completion

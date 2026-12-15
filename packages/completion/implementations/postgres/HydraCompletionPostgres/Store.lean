@@ -109,6 +109,7 @@ private inductive RecoverableNamespace where
   | reservedLaunch
   | reservedEvaluation
   | reservedEvidence
+  | resourceReserved
 
 private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .ordinary => "hydra_completion"
@@ -116,6 +117,7 @@ private def RecoverableNamespace.sqlName : RecoverableNamespace → String
   | .reservedLaunch => "hydra_reserved_launch_completion"
   | .reservedEvaluation => "hydra_reserved_evaluation"
   | .reservedEvidence => "hydra_reserved_evidenced"
+  | .resourceReserved => "hydra_resource_reserved"
 
 private def classifyGrantReceipt (record claimant expected descriptor : String) : String := s!"CASE
   WHEN {record}.claimant IS DISTINCT FROM {claimant} THEN 'claimant-mismatch'
