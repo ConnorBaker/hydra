@@ -415,6 +415,15 @@ def PlanError.message : PlanError → String
   | .status responseStatus => s!"gRPC status {responseStatus.code.toUInt32}: {responseStatus.message}"
   | .invalidRequest message | .invalidReply message => message
 
+/-- Plan one queue window, restoring the parent's correlation identity.
+An empty window needs no connection. -/
+def planWindowBefore (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat)
+    (limits : Limits) (parentId : String) (window : Snapshot) : IO (Except String Snapshot.Plan) := do
+  if window.requests.isEmpty then return .ok ⟨parentId, #[]⟩
+  let result ← planRemoteBefore host address deadline window limits
+  return (result.map fun advice => { advice with snapshotId := parentId }).mapError
+    fun cause => s!"remote planner: {cause.message}"
+
 /-- Configure a bounded native planner for one snapshot at a time. -/
 def configuredPlanner (remote : RemotePlanner) :
     IO (Snapshot → IO (Except String Snapshot.Plan)) := do

@@ -400,6 +400,14 @@ Preflight rejects an invalid snapshot or oversized request before the call. Afte
 Success gives a caller trace. A projected service exchange additionally requires production for that snapshot. A constant transport can replay any successful answer. If first fit chooses differently, that answer cannot represent the first-fit exchange.
 :::
 
+:::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success")
+The queue adapter filters the parent’s request array by selected IDs. It preserves order, complete offers, limits and holds. On a retry it applies the retained IDs to the current parent. Assume that parent is well formed.
+
+A successful result admits a caller trace for the whole parent. An empty window returns empty advice locally. Otherwise the client checked the plan for the window and restored only the parent ID. Pairing the planner invocation concerns that window. The result can differ from first fit on the whole parent.
+
+In `lean-tests/PlacementUpload.lean` the window after request `a` contains only `b`. Either request fits alone. The restored plan selects `b` while first fit on the parent selects `a`. Increasing the hold exhausts capacity and invalidates the same plan.
+:::
+
 :::theorem "paired-unary-placement" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-request-cardinality, snapshot-placement-service") (lean := "Hydra.Scheduler.Grpc.handlePlan, Hydra.Scheduler.Grpc.firstFitPlanner, Hydra.Scheduler.Grpc.Unary.handler_produced, Hydra.Scheduler.Grpc.Unary.Correlation, Hydra.Scheduler.Grpc.Unary.Paired, Hydra.Scheduler.Grpc.Unary.Faithful, Hydra.Scheduler.Grpc.Unary.Accepted.delivered, Hydra.Scheduler.Grpc.Unary.Accepted.first_fit")
 An OK return from the Plan handler requires one decoded request message. The planner returned a plan for that decoded snapshot. The handler validated the plan and returned its encoding. A planner error carrying OK becomes an internal error.
 

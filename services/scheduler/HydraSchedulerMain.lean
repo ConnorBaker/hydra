@@ -28,11 +28,7 @@ private def openRemotePlanner : OpenRemotePlanner := fun remote windowBytes => d
     let sent ← IO.mkRef (none : Option (Std.HashSet String))
     return fun snapshot => do
       let id := s!"{snapshot.id}/remote-window"
-      let plan := fun (window : Snapshot) => do
-        if window.requests.isEmpty then return .ok (⟨snapshot.id, #[]⟩ : Snapshot.Plan)
-        let result ← Hydra.Scheduler.Grpc.planRemoteBefore remote.host address deadline window limits
-        return (result.map fun advice => { advice with snapshotId := snapshot.id }).mapError
-          fun cause => s!"remote planner: {cause.message}"
+      let plan := Hydra.Scheduler.Grpc.planWindowBefore remote.host address deadline limits snapshot.id
       if let some selected ← sent.get then
         return ← plan { snapshot with id, requests := snapshot.requests.filter (selected.contains ·.id) }
       let .ok window := Hydra.Scheduler.Grpc.selectWindow snapshot id cursor.after windowBytes cursor.orderedPage

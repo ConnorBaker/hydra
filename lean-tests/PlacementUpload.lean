@@ -869,7 +869,31 @@ private def checkFinishBudget : IO Unit := do
     expect (answer == ⟨snapshot.id, #[]⟩ && (← calls.get) == 1)
       "exact Finish budget did not deliver a single empty plan"
 
+-- One late request fits the transport budget. Its plan can be valid for
+-- the parent even though running first fit over the whole parent differs.
+open Hydra.Scheduler.Grpc in
+private def checkWindow : IO Unit := do
+  let a : Snapshot.Request := ⟨"a", .evaluation, #[⟨"slot", "A", #[1]⟩]⟩
+  let b : Snapshot.Request := ⟨"b", .realization, #[⟨"slot", "B", #[1]⟩]⟩
+  let parent : Snapshot := ⟨"parent", #[⟨"cpu", 1, 0⟩], #[a, b]⟩
+  let id := parent.id ++ "/remote-window"
+  let expected := { parent with id, requests := #[b] }
+  let budget := (encodeRequest expected).size
+  let window ← IO.ofExcept <| selectWindow parent id (some a.id) budget
+  let limits ← IO.ofExcept <| Hydra.Scheduler.Envelope.Limits.checked budget 2048
+  withServer expected fun address calls => do
+    let plan := planWindowBefore "127.0.0.1" address ((← IO.monoMsNow) + 5000) limits parent.id
+    let answer ← IO.ofExcept (← plan window.snapshot)
+    IO.ofExcept (parent.validate answer)
+    expect (answer.snapshotId == parent.id && answer.selected.map (·.requestId) == #[b.id] &&
+      answer != (← IO.ofExcept parent.plan)) "window reply lost its parent or selected the unsent request"
+    let busy := { parent with resources := #[⟨"cpu", 1, 1⟩] }
+    expect (busy.validate answer matches .error _) "the restored ID hid a change in held capacity"
+    let empty ← IO.ofExcept (← plan { expected with requests := #[] })
+    expect (empty == ⟨parent.id, #[]⟩ && (← calls.get) == 1) "empty window invoked the planner"
+
 def main : IO Unit := do
+  checkWindow
   checkUnaryReply
   checkCrossedBegin
   checkForecastReplay
