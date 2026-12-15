@@ -1705,8 +1705,8 @@ Fix one subscriber and payload. Record two publications consecutively in a share
 
 Preserve the publishing authority and local event across replacement and retry. The {ref "check-notification-inbox"}[SQLite fixture] shows how a local event alone can merge two publications.
 
-:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement, notification-publisher-identity, notification-replay-remaining") (tags := "open-obligation")
-*Open obligation.* Specify which records survive each failure. A claim can preserve the occurrence identity or enough information to reconstruct it. Recovery must reproduce pending occurrences and acknowledgments even after a crash between effect and acknowledgment.
+:::theorem "replay-unacknowledged-delivery" (parent := "protocol-delivery-recovery") (uses := "notification-contract, recoverable-dispatch, delivery-record-refinement, notification-publisher-identity, notification-replay-remaining, build-decision-replacement, exactly-once-recovery-counterexample") (tags := "open-obligation")
+*Open obligation.* Specify which records survive each failure. A claim can preserve the occurrence identity or enough information to reconstruct it. Recovery must reproduce pending occurrences and acknowledgments even after a crash between effect and acknowledgment. The {bpref "build-decision-replacement"}[gateway pass] isolates the sender history and inventory assumptions for retry after a lost reply.
 A {bpref "exactly-once-recovery-counterexample"}[pending occurrence] admits both a missing effect and a lost acknowledgment after success. Exactly-once effects require a retry key tied to destination deduplication state that survives the covered failures.
 Reassignment changes eligibility. Acknowledgment still requires evidence of the effect. Progress concerns obligations still owed and eligible.
 :::

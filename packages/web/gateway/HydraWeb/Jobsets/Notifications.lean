@@ -168,10 +168,17 @@ public theorem Subscription.opened {route : Subscription} {history : String}
   unfold EST.bind
   cases route.inbox.resume route.inbox.pin.identity s <;> simp [eq_comm, and_comm]
 
-private def deliver (journal : JournalAccess) (history : String) (route : Subscription) : IO Unit := do
+/-- One gateway pass for this subscriber. Reopen both pinned journals,
+use the exact publisher and subscriber scope, and return every row result.
+An acknowledgement error does not say whether the write committed. -/
+public def Subscription.sweep (route : Subscription) (journal : JournalAccess) (history : String) :
+    IO (List ((Event × Subscriber) × Except IO.Error AttemptResult)) := do
   let sender := (← journal.reopen) (outboxScope history route.subscriber)
   let receiver ← route.receiver history
-  let results ← IO.ofExcept (← reconcile sender receiver [])
+  IO.ofExcept (← reconcile sender receiver [])
+
+private def deliver (journal : JournalAccess) (history : String) (route : Subscription) : IO Unit := do
+  let results ← route.sweep journal history
   for ((event, _), result) in results do
     match result with
     | .ok .alreadyAcknowledged | .ok (.acknowledgement .recorded)

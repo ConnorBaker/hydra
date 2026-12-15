@@ -58,6 +58,14 @@ name = "hydra-lib-nix-report-api"
 path = "../../nix/report-api"
 
 [[require]]
+name = "hydra-lib-notifications"
+path = "../../notifications/core"
+
+[[require]]
+name = "hydra-lib-notifications-json"
+path = "../../notifications/implementations/json"
+
+[[require]]
 name = "hydra-lib-placement"
 path = "../../placement/engine"
 

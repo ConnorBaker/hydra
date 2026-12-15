@@ -164,6 +164,8 @@ tag := "check-notification-providers"
 
 `NotificationProviders.lean` pairs a SQLite sender with a PostgreSQL inbox and a PostgreSQL sender with a SQLite inbox. In each pairing the fixture simulates reply loss after one inbox admission and a different sender acknowledgement. After an immediate PostgreSQL restart, reopen both journals by identity and retry only the sender's remaining occurrence. Check both sender receipts and the inbox's original consumer receipt. Reject a changed destination, payload, receipt or PostgreSQL history identity. Admit a fresh occurrence to the inbox with no hints.
 
+The same fixture runs the gateway’s subscriber callback in both directions. After each verified admission, one sender call fails before writing and another loses its reply after commit. Both report the same error. After the restart, only the first occurrence reaches the inbox again. Its binding replays and its downstream receipt survives. The next sweep is empty. Before verification the fixture appends a line to a separate file on each successful deposit or replay. It contains three lines for two admissions. An independent recipient must protect its own effect against retries.
+
 The check uses independently retained histories. Distinct histories can have different receipts, and a copy can preserve an identity while rolling back its contents. The deployment must fence stale copies and preserve the observed prefix.
 
 `BuildNotificationJournals.lean` exercises the gateway's configured polling. It projects from SQLite registrations into a PostgreSQL sender with an initially unavailable SQLite inbox, then restarts polling and recovers the receipt. It also delivers through a SQLite sender and PostgreSQL inbox, and rejects a changed provider in the bound roster.

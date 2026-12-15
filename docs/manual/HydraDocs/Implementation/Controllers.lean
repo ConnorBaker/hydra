@@ -86,6 +86,7 @@ import HydraWebLocal.Jobsets.Timing
 import HydraWeb.Jobsets.NativeAdmission
 import HydraWebLaws.Jobsets.NativeRegistration
 import HydraWebLaws.Jobsets.NotificationSource
+import HydraWebLaws.Jobsets.NotificationDelivery
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.PostgresMode
 import HydraWeb.Jobsets.Publication
@@ -1080,6 +1081,14 @@ Opening the receiver resumes the configured inbox by its pinned identity. The re
 For any hints, a returned sweep’s `acknowledgement` result identifies an inventoried occurrence with matching publisher, subscriber and destination. The sender saw its exact binding pending. The inbox recorded or replayed the occurrence and then confirmed its binding by lookup. Only then did the sender receive that occurrence as a proposed receipt. The sender can still refuse it. A separate `alreadyAcknowledged` result can come from the sender’s lookup alone.
 
 `NotificationInbox.lean` deliberately removes an admission before the confirming read. The sender stays pending and a replacement recovers the decision. Preserving both histories, justifying each database operation and establishing effects after admission remain adapter obligations.
+:::
+
+:::theorem "build-decision-replacement" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement, notification-replacement-sweep, notification-replay-remaining") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.sweep, Hydra.Web.Jobsets.BuildNotifications.Subscription.Pass, Hydra.Web.Jobsets.BuildNotifications.Subscription.sweep_iff, Hydra.Web.Jobsets.BuildNotifications.Subscription.Pass.after_acknowledgement, Hydra.Web.Jobsets.BuildNotifications.Subscription.Pass.attempted, Hydra.Web.Jobsets.BuildNotifications.Subscription.Pass.retry_iff, Hydra.Web.Jobsets.BuildNotifications.Subscription.Pass.after_cut")
+A returned gateway pass reopens the pinned sender and inbox, selects the subscriber’s outbox and reconciles without hints. Individual results may be errors. A recorded or replayed sender acknowledgement identifies the exact occurrence submitted after admission and verification. Assume the write agrees with the sender model and a replacement reads a complete inventory with unique keys from a continuation of that history. The receipt survives, an exact submission would replay, and the next pass skips that key.
+
+If only submissions of exact sender receipts change the first inventory’s state, the replacement attempts each originally pending occurrence exactly when it was absent from those commits. Both passes need complete inventories with unique keys. They may use different clients. A changed lookup can stop an attempt before recipient contact.
+
+The {ref "check-notification-providers"}[paired fixture] produces the same error before one sender write and after another commits. Reopening the journals distinguishes the two. A separate effect that runs on both admission and replay repeats, even though the inbox retains a single binding.
 :::
 
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
