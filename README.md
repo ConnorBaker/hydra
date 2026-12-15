@@ -66,7 +66,9 @@ On x86-64 Linux, use `nix run .#hydra-nixpkgs-release` to [schedule seven packag
 
 [Run on two machines](./examples/two-hosts/README.md) to keep the UI and scheduler on one host and evaluate and build on the other.
 The [NixOS fleet example](./examples/nixos-fleet/README.md) manages the same roles with systemd and verifies provisioning and restart in two VMs.
-The [Verso roadmap](./docs/manual/HydraDocs/Roadmap.lean) tracks the separate bare-metal HA deployment.
+The [bare-metal NixOS example](./examples/nixos-ha/README.md) demonstrates registry ingress replacement and operator-fenced PostgreSQL promotion.
+The [managed-cloud example](./examples/managed-cloud/README.md) supplies NixOS roles for a fixed PostgreSQL writer and a private jobset API.
+The [Verso roadmap](./docs/manual/HydraDocs/Roadmap.lean) tracks full deployment acceptance.
 [Compare Iets and `nix-eval-jobs`](./examples/evaluator-comparison/README.md) on the same input, or [submit a configured build over local gRPC](./examples/headless/README.md#grpc-submission).
 The [operator guide](./docs/manual/HydraDocs/Deployment.lean) covers durable grants and remote execution.
 

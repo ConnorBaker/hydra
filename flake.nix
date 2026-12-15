@@ -318,6 +318,10 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
             iets = packages.${system}.iets-with-branch-inventory;
           };
+          managed-cloud-profile = import ./examples/managed-cloud/check.nix {
+            inherit pkgs;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+          };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
@@ -353,6 +357,7 @@
         })
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
+          nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
           scheduled-jobset-release-live = hydraJobs.nixosTests.scheduled-jobset-release-live.${system};
           scheduled-jobset-release = hydraJobs.nixosTests.scheduled-jobset-release.${system};
           scheduled-jobset-comparison-highs =
