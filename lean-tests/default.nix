@@ -295,6 +295,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       seed "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     "$pg_bin/createdb" recoverable_resolution
     PGDATABASE=recoverable_resolution check_lean --run ${./PostgresRecoverableResolution.lean} "$pg_bin/psql"
+    PGDATABASE=recoverable_resolution check_lean --run ${./RecoverableResolution.lean} seed \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resolution.sqlite"
     "$pg_bin/createdb" native_admission
     PGDATABASE=native_admission check_lean --run ${./NativeAdmission.lean} postgres "$pg_bin/psql"
     "$pg_bin/createdb" native_catalog
@@ -376,6 +378,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     PGDATABASE=realization_recovery check_lean --run ${./RealizationRegistryRecovery.lean} recover \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/realization-recovery.sqlite"
+    PGDATABASE=recoverable_resolution check_lean --run ${./RecoverableResolution.lean} recover \
+      "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/resolution.sqlite"
     check_pg_publication pg-commit
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 30s "$pg_bin/pg_ctl" \
       -w -m immediate -l "$TMPDIR/postgres.log" restart

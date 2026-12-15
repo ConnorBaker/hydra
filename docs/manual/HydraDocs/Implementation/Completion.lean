@@ -9,6 +9,7 @@ import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionSQLite.ResourceReserved
+import HydraCompletionSQLite.History
 import HydraCompletionSQLite.Store
 import HydraCompletionSQLite.Evidence
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -126,8 +127,10 @@ PostgreSQL locks one assignment and completion row for resolution. One SQL comma
 PostgreSQL serializes grants and resolutions per generation. The first result, including refusal, commits with claimant, expectation, descriptor and any assignment change. Replies follow commit. Receipts survive replacement and resolution. Polling covers one known generation. Descriptor and assignment sizes are bounded.
 :::
 
-:::definition "sqlite-recoverable-grants" (parent := "sql-backend") (uses := "recoverable-completion-store") (lean := "Hydra.Completion.SQLite.openRecoverableStore")
-SQLite records receipt and successful assignment change in one immediate transaction. Resolution checks claimant and assignment together. Stamps use canonical decimal text. Descriptors allow 16 KiB of UTF-8. Storage uses a rollback journal with extra synchronization.
+:::definition "sqlite-recoverable-grants" (parent := "sql-backend") (uses := "recoverable-completion-store") (lean := "Hydra.Completion.SQLite.openRecoverableStore, Hydra.Completion.SQLiteHistory.resolveUsing")
+SQLite records receipt and successful assignment change in one immediate transaction. Stamps use canonical decimal text. Descriptors allow 16 KiB of UTF-8. Storage uses a rollback journal with extra synchronization.
+
+Under the writer lock, resolution saves the pending generation’s winning operation only when claimant and assignment match. With no match it classifies the unchanged row. Otherwise it requires one update and reads back the same key, winner, claimant, assignment and decision, including any evidence reference. A failed check rolls back. The {ref "check-grant-retry"}[mutation tests] cover suppressed updates and specific substitutions. The adapter relies on immutable grant data, independent hold accounting and durable storage.
 :::
 
 Replacement races require {bpref "guarded-outcome-refinement"}[authorized resolution]. Recoverable stores also require {bpref "assignment-grant-recovery"}[receipt and dispatch recovery]. Live writer tests leave failure coverage open.

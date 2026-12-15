@@ -11,8 +11,6 @@ namespace Hydra.Completion.SQLiteEvidence.History
 
 open SQLiteHistory
 
-private def referenceLimit : Nat := 16384
-
 /-- Request columns for adapters recording a success reference with its terminal status. -/
 public def requestColumns : String := s!"
     success_reference BLOB
@@ -24,38 +22,12 @@ public def requestColumns : String := s!"
 public def schemaAt (tablePrefix : String) : String :=
   recoverableSchema tablePrefix (requestColumns := requestColumns)
 
-private def referenceLiteral : Evidenced.Decision ByteArray → IO String
-  | .succeeded reference => do
-    if reference.size > referenceLimit then
-      throw (IO.userError s!"SQLite success reference exceeds {referenceLimit} bytes")
-    return s!"X'{Sql.encodeBlob reference}'"
-  | .failed | .cancelled => pure "NULL"
-
 /-- Guard a terminal decision in one transaction, checking exact evidence on replay.
 The supplied prefix names the adapter's fixed completion tables. -/
 public def resolveAtUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
     (claimant : UInt64) (assignment : Authorized.Assignment)
-    (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult := do
-  let outcome := Sql.outcomeName decision.status
-  let reference ← referenceLiteral decision
-  let sql := s!"
-    BEGIN IMMEDIATE;
-    UPDATE {tablePrefix}_requests AS r SET state = '{outcome}', success_reference = {reference}
-    WHERE {keyCondition key "r."} AND r.state = 'pending' AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_grants AS g
-      WHERE (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-        AND g.claimant = '{claimant}' AND g.assignment = '{assignment}'
-    );
-    SELECT CASE WHEN changes() = 1 THEN 'committed' ELSE COALESCE((
-      SELECT CASE WHEN r.state = 'unknown' THEN 'unknown'
-        WHEN g.claimant IS NOT '{claimant}' OR g.assignment IS NOT '{assignment}' THEN 'stale'
-        WHEN r.state = '{outcome}' AND r.success_reference IS {reference} THEN 'already-committed'
-        ELSE 'conflict' END
-      FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
-      WHERE {keyCondition key "r."}
-    ), 'unknown') END;
-    COMMIT;"
-  Sql.parseAuthorizedResolveResult (← execute sql)
+    (decision : Evidenced.Decision ByteArray) : IO Authorized.ResolveResult :=
+  resolveUsing execute tablePrefix key claimant assignment (.inr decision)
 
 public def resolveAt (executable database : System.FilePath) (tablePrefix : String) (key : Key)
     (claimant : UInt64) (assignment : Authorized.Assignment)

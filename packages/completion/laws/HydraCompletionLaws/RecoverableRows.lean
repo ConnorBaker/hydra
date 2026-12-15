@@ -133,8 +133,9 @@ public def Projection.postgresResolve (r : Projection Op Worker Work) (k : Key) 
   else if r.status k ≠ .pending then (.conflict, r)
   else (.committed, r.commit k d)
 
-/-- SQLite first attempts the guarded update in
-`SQLiteHistory.resolveRecoverableUsing`, then classifies a zero change count. -/
+/-- SQLite checks eligibility and verifies the guarded update in
+`SQLiteHistory.resolveRecoverableUsing`. With no eligible operation it
+classifies the unchanged row. A failed write check aborts the transaction. -/
 public def Projection.sqliteResolve (r : Projection Op Worker Work) (k : Key) (who : Worker) (a : Assignment)
     (d : Outcome) : Authorized.ResolveResult × Projection Op Worker Work :=
   if r.status k = .pending ∧ r.winner k = some (who, .granted a) then (.committed, r.commit k d)

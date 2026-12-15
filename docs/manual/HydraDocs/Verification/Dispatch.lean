@@ -54,6 +54,10 @@ tag := "check-grant-retry"
   * Two controller handles, two of three slots held. An exclusive pool lock blocks both fresh requests without assignments or receipts. Unlock permits one grant and one capacity refusal.
 * * Reopen and restart
   * The same loser stays refused until unused winner retirement, then takes the slot. Both receipts survive retirement and PostgreSQL restart. Neither dispatch revives. Separate live frontends need another race test.
+* * `RecoverableResolution.lean`
+  * On SQLite and PostgreSQL, race identical resolutions and lose the commit reply. Require one exact replay. Reopen after PostgreSQL restart and check the decision, superseded assignment, changed outcome and independent adjacent generation.
+* * SQLite resolution rollback
+  * Suppress a matching update or replace the decision, winner or reserved success reference. Require an error and the original pending dispatch or evidenced request. Retry without the trigger and retain the reservation.
 * * `SQLiteLineage.lean`
   * Two files contain identical grants. Replacement invalidates reads, decisions, releases and retirement through old unit, named capacity, scoped and evidenced reservation handles.
 * * {bpref "worker-ledger-continuity"}[Ledger switch] during quiescence

@@ -208,29 +208,60 @@ public def dispatchRecoverable (executable database : System.FilePath)
     IO (Option (GrantRecovery.Dispatch UInt64 UInt64 String)) :=
   dispatchRecoverableUsing (fun sql => query executable database sql) tablePrefix key filter
 
-public def resolveRecoverableUsing (execute : String → IO String)
-    (tablePrefix : String) (key : Key)
-    (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
-    IO Authorized.ResolveResult := do
-  let outcome := Sql.outcomeName outcome
+/-- Maximum byte length of a success reference in SQLite histories. -/
+public def referenceLimit : Nat := 16384
+
+private def referenceLiteral : Evidenced.Decision ByteArray → IO String
+  | .succeeded reference => do
+    if reference.size > referenceLimit then
+      throw (IO.userError s!"SQLite success reference exceeds {referenceLimit} bytes")
+    return s!"X'{Sql.encodeBlob reference}'"
+  | .failed | .cancelled => pure "NULL"
+
+/-- Resolve under a single writer lock in the adapter's fixed tables.
+Save the eligible operation before updating so a suppressed write cannot
+look like a rejected guard. The temporary CHECK rolls back the transaction
+if the write count or readback disagrees. Each batch uses a fresh connection. -/
+public def resolveUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Outcome ⊕ Evidenced.Decision ByteArray) : IO Authorized.ResolveResult := do
+  let (status, reference) ← match decision with
+    | .inl outcome => pure (outcome, none)
+    | .inr value => pure (value.status, some (← referenceLiteral value))
+  let outcome := Sql.outcomeName status
+  let write := reference.elim "" fun ref => s!", success_reference = {ref}"
+  let matchesDecision := s!"r.state = '{outcome}'" ++
+    reference.elim "" fun ref => s!" AND r.success_reference IS {ref}"
+  let winner := s!"FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
+      WHERE {keyCondition key "r."} AND g.claimant = '{claimant}' AND g.assignment = '{assignment}'"
   let command := s!"
     BEGIN IMMEDIATE;
-    UPDATE {tablePrefix}_requests AS r SET state = '{outcome}'
-    WHERE {keyCondition key "r."} AND r.state = 'pending' AND EXISTS (
-      SELECT 1 FROM {tablePrefix}_grants AS g
-      WHERE (r.request_id, r.generation, r.winning_operation) = (g.request_id, g.generation, g.operation)
-        AND g.claimant = '{claimant}' AND g.assignment = '{assignment}'
-    );
-    SELECT CASE WHEN changes() = 1 THEN 'committed' ELSE COALESCE((
+    CREATE TEMP TABLE hydra_resolution (
+      operation TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 1 CHECK (applied = 1));
+    INSERT INTO hydra_resolution (operation)
+      SELECT r.winning_operation {winner} AND r.state = 'pending';
+    UPDATE {tablePrefix}_requests AS r SET state = '{outcome}'{write}
+    WHERE {keyCondition key "r."} AND r.state = 'pending'
+      AND r.winning_operation = (SELECT operation FROM hydra_resolution);
+    UPDATE OR ROLLBACK hydra_resolution SET applied = (changes() = 1 AND EXISTS (
+      SELECT 1 {winner} AND r.winning_operation = hydra_resolution.operation AND {matchesDecision}
+    ));
+    SELECT CASE WHEN EXISTS (SELECT 1 FROM hydra_resolution) THEN 'committed' ELSE COALESCE((
       SELECT CASE WHEN r.state = 'unknown' THEN 'unknown'
         WHEN g.claimant IS NOT '{claimant}' OR g.assignment IS NOT '{assignment}' THEN 'stale'
-        WHEN r.state = '{outcome}' THEN 'already-committed'
+        WHEN {matchesDecision} THEN 'already-committed'
         ELSE 'conflict' END
       FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
       WHERE {keyCondition key "r."}
     ), 'unknown') END;
     COMMIT;"
   Sql.parseAuthorizedResolveResult (← execute command)
+
+public def resolveRecoverableUsing (execute : String → IO String)
+    (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment) (outcome : Outcome) :
+    IO Authorized.ResolveResult :=
+  resolveUsing execute tablePrefix key claimant assignment (.inl outcome)
 
 public def resolveRecoverable (executable database : System.FilePath)
     (tablePrefix : String) (key : Key)
