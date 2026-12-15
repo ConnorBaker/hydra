@@ -262,6 +262,16 @@ On success the planner returned a valid plan for the captured snapshot. Optional
 
 In `LiveAdmission.lean`, identical snapshots and replies recover different operations, claimants, assignment expectations and descriptors from two captures. Changing only the generation, machine or charge invalidates the typed reply. Producer identity, fresh worker capabilities and grant authorization require separate evidence.
 
+:::theorem "full-candidate-comparison" (parent := "placement-implementation") (uses := "validated-placement-candidates") (lean := "Hydra.Controller.Planning.candidates_subperm, Hydra.Controller.Planning.compare_full_candidates")
+Compare two successful `Planning.candidates` calls on equal public snapshots. Their local bindings, planners and refinements can differ. Validation excludes duplicate request IDs. Each batch of recovered calls therefore names a subset of the offered request generations, in any order.
+
+Suppose one batch has as many calls as the snapshot has requests. Every ID in the other batch occurs in that full batch. Equal counts give the same IDs up to permutation. A smaller batch omits the ID of at least one concrete call from the full batch.
+
+A two-slot check passed first fit and HiGHS replies through candidate recovery. First fit placed evaluation `1/0` on A. HiGHS placed it on B and realization `2/0` on A. When both requests offered both slots, swapping the placements preserved both IDs. Duplicating a request, changing a charge or changing an alternative ID failed validation. With B already held, two maximum plans could select different requests for A.
+
+Apply the comparison at the captured batch in `LiveAdmission.runUsing`. Equal snapshot IDs alone can hide different requests. Compare the entire public snapshot, including held loads, even if a remote planner saw a smaller window. Route checks, grant outcomes and execution times require separate observations.
+:::
+
 ## Placement inputs and alternatives
 
 :::theorem "routed-placement-offers" (parent := "placement-implementation") (uses := "validated-placement-candidates, durable-queue-admission") (lean := "Hydra.Controller.LiveAdmission.Placement.firstCall, Hydra.Controller.LiveAdmission.Routes, Hydra.Controller.LiveAdmission.Routes.observe, Hydra.Controller.LiveAdmission.Work.routed, Hydra.Controller.LiveAdmission.Work.mem_routed_iff, Hydra.Controller.LiveAdmission.Routes.guard, Hydra.Controller.LiveAdmission.Routes.guard_run, Hydra.Controller.LiveAdmission.Routes.guard_some_iff")
