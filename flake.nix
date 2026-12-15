@@ -275,6 +275,11 @@
           build-ingress = packages.${system}.hydra-headless-example.tests.build-ingress;
           completion-failover = hydraJobs.nixosTests.completion-failover.${system};
           completion-history = hydraJobs.nixosTests.completion-history.${system};
+          delivery-routes = import ./lean-tests/delivery-routes.nix {
+            inherit pkgs;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+            narTransfer = packages.${system}.hydra-nar-transfer;
+          };
           evaluator-journal = hydraJobs.nixosTests.evaluator-journal.${system};
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};

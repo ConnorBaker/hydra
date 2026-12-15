@@ -220,6 +220,14 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
   * Distinct tombstone. Source rejects reuse of released reference and key, retains success and holds no capacity.
 :::
 
+## Compare delivery routes for the same order
+
+Run `nix build --no-link .#checks.x86_64-linux.delivery-routes`. `DeliveryRoutes.py` supplies one worker receipt and one signed cache advertisement. It serves the original NARs over loopback HTTP. For the file cache, `hydra-nar-transfer` packs the same two trees and restores each NAR against the worker’s digest and size. A wrong digest leaves no output. Stock Nix handles signatures, import and registration in both trials.
+
+`DeliveryRoutes.lean` runs the {bpref "named-delivery-session"}[same session] through the provisioned receiver. The caches are populated beforehand, so the publisher callback counts requests. Each run starts with both paths absent from a fresh receiving store at the same configured location. A changed operation receives a refusal before publication. A transfer returning without importing, an untrusted advertisement and a missing root archive each cause an error and leave no binding. The pinned Nix copy imports the dependency before failing on the root, so the retry starts with that dependency present.
+
+After retry, compare the {bpref "retained-selection-transfer"}[receiving observation] with the worker’s root, NAR identities and complete references. Check destination, selector and store directory. Each route preserves its own receiving reference across collection. After explicit release and another collection both paths are invalid. The trial compares two local receiving histories. It supplies no guarantee for concurrent replacement or for availability between observations.
+
 ## Recover delivery after a partial publication
 
 `NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture.
