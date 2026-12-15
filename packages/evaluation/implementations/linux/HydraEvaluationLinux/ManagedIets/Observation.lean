@@ -135,7 +135,7 @@ public def Issued (c : ExitClaim) (reports : Nat) (code : UInt32) (s t : Token) 
     (Json.parse wire).bind fromJson? = .ok c.command ∧
     IO.FS.removeFile c.command.handoff u = .ok () x ∧
     IO.Process.spawn (launch c env) x = .ok child y ∧
-    (liftM (Telemetry.markStarted c.directory c.nonce) : IO Unit) y = .ok () z ∧
+    (liftM (Telemetry.markStarted c.directory c.nonce c.attempt) : IO Unit) y = .ok () z ∧
     (liftM IO.getStdout : IO IO.FS.Stream) z = .ok out v ∧
     forwarded child.stdout out v = .ok reports a ∧
     child.wait a = .ok code b ∧

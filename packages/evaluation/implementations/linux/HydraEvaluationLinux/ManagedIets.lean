@@ -93,7 +93,7 @@ public def execute (handoff : String) : IO Unit := do
     ]
     inheritEnv := false
   }
-  Telemetry.markStarted command.directory command.nonce
+  Telemetry.markStarted command.directory command.nonce ⟨command.invocation, command.attempt⟩
   let stdout ← IO.getStdout
   let mut reports := 0
   repeat
@@ -116,9 +116,11 @@ private def Command.observe (command : Command) (reports : Nat) : IO UInt32 := d
     throw (IO.userError "invalid managed evaluator command receipt")
   return record.exitCode.toUInt32
 
-private def Configuration.launch (config : Configuration) (command : Command) (observe : Bool) :
-    IO.Process.SpawnArgs :=
-  let observation := if observe then #[s!"--setenv=HYDRA_IETS_TELEMETRY={command.nonce}"] else #[]
+private def Configuration.launch (config : Configuration) (command : Command)
+    (telemetry : Option Telemetry.Attachment) : IO.Process.SpawnArgs :=
+  let observation := telemetry.elim #[] fun attachment => #[
+    s!"--setenv=HYDRA_IETS_TELEMETRY={command.nonce}",
+    s!"--setenv=HYDRA_IETS_TELEMETRY_AUTHORITY={attachment.authority.val}"]
   { cmd := config.systemdRun.toString
     args := #["--quiet", "--wait", "--pipe", "--collect",
       s!"--unit={command.unit}", "--property=Type=exec", "--property=ExitType=cgroup",
@@ -167,7 +169,7 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
   if let some attachment := telemetry then
     observer.set (some (← IO.asTask (prio := .dedicated)
       (Telemetry.observe attachment config.directory attempt command.nonce)))
-  let pending ← Iets.runCommand (config.launch command telemetry.isSome) (fun code => do
+  let pending ← Iets.runCommand (config.launch command telemetry) (fun code => do
     let observed ← command.observe (← reports.get)
     if code == 0 then joined.set (some command.unit)
     return observed) fun report line => do

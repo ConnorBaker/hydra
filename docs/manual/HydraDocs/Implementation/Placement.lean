@@ -625,14 +625,20 @@ Descendant-inclusive readings give monotonic elapsed time, cumulative CPU and ch
 :::definition "managed-evaluation-phase-observer" (parent := "forecast-implementation") (uses := "elapsed-phase-recording, evaluation-phase-source, linux-phase-meter, consecutive-phase-accounting, detached-managed-evaluator-capture") (lean := "Hydra.Evaluator.ManagedIets.validNonce, Hydra.Evaluator.ManagedIets.commandUnit, Hydra.Evaluator.ManagedIets.Telemetry.Config, Hydra.Evaluator.ManagedIets.Telemetry.Config.check, Hydra.Evaluator.ManagedIets.Telemetry.Attachment, Hydra.Evaluator.ManagedIets.Detached.Authority.start, Hydra.Evaluator.ManagedIets.Detached.execute, Hydra.Evaluator.ManagedIets.capture, Hydra.Evaluator.ManagedIets.execute, Hydra.Evaluator.ManagedIets.Telemetry.markStarted, Hydra.Evaluator.ManagedIets.Telemetry.observe")
 Protected managed profiles can enable telemetry through the private capture handoff. Detached capture checks journal authority. Source binding stays unchanged. Replayed begins start no observer.
 
-After spawning either producer, the helper can mark its command nonce, systemd invocation and monotonic time. Capture derives the unit from that nonce and meters that invocation, including helper and descendants. The nonce, journal authority, invocation and attempt identify the execution.
+After spawning either producer, the helper can publish a private marker. The command supplies the invocation, attempt number and nonce. The service environment supplies the journal authority checked by detached capture and the systemd invocation ID. Capture derives the unit from the nonce and meters that invocation, including helper and descendants.
 
 One complete interval permits a recording with unit, profile, stop reason and `postSpawn` reference. `offsetUsec` counts marker-to-first-reading delay. Earlier work and the tail remain unknown. Meter loss or sample limits imply neither idleness nor release.
 
 After processing the journal outcome, capture requests cancellation. Interrupted sampling may retain a prefix. Delivery and sealing need no samples. Timely shutdown requires responsive local storage and bounded manager calls.
 :::
 
-:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-observer, evaluator-cgroup-usage") (tags := "open-obligation")
+:::theorem "managed-evaluation-marker-binding" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-observer") (lean := "Hydra.Evaluator.ManagedIets.Telemetry.readMarker, Hydra.Evaluator.ManagedIets.Telemetry.readMarker_unique")
+An accepted marker determines one execution identity, manager invocation ID and timestamp. The observer checks the journal authority, invocation, attempt number and nonce before querying the manager. Keep helpers and observers matched. The new observer ignores legacy markers without the binding. Older observers omit the check.
+
+`ManagedEvalJobs` uses the real helper and a simulated manager. Reusing a marker under another authority, invocation or attempt number gives no manager queries. A changed manager invocation stops attachment at the first query. The matching recording retains measured zero CPU and leaves runnable demand unknown. Trust the private handoff, environment and marker publication. Equal labels alone cannot distinguish a reused manager identity.
+:::
+
+:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-marker-binding, evaluator-cgroup-usage") (tags := "open-obligation")
 *Open obligation.* Bind retained intervals to one physical launch across retries and replacement. Journal begin can precede spawn failure. An earlier producer can survive evaluator restart. Reused invocation IDs and paths can conceal replacement despite increasing counters.
 
 Establish marker and recording integrity, manager identity, cgroup membership and clock and counter semantics. Account separately for delegated work outside the service, including Nix daemon builds.

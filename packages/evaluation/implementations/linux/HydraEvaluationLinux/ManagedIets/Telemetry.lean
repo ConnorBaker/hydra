@@ -61,6 +61,9 @@ public structure Attachment where
   authority : JournalAuthority.Id
 
 private structure Started where
+  authority : String
+  invocation : UInt64
+  attempt : UInt64
   nonce : String
   invocationId : String
   startedUsec : Nat
@@ -84,20 +87,47 @@ private def publish (path : System.FilePath) (value : Json) : IO Unit := do
 /-- Called only in the managed helper after a successful producer spawn.
 The timestamp is a post-spawn observation, not a process creation time.
 The start marker belongs to the private command directory. -/
-public def markStarted (directory : System.FilePath) (nonce : String) : BaseIO Unit := do
+public def markStarted (directory : System.FilePath) (nonce : String)
+    (attempt : Journal.Attempt) : BaseIO Unit := do
   let startedUsec := (← IO.monoNanosNow) / 1000
   unless validNonce nonce && (← IO.getEnv "HYDRA_IETS_TELEMETRY") == some nonce do return
   let some invocationId ← IO.getEnv "INVOCATION_ID" | return
-  let record : Started := ⟨nonce, invocationId, startedUsec⟩
+  let some authority ← IO.getEnv "HYDRA_IETS_TELEMETRY_AUTHORITY" | return
+  unless JournalAuthority.valid authority do return
+  let record : Started :=
+    ⟨authority, attempt.invocation, attempt.number, nonce, invocationId, startedUsec⟩
   discard <| IO.asTask (prio := .dedicated) (publish (marker directory nonce) (toJson record))
 
-private def awaitStart (directory : System.FilePath) (nonce : String) : IO (Option Started) := do
-  let path := marker directory nonce
+/-- Accept a private start marker only for this exact execution. A legacy
+marker without a journal binding supplies no observation. -/
+public def readMarker (execution : Usage.Execution) (wire : String) : Option (String × Nat) := do
+  let record : Started ← (Json.parse wire >>= fromJson?).toOption
+  let marked : Usage.Execution :=
+    ⟨record.authority, ⟨record.invocation, record.attempt⟩, record.nonce⟩
+  if marked = execution then return (record.invocationId, record.startedUsec)
+  none
+
+/-- A single marker cannot label two different execution identities, even
+if the unit name and manager invocation are reused. -/
+public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
+    (left : readMarker x wire = some a) (right : readMarker y wire = some b) :
+    x = y ∧ a = b := by
+  unfold readMarker at left right
+  cases h : (Json.parse wire >>= fromJson? (α := Started)).toOption <;>
+    rw [h] at left right <;> simp only [Option.bind, Bind.bind] at left right
+  · contradiction
+  split at left <;> try contradiction
+  split at right <;> try contradiction
+  rename_i hx hy
+  exact ⟨hx.symm.trans hy, Option.some.inj (left.symm.trans right)⟩
+
+private def awaitStart (directory : System.FilePath) (execution : Usage.Execution) :
+    IO (Option (String × Nat)) := do
+  let path := marker directory execution.id
   for _ in [:400] do
     if ← IO.checkCanceled then return none
     if ← path.pathExists then
-      let record : Started ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
-      return if record.nonce == nonce then some record else none
+      return readMarker execution (← IO.FS.readFile path)
     IO.sleep 25
   return none
 
@@ -117,15 +147,16 @@ public def observe (attachment : Attachment) (directory : System.FilePath)
   unless validNonce nonce do return
   let config := attachment.config
   config.check
-  let some start ← awaitStart directory nonce | return
+  let execution : Usage.Execution := ⟨attachment.authority.val, attempt, nonce⟩
+  let some (invocationId, startedUsec) ← awaitStart directory execution | return
   let unit := commandUnit nonce
-  let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some start.invocationId)
+  let some meter ← SystemdTelemetry.attach config.systemctl config.cgroupRoot unit (some invocationId)
     | return
-  let source := PhaseTelemetry.source ⟨attachment.authority.val, attempt, nonce⟩
+  let source := PhaseTelemetry.source execution
     meter.invocation config.worker config.workKey meter.scope .elapsed do
       if ← IO.checkCanceled then return none
       meter.read
-  let some recording ← PhaseRecording.collectFrom source .postSpawn start.startedUsec
+  let some recording ← PhaseRecording.collectFrom source .postSpawn startedUsec
       config.intervals (delay config.intervalMs) | return
   publish (config.directory / s!"{nonce}.json") ((toJson recording).setObjVal! "unit" (toJson unit))
 

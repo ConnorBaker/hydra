@@ -1,5 +1,7 @@
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
+import HydraMetering.PhaseRecording
 import HydraWeb.Jobsets.IetsDurableEvaluator
 
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets
@@ -109,6 +111,78 @@ private def checkReceipts (root : System.FilePath) (worker sqlite manager job : 
       expect (seen.joined.isSome == (mode != "unconfirmed") && marker.reportCount == 1)
         s!"wrong manager evidence for {mode}"
 
+-- A synthetic manager forwards the actual launch environment to the helper.
+-- The child waits for a complete interval before returning.
+private def meteredManager := r#"
+set -eu
+while [[ $1 != -- ]]; do
+  case $1 in
+    --setenv=*) export "${1#--setenv=}" ;;
+    --unit=*) unit=${1#--unit=} ;;
+  esac
+  shift
+done
+shift
+group=${3%/*}/$unit
+"$tools/mkdir" "$group"
+echo 'usage_usec 71' > "$group/cpu.stat"
+echo 103 > "$group/memory.current"
+export INVOCATION_ID=11111111111111111111111111111111
+exec "$@"
+"#
+
+private def meteredJob := r#"
+for ((i=0; i<300; i++)); do
+  files=("${!#}"/*.json)
+  if [[ -f ${files[0]} ]]; then exit 0; fi
+  "$tools/sleep" .02
+done
+exit 12
+"#
+
+private def showUnit := r#"
+set -eu
+root=${0%/*}
+echo called >> "$root/queries"
+id=11111111111111111111111111111111
+if [[ -d $root/replaced ]]; then id=22222222222222222222222222222222; fi
+echo "InvocationID=$id"
+echo "ControlGroup=/${!#}"
+"#
+
+private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl : String) : IO Unit := do
+  let cfg : ManagedIets.Configuration := ⟨root, manager, worker⟩
+  cfg.validate
+  let db := root / "meter.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite db
+  let store := (← SQLiteJournal.openProtected sqlite db id).store
+  let attempt : Attempt := ⟨72, 9⟩
+  let attachment := fun path authority =>
+    (⟨⟨path, ctl, root, "worker", "kind", "jobs", 3, 1⟩, authority⟩ : ManagedIets.Telemetry.Attachment)
+  let run := root / "recorded"
+  IO.FS.createDirAll run
+  let .ok (.sealed 0 (.ok ())) ← ManagedIets.capture cfg store attempt "op".toUTF8 job
+      #[run.toString] (some (attachment run id)) .nixEvalJobs
+    | throw (IO.userError "metered capture failed")
+  let #[entry] := (← run.readDir).filter (·.fileName.endsWith ".json")
+    | throw (IO.userError "missing recording")
+  let nonce := (entry.fileName.dropEnd 5).toString
+  let record : Hydra.Usage.PhaseRecording.Recording ←
+    IO.ofExcept (Json.parse (← IO.FS.readFile entry.path) >>= fromJson?)
+  let #[point] := record.profile.points | throw (IO.userError "expected one interval")
+  expect (point.cpuUsec == some 0 && point.memoryBytes == some 103 && point.runnableMilli.isNone &&
+    record.reference == .postSpawn && record.profile.kind == .evaluation &&
+    record.profile.execution == ⟨id.val, "72/9", nonce⟩) "misattributed managed interval"
+  let other ← JournalAuthority.fresh
+  for (label, authority, key) in [("wrong-owner", other, attempt), ("wrong-run", id, ⟨73, 9⟩),
+      ("wrong-number", id, ⟨72, 10⟩), ("replaced", id, attempt)] do
+    let dest := root / label
+    IO.FS.createDirAll dest
+    IO.FS.writeFile (root / "queries") ""
+    ManagedIets.Telemetry.observe (attachment dest authority) root key nonce
+    expect ((← dest.readDir).isEmpty && (← IO.FS.readFile (root / "queries")) ==
+      (if label == "replaced" then "called\n" else "")) s!"marker reuse at {label}"
+
 private def fixture (worker sqlite bash chmod nix nixStore system : String)
     (directory : System.FilePath) : IO Unit := do
   let root ← IO.FS.realPath directory
@@ -126,6 +200,10 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
     IO.FS.writeFile file (s!"#!{bash}\n" ++ body)
     discard <| IO.Process.run { cmd := chmod, args := #["755", file.toString] }
     return file.toString
+  let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "expected coreutils path")
+  let prelude := s!"tools='{tools}'\n"
+  checkMarker root worker sqlite (← script "metered" (prelude ++ meteredManager))
+    (← script "waitForSample" (prelude ++ meteredJob)) (← script "show" showUnit)
   checkReceipts root worker sqlite (← script "wrapper" wrapper) (← script "oneJob" oneJob)
   let systemd ← script "manager" manager
   let exe ← script "provider" (s!"nix='{nix}'\n" ++ producer)

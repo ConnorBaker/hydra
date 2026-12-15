@@ -161,6 +161,8 @@ def recording(command):
 
 
 def check_profile(raw, marker, group, authority, attempt, reads, burst_cpu):
+    assert marker["authority"] == authority, marker
+    assert f"{marker['invocation']}/{marker['attempt']}" == attempt, marker
     record = json.loads(raw)
     assert record["unit"] == f"hydra-iets-{marker['nonce']}.service", record
     assert record["stopped"] == "sampleLimit" and record["offsetUsec"] > 0, record
