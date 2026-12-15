@@ -19,6 +19,7 @@ private def marker (value : ByteArray) : Option String :=
 
 private def inspect (value : ByteArray) : Option (Option (List String × String)) := do
   let name ← String.fromUTF8? value
+  if name == "changed fact" then some (some (["a"], "changed")) else
   if name == "unrelated advisory" then some none else
     if name == "a" || name == "z" then some (some ([name], s!"fact-{name}")) else none
 
@@ -39,6 +40,20 @@ private def recordReads (reader : Reader) (reads : IO.Ref (Array (Nat × Nat))) 
     reads.modify (·.push (ordinal, limit))
     reader.readPage requested ordinal limit⟩
 
+-- A fork can serve a contradictory probe and then serve the original
+-- journal again. Later pages must not erase the observed conflict.
+private def rejectProbe (store : ReplayCheckpoint.Store) (reader : Reader) (budget : Nat) : IO Unit := do
+  for value in ["changed fact", "z", "unrelated advisory", "invalid"] do
+    let seen ← IO.mkRef false
+    let fork : Reader := ⟨fun key ordinal limit => do
+      let result ← reader.readPage key ordinal limit
+      let .page page := result | return result
+      if ← seen.get then return result
+      seen.set true
+      return .page { page with reports := #[⟨0, value.toUTF8⟩] }⟩
+    let .unavailable ← store.verify request (resolve fork) marker inspect 1 budget
+      | throw (IO.userError s!"accepted a contradictory first probe: {value}")
+
 private def seed (sqlite database : System.FilePath) : IO Unit := do
   let authority ← openAuthority sqlite database
   let producer : Producer ← SQLiteJournal.openJournal sqlite database
@@ -54,6 +69,7 @@ private def seed (sqlite database : System.FilePath) : IO Unit := do
   check ((← producer.«seal» attempt ⟨events.size, terminal⟩) == .sealed) "could not seal the producer"
   check ((← authority.submit parent.id "settle" settlement) == .recorded .settled) "could not retire the scope"
   let store ← ReplayCheckpoint.openSQLite sqlite database
+  rejectProbe store producer.reader 1
   let .paused progress ← store.verify request (resolve producer.reader) marker inspect 1 1
     | throw (IO.userError "the first bounded prefix was not checkpointed")
   check (progress == ⟨1, 3⟩) "the first checkpoint changed the journal extent"
@@ -61,6 +77,7 @@ private def seed (sqlite database : System.FilePath) : IO Unit := do
 private def resume (sqlite database : System.FilePath) : IO Unit := do
   let producer : Producer ← SQLiteJournal.openJournal sqlite database
   let store ← ReplayCheckpoint.openSQLite sqlite database
+  rejectProbe store producer.reader 1
   let wrong := ⟨fun key ordinal limit => do
     let .page page ← producer.reader.readPage key ordinal limit | return .unknown
     return .page { page with source := "another source".toUTF8 }⟩
@@ -75,7 +92,7 @@ private def resume (sqlite database : System.FilePath) : IO Unit := do
       (resolve producer.reader) marker inspect 1 1
     | throw (IO.userError "a changed policy resumed the checkpoint")
   let .unavailable ← store.verify request (resolve producer.reader) marker
-      (fun _ => some (some (["invented"], "missing from ledger"))) 1 1
+      (fun value => if value == events[1]! then some (some (["invented"], "missing from ledger")) else inspect value) 1 1
     | throw (IO.userError "a positive missing from the frozen ledger advanced the checkpoint")
   let seen ← IO.mkRef (#[] : Array (Nat × Nat))
   let .paused progress ← store.verify request (resolve (recordReads producer.reader seen)) marker inspect 1 1
@@ -86,12 +103,14 @@ private def resume (sqlite database : System.FilePath) : IO Unit := do
 private def finish (sqlite database : System.FilePath) : IO Unit := do
   let producer : Producer ← SQLiteJournal.openJournal sqlite database
   let checkpoints ← ReplayCheckpoint.openSQLite sqlite database
-  let .unavailable ← checkpoints.verify request (resolve producer.reader) marker (fun _ => some none) 1 1
+  let .unavailable ← checkpoints.verify request (resolve producer.reader) marker
+      (fun value => if value == events[2]! then some none else inspect value) 1 1
     | throw (IO.userError "omitting a frozen positive advanced the checkpoint")
   let seen ← IO.mkRef (#[] : Array (Nat × Nat))
   let .verified done ← checkpoints.verify request (resolve (recordReads producer.reader seen)) marker inspect 1 1
     | throw (IO.userError "the last prefix did not produce exact child evidence")
   check ((← seen.get) == #[(0, 1), (2, 1)]) "the final bounded replay was not resumed"
+  rejectProbe checkpoints producer.reader 0
   let compacted := ⟨fun key ordinal limit =>
     if ordinal == 0 then pure (.expired 1) else producer.reader.readPage key ordinal limit⟩
   let .unavailable ← checkpoints.verify request (resolve compacted) marker inspect 1 1

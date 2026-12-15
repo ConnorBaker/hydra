@@ -93,17 +93,48 @@ private def atAssignment (request : Request) : String :=
 
 private def ordinalKey (bound : Nat) : String := s!"({(toString bound).length}, '{bound}')"
 
-private def load (store : Store) (binding : Bound) : IO (Option Nat) := do
-  let result ← query store.executable store.database s!"
-    SELECT CASE WHEN binding = {blob binding} THEN next ELSE 'mismatch' END
-    FROM hydra_shard_replay_checkpoints WHERE {atRequest binding.request};"
-  return if result.isEmpty then some 0 else result.toNat?
-
 private def stagePositives (positives : Array Report) : String :=
   let values := String.intercalate "," <| positives.toList.map fun report =>
     s!"('{report.ordinal}', {blob report}, {blob report.fact})"
   "CREATE TEMP TABLE replay_positive (ordinal TEXT PRIMARY KEY, report BLOB, fact BLOB);" ++
     (if values.isEmpty then "" else s!"INSERT INTO replay_positive VALUES {values};")
+
+private def stagePage (request : Request) (start next : Nat) (positives : Array Report) : String :=
+  let parent := blob request.parent.id
+  let shard := blob request.obligation.id
+  -- Use the full receipt key for the probe. SQLite may scan all assignment
+  -- receipts for an interval ordered by the length of the decimal ordinal.
+  let positions :=
+    if start == next then "0"
+    else if start + 1 == next then s!"r.ordinal = '{start}'"
+    else s!"(length(r.ordinal), r.ordinal) >= {ordinalKey start}
+        AND (length(r.ordinal), r.ordinal) < {ordinalKey next}"
+  s!"
+    {stagePositives positives}
+    CREATE TEMP TABLE page_ledger AS
+      SELECT r.ordinal, r.report, c.fact FROM hydra_shard_report_receipts AS r
+      JOIN hydra_shard_reports AS c ON c.parent = r.parent AND c.name = r.name
+      WHERE r.parent = {parent} AND r.shard = {shard}
+        AND r.epoch = '{request.assignment.epoch}' AND r.worker = {blob request.assignment.worker}
+        AND {positions};"
+
+private def matchesLedger : String :=
+  "NOT EXISTS (SELECT ordinal, report, fact FROM page_ledger EXCEPT SELECT * FROM replay_positive)
+      AND NOT EXISTS (SELECT * FROM replay_positive EXCEPT SELECT ordinal, report, fact FROM page_ledger)"
+
+-- The reader may return a different first row even under the same binding
+-- and terminal. Reconcile that observation before reusing any progress,
+-- including a completed checkpoint that will not read a further page.
+private def load (store : Store) (binding : Bound) (probe : Array Report) : IO (Option Nat) := do
+  let result ← query store.executable store.database s!"
+    BEGIN;
+    {stagePage binding.request 0 (min 1 binding.count) probe}
+    SELECT CASE WHEN {matchesLedger} THEN COALESCE((
+      SELECT CASE WHEN binding = {blob binding} THEN next ELSE 'mismatch' END
+      FROM hydra_shard_replay_checkpoints WHERE {atRequest binding.request}
+    ), '0') ELSE 'mismatch' END;
+    COMMIT;"
+  return result.toNat?
 
 private def advance (store : Store) (binding : Bound) (start next : Nat) (positives : Array Report) :
     IO Bool := do
@@ -114,14 +145,7 @@ private def advance (store : Store) (binding : Bound) (start next : Nat) (positi
   let original := atAssignment request
   let result ← query store.executable store.database s!"
     BEGIN IMMEDIATE;
-    {stagePositives positives}
-    CREATE TEMP TABLE page_ledger AS
-      SELECT r.ordinal, r.report, c.fact FROM hydra_shard_report_receipts AS r
-      JOIN hydra_shard_reports AS c ON c.parent = r.parent AND c.name = r.name
-      WHERE r.parent = {parent} AND r.shard = {shard}
-        AND r.epoch = '{request.assignment.epoch}' AND r.worker = {blob request.assignment.worker}
-        AND (length(r.ordinal), r.ordinal) >= {ordinalKey start}
-        AND (length(r.ordinal), r.ordinal) < {ordinalKey next};
+    {stagePage request start next positives}
     INSERT INTO hydra_shard_replay_checkpoints (parent, shard, binding, next)
       SELECT {parent}, {shard}, {activeBinding}, '{next}'
       WHERE EXISTS (SELECT 1 FROM hydra_shard_parents
@@ -131,8 +155,7 @@ private def advance (store : Store) (binding : Bound) (start next : Nat) (positi
           WHERE parent = {parent} AND result = 'settled' AND request = {blob request.settlement}))
       AND NOT EXISTS (SELECT 1 FROM hydra_shard_report_receipts
         WHERE {original} AND (length(ordinal), ordinal) >= {ordinalKey binding.count})
-      AND NOT EXISTS (SELECT ordinal, report, fact FROM page_ledger EXCEPT SELECT * FROM replay_positive)
-      AND NOT EXISTS (SELECT * FROM replay_positive EXCEPT SELECT ordinal, report, fact FROM page_ledger)
+      AND {matchesLedger}
       AND COALESCE((SELECT next FROM hydra_shard_replay_checkpoints WHERE {atRequest request}), '0') = '{start}'
       ON CONFLICT (parent, shard) DO UPDATE SET next = excluded.next
         WHERE hydra_shard_replay_checkpoints.binding = excluded.binding;
@@ -171,8 +194,9 @@ private def completed (store : Store) (binding : Bound) : IO Result := do
 /-- Resume a settled ordinary journal with a bounded row allowance. The
 projection admits each row separately, and marks rejected rows with `none`.
 The trusted journal supplies a visible terminal marker at every page. A probe
-at ordinal zero detects loss of a retained prefix before any receipt can use
-the checkpoint. A marker encoding must distinguish the accepted outcomes. -/
+at ordinal zero checks retention and reconciles the observed projection with
+the frozen ledger. It cannot authenticate other rows or distinguish admissible
+events with the same projection. A marker encoding must distinguish the accepted outcomes. -/
 public def Store.verify (store : Store) (request : Request)
     (resolve : JournalBinding.Identity → IO (Option (Reader ByteArray Event Outcome)))
     (marker : Outcome → Option String) (inspect : Event → Option (Option (List String × String)))
@@ -188,7 +212,8 @@ public def Store.verify (store : Store) (request : Request)
   let some terminal := initial.terminal | return .unavailable
   let some outcome := marker terminal.outcome | return .unavailable
   let binding : Bound := ⟨request, terminal.reportCount, outcome⟩
-  let some start ← load store binding | return .unavailable
+  let some probe := checkedPositives request inspect initial | return .unavailable
+  let some start ← load store binding probe | return .unavailable
   unless start ≤ binding.count do return .unavailable
   if binding.count == 0 then
     unless ← advance store binding 0 0 #[] do return .unavailable
