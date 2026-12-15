@@ -58,6 +58,8 @@ tag := "check-grant-retry"
   * On SQLite and PostgreSQL, race identical resolutions and lose the commit reply. Require one exact replay. Reopen after PostgreSQL restart and check the decision, superseded assignment, changed outcome and independent adjacent generation.
 * * Competing grants
   * On both stores, race two operations with the same claimant, expectation and work. Save the winner independently. After restart, a changed request under the losing operation must conflict before any exact retry could recreate a missing refusal. Check both original receipts and the terminal decision.
+* * {bpref "guarded-resolution-retry"}[Recovery and copied histories]
+  * Copy a closed SQLite ledger after reservation and grant two operations in opposite orders. Both histories commit and replay the same command. The same grant operation wins on one copy and stays rejected on the other. On both providers check stale claimant and assignment before comparing a changed decision.
 * * SQLite resolution rollback
   * Suppress a matching update or replace the decision, winner or reserved success reference. Require an error and the original pending dispatch or evidenced request. Retry without the trigger and retain the reservation.
 * * `SQLiteLineage.lean`

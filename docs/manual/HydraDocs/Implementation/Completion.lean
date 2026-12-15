@@ -122,6 +122,14 @@ After opening the ordinary store, a resolution returns the given reply exactly w
 The SQL function requires one returned row matching the key, winner and decision. A suppressed update or substituted decision aborts the tested transaction. Later trigger effects, the selected writer and storage durability require independent evidence.
 :::
 
+:::theorem "guarded-resolution-retry" (parent := "sql-backend") (uses := "recoverable-resolution-rows, postgres-recoverable-resolution-client") (lean := "Hydra.Completion.GrantRecovery.Projection.GuardedWrite, Hydra.Completion.GrantRecovery.guarded_write_iff, Hydra.Completion.GrantRecovery.retryResult, Hydra.Completion.GrantRecovery.retry_after_write, Hydra.Completion.Postgres.lockedReply, Hydra.Completion.Postgres.decode_after_write, Hydra.Completion.Postgres.resolve_after_write, Hydra.Completion.SQLite.resolutionBatch, Hydra.Completion.SQLite.resolution_query")
+In ordinary recoverable completion, a pending generation must join its own winning operation, claimant and granted assignment. Read back the same winner and proposed decision. Require separately that every other generation retains its status and winner and that all grant records stay unchanged. Together these field conditions characterize a first commit and the entire projected successor in both decoded transaction orders.
+
+Starting from a reachable history, extend that commit by any legal steps. The original command now returns `alreadyCommitted` even if the first reply was lost. A different claimant or assignment is stale even when the proposed decision also differs. With the original authority, a different decision conflicts. These comparisons preserve the modeled rows.
+
+The opened SQLite store sends the guarded batch to the initialized path and passes the text to the shared decoder. Assume the transaction reports the comparison of the locked fields at that later cut. The decoder then yields the stated answer. PostgreSQL additionally requires the specified client invocation to exit successfully without diagnostics. The providers must establish the physical row effects, write count, writer identity, protected history and correspondence between fields and reply text. A replay token alone cannot exclude a copied writer or collateral updates.
+:::
+
 :::theorem "postgres-dispatch-after-close" (parent := "sql-backend") (uses := "postgres-routed-launch-authority, authority-handoff-history, current-dispatch-recovery, recoverable-resolution-rows") (lean := "Hydra.Agent.RecoveryPostgres.dispatchTransaction, Hydra.Agent.RecoveryPostgres.dispatch_returned_iff, Hydra.Agent.RecoveryPostgres.dispatch_after_close")
 For a managed pool opened with the locally routed authority, even an empty dispatch answer requires the locator to select a client and the scoped writer transaction and decoder to succeed. The query joins a pending generation to the winning grant and its own slot by operation.
 
@@ -138,7 +146,7 @@ Each call needs a successful scoped transaction on its selected client. Assume t
 Two journals of equal length can show the same replacement dispatch after ordering the original contenders differently. The same historical operation then returns a grant in one journal and rejection in the other. The {ref "check-promotion"}[physical handoff] checks both kinds of retained receipt at full capacity. Current {bpref "postgres-dispatch-after-close"}[dispatch] requires a separate observation.
 :::
 
-:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client") (tags := "open-obligation")
+:::theorem "sql-completion-refinement" (parent := "sql-backend") (uses := "sql-completion-adapters, postgres-recoverable-grants, sqlite-recoverable-grants, persistence-contract, recoverable-resolution-rows, postgres-recoverable-resolution-client, guarded-resolution-retry") (tags := "open-obligation")
 *Open obligation.* For each adapter, map rows and receipts to a sequential history respecting real time. Include unresolved calls that may have committed. Specify storage and visibility assumptions preserving acknowledged decisions and reads across failures. VM tests cover particular histories.
 :::
 

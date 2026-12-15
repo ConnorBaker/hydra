@@ -339,4 +339,98 @@ public theorem mismatched_assignment :
   have impossible := winner_assignment steps k 7 0 rfl
   contradiction
 
+/-- The ordinary write at one generation. The join is on its actual winning
+operation. Reading back the same winner and proposed decision checks only
+the target row. The last three clauses separately exclude collateral writes. -/
+@[expose] public def Projection.GuardedWrite (before after : Projection Op Worker Work)
+    (key : Key) (who : Worker) (stamp : Assignment) (outcome : Outcome) : Prop :=
+  before.status key = .pending ∧
+  (∃ op req, before.winning key = some op ∧
+    before.grants (key, op) = some ⟨req, .granted stamp⟩ ∧ req.claimant = who ∧
+    after.winning key = some op) ∧
+  after.status key = .terminal outcome ∧
+  (∀ other, other ≠ key → after.status other = before.status other) ∧
+  (∀ other, other ≠ key → after.winning other = before.winning other) ∧
+  after.grants = before.grants
+
+omit [DecidableEq Op] [DecidableEq Work] in
+/-- Given exact keyed snapshots, the field comparisons and frame characterize
+a first commit and the full resulting rows in both execution orders. -/
+public theorem guarded_write_iff (r next : Projection Op Worker Work) (key : Key)
+    (who : Worker) (stamp : Assignment) (outcome : Outcome) :
+    r.GuardedWrite next key who stamp outcome ↔
+      r.postgresResolve key who stamp outcome = (.committed, next) ∧
+      r.sqliteResolve key who stamp outcome = (.committed, next) := by
+  rw [← resolve_orders_agree, and_self]
+  constructor
+  · rintro ⟨pending, ⟨id, request, winner, saved, bound, retained⟩, decision, statuses, winners, grants⟩
+    have won : r.winner key = some (who, .granted stamp) := by
+      simp [Projection.winner, winner, saved, bound]
+    have unchanged : next.winning = r.winning := by
+      funext i
+      by_cases same : i = key
+      · subst i
+        exact retained.trans winner.symm
+      exact winners i same
+    have written : next.status = Function.update r.status key (.terminal outcome) := by
+      funext i
+      by_cases same : i = key
+      · subst i
+        simpa using decision
+      simpa [Function.update_of_ne same] using statuses i same
+    simp [Projection.sqliteResolve, pending, won, Projection.commit, ← written, ← unchanged, ← grants]
+  · unfold Projection.sqliteResolve
+    split
+    · rename_i eligible
+      rintro ⟨⟩
+      obtain ⟨pending, matchGrant⟩ := eligible
+      refine ⟨pending, ?_, by simp [Projection.commit], ?_, fun _ _ => rfl, rfl⟩
+      · unfold Projection.winner at matchGrant
+        split at matchGrant
+        · contradiction
+        rename_i id winner
+        cases saved : r.grants (key, id) with
+        | none => simp [saved] at matchGrant
+        | some record =>
+          simp [saved] at matchGrant
+          exact ⟨id, record.request, winner, by rw [← matchGrant.2, saved], matchGrant.1, winner⟩
+      · exact fun _ different => Function.update_of_ne different _ _
+    · split_ifs <;> simp
+
+/-- The guard on a later terminal comparison still checks identity and
+assignment before comparing the proposed decision. -/
+@[expose] public def retryResult (who : Worker) (stamp : Assignment) (outcome : Outcome)
+    (caller : Worker) (proposed : Assignment) (decision : Outcome) : Authorized.ResolveResult :=
+  if caller = who ∧ proposed = stamp then
+    if decision = outcome then .alreadyCommitted else .conflict
+  else .stale
+
+/-- Every legal extension of the first write gives the same complete
+projection on retry. Neither a changed assignment nor a changed claimant
+can use the terminal decision as proof of authority. -/
+public theorem retry_after_write (steps : Relation.ReflTransGen State.Step .empty s)
+    {after : Projection Op Worker Work} {who : Worker} {d : Outcome}
+    (write : (project s).GuardedWrite after k who a d) {t : State Op Worker Work}
+    (later : Relation.ReflTransGen State.Step (s.resolve k who a d).2 t)
+    (caller : Worker) (stamp : Assignment) (decision : Outcome) :
+    let result := retryResult who a d caller stamp decision
+    after = project (s.resolve k who a d).2 ∧
+    (project t).status k = .terminal d ∧ (project t).winner k = some (who, .granted a) ∧
+    (project t).postgresResolve k caller stamp decision = (result, project t) ∧
+    (project t).sqliteResolve k caller stamp decision = (result, project t) := by
+  have initial := ((guarded_write_iff ..).mp write).1
+  rw [postgres_resolve_refines steps] at initial
+  have first : ((project s).resolve k who a d).1 = .committed := by
+    rw [resolve_project steps, initial]
+  obtain ⟨id, req, bound, _, terminal, winning, unique, _⟩ := committed_grant steps first later
+  have saved := (unique id req).mpr ⟨rfl, rfl⟩
+  have won : (project t).winner k = some (who, .granted a) := by
+    simp [Projection.winner, winning, saved, bound]
+  have status : (project t).status k = .terminal d := by
+    simp [project, terminal, Authorized.Entry.observe]
+  refine ⟨(congrArg Prod.snd initial).symm, status, won, ?_⟩
+  rw [← resolve_orders_agree, and_self]
+  simp [Projection.sqliteResolve, status, won, retryResult, eq_comm]
+  split_ifs <;> grind
+
 end Hydra.Completion.GrantRecovery

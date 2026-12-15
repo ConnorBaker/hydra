@@ -2,8 +2,11 @@ module
 
 public import HydraAuthority.Discovery
 public import HydraCompletionApi.Store
-import HydraCompletionSql.Codec
-import HydraCompletionSQLite.History
+public import HydraCompletionSql.Codec
+public import HydraCompletionSQLite.History
+import all HydraCompletionSQLite.History
+import all Init.System.IO
+import all Init.System.ST
 
 /-! A completion store backed by a local SQLite database. Each command opens a
 fresh connection. SQLite serializes writes, and a resolve classifies the result
@@ -124,6 +127,34 @@ public def openRecoverableStore (executable database : System.FilePath) : IO Rec
     resolve := resolveRecoverable executable database tablePrefix
     read := readFrom executable database "hydra_recoverable_requests"
   }
+
+private theorem pure_then {α β : Type} (x : α) (f : α → IO β) : (pure x >>= f) = f x := rfl
+
+/-- The ordinary transaction sent to the SQLite CLI for a guarded resolution. -/
+public def resolutionBatch (key : Key) (claimant : UInt64) (assignment : Authorized.Assignment)
+    (outcome : Outcome) : String :=
+  SQLiteHistory.resolutionBatch tablePrefix key claimant assignment outcome none "1"
+
+/-- Every resolution on this store executes the ordinary guarded transaction
+on the path obtained at open and passes its text to the shared decoder. -/
+public theorem resolution_query {exe db : System.FilePath} {store : RecoverableStore}
+    {s t : ST.Internal.Void IO.RealWorld} (opened : openRecoverableStore exe db s = .ok store t) :
+    ∃ path, Hydra.Sql.SQLite.initializeStore exe db (recoverableSchema "hydra_recoverable") s =
+      .ok path t ∧ ∀ (k : Key) (who : UInt64) (a : Authorized.Assignment) (d : Outcome),
+      store.resolve k who a d =
+        (Hydra.Sql.SQLite.query exe path (resolutionBatch k who a d) >>= Sql.parseAuthorizedResolveResult) := by
+  unfold openRecoverableStore at opened
+  change EST.bind _ _ s = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · rename_i path _ init
+    cases opened
+    refine ⟨path, init, ?_⟩
+    intro k who a d
+    change resolveRecoverable exe path tablePrefix k who a d = _
+    simp only [resolveRecoverable, resolveRecoverableUsing, resolveUsing, resolutionBatch]
+    rw [pure_then]
+  · contradiction
 
 /-- Observe an initialized recoverable history in a SQLite file. `none` selects
 the whole history. `some request` selects that request's generations. -/

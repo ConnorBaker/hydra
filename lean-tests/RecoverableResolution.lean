@@ -60,6 +60,37 @@ private def compete (one two : RecoverableStore) (observed : System.FilePath) : 
     | throw (IO.userError "winning assignment could not commit")
   IO.FS.writeFile observed (toString winner)
 
+-- Copy the closed rollback-journal database before either operation has
+-- run. Each branch keeps a legitimate local history with its own winner.
+private def earlyFork (exe db : String) : IO Unit := do
+  let original ← SQLite.openRecoverableStore exe (db ++ ".original")
+  original.reserve contested
+  IO.FS.writeBinFile (db ++ ".copy") (← IO.FS.readBinFile (db ++ ".original"))
+  let copy ← SQLite.openRecoverableStore exe (db ++ ".copy")
+  let choose := fun (store : RecoverableStore) (first second : UInt64) => do
+    let .recorded (.granted 0) ← store.grant contested first offer
+      | throw (IO.userError "first operation was refused")
+    let .recorded .rejected ← store.grant contested second offer
+      | throw (IO.userError "second operation won")
+    let some dispatch ← store.dispatch contested | throw (IO.userError "missing dispatch")
+    unless dispatch = ⟨first, 7, 0, "build"⟩ do throw (IO.userError "wrong winning operation")
+  choose original 3 4
+  choose copy 4 3
+  let resolve := fun (store : RecoverableStore) => store.resolve contested 7 0 .failed
+  let .committed ← resolve original | throw (IO.userError "original commit")
+  let .alreadyCommitted ← resolve original | throw (IO.userError "original replay")
+  let .committed ← resolve copy | throw (IO.userError "copy reused the original decision")
+  for branch in [original, copy] do
+    let .terminal .failed ← branch.read contested | throw (IO.userError "terminal mismatch")
+    let .alreadyCommitted ← resolve branch | throw (IO.userError "local replay")
+    let .stale ← branch.resolve contested 7 1 .failed | throw (IO.userError "changed assignment")
+  let .recorded (.granted 0) ← original.grant contested 3 offer
+    | throw (IO.userError "original lost first grant")
+  let .conflict ← copy.grant contested 3 { offer with descriptor := "other" }
+    | throw (IO.userError "copy forgot the rejected operation")
+  let .recorded .rejected ← copy.grant contested 3 offer
+    | throw (IO.userError "copy lost competing grant")
+
 private def checkCompetition (store : RecoverableStore) (observed : System.FilePath) : IO Unit := do
   let (winner, loser) ← match ← IO.FS.readFile observed with
     | "3" => pure (3, 4)
@@ -84,6 +115,9 @@ private def recover (store : RecoverableStore) (observed : System.FilePath) : IO
   let .pending ← store.read adjacent | throw (IO.userError "changed adjacent generation")
   let .stale ← store.resolve key 7 0 .succeeded | throw (IO.userError "replayed superseded grant")
   let .alreadyCommitted ← store.resolve key 7 1 .succeeded | throw (IO.userError "lost replay")
+  let .stale ← store.resolve key 8 1 .succeeded | throw (IO.userError "changed claimant")
+  let .stale ← store.resolve key 8 1 .cancelled | throw (IO.userError "changed claimant and decision")
+  let .stale ← store.resolve key 7 0 .cancelled | throw (IO.userError "changed assignment and decision")
   let .conflict ← store.resolve key 7 1 .cancelled | throw (IO.userError "changed outcome")
   let .committed ← store.resolve adjacent 7 1 .cancelled | throw (IO.userError "adjacent decision")
   let .terminal .succeeded ← store.read key | throw (IO.userError "decision overwritten")
@@ -128,6 +162,7 @@ def main (args : List String) : IO Unit := do
   match phase with
   | "seed" =>
     let localStore ← sqlite
+    earlyFork exe db
     prepare localStore
     checkSQLite exe db localStore
     compete localStore (← sqlite) (db ++ ".sqlite-winner")

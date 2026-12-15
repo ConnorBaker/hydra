@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionPostgres.Store
+public import HydraCompletionSql.Codec
 public import HydraCompletionLaws.RecoverableRows
 import all HydraCompletionPostgres.Store
 import all HydraSqlPostgres.Transaction
@@ -127,5 +128,70 @@ public theorem resolve_of_decoded_transaction (init : openRecoverableStore exe s
       after = GrantRecovery.project (state.resolve k who a d).2 := by
   rw [GrantRecovery.postgres_resolve_refines steps] at token write
   exact ⟨(resolve_returned_iff init k who a d s t _).mpr ⟨out, call, exit, silent, token⟩, write⟩
+
+open GrantRecovery
+
+/-- Ordinary reply text from the locked request and the joined grant.
+A null or missing assignment cannot authorize a terminal retry. -/
+@[expose] public def lockedReply (status : Observation) (winner : Option (UInt64 × Receipt))
+    (who : UInt64) (a : Authorized.Assignment) (d : Outcome) : String :=
+  if status = .unknown then "unknown"
+  else if winner ≠ some (who, .granted a) then "stale"
+  else if status = .terminal d then "already-committed"
+  else if status ≠ .pending then "conflict"
+  else "committed"
+
+private theorem locked_terminal (who caller : UInt64) (a stamp : Authorized.Assignment)
+    (d decision : Outcome) :
+    lockedReply (.terminal d) (some (who, .granted a)) caller stamp decision =
+      resolutionToken (retryResult who a d caller stamp decision) := by
+  by_cases worker : caller = who <;> by_cases grant : stamp = a <;> by_cases same : decision = d <;>
+    simp_all [lockedReply, retryResult, resolutionToken, eq_comm]
+
+/-- Given an earlier guarded write, the actual read-write client on a later
+served snapshot returns the terminal comparison and both decoded orders leave
+that snapshot unchanged. The provider must connect this invocation to the
+locked row and winner at that cut. The first reply need never have arrived. -/
+public theorem resolve_after_write (init : openRecoverableStore exe start = .ok store opened)
+    {before later : GrantRecovery.State UInt64 UInt64 String}
+    (steps : Relation.ReflTransGen GrantRecovery.State.Step .empty before)
+    {after : Projection UInt64 UInt64 String} {k : Key} {who : UInt64}
+    {a : Authorized.Assignment} {d : Outcome}
+    (write : (project before).GuardedWrite after k who a d)
+    (history : Relation.ReflTransGen GrantRecovery.State.Step (before.resolve k who a d).2 later)
+    (caller : UInt64) (stamp : Authorized.Assignment) (decision : Outcome)
+    (s t : Token) (out : IO.Process.Output)
+    (call : IO.Process.output (resolutionClient exe k caller stamp decision) none s = .ok out t)
+    (exit : out.exitCode = 0) (silent : out.stderr.trimAscii.isEmpty = true)
+    (read : out.stdout.trimAscii.toString =
+      lockedReply ((project later).status k) ((project later).winner k) caller stamp decision) :
+    let answer := retryResult who a d caller stamp decision
+    store.resolve k caller stamp decision s = .ok answer t ∧
+    (project later).postgresResolve k caller stamp decision = (answer, project later) ∧
+    (project later).sqliteResolve k caller stamp decision = (answer, project later) := by
+  obtain ⟨_, status, won, pg, sq⟩ := retry_after_write steps write history caller stamp decision
+  rw [status, won, locked_terminal] at read
+  exact ⟨(resolve_returned_iff init _ _ _ _ _ _ _).mpr ⟨out, call, exit, silent, read⟩, pg, sq⟩
+
+/-- The ordinary decoder shared by the two SQL clients. The transaction
+must report the comparison of the actual joined fields at this later cut. -/
+public theorem decode_after_write {before later : GrantRecovery.State UInt64 UInt64 String}
+    (steps : Relation.ReflTransGen GrantRecovery.State.Step .empty before)
+    {after : Projection UInt64 UInt64 String} {k : Key} {who : UInt64}
+    {a : Authorized.Assignment} {d : Outcome}
+    (write : (project before).GuardedWrite after k who a d)
+    (history : Relation.ReflTransGen GrantRecovery.State.Step (before.resolve k who a d).2 later)
+    (caller : UInt64) (stamp : Authorized.Assignment) (decision : Outcome)
+    (s t : Token) (execute : IO String)
+    (read : execute s = .ok
+      (lockedReply ((project later).status k) ((project later).winner k) caller stamp decision) t) :
+    (execute >>= Sql.parseAuthorizedResolveResult) s =
+      .ok (retryResult who a d caller stamp decision) t := by
+  obtain ⟨_, status, won, _⟩ := retry_after_write steps write history caller stamp decision
+  rw [status, won, locked_terminal] at read
+  rw [bind_eq]
+  unfold EST.bind
+  rw [read]
+  exact (parse_iff _ _ _ _).mpr ⟨rfl, rfl⟩
 
 end Hydra.Completion.Postgres

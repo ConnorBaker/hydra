@@ -218,24 +218,9 @@ private def referenceLiteral : Evidenced.Decision ByteArray → IO String
     return s!"X'{Sql.encodeBlob reference}'"
   | .failed | .cancelled => pure "NULL"
 
-/-- Resolve under a single writer lock in the adapter's fixed tables.
-Save the eligible operation before updating so a suppressed write cannot
-look like a rejected guard. The temporary CHECK rolls back the transaction
-if the write count or readback disagrees. Each batch uses a fresh connection.
-For an evidenced success the adapter may require an extra predicate on the
-request alias r and encoded reference, both before and after the write. -/
-public def resolveUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
-    (claimant : UInt64) (assignment : Authorized.Assignment)
-    (decision : Outcome ⊕ Evidenced.Decision ByteArray)
-    (successGuard : String → String := fun _ => "1") : IO Authorized.ResolveResult := do
-  let (status, reference, eligible) ← match decision with
-    | .inl outcome => pure (outcome, none, "1")
-    | .inr value => do
-      let literal ← referenceLiteral value
-      let guard := match value with
-        | .succeeded _ => successGuard literal
-        | .failed | .cancelled => "1"
-      pure (value.status, some literal, guard)
+private def resolutionBatch (tablePrefix : String) (key : Key) (claimant : UInt64)
+    (assignment : Authorized.Assignment) (status : Outcome) (reference : Option String)
+    (eligible : String) : String :=
   let outcome := Sql.outcomeName status
   let write := reference.elim "" fun ref => s!", success_reference = {ref}"
   let matchesDecision := s!"r.state = '{outcome}'" ++
@@ -243,7 +228,7 @@ public def resolveUsing (execute : String → IO String) (tablePrefix : String) 
   let winner := s!"FROM {tablePrefix}_requests AS r {winningGrantJoin tablePrefix}
       WHERE {keyCondition key "r."} AND g.claimant = '{claimant}' AND g.assignment = '{assignment}'
         AND ({eligible})"
-  let command := s!"
+  s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE hydra_resolution (
       operation TEXT NOT NULL, applied INTEGER NOT NULL DEFAULT 1 CHECK (applied = 1));
@@ -264,6 +249,26 @@ public def resolveUsing (execute : String → IO String) (tablePrefix : String) 
       WHERE {keyCondition key "r."}
     ), 'unknown') END;
     COMMIT;"
+
+/-- Resolve under a single writer lock in the adapter's fixed tables.
+Save the eligible operation before updating so a suppressed write cannot
+look like a rejected guard. The temporary CHECK rolls back the transaction
+if the write count or readback disagrees. Each batch uses a fresh connection.
+For an evidenced success the adapter may require an extra predicate on the
+request alias r and encoded reference, both before and after the write. -/
+public def resolveUsing (execute : String → IO String) (tablePrefix : String) (key : Key)
+    (claimant : UInt64) (assignment : Authorized.Assignment)
+    (decision : Outcome ⊕ Evidenced.Decision ByteArray)
+    (successGuard : String → String := fun _ => "1") : IO Authorized.ResolveResult := do
+  let (status, reference, eligible) ← match decision with
+    | .inl outcome => pure (outcome, none, "1")
+    | .inr value => do
+      let literal ← referenceLiteral value
+      let guard := match value with
+        | .succeeded _ => successGuard literal
+        | .failed | .cancelled => "1"
+      pure (value.status, some literal, guard)
+  let command := resolutionBatch tablePrefix key claimant assignment status reference eligible
   Sql.parseAuthorizedResolveResult (← execute command)
 
 public def resolveRecoverableUsing (execute : String → IO String)
