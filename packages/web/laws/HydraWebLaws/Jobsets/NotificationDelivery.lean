@@ -80,6 +80,103 @@ public theorem sweep_iff :
     have h : call pass.start = ⟨.ok results, t⟩ := pass.reconciled
     rw [h]
 
+private theorem inventory_error (sender : Ledger)
+    (recipient : Receiver (Event × Subscriber) Subscriber Payload Row)
+    {cause : IO.Error} :
+    ((do IO.ofExcept (← reconcile sender recipient [])) : IO Replies) s = .error cause t ↔
+      ∃ original, sender.pending s = .error original t ∧ cause = IO.userError (toString original) := by
+  have trace := Runtime.reconcile_trace sender recipient [] s
+  let call := reconcile sender recipient []
+  have lift : (liftM call : IO (Except IO.Error Replies)) s =
+      .ok (call s).val (call s).state := rfl
+  erw [Hydra.EST.bind_of_ok _ lift]
+  unfold call
+  cases read : sender.pending s with
+  | error e u =>
+    rw [read] at trace
+    rw [trace]
+    change EST.Out.error (IO.userError (toString e)) u = _ ↔ _
+    simp [eq_comm, and_comm]
+  | ok inventory u =>
+    rw [read] at trace
+    obtain ⟨results, v, returned, _⟩ := trace
+    rw [returned]
+    change EST.Out.ok results v = _ ↔ _
+    simp
+
+/-- A thrown error for the entire gateway sweep is confined to the
+sender open, inbox open or scoped inventory read. Only the inventory
+branch renders the original error through IO.ofExcept. -/
+public theorem sweep_error_iff {cause : IO.Error} :
+    route.sweep journal history s = .error cause t ↔
+      journal.resume journal.pin.identity s = .error cause t ∨
+      ∃ sender opened, journal.resume journal.pin.identity s = .ok sender opened ∧
+        (route.inbox.resume route.inbox.pin.identity opened = .error cause t ∨
+          ∃ inbox start original,
+            route.inbox.resume route.inbox.pin.identity opened = .ok inbox start ∧
+            (sender (outboxScope history route.subscriber)).pending start = .error original t ∧
+            cause = IO.userError (toString original)) := by
+  unfold sweep
+  erw [Hydra.EST.bind_error]
+  refine or_congr Iff.rfl (exists_congr fun sender => exists_congr fun opened => and_congr_right fun _ => ?_)
+  erw [Hydra.EST.bind_error]
+  have failed :
+      route.receiver history opened = .error cause t ↔
+        route.inbox.resume route.inbox.pin.identity opened = .error cause t := by
+    unfold receiver
+    erw [Hydra.EST.bind_error]
+    refine ⟨?_, Or.inl⟩
+    rintro (bad | ⟨_, _, _, bad⟩)
+    · exact bad
+    · cases bad
+  refine or_congr failed ?_
+  constructor
+  · rintro ⟨handler, start, connected, bad⟩
+    obtain ⟨inbox, resumed, rfl⟩ := Subscription.opened.mp connected
+    obtain ⟨original, read, rendered⟩ := (inventory_error _ _).mp bad
+    exact ⟨inbox, start, original, resumed, read, rendered⟩
+  · rintro ⟨inbox, start, original, resumed, read, rendered⟩
+    exact ⟨_, start, Subscription.opened.mpr ⟨inbox, resumed, rfl⟩,
+      (inventory_error _ _).mpr ⟨original, read, rendered⟩⟩
+
+/-- Even an empty pass requires both pinned opens and a positive empty
+read of this subscriber's outbox. An error on a row cannot erase its key.
+No read of the inbox's contents is needed. -/
+public theorem sweep_empty_iff :
+    route.sweep journal history s = .ok [] t ↔
+      ∃ sender opened inbox start,
+        journal.resume journal.pin.identity s = .ok sender opened ∧
+        route.inbox.resume route.inbox.pin.identity opened = .ok inbox start ∧
+        (sender (outboxScope history route.subscriber)).pending start = .ok [] t := by
+  rw [sweep_iff]
+  constructor
+  · rintro ⟨pass⟩
+    refine ⟨_, _, _, _, pass.resumed, pass.connected, ?_⟩
+    have trace := Runtime.reconcile_trace (pass.sender (outboxScope history route.subscriber))
+      (BuildDecisions.receiver history route.subscriber (pass.inbox inboxScope)) [] pass.start
+    cases read : (pass.sender (outboxScope history route.subscriber)).pending pass.start with
+    | error =>
+      rw [read] at trace
+      cases trace.symm.trans pass.reconciled
+    | ok rows u =>
+      rw [read] at trace
+      obtain ⟨_, _, eq, walk⟩ := trace
+      cases eq.symm.trans pass.reconciled
+      have empty : rows = [] := by
+        have ids := walk.ids
+        simpa [prioritize] using ids.symm
+      subst rows
+      cases walk
+      rfl
+  · rintro ⟨sender, opened, inbox, start, resumed, connected, read⟩
+    refine ⟨⟨sender, inbox, opened, start, resumed, connected, ?_⟩⟩
+    have trace := Runtime.reconcile_trace (sender (outboxScope history route.subscriber))
+      (BuildDecisions.receiver history route.subscriber (inbox inboxScope)) [] start
+    rw [read] at trace
+    obtain ⟨_, _, eq, walk⟩ := trace
+    cases walk
+    exact eq
+
 private theorem committed {before : History} {row : Row} {reply : WriteResult}
     (accepted : reply = .recorded ∨ reply = .replayed)
     (decision : (before.acknowledge row row).1 = reply) :
