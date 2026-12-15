@@ -107,4 +107,79 @@ public theorem cpu_zero_iff {c : Config} {samples : Array Sample} {budget : Budg
   obtain ⟨start, delta, first, last, bound⟩ := measurement
   simpa [first, last, Nat.mul_eq_zero] using bound 0
 
+private theorem cpu_pair_iff (s : Sample) (v : Nat) :
+    (∃ p, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v) ↔
+      s.first.incarnation = s.last.incarnation ∧ s.first.clockUsec < s.last.clockUsec ∧
+      ∃ start delta, s.first.cpuUsec = some start ∧ s.last.cpuUsec = some (start + delta) ∧
+        ∀ rate, v ≤ rate ↔ delta * 1000 ≤ rate * (s.last.clockUsec - s.first.clockUsec) := by
+  constructor
+  · rintro ⟨p, step, value⟩
+    obtain ⟨same, later, _⟩ := PhaseAccounting.checked step
+    exact ⟨same, later, measured (s := s) step value⟩
+  · rintro ⟨same, later, start, delta, initial, final, least⟩
+    have existsPoint : ∃ p, PhaseSampler.interval s.first s.last = some p := by
+      simp [PhaseSampler.interval, same, later, guard]
+    obtain ⟨p, step⟩ := existsPoint
+    obtain ⟨_, _, elapsed, counter⟩ := PhaseAccounting.checked step
+    have used := (counter delta).mpr ⟨start, initial, final⟩
+    have duration : 0 < p.runningUsec := by omega
+    have bounds (rate : Nat) :
+        (∃ n, pointValue p .cpuMilli = some n ∧ n ≤ rate) ↔ v ≤ rate := by
+      rw [RecordingForecast.pointValue_le_iff, least, ← elapsed, Nat.add_sub_cancel_left]
+      simp [RecordingForecast.Bounds, duration, used]
+    obtain ⟨n, value, upper⟩ := (bounds v).mpr le_rfl
+    have lower := (bounds n).mp ⟨n, value, le_rfl⟩
+    exact ⟨p, step, by rwa [Nat.le_antisymm lower upper]⟩
+
+/-- For a single binding and sample on the requested worker, characterize
+the CPU prediction directly from the inputs. A zero budget for age or
+persistence cannot supply a positive-width prediction. -/
+public theorem cpu_cell_iff {c : Config} {samples : Array Sample} {budget : Budget}
+    {b : Binding} {s : Sample} {i v : Nat} (cpu : budget.metric = .cpuMilli)
+    (bound : c.plan.bindings.filter (·.expected.worker == budget.worker) = #[b])
+    (read : samples.filter (·.meter.worker == budget.worker) = #[s]) :
+    (held c samples budget)[i]? = some (some v) ↔
+      i < c.slots ∧ s.meter = b.expected ∧
+      s.first.incarnation = b.expected.incarnation ∧
+      s.last.incarnation = b.expected.incarnation ∧
+      (∀ field ∈ [b.expected.worker, b.expected.scope.provider, b.expected.scope.identity,
+        b.expected.incarnation, b.expected.clockId], field.trimAscii.isEmpty = false) ∧
+      (∀ other ∈ c.plan.bindings, other.expected.worker ≠ budget.worker →
+        b.expected.clockId = other.expected.clockId →
+        b.expected.scope.provider = other.expected.scope.provider →
+        b.expected.scope.identity ≠ other.expected.scope.identity ∧
+          b.expected.incarnation ≠ other.expected.incarnation) ∧
+      b.expected.scope.domain = budget.measurement.domain ∧
+      s.first.clockUsec < s.last.clockUsec ∧
+      c.plan.cutMs ≤ c.plan.originMs ∧ 0 < c.slotUsec ∧
+      s.last.clockUsec ≤ b.cutUsec ∧ b.cutUsec ≤ s.first.clockUsec + b.maxAgeUsec ∧
+      b.cutUsec + (c.plan.originMs - c.plan.cutMs) * 1000 + (i + 1) * c.slotUsec ≤
+        s.last.clockUsec + b.persistUsec ∧
+      ∃ start delta, s.first.cpuUsec = some start ∧ s.last.cpuUsec = some (start + delta) ∧
+        ∀ rate, v ≤ rate ↔ delta * 1000 ≤ rate * (s.last.clockUsec - s.first.clockUsec) := by
+  rw [cell_eq_some_iff]
+  have parse {o : Observation} : observe c.plan samples budget = some o ↔
+      s.meter = b.expected ∧ s.first.incarnation = b.expected.incarnation ∧
+      (∀ field ∈ [b.expected.worker, b.expected.scope.provider, b.expected.scope.identity,
+        b.expected.incarnation, b.expected.clockId], field.trimAscii.isEmpty = false) ∧
+      (∀ other ∈ c.plan.bindings, other.expected.worker ≠ budget.worker →
+        b.expected.clockId = other.expected.clockId →
+        b.expected.scope.provider = other.expected.scope.provider →
+        b.expected.scope.identity ≠ other.expected.scope.identity ∧
+          b.expected.incarnation ≠ other.expected.incarnation) ∧
+      b.expected.scope.domain = budget.measurement.domain ∧
+      ∃ p v, PhaseSampler.interval s.first s.last = some p ∧ pointValue p .cpuMilli = some v ∧
+        (⟨b, s.first.clockUsec, s.last.clockUsec, v⟩ : Observation) = o := by
+    delta observe
+    rw [bound, read]
+    refine Option.bind_eq_some_iff.trans ?_
+    have members (p : Binding → Prop) : (∀ x ∈ c.plan.bindings, p x) ↔
+        ∀ i (h : i < c.plan.bindings.size), p c.plan.bindings[i] := by
+      exact ⟨fun all i h => all _ (Array.getElem_mem h), fun all x hx => by
+        obtain ⟨i, h, rfl⟩ := Array.mem_iff_getElem.mp hx
+        exact all i h⟩
+    simp [cpu, aliases, guard, Option.bind_eq_some_iff, Array.getLit, members, and_assoc]
+  simp [parse, cpu_pair_iff]
+  intro _
+  grind only
 end Hydra.Scheduler.HeldLoad

@@ -86,6 +86,19 @@ def main : IO Unit := do
     "competing load should move only the placement with original hard charges"
   expect (missing.resources.isEmpty && missing.offers.isEmpty && !missing.issues.isEmpty &&
     choose missing == hard.plan) "missing B load was treated as spare capacity"
+  -- Replacing B's measured zero by a gap or reset removes the CPU
+  -- comparison. A changed incarnation invalidates the gauge as well.
+  let bytes := { memory .charged with worker := "B" }
+  let gauges := { config with budgets := #[bytes] }
+  for last in [{ idle.last with cpuUsec := none }, { idle.last with cpuUsec := some 6 },
+      { idle.last with incarnation := "replacement" }] do
+    let xs := #[busy, { idle with last }]
+    let refused ← replay xs
+    expect (refused.resources.isEmpty && choose refused == hard.plan)
+      "lost or replaced B counter was treated as measured zero"
+    let memoryValue := if last.incarnation == idle.meter.incarnation then some 5 else none
+    expect (held gauges xs == #[#[memoryValue, none]])
+      "gauge failed to distinguish counter loss from meter replacement"
   let short ← replay samples (update fun d => { d with persistUsec := 2099 })
   expect (short.resources.isEmpty && choose short == hard.plan)
     "one microsecond of unsupported load changed placement"

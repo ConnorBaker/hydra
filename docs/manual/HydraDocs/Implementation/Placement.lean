@@ -939,7 +939,23 @@ Each known slot uses two readings with the same incarnation identifier and incre
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates") (tags := "open-obligation")
+:::theorem "held-cpu-inputs" (parent := "forecast-implementation") (uses := "held-load-projection, common-forecast-support") (lean := "Hydra.Scheduler.HeldLoad.cpu_cell_iff")
+Given exactly one binding and one sample for a worker, a CPU slot has a value before common filtering iff the following checks pass.
+
+* The actual meter matches the expected meter. The worker, provider, scope identity, incarnation and clock names are nonblank. Both readings name that incarnation and the budget matches the population domain. On the same provider and clock, another worker’s binding must differ in both scope identity and incarnation.
+* Elapsed time increases and both CPU counters are present and nondecreasing. The value is the least whole number of milli-threads covering the measured average.
+* The slot is in range with positive width. The cut follows or equals the final reading, precedes or equals the origin and satisfies the age bound. The slot ends within the prediction horizon, including the delay to origin.
+
+The report deadline is a separate check at use. Even a fully supported slot gives no physical guarantee about future load.
+:::
+
+:::proof "held-cpu-inputs"
+Unfold observation on the two singleton matches. Recover the CPU increase from the interval and use the least integer bound in both directions. Then apply the slot window check.
+
+In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
+:::
+
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when all required alternatives pass the {bpref "recording-planner-rates"}[replay diagnostic] and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
