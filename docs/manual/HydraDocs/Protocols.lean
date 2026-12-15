@@ -563,8 +563,8 @@ Position 1, the marker and a replay of position 1 establish presence for that jo
 *Open obligation.* Bind reports, terminal observations and recovered state to one producer invocation and its evidence. Preserve permissible discovery and dispatch through reordering, cuts and retries. Each dispatch must cite membership and satisfy policy when decided. Contending controllers must consume or transfer shared capacity and assignment authority at that decision.
 :::
 
-:::proof "discovery-session-refinement" (uses := "report-delivery-refinement")
-*Proof plan.* Interpret transport events as deliveries under stable invocation and position identities. Validate the marker and coverage, preserve receiver state across recovery and apply receiver refinement. Connect offers to admission. Progress also needs delivery, eligible workers and fair scheduling.
+:::proof "discovery-session-refinement" (uses := "report-delivery-refinement, report-inbox-exact-retention")
+*Proof plan.* Interpret transport events as deliveries under stable invocation and position identities. For replay from the beginning, {bpref "report-inbox-exact-retention"}[exact retention] reduces final discovery agreement to compatible events with the same membership. Validate the marker and coverage, recover the actual checkpoint for suffix replay and apply receiver refinement. Connect offers to admission. Progress also needs delivery, eligible workers and fair scheduling.
 :::
 
 {ref "admission-interface"}[Admission] may precede staging. Execution needs each input when consumed, through prior staging, realization on demand or remote reads. A closure requirement needs evidence in the worker’s reading context. Policy may accept a cached result.

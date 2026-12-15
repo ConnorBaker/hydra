@@ -341,6 +341,14 @@ For receiver checkpoint `c`, `c.trace (xs ++ ys) = c.trace xs ++ (c.run xs).trac
 At a fixed invocation and terminal marker or open range, fresh admissible reports at distinct positions commute on discovery if equal names imply equal answers. Actions may differ. Conflicting answers at one name expose whichever arrived first.
 :::
 
+:::theorem "report-inbox-exact-retention" (parent := "evaluation-journal-semantics") (uses := "compatible-report-reordering, report-action-trace-composition") (lean := "Hydra.Evaluator.ReportDelivery.State.Retains, Hydra.Evaluator.ReportDelivery.State.Witnesses, Hydra.Evaluator.ReportDelivery.State.retains_iff_mem, Hydra.Evaluator.ReportDelivery.State.exact_retention_iff, Hydra.Evaluator.ReportDelivery.State.project_eq_of_same_events, Hydra.Evaluator.ReportDelivery.State.ready_iff_all_positions, Hydra.Evaluator.ReportDelivery.State.positions_matter")
+Fix a finite inventory of deliveries for one invocation. Start empty and allow arbitrary omissions, repeats and order. The inbox retains exactly the distinct events delivered in every such history iff one inbox can hold all the inventory’s rows and markers and every row lies below each supplied marker’s count. Repeated positions must agree on name and answer, repeated names on answer, and markers on all fields including coverage.
+
+Under these conditions equal event membership gives equal final discovery at the same source. Offers can occur in different orders. A marker is ready exactly when it and a report at every position below its count have arrived.
+
+The same name and answer at position zero alone or at position one alone give equal open discovery. Append position one and a marker of count two to both histories. Only the first can seal. A checkpoint must distinguish the positions.
+:::
+
 :::theorem "evaluation-promotion-observations" (parent := "evaluation-journal-semantics") (uses := "attempt-scoped-report-replay, evaluation-replay-ablations") (lean := "Hydra.Evaluation.Journal.Failover.acknowledged_report_survives, Hydra.Evaluation.Journal.Failover.acknowledged_marker_survives, Hydra.Evaluation.Journal.Failover.acknowledged_seal_survives")
 Fix invocation, input and checkpoint. Let the serving history extend the promoted history, itself extending the protected acknowledged prefix. Reports survive at their positions with the same named jobs or diagnostics. Exact replay changes nothing and emits no action. The first retained marker survives. With its full report range acknowledged, the entire sealed inbox survives.
 
