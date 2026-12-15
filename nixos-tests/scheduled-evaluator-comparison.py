@@ -8,7 +8,9 @@ state = tools["state"]
 journal = f"{state}/reports.sqlite"
 ledger = f"{state}/ledger.sqlite"
 registry = f"{state}/registry.sqlite"
-args = ["--impure", "--workers", "1", "--max-memory-size", "1024", "--eval-store", "daemon"]
+capacity = tools["capacity"]
+args = ["--impure", "--workers", "1", "--max-memory-size", "1280" if capacity else "1024",
+        "--eval-store", "daemon"]
 overlap = tools["overlap"] == "yes"
 variants = {(f"variant-{i}",) for i in range(int(tools["variants"]))}
 live = bool(variants)
@@ -19,12 +21,15 @@ selected = ("one", "two") if overlap else ("one",)
 selections = [{"name": list(names[label]), "output": "dev"} for label in selected]
 revisions = ("one", "two")
 origin = "http://127.0.0.1:3000"
-# Direct success alone does not establish quiescence. Reserve both eval
-# slots for the life of this test and give the worker independent capacity.
-pool = {"pool": "paired", "resourceLimits": [{"name": "eval", "maximum": 2}, {"name": "build", "maximum": 1}]}
+# Only the physical comparison trusts direct evaluator success to release
+# its slot. The other fixtures keep each successful evaluation charged.
+limits = [{"name": "eval", "maximum": 1 if capacity else 2}]
+if capacity != "shared":
+    limits.append({"name": "build", "maximum": 1})
+pool = {"pool": "paired", "resourceLimits": limits}
 evaluation = {"worker": "producer", "operation": "17", "claimant": "7", "demand": [{"name": "eval", "units": 1}]}
 placement = {"id": "one", "worker": "native", "claimant": "19", "operation": "29", "profile": "builder",
-             "targetStore": "local", "demand": [{"name": "build", "units": 1}]}
+             "targetStore": "local", "demand": [{"name": "eval" if capacity == "shared" else "build", "units": 1}]}
 
 
 def query(database, sql):
@@ -78,7 +83,7 @@ def prepare(machine, provider):
         "sqlite": tools["sqlite"], "ledger": ledger, "registrations": registry,
         **({"interval": interval} if live else {}),
         "evaluationScopes": [f'["demo","{rev}"]' for rev in revisions],
-        "evaluators": [route | {"claimant": evaluation["claimant"]}],
+        "evaluators": [route | {"claimant": evaluation["claimant"], "trustDirectSuccess": bool(capacity)}],
         "materialization": {"reportPage": int(tools["reportPage"]), "selections": [selection | {
             "authority": route["authority"], "profile": rev, "originStore": "local",
             "storeDir": "/nix/store", "placements": [placement],
@@ -126,7 +131,7 @@ def observe(machine, invocation):
     script = r"""
 import hashlib, json, sqlite3, sys, time
 from pathlib import Path
-database, invocation, path, registry, execution = sys.argv[1:]
+database, invocation, path, registry, execution, ledger = sys.argv[1:]
 live = registry != "-"
 times = Path(database).with_name("times")
 if live:
@@ -154,6 +159,12 @@ while "seal" not in sample or (live and "joined" not in sample):
             sample["intent"] = [previous, tick()]
             sample["request"] = str(2**63 + request)
             sample["intentOrdinal"] = int(ordinal)
+            if ledger != "-":
+                with sqlite3.connect(f"file:{ledger}?mode=ro", uri=True) as queue:
+                    sample["holdsAfterIntent"] = queue.execute(
+                        "SELECT operation, slot_held FROM hydra_resource_reserved_grants "
+                        "WHERE request_id IN (?,?) ORDER BY operation",
+                        (invocation, sample["request"])).fetchall()
         if "intent" in sample and "joined" not in sample:
             if (Path(execution) / (sample["request"] + "-0-0.quiescence")).is_file():
                 sample["joined"] = [previous, tick()]
@@ -177,6 +188,9 @@ while "seal" not in sample or (live and "joined" not in sample):
         if outcome is not None:
             assert json.loads(outcome) == "completed"
             sample.setdefault("seal", [previous, tick()])
+    if "holdsAfterIntent" in sample:
+        assert rows
+        sample.setdefault("openAfterHoldRead", rows[0][0] is None)
     if live and "dispatch" in sample:
         assert rows and "selected" in sample
         sample.setdefault("openAfterDispatch", rows[0][0] is None)
@@ -192,7 +206,7 @@ Path(path + ".tmp").rename(path)
     path = f"{state}/sample-{invocation}"
     machine.succeed(shlex.join(["systemd-run", "--property=RuntimeMaxSec=180", tools["python"],
                                 "-c", script, journal, str(invocation), path, registry if live else "-",
-                                f"{builder['state']}/execution"]))
+                                f"{builder['state']}/execution", ledger if capacity else "-"]))
     machine.wait_until_succeeds(f"test -e {path}.ready", timeout=timeout)
 
 
@@ -238,6 +252,24 @@ def timing(machine, provider, revision, index, invocation, ordinal, raw, intent)
         result.update(reports=len(variants) + 2, schedulerIntervalMs=interval, intent=window("intent"),
                       joined=window("joined"), openAfterDispatch=sample["openAfterDispatch"],
                       openAfterJoin=sample["openAfterJoin"])
+    if capacity:
+        # The wrapper precedes Nix. The sandboxed builder reads the same boot
+        # clock in its first command. Read only the selected derivation's log.
+        command = shlex.join([str(builder["nixStore"]), "--store", "local", "--read-log", drv])
+        log = machine.succeed(f"set -o pipefail; {command} | head -c 513", timeout=timeout)
+        assert len(log) <= 512
+        marker, output, timestamp = log.split()
+        assert marker == "hydra-start" and output == result["dev"], log
+        first = ms(timestamp) - submitted
+        assert stamps["build"] <= first <= result["joined"]["observedMs"]
+        bounds = [max(0, stamps["build"] - 10), first + 10]
+        low, high = result["completedSeal"]["windowMs"]
+        order = "before-seal" if bounds[1] < low else "after-seal" if high < bounds[0] else "unknown"
+        if capacity == "shared":
+            assert order != "before-seal" and not sample["openAfterDispatch"]
+        result.update(capacity=capacity, holdsAfterIntent=sample["holdsAfterIntent"],
+                      openAfterHoldRead=sample["openAfterHoldRead"],
+                      firstBuilderCommandMs=first, launchWindowMs=bounds, builderOrder=order)
     return result
 
 
@@ -399,7 +431,7 @@ def submit(machine, provider, revision, invocation, earlier_builds, previous=Non
         machine.succeed(scheduler("reconcile"), timeout=timeout)
     grant = read(machine, ledger, "SELECT CAST(descriptor AS TEXT) FROM hydra_resource_reserved_grants "
                  f"WHERE request_id='{invocation}' AND operation='17' AND generation='0' "
-                 "AND assignment='0' AND claimant='7' AND slot_held=1")
+                 "AND assignment='0' AND claimant='7'" + ("" if capacity else " AND slot_held=1"))
     envelope = json.loads(grant)
     assert envelope["demand"] == evaluation["demand"]
     assert json.loads(envelope["work"]) == {
@@ -549,7 +581,11 @@ def run_revision(machine, provider, revision, index, previous, overlap):
     assert read(machine, ledger, launches_sql).splitlines() == ["retired-claimed"] * builds
     grants = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation, request_id"
     rejected = [] if staging is None else ["17|0"]
-    assert read(machine, ledger, grants).splitlines() == rejected + ["17|1"] * index + ["29|0"] * builds
+    if capacity:
+        machine.wait_until_succeeds(query(ledger, "SELECT count(*) FROM hydra_resource_reserved_grants "
+                                         "WHERE slot_held=1") + " | grep -Fx 0", timeout=timeout)
+    expected = rejected + ["17|0" if capacity else "17|1"] * index + ["29|0"] * builds
+    assert read(machine, ledger, grants).splitlines() == expected
     if not overlap:
         measurements.append(timing(machine, provider, revision, index, invocation, ordinal, reports[ordinal], intent))
     return facts
@@ -587,4 +623,6 @@ assert len(measurements) == (0 if overlap else 4)
 assert len({sample["boot"] for sample in measurements}) == (0 if overlap else 2)
 for sample in measurements:
     label = "scheduled-evaluator-live" if live else "scheduled-evaluator-timing"
+    if capacity:
+        label = "scheduled-evaluator-physical"
     print(label + " " + json.dumps(sample, sort_keys=True), flush=True)

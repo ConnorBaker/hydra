@@ -11,9 +11,19 @@
   nix-eval-jobs,
   overlap ? false,
   live ? false,
+  physical ? null,
 }:
 
 assert !(overlap && live);
+assert
+  physical == null
+  || (
+    live
+    && builtins.elem physical [
+      "independent"
+      "shared"
+    ]
+  );
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -29,7 +39,7 @@ let
   # to race the rest of the stream, regardless of enumeration order.
   page = 32;
   extra = if live then 4 * page else 0;
-  snapshots =
+  liveInputs =
     if live then
       builtins.mapAttrs (
         rev: input:
@@ -45,6 +55,33 @@ let
       ) base
     else
       base;
+  snapshots =
+    if physical == null then
+      liveInputs
+    else
+      builtins.mapAttrs (
+        rev: input:
+        pkgs.writeText "scheduled-physical-${rev}.nix" ''
+          let
+            jobs = import ${input};
+            # Across 128 unselected jobs, force eight million hash iterations.
+            rounds = builtins.genList (i: i) 625;
+            batch = seed: _: builtins.foldl' (s: _: builtins.hashString "sha256" s) seed rounds;
+            digest = name: builtins.foldl' batch name (builtins.genList (i: i) 100);
+            selected = jobs."early.job".drvAttrs;
+          in builtins.mapAttrs (name: job:
+            if name == "early.job" then derivation (selected // {
+              args = [ "-e" "-c" (
+                "read -r now rest < /proc/uptime; echo hydra-start $dev $now >&2; "
+                + builtins.elemAt selected.args 2
+              ) ];
+            })
+            else if builtins.match "variant-[0-9]+" name != null then
+              derivation (job.drvAttrs // { work = digest name; })
+            else job
+          ) jobs
+        ''
+      ) liveInputs;
   # Linux reports boot time to centiseconds. Keep these hooks in the
   # guest, immediately adjacent to the commands they observe.
   stamp =
@@ -75,6 +112,7 @@ let
   tools = {
     inherit state system;
     overlap = if overlap then "yes" else "no";
+    capacity = if physical == null then "" else physical;
     variants = toString extra;
     reportPage = toString page;
     iets = toString (logProducer "iets" (lib.getExe iets));
@@ -130,7 +168,9 @@ in
   name =
     "hydra-scheduled-evaluator-comparison"
     + lib.optionalString overlap "-overlap"
-    + lib.optionalString live "-live";
+    + lib.optionalString (live && physical == null) "-live"
+    + lib.optionalString (physical != null) "-physical"
+    + lib.optionalString (physical == "shared") "-shared";
   nodes = {
     primary = node;
     alternate = node;

@@ -108,6 +108,7 @@ let
     {
       overlap ? false,
       live ? false,
+      physical ? null,
     }:
     let
       system = "x86_64-linux";
@@ -118,6 +119,7 @@ let
         nixpkgs
         overlap
         live
+        physical
         ;
       leanPrograms = leanProgramsFor system;
       web = webFor system;
@@ -283,6 +285,14 @@ in
     overlap = true;
   };
   scheduled-evaluator-comparison-live.x86_64-linux = scheduledEvaluatorComparison { live = true; };
+  scheduled-evaluator-comparison-physical.x86_64-linux = scheduledEvaluatorComparison {
+    live = true;
+    physical = "independent";
+  };
+  scheduled-evaluator-comparison-physical-shared.x86_64-linux = scheduledEvaluatorComparison {
+    live = true;
+    physical = "shared";
+  };
 
   scheduler-measurement.x86_64-linux = import ./scheduler-measurement.nix {
     inherit nixpkgs;
