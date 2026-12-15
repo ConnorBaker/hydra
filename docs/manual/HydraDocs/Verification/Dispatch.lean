@@ -475,6 +475,8 @@ In `lean-laws`, `DurableQueue.lean` runs `hydra-scheduler reconcile queue.json -
 
 {bpref "bounded-registration-pages"}[Registration paging] rotates independent processes through two evaluation scopes and the realization registry. Recover pending proposals outside the page and observe later registrations. SQLite wrapper rejects unbounded reads. Under continuous appends a newer operation previously won returning capacity. Fixing the upper bound per pass revisits older deferred work given append-only histories, successful cursor advances and writers respecting the bound. When only one of two offers fits the remote byte budget, send the numeric prefix first. A later process resumes at the unsent offer.
 
+Three instrumented SQLite passes control registration modification time. A change during empty scan lets the {bpref "registration-wake"}[hint] skip one delay. Timed scan still finds work without hints. Unrelated changes authorize nothing.
+
 ### Return capacity around a page visit
 %%%
 tag := "scheduler-capacity-on-visit"
@@ -488,8 +490,6 @@ The cursor crosses the oldest realization on turns one, three and seven of that 
 * Release just after the turn. The slot ends free and the oldest realization still has no preparation, reservation or dispatch.
 
 These finite histories illustrate the {bpref "missed-page-budget"}[need for capacity on a visit]. The fixture resolves and releases grants directly under one local authority. Worker start and progress through concurrent writer loss require separate evidence.
-
-Three instrumented SQLite passes control registration modification time. A change during empty scan lets the {bpref "registration-wake"}[hint] skip one delay. Timed scan still finds work without hints. Unrelated changes authorize nothing.
 
 ## Upload and validate a placement snapshot
 
