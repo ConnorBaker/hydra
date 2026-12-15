@@ -76,9 +76,8 @@ private theorem joint_iff (p : Use → Promise Time Route Artifact)
     (active : Set Use) (edges : Artifact → Artifact → Prop) (available : Set Artifact) :
     usable edges available ((selections p).image active) ↔
       ∀ i ∈ active, usable edges available (p i).roots := by
-  simp only [usable_iff, Set.subset_def, mem_referenceClosure, SetRel.mem_image, selections,
-    Set.mem_ofPred_eq]
-  grind
+  simp only [usable_iff_subset_usableRoots, SetRel.image_subset_iff]
+  rfl
 
 /-- All promises survive exactly when each use has a permitted route
 at each owed observation and every route can jointly serve the assigned

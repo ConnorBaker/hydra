@@ -100,11 +100,9 @@ private theorem Message.preserves_proposal {before after : Phase Input}
 /-- A call and any retries within a session retain the exact original inputs. -/
 public theorem trace_preserves_proposal {before after : Phase Input} {events : List (Event Input)}
     (trace : (planner Observed).MTr before events after) : after.proposal = before.proposal := by
-  induction trace with
-  | refl => rfl
-  | stepL first _ ih =>
-    obtain ⟨message, _⟩ := first
-    exact ih.trans message.preserves_proposal
+  refine LTS.mtrInv_of_trInv (p := fun s => s.proposal = before.proposal) ?_ _ _ _ trace rfl
+  rintro _ _ _ ⟨message, _⟩ old
+  exact message.preserves_proposal.trans old
 
 /-- Every request, cut, and reply in a finite trace has the original proposal. -/
 public theorem trace_events_keep_proposal {before after : Phase Input} {events : List (Event Input)}

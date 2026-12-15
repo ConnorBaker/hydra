@@ -274,4 +274,8 @@ A build and an import may give the {bpref "accepted-realization-substitution"}[s
 
 ## Progress
 
+:::theorem "finite-prefixes-without-stream" (parent := "service") (uses := "service-prefixes") (lean := "Hydra.Service.finite_prefixes_without_stream")
+A policy allowing only finite repetitions of one event can explain each finite cut of an infinite repetition. The infinite stream itself is outside that policy.
+:::
+
 Even {bpref "trace-equivalence-allows-deadlock"}[equal finite traces] can conceal permanent blocking. A service promise must specify the failures, authority recovery, capacity opportunities and retry fairness it assumes. Under those conditions every maximal execution must meet the promised response or fulfillment condition. {bpref "scheduler-progress"}[Scheduler progress] and {bpref "backend-substitution"}[deployed substitution] require separate proofs.

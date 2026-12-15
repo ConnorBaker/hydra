@@ -129,12 +129,11 @@ public theorem bind_ofSupports [DecidableEq Fact] (supports : FiniteSupports Fac
   constructor
   · rintro ⟨value, ⟨first, hfirst, firstAccepted⟩, second, hsecond, secondAccepted⟩
     refine ⟨first ∪ second, ⟨value, first, second, hfirst, hsecond, rfl⟩, ?_⟩
-    exact fun _ h => (Finset.mem_union.mp h).elim (fun hf => firstAccepted hf)
-      (fun hf => secondAccepted hf)
+    rw [Finset.coe_union]
+    exact Set.union_subset firstAccepted secondAccepted
   · rintro ⟨_, ⟨value, first, second, hfirst, hsecond, rfl⟩, accepted⟩
-    refine ⟨value, ⟨first, hfirst, ?_⟩, second, hsecond, ?_⟩
-    · exact fun _ h => accepted (Finset.mem_union.mpr (Or.inl h))
-    · exact fun _ h => accepted (Finset.mem_union.mpr (Or.inr h))
+    rw [Finset.coe_union, Set.union_subset_iff] at accepted
+    exact ⟨value, ⟨first, hfirst, accepted.1⟩, second, hsecond, accepted.2⟩
 
 end Demand
 end Hydra
