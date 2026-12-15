@@ -145,7 +145,7 @@ Opt-in `kubernetes-concurrent-gateways` uses one jobset, one PostgreSQL writer a
 
 ## Lose both the replying frontend and the writer
 
-`kubernetes-concurrent-gateways-writer-loss` requires renewing kubelet Leases and Ready frontend nodes before rollout. Same-disk restart assumes archived images remain available. A previous single-controller configuration on `kube2` returned HTTP 503 after warm frontend removal despite surviving proxies and ready replacement endpoints.
+`kubernetes-concurrent-gateways-writer-loss` requires renewing kubelet Leases and Ready frontend nodes before rollout. Same-disk restart assumes archived images remain available. A previous single-controller configuration on `kube2` returned HTTP 503 after warm frontend removal despite surviving proxies and ready replacement endpoints. The combined writer, frontend and managed-worker daemon failure sequence passed in the four-guest K3s VM at `e25e3cd1`.
 
 * *Promotion.* Elect the controller on the writer host and add a peer on `kube4`. Remove answering frontend. Require fresh controller Lease renewal before writer power loss. Keep the original reply unread through promotion. Before replay read committed rows directly from the new primary and verify the original hold and single invocation.
 * *Leadership.* Original peer takes over the same Lease UID with increased transition count. Require later renewal after cold replay and again after final settlement and replay. Only these two nodes host controllers. Automatic replacement and proxy endpoint propagation mechanisms remain unchecked.

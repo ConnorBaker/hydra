@@ -167,7 +167,9 @@ Simulated replacement assumes truthful identity and starts no builder. Authentic
   * Fresh direct worker refuses Bind despite existing output. Sweep fails with claim and charge intact.
 :::
 
-The test sets the gate and trusts synchronous return. Network loss and Kubernetes replacement require other checks.
+A separate local trial in the same fixture copies a derivation to two replicas, then collects the original and both replicas. A direct temporary root on the complete replica preserves its derivation and prerequisites. The unprotected replica fails at the cold worker. The protected replica supplies the three missing paths, totaling 1,426,504 logical NAR bytes. After that replica drops the root and collects again, the worker still verifies the realization. This measures logical input size and uses fixture-owned roots.
+
+The named consumer test sets the gate and trusts synchronous return. Network loss and Kubernetes replacement require other checks.
 
 Linux `NamedRealization.py` uses direct workers with reservation gRPC routes only, loopback and shared files. Host isolation and authentication remain deployment obligations.
 
@@ -225,6 +227,8 @@ In `NamedFailure.lean` two ledgers record identical grants and claims. The secon
 ## Compare delivery routes for the same order
 
 Run `nix build --no-link .#checks.x86_64-linux.delivery-routes`. `DeliveryRoutes.py` supplies one worker receipt and one signed cache advertisement. It serves the original NARs over loopback HTTP. For the file cache, `hydra-nar-transfer` packs the same two trees and restores each NAR against the worker’s digest and size. A wrong digest leaves no output. Stock Nix checks both signed cache routes. A separate trial copies directly from the protected worker store into the receiver with `nix copy`. All three use stock Nix for import and registration with plugins disabled and no SSH store.
+
+A `hydra-nar-transfer` fixture packs two related NARs into 1,049,124 bytes of unique compressed frames, compared with 2,097,889 bytes packed separately. A corrupted shared frame prevents both restores. Repairing the frame uses 58,527 bytes and restores both against the stock Nix dumps. These counts measure frame files.
 
 `DeliveryRoutes.lean` supplies fixture registration and grant readers to the issuer and reads the actual worker registry on each matching replay. Changing one segment `a.b` to two segments `a`, `b` produces the same order. The protected issuance rejects the substitution. It also rejects a changed assignment for the same offer. Detaching the worker root blocks reissue while both paths remain valid. The successful run compares the companion record, exported order and receiving order. The {bpref "issued-delivery-reads"}[proof for both endpoints] separately treats the SQLite worker reader.
 
