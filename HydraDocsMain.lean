@@ -60,8 +60,10 @@ private def publishFind : Informal.PreviewManifest.BlueprintExtraStep := fun pre
   if let .multi := prepared.mode then
     liftM <| compactFind (prepared.config.destination / "html-multi")
 
--- Elaboration of the Blueprint render model visits every chapter and declaration.
-set_option maxHeartbeats 500000 in
+-- Capture the imported registry once with a budget scoped to that declaration.
+set_option maxHeartbeats 1000000 in
+private def renderModel : Informal.RenderModel := blueprint_render_model%
+
 def main (args : List String) : IO UInt32 := do
   let assets ← graphAssets
   let buildMetadata? ← HydraDocs.Publishing.Metadata.packaged?
@@ -75,4 +77,5 @@ def main (args : List String) : IO UInt32 := do
       extraFilesHtml := [(assets, "graph-libs")]
     })
     (extraSteps := [HydraDocs.Publishing.SourcePages.publish, publishFind])
+    (model := renderModel)
     (buildMetadata? := buildMetadata?)
