@@ -258,6 +258,12 @@ The reserved SQLite {bpref "reserved-selection-publication"}[selection check] al
 
 `lean-laws` runs headless scheduler and evaluator processes over loopback. A scripted producer reports one job and waits. The fixture checkpoints that report and then either preserves the old journal or stops the producer and removes its journal. Two capacity settings test refusal and acceptance of a replacement. With spare capacity an explicitly chosen successor emits its own reports, seals and releases its charge. The lost predecessor stays charged, and its prior materialization remains bound to the original report. Exact retry recovers the grant. Browser ingress, automatic reassignment and reconstruction of missing reports remain separate obligations.
 
+A separate pair keeps both producers alive. The scheduler reaches a closed port for the original journal. Same-journal replacement fails. An explicit `nextAt` reserves a successor on a distinct protected journal with spare capacity. The next scheduler sweep starts it. Both attempts hold two CPU units each. The predecessor finishes while its route is unavailable. Both holds persist.
+
+Restore the route before letting the successor finish. The old success must leave the request pending under the successor. With `trustDirectSuccess` enabled for the original route, only the original hold clears. With it disabled, both remain. The successor route trusts success in both cases. Its own completion decides the request and clears its hold. These direct producers run one foreground shell with no delegated work.
+
+Replay the replacement and check both grant descriptors. Distinct final derivations make mistaken attribution visible. Both registered citations and all copied report bytes must come from the original journal. Both cases use the headless scheduler without browser ingress. The predecessor host and journal survive throughout.
+
 ## Recover a registration without another submission
 
 :::table +header

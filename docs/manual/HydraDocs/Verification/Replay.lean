@@ -132,7 +132,7 @@ This test fences a shared database role and changes endpoints explicitly. It che
 `EvaluationRecovery.py` starts one charged headless grant, kills the listener after report commit and keeps the producer blocked. Restart and exact Start retry preserve the open prefix without relaunch.
 
 :::table +header
-* * {bpref "evaluation-replacement-command"}[Replacement] condition
+* * Same-journal {bpref "evaluation-replacement-command"}[replacement] condition
   * Result
 * * Before begin, unreachable listener, changed predecessor or reused attempt, operation or token
   * Refuse replacement.
