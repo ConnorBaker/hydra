@@ -226,6 +226,57 @@ private def ordinary (c : Case) (sqlite dir : System.FilePath) : IO Unit := do
     | throw (IO.userError "an occupied attempt supplied a fence receipt")
   c.assertHeld true
 
+-- This producer uses a single terminal byte and no manager. The decoder
+-- has no journal handle and cannot replace the selected page's metadata.
+private def alternative : TerminalAdapter Bool Bool Unit where
+  decoder := fun _ => .ok ⟨Unit, {
+    report := fun _ _ => .error "unexpected report"
+    terminal := fun _ _ count bytes =>
+      if count == 0 && bytes == "Y".toUTF8 then .ok true else .error "invalid marker" }⟩
+  split := fun success => (success, none)
+  proposal := fun success => if success then .succeeded else .failed
+
+private def alternate (c : Case) (other : Route) : IO Unit := do
+  grant c.store c.old 0
+  c.replace
+  let page (attempt : Journal.Attempt) (source bytes : ByteArray) := inject c.endpoint fun live =>
+    { live with reader := faultyReader c.endpoint.authority ⟨fun _ _ _ =>
+        pure (.page ⟨attempt, source, 0, #[], some ⟨0, bytes⟩⟩)⟩ }
+  let exact := page c.original.attempt c.original.source "Y".toUTF8
+  let settle := fun route => NamedCapacity.settleWith alternative c.store route c.old (fun _ => pure true)
+  let .error .wrongEndpoint ← settle other
+    | throw (IO.userError "a different protected authority could settle")
+  let foreignAttempt := { c.original.attempt with number := 2 }
+  let .error (.journal .wrongAttempt) ← settle (page foreignAttempt c.original.source "Y".toUTF8)
+    | throw (IO.userError "accepted a foreign attempt")
+  let .error (.journal .wrongSource) ← settle (page c.original.attempt "other".toUTF8 "Y".toUTF8)
+    | throw (IO.userError "accepted a foreign source")
+  let .error _ ← (settle (page c.original.attempt c.original.source "bad".toUTF8)).toBaseIO
+    | throw (IO.userError "malformed marker reached settlement")
+  let .error _ ← (NamedCapacity.settle c.store exact c.old noProof).toBaseIO
+    | throw (IO.userError "the ordinary Iets decoder accepted foreign marker bytes")
+  let .ok (.awaitingQuiescence evidence) ←
+      NamedCapacity.settleWith alternative c.store exact c.old (fun _ => pure false)
+    | throw (IO.userError "the alternative marker alone discharged the hold")
+  check (evidence.terminal.outcome && evidence.terminal.reportCount == 0 && evidence.assignment == 0 &&
+    decide (evidence.call = c.old) && evidence.descriptor.source == c.original.source)
+    "the alternate settlement changed the original evidence"
+  c.assertHeld true
+  let .ok (.settled _ .stale true) ← settle exact
+    | throw (IO.userError "the original quiescent attempt did not settle its own hold")
+  let .ok (.settled _ .stale false) ← settle exact
+    | throw (IO.userError "replay changed the historical decision or released twice")
+  c.assertHeld false
+  let next ← IO.ofExcept (NamedCapacity.interpret c.next.request.descriptor)
+  let current := page next.attempt next.source "Y".toUTF8
+  let finish := NamedCapacity.settleWith alternative c.store current c.next (fun _ => pure true)
+  let .ok (.settled _ .committed true) ← finish
+    | throw (IO.userError "the current grant did not commit")
+  let .terminal .succeeded ← c.store.authority.read c.next.key
+    | throw (IO.userError "the alternate producer's successful decision was lost")
+  let .ok (.settled _ .alreadyCommitted false) ← finish
+    | throw (IO.userError "replay changed the current decision or released twice")
+
 def main (args : List String) : IO Unit := do
   let [phase, sqlite, dir, executable, authority, port, other, otherPort, legacyPort] := args
     | throw (IO.userError "expected PHASE SQLITE DIR PROGRAM AUTHORITY PORT OTHER OTHER_PORT LEGACY_PORT")
@@ -262,7 +313,9 @@ def main (args : List String) : IO Unit := do
     c.terminal
     let some fence := c.endpoint.prelaunch | throw (IO.userError "prelaunch endpoint unavailable")
     let .ok .replayed ← fence c.original | throw (IO.userError "scheduler failed to create a durable fence")
-  | "ordinary" => ordinary (← setup "ordinary" 63 false) sqlite dir
+  | "ordinary" =>
+    alternate (← setup "alternate" 66 false) (qualified otherId secondary)
+    ordinary (← setup "ordinary" 63 false) sqlite dir
   | "alias" =>
     let c ← setup "alias" 64 true
     grant c.store c.old 0

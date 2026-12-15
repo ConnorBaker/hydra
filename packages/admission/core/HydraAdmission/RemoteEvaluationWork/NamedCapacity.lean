@@ -23,11 +23,19 @@ public def begin (store : Store) (endpoint : Endpoint StartFailure) (call : Gran
     IO (Except (Error StartFailure) Hydra.Evaluator.Profiles.Admission) :=
   beginUsing interpret store.authority endpoint call
 
+/-- Interpret ordinary producer outcomes without changing the resource envelope.
+A reserved prelaunch marker requires the separate protected fence and
+receipt checks in `settleSuperseded`. -/
+public def settleWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded Result Join)
+    (store : Store) (endpoint : Endpoint StartFailure) (call : GrantCall)
+    (quiescent : SealOf Result Join → IO Bool) : IO (Except (Error StartFailure) (SettlementOf Result Join)) :=
+  settleUsing adapter interpret store.authority endpoint call quiescent
+
 /-- Settle the charged attempt using the same exact grant descriptor and a
 positive whole-attempt quiescence observation. -/
 public def settle (store : Store) (endpoint : Endpoint StartFailure) (call : GrantCall)
     (quiescent : Seal → IO Bool) : IO (Except (Error StartFailure) Settlement) :=
-  settleUsing interpret store.authority endpoint call quiescent
+  settleWith iets store endpoint call quiescent
 
 open Hydra.Evaluator
 
@@ -56,7 +64,7 @@ public def settleSuperseded (store : Store) (endpoint : Endpoint StartFailure)
   | .ok none => return .ok .open
   | .ok (some evidence) =>
     unless evidence.terminal.outcome == Prelaunch.outcome do
-      return .ok (← settleSeal store.authority evidence quiescent)
+      return .ok (← settleSeal iets.proposal store.authority evidence quiescent)
     if !enablePrelaunch then return .ok (.awaitingQuiescence evidence)
   unless enablePrelaunch do return .ok .open
   let .bound route _ := checked | return .ok .open

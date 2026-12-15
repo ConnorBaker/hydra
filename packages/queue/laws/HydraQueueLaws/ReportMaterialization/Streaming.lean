@@ -50,7 +50,8 @@ private theorem decoded
     (parsed : IetsJournal.decodeReport report = .ok event) :
     (IetsJournal.reader raw).readPage cursor.attempt cursor.next 1 s = .ok (.page
       ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
-  simp only [IetsJournal.reader, IetsJournal.readWith]
+  simp only [IetsJournal.reader, IetsJournal.readWith, IetsJournal.payloadDecoder,
+    Remote.PayloadDecoder.reader]
   erw [EST.bind_of_ok _ read]
   simp [singleton, parsed, IO.ofExcept, Except.mapError]
   rfl

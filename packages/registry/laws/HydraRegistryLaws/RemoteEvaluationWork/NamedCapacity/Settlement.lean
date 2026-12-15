@@ -8,6 +8,8 @@ import all HydraAdmission.RemoteEvaluationWork.Quiescence
 import all HydraRegistry.EvaluationWork
 import all HydraEvaluation.Prelaunch
 import all HydraEvaluation.IetsJournal.Terminal
+import all HydraEvaluation.IetsInventoryProfile
+import all HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.EST
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
@@ -57,11 +59,8 @@ private theorem observed (same : work.authority = id.val)
     erw [EST.bind_of_ok _ read]
     simp [Except.map, marker]
     rfl
-  unfold observeSeal
-  rw [ordinary]
-  dsimp only
-  erw [EST.bind_of_ok _ (show (pure (none : Option IetsInventoryProfile.Mode) : IO _) v = .ok none v from rfl)]
-  dsimp only [Checked.reader]
+  simp only [observeSeal, observeWith, iets, IetsInventoryProfile.executionDecoder, ordinary, Checked.reader]
+  unfold IetsJournal.executionReader IetsJournal.readWith at sealedPage
   erw [EST.bind_of_ok _ sealedPage]
   rfl
 

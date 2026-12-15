@@ -10,6 +10,32 @@ namespace Hydra.Evaluator.Remote
 
 open Hydra.Evaluator.Journal
 
+/-- Interpret payloads without access to the journal handle or permission to
+change the page identity, offsets, report ordinals or terminal count. -/
+public structure PayloadDecoder (Source Event Outcome : Type) where
+  /-- Check a report at its physical ordinal. -/
+  report : Nat → ByteArray → Except String Event
+  /-- Validate any embedded attribution and restrictions on the report count. -/
+  terminal : Attempt → Source → Nat → ByteArray → Except String Outcome
+
+/-- Decode the selected reader's page. Invalid payloads fail the whole read.
+The caller still checks the page metadata against the intended request. -/
+public def PayloadDecoder.reader (decoder : PayloadDecoder Source Event Outcome)
+    (raw : Reader Source ByteArray ByteArray) : Reader Source Event Outcome where
+  readPage := fun attempt start limit => do
+    match ← raw.readPage attempt start limit with
+    | .unknown => return .unknown
+    | .offsetAhead next => return .offsetAhead next
+    | .expired firstAvailable => return .expired firstAvailable
+    | .page page =>
+      let reports ← page.reports.mapM fun entry => do
+        let report ← IO.ofExcept (decoder.report entry.ordinal entry.report)
+        return ⟨entry.ordinal, report⟩
+      let terminal ← page.terminal.mapM fun marker => do
+        let outcome ← IO.ofExcept (decoder.terminal page.attempt page.source marker.reportCount marker.outcome)
+        return ⟨marker.reportCount, outcome⟩
+      return .page ⟨page.attempt, page.source, page.start, reports, terminal⟩
+
 /-- A local observation of an unusable reply, cursor, or polling context. -/
 public inductive Error where
   | invalidLimit

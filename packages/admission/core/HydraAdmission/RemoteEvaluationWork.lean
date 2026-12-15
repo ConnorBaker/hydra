@@ -190,7 +190,7 @@ public def begin (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoi
 /-- Evidence presented to the trusted execution boundary. The journal's
 terminal marker accounts for its producer report sequence. The boundary
 must still establish that the exact grant can do no later physical work. -/
-public structure Seal where
+public structure SealOf (Result Join : Type) where
   /-- The original call authorizing physical work. -/
   call : GrantCall
   /-- The exact assignment bound by the grant receipt. -/
@@ -198,49 +198,73 @@ public structure Seal where
   /-- The original evaluator attempt and profile. -/
   descriptor : Descriptor
   /-- The producer's recorded terminal observation. -/
-  terminal : Terminal IetsJournal.TerminalOutcome
-  /-- The exact local execution joined under its trusted manager. -/
-  joined : Option IetsJournal.ExecutionJoin := none
+  terminal : Terminal Result
+  /-- Optional evidence of a provider joining the entire execution. -/
+  joined : Option Join := none
 
 /-- The outcome of one attempt to observe and settle the original grant. -/
-public inductive Settlement where
+public inductive SettlementOf (Result Join : Type) where
   /-- No terminal observation was obtained. -/
   | open
   /-- The marker was verified, but whole-attempt quiescence remains unknown. -/
-  | awaitingQuiescence (evidence : Seal)
+  | awaitingQuiescence (evidence : SealOf Result Join)
   /-- An exact decision was proposed and the original hold was settled or already free. -/
-  | settled (evidence : Seal) (decision : Authorized.ResolveResult) (released : Bool)
+  | settled (evidence : SealOf Result Join) (decision : Authorized.ResolveResult) (released : Bool)
+
+/-- Interpret only the payloads of the exact journal selected for this grant.
+The trusted adapter must validate its own marker and execution evidence.
+It cannot change the page's origin, attribution, or ordinal bounds. -/
+public structure TerminalAdapter (Recorded Result Join : Type) where
+  /-- The retained profile chooses the physical report decoder. -/
+  decoder : Descriptor → Except String ((Event : Type) × Remote.PayloadDecoder ByteArray Event Recorded)
+  /-- Distinguish producer outcome from optional whole-execution evidence. -/
+  split : Recorded → Result × Option Join
+  /-- Propose a decision only after independent quiescence confirmation. -/
+  proposal : Result → Outcome
+
+/-- The existing journal's typed execution evidence. -/
+public abbrev Seal := SealOf IetsJournal.TerminalOutcome IetsJournal.ExecutionJoin
+
+/-- The result of settling an existing evaluator journal. -/
+public abbrev Settlement := SettlementOf IetsJournal.TerminalOutcome IetsJournal.ExecutionJoin
+
+private def iets : TerminalAdapter IetsJournal.ObservedTerminal IetsJournal.TerminalOutcome
+    IetsJournal.ExecutionJoin where
+  decoder := fun d => IetsInventoryProfile.executionDecoder d.profileBinding d.attempt d.source
+  split := fun marker => (marker.outcome, marker.joined)
+  proposal := fun
+    | .completed => .succeeded
+    | .commandFailed .. | .prelaunchRejected .. => .failed
 
 /-- Read one attributed marker after confirming the exact receipt.
 An unknown attempt is different from an existing open producer. Neither
 observation establishes quiescence. -/
-private def observeSeal {descriptor : Descriptor} (checked : Checked StartFailure descriptor) (call : GrantCall)
+private def observeWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded Result Join)
+    {descriptor : Descriptor} (checked : Checked StartFailure descriptor) (call : GrantCall)
     (assignment : Authorized.Assignment) :
-    IO (Except (Error StartFailure) (Option Seal)) := do
-  let mode ← match IetsInventoryProfile.ofBinding descriptor.profileBinding with
-    | .ok mode => pure mode
-    | .error cause => return .error (.invalidDescriptor cause)
-  let original := (⟨descriptor.attempt, descriptor.source⟩ : EvaluationWork.Descriptor ByteArray)
-  let observed ← match mode with
-    | none => EvaluationWork.observe (IetsJournal.executionReader checked.reader) original
-    | some mode =>
-      EvaluationWork.observe (mode.executionReader descriptor.attempt descriptor.source checked.reader) original
-  match observed with
-  | .error error => return .error (.journal error)
-  | .ok .pending => return .ok none
-  | .ok (.sealed observed) =>
-    let terminal := observed.terminal
-    return .ok (some ⟨call, assignment, descriptor,
-      ⟨terminal.reportCount, terminal.outcome.outcome⟩, terminal.outcome.joined⟩)
+    IO (Except (Error StartFailure) (Option (SealOf Result Join))) := do
+  match adapter.decoder descriptor with
+  | .error cause => return .error (.invalidDescriptor cause)
+  | .ok ⟨_, decoder⟩ =>
+    let original := (⟨descriptor.attempt, descriptor.source⟩ : EvaluationWork.Descriptor ByteArray)
+    match ← EvaluationWork.observe (decoder.reader checked.reader) original with
+    | .error error => return .error (.journal error)
+    | .ok .pending => return .ok none
+    | .ok (.sealed observed) =>
+      let terminal := observed.terminal
+      let (result, joined) := adapter.split terminal.outcome
+      return .ok (some ⟨call, assignment, descriptor, ⟨terminal.reportCount, result⟩, joined⟩)
+
+private def observeSeal {descriptor : Descriptor} (checked : Checked StartFailure descriptor) (call : GrantCall)
+    (assignment : Authorized.Assignment) : IO (Except (Error StartFailure) (Option Seal)) :=
+  observeWith iets checked call assignment
 
 /-- Advance a confirmed seal under the caller's physical evidence policy.
 Only the original claimant and assignment can propose its outcome. -/
-private def settleSeal (store : ReservedStore) (evidence : Seal)
-    (quiescent : Seal → IO Bool) : IO Settlement := do
+private def settleSeal (proposal : Result → Outcome) (store : ReservedStore) (evidence : SealOf Result Join)
+    (quiescent : SealOf Result Join → IO Bool) : IO (SettlementOf Result Join) := do
   unless ← quiescent evidence do return .awaitingQuiescence evidence
-  let outcome : Outcome := match evidence.terminal.outcome with
-    | .completed => .succeeded
-    | .commandFailed .. | .prelaunchRejected .. => .failed
+  let outcome := proposal evidence.terminal.outcome
   let call := evidence.call
   let decision ← store.resolve call.key call.request.claimant evidence.assignment outcome
   return .settled evidence decision (← store.release call.key evidence.assignment)
@@ -249,24 +273,33 @@ private def settleSeal (store : ReservedStore) (evidence : Seal)
 evidence. A genuine absence of evidence, malformed reply, or I/O error
 before release cannot release capacity. Resolution uses the original claim
 and assignment. Even when a newer assignment owns the logical decision, the
-quiescent attempt can settle its own hold. The outcome policy treats a verified
-preparation refusal or unsuccessful exit as failure of the designated attempt.
-Discovery, coverage and realization each use their own observations. -/
-private def settleUsing (interpret : DescriptorInterpreter)
+quiescent attempt can settle its own hold. Discovery, coverage and
+realization each use their own observations. -/
+private def settleUsing [DecidableEq Recorded] (adapter : TerminalAdapter Recorded Result Join)
+    (interpret : DescriptorInterpreter)
     (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
-    (call : GrantCall) (quiescent : Seal → IO Bool) : IO (Except (Error StartFailure) Settlement) := do
+    (call : GrantCall) (quiescent : SealOf Result Join → IO Bool) :
+    IO (Except (Error StartFailure) (SettlementOf Result Join)) := do
   let ⟨_, checked, assignment⟩ ← match ← checkedUsing interpret store endpoint call with
     | .ok checked => pure checked
     | .error error => return .error error
-  match ← observeSeal checked call assignment with
+  match ← observeWith adapter checked call assignment with
   | .error (.journal .unknownAttempt) | .ok none => return .ok .open
   | .error error => return .error error
-  | .ok (some evidence) => return .ok (← settleSeal store evidence quiescent)
+  | .ok (some evidence) => return .ok (← settleSeal adapter.proposal store evidence quiescent)
+
+/-- Settle ordinary grants using the configured producer's payload interpretation
+and physical evidence policy. The grant and journal identity checks are shared. -/
+public def settleWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded Result Join)
+    (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
+    (call : GrantCall) (quiescent : SealOf Result Join → IO Bool) :
+    IO (Except (Error StartFailure) (SettlementOf Result Join)) :=
+  settleUsing adapter Descriptor.decode store endpoint call quiescent
 
 /-- Recover terminal evidence and settle work whose grant carries the
 ordinary evaluator descriptor. -/
 public def settle (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
     (call : GrantCall) (quiescent : Seal → IO Bool) : IO (Except (Error StartFailure) Settlement) :=
-  settleUsing Descriptor.decode store endpoint call quiescent
+  settleWith iets store endpoint call quiescent
 
 end Hydra.Controller.RemoteEvaluationWork

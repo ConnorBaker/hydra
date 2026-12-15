@@ -119,29 +119,27 @@ public theorem prelaunch_lookup_unknown {Id Key Provenance : Type*}
   have absent := (Hydra.Evaluation.Discovery.lookup_absent_iff discovery name).mpr ⟨noReport, covered⟩
   exact ((reports.lookup_absent_iff source marker name).mp absent).2.2
 
+/-- Check a producer's payloads, including any count constraint on the marker. -/
+public def payloadDecoder {Source Event Outcome : Type}
+    (decodeRow : ByteArray → Except String Event)
+    (interpret : Attempt → Source → ByteArray → Except String Outcome)
+    (logical : Outcome → TerminalOutcome) : Remote.PayloadDecoder Source Event Outcome where
+  report := fun ordinal bytes => (decodeRow bytes).mapError fun error =>
+    s!"cannot read Iets report at ordinal {ordinal}: {error}"
+  terminal := fun attempt source count bytes => do
+    let outcome ← (interpret attempt source bytes).mapError fun error =>
+      s!"cannot read Iets terminal observation: {error}"
+    unless (logical outcome).validReportCount count do
+      throw "a prelaunch refusal must have zero reports"
+    return outcome
+
 /-- Interpret one committed page without changing its binding, ordinals, or
 marker count. An invalid payload fails the read before exposing any of its reports. -/
 public def readWith {Source Event Outcome : Type} (raw : Reader Source ByteArray ByteArray)
     (decodeRow : ByteArray → Except String Event)
     (interpret : Attempt → Source → ByteArray → Except String Outcome)
-    (logical : Outcome → TerminalOutcome) : Reader Source Event Outcome where
-  readPage := fun attempt start limit => do
-    match ← raw.readPage attempt start limit with
-    | .unknown => return .unknown
-    | .offsetAhead next => return .offsetAhead next
-    | .expired firstAvailable => return .expired firstAvailable
-    | .page page =>
-      let reports ← page.reports.mapM fun entry => do
-        let report ← IO.ofExcept <| (decodeRow entry.report).mapError fun error =>
-          IO.userError s!"cannot read Iets report at ordinal {entry.ordinal}: {error}"
-        return ⟨entry.ordinal, report⟩
-      let terminal ← page.terminal.mapM fun marker => do
-        let outcome ← IO.ofExcept <| (interpret page.attempt page.source marker.outcome).mapError fun error =>
-          IO.userError s!"cannot read Iets terminal observation: {error}"
-        unless (logical outcome).validReportCount marker.reportCount do
-          throw (IO.userError "a prelaunch refusal must have zero reports")
-        return ⟨marker.reportCount, outcome⟩
-      return .page ⟨page.attempt, page.source, page.start, reports, terminal⟩
+    (logical : Outcome → TerminalOutcome) : Reader Source Event Outcome :=
+  (payloadDecoder decodeRow interpret logical).reader raw
 
 /-- Read a journal that carries only unmanaged terminal records. An abstract
 source need not be interpretable as a managed attempt's byte binding. -/
