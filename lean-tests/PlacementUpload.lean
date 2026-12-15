@@ -679,14 +679,15 @@ private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : 
 -- A previous client's best-effort Release need not free this fixture's slot.
 private def withServer (expected : Snapshot)
     (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit)
-    (decorate : Grpc.Server → Grpc.Server := id) (cut : Option (IO.Ref Bool) := none) : IO Unit := do
+    (decorate : Grpc.Server → Grpc.Server := id) (cut : Option (IO.Ref Bool) := none)
+    (active : Nat := 1) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
   let planner : Snapshot → IO (Except Grpc.Status Snapshot.Plan) := fun snapshot => do
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       calls.modify (· + 1)
       return snapshot.plan.mapError fun cause => .invalidArgument cause
   let server ← Hydra.Scheduler.Grpc.Upload.register (Hydra.Scheduler.Grpc.nativeServer planner .default)
-    { active := 1, retainedBytes := 1024 * 1024 } .default planner
+    { active, retainedBytes := 1024 * 1024 } .default planner
   let handler := Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default
   let listener ← TCP.Socket.Server.mk
   try
@@ -721,6 +722,64 @@ private def checkReconnect : IO Unit := do
   withServer fixtureSnapshot fun other unused => do
     withServer fixtureSnapshot (check lost other) (fun s => { s with methods := s.methods.map wrap }) (some drop)
     expect ((← unused.get) == 0) "a replacement listener solved an unknown upload"
+
+-- Lose the first cleanup before or after its table edit. Both clients
+-- see a transport error at Release. Keep a second live allocation with
+-- the same header to distinguish per-handle cleanup from a table reset.
+open Hydra.Scheduler.Grpc in
+private def checkCleanupCut : IO Unit := do
+  let input : Snapshot := ⟨"cleanup", #[⟨"cpu", 1, 0⟩],
+    #[⟨"build", .realization, #[⟨"slot", "A", #[1]⟩]⟩]⟩
+  let expected ← IO.ofExcept input.plan
+  let header := (Upload.Client.header input).encode
+  for delivered in [false, true] do
+    let drop ← IO.mkRef false
+    let intercepted ← IO.mkRef false
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      if method.method != "Release" then return method
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        if ← intercepted.get then return ← handle messages
+        intercepted.set true
+        let reply ← if delivered then handle messages else pure (ByteArray.empty, .ok)
+        expect (reply.2.code == .ok) "cleanup did not commit"
+        drop.set true
+        return reply }
+    withServer input (active := 2) (cut := some drop)
+        (decorate := fun s => { s with methods := s.methods.map wrap }) fun address solves => do
+      let deadline := (← IO.monoMsNow) + 10000
+      let rpc := fun d => unaryPayloadBefore "127.0.0.1" address d .default Upload.service
+      let sibling ← call (rpc deadline) "Begin" header UploadAck.decode
+      let issued ← IO.mkRef (none : Option String)
+      let peer : Upload.Client.Endpoint := fun d method bytes => do
+        let result ← rpc d method bytes
+        if method == "Begin" then
+          let .ok body := result | throw (IO.userError "failed second Begin")
+          issued.set (some (← IO.ofExcept (UploadAck.decode body)).upload_id)
+        if method == "Release" then
+          let .error (.transport _) := result | throw (IO.userError "missing Release disconnect")
+          expect ((← issued.get) == some (← IO.ofExcept (UploadId.decode bytes)).upload_id)
+            "cleanup used a different handle"
+        return result
+      let .ok answer ← Upload.Client.run peer deadline input .default
+        | throw (IO.userError "cleanup cut hid an accepted answer")
+      let some token ← issued.get | throw (IO.userError "missing second handle")
+      expect (token != sibling.upload_id && (← intercepted.get) && answer == expected &&
+        expected.selected.size == 1 && (← solves.get) == 1) "cleanup changed the solved plan"
+      let read := UploadPosition.encode ⟨token, "0"⟩
+      let retry := UploadId.encode ⟨token⟩
+      if delivered then
+        refused (rpc deadline) "Read" read .notFound
+        refused (rpc deadline) "Release" retry .notFound
+        discard <| call (rpc deadline) "Begin" header UploadAck.decode
+      else
+        let page ← call (rpc deadline) "Read" read UploadOutputPage.decode
+        expect ((← IO.ofExcept (decodeSelectionBatch input page.selected)) == expected.selected)
+          "an undelivered Release lost the retained answer"
+        refused (rpc deadline) "Begin" header .resourceExhausted
+        discard <| call (rpc deadline) "Release" retry UploadAck.decode
+        refused (rpc deadline) "Release" retry .notFound
+      discard <| call (rpc deadline) "Release" (UploadId.encode ⟨sibling.upload_id⟩) UploadAck.decode
 
 private inductive FinishCase
   | empty | extension | missing | padded | duplicate | falseZero
@@ -802,6 +861,7 @@ def main : IO Unit := do
   checkUploadError
   checkDelayedRead
   checkBusyRelease
+  checkCleanupCut
   checkBeginBudget
   checkFinishBudget
   checkFinishFields

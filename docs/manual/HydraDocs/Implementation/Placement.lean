@@ -83,6 +83,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
 import HydraPlacementRpcLaws.Grpc.Upload.Reconnect
 import HydraPlacementRpcLaws.Grpc.Upload.Association
+import HydraPlacementRpcLaws.Grpc.Upload.Cleanup
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
@@ -608,6 +609,14 @@ These premises supply call association. The proof does not identify a unique phy
 Opposite request orders can yield identical acknowledgements. An earlier acknowledgement can mask conflicting replay and the wrong input. Retained outcomes require provenance. A lost `Begin` can consume capacity outside a successful session.
 
 In `lean-tests/PlacementUpload.lean`, two phase forecasts have identical `Begin` bytes and different offer charges. The handler rejects a conflicting `Append`. Forwarding that rejection ends the upload without a solve. The fixture then tests what happens if an earlier success receipt masks the rejection. Repeating `Finish` returns the same count after one solve of the earlier input. Its `Read` selects B, and the caller recovers B’s current charges. When B fits, the caller accepts it even though {bpref "snapshot-placement-service"}[first fit] on the current input selects A. When B exceeds the current limit, the caller rejects it. The fixture injects the receipt substitution directly.
+
+:::theorem "placement-upload-cleanup" (parent := "planner-rpc-implementation") (uses := "placement-upload-association, placement-upload-allocation, placement-upload-edit-receipts") (lean := "Hydra.Scheduler.Grpc.Upload.Client.run_after_exchange, Hydra.Scheduler.Grpc.Upload.Server.Removed, Hydra.Scheduler.Grpc.Upload.Server.Computed.removed, Hydra.Scheduler.Grpc.Upload.Server.Removed.stale")
+After a checked Begin and a returned exchange, the client returns that same plan or error whenever Release returns normally, including a reported transport failure. A thrown IO exception can still interrupt the caller.
+
+To establish removal, match the cleanup attempt to a successful registered Release on the same handle. Require faithful request decoding and a serialized history from the producing Finish to that edit on the same table without reallocation. The edit erases the exact published rows even if its reply is lost. Until reallocation, a repeated Release or new Read at the table returns `notFound` and preserves absence. Both edits still sweep idle entries. An earlier copy can still arrive.
+:::
+
+In `lean-tests/PlacementUpload.lean`, two live uploads share a header on a listener with two slots. Disconnecting immediately before or after the Release handler gives the same accepted plan. Before the edit, another Read succeeds and a third Begin finds no space. After the edit, Read and repeated Release fail and a new Begin succeeds. The other handle remains live in both cases.
 
 # Measuring and forecasting worker load
 %%%
