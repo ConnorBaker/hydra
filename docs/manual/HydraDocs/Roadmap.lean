@@ -345,7 +345,7 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 * ☐ Recheck session and choreography coverage against the actual entry points, including exact route, request, reply, retries, and state changes. Review generated diagrams and Lean-backed formulas against the installed types. Keep wire limits and codecs at transport boundaries.
 * ☐ Finish web parity through the jobset interface. Expose diagnostics, pending reasons, and publication evidence per run. Cover project and jobset editing, history and comparison, live steps and attempt-specific logs, queue order and machine liveness and load, dependencies and aggregate views, build controls, products, channels, cache access, and administration. {bpref "jobset-web-gateway"}[Gateway feature inventory]
 * ☐ On one revision run the required Nix package, Lean conformance, local, and multi-host acceptance checks. Have an independent reviewer exercise a missing premise for each new guarantee and review boundaries, names, and layout.
-* ☐ Build and publish the exact Verso/Blueprint revision. Check graph links and open prerequisites, proof attachments, diagrams, formulas, and table layout. Verify that the rendered site identifies the source revision.
+* ☑ Built and published `ac4972bb` after checking graph links and open prerequisites, proof attachments, diagrams, formulas and table layout. Verified the commit link on the public site. {ref "verification-commands"}[Publishing evidence]
 
 ## Open Blueprint claims
 

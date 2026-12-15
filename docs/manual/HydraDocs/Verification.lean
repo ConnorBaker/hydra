@@ -91,6 +91,8 @@ Nix prebuilds the patched `vbp` executable and the manual’s external Lean depe
 
 The manual package runs the native Blueprint checker, then `scripts/check-blueprint-graph.cjs` against the generated site. The second check follows every claim to its local anchor, verifies the preview association and rejects cycles or missing graph nodes. It also checks that the checklist links each tagged open claim exactly once to its primary statement. Use that index to inspect the prerequisite frontier of a guarantee under review.
 
+The packaged Pages and layout checks passed at `ac4972bb`, and GitHub Actions built and deployed the same revision. The public manual displayed that full commit, and the rendered obligation index matched the 60 primary statement links. [Deployment run](https://github.com/ConnorBaker/hydra/actions/runs/49628829906)
+
 ## Checking a Lean client
 %%%
 tag := "interface-client-check"
