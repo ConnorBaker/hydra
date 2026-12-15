@@ -282,7 +282,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./JobsetRegistryGrpc.lean} attachment ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/sqlite-trigger-registry"
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
-    ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} \
+    ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} ${./NativeWorkerGateway.py} \
     ${leanLibrary}/bin/hydra-web-gateway ${leanLibrary}/bin/hydra-lean-evaluator \
     ${leanLibrary}/bin/hydra-trigger-registry ${pkgs.sqlite.bin}/bin/sqlite3
   ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''

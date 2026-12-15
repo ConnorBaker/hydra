@@ -1,14 +1,18 @@
 """Recover a browser trigger through two native listeners of one SQLite writer."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from copy import deepcopy
+import gzip
 import json
 import os
 from pathlib import Path
+import runpy
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
@@ -54,7 +58,7 @@ def stop(process):
             process.wait(timeout=3)
 
 
-def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
+def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
     directory = Path(tempfile.mkdtemp(prefix="trigger-gateway-", dir=os.environ["TMPDIR"])).resolve()
     print(f"Trigger registry gateway fixture: {directory}", flush=True)
     database = directory / "gateway.sqlite"
@@ -85,7 +89,7 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
 
     producer = instrument("iets", iets, ["eval-jobs", *options, source])
     replacement = instrument("nix-eval-jobs", nix_eval_jobs, [*options, source])
-    primary, secondary, unrelated, web, evaluation, new_evaluation, invalid_web = ports(7)
+    primary, secondary, unrelated, web, evaluation, new_evaluation, invalid_web, relay = ports(8)
     authority = "configured-shared-trigger-journal"
     label = "demo"
     trigger = "exact retry"
@@ -165,12 +169,56 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
             del direct["remote"]["triggerRegistry"]
             refused(direct, name, "cannot change its evaluator admission policy: different")
 
+        # Lose the actual Ensure reply after the SQLite commit. Use one
+        # listener until both its process and the calling gateway are gone.
+        def one(path, query):
+            with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                row, = db.execute(query)
+                return row
+
+        def registration(path=database):
+            return one(path, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
+
+        def drop_acceptance(payload):
+            if len(payload) < 5 or len(payload) != int.from_bytes(payload[1:5], "big") + 5:
+                return False
+            payload = gzip.decompress(payload[5:]) if payload[0] else payload[5:]
+            # This small one-row reply fits one DATA frame. Field 3 carries
+            # accepted (2). The entry ends with invocation 1 and attempt 0.
+            if b'["demo","jobs"]\x18\x02' not in payload:
+                return False
+            invocation, scope, token, submission, binding = registration()
+            return (invocation == 1 and scope == b'["demo","jobs"]' and token == trigger.encode()
+                    and submission == b"false" and token in payload and submission in payload
+                    and payload.endswith(binding + b"\x20\x01\x28\x00"))
+
+        writer = listener("before-loss", primary)
+        proxy = stack.enter_context(runpy.run_path(helpers)["DropWorkerReply"](
+            primary, lambda _: False, port=relay, drop_data=drop_acceptance))
+        threading.Thread(target=proxy.serve_forever, daemon=True).start()
+        stack.callback(proxy.shutdown)
+        isolated = deepcopy(config)
+        isolated["remote"]["triggerRegistry"]["listeners"] = [{"port": relay}]
+        caller = launch(gateway, isolated, web, "gateway-loss")
+        ready(caller, web)
+        try:
+            reply = request(trigger)
+        except HTTPError as cause:
+            assert cause.code >= 500
+        else:
+            assert not reply.get("accepted", False), reply
+        assert proxy.cut.is_set(), proxy.progress()
+        stop(caller)
+        stop(writer)
+        committed = registration()
+
         first = listener("primary", primary)
         second = listener("secondary", secondary)
         original = launch(gateway, config, web, "gateway-first")
         ready(original, web)
-        created = request(trigger)
-        assert created["accepted"] and not created["replayed"], created
+        recovered = request(trigger)
+        assert recovered["accepted"] and recovered["replayed"] and recovered["runId"] == 1, recovered
+        assert registration() == committed
         retained = rows()
         assert len(retained) == 1 and retained[0].startswith("1:"), retained
 
@@ -191,6 +239,9 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
 
         other_database = directory / "copy-of-gateway.sqlite"
         subprocess.run([sqlite, database, f".backup '{other_database}'"], check=True, timeout=3)
+        assert registration(other_database) == committed
+        attachment = "SELECT authority, identity FROM hydra_jobset_registry_attachment"
+        assert one(database, attachment) == one(other_database, attachment)
         listener("unrelated", unrelated, other_database)
         wrong = deepcopy(config)
         wrong["remote"]["triggerRegistry"]["listeners"] = [{"port": unrelated}]
@@ -246,7 +297,26 @@ def run(gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=None):
         epoch = until(lambda: accounted_epoch(1), "cold gateway did not recover the original accepted trigger")
         assert launches.read_text().splitlines() == ["iets"]
         assert request(trigger)["replayed"] and rows() == retained
-        assert request("fresh trigger")["accepted"]
+        assert registration() == committed
+        binding = json.loads(committed[4])
+        original_producer = binding["producer"]
+        assert binding["source"] == source and original_producer["historyEpoch"] == epoch
+        assert original_producer["authority"] == "fixture-evaluator" and original_producer["profile"] == "jobs"
+        operation = bytes(original_producer["operation"])
+        profile = bytes(original_producer["journalSource"])
+        assert len(operation) == 32 and json.loads(profile)["source"] == source
+        grant = one(database, "SELECT request_id, generation, operation, claimant, assignment, descriptor "
+                    "FROM hydra_scoped_reserved_evaluation_grants")
+        assert grant[:5] == ("1", "0", "0", "0", "0")
+        assert json.loads(grant[5]) == {
+            "invocation": "1", "attempt": "0", "authority": "fixture-evaluator", "profile": "jobs",
+            "operation": list(operation), "profileBinding": profile.decode(),
+        }
+        assert one(directory / "evaluator.sqlite", "SELECT invocation, number, source, outcome "
+                   "FROM hydra_eval_attempts") == (
+            "1", "0", b"\x00hydra.jobset-operation.v1" + operation + profile, b'"completed"')
+        fresh = request("fresh trigger")
+        assert fresh["accepted"] and not fresh["replayed"] and fresh["runId"] == 2
         second_epoch = until(lambda: accounted_epoch(2), "fresh run did not use the same allocator")
         # Reopen the original run through its retained evaluator after the
         # replacement has a verdict. Neither read should launch a producer.

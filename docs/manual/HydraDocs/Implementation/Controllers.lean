@@ -595,6 +595,10 @@ Startup requires a successful lookup. Lookup and Ensure cycle from the preferred
 With a nonblank token, registration requires a routed hit or a miss, producer resolution and routed Ensure. Ensure may start elsewhere but retries one candidate. IO errors can hide commits. Attribution still requires faithful registry and transport.
 :::
 
+`TriggerRegistryGateway.py` drops the native Ensure acceptance for a committed SQLite row before the gateway receives it. After both processes restart, retry returns the same invocation as a replay. A database copy with the same registration and attachment identity at a different path fails the gateway’s startup check.
+
+The fixture rotates the current evaluator before bringing either evaluator online. The original run uses its stored authority, profile, operation and source in the admission grant and evaluator journal. The next fresh invocation launches the new provider. These observations rely on one protected database path. They cannot distinguish two writable copies served under the same path in different filesystem namespaces.
+
 :::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "web-native-trigger-registration, durable-journal-invocation-allocation, scoped-jobset-registration") (tags := "open-obligation")
 *Open obligation.* The {bpref "direct-evaluation-grant-recovery"}[direct route] assumes a common policy and a faithful lookup after replacement. Specify who initializes or changes admission policy with active triggers. Ensure each independent registration service observes that policy before accepting work and preserves its writer history across interruptions. Attached SQLite shares one database.
 :::

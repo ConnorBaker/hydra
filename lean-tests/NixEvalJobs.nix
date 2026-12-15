@@ -59,7 +59,7 @@ pkgs.runCommand "hydra-evaluator-comparison" { } ''
     ${pkgs.lib.getExe iets} ${nix-eval-jobs}/bin/nix-eval-jobs \
     ${pkgs.time}/bin/time ${pkgs.coreutils}/bin/timeout
   ${pkgs.coreutils}/bin/timeout --kill-after=5s 90s \
-    ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} \
+    ${pkgs.python3}/bin/python3 ${./TriggerRegistryGateway.py} ${./NativeWorkerGateway.py} \
     ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} ${pkgs.lib.getExe leanRuntime.components.hydra-lean-evaluator} \
     ${pkgs.lib.getExe leanRuntime.components.hydra-trigger-registry} ${pkgs.sqlite.bin}/bin/sqlite3 \
     ${nix-eval-jobs}/bin/nix-eval-jobs ${pkgs.lib.getExe iets}

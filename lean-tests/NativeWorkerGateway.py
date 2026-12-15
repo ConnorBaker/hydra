@@ -108,13 +108,14 @@ class DropWorkerReply(socketserver.ThreadingTCPServer):
 
     daemon_threads = True
 
-    def __init__(self, worker_port, drop, *, paused=False, port=0):
+    def __init__(self, worker_port, drop, *, paused=False, port=0, drop_data=None):
         super().__init__(("127.0.0.1", port), WorkerReplyHandler, bind_and_activate=not paused)
         if paused:
             # Reserve the port without listening. No old request can queue for later delivery.
             self.server_bind()
         self.worker_port = worker_port
         self.drop = drop
+        self.drop_data = drop_data
         self.connections = 0
         self.worker_connect_failures = 0
         self.response_stream_frames = 0
@@ -169,7 +170,9 @@ class WorkerReplyHandler(socketserver.BaseRequestHandler):
                         if stream != 0:
                             with self.server.lock:
                                 self.server.response_stream_frames += 1
-                            if self.server.drop(connection):
+                            if self.server.drop(connection) or (
+                                header[3] == 0 and self.server.drop_data and self.server.drop_data(payload)
+                            ):
                                 self.server.cut.set()
                                 self.server.disconnect.wait(timeout=10)
                                 break
