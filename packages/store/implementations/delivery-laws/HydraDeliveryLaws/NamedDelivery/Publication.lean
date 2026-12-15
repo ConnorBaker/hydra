@@ -6,9 +6,9 @@ public import HydraDelivery.NamedDelivery.Files
 import all HydraDelivery.NamedDelivery.Acknowledgement
 import all HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryLaws.NamedReceipt.Receiver
-public import HydraDeliveryLaws.NamedDelivery.Confirmation
+public import HydraDeliveryProtocolLaws.NamedDelivery.Confirmation
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
-public import HydraDeliveryLaws.Protocol.NamedDelivery
+public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 import all HydraDelivery.NamedDelivery.Publication
 import all HydraDelivery.NamedDelivery
 import all Init.System.IO

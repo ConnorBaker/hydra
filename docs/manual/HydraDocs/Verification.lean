@@ -233,7 +233,7 @@ Review the module and declaration at each edge. For example, `HydraWorkerLaws.Wo
 
 `worker/laws` supplies the dispatch and authority proofs. `worker/implementations/grpc-laws` checks routing, dispatch, revocation and observation against the wire implementation. `worker/implementations/filesystem-laws` checks filesystem decisions and retained execution evidence.
 
-`store/implementations/delivery-laws` checks native transfer, publication and worker handover. The remaining `store/laws` include proofs about Nix capture and retention.
+`store/delivery-protocol-laws` proves how the sender checks a reply against the original order and how its calls project onto the receipt handoff. `store/implementations/delivery-laws` checks native transfer, publication and worker handover. The remaining `store/laws` include proofs about Nix capture and retention.
 
 The gateway supplies a SQLite reader to `HydraWorkerRpc.NamedObservation` to check a saved observation. A missing observation permits a live query. A ledger or decoding failure leaves the result unavailable. The worker selects the storage adapter when it records observations.
 

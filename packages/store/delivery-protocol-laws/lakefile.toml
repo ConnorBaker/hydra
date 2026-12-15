@@ -1,0 +1,30 @@
+defaultTargets = [ "HydraDeliveryProtocolLaws" ]
+name           = "hydra-lib-delivery-protocol-laws"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/leanprover/cslib.git"
+name = "cslib"
+rev  = "9e39574834fb71045320561c54dd2408e95edda8"
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../delivery"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../foundation"
+
+[[require]]
+name = "hydra-lib-sessions"
+path = "../../protocol/sessions"
+
+[[require]]
+name = "hydra-lib-store"
+path = "../core"
+
+[[lean_lib]]
+globs = [ "HydraDeliveryProtocolLaws.+" ]
+name  = "HydraDeliveryProtocolLaws"

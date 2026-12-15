@@ -69,8 +69,8 @@ import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-import HydraDeliveryLaws.NamedDelivery.Confirmation
-import HydraDeliveryLaws.Protocol.NamedDelivery
+import HydraDeliveryProtocolLaws.NamedDelivery.Confirmation
+import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 import HydraEvaluationLaws.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
 import HydraPlacementLaws.Protocol.Placement.Scope

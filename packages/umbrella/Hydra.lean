@@ -85,7 +85,7 @@ public import HydraRegistryLaws.JobsetRunRegistry.Revisits
 public import HydraAdmission.LiveAdmission
 public import HydraDelivery.ManagedPublication
 public import HydraDeliveryLaws.ManagedPublication.Reclaim
-public import HydraDeliveryLaws.NamedDelivery.Confirmation
+public import HydraDeliveryProtocolLaws.NamedDelivery.Confirmation
 public import HydraDelivery.NamedDelivery.Issue
 public import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 public import HydraDelivery.NamedDelivery.Issuance
@@ -283,7 +283,7 @@ public import HydraSessions.JointObservation
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
-public import HydraDeliveryLaws.Protocol.NamedDelivery
+public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 public import HydraEvaluationLaws.Protocol.PagedReportDelivery
 public import HydraPlacementSession.Protocol.Placement
 public import HydraPlacementLaws.Protocol.Placement.Advice
