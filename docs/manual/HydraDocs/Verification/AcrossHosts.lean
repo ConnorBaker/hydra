@@ -32,6 +32,16 @@ The {bpref "producer-derivation-publication"}[producer] publishes the selected d
   * HTTP jobset reads work. Startup fails if neither the remote route nor fallback settings supply the Iets executable.
 :::
 
+## Building a Nixpkgs release job before the seal
+
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release`. A sibling attribute deliberately blocks on a FIFO. This tests whether one selected job can finish before the seal. For timing without a gate, see {ref "scheduled-paired-live"}[live scheduling].
+
+Before submission the controller signs its preinstalled shell and `stdenv` closures, deletes the signing key and verifies the toolchain under the worker’s configured keys. Fourteen setup scripts already in the image also belong to the selected derivation’s closure.
+
+At Hydra revision `398b50e6`, stock Nix and the first journal report agreed on the derivation and `out` path of `hello.x86_64-linux` from Nixpkgs `cb426f0cdcff`. The worker initially lacked both paths. After an HTTP 404 the same grant staged the signed 778-path derivation closure. The resulting executable printed `Hello, world!`
+
+The managed build joined and released its charge. A subsequent journal read still showed one report and no terminal outcome, with the evaluation grant held. Only then did the driver unblock the sibling. The journal sealed, both charges cleared and replaying the form token left one run and one build invocation.
+
 ## Repairing a missing export
 
 `scheduled-jobset-repair` serves the cache throughout. Across both evaluator API restarts, the capture and evaluator units must keep their systemd invocation IDs and main PIDs.
