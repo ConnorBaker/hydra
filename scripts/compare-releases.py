@@ -64,14 +64,15 @@ def command(config, pin, provider, args):
     ]
 
 
-def environment(root):
+def environment(root, shell):
     for name in ("tmp", "cache", "nix-config", "user-config"):
         (root / name).mkdir()
     return dict(
         os.environ, TMPDIR=str(root / "tmp"), XDG_CACHE_HOME=str(root / "cache"),
         XDG_CONFIG_HOME=str(root / "user-config"), NIX_CONF_DIR=str(root / "nix-config"),
         NIX_USER_CONF_FILES="", NIX_CONFIG="", NIX_PATH="", IETS_NIX_FALLBACK="never",
-        IETS_CACHE="false", LC_ALL="C",
+        # The pinned drbd driver reads SHELL in its postPatch expression.
+        SHELL=shell, IETS_CACHE="false", LC_ALL="C",
     )
 
 
@@ -132,14 +133,14 @@ def run(directory, config, pin, provider, index, args):
     wrapped = measured_command(config, args, stats, argv)
     status = {
         "revision": pin["rev"], "provider": provider, "position": index, "argv": argv,
-        "scope": "controls" if args.controls_only else "full",
+        "scope": "controls" if args.controls_only else "full", "shell": config["shell"],
         "command": wrapped, "exit": None, "complete": False, "elapsed": None, "usage": None,
     }
     path = directory / "status.json"
     write_json(path, status)
     print(f"Starting {directory}", file=sys.stderr, flush=True)
     with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as scratch:
-        env = environment(Path(scratch).resolve())
+        env = environment(Path(scratch).resolve(), config["shell"])
         # Write directly to disk. The deadline covers the producer and its
         # process group even when a descendant keeps a stream open.
         with (directory / "reports.jsonl").open("xb") as reports, (directory / "stderr").open("xb") as errors:
@@ -177,7 +178,7 @@ def matched_costs(directory, config, pin, args):
     """Compare adjacent runs in each order. Missing meters never become zero."""
     summary = json.loads((directory / "comparison/summary.json").read_text())
     scope = "controls" if args.controls_only else "full"
-    if not summary["agrees"] or summary.get("scope", "full") != scope:
+    if not summary["agrees"] or summary.get("scope", "full") != scope or not config.get("shell"):
         return None
     runs = {}
     for index, provider in enumerate(ORDER, 1):
@@ -187,6 +188,7 @@ def matched_costs(directory, config, pin, args):
         argv = command(config, pin, provider, args)
         if (status.get("complete") is not True or status.get("exit") != 0
                 or status.get("scope", "full") != scope
+                or status.get("shell") != config["shell"]
                 or status.get("provider") != provider or status.get("revision") != pin["rev"]
                 or status.get("position") != index or status.get("argv") != argv
                 or status.get("command") != measured_command(config, args, path / "stats", argv)):
@@ -207,12 +209,12 @@ def matched_costs(directory, config, pin, args):
             y = runs[b][key]
             delta[key] = None if x is None or y is None else x - y
         pairs.append(dict(order=order, ietsMinusNixEvalJobs=delta))
-    return dict(revision=pin["rev"], scope=scope, runs=runs, pairs=pairs)
+    return dict(revision=pin["rev"], scope=scope, shell=config["shell"], runs=runs, pairs=pairs)
 
 
 def experiment(config, args):
     releases = ("earlier", "later") if args.release == "both" else (args.release,)
-    for name in ("iets", "nixEvalJobs", "time", "timeout", "comparator"):
+    for name in ("iets", "nixEvalJobs", "shell", "time", "timeout", "comparator"):
         tool = Path(config[name])
         if not tool.is_absolute() or not tool.is_file() or (name != "comparator" and not os.access(tool, os.X_OK)):
             raise ValueError(f"missing or invalid {name} path")

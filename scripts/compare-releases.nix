@@ -10,6 +10,7 @@ let
     builtins.toJSON {
       iets = pkgs.lib.getExe iets;
       nixEvalJobs = "${nix-eval-jobs}/bin/nix-eval-jobs";
+      shell = pkgs.runtimeShell;
       time = "${pkgs.time}/bin/time";
       timeout = "${pkgs.coreutils}/bin/timeout";
       comparator = "${./release_reports.py}";

@@ -1,6 +1,7 @@
 """Run the release driver against two tiny inputs and perturb a single invocation."""
 
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -12,6 +13,7 @@ from types import SimpleNamespace
 RELEASE = """
 { system, supportedSystems, nixpkgs }:
 assert supportedSystems == [ system ];
+assert builtins.getEnv "SHELL" == @shell@;
 let make = name: derivation { inherit name system; builder = "/bin/sh"; };
 in {
   hello.${system} = make "hello";
@@ -76,6 +78,7 @@ def read(path):
 def check_costs(directory, config, release, driver, controls_only):
     costs = read(directory / 'comparison/costs.json')
     assert costs['revision'] == config['revisions'][release]['rev']
+    assert costs['shell'] == config['shell']
     assert costs['scope'] == ('controls' if controls_only else 'full')
     runs = costs['runs']
     for name, measured in runs.items():
@@ -101,6 +104,14 @@ def check_costs(directory, config, release, driver, controls_only):
 
     try:
         assert changed(position=4) is None
+        assert changed(shell='/unrelated/shell') is None
+        legacy = json.loads(saved)
+        del legacy['shell']
+        status.write_text(json.dumps(legacy))
+        assert measure(directory, config, config['revisions'][release], args) is None
+        old_config = config.copy()
+        del old_config['shell']
+        assert measure(directory, old_config, config['revisions'][release], args) is None
         assert changed(scope='full' if controls_only else 'controls') is None
         assert changed(exit=124, complete=False) is None
         argv = read(status)['argv']
@@ -118,7 +129,8 @@ def check_costs(directory, config, release, driver, controls_only):
 def check(root, mode, expected):
     driver, comparator, iets, nej, meter, timeout = sys.argv[1:]
     root.mkdir()
-    config = dict(comparator=comparator, time=meter, timeout=timeout, revisions={})
+    # Only the path is observed. Use a known executable distinct from the ambient SHELL.
+    config = dict(comparator=comparator, time=meter, timeout=timeout, shell=sys.executable, revisions={})
     for provider, key, tool in [('iets', 'iets', iets), ('nix-eval-jobs', 'nixEvalJobs', nej)]:
         probe = root / provider
         probe.write_text(f'#!{sys.executable} -I\ntool = {tool!r}\nmode = {mode!r}\n' + PROBE)
@@ -129,7 +141,7 @@ def check(root, mode, expected):
         source = root / release
         expr = source / 'pkgs/top-level/release.nix'
         expr.parent.mkdir(parents=True)
-        expr.write_text(RELEASE)
+        expr.write_text(RELEASE.replace('@shell@', json.dumps(config['shell'])))
         rev = str(i) * 40
         config['revisions'][release] = dict(source=str(source), rev=rev, shortRev=rev[:12])
     pin = root / 'config.json'
@@ -141,7 +153,7 @@ def check(root, mode, expected):
                '--release', 'both' if mode == 'clean' else 'earlier']
     if mode == 'controls':
         command.append('--controls-only')
-    assert subprocess.run(command).returncode == expected
+    assert subprocess.run(command, env=dict(os.environ, SHELL='/ambient/shell')).returncode == expected
     assert read(output / 'results.json') == dict.fromkeys(releases, expected)
     events = root / 'events'
     observed = events.read_text()
@@ -190,6 +202,7 @@ def check(root, mode, expected):
             status = read(run / 'status.json')
             assert status['argv'][1:] == args and status['position'] == pos
             assert status['revision'] == config['revisions'][release]['rev']
+            assert status['shell'] == config['shell']
             assert args[args.index('--workers') + 1] == '1'
             assert args[args.index('--max-memory-size') + 1] == '256'
             assert limit + 's' in status['command']

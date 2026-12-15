@@ -80,6 +80,8 @@ nix run .#hydra-compare-releases -- --output _out/release-trial
 * Defaults. `--workers 4 --max-memory-size 1280 --timeout 960`. Iets uses a worker restart threshold. `nix-eval-jobs` also limits combined worker memory. Allow extra memory for evaluation and comparison and several hundred MiB for reports.
 * Deadline. Eight runs can exceed two hours. GNU `timeout` allows ten additional seconds per invocation for termination. The driver kills remaining process group members on wrapper exit. Providers must keep writers in that group and join them.
 
+Both pinned releases read `SHELL` when constructing the `drbd` kernel driver. On each revision, all four archived serial streams differed from the `35b041ba` evaluator journal on exactly 15 `drbd` names. Stock Nix, Iets and `nix-eval-jobs` reproduced both sets of derivations and `out` paths by varying `SHELL`. The string `/run/current-system/sw/bin/bash` reproduced the serial paths and the pinned runtime Bash store path reproduced the journal paths. The archives did not record the original values. The driver now sets `SHELL` to the pinned runtime shell and records it in `config.json`, each `status.json` and successful `costs.json`. Missing or inconsistent shell records prevent a cost comparison.
+
 :::table +header
 * * Evidence
   * Contents
