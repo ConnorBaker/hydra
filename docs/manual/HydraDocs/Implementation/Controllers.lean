@@ -1133,6 +1133,14 @@ Starting at a pending observation suffices for the {bpref "build-decision-servic
 The generic journal accepts caller-supplied evidence. If another writer stores a different receipt first, all subsequent journal updates retain it. Exact retries conflict and the occurrence remains absent from pending work. The {ref "check-notification-providers"}[journal fixture] exercises this excluded writer with both providers.
 :::
 
+:::theorem "build-decision-admission-retry" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-replacement, notification-inbox-replay, build-decision-acknowledgement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.crossed, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.interrupted, Hydra.Web.Jobsets.BuildNotifications.Subscription.Writer.replay_admission")
+A destination that disagrees with the subscriber key declines delivery before any inbox write. For the first row of a gateway sweep, require a matching route and a sender lookup that still reports the binding pending. If the inbox submission fails, the sweep reports that error for the row. The error alone leaves the admission uncertain.
+
+Suppose the recipient retained the admission and its own processing receipt. On a later pass with the same row first and still pending, require the inbox write and confirming read to follow that history through intervening journal updates. The write replays and the read returns the original processing receipt. If the sender answers the submission of the occurrence itself, the sweep reports that answer, including any refusal.
+
+The {ref "check-notification-providers"}[journal fixture] cuts one reply after admission and another before the write. After restart, all four SQLite and PostgreSQL sender and inbox combinations replay the first admission, record the second and preserve a previously settled occurrence. The recipient's processing receipt differs from the sender's evidence. No part of this check guarantees exactly-once consumer effects.
+:::
+
 :::theorem "build-decision-retention" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-acknowledgement") (lean := "Hydra.Controller.Notifications.BuildDecisions.retained, Hydra.Controller.Notifications.BuildDecisions.retained_iff")
 After a decision leaves the pending inventory, a caller can still check one occurrence. With the guarded receiver, the check returns true exactly when the sender reports the matching binding with that occurrence as its receipt, the publisher, subscriber and destination match the route, and the subsequent inbox lookup reports the matching binding. The recipient may have its own processing receipt. These two reads establish neither an atomic snapshot nor continuity between replacements.
 

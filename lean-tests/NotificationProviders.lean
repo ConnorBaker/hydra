@@ -213,6 +213,61 @@ private def service (mode history : String) (sender inbox : JournalAccess) : IO 
   let .ok [] ← reconcile outbox receiver [other.id, item.id, other.id]
     | throw (IO.userError "stale hints reconstructed a suppressed obligation")
 
+-- Identical record errors can hide different inbox histories. Reopen both
+-- journals before asking which submission needs a first admission.
+private def admission (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
+  let subscriber : Subscriber := ⟨"audit", 3⟩
+  let admitted := decision history subscriber 0
+  let absent := decision history subscriber 1
+  -- The recipient owns this evidence. It differs from the sender receipt.
+  let processed := {admitted with binding := {admitted.binding with
+    payload := {admitted.binding.payload with decision := "processed"}}}
+  let settled := decision history subscriber 2
+  let outbox := (← sender.resume sender.pin.identity) (outboxScope history subscriber)
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  let route : Subscription := ⟨subscriber, inbox⟩
+  let calls ← IO.mkRef (#[] : Array BuildDecisions.Row)
+  let recipient := decorate inbox fun ledger => {ledger with record := fun row => do
+    calls.modify (·.push row)
+    if mode == "seed" then
+      if row == admitted then
+        require ((← ledger.record row) == .recorded) "expected the first inbox admission"
+      throw (IO.userError "uncertain inbox admission")
+    let result ← ledger.record row
+    require (result == (if row == absent then .recorded else .replayed)) "wrong admission on retry"
+    return result}
+  let watched := {route with inbox := recipient}
+  let receiver ← watched.receiver history
+  let crossed := {admitted with binding := {admitted.binding with destination := ⟨"audit", 2⟩}}
+  require ((← receiver.deliver crossed).isNone && (← calls.get).isEmpty)
+    "a crossed destination reached the inbox"
+  if mode == "seed" then
+    require ((← outbox.record settled) == .recorded) "missing control occurrence"
+    let [(key, .ok (.acknowledgement .recorded))] ← route.sweep sender history
+      | throw (IO.userError "control occurrence was not settled")
+    require (key == settled.id) "settled another occurrence"
+    for row in [admitted, absent] do
+      require ((← outbox.record row) == .recorded) "missing publication"
+    let [(x, .error left), (y, .error right)] ← watched.sweep sender history
+      | throw (IO.userError "expected two uncertain admissions")
+    require (x == admitted.id && y == absent.id && left.toString == "uncertain inbox admission" &&
+      right.toString == left.toString) "wrong admission errors"
+    require ((← target.acknowledge admitted processed) == .recorded) "missing consumer receipt"
+  require ((← outbox.pending) == [admitted, absent] && (← target.lookup absent.id).isNone &&
+    (← target.lookup admitted.id) == some ⟨admitted.binding, some processed⟩)
+    "uncertain admissions changed the sender or lost the original inbox receipt"
+  if mode == "recover" then
+    let [(x, .ok (.acknowledgement .recorded)), (y, .ok (.acknowledgement .recorded))] ←
+      watched.sweep sender history | throw (IO.userError "expected two confirmed sender writes")
+    require (x == admitted.id && y == absent.id && (← outbox.pending).isEmpty)
+      "wrong recovered occurrences"
+    for row in [admitted, absent] do
+      require (← BuildDecisions.retained outbox receiver row) "lost exact admission or sender receipt"
+    require ((← target.lookup admitted.id) == some ⟨admitted.binding, some processed⟩)
+      "replay reset a consumer receipt"
+  require ((← calls.get) == #[admitted, absent] && (← BuildDecisions.retained outbox receiver settled))
+    "settled occurrence was lost or attempted again"
+
 private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
   let file := dir ++ "/" ++ name ++ ".identity"
   let database := dir ++ "/" ++ name ++ ".sqlite"
@@ -239,6 +294,7 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     IO.println s!"Checking notification journals {name} ({mode})"
     exercise mode (dir ++ "/" ++ name) "publisher" sender inbox
     service mode "publisher" sender inbox
+    admission mode "publisher" sender inbox
     -- Equal decision observations do not make the histories interchangeable
     -- under an existing pin. Redirect just one endpoint after each run.
     for (original, recipient) in previous do

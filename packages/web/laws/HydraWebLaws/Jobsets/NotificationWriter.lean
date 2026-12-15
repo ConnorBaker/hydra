@@ -216,5 +216,99 @@ public theorem wrong_first {wrong : Row}
     ?_, fun writers => different (preserved (pending owed) writers wrong kept)⟩
   simp [State.mem_pending_iff, kept]
 
+open BuildDecisions.V1 (inboxScope)
+
+section Admission
+
+local notation "Replies" => List ((Event × Subscriber) × Except IO.Error AttemptResult)
+
+variable {route : Subscription} {journal : JournalAccess} {history : String}
+    {s t u : Token} {results : Replies} {rest : List Row}
+
+private theorem first_result (pass : Pass route journal history s results t)
+    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
+      .ok (row :: rest) u) :
+    ∃ result v tail, results = (row.id, result) :: tail ∧
+      (attempt (pass.sender (outboxScope history route.subscriber))
+        (BuildDecisions.receiver history route.subscriber (pass.inbox inboxScope)) row).toBaseIO u =
+          ⟨result, v⟩ := by
+  have trace := Runtime.reconcile_trace (pass.sender (outboxScope history route.subscriber))
+    (BuildDecisions.receiver history route.subscriber (pass.inbox inboxScope)) [] pass.start
+  rw [read] at trace
+  obtain ⟨_, _, ran, walk⟩ := trace
+  cases ran.symm.trans pass.reconciled
+  simp [prioritize] at walk
+  cases walk with
+  | cons tried _ => exact ⟨_, _, _, rfl, tried⟩
+
+private theorem routed {sender inbox : Ledger}
+    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber)
+    (target : row.binding.destination = route.subscriber) :
+    attempt sender (BuildDecisions.receiver history route.subscriber inbox) row =
+      attempt sender (Inbox.receiver inbox) row := by
+  simp [attempt, BuildDecisions.receiver, Subscribers.receiver, source, subscriber, target]
+
+/-- A crossed destination cannot even attempt a deposit, including when
+the occurrence key names the expected publisher and subscriber. -/
+public theorem crossed (inbox : Ledger) (wrong : row.binding.destination ≠ row.id.2) :
+    (BuildDecisions.receiver history route.subscriber inbox).deliver row = pure none := by
+  simp [BuildDecisions.receiver, Subscribers.receiver, Ne.symm wrong]
+
+/-- The first pending row reaches the pinned inbox. An error from its
+submission appears in the sweep, without identifying whether it committed. -/
+public theorem interrupted {a b : Token} {cause : IO.Error}
+    (pass : Pass route journal history s results t)
+    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
+      .ok (row :: rest) u)
+    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber)
+    (target : row.binding.destination = route.subscriber)
+    (pending : (pass.sender (outboxScope history route.subscriber)).lookup row.id u =
+      .ok (some ⟨row.binding, none⟩) a)
+    (lost : (pass.inbox inboxScope).record row a = .error cause b) :
+    ∃ tail, results = (row.id, .error cause) :: tail := by
+  obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
+  rw [routed source subscriber target, EIO.toBaseIO, Inbox.interrupted pending lost] at tried
+  cases tried
+  exact ⟨tail, eq⟩
+
+/-- A retained consumer receipt pins the admission across replacement.
+The next pass retries the original occurrence. Its inbox write replays,
+verification sees that same consumer receipt, and the sender submission
+carries the occurrence itself. The sender can still refuse the write. -/
+public theorem replay_admission {a b c d : Token} {prior : Row}
+    {before checked : History} {reply : WriteResult}
+    (pass : Pass route journal history s results t)
+    (read : (pass.sender (outboxScope history route.subscriber)).pending pass.start =
+      .ok (row :: rest) u)
+    (source : row.id.1.history = history) (subscriber : row.id.2 = route.subscriber)
+    (target : row.binding.destination = route.subscriber)
+    (pending : (pass.sender (outboxScope history route.subscriber)).lookup row.id u =
+      .ok (some ⟨row.binding, none⟩) a)
+    (stored : initial row.id = some ⟨row.binding, some prior⟩)
+    (resumed : Relation.ReflTransGen Runtime.Update initial before)
+    (record : (pass.inbox inboxScope).record row a = .ok (before.record row).1 b)
+    (continued : Relation.ReflTransGen Runtime.Update (before.record row).2 checked)
+    (lookup : (pass.inbox inboxScope).lookup row.id b = .ok (checked row.id) c)
+    (submit : (pass.sender (outboxScope history route.subscriber)).acknowledge row row c =
+      .ok reply d) :
+    (pass.inbox inboxScope).record row a = .ok .replayed b ∧
+    (pass.inbox inboxScope).lookup row.id b = .ok (some ⟨row.binding, some prior⟩) c ∧
+    ∃ tail, results = (row.id, .ok (.acknowledgement reply)) :: tail := by
+  have replay : before.record row = (.replayed, before) := by
+    simp [State.record, Runtime.retained resumed stored]
+  rw [replay] at record continued
+  rw [Runtime.retained continued (Runtime.retained resumed stored)] at lookup
+  obtain ⟨_, _, tail, eq, tried⟩ := first_result pass read
+  have ran : attempt (pass.sender (outboxScope history route.subscriber))
+      (BuildDecisions.receiver history route.subscriber (pass.inbox inboxScope)) row u =
+      .ok (.acknowledgement reply) d :=
+    BuildDecisions.acknowledgement_iff.mpr ⟨source, subscriber, target, a, b, c,
+      .replayed, some prior, pending, record, .inr rfl, lookup, submit⟩
+  rw [EIO.toBaseIO, ran] at tried
+  cases tried
+  exact ⟨record, lookup, tail, eq⟩
+
+end Admission
+
 end Writer
 end Hydra.Web.Jobsets.BuildNotifications.Subscription
