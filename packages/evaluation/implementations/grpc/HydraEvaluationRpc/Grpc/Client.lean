@@ -16,6 +16,7 @@ open hydra_evaluator_v1 (PageReply PageRequest ReportChunkReply ReportChunkReque
 open hydra_evaluator_v1 (AuthorityPageRequest AuthorityPageReply AuthorityChunkRequest AuthorityChunkReply)
 open hydra_evaluator_v1 (TerminalChunkRequest TerminalChunkReply AuthorityTerminalRequest AuthorityTerminalReply)
 open hydra_evaluator_v1 (RecordChunkRequest RecordChunkReply AuthorityRecordRequest AuthorityRecordReply)
+open hydra_evaluator_v1 (OpenSourceChunkRequest OpenSourceChunkReply AuthorityOpenSourceRequest AuthorityOpenSourceReply)
 open Proto.Wire (Field WireType)
 
 /-- Maximum reports requested through this endpoint in one call. -/
@@ -216,12 +217,14 @@ inductive ReadMethod where
   | chunk
   | terminal
   | record
+  | openSource
 
 def ReadMethod.name : ReadMethod → String
   | .page => method
   | .chunk => chunkMethod
   | .terminal => "ReadTerminalChunk"
   | .record => "ReadRecordChunk"
+  | .openSource => "ReadOpenSourceChunk"
 
 def ReadMethod.qualified (kind : ReadMethod) := kind.name ++ "AtAuthority"
 
@@ -231,6 +234,7 @@ private def ReadMethod.wrap (kind : ReadMethod) (authority : String) (request : 
   | .chunk => AuthorityChunkRequest.encode ⟨authority, request⟩
   | .terminal => AuthorityTerminalRequest.encode ⟨authority, request⟩
   | .record => AuthorityRecordRequest.encode ⟨authority, request⟩
+  | .openSource => AuthorityOpenSourceRequest.encode ⟨authority, request⟩
 
 def ReadMethod.unwrap (kind : ReadMethod) (bytes : ByteArray) : Except String (String × ByteArray) := do
   let (authority, request) ← match kind with
@@ -246,6 +250,9 @@ def ReadMethod.unwrap (kind : ReadMethod) (bytes : ByteArray) : Except String (S
     | .record => do
       let envelope ← AuthorityRecordRequest.decode bytes
       pure (envelope.authority, (← RecordChunkRequest.decode envelope.request).encode)
+    | .openSource => do
+      let envelope ← AuthorityOpenSourceRequest.decode bytes
+      pure (envelope.authority, (← OpenSourceChunkRequest.decode envelope.request).encode)
   unless validJournalLabel authority && kind.wrap authority request == bytes do
     throw "invalid authority read request"
   return (authority, request)
@@ -256,6 +263,7 @@ def ReadMethod.echo (kind : ReadMethod) (authority : String) (reply : ByteArray)
   | .chunk => AuthorityChunkReply.encode ⟨authority, reply⟩
   | .terminal => AuthorityTerminalReply.encode ⟨authority, reply⟩
   | .record => AuthorityRecordReply.encode ⟨authority, reply⟩
+  | .openSource => AuthorityOpenSourceReply.encode ⟨authority, reply⟩
 
 private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (bytes : ByteArray) :
     Except String (Option String × ByteArray) := do
@@ -272,6 +280,9 @@ private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (b
     | .record => do
       let wire ← AuthorityRecordReply.decode bytes
       pure (wire.authority, wire.reply)
+    | .openSource => do
+      let wire ← AuthorityOpenSourceReply.decode bytes
+      pure (wire.authority, wire.reply)
   unless reply.size ≤ maxPageBytes && kind.echo id.val reply == bytes do
     throw "read reply does not match the requested method and journal authority"
   return (some echo, reply)
@@ -279,9 +290,9 @@ private def ReadMethod.extract (kind : ReadMethod) (id : JournalAuthority.Id) (b
 -- Two tags, a two-byte label length and up to four bytes for the payload length.
 def envelopeBytes := maxJournalLabelBytes + 8
 
--- Record envelopes have a two-byte tag for the nested message.
+-- Record and open source envelopes have a two-byte tag for the nested message.
 def ReadMethod.allowance : ReadMethod → Nat
-  | .record => envelopeBytes + 1
+  | .record | .openSource => envelopeBytes + 1
   | _ => envelopeBytes
 
 def decodeChunkRequest (bytes : ByteArray)
@@ -398,6 +409,41 @@ private def decodeRecordChunk (attempt : Attempt) (ordinal : Nat) (field : Journ
   unless encodeRecordChunk c == bytes do throw "noncanonical record range"
   return c
 
+def decodeOpenSourceRequest (bytes : ByteArray) (budget : Nat) :
+    Except String (Attempt × Nat × Nat × Nat) := do
+  let wire ← OpenSourceChunkRequest.decode bytes
+  unless wire.encode == bytes do throw "noncanonical open source request"
+  let attempt : Attempt := ⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩
+  let next ← natural "next ordinal" wire.next_ordinal
+  let offset ← natural "source offset" wire.offset
+  let limit := wire.limit.toNat
+  unless offset ≤ budget && 0 < limit && limit ≤ maxChunkBytes do
+    throw "invalid open source offset or byte limit"
+  return (attempt, next, offset, limit)
+
+def encodeOpenSourceChunk (c : Journal.OpenSourceChunk) : ByteArray :=
+  OpenSourceChunkReply.encode ⟨toString c.attempt.invocation, toString c.attempt.number,
+    toString c.nextOrdinal, toString c.offset, toString c.sourceSize, c.snapshot, c.bytes⟩
+
+def validateOpenSourceChunk (attempt : Attempt) (next offset limit budget : Nat)
+    (c : Journal.OpenSourceChunk) : Except String Unit := do
+  unless c.attempt == attempt && c.nextOrdinal == next && c.offset == offset do
+    throw "open source position differs from request"
+  unless 0 < c.snapshot.size && c.snapshot.size ≤ 128 && offset ≤ c.sourceSize &&
+      c.sourceSize ≤ budget && c.bytes.size == min limit (c.sourceSize - offset) do
+    throw "invalid open source range length or snapshot identity"
+
+private def decodeOpenSourceChunk (attempt : Attempt) (next offset budget : Nat) (bytes : ByteArray) :
+    Except String Journal.OpenSourceChunk := do
+  let wire ← OpenSourceChunkReply.decode bytes
+  let c : Journal.OpenSourceChunk :=
+    ⟨⟨← uint64 "invocation" wire.invocation, ← uint64 "attempt" wire.attempt⟩,
+      ← natural "next ordinal" wire.next_ordinal, ← natural "source offset" wire.offset,
+      ← natural "source size" wire.source_size, wire.snapshot, wire.payload⟩
+  validateOpenSourceChunk attempt next offset maxChunkBytes budget c
+  unless encodeOpenSourceChunk c == bytes do throw "noncanonical open source range"
+  return c
+
 end PageWire
 
 open PageWire
@@ -492,6 +538,35 @@ private def readRanges (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt
     (fun offset => do return (← read offset).mapError (offset, ·))
     (fun msg => (0, .invalidReply msg))
 
+/-- An empty open page may overflow as the decimal cursor grows. Only a
+complete set of source slices at the same frontier supplies this observation.
+A peer without the method retains its original refusal. -/
+private def readOpenSource (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (budget : Nat) (absent : _root_.Grpc.Status) :
+    IO (Except ReadError (Option String × BytesResult)) := do
+  let position : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
+  let mut session := ReportRanges.Session.start position
+  for _ in [:rangeFuel budget] do
+    let offset := session.bytes.size
+    let request := OpenSourceChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+      toString start, toString offset, maxChunkBytes.toUInt32⟩
+    match ← callRead endpoint deadline .openSource authority request with
+    | .error (.status rpc) =>
+      let unsupported := offset == 0 && (rpc.code == .unimplemented || rpc.code == .notFound)
+      return .error (.status (if unsupported then absent else rpc))
+    | .error failure => return .error failure
+    | .ok (echo, bytes) =>
+      match decodeOpenSourceChunk attempt start offset budget bytes with
+      | .error message => return .error (.invalidReply message)
+      | .ok c =>
+        let some next := session.accept ⟨echo, ⟨c.attempt, c.nextOrdinal, c.offset,
+            c.sourceSize, c.snapshot, none, c.bytes⟩⟩
+          | return .error (.invalidReply "inconsistent open source ranges")
+        if next.bytes.size == c.sourceSize then
+          return .ok (echo, .page ⟨attempt, next.bytes, start, #[], none⟩)
+        session := next
+  return .error (.invalidReply "open source range budget exhausted")
+
 /-- Recover only the empty sealed page at the requested ordinal. The session
 pins the snapshot identifier and total length while the split pins both
 component lengths. A peer without this method retains its original refusal. -/
@@ -507,6 +582,8 @@ private def readTerminal (endpoint : Endpoint) (deadline : Nat) (attempt : Attem
       toString start, toString offset, maxChunkBytes.toUInt32⟩
     match ← callRead endpoint deadline .terminal authority request with
     | .error (.status rpc) =>
+      if offset == 0 && rpc.code == .notFound then
+        return ← readOpenSource endpoint deadline attempt start authority budget rpc
       return .error (.status (if offset == 0 && rpc.code == .unimplemented then absent else rpc))
     | .error failure => return .error failure
     | .ok (echo, bytes) =>
@@ -585,7 +662,7 @@ prefix. Retry `RESOURCE_EXHAUSTED` at the same offset with a smaller limit
 for peers that cannot pack a prefix. A retained report that cannot fit alone
 can be recovered through bounded report ranges. On refusal at byte zero,
 a peer may offer separate source, report and outcome ranges. At the exclusive
-end a peer may instead offer a sealed page. Every retry and range keeps
+end a peer may supply a sealed page or the open source alone. Every retry and range keeps
 the same deadline and authority. A guarded read never retries a legacy method. -/
 private def readPageWith (endpoint : Endpoint) (attempt : Attempt) (start limit : Nat)
     (authority : Option JournalAuthority.Id)

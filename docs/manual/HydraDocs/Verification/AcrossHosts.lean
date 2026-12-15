@@ -354,6 +354,8 @@ Probe the niks3 HTTP read proxy with `curl`. Each positive response must identif
   * On each run the sender record remains byte-for-byte pending after two publisher calls. Delivery and check each return a fresh observation of the original receiving reference without a third publisher call.
 :::
 
+*Damaged dependency.* Before the pending `nix-eval-jobs` retry, bind a different file of the same length over the shared dependency in the receiving guest. The selected output alone still verifies. Its root link and recursive registration metadata still match, but Nix and the receiver’s local `--recheck-received` both reject the damaged dependency. Require the live probe to return gRPC status 14 and leave both records and the publisher count unchanged. Remove the mount, verify the complete closure and retry with the cache still offline. This checks a stable fault visible to the verifier. It assumes an honest local Nix store and gives no protection against changes between checks.
+
 After automated installation the receiver has the first selected closure. Paths unique to the other selections are still absent. Deliver the remaining outputs manually before stopping the cache.
 
 *Same output, different histories.* Before retrying the pending Iets delivery, keep its receiver online with niks3 stopped.

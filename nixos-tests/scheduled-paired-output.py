@@ -2,16 +2,22 @@
 # The producer already has the evaluated derivation and its inputs.
 
 
-def selected_closure(machine, output):
+def registered_closure(machine, output):
     local = [nix, "--store", "local", "--offline"]
     info = [*local, "path-info", "--recursive", "--json", "--json-format", "1", "--", output]
     paths = json.loads(machine.succeed(shlex.join(info), timeout=timeout))
     assert output in paths
+    return {path: (row["narHash"], row["narSize"], sorted(row["references"]))
+            for path, row in paths.items()}
+
+
+def selected_closure(machine, output):
+    paths = registered_closure(machine, output)
+    local = [nix, "--store", "local", "--offline"]
     # Recompute contents as well as comparing the two stores' registration data.
     verify = [*local, "store", "verify", "--recursive", "--no-trust", "--", output]
     machine.succeed(shlex.join(verify), timeout=timeout)
-    return {path: (row["narHash"], row["narSize"], sorted(row["references"]))
-            for path, row in paths.items()}
+    return paths
 
 
 def check_absent(host, *paths):

@@ -15,6 +15,8 @@ service ReportPages {
   rpc ReadTerminalChunkAtAuthority(AuthorityTerminalRequest) returns (AuthorityTerminalReply);
   rpc ReadRecordChunk(RecordChunkRequest) returns (RecordChunkReply);
   rpc ReadRecordChunkAtAuthority(AuthorityRecordRequest) returns (AuthorityRecordReply);
+  rpc ReadOpenSourceChunk(OpenSourceChunkRequest) returns (OpenSourceChunkReply);
+  rpc ReadOpenSourceChunkAtAuthority(AuthorityOpenSourceRequest) returns (AuthorityOpenSourceReply);
 }
 
 // Identifiers and ordinals are canonical unsigned decimal strings.
@@ -164,4 +166,31 @@ message AuthorityRecordRequest {
 message AuthorityRecordReply {
   string authority = 9;
   RecordChunkReply reply = 17;
+}
+
+// The journal is still open at exactly next_ordinal. No report or seal
+// accompanies this source. A changed frontier invalidates a partial pull.
+message OpenSourceChunkRequest {
+  string invocation = 1;
+  string attempt = 2;
+  string next_ordinal = 3;
+  string offset = 4;
+  uint32 limit = 5;
+}
+message OpenSourceChunkReply {
+  string invocation = 1;
+  string attempt = 2;
+  string next_ordinal = 3;
+  string offset = 4;
+  string source_size = 5;
+  bytes snapshot = 6;
+  bytes payload = 7;
+}
+message AuthorityOpenSourceRequest {
+  string authority = 9;
+  OpenSourceChunkRequest request = 18;
+}
+message AuthorityOpenSourceReply {
+  string authority = 9;
+  OpenSourceChunkReply reply = 19;
 }

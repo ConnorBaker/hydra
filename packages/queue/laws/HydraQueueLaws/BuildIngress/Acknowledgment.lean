@@ -2,6 +2,10 @@ import Batteries.Tactic.OpenPrivate
 import Grpc.Client
 import HydraCompletionApi.Completion
 import HydraQueue.BuildIngress
+import HydraQueue.DurableQueue.RequestRange
+import HydraQueueLaws.BuildIngress
+import HydraRegistryLaws.RealizationInventory
+import HydraTransport.Grpc.Reply
 import HydraQueueSQLite.BuildIngress
 import HydraQueueLaws.BuildIngress.Binding
 import HydraQueueLaws.BuildIngress.Grpc
@@ -67,5 +71,94 @@ theorem observe_binding {limit : Nat} {build : Build} {decision grant}
   cases (Observe.roundtrip supported fits bounded native encoded).symm.trans accepted
   obtain ⟨agrees, bytes, positive⟩ := observe_origin configured called
   exact ⟨id, expected, bytes, mid, decoded, called, agrees, positive, confirmation id bytes key⟩
+
+open RealizationInventory (Model Registered)
+open ReportMaterialization.Runtime (history history_keeps)
+open Hydra.Protocol.ReportMaterialization (recorded)
+open Hydra.Protocol.AuthorityCall (Answered)
+open Hydra.Transport.Grpc (unaryResult Decoded unaryResult_session)
+
+/-- A Submit response may be lost after the handler returns. Pair a later
+registered Observe with its own invocation, possibly on another listener.
+The provider must place both operations in one reference history. The
+earlier cut can already contain the row when Submit was a replay. -/
+theorem observe_after_submit
+    {saved : Submission} {expected : Option Key} {ask : ByteArray}
+    {other : Service} {next : Lean.Json} {c d x y p q : World}
+    {response : H2.Response} {limit : Nat} {found : Key} {build : Build} {decision grant}
+    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
+    (opened : SQLite.openService config u = .ok (scope, service) v)
+    (parsed : decodeRequest submission input = .ok (saved.id, saved.build))
+    (sent : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input]
+      (receipt (echo input) (.registered key)) Grpc.Status.ok a b)
+    (reopened : SQLite.openService next x = .ok (scope, other) y)
+    (asked : decodeRequest query ask = .ok (saved.id, expected))
+    (received : unaryResult limit response p = .ok reply q)
+    (paired : Ran scope other "/hydra.adhoc.v1.BuildIngress/Observe" #[ask]
+      reply.message reply.status c d)
+    (good : reply.status.code = .ok)
+    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
+    (accepted : Observe.decodeAnswer limit ask reply.message =
+      some (.registered found build decision grant))
+    (submittedAt : ∀ bytes, SubmittedBy config scope service saved.id saved.build key bytes a b →
+      recorded cut (directIntent saved.id bytes) key)
+    (observedAt : ∀ bytes, ObservedBy next scope other saved.id build found bytes c →
+      recorded (history cut calls) (directIntent saved.id bytes) found) :
+    let request : Query := ⟨saved.id, expected⟩
+    let answer := (request, Observation.registered found build decision grant)
+    Invoked scope service.submit saved.id saved.build (.registered key) a b ∧
+      Decoded limit response reply.message p q ∧ found = key ∧
+      (∃ bytes, SubmittedBy config scope service saved.id saved.build key bytes a b ∧
+        ObservedBy next scope other saved.id build found bytes c) ∧
+      (∃ mid, Answered (ObservedAt scope other c mid) request (.request request) [answer] answer) ∧
+      (Recovers saved request answer key ↔ build = saved.build) := by
+  intro request answer
+  obtain ⟨wire, id, work, result, single, fits, read, called, encoded⟩ :=
+    submit_ok sent rfl
+  have eq : input = wire := Option.some.inj (congrArg (·[0]?) single)
+  subst wire
+  cases parsed.symm.trans read
+  have checked := decodeReceipt_iff.mpr ⟨fits, encoded⟩
+  have original := (decodeReceipt_iff (input := input) (result := .registered key)).mpr ⟨fits, rfl⟩
+  cases Option.some.inj (original.symm.trans checked)
+  obtain ⟨first, issued⟩ := submit_origin opened called
+  obtain ⟨_, _, second, mid, decoded, invoked, agrees, looked, _⟩ :=
+    observe_binding (input := ask) reopened rfl paired good bounded native accepted
+  cases asked.symm.trans decoded
+  have kept := history_keeps cut calls _ _ (submittedAt first issued)
+  have seen := observedAt second looked
+  unfold recorded at kept seen
+  have same : first = second ∧ key = found := by
+    simpa [directIntent] using kept.symm.trans seen
+  obtain ⟨rfl, rfl⟩ := same
+  have frame := (unaryResult_session received).resolve_right fun h => h.1 good
+  refine ⟨called, frame.2, rfl, ⟨first, issued, looked⟩,
+    ⟨mid, observe_answered (q := request) reopened invoked _⟩, ?_⟩
+  constructor
+  · rintro ⟨_, _, _, _, h⟩
+    exact (Observation.registered.inj h).2.1
+  · rintro rfl
+    exact ⟨⟨rfl, agrees⟩, rfl, decision, grant, rfl⟩
+
+open DurableQueue (firstRealization lastRealization)
+
+/-- Two independent allocators can register the same scoped token at the
+same key with different evidence. No single history explains both rows. -/
+theorem split_registration (id : Identity) (left right : ByteArray) (different : left ≠ right) :
+    let start : Model := .empty firstRealization.toNat
+    let limit := lastRealization.toNat + 1
+    let k : Key := ⟨firstRealization, 0⟩
+    let row := fun bytes => (directIntent id bytes, k)
+    Registered start [(limit, directIntent id left)] (row left) ∧
+      Registered start [(limit, directIntent id right)] (row right) ∧
+      ¬ ∃ state calls, Registered state calls (row left) ∧ Registered state calls (row right) := by
+  intro start limit k row
+  have fresh (bytes : ByteArray) :
+      Registered start [(limit, directIntent id bytes)] (row bytes) := by
+    have room : start.next < limit ∧ start.next < UInt64.size := by
+      change firstRealization.toNat < lastRealization.toNat + 1 ∧ firstRealization.toNat < UInt64.size
+      exact ⟨by decide +kernel, firstRealization.toNat_lt⟩
+    exact ⟨[], limit, _, [], rfl, start.ensure_fresh limit (directIntent id bytes) rfl room⟩
+  exact ⟨fresh left, fresh right, fun ⟨_, _, one, two⟩ => different (same_binding one two).1⟩
 
 end Hydra.Controller.BuildIngress.Native

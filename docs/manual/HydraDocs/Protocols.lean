@@ -462,7 +462,15 @@ The direct origin includes authority, history, worker scope and caller token. A 
 This diagnostic is conditional. A copy of the registry can confirm the same row. Neither the physical writer nor continuity across a replacement follows from the check.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-observe-after-submit" (parent := "build-ingress-exchanges") (uses := "build-ingress-binding, build-ingress-receipt-recovery, build-ingress-confirmation") (lean := "Hydra.Controller.BuildIngress.Native.observe_after_submit, Hydra.Controller.BuildIngress.Native.split_registration")
+Suppose the Submit handler returned a registration for the saved request, but the caller might have missed its reply. A later Observe response passes the bounded unary decoder and reports a registration. Pair it with the Observe handler for the same scoped token. The SQLite service and its configuration may have changed. Assume the winning Submit evidence belongs to the earlier registry state and the indexed Observe evidence belongs to a continuation of that state.
+
+The two operations then agree on the exact evidence and the full key. The received Observe has a projected application exchange. It recovers the original receipt exactly when its build equals the saved build, even if the query omitted the key. This argument requires a successful first handler result. An unavailable status after a possible commit leaves that result unknown.
+
+Two independent empty registries can allocate the same first realization key to the same scoped token with different evidence. No single registration history contains both rows.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
 :::
 

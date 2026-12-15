@@ -159,4 +159,27 @@ def registerRecordChunks (base : _root_.Grpc.Server) (reader : Journal.RecordChu
         if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "record range too large")
         return (bytes, .ok)
 
+/-- Serve the source alone at the current end of an unsealed attempt.
+An append or seal makes the earlier frontier ineligible for further reads. -/
+def registerOpenSourceChunks (base : _root_.Grpc.Server) (reader : Journal.OpenSourceChunks)
+    (authority : Option JournalAuthority.Id := none)
+    (reconstructionBytes : Nat := maxReportBytes) : _root_.Grpc.Server :=
+  registerRead base .openSource authority fun request => do
+    if request.size > maxRequestBytes then
+      return (ByteArray.empty, .resourceExhausted "open source request is too large")
+    match decodeOpenSourceRequest request reconstructionBytes with
+    | .error message => return (ByteArray.empty, .invalidArgument message)
+    | .ok (attempt, next, offset, limit) =>
+      match ← (reader attempt next offset limit reconstructionBytes).toBaseIO with
+      | .error _ => return (ByteArray.empty, .unavailable "open source read failed")
+      | .ok .absent => return (ByteArray.empty,
+          { code := .notFound, message := "no open source at this ordinal" })
+      | .ok .tooLarge => return (ByteArray.empty, .resourceExhausted "source exceeds reconstruction limit")
+      | .ok (.chunk c) =>
+        if let .error message := validateOpenSourceChunk attempt next offset limit reconstructionBytes c then
+          return (ByteArray.empty, .internal message)
+        let bytes := encodeOpenSourceChunk c
+        if bytes.size > maxPageBytes then return (ByteArray.empty, .resourceExhausted "open source range too large")
+        return (bytes, .ok)
+
 end Hydra.Evaluator.Grpc

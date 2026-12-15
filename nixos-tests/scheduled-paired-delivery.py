@@ -287,6 +287,30 @@ fi
         assert self.dest.succeed(f"cat {self.record}") == self.prior
         self.check_calls(2)
 
+    def challenge_contents(self, original):
+        # Fault only the receiving guest's view of a dependency. Keep the
+        # original inode untouched even if Nix deduplicated its contents.
+        dest, output = self.dest, self.row.output
+        (shared,) = [p for p in self.row.closure[output][2] if p.endswith("-scheduled-common-one")]
+        assert dest.succeed(shlex.join(["cat", shared])) == "scheduled-common-one\n"
+        fault = "/run/damaged-input"
+        dest.succeed(f"echo scheduled-common-two > {fault} && chmod 0444 {fault}")
+        dest.succeed(shlex.join(["mount", "--bind", fault, shared]))
+        try:
+            assert sole_root(dest, output) == original.root
+            assert registered_closure(dest, output) == self.row.closure
+            verify = [nix, "--store", "local", "--offline", "store", "verify", "--no-trust", "--"]
+            dest.succeed(shlex.join([*verify, output]), timeout=timeout)
+            refused(dest, [*verify, shared], "was modified")
+            refused(dest, original.recheck, "was modified")
+            refused(self.host, self.deliver, "delivery observation unconfirmed: 14 delivery unconfirmed")
+            self.host.succeed(f"cmp {self.ack} {self.ack}.pending && test ! -e {self.ack}.new")
+            assert dest.succeed(f"cat {self.record}") == self.prior
+            self.check_calls(2)
+        finally:
+            dest.succeed(shlex.join(["umount", shared]))
+        assert selected_closure(dest, output) == self.row.closure
+
     def replay(self, original):
         prior = self.dest.succeed(f"cat {self.record}")
         if self.first:
@@ -304,6 +328,8 @@ fi
         self.host.succeed(f"cmp {self.ack} {self.ack}.pending")
         assert self.dest.succeed(f"cat {self.record}") == self.prior
         check_handover(self.host, self.row)
+        if not self.first:
+            self.challenge_contents(original)
         observed = json.loads(retain_selected(self.host, self.deliver, self.row.output, self.row.closure))
         assert observed["reference"] == original.token and observed["tag"] != original.tag
         caller = self.host.succeed(f"cat {self.ack}")

@@ -471,6 +471,106 @@ def AuthorityRecordReply.decode (b : ByteArray) : Except String AuthorityRecordR
     reply := (Proto.Wire.fieldBytes? fields 17).getD ByteArray.empty
   }
 
+structure OpenSourceChunkRequest where
+  invocation : String := ""
+  attempt : String := ""
+  next_ordinal : String := ""
+  offset : String := ""
+  limit : UInt32 := 0
+  deriving Inhabited
+
+def OpenSourceChunkRequest.encode (m : OpenSourceChunkRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.next_ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.next_ordinal
+    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
+    if m.limit != 0 then acc := Proto.Wire.encodeUInt32 acc 5 m.limit
+    return acc
+
+def OpenSourceChunkRequest.decode (b : ByteArray) : Except String OpenSourceChunkRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    next_ordinal := (Proto.Wire.fieldString? fields 3).getD ""
+    offset := (Proto.Wire.fieldString? fields 4).getD ""
+    limit := (Proto.Wire.fieldUInt32? fields 5).getD 0
+  }
+
+structure OpenSourceChunkReply where
+  invocation : String := ""
+  attempt : String := ""
+  next_ordinal : String := ""
+  offset : String := ""
+  source_size : String := ""
+  snapshot : ByteArray := ByteArray.empty
+  payload : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def OpenSourceChunkReply.encode (m : OpenSourceChunkReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.invocation.isEmpty then acc := Proto.Wire.encodeString acc 1 m.invocation
+    if !m.attempt.isEmpty then acc := Proto.Wire.encodeString acc 2 m.attempt
+    if !m.next_ordinal.isEmpty then acc := Proto.Wire.encodeString acc 3 m.next_ordinal
+    if !m.offset.isEmpty then acc := Proto.Wire.encodeString acc 4 m.offset
+    if !m.source_size.isEmpty then acc := Proto.Wire.encodeString acc 5 m.source_size
+    if !m.snapshot.isEmpty then acc := Proto.Wire.encodeBytes acc 6 m.snapshot
+    if !m.payload.isEmpty then acc := Proto.Wire.encodeBytes acc 7 m.payload
+    return acc
+
+def OpenSourceChunkReply.decode (b : ByteArray) : Except String OpenSourceChunkReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    invocation := (Proto.Wire.fieldString? fields 1).getD ""
+    attempt := (Proto.Wire.fieldString? fields 2).getD ""
+    next_ordinal := (Proto.Wire.fieldString? fields 3).getD ""
+    offset := (Proto.Wire.fieldString? fields 4).getD ""
+    source_size := (Proto.Wire.fieldString? fields 5).getD ""
+    snapshot := (Proto.Wire.fieldBytes? fields 6).getD ByteArray.empty
+    payload := (Proto.Wire.fieldBytes? fields 7).getD ByteArray.empty
+  }
+
+structure AuthorityOpenSourceRequest where
+  authority : String := ""
+  request : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityOpenSourceRequest.encode (m : AuthorityOpenSourceRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 18 m.request
+    return acc
+
+def AuthorityOpenSourceRequest.decode (b : ByteArray) : Except String AuthorityOpenSourceRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    request := (Proto.Wire.fieldBytes? fields 18).getD ByteArray.empty
+  }
+
+structure AuthorityOpenSourceReply where
+  authority : String := ""
+  reply : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def AuthorityOpenSourceReply.encode (m : AuthorityOpenSourceReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.authority.isEmpty then acc := Proto.Wire.encodeString acc 9 m.authority
+    if !m.reply.isEmpty then acc := Proto.Wire.encodeBytes acc 19 m.reply
+    return acc
+
+def AuthorityOpenSourceReply.decode (b : ByteArray) : Except String AuthorityOpenSourceReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    authority := (Proto.Wire.fieldString? fields 9).getD ""
+    reply := (Proto.Wire.fieldBytes? fields 19).getD ByteArray.empty
+  }
+
 /-- Service `ReportPages` client stub (typed). -/
 structure ReportPagesStub where
   channel : Grpc.Channel
@@ -524,6 +624,18 @@ def ReadRecordChunkAtAuthority (self : ReportPagesStub) (req : AuthorityRecordRe
   let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadRecordChunkAtAuthority" (AuthorityRecordRequest.encode req)
   if res.status.code != .ok then return .error res.status.message
   return AuthorityRecordReply.decode res.message
+
+/-- Unary `ReadOpenSourceChunk`: `OpenSourceChunkRequest` → `OpenSourceChunkReply`. -/
+def ReadOpenSourceChunk (self : ReportPagesStub) (req : OpenSourceChunkRequest) : IO (Except String OpenSourceChunkReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunk" (OpenSourceChunkRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return OpenSourceChunkReply.decode res.message
+
+/-- Unary `ReadOpenSourceChunkAtAuthority`: `AuthorityOpenSourceRequest` → `AuthorityOpenSourceReply`. -/
+def ReadOpenSourceChunkAtAuthority (self : ReportPagesStub) (req : AuthorityOpenSourceRequest) : IO (Except String AuthorityOpenSourceReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunkAtAuthority" (AuthorityOpenSourceRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return AuthorityOpenSourceReply.decode res.message
 
 end ReportPagesStub
 
@@ -654,5 +766,37 @@ def registerReportPagesReadRecordChunkAtAuthorityWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → AuthorityRecordRequest → IO (AuthorityRecordReply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadRecordChunkAtAuthority"
     AuthorityRecordRequest.decode AuthorityRecordReply.encode h
+
+/-- Register a typed unary handler for `ReportPages/ReadOpenSourceChunk`. -/
+def registerReportPagesReadOpenSourceChunk (s : Grpc.Server)
+    (h : OpenSourceChunkRequest → IO (OpenSourceChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunk" fun reqBytes => do
+    match OpenSourceChunkRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (OpenSourceChunkReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `ReportPages/ReadOpenSourceChunk`. -/
+def registerReportPagesReadOpenSourceChunkWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → OpenSourceChunkRequest → IO (OpenSourceChunkReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunk"
+    OpenSourceChunkRequest.decode OpenSourceChunkReply.encode h
+
+/-- Register a typed unary handler for `ReportPages/ReadOpenSourceChunkAtAuthority`. -/
+def registerReportPagesReadOpenSourceChunkAtAuthority (s : Grpc.Server)
+    (h : AuthorityOpenSourceRequest → IO (AuthorityOpenSourceReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunkAtAuthority" fun reqBytes => do
+    match AuthorityOpenSourceRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (AuthorityOpenSourceReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `ReportPages/ReadOpenSourceChunkAtAuthority`. -/
+def registerReportPagesReadOpenSourceChunkAtAuthorityWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → AuthorityOpenSourceRequest → IO (AuthorityOpenSourceReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.evaluator.v1.ReportPages" "ReadOpenSourceChunkAtAuthority"
+    AuthorityOpenSourceRequest.decode AuthorityOpenSourceReply.encode h
 
 end hydra_evaluator_v1

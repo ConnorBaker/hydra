@@ -169,6 +169,27 @@ public inductive RecordChunkResult where
 last bound applies separately to the report and to the source plus outcome. -/
 public abbrev RecordChunks := Attempt → Nat → RecordField → Nat → Nat → Nat → IO RecordChunkResult
 
+/-- A source slice from an open attempt at its exact next ordinal.
+The snapshot identifies the immutable bytes of the full source. -/
+public structure OpenSourceChunk where
+  attempt : Attempt
+  nextOrdinal : Nat
+  offset : Nat
+  sourceSize : Nat
+  snapshot : ByteArray
+  bytes : ByteArray
+
+/-- No slice is available when the attempt is absent, has moved beyond
+the supplied ordinal, is behind it, or has sealed. -/
+public inductive OpenSourceChunkResult where
+  | absent
+  | tooLarge
+  | chunk (value : OpenSourceChunk)
+
+/-- Read the source at an exact open frontier. The remaining arguments
+are byte offset, maximum slice length and maximum source length. -/
+public abbrev OpenSourceChunks := Attempt → Nat → Nat → Nat → Nat → IO OpenSourceChunkResult
+
 /-- Appending a range of the same immutable report at the current byte
 cursor preserves the exact retained prefix. -/
 public theorem append_report_chunk_preserves_prefix (report reconstructed fragment : ByteArray)

@@ -9,6 +9,11 @@ let
   inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
+  openSourceProducer = pkgs.writeShellScript "open-source-producer" ''
+    for ((i=0; i<10; i++)); do
+      printf '{"attrPath":["x%d"],"fatal":false,"error":"fixture"}\n' "$i"
+    done
+  '';
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
@@ -130,7 +135,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     echo "Checking ''${file#*-}"
     local duration=60s
     # Recovery and large-diagnostic reads have independent 90s and 120s deadlines.
-    if [[ "''${file#*-}" == EvaluatorReportChunks.lean ]]; then duration=300s; fi
+    if [[ "''${file#*-}" == EvaluatorReportChunks.lean || "''${file#*-}" == EvaluatorOpenSource.lean ]]; then duration=300s; fi
     ${pkgs.coreutils}/bin/timeout --verbose --kill-after=5s "$duration" \
       ${leanLibrary}/bin/hydra-lean -DwarningAsError=true "$@"
   }
@@ -155,6 +160,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   ${runWorkerRouteCheck}
   check_lean --run ${./PlacementUpload.lean}
   check_lean ${./PlacementBoundary.lean}
+  check_lean --run ${./EvaluatorOpenSource.lean} ${pkgs.sqlite.bin}/bin/sqlite3 ${openSourceProducer}
   check_lean --run ${./EvaluatorReportChunks.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/report-chunks.sqlite3" ${largeDiagnostic}
   echo "Checking Start against an atomic seal of an unused attempt"
   check_lean ${./JournalAuthorityTypes.lean}

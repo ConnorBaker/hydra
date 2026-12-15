@@ -429,6 +429,35 @@ public def recordChunks (executable database : System.FilePath)
     return .chunk c
   | _ => throw invalid
 
+/-- Check the open frontier, size, source fingerprint and slice in one
+authority-guarded statement. As for a sealed page, consistency relies
+on a trusted journal and collision resistance of the fingerprint. -/
+public def openSourceChunks (executable database : System.FilePath)
+    (authority : Option JournalAuthority.Id) : OpenSourceChunks :=
+    fun attempt next offset limit budget => do
+  let invalid := IO.userError "invalid source range from open SQLite evaluation journal"
+  unless 0 < limit && offset + limit < 9223372036854775807 do throw invalid
+  let row ← JournalAuthority.SQLite.transaction executable database authority s!"
+    SELECT coalesce((
+      SELECT CASE WHEN length(source) > {budget} THEN 'large'
+        ELSE length(source) || ':' || lower(hex(sha3(source,256))) || ':' ||
+          lower(hex(substr(source, {offset + 1}, {limit})))
+        END
+      FROM hydra_eval_attempts WHERE {attemptCondition attempt}
+        AND next_ordinal = '{next}' AND outcome IS NULL AND {offset} <= length(source)
+    ), 'absent');"
+  match row.splitOn ":" with
+  | ["absent"] => return .absent
+  | ["large"] => return .tooLarge
+  | [s, token, payload] =>
+    let size ← parseOrdinal s
+    let snapshot ← parseHex token
+    let bytes ← parseHex payload
+    unless snapshot.size == 32 && size ≤ budget && offset ≤ size &&
+        bytes.size == min limit (size - offset) do throw invalid
+    return .chunk ⟨attempt, next, offset, size, snapshot, bytes⟩
+  | _ => throw invalid
+
 /-- Reopen a protected evaluator history for observation only. Both the
 initial check and each subsequent page use a read-only SQLite connection. -/
 public def openReader (executable database : System.FilePath) (id : JournalAuthority.Id) :
