@@ -84,6 +84,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.FinishFields
 import HydraPlacementRpc.Grpc.Upload.Transaction
 import HydraForecast.HeldLoad
 import HydraPlacementLaws.HeldLoad
+import HydraPlacementLaws.PhaseCollection
 import HydraPlacementHighs.Highs
 import HydraForecast.Locality
 import HydraPlacementLaws.Locality.Coverage
@@ -621,6 +622,16 @@ Managed collectors bind one occurrence to an elapsed source and reference event 
 At one-microsecond spacing, CPU readings `3,3,5` yield increments `0,2`. A missing middle reading gives two unknowns. A middle value of 2 yields unknown then 3. Only the first trace has a CPU total.
 
 Timestamps alone cannot splice intervals. Deltas from `3→5` and `4→6` sum to 4 despite an endpoint difference of 3.
+:::
+
+:::theorem "native-phase-collection" (parent := "forecast-implementation") (uses := "consecutive-phase-accounting, phase-counter-gap") (lean := "Hydra.Usage.PhaseAccounting.Lost, Hydra.Usage.PhaseAccounting.Polls, Hydra.Usage.PhaseAccounting.Collected, Hydra.Usage.PhaseAccounting.collected, Hydra.Usage.PhaseAccounting.Collected.span, Hydra.Usage.PhaseAccounting.Collected.charge, Hydra.Usage.PhaseAccounting.Collected.append_charge")
+Every profile returned by `PhaseSampler.collect` comes from an initial read and ordered waits and reads with matching incarnation labels. The accepted intervals telescope in the source clock. Below the interval limit one last poll contributes no point. A missing, failed or replaced read ends the prefix. Only a matching incarnation can report a stalled or reversed clock.
+
+For the supplied scope and execution, `cpuFor` returns the endpoint increase exactly when every successive pair has known nondecreasing counters. Retained chains from consecutive calls add at a shared complete reading. This statement concerns retained intervals. A final rejected observation may intervene.
+
+`lean-tests/PhaseSampler.lean` repeats the last reading at time 10 and observes a clock stall. Two calls share a meter label and have outer CPU counters 0 and 20. Repeating counter 10 at their boundary gives total 20. Restarting at 12 or 0 instead gives 18 or 30. A replacement at the same time ends observation as unavailable. A missing counter or reset leaves the total unknown even with a later measured zero.
+
+Trust the provider for the meter epoch, clock, population and coverage of exited descendants. A reused label can hide replacement. Accounting for unobserved work and avoiding duplicate charges still require independent evidence.
 :::
 
 :::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")

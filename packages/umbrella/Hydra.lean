@@ -317,6 +317,7 @@ public import HydraPlacement.CommonDimensions
 public import HydraForecast.ForecastGuard
 public import HydraForecast.HeldLoad
 public import HydraPlacementLaws.HeldLoad
+public import HydraPlacementLaws.PhaseCollection
 public import HydraForecast.Locality
 public import HydraPlacementLaws.Locality.Coverage
 public import HydraForecast.Locality.Grouped

@@ -1,4 +1,5 @@
 import HydraMetering.PhaseRecording
+import HydraMetering.ProfileCharge
 import HydraEvaluation.PhaseTelemetry
 import HydraForecastProfiles.PhaseTelemetry
 
@@ -56,6 +57,40 @@ private def checkSourceLoss (source : Source) : IO Unit := do
   expect (count == 3 && point.runningUsec == 10 && point.cpuUsec == some 1 &&
     point.memoryBytes == some 1 && profile.execution == source.execution && profile.kind == source.kind)
     "only the original measured interval may survive a read error"
+
+private def checkPeriods (source : Source) : IO Unit := do
+  let row := fun t cpu => (⟨source.incarnation, t, some cpu, none, some 9⟩ : Reading)
+  let charge := fun (p : RetainedProfile) =>
+    p.cpuFor source.scope source.clock source.execution source.kind source.worker source.workKey
+  -- Replay the last sample to stop the first call. Reopen at the same time
+  -- with either that exact reading or a different cumulative counter.
+  for (counter, sum) in [(10, 20), (12, 18), (0, 30)] do
+    let boundary := row 10 10
+    let endPoint := row 20 20
+    let rows := #[row 0 0, boundary, boundary, row 10 counter, endPoint,
+      { endPoint with incarnation := "other" }, endPoint, { row 25 0 with cpuUsec := none },
+      row 30 40, row 35 30, row 40 30]
+    let next ← IO.mkRef 0
+    let waits ← IO.mkRef 0
+    let delay := waits.modify (· + 1)
+    let src := { source with read := do
+      let i ← next.get
+      next.set (i + 1)
+      return rows[i]? }
+    let ⟨some left, .clockStalled⟩ ← collect src 4 delay
+      | throw (IO.userError "a repeated reading must stop this collection")
+    expect ((← next.get) == 3 && (← waits.get) == 2 && left.points.size == 1 &&
+      charge left == some 10) "the replay changed the measured prefix"
+    let ⟨some right, .sourceUnavailable⟩ ← collect src 4 delay
+      | throw (IO.userError "replacement takes precedence over a stalled clock")
+    expect ((← next.get) == 6 && (← waits.get) == 4 && right.points.size == 1 &&
+      (charge right).map (10 + ·) == some sum) "unexpected charge across two sampling periods"
+    -- Increasing endpoints alone cannot repair an interior gap or reset.
+    let ⟨some partialProfile, .sampleLimit⟩ ← collect src 4 delay
+      | throw (IO.userError "missing counters must preserve elapsed intervals")
+    expect ((← next.get) == 11 && (← waits.get) == 8 &&
+      partialProfile.points.map (·.cpuUsec) == #[none, none, none, some 0] &&
+      charge partialProfile == none) "a missing charge was lost or confused with zero"
 
 def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected an output profile path")
@@ -138,6 +173,7 @@ def main (args : List String) : IO Unit := do
   let evaluation := Hydra.Evaluator.PhaseTelemetry.source
     ⟨"journal", ⟨42, 7⟩, "physical-start"⟩ "first" "worker-a" "eval-class" scope .running source.read
   checkSourceLoss evaluation
+  checkPeriods evaluation
   let missing ← collect { evaluation with scope := { scope with identity := " " } } 8 (pure ())
   expect (missing.profile.isNone && missing.stopped == .sourceUnavailable && (← next.get) == 0)
     "an unidentified scope cannot supply attributed readings"
