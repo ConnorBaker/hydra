@@ -5,7 +5,9 @@ public import HydraDelivery.NamedDelivery.Issue
 public import HydraDelivery.NamedDelivery.SQLite.Worker
 public import HydraDeliveryLaws.NamedReceipt.Receiver
 public import HydraStoreLaws.PublicationRefinement.Joint.Retention
+public import HydraStoreLaws.NamedReceipt.Guard
 public import HydraDeliveryLaws.Protocol.NamedDelivery
+import all HydraDelivery.NamedDelivery.Command
 import all HydraDelivery.NamedDelivery.Issue
 import all HydraDelivery.NamedDelivery
 import all HydraStore.NamedReceipt.Report
@@ -191,5 +193,111 @@ public theorem delivered_reads {id : NamedRealizationConsumer.Identity}
   · apply retained_read
     rw [result.roots]
     exact cap
+
+/-- The restarted sender read an order comparing equal to this one and a
+specific prior report from the protected state. File provenance is external. -/
+public def ReadConfirmation (o : Order) (state : System.FilePath) (report : Json)
+    (s t : World) : Prop :=
+  ∃ prior : Command.Record, Command.readExact state s = .ok prior t ∧
+    (prior.order == o) = true ∧ prior.report = some report
+
+/-- Observing after restart uses exactly the previously confirmed reference.
+There is no unpinned delivery on this path. -/
+public theorem restart_pinned {state : System.FilePath} {call : Call} {publish : Publish}
+    {s t : World} {json : Json}
+    (ok : Command.run o state true call publish s = .ok json t) :
+    ∃ prior reference a b, ReadConfirmation o state prior a b ∧
+      o.checkReport prior = .ok reference ∧
+      deliver o (some reference) call publish b = .ok json t := by
+  simp only [Command.run, ↓reduceIte] at ok
+  split at ok
+  · obtain ⟨present, _, _, ok⟩ := EST.bind_ok.mp ok
+    cases present
+    · cases ok
+    obtain ⟨known, v, recovered, done⟩ := EST.bind_ok.mp ok
+    cases known with
+    | none => cases done
+    | some reference =>
+      unfold Command.recover at recovered
+      obtain ⟨prior, b, read, check⟩ := EST.bind_ok.mp recovered
+      split at check
+      · rename_i equal
+        cases report : prior.report with
+        | none => rw [report] at check; cases check
+        | some json =>
+          rw [report] at check
+          obtain ⟨ref, _, decoded, returned⟩ := EST.bind_ok.mp check
+          cases returned
+          unfold IO.ofExcept at decoded
+          cases valid : o.checkReport json with
+          | error => rw [valid] at decoded; cases decoded
+          | ok token =>
+            rw [valid] at decoded
+            cases decoded
+            exact ⟨json, _, _, _, ⟨prior, read, equal, report⟩, valid, done⟩
+      · cases check
+  · cases ok
+
+open Store.Retention Store.PublicationRefinement.Joint in
+/-- For the issued claim, replaying the protected confirmation and rechecking
+its answer under the local receiver pins the original receiving reference.
+Source release inside the guard addresses the exact worker handle. A positive
+reply can repeat an earlier release. This does not grant permission to release. -/
+public theorem restart_release {state : System.FilePath} {call : Call} {publish : Publish}
+    {claim : Claim} {registry : Registry} {nix : System.FilePath} {client : Store.Nix.Client}
+    {s v : World} {json : Json} {missing : IO.Error}
+    (issued : assemble job output c w target source receipt = .ok o)
+    (selected : o.check = .ok claim)
+    (done : (do
+      let report ← Command.run o state true call publish
+      let (_, authority) ← openLocal nix client claim.source.directory "local" "/nix/store"
+      let result ← Handoff.recheck claim registry report
+      registry.withRetained claim.key result.retained do
+        unless ← authority.release claim.source do throw missing
+      return report : IO Json) s = .ok json v) :
+    claim.source.reference = source.toUTF8 ∧
+    ∃ prior reference a b t u worker authority held result x y,
+      ReadConfirmation o state prior a b ∧
+      o.checkReport prior = .ok reference ∧ o.checkReport json = .ok reference ∧
+      deliver o (some reference) call publish b = .ok json t ∧
+      openLocal nix client claim.source.directory "local" "/nix/store" t = .ok (worker, authority) u ∧
+      Handoff.recheck claim registry json u = .ok result x ∧
+      (Handoff.answer result).reference = reference.toUTF8 ∧
+      decode w.retained source = .ok held ∧ held.root.path = w.path ∧
+      result.retained.observation.roots = #[held.root] ∧
+      (∀ path : String, held.table[path]? = result.retained.observation.table[path]?) ∧
+      VerifiedRead registry (Handoff.answer result).tag result.retained y ∧
+      GuardedBy registry claim.key result.retained (RecordedRelease authority claim.source) x v := by
+  obtain ⟨report, t, restarted, done⟩ := EST.bind_ok.mp done
+  obtain ⟨⟨worker, authority⟩, u, opened, done⟩ := EST.bind_ok.mp done
+  obtain ⟨live, x, fresh, done⟩ := EST.bind_ok.mp done
+  obtain ⟨_, _, guarded, final⟩ := EST.bind_ok.mp done
+  cases final
+  obtain ⟨prior, reference, a, b, read, before, returned⟩ := restart_pinned restarted
+  obtain ⟨_, ref, _, _, _, _, checked, pin, field, _⟩ := delivered_report issued returned
+  have same := pin reference rfl
+  subst ref
+  obtain ⟨saved, result, x, valid, observed, binding, ⟨_, y, capture⟩, guard⟩ :=
+    Handoff.recheck_release (claim := claim) (registry := registry) (authority := authority)
+      (json := json) (missing := missing) (s := u) (t := v)
+      (EST.bind_ok.mpr ⟨live, x, fresh, guarded⟩)
+  have savedField : json.getObjValAs? String "reference" = .ok saved.reference := by
+    simp only [Handoff.checkSaved, Handoff.checkBound, bind, Except.bind, pure, Except.pure,
+      throw, throwThe, MonadExceptOf.throw] at valid
+    grind
+  have eq := Except.ok.inj (savedField.symm.trans field)
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, original, held, _, _, _, _, _, _, _, order,
+    decoded, canonical, _, path, root, rows⟩ := attributed issued
+  have selectedEq := Except.ok.inj (order.symm.trans selected)
+  subst original
+  refine ⟨claim.canonical.trans (congrArg String.toUTF8 canonical), prior, reference, a, b,
+    t, u, worker, authority, held, result, x, y, read, before, checked, returned, opened,
+    observed, ?_, decoded, by rw [root, path],
+    by rw [root, result.roots], fun p => (rows p).symm.trans (result.metadata_eq p), ?_, guard⟩
+  · rw [binding, ← eq]
+    exact saved.canonical
+  · apply retained_read
+    rw [result.roots]
+    exact capture
 
 end Hydra.Controller.NamedDelivery.Issue
