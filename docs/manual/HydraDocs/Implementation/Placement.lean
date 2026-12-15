@@ -40,6 +40,7 @@ import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 import HydraQueueRpc.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Exchange
 import HydraQueueLaws.Planning.WorkerLocality.Grpc.Group
+import HydraStoreLaws.DerivationFootprint
 import HydraQueueLaws.Planning.WorkerLocality.Trace
 import HydraElasticity.WarmPool.Command
 import HydraEvaluationLinux.ManagedIets
@@ -1008,6 +1009,12 @@ An OK grouped response requires one decoded message containing the ordered batch
 Success requires pre- and post-fetch readings before both deadlines. Assume bounded reply round trip and pair successful fetches with OK `footprintGroup` handlers on identical bytes. The resulting exchange resolves all descriptors to one configured profile name. The {bpref "derivation-footprint-estimate"}[group estimator] returns the count for those derivations using the first selection’s cache or origin, target and directory.
 :::
 
+:::theorem "worker-footprint-missing-paths" (parent := "worker-locality-implementation") (uses := "worker-footprint-group, derivation-footprint-estimate") (lean := "Hydra.Store.DerivationFootprint.Queried, Hydra.Store.DerivationFootprint.estimateGroup_trace, Hydra.Store.DerivationFootprint.missing_paths")
+A successful `estimateGroup` traverses the source and queries the receiver for the resulting addresses under one worker deadline. Its final clock reading precedes that deadline. Each receiver row references only addresses present in that table. Registrations common to both tables agree on NAR hash, size and references.
+
+The count sums each source path absent at the receiver once, including a dependency shared by several roots. This gives a duplicate-free list for {bpref "worker-locality-union"}[group accounting] when the selected roots identify the group and stable missing closures and sizes explain the tables. The source can change between frontier queries. A zero gives no assurance that the worker can retrieve the archives.
+:::
+
 :::theorem "worker-locality-union" (parent := "worker-locality-implementation") (uses := "worker-locality-change") (lean := "Hydra.Scheduler.Locality.Grouped.compatible, Hydra.Scheduler.Locality.Grouped.improves, Hydra.Scheduler.Locality.Grouped.improves_spec, Hydra.Scheduler.Locality.Grouped.Inventory.cost, Hydra.Scheduler.Locality.Grouped.Inventory.reports, Hydra.Scheduler.Locality.Grouped.Inventory.accounts, Hydra.Scheduler.Locality.Grouped.improves_cost")
 Distinct changed stores must show a strict combined decrease. Each joint total lies between the largest scalar and their sum. Common roots at a store need equal scalar scores. In either direction added roots bound the increase by their scalar sum.
 
@@ -1028,7 +1035,7 @@ A changed `Grouped.refine` result from a valid plan witnesses successful scalar 
 Two roots missing 100 bytes each share 80 missing bytes and cost 120 together. Disjoint missing paths raise this to 200 without changing either scalar, potentially reversing a saving.
 :::
 
-:::theorem "worker-locality-grouped-cost" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-change, worker-locality-union") (lean := "Hydra.Controller.Planning.WorkerLocality.Grouped.destination, Hydra.Controller.Planning.WorkerLocality.Grouped.destination_target, Hydra.Controller.Planning.WorkerLocality.Grouped.costs_groups, Hydra.Scheduler.Locality.Grouped.coverage, Hydra.Controller.Planning.WorkerLocality.Grouped.moved_cost")
+:::theorem "worker-locality-grouped-cost" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-change, worker-locality-union, worker-footprint-missing-paths") (lean := "Hydra.Controller.Planning.WorkerLocality.Grouped.destination, Hydra.Controller.Planning.WorkerLocality.Grouped.destination_target, Hydra.Controller.Planning.WorkerLocality.Grouped.costs_groups, Hydra.Scheduler.Locality.Grouped.coverage, Hydra.Controller.Planning.WorkerLocality.Grouped.moved_cost")
 A change by `Grouped.refine` from a valid plan strictly lowers full-placement missing NAR bytes for every stable inventory explaining both totals per compared store, including reused singletons. Paths count once per claimant. Physical interpretation requires distinct stores for distinct claimants.
 
 Proposal claimant and derivation identify every priced target. Compared stores cover exactly their selected roots per plan. Omitted stores have equal root sets, disjoint by store from priced groups. This supplies {bpref "worker-locality-union"}[coverage and separation].
