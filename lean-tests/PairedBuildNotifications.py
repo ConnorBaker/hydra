@@ -1,10 +1,11 @@
 """Compare ordinary terminal notifications with only the inbox provider changed."""
 
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, nullcontext, suppress
 import json
 import os
 from pathlib import Path
 import runpy
+import select
 import socket
 import sqlite3
 import subprocess
@@ -129,6 +130,23 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
         recipient = ({"backend": "postgres", "service": "inbox", "serviceFile": str(pg),
                       "identity": tool(gateway, "--provision-postgres-notifications", pg, "inbox")}
                      if remote else local(inbox))
+        # An identical final inbox row could also come from a fresh insert
+        # after losing an admission. Observe successful inserts independently.
+        if remote:
+            tool(psql, "-X", "-v", "ON_ERROR_STOP=1", "service=inbox", "-c", """
+                CREATE TABLE public.admissions(id bytea NOT NULL);
+                CREATE FUNCTION public.admitted() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN INSERT INTO public.admissions VALUES(NEW.id); RETURN NEW; END $$;
+                CREATE TRIGGER audit AFTER INSERT ON hydra_notifications.entries
+                  FOR EACH ROW EXECUTE FUNCTION public.admitted();
+            """)
+        else:
+            with closing(sqlite3.connect(inbox)) as db:
+                db.executescript("""
+                    CREATE TABLE admissions(id BLOB NOT NULL);
+                    CREATE TRIGGER audit AFTER INSERT ON hydra_notifications
+                      BEGIN INSERT INTO admissions VALUES(NEW.id); END;
+                """)
         with closing(sqlite3.connect(sender)) as db:
             db.executescript("""
                 CREATE TABLE writes(id BLOB, receipt BLOB);
@@ -148,6 +166,32 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 return [json.loads(line) for line in result.splitlines()]
             return [[json.loads(v) if v is not None else None for v in row] for row in rows(path,
                     "SELECT id,destination,payload,receipt FROM hydra_notifications ORDER BY id")]
+
+        @contextmanager
+        def exclude_inbox_writes():
+            # Retain read access to the pinned history. Block only the
+            # subscriber deposit, leaving projection and the sender live.
+            if not remote:
+                with closing(sqlite3.connect(inbox)) as db:
+                    db.execute("BEGIN IMMEDIATE")
+                    yield "database is locked"
+                return
+            with subprocess.Popen([psql, "-XqAt", "-v", "ON_ERROR_STOP=1", "service=inbox"], env=env,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as holder:
+                try:
+                    print("BEGIN; LOCK TABLE hydra_notifications.entries IN SHARE MODE; SELECT 'locked';",
+                          file=holder.stdin, flush=True)
+                    assert select.select([holder.stdout], [], [], 15)[0] and holder.stdout.readline() == "locked\n"
+                    yield "lock timeout"
+                    assert holder.poll() is None
+                finally:
+                    # Closing psql rolls the transaction back, also on an assertion failure.
+                    holder.stdin.close()
+                    try:
+                        holder.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        stop(holder)
+                        raise
 
         def gateway_config(revision):
             return {
@@ -201,10 +245,16 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 return (journal(sender) == [event(i, i < receipts) for i in range(total)] and
                         journal(inbox) == [event(i) for i in range(total)])
 
-            def check_writes(count):
+            def check_writes(count, admitted):
                 written = rows(sender, "SELECT id,receipt FROM writes ORDER BY rowid")
                 assert [(json.loads(k), json.loads(r)) for k, r in written] == [
                     (event(i)[0], event(i, True)[3]) for i in range(count)]
+                if remote:
+                    ids = tool(psql, "-XAt", "service=inbox", "-c",
+                               "SELECT convert_from(id, 'UTF8') FROM public.admissions ORDER BY id").splitlines()
+                else:
+                    ids = [k for k, in rows(inbox, "SELECT id FROM admissions ORDER BY id")]
+                assert [json.loads(k) for k in ids] == [event(i)[0] for i in range(admitted)]
 
             def builds(run_id, count):
                 run = latest()
@@ -217,7 +267,7 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
             for run_id, revision in enumerate(revisions, 1):
                 if run_id == 2:
                     assert delivered(2, 1)
-                    check_writes(1)
+                    check_writes(1, 2)
                 listener = start(revision, gateway, gateway_config(revision), str(port), port)
                 namespace, = rows(registry, "SELECT lower(hex(history)),binding FROM hydra_web_notifications")
                 if run_id == 1:
@@ -227,7 +277,7 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 else:
                     assert namespace == (history, roster)
                     wait(lambda: delivered(2, 2), "recover the outstanding admission without a new trigger")
-                    check_writes(2)
+                    check_writes(2, 2)
                     assert registrations() == [first]
                 stack.callback(unblock, revision)
                 reply = request(port, revision, timeout=30)
@@ -238,8 +288,20 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 wait(lambda: delivered(total - 1, total - 1), "first selected receipt")
                 assert latest()["evaluation"]["status"] == "pending"
                 assert rows(registry, "SELECT count(*) FROM hydra_realization_intents") == [(total - 1,)]
-                wait(lambda: release(revision), "release delayed sibling")
-                complete = wait(lambda: builds(run_id, 2), "both selected outputs")
+                with (exclude_inbox_writes() if run_id == 1 else nullcontext()) as failure:
+                    log = work / f"{revision}.log"
+                    offset = len(log.read_text())
+                    wait(lambda: release(revision), "release delayed sibling")
+                    complete = wait(lambda: builds(run_id, 2), "both selected outputs")
+                    if failure:
+                        def refused():
+                            attempts = log.read_text()[offset:].split("hydra-web-gateway: notifications: ")
+                            return any(m.startswith("request 1 for audit:") and failure in m for m in attempts[1:])
+
+                        wait(refused, "blocked subscriber deposit")
+                        assert journal(sender) == [event(0, True), event(1)]
+                        assert journal(inbox) == [event(0)]
+                        check_writes(1, 1)
                 assert complete[0]["outputPath"] == early["outputPath"]
                 if run_id == 1:
                     wait(lambda: "sender interrupted" in (work / "one.log").read_text(), "sender write cut")
@@ -254,7 +316,7 @@ def fixture(helpers, gateway, evaluator, sqlite, psql, iets, nix, bash, system, 
                 stop(listener)
                 settled = 1 if run_id == 1 else 4
                 assert delivered(total, settled)
-                check_writes(settled)
+                check_writes(settled, total)
                 if run_id == 1:
                     with closing(sqlite3.connect(sender)) as db:
                         db.execute("DROP TRIGGER cut")

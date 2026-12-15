@@ -187,9 +187,13 @@ tag := "check-paired-build-notifications"
 
 For each of two revisions of one jobset, pre-instantiate the derivations and run the packaged Iets evaluator without instantiation. Select `dev` for the segmented name `["early","job"]` and the literal name `["early.job"]`. Hold the second import until the first build succeeds and the sender has its exact receipt while evaluation remains pending. Both outputs reference a shared prerequisite. The early job in revision one and its delayed sibling in revision two report unknown output paths. Check the resolved paths with Nix builds disabled and verify the selected closures. Compare the source bytes, evaluation arguments, selected intents, paths, hashes, sizes and references across deployments.
 
-Interrupt the second sender write after admission in revision one. Reopen the gateway at the same address with revision two’s source and profile. Require the pending receipt before submitting a fresh trigger. Replay the original trigger after both new builds complete. It must recover the original invocation and binding while revision two stays latest. Check all four exact admissions and sender receipts under each deployment’s own publisher identity. An audit of successful sender updates catches any repeated write of the first receipt. Inbox work remains pending for its consumer.
+Before releasing the delayed sibling in revision one, prevent writes to the inbox while allowing reads. Hold a SQLite immediate transaction or a PostgreSQL share lock on the entries table. Require a lock failure for the second request in the live subscriber poll. The sender must retain the first receipt and the second pending occurrence. The inbox must contain only the first admission.
 
-This check covers a gateway restart on one host. Scheduled dispatch, receiver-side execution and authority loss have separate obligations.
+Release the lock without restarting the gateway or submitting a trigger. Wait for the second admission and interrupt its sender acknowledgement. Reopen the gateway at the same address with revision two’s source and profile. Require the pending receipt before submitting a fresh trigger. Replay the original trigger after both new builds complete. It must recover the original invocation and binding while revision two stays latest.
+
+Check all four exact admissions and sender receipts under each deployment’s own publisher identity. Separate audits count successful inbox inserts and sender updates by occurrence. Deleting the second admission before restart would otherwise let a fresh insertion look like a replay. Inbox work remains pending for its consumer.
+
+This check covers temporary loss of inbox write access and a gateway restart on one host with both histories retained. Scheduled dispatch, consumer effects and replacement of a lost authority have separate obligations.
 
 # Verify inputs and resume a gated evaluation
 
