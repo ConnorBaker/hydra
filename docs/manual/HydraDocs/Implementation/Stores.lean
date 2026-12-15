@@ -266,6 +266,14 @@ Fix a request, generation and operation. Given a reference checked for one names
 
 Physical collection and other consumers’ safety remain separate obligations.
 
+:::theorem "managed-use-drain" (parent := "retained-publication-implementation") (uses := "managed-release-acknowledgment, sqlite-retention-authority") (lean := "Hydra.Completion.ManagedRetention.drain_iff_injOn, Hydra.Completion.ManagedRetention.reclaim_drained_iff")
+Fix one reference and a roster of possible uses, including uncertain acquisitions that can receive an end marker. Each use names a consumer and operation. Subtract the ended names from the admitted names. Emptiness agrees with every admitted use having ended for every pair of subsets of this roster iff distinct uses have distinct names.
+
+Suppose retirement accounts for exactly those active names at its effect and reports the exact owner ready iff the authority has fenced new uses and fresh commitments and no name remains active. With distinct names, reclamation returns that owner ready iff the fence holds, every admitted use has ended and the backend then acknowledges release. The caller must establish actual end of use. Withdrawing build demand alone cannot establish it.
+:::
+
+The SQLite fixture in `ManagedRetention.lean` admits two consumers of one reference. Ending the first use and replaying its end after restart leaves the second held. If the callers instead reuse one hold identifier, both see `held` and the first end permits retirement while the second caller still needs the reference. This negative case stops before physical release.
+
 :::theorem "managed-release-retry" (parent := "retained-publication-implementation") (uses := "managed-release-acknowledgment, retention-lock-calls") (lean := "Hydra.Controller.ManagedPublication.MarkerCall, Hydra.Controller.ManagedPublication.nix_reclaim_retain")
 Successful acknowledgement of reclamation and successful reinstall with the same reference bytes imply a successful marker operation and a missing-file observation at that exact release marker pathname. To exclude later reinstallation, order the observations across recovery and protect that pathname on the same filesystem, including through the receiving callback. Holder coordination and physical collection need separate evidence.
 :::

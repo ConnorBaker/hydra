@@ -31,6 +31,41 @@ private def race (first competing : Authority UInt64 UInt64 String ByteArray) (i
     (hold = .unavailable ∧ fence = .ready ⟨key, 1⟩))
     "racing acquire and retirement did not choose a legal order"
 
+-- Two independent uses of one accepted reference. The second caller either
+-- has its own name or incorrectly reuses the first caller's exact name.
+private def sharedUses (sqlite database : System.FilePath) (reuse : Bool) : IO Unit := do
+  let authority ← SQLiteManagedRetention.openStore sqlite database
+  let key : Key := ⟨6, if reuse then 1 else 0⟩
+  let ref := s!"shared-{key.generation}".toUTF8
+  let first : HoldId := ⟨1, 5⟩
+  let second : HoldId := if reuse then first else ⟨2, 5⟩
+  authority.completion.reserve key
+  require ((← authority.completion.grant key 1 ⟨8, none, "shared"⟩) = .recorded (.granted 0))
+    "could not grant shared dispatch"
+  let some dispatch ← authority.completion.dispatch key | throw (IO.userError "missing shared dispatch")
+  require ((← authority.stage key dispatch ref) = .staged ∧ (← authority.confirm ref) ∧
+    (← authority.completion.resolve key 8 0 (.succeeded ref)) = .committed)
+    "could not commit shared reference"
+  require ((← authority.acquire ref first) = .held ∧ (← authority.acquire ref second) = .held)
+    "both callers must observe a hold"
+  require ((← authority.retire ref) = .consumersActive)
+    "retirement did not fence new users before drain"
+  require (← authority.endUse ref first) "could not end first use"
+  let recovered ← SQLiteManagedRetention.openStore sqlite database
+  require (← recovered.endUse ref first) "could not replay the first end after restart"
+  if reuse then
+    -- Only the first caller stopped. No physical release is attempted.
+    require ((← recovered.acquire ref second) = .ended ∧
+      (← recovered.retire ref) = .ready ⟨key, 1⟩)
+      "a reused hold name failed to exhibit premature readiness"
+  else
+    require ((← recovered.acquire ref second) = .held ∧
+      (← recovered.retire ref) = .consumersActive)
+      "ending the first use also drained a distinct consumer"
+    require ((← recovered.endUse ref second) ∧
+      (← recovered.retire ref) = .ready ⟨key, 1⟩)
+      "the final independent use did not drain the reference"
+
 private def sql (sqlite database : System.FilePath) : IO Unit := do
   let first ← SQLiteManagedRetention.openStore sqlite database
   let competing ← SQLiteManagedRetention.openStore sqlite database
@@ -98,6 +133,8 @@ private def sql (sqlite database : System.FilePath) : IO Unit := do
     (← recovered.completion.read key) = .terminal (.succeeded current))
     "reclamation erased historical completion or its exact replay"
   for index in [:8] do race first competing index
+  sharedUses sqlite database false
+  sharedUses sqlite database true
 
 private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let directory ← IO.FS.realPath directory

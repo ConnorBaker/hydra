@@ -37,6 +37,41 @@ public theorem reclaim_ready_iff :
   · rintro ⟨u, reply, released⟩
     exact Hydra.EST.bind_ok.mpr ⟨_, u, reply, Hydra.EST.bind_ok.mpr ⟨(), t, released, rfl⟩⟩
 
+/-- At one immutable reference, hold names reflect drain at every pair of
+admission and end cuts precisely when they distinguish the roster's uses.
+The roster includes uncertain uses that may end before acquisition. -/
+public theorem drain_iff_injOn {Use : Type*} (name : Use → HoldId) (roster : Set Use) :
+    (∀ admitted ⊆ roster, ∀ ended ⊆ roster,
+      name '' admitted \ name '' ended = ∅ ↔ admitted ⊆ ended) ↔ Set.InjOn name roster := by
+  simp only [Set.sdiff_eq_empty]
+  constructor
+  · intro exactCuts x hx y hy same
+    have one := exactCuts {x} (Set.singleton_subset_iff.mpr hx)
+      {y} (Set.singleton_subset_iff.mpr hy)
+    simpa [same] using one
+  · exact fun inj _ joined _ ended => inj.image_subset_image_iff joined ended
+
+/-- For a known binding, assume retirement fenced every fresh commitment
+and use before reporting readiness, and accounted for every active hold
+at that cut. Logical drain and the actual release reply are separate tests.
+An end marker requires evidence of stopped use, even after withdrawal. -/
+public theorem reclaim_drained_iff {Use : Type*} {name : Use → HoldId}
+    {roster admitted ended : Set Use} (unique : Set.InjOn name roster)
+    (joins : admitted ⊆ roster) (ends : ended ⊆ roster)
+    {active : Set HoldId} (rows : active = name '' admitted \ name '' ended)
+    {status : Retirement Op} {u : Token} (reply : authority.retire ref s = .ok status u)
+    {fenced : Prop} (cut : status = .ready owner ↔ fenced ∧ active = ∅) :
+    reclaim authority backend ref s = .ok (.ready owner) t ↔
+      fenced ∧ admitted ⊆ ended ∧ backend.release owner ref u = .ok () t := by
+  rw [reclaim_ready_iff]
+  rw [rows, (drain_iff_injOn name roster).mpr unique admitted joins ended ends] at cut
+  constructor
+  · rintro ⟨w, ready, released⟩
+    cases reply.symm.trans ready
+    exact ⟨(cut.mp rfl).1, (cut.mp rfl).2, released⟩
+  · rintro ⟨closed, drained, released⟩
+    exact ⟨u, by rw [reply, cut.mpr ⟨closed, drained⟩], released⟩
+
 /-- Without permission to release, the composite call returns the
 retirement result with the same final state. -/
 public theorem reclaim_blocked {status : Retirement Op} (denied : ∀ o, status ≠ .ready o)

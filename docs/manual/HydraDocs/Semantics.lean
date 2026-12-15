@@ -635,7 +635,7 @@ Each live reason protects its destination roots and transitive dependencies. Las
 A prior disjointness check suffices if live reasons only shrink before the effect and bindings stay fixed. A new hold on another root can restore protection through a dependency invisible in the root set.
 :::
 
-:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-release-acknowledgment, managed-release-retry") (tags := "open-obligation")
+:::theorem "retention-release-authority-refinement" (parent := "retention-and-reclamation") (uses := "store-retention-release, completion-without-publication, fenced-retention, managed-use-drain, managed-release-retry") (tags := "open-obligation")
 *Open obligation.* Relate retirement, admission and physical release at collection time. Establish who may end each promise and how use ends. Readiness requires drained holds and exclusion of new ones. Cover all histories naming the same reference, pending guarded commits, live promises and independent holders. Justify stable bindings and registered protection at every affected route. Check the whole affected closure at the effect or fence conflicting new reasons.
 :::
 
@@ -934,8 +934,8 @@ Compare the execution key and its exact initial dispatch at the interruption eff
 Two groups can have the same prepared call, subscriber keys and occurrences. The first owner asks to withdraw both generations and a delayed receipt pays the first. With separate owners the second generation survives. With a common owner both withdrawals succeed. Even the full dispatch and phase cannot distinguish those cases. In the latter case permitted revocation disables a pending start or puts active work into stopping. Both retain the charge.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-interruption, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
-*Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-interruption, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+*Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 
 ## Dispatch and delivery
