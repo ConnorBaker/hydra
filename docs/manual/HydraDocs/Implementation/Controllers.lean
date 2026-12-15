@@ -915,7 +915,7 @@ Each position showing both publication information and an output path traces to 
 
 The receiver verifies the captured addresses and then queries that root recursively. Suppose the final query describes the identities and direct references in one receiving view and that view accepts the artifacts at the verified addresses. Every reference reachable from the receipt’s artifact then resolves to an accepted artifact there. The deployment must bind the selector to that receiver and justify acceptance across the two commands. A matching root path alone can hide a missing dependency.
 
-These observations can occur at different times. The proof stops before JSON serialization. Delivery, browser rendering, continued retention and a common capture across builds remain separate obligations.
+These observations can occur at different times. The proof constructs the Lean JSON value before encoding it as response bytes. Delivery, browser rendering, continued retention and a common capture across builds remain separate obligations.
 :::
 
 `JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.

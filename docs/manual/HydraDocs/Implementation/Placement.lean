@@ -595,7 +595,7 @@ In `lean-tests/PlacementUpload.lean`, the transport drops the first successful F
 In `lean-tests/PlacementUpload.lean`, the registered handler reports one row on both `Finish` calls. The fixture deliberately delivers the successful `Release` reply in place of that count. The client returns empty advice without a `Read`. Its own cleanup attempt then finds the handle absent.
 
 :::theorem "placement-upload-association" (parent := "planner-rpc-implementation") (uses := "placement-upload-session, placement-upload-begin, placement-upload-edit-receipts, placement-upload-input, placement-upload-reconnect") (lean := "Hydra.Scheduler.Grpc.Upload.Server.BeginCodec, Hydra.Scheduler.Grpc.Upload.Server.InputDelivery, Hydra.Scheduler.Grpc.Upload.Server.InputOrigin, Hydra.Scheduler.Grpc.Upload.Server.InputDelivery.origin, Hydra.Scheduler.Grpc.Upload.Server.InputOrigin.exchange, Hydra.Scheduler.Grpc.Upload.Client.planBefore_associated")
-A successful native upload fixes the caller’s partition. Its session requires the concatenated pages to equal the entire request list in order.
+A successful native upload supplies an ordered partition before the proof assumes transport pairing. The session requires its concatenated pages to equal the entire request list in order.
 
 Match Begin to a successful registered invocation on the exact request and returned bytes, with the listener’s reply limit within the native bound. Require faithful decoding of the outer header, its embedded snapshot and the issued acknowledgement. The handler’s random draw identifies the caller’s token. Its mutex edit installs an empty receiving entry with the original resources and request count, charged for the encoded header.
 
