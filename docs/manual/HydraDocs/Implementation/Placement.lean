@@ -35,6 +35,7 @@ import HydraQueueNix.Planning.WorkerLocality
 import HydraQueueLaws.Planning.WorkerLocality.Alignment
 import HydraQueueNix.Planning.WorkerLocality.Grouped
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Cost
+import HydraPlacementLaws.Locality.Grouped.Minimum
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Groups
 import HydraQueueLaws.Planning.WorkerLocality.Grouped.Trace
 import HydraQueueRpc.Planning.WorkerLocality
@@ -1041,6 +1042,16 @@ A change by `Grouped.refine` from a valid plan strictly lowers full-placement mi
 Proposal claimant and derivation identify every priced target. Compared stores cover exactly their selected roots per plan. Omitted stores have equal root sets, disjoint by store from priced groups. This supplies {bpref "worker-locality-union"}[coverage and separation].
 
 In the shared case A falls from 3120 to 2008. B adds 2008, giving 4016. Its changed roots prevent omission.
+:::
+
+:::theorem "worker-locality-minimum" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-footprint-missing-paths") (lean := "Hydra.Scheduler.Locality.Grouped.Observation, Hydra.Scheduler.Locality.Grouped.Observation.covers, Hydra.Scheduler.Locality.Grouped.Minimum, Hydra.Scheduler.Locality.Grouped.Refusal, Hydra.Scheduler.Locality.Grouped.assignments, Hydra.Scheduler.Locality.Grouped.plans, Hydra.Scheduler.Locality.Grouped.plans_length, Hydra.Scheduler.Locality.Grouped.Eligible, Hydra.Scheduler.Locality.Grouped.minimum, Hydra.Scheduler.Locality.Grouped.minimum_ok, Hydra.Scheduler.Locality.Grouped.minimum_exists_iff, Hydra.Scheduler.Locality.Grouped.noFeasible_iff")
+For a small snapshot, give `minimum` the ordered request IDs, a fixed inventory with measured roots and an assignment budget. Before enumerating any assignments, the reference checks the product of alternative counts against the budget. This limits combinations. Request length, inventory size and runtime need separate bounds. A successful result carries the original snapshot ID, exact assignment count and least joint missing bytes among all valid plans for that ordered work. Count each missing path once per receiving store. Ties take the first plan in section order.
+
+For a matching observation and well-formed snapshot within budget, `noFeasible` means no such plan passes hard validation. Success requires at least one and measurements covering every feasible plan. An empty measured missing set costs zero. An unknown root, a blank path or a missing path with zero reported bytes blocks the comparison.
+
+The executable example places two jobs under a shared limit of three units with one held. Both fit together. On A each lacks a one-byte root and the same eight-byte input. On B each lacks a one-byte root and a different five-byte input. Scalar totals favor BB at 12 over AA at 18. The reference returns AA at 10 among four assignments. Budget three stops before enumeration. Decreasing the shared limit to two excludes every complete plan.
+
+This reference assumes coherent inventory, sizes and receiver identities. The live grouped check compares one additive proposal using totals alone. It can miss AA. Neither comparison grants work, proves availability nor estimates compressed traffic.
 :::
 
 :::definition "worker-locality-accounting" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped") (lean := "Hydra.Controller.DurableQueue.WorkerComparison, Hydra.Controller.DurableQueue.Accounting, Hydra.Controller.DurableQueue.run, Hydra.Controller.DurableQueue.runFile, Hydra.Controller.Planning.WorkerLocality.Grouped.validate")
