@@ -57,6 +57,12 @@ example {_destination _other : Destination} {_result _next : Completed}
 private def rejected (action : IO Bool) (reason : String) : IO Unit := do
   if let .ok true ← action.toBaseIO then throw (IO.userError s!"published despite {reason}")
 
+-- A different ledger must fail the read before it can answer even with absence.
+private def rejectForeignRead (journal : Journal) (destination : Destination) (completed : Completed) : IO Unit := do
+  let .error (.userError "native publication belongs to another completion ledger") ←
+      (observe journal destination completed).toBaseIO
+    | throw (IO.userError "matching receipt bytes bypassed the publication ledger check")
+
 private def source (directory : System.FilePath) : String :=
   s!"local?root={directory / "source"}"
 
@@ -174,6 +180,7 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
     "UPDATE hydra_reserved_evidenced_lineage SET identity = randomblob(32);"
   let unrelated ← NativePublication.SQLite.openJournal sqlite other
   rejected (publish unrelated destination completed) "matching bytes under another ledger identity"
+  rejectForeignRead unrelated destination completed
   require (!(← (directory / "receiver").pathExists) && (← (directory / "roots").readDir).isEmpty)
     "retention started before terminal receipt and ledger checks"
   let (_, _, missing) ← openFixture sqlite nix nixStore directory false
@@ -343,6 +350,7 @@ private def pgTest (mode : String) (psql nix nixStore directory : System.FilePat
     let otherPool ← Postgres.Evidence.openPool scope "native" 1
     let foreignJournal ← NativePublication.Postgres.openJournal otherPool destination
     rejected (publish foreignJournal destination completed) "matching bytes under another ledger identity"
+    rejectForeignRead foreignJournal destination completed
     discard <| sql "UPDATE hydra_reserved_evidenced.slot_pool SET lineage = (SELECT lineage FROM hydra_reserved_evidenced.saved);
       UPDATE hydra_reserved_evidenced.recoverable_requests SET success_reference = 'changed';"
     rejected (publish journal destination completed) "changed terminal receipt"
