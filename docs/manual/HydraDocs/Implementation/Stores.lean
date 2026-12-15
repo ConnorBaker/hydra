@@ -442,6 +442,12 @@ The handler called the provisioned receiver, which compared the order and observ
 A caller must still pair the request and response with that handler invocation over an authenticated channel. Re-encoding a saved report with a fresh challenge can pass the decoder alone. Preserve the order history and registry identity and justify store acceptance at the observed view. Protection after the read is a separate obligation.
 :::
 
+:::theorem "named-receiver-source" (parent := "retained-publication-implementation") (uses := "named-receiver-observe, issued-delivery-report, named-delivery-issuance-replay, named-delivery-unary-observation, scheduled-worker-result, reserved-display-capture") (lean := "Hydra.Store.NamedReceipt.Receiver.openCallWith_same_source")
+This receiver adapter names its registry destination by prefixing the canonical worker reference with `received:`. Two orders opened against the same registry must therefore have the same source reference, even with different transfer implementations. One host can serve several registry destinations. Separate confirmations there cannot by themselves supply the common observation required by a {bpref "reserved-display-capture"}[reserved display].
+
+The {bpref "scheduled-worker-result"}[scheduled reader] can show a worker path with no publication. Linking it to a delivery requires a protected record of the original issuance for that trigger, invocation, segmented job and output, the cited report and the winning dispatch. The {bpref "issued-delivery-report"}[job substitution] leaves the order unchanged. A current publication read would also need the pinned receiving reference and a fresh {bpref "named-delivery-unary-observation"}[authenticated observation] at the intended receiver.
+:::
+
 :::theorem "retention-lock-calls" (parent := "retained-publication-implementation") (uses := "named-receipt-handoff, nix-retention-registry") (lean := "Hydra.Store.Retention.Registry.withRetained_guarded, Hydra.Store.Retention.RecordedRelease, Hydra.Store.Retention.ReleaseAuthority.release_recorded")
 A successful retained handoff acquires the registry lock, checks the exact binding, release marker and roots, runs the callback and unlocks. A release returning true first matches the handle, store selector and logical store directory against the binding read under lock. It reads or writes its marker and visits the registered names before unlocking. Physical exclusion requires cooperating callers, stable paths and shared access to the same lock file.
 :::

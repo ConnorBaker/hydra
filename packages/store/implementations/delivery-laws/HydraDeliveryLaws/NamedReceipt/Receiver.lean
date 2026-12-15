@@ -114,6 +114,32 @@ private theorem local_observe
 
 variable {call : Call} {a b : World} {q echoed : Request} {transfer : Transfer}
 
+private theorem opened_destination
+    (opened : openCallWith order registry transfer a = .ok call b) :
+    ∃ claim, order.check = .ok claim ∧ registry.destination = claim.destination := by
+  unfold openCallWith at opened
+  obtain ⟨claim, _, checked, rest⟩ := EST.bind_ok.mp opened
+  split at rest
+  case isFalse => cases rest
+  rename_i bound
+  simp only [Bool.and_eq_true, beq_iff_eq] at bound
+  exact ⟨claim, except_ok checked, bound.1⟩
+
+/-- This adapter includes the source reference in the registry destination.
+Even with different transfer implementations, opening two orders against
+one registry requires the same source reference. A host can serve multiple
+registries. The reference alone does not identify a job occurrence. -/
+public theorem openCallWith_same_source {other : Order} {alternative : Transfer} {next : Call}
+    (first : openCallWith order registry transfer a = .ok call b)
+    (second : openCallWith other registry alternative s = .ok next t) :
+    ∃ left right, order.check = .ok left ∧ other.check = .ok right ∧
+      left.reference = right.reference := by
+  obtain ⟨left, checked, one⟩ := opened_destination first
+  obtain ⟨right, valid, two⟩ := opened_destination second
+  have equal : left.reference.toList = right.reference.toList := by
+    simpa [Claim.destination] using congrArg String.toList (one.symm.trans two)
+  exact ⟨left, right, checked, valid, by simpa using congrArg String.ofList equal⟩
+
 private theorem served {outcome : Outcome}
     (opened : openCallWith order registry transfer a = .ok call b)
     (accepted : call q s = .ok ⟨echoed, outcome⟩ t) (valid : outcome ≠ .refused) :
