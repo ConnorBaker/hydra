@@ -302,6 +302,7 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
             GRANT EXECUTE ON FUNCTION hydra_authority_gate.admit(text, text, numeric) TO {ROLE}
         """)
         setup_standby(spec)
+        drive("legacy")
         cached = subprocess.Popen(command("cached"), env=environment, stdin=subprocess.PIPE, text=True)
         wait_for("the live client to cache the old route", lambda: (root / "routed-ready").is_file())
         # Loss of the management connection alone leaves the active old
@@ -477,12 +478,20 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         assert refused.returncode != 0 and "provide either" in refused.stderr
         assert not stale_file.exists()
         promote_cli("provision")
+        # Recreate a single-scope legacy installation while the fixture
+        # exclusively controls the still-active route, before any client work.
+        sql(data, OLD, "DROP INDEX hydra_authority_gate.dedicated_scope")
         drive("prepare")
         setup_standby(data)
         sql(data, NEW, "SELECT pg_wal_replay_pause()")
         wait_for("paused data standby", lambda: query(data, NEW,
             "SELECT pg_get_wal_replay_pause_state()") == "paused")
         drive("fence")
+        assert query(data, OLD, """
+            SELECT scope FROM hydra_authority_gate.routes
+            WHERE to_regclass('hydra_authority_gate.dedicated_scope') IS NOT NULL
+              AND NOT accepting
+        """) == scope
         sql(data, NEW, "SELECT pg_wal_replay_resume()")
         wait_for("the durable cutoff on the data candidate", lambda: query(data, NEW,
             "SELECT COALESCE(bool_and(cutoff IS NOT NULL), false) FROM hydra_authority_gate.routes") == "t")

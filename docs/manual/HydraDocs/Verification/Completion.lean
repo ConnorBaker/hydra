@@ -53,6 +53,8 @@ The check covers one writer failure, an observed decision whose resolver lost th
 
 The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assumes an effective cooperative fence and a supplied execution identity.
 
+* A second scope prevents {bpref "postgres-dedicated-gate"}[direct provisioning]. After the binding check, remove the unused fixture alias and dedicate the one active scope twice. In another database on the same cluster, reject an unlogged gate table. After restoring logging, retain a legacy close with a same-name index on the scope column. Even with its cutoff applied, direct recovery refuses that marker.
+* After closure both manager provisioning and the older insert statement fail to add a scope. The restarted successor still refuses the extra scope after release. The separate route authority fixture starts the switch with an older open singleton and checks that close installs the index.
 * Before promotion the pool rejects a fixed writer and foreign scope. A fixed detached reader cannot confirm the claim. Checks include serialized routing and large SQL input under conflicting libpq settings.
 * Disconnecting the coordinator before close or after cutoff receipt with replay paused leaves routing pending. Targeted recovery showing the close without the cutoff transaction still blocks physical promotion.
 * After replay, foreign operation, scope, writer, epoch or source timeline fails. Interrupt the coordinator after promotion before staging, then after staging before publication. Restart the promoted database each time and retry the retained cutoff without the old management path. Changed cutoff fails. The candidate stays closed until receipt release.

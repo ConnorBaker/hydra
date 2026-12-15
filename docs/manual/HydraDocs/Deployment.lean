@@ -197,7 +197,7 @@ Freeze the writer’s scope inventory. Require exactly one matching request, fen
 :::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut") (tags := "open-obligation")
 *Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
 
-The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. In a separate control the gate manager admits a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
+The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")
@@ -238,8 +238,12 @@ Gateway and coordinator clients share a route authority. Each transaction verifi
 *Open obligation.* Interpret committed route transactions per scope through overlap, lost replies and covered writer loss. Recover the pending reservation or first publication receipt. Preserve withdrawal and predecessor comparison through route failover. Data promotion separately requires fencing and applied-prefix evidence.
 :::
 
-:::definition "postgres-direct-promotion" (parent := "authority-promotion") (uses := "postgres-transaction-gate, promotion-coordinator-guard, promotion-route-authority") (lean := "Hydra.Completion.Postgres.Promotion.backend, Hydra.Completion.Postgres.Promotion.directFork?, Hydra.Completion.Postgres.Promotion.release, Hydra.Completion.Postgres.Gate.cutoffQuery, Hydra.Completion.Postgres.Gate.stageCandidate")
-Verify system identifier, source timeline and applied close marker. Before promotion the direct physical standby must replay the cutoff record itself for recovery without the old endpoint. Check direct-parent history after promotion, bound coverage at the fork point and stage the cutoff with the new epoch. Keep application admission closed until the route receipt. A fresh coordinator can retry after promotion, staging or publication.
+:::definition "postgres-dedicated-gate" (parent := "authority-promotion") (uses := "postgres-transaction-gate") (lean := "Hydra.Completion.Postgres.Gate.provisionDedicated, Hydra.Completion.Postgres.Gate.dedicateStatement, Hydra.Completion.Postgres.Gate.dedicated, Hydra.Completion.Postgres.Promotion.provision")
+Fresh direct provisioning binds one gate table to one scope. Repeating the command for an existing route can return its prior registration without inspecting the physical gate. A unique index on a constant excludes a second row, including inserts by earlier managers. The first direct close can install the index on an older table under a conflicting table lock if the only row admits the exact incumbent. A second scope or an unsealed prior close prevents this upgrade. The gate API keeps the scope row across writer changes. This requires a trusted schema owner, durable tables and a pinned database history.
+:::
+
+:::definition "postgres-direct-promotion" (parent := "authority-promotion") (uses := "postgres-dedicated-gate, promotion-coordinator-guard, promotion-route-authority") (lean := "Hydra.Completion.Postgres.Promotion.backend, Hydra.Completion.Postgres.Promotion.directFork?, Hydra.Completion.Postgres.Promotion.release, Hydra.Completion.Postgres.Gate.cutoffQuery, Hydra.Completion.Postgres.Gate.stageCandidate")
+Verify system identifier, source timeline, the dedicated index and the applied close marker. Before promotion the direct physical standby must replay the cutoff record itself for recovery without the old endpoint. Check direct-parent history after promotion, bound coverage at the fork point and stage the cutoff with the new epoch. Keep application admission closed until the route receipt. A fresh coordinator can retry after promotion, staging or publication.
 :::
 
 :::table +header
@@ -257,8 +261,8 @@ Verify system identifier, source timeline and applied close marker. Before promo
   * `nix run .#hydra-postgres-promote -- promote ROUTE_DB PLAN_JSON`. Retry the identical plan after reply loss.
 :::
 
-* One scope per dedicated pair. Gate every authoritative transaction. Publication can precede admission. A newly resolved route can temporarily fail.
-* Physical promotion affects all databases. A row gate can freeze admission and membership in one database only. Sharing a pair needs the {bpref "shared-writer-deployment-refinement"}[shared-writer refinement].
+* One scope per dedicated pair. Allow the manager to create the {bpref "postgres-dedicated-gate"}[dedicated index]. Keep the schema and scope binding intact. An older unsealed close or multiple scopes can leave routing pending and require operator recovery. Gate every authoritative transaction. Publication can precede admission. A newly resolved route can temporarily fail.
+* Physical promotion affects all databases. The index restricts membership in just one database. Other databases and clients outside the gate need separate exclusion. Sharing a pair needs the {bpref "shared-writer-deployment-refinement"}[shared-writer refinement].
 * Preserve old gate closure across restart, candidate history and route service availability. Control reparenting, restores and competing promoters. Without evidence of exact closure and cutoff, leave the route pending. Noncooperative promotion needs independent exclusion and an off-writer protected cutoff.
 
 Plain completion has a dedicated route adapter. Configure {ref "routed-realization-deployment"}[both gateway and worker] for {bpref "postgres-routed-launch-authority"}[one gate] covering registration, recovery, capacity and completion. Evaluator journals and managed failover remain separate. [PostgreSQL timeline history](https://www.postgresql.org/docs/17/continuous-archiving.html#BACKUP-TIMELINES) [PostgreSQL row locks](https://www.postgresql.org/docs/17/explicit-locking.html#LOCKING-ROWS)

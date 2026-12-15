@@ -23,6 +23,10 @@ private def mustReject (action : IO α) (message : String) : IO Unit := do
   | .error _ => pure ()
   | .ok _ => throw (IO.userError message)
 
+private def requireGateError (part : String) (action : IO α) : IO Unit := do
+  let .error error ← action.toBaseIO | throw (IO.userError s!"expected gate refusal: {part}")
+  assertThat ((error.toString.splitOn part).length > 1) s!"unexpected gate error: {error}"
+
 private def primary : Route := ⟨"primary", 0⟩
 private def standby : Route := ⟨"replica", 1⟩
 private def scope := "fixture"
@@ -239,12 +243,39 @@ def main (args : List String) : IO Unit := do
       "an older common ancestor was accepted as the exact source timeline"
     -- Both scopes must pass the writer gate to exercise the pool binding itself.
     assertThat (← Postgres.Gate.provision admin otherScope primary "") "could not provision the other scope"
-    assertThat (← provision plan) "could not provision the verified primary gate"
+    assertThat (← Postgres.Gate.provision admin scope primary "") "could not provision the primary scope"
+    requireGateError "requires exactly one active route" (provision plan)
     assertThat ((← routing.provision scope primary request.watermark) = .created) "could not provision routing"
     let completion ← routed
     completion.reserve key
     assertThat ((← completion.resolve key .succeeded) = .committed) "failed to protect completion on initial route"
     seedRouted target (service psql rootPath primary.writer)
+    -- The alias never bound a pool or route. Remove only the disposable
+    -- fixture row after testing the two-scope binding above.
+    discard <| admin.batch #["DELETE FROM hydra_authority_gate.routes WHERE scope = 'different scope'"]
+    assertThat (← provision plan) "could not dedicate the active gate"
+    assertThat (← provision plan) "exact dedication retry failed"
+    -- Retain an unsealed close in another database on this same cluster.
+    discard <| admin.batch #["CREATE DATABASE legacy"]
+    let legacy := { admin with database := admin.database.replace "dbname=postgres" "dbname=legacy" }
+    assertThat (← Postgres.Gate.provision legacy scope primary "") "legacy provision failed"
+    discard <| legacy.batch #["ALTER TABLE hydra_authority_gate.routes SET UNLOGGED"]
+    requireGateError "unexpected dedicated gate index" (provision { plan with old := legacy })
+    discard <| legacy.batch #["ALTER TABLE hydra_authority_gate.routes SET LOGGED"]
+    discard <| legacy.batch #["CREATE UNIQUE INDEX dedicated_scope ON hydra_authority_gate.routes (scope)"]
+    requireGateError "unexpected dedicated gate index" (provision { plan with old := legacy })
+    let some _ ← Postgres.Gate.close legacy request "" | throw (IO.userError "legacy close failed")
+    requireGateError "requires exactly one active route" (provision { plan with old := legacy })
+  | "legacy" =>
+    let legacy := fun (c : Connection) => { c with database := c.database.replace "dbname=postgres" "dbname=legacy" }
+    let prior := { plan with old := legacy admin, candidate := legacy candidate }
+    let "closed" ← prior.candidate.batch #[s!"SELECT {Postgres.Gate.stateQuery request}"]
+      | throw (IO.userError "legacy close marker did not replay")
+    let "t" ← prior.candidate.batch #[s!"SELECT {Postgres.Gate.cutoffQuery request} IS NOT NULL"]
+      | throw (IO.userError "legacy cutoff did not replay")
+    let effects := backend prior
+    assertThat ((← effects.replay request).isNone) "legacy close supplied replay coverage"
+    requireGateError "requires exactly one active route" (effects.fence request)
   | "cached" => checkCached (service psql rootPath primary.writer) rootPath
   | "unreachable" =>
     mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
@@ -255,6 +286,11 @@ def main (args : List String) : IO Unit := do
   | "behind" =>
     assertThat ((← run routing.routes (backend plan) request) = .refused .replay)
       "promotion accepted a standby below the protected fence"
+    assertThat (!(← Postgres.Gate.provision admin otherScope primary ""))
+      "a manager added a scope to the closed writer"
+    requireGateError "dedicated_scope" (admin.batch #["INSERT INTO hydra_authority_gate.routes (scope, writer, epoch)
+      VALUES ('late', 'alias', 42) ON CONFLICT (scope) DO NOTHING"])
+    requireEpochFence (Postgres.Gate.transaction admin otherScope primary "SELECT 1")
     expectPending
   | "applied-before-record" =>
     assertThat ((← run routing.routes (backend plan) request) = .refused .activation)
@@ -298,6 +334,8 @@ def main (args : List String) : IO Unit := do
     candidateCannotServe candidateApp
     assertThat (← release plan receipt) "could not release the committed writer"
     assertThat (← release plan receipt) "exact release was not idempotent"
+    assertThat (!(← Postgres.Gate.provision candidate otherScope standby ""))
+      "a fresh manager widened the promoted inventory"
     let completion ← routed
     assertThat ((← completion.read key) = .terminal .succeeded)
       "the guarded adapter lost an acknowledged completion across promotion"

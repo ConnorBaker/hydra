@@ -84,21 +84,68 @@ REVOKE ALL ON FUNCTION hydra_authority_gate.admit(text, text, numeric) FROM PUBL
 private def beginTxn :=
   "BEGIN ISOLATION LEVEL READ COMMITTED READ WRITE; SET LOCAL search_path = pg_catalog, pg_temp; SET LOCAL synchronous_commit = on"
 
-/-- Install a scope's initial gate. The administrator is responsible for
-granting only `USAGE` on its schema and `EXECUTE` on `admit` to applications.
-Reprovisioning an advanced or fenced scope is refused. -/
-public def provision (connection : Connection) (scope : String) (route : Route)
-    (verifyWriter : String) : IO Bool := do
+/-- A valid, immediate unique index on a single constant limits this gate
+table to one scope. An index with the same name on a column, on some rows
+only or on another table supplies no evidence. The schema owner controls
+DDL and the gate API never removes or renames a scope. -/
+public def dedicated : String := "
+  EXISTS (SELECT 1 FROM pg_catalog.pg_index
+    WHERE indexrelid = pg_catalog.to_regclass('hydra_authority_gate.dedicated_scope')
+      AND indrelid = 'hydra_authority_gate.routes'::regclass
+      AND EXISTS (SELECT 1 FROM pg_catalog.pg_class WHERE oid = indrelid
+        AND relkind = 'r' AND relpersistence = 'p')
+      AND indisunique AND indisvalid AND indisready AND indimmediate
+      AND indnkeyatts = 1 AND indpred IS NULL
+      AND pg_catalog.pg_get_indexdef(indexrelid, 1, false) = '(1)')"
+
+/-- In a writer transaction, dedicate an existing, still-open singleton
+before its first direct close. A previously sealed gate can recover its
+own closed marker. A legacy close cannot acquire a retrospective seal. -/
+public def dedicateStatement (scope : String) (route : Route) : String :=
   let scope := textLiteral scope
-  let output ← connection.batch #[
+  s!"DO $$ BEGIN
+    IF NOT ({dedicated}) THEN
+      LOCK TABLE hydra_authority_gate.routes IN SHARE ROW EXCLUSIVE MODE;
+      IF NOT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope = {scope}
+          AND {routePredicate route} AND accepting AND fenced_by IS NULL)
+        OR EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope <> {scope}) THEN
+        RAISE EXCEPTION 'dedicated gate requires exactly one active route';
+      END IF;
+      CREATE UNIQUE INDEX IF NOT EXISTS dedicated_scope ON hydra_authority_gate.routes ((1));
+      IF NOT ({dedicated}) THEN
+        RAISE EXCEPTION 'unexpected dedicated gate index';
+      END IF;
+    END IF;
+  END $$"
+
+private def provisionWith (single : Bool) (connection : Connection) (scope : String) (route : Route)
+    (verifyWriter : String) : IO Bool := do
+  let dedicate := dedicateStatement scope route
+  let scope := textLiteral scope
+  let matching := s!"scope = {scope} AND {routePredicate route} AND accepting AND fenced_by IS NULL"
+  let commands := #[
     beginTxn, verifyWriter,
     "DO $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(1650657654, 45754901); END $$",
     schema,
     s!"INSERT INTO hydra_authority_gate.routes (scope, writer, epoch)
-       VALUES ({scope}, {textLiteral route.writer}, {route.epoch}) ON CONFLICT (scope) DO NOTHING",
-    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes
-       WHERE scope = {scope} AND {routePredicate route} AND accepting AND fenced_by IS NULL)", "COMMIT"]
+       VALUES ({scope}, {textLiteral route.writer}, {route.epoch}) ON CONFLICT DO NOTHING"]
+  let commands := if single then commands.push dedicate else commands
+  let output ← connection.batch (commands ++ #[
+    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE {matching})", "COMMIT"])
   return output == "t"
+
+/-- Install a scope's initial gate. The administrator is responsible for
+granting only `USAGE` on its schema and `EXECUTE` on `admit` to applications.
+Reprovisioning an advanced or fenced scope is refused. -/
+public def provision (connection : Connection) (scope : String) (route : Route)
+    (verifyWriter : String) : IO Bool :=
+  provisionWith false connection scope route verifyWriter
+
+/-- Install one permanent scope in this database for direct promotion.
+An already closed legacy scope cannot acquire a retrospective seal. -/
+public def provisionDedicated (connection : Connection) (scope : String) (route : Route)
+    (verifyWriter : String) : IO Bool :=
+  provisionWith true connection scope route verifyWriter
 
 /-- Acquire the scoped writer fence inside the application transaction.
 The transaction holds the share lock until it commits or aborts. -/

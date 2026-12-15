@@ -112,7 +112,7 @@ private def observe (plan : Plan) : IO Candidate := do
       'flushed', CASE WHEN NOT standby THEN pg_catalog.pg_current_wal_flush_lsn()::text END,
       'history', CASE WHEN timeline <> '00000001'
           THEN pg_catalog.pg_read_file('pg_wal/' || timeline || '.history') END,
-      'gate', {Gate.stateQuery plan.request},
+      'gate', CASE WHEN {Gate.dedicated} THEN {Gate.stateQuery plan.request} END,
       'cutoff', {Gate.cutoffQuery plan.request}
     ) FROM server"]
   match Json.parse result >>= fromJson? with
@@ -160,16 +160,16 @@ private def promote (plan : Plan) (ready : Ready) : IO Bool := do
     SELECT CASE WHEN pg_catalog.pg_is_in_recovery()
         AND {systemIdQuery} = '{plan.systemId}' AND {sourceCheckpoint} = {plan.sourceTimeline}
         AND pg_catalog.current_setting('recovery_target_timeline') IN ('current', '{plan.sourceTimeline}')
-        AND {Gate.stateQuery plan.request} = 'closed'
+        AND {Gate.dedicated} AND {Gate.stateQuery plan.request} = 'closed'
         AND ({Gate.cutoffQuery plan.request})::pg_lsn = '0/0'::pg_lsn + {ready.fence.watermark.offset}::numeric
         AND pg_catalog.pg_last_wal_replay_lsn() >= '0/0'::pg_lsn + {ready.replayed.applied.offset}::numeric
       THEN pg_catalog.pg_promote(true, 10) ELSE false END"]
   return output == "t"
 
-/-- Initialize the gate on the verified source writer. -/
+/-- Initialize the sole gate scope on the verified source database. -/
 public def provision (plan : Plan) : IO Bool := do
   if !plan.valid then return false
-  Gate.provision plan.old plan.request.scope plan.request.expected (writerAssertion plan plan.sourceTimeline)
+  Gate.provisionDedicated plan.old plan.request.scope plan.request.expected (writerAssertion plan plan.sourceTimeline)
 
 /-- Build the effects for the configured exact request. PostgreSQL applies the
 replicated close marker and source WAL before it can admit application SQL on
@@ -181,7 +181,9 @@ public def backend (plan : Plan) : Backend where
   fence request := do
     if !plan.valid || request != plan.request then return none
     if let some retained ← recoverFence plan then return some retained
-    let cutoff ← Gate.close plan.old request (writerAssertion plan plan.sourceTimeline)
+    let verify := writerAssertion plan plan.sourceTimeline ++ "; " ++
+      Gate.dedicateStatement request.scope request.expected
+    let cutoff ← Gate.close plan.old request verify
     let some offset := cutoff >>= lsn? | return none
     return some ⟨request, ⟨request.watermark.lineage, offset⟩⟩
   replay request := do

@@ -88,15 +88,35 @@ theorem interpreted_observation {worker : Worker UInt64 UInt64 String Store.Real
 
 end Observation
 
+/-- The ordinary status-only handler rechecks the echoed evidence against
+the worker's own result before proposing success. -/
+def ordinaryControl (worker : NixWorker) : Request → IO Reply :=
+  interpret worker fun handle echo => do
+    completionReply (← worker.complete handle fun result => pure <|
+      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none)
+
+/-- A successful proposal through the ordinary callback forwards the exact
+receipt, including a stale or conflicting answer. -/
+theorem ordinary_decided {worker : NixWorker} {h : DispatchHandle} {echo : Evidence}
+    {r : Authorized.ResolveResult} {s t : ST.Internal.Void IO.RealWorld}
+    (call : worker.complete h (fun result => pure <|
+      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none) s =
+        .ok (.proposed .succeeded (.ok r)) t) :
+    ordinaryControl worker ⟨h, .complete echo⟩ s = .ok (.completion (.decided r)) t := by
+  simp only [ordinaryControl, interpret]
+  change ((do
+    let result ← worker.complete h (fun result => pure <|
+      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none)
+    completionReply result) >>= fun x => pure (.completion x : Reply)) s = _
+  erw [EST.bind_apply, EST.bind_apply, call]
+  rfl
+
 /-- Register the known-dispatch control service. Check the configured launch
 selection before any worker effect. A quiescence command takes its evidence
 from the worker's verifier. -/
 def register (server : _root_.Grpc.Server) (worker : NixWorker)
     (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
-  registerControl server worker.ledgerIdentity (interpret worker fun handle echo => do
-    completionReply (← worker.complete handle fun result => pure <|
-      if result.toOption.bind NativeResult.evidenceOf = some echo then some .succeeded else none))
-    launchAllowed authority
+  registerControl server worker.ledgerIdentity (ordinaryControl worker) launchAllowed authority
 
 private def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)

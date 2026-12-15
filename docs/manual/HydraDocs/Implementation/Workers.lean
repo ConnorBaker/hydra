@@ -72,6 +72,7 @@ import HydraQueueSQLite.NamedRealizationConsumer
 import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 import HydraQueueLaws.NamedRealizationConsumer.Replay
 import HydraQueueLaws.NamedRealizationConsumer.Selected
+import HydraQueueLaws.NamedRealizationConsumer.Service
 import HydraPlanning.Planning
 import HydraElasticityRpc.Planning.Baseline.Grpc
 import HydraElasticityRpcLaws.Planning.Baseline.Grpc.Exchange
@@ -511,6 +512,20 @@ Recover the grant using the original proposal’s winning receipt. Take the tran
 In `lean-tests/NamedRealizationScope.lean`, swap the endpoints for claimants four and five and reopen the consumer. Each sweep sends Bind then Observe for the same grant and activation. Claimant four’s configured destination changes between sweeps. The test uses recording transports. Agreement with {bpref "fixed-executor-admission"}[directory admission] requires a shared roster.
 
 The {ref "named-result-handoff"}[named result handoff] covers protection after realization.
+
+:::theorem "named-held-completion" (parent := "queue-admission-implementation") (uses := "recovered-worker-report, named-worker-selected-client") (lean := "Hydra.Agent.Grpc.ordinaryControl, Hydra.Agent.Grpc.ordinary_decided, Hydra.Controller.NamedRealizationConsumer.Service.Visit, Hydra.Controller.NamedRealizationConsumer.Service.Visit.AtCut, Hydra.Controller.NamedRealizationConsumer.Service.propose, Hydra.Controller.NamedRealizationConsumer.Service.active, Hydra.Controller.NamedRealizationConsumer.Service.terminal, Hydra.Controller.NamedRealizationConsumer.Service.Visit.Confirmed, Hydra.Controller.NamedRealizationConsumer.Service.Visit.confirmed, Hydra.Controller.NamedRealizationConsumer.Service.callback_only")
+Recover the full grant from a pinned SQLite client’s ledger. Require a matching charged winner and current dispatch. Bind the handle and observe an active result accepted by the named output check. At Complete the ordinary worker must independently observe a bundle with the echoed evidence. Its installed guard returns a receipt. Pair the handler’s reply with the selected client’s call.
+
+Place the lookup and guard in one reachable completion history. The exact dispatch must remain pending at the guard. Interpret the guard’s answer there and include its effect before the next sample. The receipt must be a first commit. The client advances without another Start and receives the commit through its checked route. Every extension retains success at the original assignment and replays the exact grant.
+
+A scripted client can return the same commit while the ledger stays pending. Such a trace cannot have this interpretation. The deployment must justify task scheduling, peer identity, route admission, charge observations and ledger correspondence. The proof stops at the client advance. It requires neither a successful retirement nor a return from the containing sweep.
+:::
+
+:::theorem "named-held-service" (parent := "queue-admission-implementation") (uses := "sqlite-held-pairs, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Service.recorded")
+Start with a pending first assignment and its retained comparison. Count winning scan reads. Interpret the rows and {bpref "named-held-completion"}[served visits] in one extending history. Until a served visit, preserve that dispatch. This excludes independent cancellation, replacement and a hidden commit that removes the dispatch without a corresponding visit.
+
+If it stayed pending forever, require arbitrarily late {bpref "sqlite-held-pairs"}[matching scan pairs] an odd distance apart with alternating availability. Eventually every available read of this pending row must yield a served visit, including the charged winner, matching worker result and answered guard. Some such visit commits and every later sample retains the decision and grant. This conditional result supplies no offer, physical execution, release or publication guarantee.
+:::
 
 # Live worker control
 
