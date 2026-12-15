@@ -14,13 +14,21 @@ open Lean Journal
 /-- Inputs to the private command check, before provider-specific argument
 assembly. The nonce names the command, not its detached capture service. -/
 public structure ExitClaim where
+  /-- The journal invocation and attempt number assigned to this command. -/
   attempt : Attempt
+  /-- The attributed source binding in the journal. -/
   source : ByteArray
+  /-- The evaluator adapter that determines argument assembly. -/
   provider : Provider
+  /-- The executable path passed to process creation. -/
   executable : System.FilePath
+  /-- Ordered options supplied to the evaluator before argument assembly. -/
   options : Array String
+  /-- The final evaluator input argument, such as the flake attribute. -/
   input : String
+  /-- The protected directory holding the command handoff and exit receipt. -/
   directory : System.FilePath
+  /-- The command identifier shared by those two file names. -/
   nonce : String
 
 namespace ExitClaim
@@ -138,6 +146,7 @@ public def Issued (c : ExitClaim) (reports : Nat) (code : UInt32) (s t : Token) 
 /-- The command file used by the helper. -/
 public def handoff (c : ExitClaim) : String := c.command.handoff.toString
 
+/-- Successful helper execution yields its spawn, wait and receipt-write trace. -/
 public theorem issued {c : ExitClaim} {s t : Token} (input : c.Supplied s)
     (done : execute c.handoff s = .ok () t) :
     ∃ reports code, c.Issued reports code s t := by
