@@ -374,19 +374,27 @@ class RoutedPostgres:
             "request": self.request, "systemId": system_id, "sourceTimeline": 1,
             "old": f"service={SERVICE}_admin_primary", "candidate": f"service={SERVICE}_admin_replica",
         }
+        grants = os.environ.get("HYDRA_FIXTURE_ROUTE_GRANTS")
+        self.managed_route = external and grants is not None
         if external:
+            self.reader = "hydra_route" if self.managed_route else f"{SERVICE}_route"
+            owner = "hydra_route_admin" if self.managed_route else self.reader
             authority = {
-                "service": f"{SERVICE}_route", "serviceFile": service_file, "database": SERVICE,
-                "systemId": int(checked(sql_command(psql, f"{SERVICE}_route",
+                "service": self.reader, "serviceFile": service_file,
+                "database": "hydra_route" if self.managed_route else SERVICE,
+                "systemId": int(checked(sql_command(psql, owner,
                     "SELECT system_identifier FROM pg_control_system()"), env=self.env)),
                 "dataSystemId": system_id,
             }
             assert authority["systemId"] != system_id, "route database shares the data cluster"
             del self.config["database"], self.config["sqlite"]
             self.config["postgres"] = authority
-            plan["routeAuthority"] = authority
+            plan["routeAuthority"] = authority | {"service": owner}
         self.plan = json_file(work / "promotion.json", plan)
         checked(self.cli("provision"), env=self.env)
+        if self.managed_route:
+            checked(sql_command(psql, owner, Path(grants).read_text()), env=self.env)
+            self.check_reader()
         self.admin("primary", f"""GRANT USAGE ON SCHEMA hydra_authority_gate TO {SERVICE};
             GRANT EXECUTE ON FUNCTION hydra_authority_gate.admit(text, text, numeric) TO {SERVICE}""")
         if external:
@@ -413,8 +421,16 @@ class RoutedPostgres:
             SELECT 1;
             COMMIT"""), env=self.env, capture_output=True, text=True, timeout=15)
 
+    def check_reader(self):
+        query = "SELECT current_user, pg_is_in_recovery(), count(*) FROM hydra_promotion_route.routes"
+        assert checked(sql_command(self.psql, self.reader, query), env=self.env) == "hydra_route_reader|f|1"
+        forbidden = "UPDATE hydra_promotion_route.routes SET pending_operation = NULL WHERE false"
+        denied = subprocess.run(sql_command(self.psql, self.reader, forbidden), env=self.env,
+                                capture_output=True, text=True, timeout=15)
+        assert denied.returncode != 0 and "permission denied for table routes" in denied.stderr, denied
+
     def route_history(self):
-        return json.loads(checked(sql_command(self.psql, f"{SERVICE}_route", """
+        return json.loads(checked(sql_command(self.psql, self.reader, """
             SELECT json_build_array(
                 (SELECT row_to_json(r) FROM hydra_promotion_route.routes r),
                 (SELECT row_to_json(o) FROM hydra_promotion_route.operations o))
@@ -546,6 +562,10 @@ class RoutedPostgres:
                 }
                 assert json.loads(bytes.fromhex(route["current_route"][2:])) == self.request["candidate"]
                 assert json.loads(bytes.fromhex(route["protected_position"][2:])) == published["fence"]["watermark"]
+            if self.managed_route:
+                self.host_cut("restart-old-route")
+                self.check_reader()
+                assert self.route_history() == publication
         result = checked(self.cli("promote"), env=self.env)
         receipt = json.loads(result)
         assert receipt["request"] == self.request, receipt

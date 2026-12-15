@@ -363,6 +363,10 @@
             hydra = self;
             executionRecovery = true;
           };
+          nixos-ha-route-authority = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            managedRoute = true;
+          };
           nixos-ha-routed-browser = import ./examples/nixos-ha/routed/test.nix { hydra = self; };
           nixos-ha-routed-headless = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;

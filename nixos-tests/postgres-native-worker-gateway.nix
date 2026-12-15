@@ -11,8 +11,10 @@
   externalRoute ? false,
   browserServer ? null,
   redundantBrowser ? false,
+  managedRoute ? false,
 }:
 
+assert !managedRoute || (browserServer != null && !headless && !redundantBrowser);
 assert !redundantBrowser || browserServer != null;
 assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
@@ -58,8 +60,20 @@ let
         else
           null;
     };
+  routeRoles =
+    nodes:
+    import ../examples/nixos-ha/routed/authority.nix {
+      inherit lib;
+      interface = "eth1";
+      primary = nodes.routes.networking.primaryIPAddress;
+      standby = nodes.routesreplica.networking.primaryIPAddress;
+      promoter = nodes.machine.networking.primaryIPAddress;
+      readers = [ nodes.machine.networking.primaryIPAddress ];
+    };
   name =
-    if routedController then
+    if managedRoute then
+      "hydra-nixos-ha-route-authority"
+    else if routedController then
       "hydra-nixos-ha-routed-headless"
     else if redundantBrowser then
       "hydra-nixos-ha-routed-frontends"
@@ -88,40 +102,46 @@ let
   state = "/run/${name}";
   database = "hydra_gateway_fixture";
   replicator = "hydra_gateway_replication";
-  service = pkgs.writeText "hydra-postgres-native-worker.conf" ''
-    ${
-      if routed then
-        lib.concatMapStringsSep "\n"
-          (writer: ''
-            [${database}_${writer}]
-            host=${writer}
+  service =
+    nodes:
+    pkgs.writeText "hydra-postgres-native-worker.conf" ''
+      ${
+        if routed then
+          lib.concatMapStringsSep "\n"
+            (writer: ''
+              [${database}_${writer}]
+              host=${writer}
+              dbname=${database}
+              user=${database}
+              [${database}_admin_${writer}]
+              host=${writer}
+              dbname=${database}
+              user=postgres
+            '')
+            [
+              "primary"
+              "replica"
+            ]
+        else
+          ''
+            [${database}]
+            host=${if peerController then "machine" else "/run/postgresql"}
             dbname=${database}
             user=${database}
-            [${database}_admin_${writer}]
-            host=${writer}
-            dbname=${database}
-            user=postgres
-          '')
-          [
-            "primary"
-            "replica"
-          ]
-      else
-        ''
-          [${database}]
-          host=${if peerController then "machine" else "/run/postgresql"}
-          dbname=${database}
-          user=${database}
-        ''
-    }
-    ${lib.optionalString externalRoute ''
-      [${database}_route]
-      host=routesreplica,routes
-      target_session_attrs=read-write
-      dbname=${database}
-      user=postgres
-    ''}
-  '';
+          ''
+      }
+      ${lib.optionalString managedRoute ''
+        ${(routeRoles nodes).readerService}
+        ${(routeRoles nodes).ownerService}
+      ''}
+      ${lib.optionalString (externalRoute && !managedRoute) ''
+        [${database}_route]
+        host=routesreplica,routes
+        target_session_attrs=read-write
+        dbname=${database}
+        user=postgres
+      ''}
+    '';
   driver =
     if peerController || (routed && !evidenced && !externalRoute) then
       ../lean-tests/PostgresNativeWorkerGateway.py
@@ -287,7 +307,7 @@ in
       virtualisation = {
         memorySize = 1024;
         additionalPaths = [
-          service
+          (service null)
           postgres
           leanPrograms.hydra-web-gateway
         ];
@@ -300,8 +320,8 @@ in
     replica = standbyNode;
   }
   // lib.optionalAttrs externalRoute {
-    routes = writerNode;
-    routesreplica = standbyNode;
+    routes = if managedRoute then ({ nodes, ... }: (routeRoles nodes).primary) else writerNode;
+    routesreplica = if managedRoute then ({ nodes, ... }: (routeRoles nodes).standby) else standbyNode;
   };
 
   testScript =
@@ -344,7 +364,13 @@ in
               primary.wait_until_succeeds(f'test "$({sync})" = t', timeout=timeout)
 
           replicate(primary, replica, "primary", "${nodes.replica.services.postgresql.dataDir}")
-          ${lib.optionalString externalRoute ''
+          ${lib.optionalString managedRoute ''
+            route_ip = "${nodes.routes.networking.primaryIPAddress}"
+            standby_ip = "${nodes.routesreplica.networking.primaryIPAddress}"
+            ${builtins.readFile ../examples/nixos-ha/routed/authority.py}
+            route_identity, initial_route_boot = start_route_pair()
+          ''}
+          ${lib.optionalString (externalRoute && !managedRoute) ''
             replicate(routes, routesreplica, "routes", "${nodes.routesreplica.services.postgresql.dataDir}")
           ''}
         ''
@@ -363,6 +389,9 @@ in
             "HYDRA_FIXTURE_BROWSER=http://${browserAddress nodes}:3003",
             "PYTHONPATH=${pkgs.writeTextDir "RoutedBrowser.py" (builtins.readFile ../examples/nixos-ha/routed/RoutedBrowser.py)}",
           ''}
+          ${lib.optionalString managedRoute ''
+            "HYDRA_FIXTURE_ROUTE_GRANTS=${pkgs.writeText "route-reader.sql" (routeRoles nodes).readerGrants}",
+          ''}
           ${lib.optionalString routedController ''"HYDRA_FIXTURE_ROUTED_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString (planned && evidenced) ''"HYDRA_FIXTURE_HEADLESS_HOST=127.0.0.1",''}
@@ -377,7 +406,7 @@ in
           "${postgres}/bin/psql", "${pkgs.sqlite.bin}/bin/sqlite3",
           "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash",
           "${pkgs.coreutils}", "${pkgs.systemd}/bin/systemd-run", "${pkgs.systemd}/bin/systemctl",
-          "${system}", "${service}",
+          "${system}", "${service nodes}",
           ${lib.optionalString routed ''"${pkgs.lib.getExe leanPrograms.hydra-postgres-promote}",''}
           ${lib.optionalString beforeDetachedRead ''"before-detached-read",''}
           ${lib.optionalString externalRoute ''"external-route-authority",''}
@@ -444,7 +473,7 @@ in
             machine.succeed("touch ${state}/crash-controller-done")
           ''}
           def route_sql(statement):
-              return sql(statement, "${database}")
+              return sql(statement, "${if managedRoute then "hydra_route" else database}")
 
           def await_route(statement):
               routesreplica.wait_until_succeeds(f'test "$({route_sql(statement)})" = t', timeout=timeout)
@@ -480,23 +509,41 @@ in
           identity = routes.succeed(route_sql("SELECT system_identifier FROM pg_control_system()")).strip()
           cutoff = routes.succeed(route_sql("SELECT pg_current_wal_flush_lsn()")).strip()
           await_route(f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}' AND pg_last_wal_replay_lsn() < '{cutoff}'")
-          routes.crash()
-          # Quiescent route ledger, pinned direct standby and known old-host
-          # shutdown. A libpq host list alone cannot establish exclusion.
-          promote = route_sql(f"""
-              SELECT CASE WHEN pg_is_in_recovery()
-                  AND (SELECT system_identifier FROM pg_control_system()) = {identity}
-                  AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
-                  AND current_setting('recovery_target_timeline') = 'current'
-                  AND pg_last_wal_replay_lsn() >= '{cutoff}'
-                THEN pg_promote(true, 30) ELSE false END
-          """)
-          assert routesreplica.succeed(promote, timeout=timeout).strip() == "f"
+          ${
+            if managedRoute then
+              ''
+                pending_before_cut = before_route_cut(identity, cutoff)
+              ''
+            else
+              ''
+                routes.crash()
+                # Quiescent route ledger, pinned direct standby and known old-host
+                # shutdown. A libpq host list alone cannot establish exclusion.
+                promote = route_sql(f"""
+                    SELECT CASE WHEN pg_is_in_recovery()
+                        AND (SELECT system_identifier FROM pg_control_system()) = {identity}
+                        AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
+                        AND current_setting('recovery_target_timeline') = 'current'
+                        AND pg_last_wal_replay_lsn() >= '{cutoff}'
+                      THEN pg_promote(true, 30) ELSE false END
+                """)
+                assert routesreplica.succeed(promote, timeout=timeout).strip() == "f"
+              ''
+          }
           routesreplica.succeed(route_sql("SELECT pg_wal_replay_resume()"))
           await_route(f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}' AND pg_is_in_recovery()")
           machine.succeed("touch ${state}/crash-old-route-done")
           machine.wait_until_succeeds("test -f ${state}/promote-route-ready", timeout=timeout)
-          assert routesreplica.succeed(promote, timeout=timeout).strip() == "t"
+          ${
+            if managedRoute then
+              ''
+                promote_route(identity, cutoff)
+              ''
+            else
+              ''
+                assert routesreplica.succeed(promote, timeout=timeout).strip() == "t"
+              ''
+          }
           await_route("SELECT NOT pg_is_in_recovery()")
           machine.succeed("touch ${state}/promote-route-done")
           ${lib.optionalString (!evidenced) ''
@@ -515,6 +562,11 @@ in
             recovery = sql("SELECT pg_is_in_recovery()", "${database}")
             replica.wait_until_succeeds(f'test "$({recovery})" = t', timeout=timeout)
             machine.succeed("touch ${state}/reboot-candidate-done")
+          ''}
+          ${lib.optionalString managedRoute ''
+            machine.wait_until_succeeds("test -f ${state}/restart-old-route-ready", timeout=timedelta(seconds=100))
+            restart_old_route("${nodes.routes.services.postgresql.dataDir}")
+            machine.succeed("touch ${state}/restart-old-route-done")
           ''}
           # Finish and verify settlement on the promoted writer before the old host returns.
           machine.wait_until_succeeds("test -f ${state}/restart-old-writer-ready", timeout=timedelta(seconds=240))

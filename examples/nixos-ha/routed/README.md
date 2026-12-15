@@ -133,3 +133,97 @@ does not elect a controller or combine its loss with browser host loss.
 
 Execution host loss, automatic fencing of an unreachable writer, rebuilding
 redundancy and retained delivery to another store remain separate obligations.
+
+## Run the route authority on a NixOS pair
+
+Set `managedRoute = true;` beside `hydra` in the test command. This option
+uses the fixed frontend and the same six guests. It replaces the test-only
+route database setup with [two NixOS roles](authority.nix). The data pair
+still uses the fixture's bootstrap. The route database tracks which data
+writer may serve a scope, its protected position and the operations that
+reserve and publish a successor. The data database controls admission to
+that writer. Keep their PostgreSQL clusters independent.
+
+For physical hosts, use the following bindings in a fleet flake with the
+same Nixpkgs input as Hydra. Provide the OS configuration, disks and static
+addresses in the two host files. The `roles` binding also supplies libpq
+service entries and the reader grants for your clients.
+
+```nix
+let
+  roles = import (hydra + "/examples/nixos-ha/routed/authority.nix") {
+    inherit (nixpkgs) lib;
+    interface = "eno1";
+    primary = "192.168.10.31";
+    standby = "192.168.10.32";
+    promoter = "192.168.10.33";
+    readers = [ "192.168.10.34" "192.168.10.35" ];
+  };
+  host = file: role: nixpkgs.lib.nixosSystem {
+    system = "x86_64-linux";
+    modules = [ file role ];
+  };
+in {
+  nixosConfigurations.routes = host ./hosts/routes.nix roles.primary;
+  nixosConfigurations.routesreplica = host ./hosts/routesreplica.nix roles.standby;
+}
+```
+
+1. Dedicate fresh volumes and a trusted, isolated private network. PostgreSQL
+   17 listens on each configured address on port 5432. The pair trusts
+   source addresses for the named roles and replication. Keep the promoter
+   host separate from readers. The VM places both roles on `machine` and
+   tests SQL permissions only. Any process on a trusted promoter address
+   can claim the owner role.
+2. Build and activate each host using the [shared pair procedure](../README.md).
+   Follow its first three bootstrap steps on `routes` and `routesreplica`.
+   Verify the expected standby IP is synchronous before provisioning.
+   On the primary, record the route cluster identifier with
+   `runuser -u postgres -- psql -XAt -d hydra_route -c 'SELECT system_identifier FROM pg_control_system()'`.
+   Pin this value as `systemId`, `hydra_route` as `database`, and the
+   distinct data cluster identifier as `dataSystemId`.
+3. On the promoter, append `roles.ownerService` to its libpq service file.
+   Use its absolute path as `serviceFile` and `hydra_route_admin` as
+   `service` alongside those three fields in `routeAuthority`. Keep the data
+   endpoints, verified timeline, operation, scope and writer epochs in the
+   [promotion plan](../../../services/postgres-promote/HydraPostgresPromoteMain.lean).
+   Run `hydra-postgres-promote PSQL SQLITE provision PLAN` once with the
+   actual executable paths and JSON plan path. Apply `roles.readerGrants`
+   as the route owner using `psql -X -v ON_ERROR_STOP=1 -d service=hydra_route_admin`
+   with `PGSERVICEFILE` set and the SQL on standard input.
+4. Give route consumers `roles.readerService` and the same identity fields
+   in `postgresRoute.postgres`. Set `service` to `hydra_route` and
+   `serviceFile` to the absolute reader file path. Keep the same scope and
+   data writer roster. Both aliases prefer the standby when writable.
+   Server selection alone cannot exclude a stale writer.
+
+### Hand off the route authority
+
+For this one planned handoff from timeline 1, stop all route mutations
+including promotion retries. Preserve the exact current route and operation
+rows. Check the old primary against the pinned identifier. Follow the
+[shared pair handoff](../README.md#hand-off-the-writer) on the route hosts,
+keeping the promoter stopped in place of the registry services. Wait for
+receipt of the final flush position before fencing. Independently verify
+power exclusion and prevent reactivation before recording the attestation.
+On the standby require applied WAL through the cutoff and the same route and
+operation rows in `hydra_route` before invoking `hydra-promote-standby`.
+Keep the scope unavailable if the cutoff, exclusion or history is uncertain.
+
+Verify the new writer, remove the attestation and compare the history again
+through the reader alias. Resume the original promotion request with
+`hydra-postgres-promote PSQL SQLITE promote PLAN`. Preserve its operation ID
+and contents across retries. The data promotion CLI handles the data gate
+and receipt. The systemd promotion unit is only for the route pair.
+The successor now runs with a single copy. Do not renew the retired
+primary's enable file.
+
+The VM checks missing or malformed evidence, wrong cluster identity and
+unapplied WAL. It verifies a pending reservation before and after route
+promotion. After publication it reboots the former route host with its
+original cluster, explicitly requests a PostgreSQL start and checks that
+a previously successful direct reader still cannot connect. It then
+recovers the exact promotion receipt, replays the browser request and
+finishes fresh work. Later the old **data** writer returns with PostgreSQL
+reachable but the stale Hydra epoch denied. These checks rely on operator
+fencing and say nothing about automatic election during a partition.
