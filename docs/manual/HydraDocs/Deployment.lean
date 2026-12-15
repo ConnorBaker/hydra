@@ -235,7 +235,13 @@ Resolve a writer per call. Check its incarnation and lock admission inside the S
 Gateway and coordinator clients share a route authority. Each transaction verifies system identifier and database and rejects read replicas. Reservation and publication lock the scope and check full operation identity. Publication returns the first receipt after commit. The provider must preserve acknowledgements and one writer across covered failures independently of the data writer.
 :::
 
-:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, promotion-route-history, fenced-route-refinement") (tags := "open-obligation")
+:::theorem "decoded-route-handoff" (parent := "authority-promotion") (uses := "decoded-route-comparisons, coordinator-retry-after-handoff") (lean := "Hydra.Completion.PromotionRoute.Decoded.retry_after_handoff, Hydra.Completion.PromotionRoute.Decoded.intervening_install")
+Read the exact pending request from the decoded rows immediately before a verified installation. Protect the log through that installation and close the old route service epoch. At any later snapshot eligible for authorization in this history, the old epoch cannot admit clients. Replaying the decoded writes from the same provisioned state gives an exact retry that returns the first receipt without changing any row. If the provider returns that decoded answer, the coordinator returns the same receipt.
+
+An earlier pending observation alone cannot identify which evidence the receipt records. A different installation of the same request can intervene. The final installation then returns the intervening receipt even though the two verified promotions carry different receipts.
+:::
+
+:::theorem "postgres-route-provider-refinement" (parent := "deployment-refinement") (uses := "postgres-route-authority, decoded-route-handoff, fenced-route-refinement") (tags := "open-obligation")
 *Open obligation.* Interpret committed route transactions per scope through overlap, lost replies and covered writer loss. Recover the pending reservation or first publication receipt. Preserve withdrawal and predecessor comparison through route failover. Data promotion separately requires fencing and applied-prefix evidence.
 :::
 

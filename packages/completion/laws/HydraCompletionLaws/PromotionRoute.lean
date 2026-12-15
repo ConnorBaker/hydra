@@ -814,4 +814,78 @@ public theorem missing_pointer (q : Request) (valid : q.valid = true) :
       (torn.begin q).1 = none := by
   simp [Rows.begin, Rows.observe, project, State.initial, valid, Matches]
 
+/-- A decoded pending join identifies the first installation. Protecting that
+commit preserves the exact receipt at any later log eligible for authorization.
+The coordinator sees it if begin returns the answer decoded at that log. -/
+public theorem retry_after_handoff
+    {before closed after : AuthorityHandoff.State Command}
+    {epoch laterEpoch : Nat} {log laterLog : List Command}
+    {initial : State} {p : VerifiedPromotion}
+    (steps : Relation.ReflTransGen State.Step (.initial scope route pos) initial)
+    (pending : ((project initial).replay log).observe = some (.pending p.ready.request))
+    (authorized : before.CanAuthorize epoch (log ++ [.install p]))
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize epoch _ authorized) closed)
+    (fenced : closed.admission = .fenced)
+    (history : Relation.ReflTransGen AuthorityHandoff.State.Step closed after)
+    (later : after.CanAuthorize laterEpoch laterLog)
+    {routes : Routes} {s t : ST.Internal.Void IO.RealWorld} {reply : Begin}
+    (decoded : (((project initial).replay laterLog).begin p.ready.request).1 = some reply)
+    (observed : routes.begin p.ready.request s = .ok reply t)
+    (backend : Backend) :
+    let rows := (project initial).replay laterLog
+    ¬ after.CanUse epoch ∧
+      rows.begin p.ready.request = (some (.completed p.receipt), rows) ∧
+      Promotion.run routes backend p.ready.request s = .ok (.published p.receipt) t := by
+  have reachable (xs : List Command) :
+      Relation.ReflTransGen State.Step (.initial scope route pos) (replay initial xs) :=
+    steps.trans (replay_prefix initial (List.nil_prefix (l := xs)))
+  rw [replay_project steps, observe_project (reachable log)] at pending
+  have reserved : (replay initial log).pending = some p.ready.request := by
+    grind [State.view]
+  obtain ⟨_, exact, fresh⟩ := held (reachable log) _ reserved
+  rw [replay_project steps, begin_project (reachable laterLog)] at decoded
+  change some _ = some reply at decoded
+  rw [← Option.some.inj decoded] at observed
+  obtain ⟨excluded, recovered, result⟩ := coordinator_retry_after_handoff reserved fresh exact
+    authorized drain fenced history later observed backend
+  dsimp only
+  rw [replay_project steps, begin_project (reachable laterLog), recovered]
+  exact ⟨excluded, rfl, result⟩
+
+/-- A reservation earlier in the log need not identify the final install
+as the first. Different checked evidence for the same request replays the
+original receipt when another installation intervenes. -/
+public theorem intervening_install :
+    ∃ (q : Request) (first last : VerifiedPromotion),
+      let start := project (State.initial q.scope q.expected q.watermark)
+      let reserved := (start.begin q).2
+      let installed := (reserved.install first).2
+      first.ready.request = q ∧ last.ready.request = q ∧
+      reserved.observe = some (.pending q) ∧ first.receipt ≠ last.receipt ∧
+      installed.install last = (.published first.receipt, installed) ∧
+      installed.begin q = (some (.completed first.receipt), installed) := by
+  obtain ⟨q, first, last, same, other, _, _, saved, _, different, _⟩ := same_route_different_retry
+  let start := State.initial q.scope q.expected q.watermark
+  have valid : q.valid = true := same ▸ first.ready.valid
+  have reserved : (start.begin q).2.pending = some q := by
+    simp [start, State.initial, State.begin, valid, Matches]
+  have steps := Relation.ReflTransGen.single (State.Step.begin (state := start) q)
+  have installed := steps.tail (.install first)
+  change ((start.begin q).2.install first).2.receipt q.operation = some first.receipt at saved
+  have scope : q.scope = ((start.begin q).2.install first).2.scope :=
+    (replay_scope start [.begin q, .install first]).symm
+  refine ⟨q, first, last, same, other, ?_, different, ?_, ?_⟩ <;>
+    rw [begin_project (s := start) (scope := q.scope) (route := q.expected) (pos := q.watermark) .refl] <;> simp only [Prod.map]
+  · rw [observe_project steps, State.view, reserved]
+  · rw [install_project steps]
+    simp only [Prod.map]
+    rw [install_project installed, State.install_replay (other ▸ scope)
+      (by rw [other]; exact saved) (by exact same.trans other.symm)]
+    rfl
+  · rw [install_project steps]
+    simp only [Prod.map]
+    rw [begin_project installed, State.begin_replay scope saved same]
+    rfl
+
 end Hydra.Completion.PromotionRoute.Decoded
