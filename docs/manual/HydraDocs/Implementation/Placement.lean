@@ -113,6 +113,7 @@ import HydraPlacementLaws.RecordingForecast.Duration
 import HydraPlacementLaws.RecordingForecast.Lag
 import HydraPlacementLaws.RecordingForecast.Rate
 import HydraPlacementLaws.RecordingForecast.Cpu
+import HydraPlacementLaws.RecordingForecast.RetainedCpu
 import HydraPlacementLaws.RecordingForecast.Selection
 import HydraPlacement.Snapshot
 import HydraPlacementLaws.Pause
@@ -846,6 +847,14 @@ Fix a selected recording whose points come from consecutive sampler readings. On
 An unchanged counter supplies a measured zero for that interval. A slot that also overlaps a burst can have a positive rate. A missing or decreasing middle reading rules out a complete series even when the final counter exceeds the initial one. The series length comes from the held array. Its readings, competing work and shared loads require separate checks.
 :::
 
+:::theorem "retained-cpu-bound" (parent := "forecast-implementation") (uses := "recorded-cpu-bound, recorded-cpu-series, recording-grid-coverage") (lean := "Hydra.Scheduler.RecordingForecast.RetainedCpu, Hydra.Scheduler.RecordingForecast.RetainedCpu.rate?, Hydra.Scheduler.RecordingForecast.retainedCpu?, Hydra.Scheduler.RecordingForecast.RetainedCpu.rate_index, Hydra.Scheduler.RecordingForecast.retainedCpu_source, Hydra.Scheduler.RecordingForecast.retainedCpu_bound, Hydra.Scheduler.RecordingForecast.retainedCpu_counters")
+For one request and alternative, `retainedCpu?` replays projection, coverage and comparison preparation from one supplied history. Supply the history read time for projection and the comparison acquisition time for the forecast guard. The selected recording matches the worker and work kind. Its offsets are zero and the nonempty grid covers its span exactly.
+
+Each worker CPU rate occurs at the named resource index after the hard dimensions in the prepared snapshot. The sum of those rates times slot width bounds 1000 times the recorded CPU microseconds on the recovered scope. Given the sampler chain producing those exact points, the counters are known and nondecreasing and the same bound applies to their endpoint difference.
+
+With fixed recording files, `lean-tests/RecordingForecast.lean` compares the whole replayed snapshot with the second planner input observed through `RecordingFile.refine`. The check rejects a truncated grid and a missing forecast slot even when a hard dimension has the same name and zero charge. This bounded diagnostic searches the projected resources once per slot. It leaves scheduling policy unchanged.
+:::
+
 :::theorem "duration-and-cpu-totals" (parent := "forecast-implementation") (uses := "recorded-cpu-slots") (lean := "Hydra.Scheduler.RecordingForecast.totals_hide_phase")
 Fix valid scoped attribution, metadata and samples at 0, 10 and 20 μs. Ten CPU microseconds can fall entirely before or after the middle reading.
 
@@ -868,8 +877,8 @@ Each known slot uses two readings with the same incarnation identifier and incre
 `project` takes no readings. It supplies snapshot ID and exclusive deadline for {bpref "phase-forecast-feed"}[checks at use]. Operators align UTC and elapsed clocks, maintain counter continuity and cover competing work, including superseded executions, with disjoint populations excluding proposals.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. To apply the {bpref "recorded-cpu-bound"}[CPU bound] to retained slots, check that the grid tiles the recorded span exactly and that all the required rates survive projection. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads") (tags := "open-obligation")
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Link the {bpref "retained-cpu-bound"}[checked replay] to the exact history and clocks used for each live comparison. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts

@@ -3,6 +3,7 @@ import HydraPlanning.Planning.RecordingFile
 import HydraQueueSQLite.DurableQueue
 import HydraForecast.PhaseTelemetry.Advice
 import HydraForecast.RecordingForecast.Coverage
+import HydraForecast.RecordingForecast.RetainedCpu
 import HydraMetering.ProfileCharge
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
@@ -162,6 +163,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "pool" (toJson "pool")
     |>.setObjVal! "offers" (toJson #[one, two])
   let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
+  let projected ← IO.mkRef (none : Option Snapshot)
   let runTrial (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat)
       (expectedReads : Option Nat) (onFirstRead : IO Unit) : IO Unit := do
     IO.FS.writeFile path manifest.compress
@@ -169,9 +171,11 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let capture ← IO.ofExcept (Offers.capture hard.id hard.resources #[⟨key, .evaluation,
       #[⟨⟨"a", "A", #[1]⟩, a, rfl⟩, ⟨⟨"b", "B", #[1]⟩, second, rfl⟩]⟩])
     expect (capture.snapshot == hard) "grant inputs escaped into the planner snapshot"
+    projected.set none
     let calls ← IO.mkRef 0
     let plan : DurableQueue.Planner := fun snapshot => do
       calls.modify (· + 1)
+      if (← calls.get) == 2 then projected.set (some snapshot)
       pure snapshot.plan
     let reads ← IO.mkRef 0
     let clock : IO Nat := do
@@ -234,6 +238,22 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let longer := test.setObjVal! "grid" (both.setObjVal! "slots" (toJson 2))
     let timely := lag + offset == 0
     check longer "B inputs" timely
+    -- These files stay fixed through callback and replay. The diagnostic
+    -- uses the supplied history and the same comparison clock reading.
+    let cfg ← IO.ofExcept (fromJson? (α := RecordingForecast.Config) longer)
+    let history ← RecordingForecast.readHistory cfg.recordings
+    let initial ← IO.ofExcept hard.plan
+    let audit := fun mode id => RecordingForecast.retainedCpu? cfg history 120 mode hard initial 120 "1/0" id
+    if timely then
+      let some busy := audit .complete "a" | throw (IO.userError "lost measured CPU")
+      let some idle := audit .complete "b" | throw (IO.userError "lost measured idle")
+      expect ((← projected.get) == some busy.projection && idle.projection == busy.projection &&
+        busy.alternative.charges == #[1,950,950,0,0] && idle.alternative.charges == #[1,0,0,0,0] &&
+        busy.rate? 0 == some 950 && busy.rate? 1 == some 950 && idle.rate? 1 == some 0)
+        "retained rates differ from the actual second planner input"
+    else
+      expect ((audit .common "a").isNone && (audit .common "b").isNone)
+        "a dropped early slot was counted as a complete CPU history"
     check (longer.setObjVal! "coverage" (toJson "common")) "B inputs" true
     check (test.setObjVal! "coverage" (toJson "common")) "B inputs" timely
     let feed ← RecordingForecast.generate (← IO.ofExcept (fromJson? longer))
@@ -331,6 +351,22 @@ private def checkSpan : IO Unit := do
     let config : RecordingForecast.Config := ⟨"history", ⟨100, 10, slots, #[series], some .elapsed⟩,
       #[], 95, #[⟨"1/0", "a", 0, selection⟩], none, none⟩
     let feed ← IO.ofExcept (RecordingForecast.project config #[row] 100)
+    let single : Snapshot := ⟨hard.id, hard.resources, #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1]⟩]⟩]⟩
+    let retained := RecordingForecast.retainedCpu? config #[row] 100 .common single
+      (chosen "a" "A") 100 "1/0" "a"
+    expect (retained.isSome == (slots == 2)) "grid did not tile the recorded CPU span"
+    if slots == 2 then
+      -- Drop the idle slot and reuse its name and zero charge in the
+      -- hard prefix. The remaining CPU slot still permits comparison.
+      let clipped := {config with grid.series := #[{series with held := #[none, some 0]}]}
+      let collision : Snapshot := ⟨single.id, #[⟨PhaseTelemetry.name "A" .cpuMilli 0, 1, 0⟩],
+        #[⟨"1/0", .evaluation, #[⟨"a", "A", #[0]⟩]⟩]⟩
+      let start ← IO.ofExcept collision.plan
+      let partialFeed ← IO.ofExcept (RecordingForecast.project clipped #[row] 100)
+      let comparison ← IO.ofExcept (PhaseAdvice.prepare collision start
+        (partialFeed.report.forecast collision.id (some 100)))
+      let audit := RecordingForecast.retainedCpu? clipped #[row] 100 .common collision start 100 "1/0" "a"
+      expect (comparison.projection.isSome && audit.isNone) "hard zero replaced missing CPU slot"
     expect (feed.alignment.map (·.alignedUsec) == #[0] &&
       feed.alignment.map (·.observedEndUsec) == #[20] &&
       feed.report.observed.map (·.trackedUsec) == #[20]) "lost the recording span"
