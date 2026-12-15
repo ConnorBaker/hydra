@@ -3,6 +3,7 @@ module
 public import Cslib.Foundations.Control.Monad.IsMonadHom
 public import HydraDeliveryLaws.NamedDelivery.Confirmation
 public import HydraSessions.ReceiptHandoff.Retention
+import HydraFoundation.EST
 import all HydraDelivery.NamedDelivery.Core
 import all HydraDelivery.NamedDelivery
 import all HydraSessions.ReceiptHandoff
@@ -66,10 +67,12 @@ Only calls made directly by the controller are visible here. -/
 variable {s t : World} {answer : Option A}
 
 private theorem bind_ok {B : Type} {x : IO A} {f : A → IO B} {b : B} :
-    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t := by
-  change EST.bind x f s = _ ↔ _
-  unfold EST.bind
-  cases h : x s <;> simp
+    (x >>= f) s = .ok b t ↔ ∃ a u, x s = .ok a u ∧ f a u = .ok b t :=
+  Hydra.EST.bind_ok
+
+private theorem bind_error {B : Type} {x : IO A} {f : A → IO B} {e : IO.Error} :
+    (x >>= f) s = .error e t ↔ x s = .error e t ∨ ∃ a u, x s = .ok a u ∧ f a u = .error e t :=
+  Hydra.EST.bind_error
 
 private theorem pure_ok {a b : A} :
     (pure a : IO A) s = .ok b t ↔ a = b ∧ s = t := by
@@ -99,6 +102,37 @@ public theorem perform_iff (only : Bool) :
       rcases h with direct | ⟨u, v, need, push, received⟩
       · exact ⟨_, _, direct, rfl⟩
       · exact ⟨_, _, need, bind_ok.mpr ⟨(), v, push, bind_ok.mpr ⟨_, _, received, rfl⟩⟩⟩
+
+/-- An exceptional attempt preserves the failing callback's error and
+final state. A refusal is a completed conversation returning none.
+Installation can fail after a successful publication. -/
+public theorem perform_error_iff (only : Bool) {e : IO.Error} :
+    perform send publish only s = .error e t ↔
+      if only then send .observe s = .error e t
+      else send .probe s = .error e t ∨
+        ∃ u, send .probe s = .ok .need u ∧
+          (publish u = .error e t ∨
+            ∃ v, publish u = .ok () v ∧ send .install v = .error e t) := by
+  cases only <;> simp only [perform, Bool.false_eq_true, ↓reduceIte] <;> rw [bind_error]
+  · apply or_congr_right
+    constructor
+    · rintro ⟨r, u, probed, rest⟩
+      cases r with
+      | confirmed | refused => cases rest
+      | need =>
+        refine ⟨u, probed, ?_⟩
+        rcases bind_error.mp rest with failed | ⟨_, v, pushed, installed⟩
+        · exact .inl failed
+        rcases bind_error.mp installed with failed | ⟨r, _, _, done⟩
+        · exact .inr ⟨v, pushed, failed⟩
+        cases r <;> cases done
+    · rintro ⟨u, probed, failed | ⟨v, pushed, failed⟩⟩
+      · exact ⟨_, u, probed, bind_error.mpr (.inl failed)⟩
+      · exact ⟨_, u, probed, bind_error.mpr
+          (.inr ⟨(), v, pushed, bind_error.mpr (.inl failed)⟩)⟩
+  · apply or_iff_left_of_imp
+    rintro ⟨r, _, _, done⟩
+    cases r <;> cases done
 
 /-- Translating a complete attempt agrees with translating its callbacks.
 The same phase-indexed answers determine whether publication is needed. -/

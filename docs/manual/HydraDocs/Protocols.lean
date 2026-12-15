@@ -1778,10 +1778,10 @@ With a pinned reference the {bpref "named-delivery-controller"}[sender] only obs
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "One successful installation. The sender orders three separate exchanges. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
 
-:::theorem "named-delivery-session" (parent := "protocols") (uses := "authority-call-exchange, named-delivery-confirmation") (lean := "Hydra.Protocol.NamedDelivery.Exchange, Hydra.Protocol.NamedDelivery.exchange_iff, Hydra.Protocol.NamedDelivery.Conversation, Hydra.Protocol.NamedDelivery.perform_iff, Hydra.Protocol.NamedDelivery.Routed, Hydra.Protocol.NamedDelivery.send_origin, Hydra.Protocol.NamedDelivery.delivered, Hydra.Protocol.NamedDelivery.refused_probe, Hydra.Protocol.NamedDelivery.retry_hit")
+:::theorem "named-delivery-session" (parent := "protocols") (uses := "authority-call-exchange, named-delivery-confirmation") (lean := "Hydra.Protocol.NamedDelivery.Exchange, Hydra.Protocol.NamedDelivery.exchange_iff, Hydra.Protocol.NamedDelivery.Conversation, Hydra.Protocol.NamedDelivery.perform_iff, Hydra.Protocol.NamedDelivery.perform_error_iff, Hydra.Protocol.NamedDelivery.Routed, Hydra.Protocol.NamedDelivery.send_origin, Hydra.Protocol.NamedDelivery.delivered, Hydra.Protocol.NamedDelivery.refused_probe, Hydra.Protocol.NamedDelivery.retry_hit")
 The controller returns confirmation or refusal exactly along the corresponding projected calls. Reports require a prepared session for the original order and any pinned reference. Typed receiving replies must echo the order, challenge and action.
 
-Probe refusal ends the attempt even if publication and installation could succeed. An installation error after upload leaves installation uncertain. A confirming retry probe succeeds independently of the publisher.
+A checked refusal completes the session with `none`. Probe refusal ends the attempt even if publication and installation could succeed. An exceptional return preserves the error and final state of the failed callback. With a known reference only observation can fail. Otherwise the probe can fail, a request for publication can lead to a failed upload, or installation can fail after the publisher returns successfully. An installation error leaves installation uncertain. A confirming retry probe succeeds independently of the publisher.
 :::
 
 A retry can trigger another upload. The law covers direct controller calls and leaves callback effects open.
