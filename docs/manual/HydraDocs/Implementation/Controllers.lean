@@ -31,6 +31,7 @@ import HydraDelivery.NativePublication.SQLite
 import HydraNotifications.Notifications
 import HydraNotifications.Notifications.BuildDecisions
 import HydraNotifications.Notifications.Refinement
+import HydraNotificationsPostgres.Postgres
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsSQLite.BuildDecisions
 import HydraQueue.BuildIngress
@@ -1008,8 +1009,12 @@ The SQLite adapter scopes an immutable binding and the first acknowledgement to 
 The inbox fixture verifies separate subscriber receipts after interrupted writes and replacement. An exact receipt establishes inbox admission. A recipient's subsequent effect and retry progress require separate evidence.
 :::
 
-:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, notification-subscriber-recovery, notification-projection-cut, registration-wake-bound") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.Config.bind, Hydra.Web.Jobsets.BuildNotifications.Config.wakeOnChange, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
-The gateway projects terminal assigned build decisions from retained registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The SQLite adapter pins the roster and journal. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
+:::definition "postgres-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner") (lean := "Hydra.Controller.Notifications.Postgres.provision, Hydra.Controller.Notifications.Postgres.resume, Hydra.Controller.Notifications.Postgres.History.store, Hydra.Controller.Notifications.Postgres.History.publisher")
+The PostgreSQL adapter keeps an immutable binding and first acknowledgement for each occurrence. It checks an externally provisioned journal identity at each transaction. The scope and occurrence identifier must fit the PostgreSQL index entry. Protect the history and fence stale copies independently of the identity check. The {ref "check-notification-providers"}[paired journal fixture] exchanges sender and inbox adapters and recovers both histories after PostgreSQL restarts.
+:::
+
+:::definition "build-decision-notification-projection" (parent := "recoverable-dispatch-implementation") (uses := "sqlite-notification-journal, postgres-notification-journal, notification-subscriber-recovery, notification-projection-cut, registration-wake-bound") (lean := "Hydra.Controller.Notifications.BuildDecisions.receiver, Hydra.Controller.Notifications.SQLite.BuildDecisions.bindSource, Hydra.Web.Jobsets.BuildNotifications.Config.wakeOnChange, Hydra.Web.Jobsets.BuildNotifications.withPolling, Hydra.Web.Jobsets.BuildNotifications.Config.withPolling")
+The gateway projects terminal assigned build decisions from retained SQLite registrations. The receiver checks publisher history and subscriber identity on delivery and verification. The source registry pins the ordered roster, journal providers and identities. The sender and inboxes use typed journal operations after reopening their pinned histories. Replaying admission leaves the original receipt unchanged. Preserve the registry and journals, and fence copies and rollback.
 
 Each SQLite projection read checks publisher history in the same database transaction as its query. `BuildNotifications.py` substitutes a different history for one completion query and verifies that neither inbox accepts the foreign decision. Returning to the original source recovers the legitimate decision. These separate reads require immutable registrations and terminal decisions. Copies that retain the publisher identity require deployment fencing.
 
@@ -1018,8 +1023,8 @@ The fixture switches from periodic polling to file hints on the same sender. Aft
 The fixture also interrupts one subscriber’s sender insert. The other subscriber finishes, leaving an empty pending inventory. After replacement a new projection pass recovers the missing subscriber from the retained decision. Each inbox admits the decision once.
 :::
 
-:::theorem "build-decision-acknowledgement" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection, notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Controller.Notifications.SQLite.BuildDecisions.Route.opened, Hydra.Controller.Notifications.BuildDecisions.acknowledgement_iff, Hydra.Controller.Notifications.BuildDecisions.acknowledged")
-Opening the SQLite receiver resumes the configured inbox. The receiver uses the supplied publisher history, the configured subscriber name and generation, and the `build-decisions-v1` inbox scope.
+:::theorem "build-decision-acknowledgement" (parent := "recoverable-dispatch-implementation") (uses := "build-decision-notification-projection, notification-inbox-replay, notification-sweep-runtime") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.opened, Hydra.Controller.Notifications.BuildDecisions.acknowledgement_iff, Hydra.Controller.Notifications.BuildDecisions.acknowledged")
+Opening the receiver resumes the configured inbox by its pinned identity. The receiver uses the supplied publisher history, subscriber name and generation, and the `build-decisions-v1` inbox scope.
 
 For any hints, a returned sweep’s `acknowledgement` result identifies an inventoried occurrence with matching publisher, subscriber and destination. The sender saw its exact binding pending. The inbox recorded or replayed the occurrence and then confirmed its binding by lookup. Only then did the sender receive that occurrence as a proposed receipt. The sender can still refuse it. A separate `alreadyAcknowledged` result can come from the sender’s lookup alone.
 

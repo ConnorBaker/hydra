@@ -166,6 +166,8 @@ tag := "check-notification-providers"
 
 The check uses independently retained histories. Distinct histories can have different receipts, and a copy can preserve an identity while rolling back its contents. The deployment must fence stale copies and preserve the observed prefix.
 
+`BuildNotificationJournals.lean` exercises the gateway's configured polling. It projects from SQLite registrations into a PostgreSQL sender with an initially unavailable SQLite inbox, then restarts polling and recovers the receipt. It also delivers through a SQLite sender and PostgreSQL inbox, and rejects a changed provider in the bound roster.
+
 # Verify inputs and resume a gated evaluation
 
 * Verified transfer. Pinned Nix copies a signed closure into an empty store. Another destination has the same selected path and root NAR but different dependency bytes. Copy may preserve those bytes. Checking exact origin identities rejects that closure.

@@ -502,14 +502,24 @@ The {bpref "worker-control-exchange"}[worker model] fixes dispatch and lineage. 
 
 Ordinary unscheduled SQLite jobsets can opt in to {bpref "build-decision-notification-projection"}[historical build decisions]. Provision one sender journal and a different inbox per subscriber.
 
+For SQLite use absolute paths.
+
 ```
 nix run .#hydra-web -- --provision-notifications /var/lib/hydra/notification-sender.sqlite
 nix run .#hydra-web -- --provision-notifications /var/lib/hydra/team-inbox.sqlite
 ```
 
-Store the printed identities in `remote.notifications`. Give `sender` its `database` and `identity`. Each entry in `subscribers` has `name`, `generation` and `inbox` with its own `database` and `identity`. Use absolute paths. The registry binds the roster and journal identities on first startup. Preserve them through restart and keep separate protected histories. Each configured subscriber can receive retained decisions from the configured scopes.
+For a {bpref "postgres-notification-journal"}[PostgreSQL journal], point a libpq service at one fresh database. Use an absolute path to the service file.
 
-Set `remote.notifications.wakeOnChange` to `true` to let a file change during a pass skip one two-second wait. Projection watches the registry file. Each subscriber watches the sender file independently, so even its own acknowledgement may trigger another pass. The default is `false`. Changing this setting preserves the journal binding.
+```
+nix run .#hydra-web -- --provision-postgres-notifications /etc/hydra/notifications.conf team-inbox
+```
+
+Save the printed identities. In `remote.notifications`, set `sender` and each subscriber's `inbox` to their journal configurations. SQLite uses `database` and `identity`. PostgreSQL uses `backend: "postgres"`, `serviceFile`, `service` and `identity`. Each entry in `subscribers` also has `name` and `generation`.
+
+The source registry binds the roster, journal providers and identities on first startup. Choose the provider for each journal before that binding and preserve it through restart. Keep separate protected histories and fence stale copies independently of their identities.
+
+Set `remote.notifications.wakeOnChange` to `true` to let a file change during a pass skip one two-second wait. Projection watches the registry file. A subscriber with a SQLite sender watches that file independently, so even its own acknowledgement may trigger another pass. Subscribers with a PostgreSQL sender poll periodically. The default is `false`. Changing the setting preserves the journal binding.
 
 Modification times can miss changes. A change during sleep does not interrupt that sleep. The {bpref "registration-wake-bound"}[wake policy] always waits after an immediate repeat. Every pass still reads the authoritative inventory.
 
