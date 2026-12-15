@@ -99,6 +99,10 @@ let
     virtualisation.memorySize = 3072;
     # Preserve the controller's writable store across the charged reboot.
     virtualisation.writableStoreUseTmpfs = lib.mkIf compareWake false;
+    # As on the producer, loading the unsigned image registrations again
+    # would overwrite signatures on the controller's trusted shell closure.
+    systemd.services.register-nix-paths.unitConfig.ConditionPathExists =
+      lib.mkIf compareWake "!${state}/verified-base";
     # Keep tools needed after collection in the system closure. The
     # scheduled derivations and outputs enter the guest only at runtime.
     system.extraDependencies = lib.optionals paired [

@@ -38,12 +38,19 @@ def recover_controller(machine, producer, detail):
         return history, identity, machine.succeed(settings)
 
     before = snapshot()
-    machine.succeed("systemctl is-active --quiet live-reconcile && sync", timeout=timeout)
+    cache_env = machine.succeed(f"cat {state}/cache.env").strip()
+    assert cache_env.startswith("NIX_CONFIG=extra-trusted-public-keys = ")
+    verify = shlex.join(["env", cache_env, nix, "--store", "local", "store", "verify",
+                         "--recursive", "--sigs-needed", "1", tools["bash"]])
+    machine.succeed(verify, timeout=timeout)
+    machine.succeed(f"systemctl is-active --quiet live-reconcile && touch {state}/verified-base && sync",
+                    timeout=timeout)
     machine.crash()
     machine.start()
     machine.wait_for_unit("multi-user.target", timeout=timeout)
     current = machine.succeed(boot).strip()
     assert previous and current and previous != current
+    machine.succeed(verify, timeout=timeout)
     # Allow SQLite to recover a hot journal without creating a replacement database.
     for database in (registry, ledger):
         machine.succeed(shlex.join([sqlite, f"file:{database}?mode=rw", "SELECT count(*) FROM sqlite_master"]))
