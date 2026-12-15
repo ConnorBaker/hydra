@@ -69,6 +69,7 @@ import HydraPlacementRpcLaws.Grpc.Upload.Trace
 import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 import HydraWorkerLaws.Protocol.NamedAuthority.Unused
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
+import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDeliveryLaws.Protocol.NamedDelivery
 import HydraEvaluationLaws.Protocol.PagedReportDelivery
 import HydraPlacementSession.Protocol.Placement
@@ -1819,9 +1820,13 @@ An earlier acknowledgment may still match after release. The model leaves delaye
 
 ## When does delivery require an upload?
 
-With a pinned reference the {bpref "named-delivery-controller"}[sender] only observes. Otherwise it probes first. Only a publication request permits upload.
+With a pinned reference the sender only observes. Otherwise it probes first. Only a publication request permits upload.
 
 {choreography_sequence HydraDocs.ChoreographyDiagramData.namedDelivery "One successful installation. The sender orders three separate exchanges. The publisher can be a local callback. Its return alone says nothing about the receiving store."}
+
+:::theorem "named-delivery-confirmation" (parent := "protocols") (uses := "receipt-handoff-session") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")
+Every typed acknowledgment in a prepared session has a canonical reference fixing directory, worker-derived key and destination derived from the worker reference. The report matches root, complete closure metadata and any pinned receiving reference.
+:::
 
 :::theorem "named-delivery-session" (parent := "protocols") (uses := "authority-call-exchange, named-delivery-confirmation") (lean := "Hydra.Protocol.NamedDelivery.Exchange, Hydra.Protocol.NamedDelivery.exchange_iff, Hydra.Protocol.NamedDelivery.Conversation, Hydra.Protocol.NamedDelivery.perform_iff, Hydra.Protocol.NamedDelivery.perform_error_iff, Hydra.Protocol.NamedDelivery.Routed, Hydra.Protocol.NamedDelivery.send_origin, Hydra.Protocol.NamedDelivery.delivered, Hydra.Protocol.NamedDelivery.refused_probe, Hydra.Protocol.NamedDelivery.retry_hit")
 The controller returns confirmation or refusal exactly along the corresponding projected calls. Reports require a prepared session for the original order and any pinned reference. Typed receiving replies must echo the order, challenge and action.

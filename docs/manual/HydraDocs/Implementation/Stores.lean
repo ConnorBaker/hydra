@@ -10,7 +10,6 @@ import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct
 import HydraDelivery.NamedDelivery.Direct.Command
 import HydraDeliverySQLite.NamedDelivery.Direct
-import HydraDeliveryLaws.NamedDelivery.Confirmation
 import HydraDelivery.NamedDelivery.Core
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedDelivery.Grpc
@@ -374,7 +373,7 @@ The `HydraDeliveryRpc.NamedDelivery.Grpc` adapter implements the `Call` interfac
 :::theorem "named-delivery-echo" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Grpc.decodeReply_exact")
 Decoder acceptance implies canonical answer bytes and a successful controller check against the exact request. Two assignments can share an artifact and a reused nonce. The full echo rejects a changed descriptor even then.
 
-Replay against the original request passes under the same byte limit. Deployment must supply a fresh challenge, trusted channel and evidence of the receiver’s observation.
+Replay against the original request passes under the same byte limit. A peer can echo a new challenge with an old report. Deployment must supply a fresh challenge, a trusted channel and independent evidence of the receiver’s observation.
 :::
 
 :::definition "named-delivery-registration" (parent := "retained-publication-implementation") (uses := "web-named-queue, named-report-checkpoint, named-queue-pin-observation") (lean := "Hydra.Controller.NamedDelivery.SQLite.Registration.read, Hydra.Controller.DurableQueue.SQLiteSelection.Selection, Hydra.Controller.DurableQueue.SQLiteSelection.read, Hydra.Controller.SQLiteJobsetRunRegistry.lookupExisting")
@@ -421,12 +420,6 @@ Preserve protected histories, exclusive paths, cooperating writers, atomic renam
 
 :::theorem "named-delivery-issuance-replay" (parent := "retained-publication-implementation") (uses := "named-delivery-issuance") (lean := "Hydra.Controller.NamedDelivery.Issuance.replay, Hydra.Controller.NamedDelivery.Issuance.replay_iff")
 The replay check returns the saved order exactly when the full request agrees and comparisons of citation, evidence and order pass. A different invocation fails even with identical bytes. The {bpref "issued-delivery-report"}[same order] can represent distinct segmented names.
-:::
-
-:::theorem "named-delivery-confirmation" (parent := "retained-publication-implementation") (uses := "named-delivery-controller") (lean := "Hydra.Controller.NamedDelivery.Ack.valid, Hydra.Controller.NamedDelivery.Ack.pinned, Hydra.Controller.NamedDelivery.confirmed")
-Every typed acknowledgment in a prepared session has a canonical reference fixing directory, worker-derived key and destination derived from the worker reference. The report matches root, complete closure metadata and any pinned receiving reference.
-
-A peer can echo a new {bpref "named-delivery-echo"}[challenge] with an old report. Authenticate both peers and channel. Freshness requires independent evidence.
 :::
 
 :::theorem "issued-delivery-report" (parent := "retained-publication-implementation") (uses := "named-delivery-attribution, named-delivery-confirmation, named-delivery-session") (lean := "Hydra.Controller.NamedDelivery.Issue.delivered_report, Hydra.Controller.NamedDelivery.Issue.pinned_retry, Hydra.Controller.NamedDelivery.Issue.substitute_job")
