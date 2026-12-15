@@ -883,7 +883,7 @@ Each known slot uses two readings with the same incarnation identifier and incre
 :::
 
 :::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-load-projection, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Extend the {bpref "recording-planner-rates"}[fixed-grid replay] to metered baselines and establish when all required alternatives pass the diagnostic. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when all required alternatives pass the {bpref "recording-planner-rates"}[replay diagnostic] and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts
@@ -960,10 +960,18 @@ With a metered baseline, the reader then reads a pair for each configured sample
 In `lean-tests/RecordingForecast.lean`, an extra missing file leaves A selected with advice unavailable and no decision clock call on either route. A decoded pair missing its CPU counter reaches the metered cut but still leaves A selected. A measured zero permits B. Overwriting B’s recording and sample as the clock is called still permits B from the earlier reads. Subsequent comparisons fail before the clock with either file malformed. The reads establish neither an atomic snapshot nor availability at an earlier cut.
 :::
 
-:::theorem "recording-planner-rates" (parent := "forecast-implementation") (uses := "recording-input-reads, retained-cpu-bound, measured-comparison-trace") (lean := "Hydra.Controller.Planning.RecordingFile.RetainedRates, Hydra.Controller.Planning.RecordingFile.changed_rates")
+:::theorem "metered-file-grid" (parent := "forecast-implementation") (uses := "recording-input-reads, held-load-projection, metered-recording-cut") (lean := "Hydra.Controller.Planning.RecordingFile.MeteredPlan, Hydra.Controller.Planning.RecordingFile.MeteredGrid, Hydra.Controller.Planning.RecordingFile.metered_grid")
+For a metered file report with retained resources, recover the original recording rows and sample pairs in file order. Each configured policy consumes exactly one pair. The counts agree, and every binding passes `bindAt` at the decision cut taken after the last read. Pairing lists alone could hide an unmatched policy.
+
+The decoded budgets, these bindings and each pair’s meter and interval endpoints determine the held grid. Its origin and projection time are the decision cut. A bound pair can still lack a counter or supply too short a prediction horizon. The report deadline limits use of the comparison independently of the slots covered by the samples.
+:::
+
+:::theorem "recording-planner-rates" (parent := "forecast-implementation") (uses := "recording-input-reads, metered-file-grid, retained-cpu-bound, measured-comparison-trace") (lean := "Hydra.Controller.Planning.RecordingFile.RetainedRates, Hydra.Controller.Planning.RecordingFile.changed_rates")
 When file advice changes the plan, recover the snapshot passed to the planner, its validated reply and the decision clock readings at acquisition and around that call. All three readings pass the generated report’s guard in order.
 
-For a fixed grid, replay `retainedCpu?` with the actual decoded rows, the wall timestamp taken after reading them, the parsed coverage policy and the acquisition reading. Each successful replay identifies that same planner input. Each slot’s rate is the alternative’s charge at its named CPU resource after the hard dimensions. The rates in milli-threads times slot width in microseconds sum to at least 1000 times the recorded CPU microseconds for the recovered scope.
+Replay `retainedCpu?` with the actual decoded rows, parsed coverage policy and acquisition reading. For a fixed grid, use the wall timestamp taken after reading the rows as projection time. For a {bpref "metered-file-grid"}[metered grid], use the acquisition reading itself and the held grid reconstructed from the original samples.
+
+Each successful replay identifies that same planner input. Each slot’s rate is the alternative’s charge at its named CPU resource after the hard dimensions. The rates in milli-threads times slot width in microseconds sum to at least 1000 times the recorded CPU microseconds for the recovered scope.
 
 The bound concerns one alternative at a time. The planner need not choose it or run the diagnostic. In `lean-tests/RecordingForecast.lean`, delaying B by one microsecond drops the first slot on both workers. Common coverage still allows the switch to B, while full-span replay fails for both. The proof uses the rows from the original reads. Reopening the same paths later can yield different data.
 :::

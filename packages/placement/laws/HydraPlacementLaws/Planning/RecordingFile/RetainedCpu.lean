@@ -2,9 +2,10 @@ module
 
 public import HydraPlacementLaws.Planning.RecordingFile.Trace
 public import HydraPlacementLaws.RecordingForecast.RetainedCpu
+import all HydraPlacementLaws.Planning.RecordingFile.Trace
 
-/-! A fixed-grid diagnostic on the actual history, wall timestamp and
-acquisition reading of a changed file comparison. No second file read. -/
+/-! Replay a changed file comparison on its original recordings,
+held inputs and clocks. No second file read. -/
 
 namespace Hydra.Controller.Planning.RecordingFile
 
@@ -56,7 +57,8 @@ private theorem retained {cfg : Config} {rows : Array Recording} {now acquired :
 /-- Recover the actual comparison call. On the fixed-grid branch the
 recording read sequence ends at the wall timestamp used for projection.
 The decision clock supplies acquisition separately, before the two checks
-around the planner. No success of the diagnostic is assumed or implied. -/
+around the planner. With meters, acquisition instead supplies both the
+grid origin and projection time. No success of the diagnostic is assumed or implied. -/
 public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snapshot.Plan}
     {advice : PhaseAdvice.Advice offers.snapshot inc} {clock : IO Nat}
     {file : System.FilePath} {lineage : Option LedgerLineage} {pool : String}
@@ -78,7 +80,16 @@ public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snaps
       authority.verify y = .ok () z ∧ clock z = .ok after t ∧ before ≤ after ∧
       feed.report.forecastGuard.accepts offers.snapshot.id after = true ∧
       advice.result.1 = PhaseAdvice.finish comparison (some plan) ∧
-      if obj.contains "baseline" then acquired = feed.cutMs else
+      if obj.contains "baseline" then
+        acquired = feed.cutMs ∧
+        ∃ (paths : Array System.FilePath) (policies : Array Baseline.FilePolicy)
+            (cfg : Config) (rows : Array Recording) (pairs : Array Baseline.Pair) (a b : Token),
+          MeteredGrid raw paths policies pairs acquired cfg ∧
+          Reads paths.toList v rows.toList a ∧
+          Reads (policies.toList.map (·.sample)) a pairs.toList b ∧
+          clock b = .ok acquired w ∧ project cfg rows acquired = .ok feed ∧
+          RetainedRates cfg rows acquired (mode.getD .common) offers.snapshot inc acquired input
+      else
         ∃ (cfg : Config) (rows : Array Recording) (a : Token) (now : Std.Time.Timestamp) (b : Token),
           fromJson? raw = .ok cfg ∧ Reads cfg.recordings.toList v rows.toList a ∧
           Std.Time.Timestamp.now a = .ok now b ∧
@@ -103,8 +114,14 @@ public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snaps
     prepared, sent, start, ordered, ready, called, valid, checked, stop, later, current, result, ?_⟩
   split at reads <;> rename_i route
   · rw [ite_eq_left route]
-    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, same, _⟩ := reads
-    exact same
+    obtain ⟨other, parsed, call⟩ := generated
+    cases Except.ok.inj (source.symm.trans parsed)
+    rw [ite_eq_left route] at call
+    obtain ⟨done, rfl⟩ := call
+    obtain ⟨paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected, _⟩ :=
+      metered_grid done used
+    exact ⟨rfl, paths, policies, cfg, rows, pairs, a, b, grid, history, meters, timed, projected,
+      retained projected prepared sent _⟩
   · rw [ite_eq_right route]
     obtain ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut, _⟩ := reads
     exact ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut,
