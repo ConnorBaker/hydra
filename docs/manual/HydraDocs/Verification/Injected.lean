@@ -179,6 +179,8 @@ Redirect one endpoint of an earlier pairing to the corresponding journal in anot
 
 The check uses independently retained histories. Distinct histories can have different receipts, and a copy can preserve an identity while rolling back its contents. The deployment must fence stale copies and preserve the observed prefix.
 
+A standalone run of the shared lookup codec at `70dde5a9` passed the complete seed and recovery phases of `NotificationProviders.lean`. It used pinned SQLite 3.54.1 and PostgreSQL 17.12 on a private Unix socket with durable writes enabled. The recovery phase followed an immediate PostgreSQL shutdown and a restart with WAL recovery. This run checks all four sender and inbox combinations on the same host.
+
 `BuildNotificationJournals.lean` exercises the gateway's configured polling. It projects from SQLite registrations into a PostgreSQL sender with an initially unavailable SQLite inbox, then restarts polling and recovers the receipt. It also delivers through a SQLite sender and PostgreSQL inbox, and rejects a changed provider in the bound roster.
 
 ## Change only the build notification inbox

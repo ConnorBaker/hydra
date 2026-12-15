@@ -75,7 +75,7 @@ A read-only audit of the two archived full Nixpkgs release runs counted 79,331 d
 
 The two name inventories have equal multiplicities. For example, `findutils` on `x86_64-linux` moved from ordinal 9,155 to 9,156 with the same derivation and outputs. Six other jobs changed derivation or outputs, and diagnostic text differed. Replay still needs the exact ordinal and payload.
 
-Stock Nix independently evaluated all seven configured selectors at both recorded source pins and input arguments. The derivations, systems and outputs matched the corresponding producer reports. This check covers those selected observations. Completeness of Iets discovery and standing coverage across future cuts remain open.
+Stock Nix independently evaluated the seven configured selectors, `ivm` on `x86_64-linux` and `tarball` at both recorded source pins and input arguments. All 18 derivations, systems and output maps matched the corresponding producer reports. Each archive contained one nonfatal report for the deliberate failure, whose evaluation also failed in stock Nix. The additional two selectors were compared to producer rows only. Completeness of Iets discovery and standing coverage across future cuts remain open.
 
 # Distinguish an unavailable reader from a refused start
 
