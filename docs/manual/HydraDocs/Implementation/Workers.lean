@@ -707,8 +707,10 @@ In `lean-tests/WorkerDispatch.lean`, lose the positive settlement reply after SQ
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. Cut tests leave trace refinement and endpoint selection open.
 :::
 
-:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution")
+:::proof "controller-worker-trace-refinement" (uses := "managed-nix-result-recovery, managed-worker-terminal-page, nix-joined-failure-record, nix-positive-taskless-recovery, nix-taskless-replay, worker-reply-session, worker-refusal-attribution, supervised-confirmation-trace")
 *Proof plan.* The {bpref "worker-dispatch-observation"}[grant lookup] identifies the returned handle. Match {bpref "worker-advance-observation"}[controller calls] to {bpref "worker-cache-observation"}[worker reads]. Attribute each {bpref "worker-reply-session"}[checked reply] and {bpref "worker-refusal-attribution"}[refusal] to its serving invocation. Record each cache’s initial phase and intervening commands. A pending cache can reply after another starts the same dispatch. Phase checks restrict individual replies. The adapter proof must relate them to one reachable history. For missing replies consider both effect and no effect before retry.
+
+For a {bpref "supervised-confirmation-trace"}[paired confirmation], distinguish a fresh join from a retained receipt or cached phase. Trace retained evidence to the earlier write and justify physical coverage through the independent settlement effect.
 
 For managed Nix, tie the retained transcript to the original occurrence and exact binding. Treat recovered output as historical and confirm quiescence separately for settlement. Other executors need a {bpref "remote-execution-boundary"}[boundary covering their work].
 :::
@@ -737,6 +739,18 @@ An independent executor receives boundary, occurrence and complete grant. Closin
 
 :::theorem "supervised-executor-checked-evidence" (parent := "worker-control-implementation") (uses := "supervised-executor-settlement, routed-worker-quiescence") (lean := "Hydra.Agent.SupervisedExecution.check_exact, Hydra.Agent.SupervisedExecution.checked_quiet_at_effect")
 Accepted observations agree on execution, grant and returned fence. Quiet persists to later settlement if the authenticated observation covers all attributed work and the fence excludes new work. Physical interpretation rests with the executor.
+:::
+
+:::theorem "supervised-confirmation-trace" (parent := "worker-control-implementation") (uses := "supervised-executor-checked-evidence, worker-retirement-calls, worker-retirement-observation") (lean := "Hydra.Agent.ExecutionAuthority.Worker.RetirementRoute.confirmed, Hydra.Agent.SupervisedExecution.Executor.Observed, Hydra.Agent.SupervisedExecution.Executor.observed, Hydra.Agent.SupervisedExecution.Executor.Evidence, Hydra.Agent.SupervisedExecution.Executor.confirmed, Hydra.Controller.WorkerDispatch.GrpcHistory.interpreted_confirmation, Hydra.Controller.WorkerDispatch.GrpcHistory.retire_supervised")
+When retirement returns a settled reply, pair the preceding ConfirmQuiescence send with its evidenced interpreter invocation on the same handle. Assume the managed route uses the supervisor’s identity for that handle and its quiescence callback. Confirmation reported settled or quiescent. A quiescent reply read a quiescent cache entry or consulted the managed journal for the exact occurrence.
+
+The journal either supplied retained evidence or had no evidence yet. In the latter case, retirement found a claim, the supervisor returned a fence and a matching join for the complete binding, and the journal accepted the resulting receipt. The IO equations leave delivery, journal continuity and coverage of delegated work open. Pair Settle separately, including when another worker handles it.
+:::
+
+:::proof "supervised-confirmation-trace"
+Project the controller sends and the worker’s confirmation handler call. Split on the initial cache phase and then on the journal read. For a fresh confirmation, follow the returned fence reference into the join call and apply the binding check before recording the receipt.
+
+In `ExecutionBoundary.lean` two replacements bind while work is active. After one confirms, the other still refuses settlement. With the supervisor unavailable, it rejects a substituted occurrence, recovers the matching record and repeats confirmation from its cache. Only a later settlement releases the hold.
 :::
 
 ## Accounting for remote execution

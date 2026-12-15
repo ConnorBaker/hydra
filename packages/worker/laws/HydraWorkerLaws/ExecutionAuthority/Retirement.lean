@@ -137,17 +137,19 @@ private theorem permission_read {journal : ManagedJournal UInt64 UInt64 String}
 
 private theorem quiet_read {journal : ManagedJournal UInt64 UInt64 String}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
-    (ok : worker.confirmManaged handle journal boundary .pending s = .ok (some .quiescent) t) :
+    {previous : Phase} (fresh : previous ≠ .quiescent)
+    (ok : worker.confirmManaged handle journal boundary previous s = .ok (some .quiescent) t) :
     ∃ launches, worker.launches = some launches ∧ QuietRead handle launches journal boundary s := by
   unfold confirmManaged at ok
-  simp only [reduceCtorEq, decide_false, Bool.false_or, Bool.false_eq_true, ↓reduceIte] at ok
+  split at ok
+  · cases ok; exact (fresh rfl).elim
   cases configured : worker.launches <;> rw [configured] at ok
-  case none => cases ok
+  case none => cases ok; contradiction
   rename_i launches
   dsimp only at ok
   obtain ⟨permission, u, read, rest⟩ := EST.bind_ok.mp ok
   cases permission with
-  | none => cases rest
+  | none => cases rest; contradiction
   | some p =>
     obtain ⟨found, identity⟩ := permission_read read
     refine ⟨launches, rfl, p, u, found, identity, ?_⟩
@@ -158,19 +160,19 @@ private theorem quiet_read {journal : ManagedJournal UInt64 UInt64 String}
       refine ⟨by simpa using absent, ?_⟩
       obtain ⟨retired, a, retirement, second⟩ := EST.bind_ok.mp rest
       split at second
-      case isFalse => cases second
+      case isFalse => cases second; contradiction
       subst retired
       obtain ⟨observed, b, quiet, check⟩ := EST.bind_ok.mp second
       cases observed with
-      | none => cases check
+      | none => cases check; contradiction
       | some evidence =>
         simp only at check
         split at check
-        case isFalse => cases check
+        case isFalse => cases check; contradiction
         rename_i same
         obtain ⟨recorded, c, committed, branch⟩ := EST.bind_ok.mp check
         split at branch
-        case isFalse => cases branch
+        case isFalse => cases branch; contradiction
         subst recorded
         exact ⟨a, evidence, b, c, retirement, quiet, same, committed⟩
     · rename_i retained
@@ -184,15 +186,14 @@ public def RetirementRoute (worker : Worker UInt64 UInt64 String Output Decision
     (boundary : ManagedExecution UInt64 UInt64 String Output) : Prop :=
   worker.launches = some launches ∧ worker.managed = some (journal, boundary)
 
-/-- A confirmation that observed pending and returned quiescent used a
-managed execution and its matching evidence. This conclusion does not
-require the cache itself to have revoked or started the execution. -/
-public theorem confirm_pending_quiescent {v : Token}
+private theorem confirmation_evidence {v : Token} {previous : Phase}
     (ok : worker.confirmQuiescence handle s = .ok (some .quiescent) t)
-    (pending : worker.PendingConfirmation handle s v) :
+    (observedPhase : worker.ConfirmationRead handle s v previous)
+    (uncached : previous ≠ .quiescent)
+    (ordinary : worker.managed = none → previous = .pending) :
     ∃ launches journal boundary, worker.RetirementRoute launches journal boundary ∧
       QuietRead handle launches journal boundary v := by
-  obtain ⟨u, row, checked, observed, phase⟩ := pending
+  obtain ⟨u, row, checked, observed, phase⟩ := observedPhase
   unfold confirmQuiescence at ok
   obtain ⟨_, a, check, rest⟩ := EST.bind_ok.mp ok
   rw [checked] at check
@@ -204,12 +205,42 @@ public theorem confirm_pending_quiescent {v : Token}
   cases read
   simp only [phase] at result
   cases route : worker.managed with
-  | none => rw [route] at result; cases result
+  | none => rw [route, ordinary route] at result; cases result
   | some pair =>
     obtain ⟨journal, boundary⟩ := pair
     rw [route] at result
-    obtain ⟨launches, configured, quiet⟩ := quiet_read result
+    obtain ⟨launches, configured, quiet⟩ := quiet_read uncached result
     exact ⟨launches, journal, boundary, ⟨configured, route⟩, quiet⟩
+
+/-- A confirmation that observed pending and returned quiescent used a
+managed execution and its matching evidence. This conclusion does not
+require the cache itself to have revoked or started the execution. -/
+public theorem confirm_pending_quiescent {v : Token}
+    (ok : worker.confirmQuiescence handle s = .ok (some .quiescent) t)
+    (pending : worker.PendingConfirmation handle s v) :
+    ∃ launches journal boundary, worker.RetirementRoute launches journal boundary ∧
+      QuietRead handle launches journal boundary v := by
+  exact confirmation_evidence ok pending (by decide) (fun _ => rfl)
+
+/-- A managed confirmation returning quiescent either read a quiescent
+cache entry or consulted the exact managed journal. This includes active
+and stopping replacements whose cache never observed a local result. -/
+public theorem RetirementRoute.confirmed {launches journal boundary}
+    (route : worker.RetirementRoute launches journal boundary)
+    (ok : worker.confirmQuiescence handle s = .ok (some .quiescent) t) :
+    ∃ v phase, worker.ConfirmationRead handle s v phase ∧
+      (phase = .quiescent ∨ QuietRead handle launches journal boundary v) := by
+  obtain ⟨v, phase, read⟩ := confirmation_read ok
+  refine ⟨v, phase, read, ?_⟩
+  by_cases cached : phase = .quiescent
+  · exact .inl cached
+  obtain ⟨_, _, _, found, quiet⟩ := confirmation_evidence ok read cached (by
+    rw [route.2]
+    intro impossible
+    cases impossible)
+  cases Option.some.inj (found.1.symm.trans route.1)
+  obtain ⟨rfl, rfl⟩ := Prod.mk.inj (Option.some.inj (found.2.symm.trans route.2))
+  exact .inr quiet
 
 /-- Recover the configured route from the actual managed worker constructor. -/
 public theorem RetirementRoute.opened {Read : Type}

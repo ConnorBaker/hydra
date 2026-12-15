@@ -249,6 +249,8 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
 
     let reloaded ← Boundary.reopen fixture.boundary
     let managerAvailable ← IO.mkRef false
+    let closes ← IO.mkRef 0
+    let joins ← IO.mkRef 0
     let alterFence ← IO.mkRef (id : SupervisedExecution.Fence UInt64 UInt64 String → _)
     let alterJoin ← IO.mkRef (id : SupervisedExecution.Join UInt64 UInt64 String → _)
     let executor : SupervisedExecution.Executor UInt64 UInt64 String UInt32 := {
@@ -256,12 +258,18 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       occurrence handle := (⟨handle.key, handle.dispatch⟩ : Binding).occurrence
       launch := fun _ => throw (IO.userError "unexpected local execution")
       close := fun received => do
+        closes.modify (· + 1)
+        require (received.identity == reloaded.identity binding && received.handle == handle)
+          "the supervisor closed a different occurrence"
         require (← managerAvailable.get) "external manager reply was lost"
         let binding : Binding := ⟨received.handle.key, received.handle.dispatch⟩
         let terminal ← reloaded.retire binding
         unless terminal.isSome || (← reloaded.observesUnjoinedAdmission binding) do return none
         return some ((← alterFence.get) ⟨received, "launch-fenced"⟩)
       observeJoin := fun received fence => do
+        joins.modify (· + 1)
+        require (received.identity == reloaded.identity binding && received.handle == handle &&
+          fence == "launch-fenced") "the join query changed the fenced occurrence"
         let some terminal ← reloaded.retire ⟨received.handle.key, received.handle.dispatch⟩
           | return none
         return some ((← alterJoin.get) ⟨received, fence, terminal.evidence⟩) }
@@ -276,6 +284,20 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     require (decide ((← replacement.start handle) = .unavailable)) "the replacement started a retry"
     let some ⟨.active, none⟩ ← replacement.observe handle
       | throw (IO.userError "the replacement observed a terminal result while the payload lived")
+    let reconnect ← fixture.journal
+    let some live := reconnect.managed | throw (IO.userError "missing second managed journal")
+    let crossed ← IO.mkRef false
+    let reads ← IO.mkRef 0
+    let monitored := { live with read := fun key dispatch => do
+      reads.modify (· + 1)
+      let row ← live.read key dispatch
+      if ← crossed.get then
+        return row.map fun p => { p with identity.occurrence := "different occurrence" }
+      return row }
+    let stale ← openManagedWorker (← fixture.store) { reconnect with managed := some monitored } adapter
+    let .bound ← stale.bind handle | throw (IO.userError "could not bind second active cache")
+    let some ⟨.active, none⟩ ← stale.observe handle
+      | throw (IO.userError "second cache did not recover the live occurrence")
     require (!(← (replacement.confirmQuiescence handle).toBaseIO).isOk)
       "a lost manager reply confirmed quiescence"
     require (decide ((← replacement.settle handle) = .busy)) "manager loss released the held slot"
@@ -291,9 +313,11 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     IO.FS.writeFile (fixture.root / "join-delegated") ""
     fixture.waitFor "executor-joined"
     require ((← reloaded.retire otherBinding).isNone) "a different grant borrowed terminal evidence"
+    let beforeFence ← joins.get
     alterFence.set fun receipt => { receipt with binding.identity.boundary := "different executor scope" }
     require (decide ((← replacement.confirmQuiescence handle) = some .active))
       "a foreign executor's fence authorized capacity release"
+    require ((← joins.get) == beforeFence) "queried join despite a foreign fence"
     alterFence.set id
     alterJoin.set fun receipt => { receipt with binding.handle.dispatch.descriptor := "different payload" }
     require (decide ((← replacement.confirmQuiescence handle) = some .active))
@@ -309,15 +333,41 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       | throw (IO.userError "the replacement could not commit the recovered result")
     require (decide ((← replacement.settle handle) = .busy))
       "recovering a successful result released before confirming quiescence"
+    let some managed := journal.managed | throw (IO.userError "missing execution journal")
+    let some prior ← managed.read handle.key handle.dispatch | throw (IO.userError "missing claim")
+    require (prior.identity == reloaded.identity binding && prior.quiescence.isNone)
+      "a rejected supervisor reply recorded quiescence"
+    let beforeClose ← closes.get
+    let beforeJoin ← joins.get
     require (decide ((← replacement.confirmQuiescence handle) = some .quiescent))
       "the replacement did not observe the joined payload"
-    let some managed := journal.managed | throw (IO.userError "missing execution journal")
+    require ((← closes.get) == beforeClose + 1 && (← joins.get) == beforeJoin + 1)
+      "fresh confirmation did not close and join exactly once"
     let saved ← managed.read handle.key handle.dispatch
     let expected : Quiescence := ⟨reloaded.identity binding, "whole-action-joined"⟩
     require (decide ((saved.map (·.identity)) = some expected.identity))
       "the terminal observation was saved under a different identity"
     require (decide ((saved.bind (·.quiescence)) = some expected.evidence))
       "the terminal observation was discarded before releasing capacity"
+    managerAvailable.set false
+    let some ⟨.active, _⟩ ← stale.observe handle
+      | throw (IO.userError "another worker's confirmation changed the stale cache")
+    let .busy ← stale.settle handle | throw (IO.userError "stale active cache released the hold")
+    crossed.set true
+    let some .active ← stale.confirmQuiescence handle
+      | throw (IO.userError "borrowed retained evidence for another occurrence")
+    crossed.set false
+    let beforeRead ← reads.get
+    let some .quiescent ← stale.confirmQuiescence handle
+      | throw (IO.userError "stale cache failed to recover the journaled evidence")
+    let some .quiescent ← stale.confirmQuiescence handle
+      | throw (IO.userError "cached confirmation depended on a live supervisor")
+    require ((← reads.get) == beforeRead + 1)
+      "expected a single retained evidence read across two confirmations"
+    require ((← closes.get) == beforeClose + 1 && (← joins.get) == beforeJoin + 1)
+      "replaying retained or cached confirmation called the supervisor"
+    require ((← store.held).contains (handle.key, handle.dispatch.assignment))
+      "confirmation alone released the recovered occurrence"
     let later ← openManagedWorker (← fixture.store) (← fixture.journal)
       (adapter : ManagedExecution UInt64 UInt64 String UInt32)
     require (decide ((← later.bind handle) = .bound)) "a later worker could not reuse durable evidence"

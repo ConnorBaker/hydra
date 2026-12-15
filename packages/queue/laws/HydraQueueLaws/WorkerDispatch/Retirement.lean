@@ -1,5 +1,6 @@
 import Batteries.Tactic.OpenPrivate
 import HydraWorkerLaws.ExecutionAuthority.Settlement
+import HydraWorkerLaws.SupervisedExecution
 import HydraWorker.WorkerDispatch.Observation
 import HydraWorkerServer.Grpc
 import HydraFoundation.EST
@@ -107,6 +108,50 @@ theorem retire_paired (linked : DispatchHandle → Bool → Token → Token → 
   obtain ⟨a, b, matched, handled⟩ := paired u sent
   have call := interpreted_settlement handled
   exact ⟨u, a, b, prior, sent, matched, call, Worker.settlement_effect call⟩
+
+/-- Project the native confirmation response, without assuming the
+worker's previous phase or a fresh supervisor observation. -/
+theorem interpreted_confirmation {phase}
+    (ok : Hydra.Agent.Grpc.InterpretedCommand worker read nix h .confirmQuiescence
+      (.phase phase) s t) :
+    worker.confirmQuiescence h s = .ok phase t := by
+  change (worker.confirmQuiescence h >>= fun x => pure (.phase x : Reply)) s =
+    .ok (.phase phase) t at ok
+  obtain ⟨_, _, called, ret⟩ := EST.bind_ok.mp ok
+  cases ret
+  exact called
+
+/-- Attribute the confirmation leading to a controller settlement reply.
+Pair this send with its actual handler independently of the settlement
+handler. A tombstone or cached quiescence needs no supervisor call. -/
+theorem retire_supervised
+    {executor : SupervisedExecution.Executor UInt64 UInt64 String Store.Realization.Bundle}
+    {boundary : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Store.Realization.Bundle}
+    {launches journal}
+    (route : worker.RetirementRoute launches journal boundary)
+    (identity : boundary.identity grant.handle = executor.managed.identity grant.handle)
+    (supervised : boundary.quiesce = executor.managed.quiesce)
+    (linked : DispatchHandle → Phase → Token → Token → Token → Token → Prop)
+    (ok : client.retire grant s = .ok (.ok (.settlement (.settled released))) t)
+    (paired : ∀ r u phase, Sent client grant.handle .confirmQuiescence (.phase (some phase)) r u →
+      ∃ a b, linked grant.handle phase r u a b ∧
+        Hydra.Agent.Grpc.InterpretedCommand worker read nix grant.handle .confirmQuiescence
+          (.phase (some phase)) a b) :
+    ∃ r u phase a b,
+      Sent client grant.handle .confirmQuiescence (.phase (some phase)) r u ∧
+      Sent client grant.handle .settle (.settlement (.settled released)) u t ∧
+      linked grant.handle phase r u a b ∧
+      worker.confirmQuiescence grant.handle a = .ok (some phase) b ∧
+      (phase = .settled ∨ (phase = .quiescent ∧
+        ∃ v prior, worker.ConfirmationRead grant.handle a v prior ∧
+          (prior = .quiescent ∨ executor.Evidence grant.handle launches journal v))) := by
+  obtain ⟨u, ⟨_, r, _, phase, _, _, sent, terminal⟩, settle⟩ := retire_sent ok
+  obtain ⟨a, b, matched, handled⟩ := paired r u phase sent
+  have called := interpreted_confirmation handled
+  refine ⟨r, u, phase, a, b, sent, settle, matched, called, ?_⟩
+  rcases terminal with rfl | settled
+  · exact .inr ⟨rfl, executor.confirmed route identity supervised called⟩
+  · exact .inl settled
 
 private def Cut {α : Type} (act : ExceptT Error IO α) (cause : Failure) (s t : Token) : Prop :=
   act.run s = .ok (.error (.command .settle cause)) t

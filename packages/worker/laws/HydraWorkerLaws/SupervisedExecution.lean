@@ -2,6 +2,11 @@ module
 
 public import HydraWorker.ExecutionAuthority.Core
 public import HydraExecutionLaws.RoutedQuiescence
+public import HydraWorkerLaws.ExecutionAuthority.Retirement
+import HydraFoundation.EST
+import all HydraWorker.ExecutionAuthority.Core
+import all Init.System.IO
+import all Init.System.ST
 
 /-! Adapt an independently supervised executor to managed worker recovery.
 The executor's durable fence closes its launch permission. Its separate
@@ -122,5 +127,86 @@ public def Executor.managed (executor : Executor Operation Claimant Descriptor O
     unless closed.binding = binding && validReference closed.reference do return none
     let some observed ← executor.observeJoin binding closed.reference | return none
     return check binding closed observed
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The supervisor returned both receipts on this exact binding. The
+second call used the first call's reference and returned at the end of
+quiesce. These IO equations do not authenticate the supervisor. -/
+@[expose] public def Executor.Observed (executor : Executor Operation Claimant Descriptor Output)
+    (binding : Binding Operation Claimant Descriptor) (receipt : Quiescence) (a b : Token) : Prop :=
+  ∃ closed u joined,
+    executor.close binding a = .ok (some closed) u ∧
+    executor.observeJoin binding closed.reference u = .ok (some joined) b ∧
+    check binding closed joined = some receipt
+
+/-- A fresh positive result of the managed callback requires a matched
+close and join. A fence by itself cannot produce this result. -/
+public theorem Executor.observed {executor : Executor Operation Claimant Descriptor Output}
+    {identity handle receipt} {a b : Token}
+    (ok : executor.managed.quiesce identity handle a = .ok (some receipt) b) :
+    identity = executor.managed.identity handle ∧
+      executor.Observed ⟨identity, handle⟩ receipt a b := by
+  simp only [managed] at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i same
+  obtain ⟨seen, u, closed, rest⟩ := EST.bind_ok.mp ok
+  cases seen with
+  | none => cases rest
+  | some fence =>
+    dsimp only at rest
+    split at rest
+    case isFalse => cases rest
+    obtain ⟨reply, v, joined, last⟩ := EST.bind_ok.mp rest
+    cases reply with
+    | none => cases last
+    | some drain =>
+      change EST.Out.ok (check _ fence drain) v = EST.Out.ok (some receipt) b at last
+      obtain ⟨accepted, rfl⟩ := EST.Out.ok.inj last
+      exact ⟨same, fence, u, drain, closed, joined, accepted⟩
+
+open Hydra.Agent.Control (DispatchHandle)
+open Hydra.Agent.Recovery (Journal ManagedJournal)
+
+/-- A managed journal read for this supervisor and dispatch. On a miss,
+the launch journal acknowledged retirement of a claim and the managed
+journal accepted the exact newly observed evidence. -/
+@[expose] public def Executor.Evidence (executor : Executor UInt64 UInt64 String Output)
+    (handle : DispatchHandle) (launches : Journal UInt64 UInt64 String)
+    (journal : ManagedJournal UInt64 UInt64 String) (v : Token) : Prop :=
+  ∃ permission u,
+    journal.read handle.key handle.dispatch v = .ok (some permission) u ∧
+    permission.identity = executor.managed.identity handle ∧
+    (permission.quiescence.isSome ∨
+      (permission.quiescence = none ∧
+        ∃ a receipt b c,
+          launches.retire handle.key handle.dispatch u = .ok .claimed a ∧
+          executor.Observed ⟨permission.identity, handle⟩ receipt a b ∧
+          receipt.identity = permission.identity ∧
+          journal.recordQuiet handle.key handle.dispatch receipt b = .ok true c))
+
+/-- Distinguish a cached phase, retained journal evidence and freshly
+matched supervisor calls. Only the last branch requires the supervisor to
+be available. Result recovery may use an independent callback. -/
+public theorem Executor.confirmed {Decision : Type}
+    {executor : Executor UInt64 UInt64 String Output}
+    {worker : Worker UInt64 UInt64 String Output Decision}
+    {boundary : ManagedExecution UInt64 UInt64 String Output}
+    {handle : DispatchHandle} {launches journal} {s t : Token}
+    (route : worker.RetirementRoute launches journal boundary)
+    (identity : boundary.identity handle = executor.managed.identity handle)
+    (supervised : boundary.quiesce = executor.managed.quiesce)
+    (ok : worker.confirmQuiescence handle s = .ok (some .quiescent) t) :
+    ∃ v phase, worker.ConfirmationRead handle s v phase ∧
+      (phase = .quiescent ∨ executor.Evidence handle launches journal v) := by
+  obtain ⟨v, phase, read, cached | quiet⟩ := route.confirmed ok
+  · exact ⟨v, phase, read, .inl cached⟩
+  obtain ⟨permission, u, found, same, result⟩ := quiet
+  refine ⟨v, phase, read, .inr ⟨permission, u, found, same.trans identity, ?_⟩⟩
+  rcases result with retained | ⟨absent, a, receipt, b, c, retired, checked, exactId, written⟩
+  · exact .inl retained
+  rw [supervised] at checked
+  exact .inr ⟨absent, a, receipt, b, c, retired, (observed checked).2, exactId, written⟩
 
 end Hydra.Agent.SupervisedExecution
