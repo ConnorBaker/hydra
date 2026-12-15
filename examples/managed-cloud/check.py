@@ -5,6 +5,7 @@ from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import runpy
 import shutil
 import socket
 import subprocess
@@ -67,7 +68,7 @@ def trigger(port, token, discard=False):
         client.close()
 
 
-def check(binary, profile, work, evaluator_binary, worker_socket):
+def check(binary, profile, work, evaluator_binary, worker_socket, pair):
     gateway = profile["gateway"]
     remote = gateway["remote"]
     registry = remote["registry"]
@@ -88,7 +89,7 @@ def check(binary, profile, work, evaluator_binary, worker_socket):
     service = registry["postgres"]["service"]
     assert profile["serviceFile"].splitlines()[0] == f"[{service}]"
     service_file = work / "pg_service.conf"
-    service_file.write_text(f"[{service}]\nhost={work}\nuser=postgres\ndbname=postgres\n")
+    service_file.write_text(f"[{service}]\nhost={work}/writer\ntarget_session_attrs=read-write\nuser=postgres\ndbname=postgres\n")
     registry["postgres"]["serviceFile"] = str(service_file)
     registry["executable"] = shutil.which("psql")
     # Reuse the execution profile and a deterministic Iets-compatible report.
@@ -113,15 +114,96 @@ def check(binary, profile, work, evaluator_binary, worker_socket):
     remote["realizationWorker"]["port"] = worker_socket.getsockname()[1]
     with serve(evaluator_binary, evaluator_config, work, evaluator=True) as port:
         remote["evaluator"]["port"] = port
-        reconcile(binary, gateway, launches, work)
+        reconcile(binary, gateway, launches, work, pair)
 
 
-def reconcile(binary, gateway, launches, work):
+class WriterPair:
+    """The test owns both postmasters and every application client."""
+
+    def __init__(self, work, fixture):
+        self.fixture = runpy.run_path(fixture)
+        self.spec = {"root": work, "pg": Path(shutil.which("pg_ctl")).parent}
+        self.old, self.new = self.fixture["OLD"], self.fixture["NEW"]
+        self.writer = work / "writer"
+
+    def start(self):
+        self.fixture["setup_primary"](self.spec)
+        self.writer.symlink_to(f"{self.old}-socket")
+
+    def stop(self):
+        self.fixture["stop_servers"](self.spec)
+
+    def pause_standby(self):
+        self.fixture["setup_standby"](self.spec)
+        query = self.fixture["query"]
+        query(self.spec, self.new, "SELECT pg_wal_replay_pause()")
+        self.fixture["wait_for"]("paused replay", lambda: query(
+            self.spec, self.new, "SELECT pg_get_wal_replay_pause_state()") == "paused")
+
+    def handoff(self):
+        # All Hydra database clients have stopped. The fixture exclusively
+        # controls admission, PostgreSQL lifecycle and this direct standby.
+        def old(statement):
+            return self.fixture["query"](self.spec, self.old, statement)
+
+        def new(statement):
+            return self.fixture["query"](self.spec, self.new, statement)
+
+        assert old("SELECT count(*) FROM pg_stat_activity WHERE backend_type = 'client backend' "
+                   "AND pid <> pg_backend_pid()") == "0"
+        record = "SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r"
+        original = old(record)
+        assert original
+        identity = old("SELECT system_identifier FROM pg_control_system()")
+        cutoff = old("SELECT pg_current_wal_flush_lsn()")
+        self.fixture["wait_for"]("received trigger", lambda: new(
+            f"SELECT pg_last_wal_receive_lsn() >= '{cutoff}'::pg_lsn") == "t")
+        assert new(record) == ""
+
+        primary = self.spec["root"] / self.old
+        stopped = False
+        applied = f"""SELECT pg_is_in_recovery()
+            AND (SELECT system_identifier FROM pg_control_system()) = {identity}
+            AND (SELECT timeline_id FROM pg_control_checkpoint()) = 1
+            AND current_setting('recovery_target_timeline') = 'current'
+            AND pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn"""
+
+        def promote():
+            # The supervisor never restarts this incarnation. A failed SQL
+            # probe alone would supply no evidence of exclusion.
+            if not stopped or self.fixture["pg"](self.spec, "pg_ctl", "-D", primary, "status",
+                                                 check=False).returncode != 3:
+                return "unfenced"
+            if new(applied) != "t" or new(record) != original:
+                return "missing-prefix"
+            assert new("SELECT pg_promote(true, 10)") == "t"
+            return "promoted"
+
+        assert promote() == "unfenced"
+        self.fixture["pg"](self.spec, "pg_ctl", "-D", primary, "-w", "-t", "15",
+                           "-m", "immediate", "stop")
+        stopped = True
+        assert new(f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'::pg_lsn") == "t"
+        assert promote() == "missing-prefix"
+        assert new("SELECT pg_is_in_recovery()") == "t"
+        new("SELECT pg_wal_replay_resume()")
+        self.fixture["wait_for"]("applied trigger", lambda: new(applied) == "t")
+        assert promote() == "promoted"
+        assert new("SELECT pg_is_in_recovery()") == "f"
+        assert new("SHOW transaction_read_only") == "off"
+        assert new(record) == original
+        successor = self.writer.with_name("successor")
+        successor.symlink_to(f"{self.new}-socket")
+        successor.replace(self.writer)
+        return original
+
+
+def reconcile(binary, gateway, launches, work, pair):
     config = work / "gateway.json"
     config.write_text(json.dumps(gateway))
 
     def sql(statement):
-        return run("psql", "-XAtw", "-h", work, "-U", "postgres", "-c", statement)
+        return run("psql", "-XAtw", "-h", work / "writer", "-U", "postgres", "-c", statement)
 
     # Ensure the very same profile opens in the listener-free controller.
     with serve(binary, config, work, reconcile=True):
@@ -129,6 +211,7 @@ def reconcile(binary, gateway, launches, work):
 
     runs = "SELECT invocation FROM hydra_jobset_run_registry.runs"
     with serve(binary, config, work) as first:
+        pair.pause_standby()
         trigger(first, "lost", discard=True)
         for _ in range(80):
             original = sql(runs)
@@ -136,6 +219,9 @@ def reconcile(binary, gateway, launches, work):
                 break
             time.sleep(0.1)
         assert original.isdecimal(), original
+
+    committed = pair.handoff()
+    assert sql("SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r") == committed
 
     def settled(expected):
         # Account for every invocation in each history, including extra grants.
@@ -194,7 +280,7 @@ def reconcile(binary, gateway, launches, work):
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("checks require Python assertions")
-    _, gateway, evaluator_binary, rendered = sys.argv
+    _, gateway, evaluator_binary, fixture, rendered = sys.argv
     for key in list(os.environ):
         if key.startswith("PG"):
             del os.environ[key]
@@ -206,13 +292,11 @@ if __name__ == "__main__":
         work = Path(directory).resolve()
         if not str(work).isascii() or any(c not in "/-._" and not c.isalnum() for c in str(work)):
             raise ValueError("choose a simple absolute temporary directory")
-        data = work / "data"
-        run("initdb", "-D", data, "-U", "postgres", "-A", "trust", "--no-locale", "-E", "UTF8")
-        run("pg_ctl", "-D", data, "-l", work / "postgres.log",
-            "-o", f"-c listen_addresses='' -k '{work}'", "-w", "start")
+        pair = WriterPair(work, fixture)
         try:
+            pair.start()
             with socket.socket() as worker:
-                check(Path(gateway).resolve(), profile, work, Path(evaluator_binary).resolve(), worker)
+                check(Path(gateway).resolve(), profile, work, Path(evaluator_binary).resolve(), worker, pair)
         finally:
-            run("pg_ctl", "-D", data, "-m", "immediate", "-w", "stop")
-    print("Replayed one lost trigger, recovered three evaluations and preserved one unlaunched grant.")
+            pair.stop()
+    print("Replayed a lost trigger after writer handoff, recovered three evaluations and preserved one grant.")

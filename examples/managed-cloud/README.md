@@ -91,11 +91,31 @@ nix build --no-link --impure --expr '
   }'
 ```
 
-The [check](check.py) compares role bindings, replaces the writer
-connection with a private Unix socket, and starts the controller on an
-empty inventory. With controllers stopped it drops a trigger reply,
-observes the committed invocation in PostgreSQL, replaces the gateway,
-retries the intent and checks that no evaluation started.
+The [check](check.py) uses the [local PostgreSQL fixture](../../lean-tests/PostgresPromotion.py)
+to put a primary and its direct synchronous standby behind one private
+Unix socket alias. All gateway and controller instances use the same
+libpq service file throughout. The drill separates two responsibilities.
+
+1. **Provider fixture.** Pause replay, drop a trigger reply, observe the
+   committed invocation, then stop the gateway while controllers remain
+   offline. After all application sessions drain, record the old writer’s
+   flushed WAL position and exact run row. Reject promotion while the old
+   writer is live. Wait for positive shutdown under the sole supervisor.
+   The standby has received the cut but has yet to replay it, and the run
+   is absent. Reject promotion again. Resume replay and require the same
+   cluster, pinned source timeline, applied position and exact row on the
+   standby. Promote once, check write availability and switch the alias.
+2. **Hydra retry.** A replacement gateway retries the saved trigger
+   against the unchanged endpoint. Check the original run ID, the replay
+   flag and absence of evaluation grants before restarting reconciliation.
+
+This is a cooperative cut with exclusive fixture control. The old writer
+is reachable through the last observed commit and the supervisor never
+restarts it. Election, process exclusion across supervisor failure and
+an independently protected prefix after sudden writer loss remain open.
+See the [database failover obligations](../../docs/manual/HydraDocs/Deployment.lean).
+The fixed-service configuration does not run Hydra’s routed promotion
+protocol or perform these supervisor checks in production.
 
 A controller then recovers the committed run by polling without any
 wake-up message. A duplicate controller starts against the same inventory
