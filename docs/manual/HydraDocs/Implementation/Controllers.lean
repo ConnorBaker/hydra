@@ -110,6 +110,7 @@ import HydraWebLaws.Jobsets.PublicationReads.Capture
 import HydraWebLaws.Jobsets.PublicationReads.Run
 import HydraWebLaws.Jobsets.PublicationReads.Selected
 import HydraWebLaws.Jobsets.PublicationReads.Http
+import HydraWebLaws.Jobsets.PublicationReads.Trigger
 import HydraWebLaws.Jobsets.PublicationReads.Substitution
 import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLaws.Jobsets.Refusal
@@ -853,6 +854,18 @@ The deployment must justify the configuration and the original registrations. A 
 Pair the installed historical GET callback with that direct reader and the destination opened for its reserved pool. A 200 at the parsed route identifies the checked answer that produced the UTF-8 body. If any build in that answer exposes a path, one joint capture at the opened destination supplies every path in order. Every row carries a positive publication observation. A {bpref "scheduled-worker-result"}[named worker result] has no publication field set, even for the same path, so it cannot be one of those rows.
 
 The page, intent inventory and receiving read are separate observations. Pair the page with the protected trigger history and establish the winning grants, receiver interpretation and delivery separately. Response bytes alone cannot identify an invocation history.
+:::
+
+:::theorem "reserved-controller-coordinate" (parent := "jobset-web-implementation") (uses := "native-registered-start") (lean := "Hydra.Web.Jobsets.Publication.sessionStart, Hydra.Web.Jobsets.Publication.coordinated")
+A direct controller call to `coordinateSingle` returns successfully. It opened its evaluator and coordinated the session with the installed intent registry, even if it returned false because work remained unsettled. The session reached a terminal marker. Its initial state follows allocation of the task list, the confirmed registrations and the consumption flag. A terminal marker can report evaluator failure.
+:::
+
+:::theorem "reserved-trigger-capture" (parent := "jobset-web-implementation") (uses := "native-browser-start, reserved-controller-coordinate, reserved-history-http") (lean := "Hydra.Web.Jobsets.Publication.directRoutes, Hydra.Web.Jobsets.Publication.trigger_capture")
+Use one direct gateway with a single unreserved evaluator and reserved realization. Pair the ordinary POST submission with its durable reply, the successful controller call for the registered receipt and the historical GET for that invocation. The GET serves a descendant of the registration’s protection point. The direct session observes an unbound journal at the exact state where coordination begins.
+
+The submission and the singleton GET page identify the same receipt. The evaluator endpoint accepted Start for its attempt, profile, journal source and operation. The GET uses that receipt’s epoch and selections, with requests in the order of the filtered registration inventory. A visible output path then requires one joint receiving capture for the entire display.
+
+An already bound evaluator can finish without Start. The deployment must justify the installed callbacks and routes, scheduling and ordering across these observations, and the registration and completion histories. The proof does not infer fresh launch, physical delivery or continued protection from response bytes.
 :::
 
 :::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Web.Jobsets.Publication.Origin.supports, Hydra.Web.Jobsets.Publication.compatiblePaths, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
