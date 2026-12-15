@@ -51,6 +51,29 @@ public theorem usable_iff_exists_closed_subset (declared : Artifact → Set Addr
     obtain ⟨target, inCertificate, resolved⟩ := closed certified declaredRef
     exact ⟨target, inCertificate, resolved.symm⟩
 
+/-- A usable region remains usable in a replacement view that accepts it and
+agrees on its declarations and on every address those declarations mention. -/
+public theorem usable_of_eqOn
+    {declared replacementDeclared : Artifact → Set Address}
+    {resolve replacementResolve : Address → Option Artifact}
+    {region accepted roots : Set Artifact}
+    (original : usable declared resolve region roots)
+    (available : region ⊆ accepted)
+    (sameDeclared : Set.EqOn replacementDeclared declared region)
+    (sameResolve : Set.EqOn replacementResolve resolve (⋃ x ∈ region, declared x)) :
+    usable replacementDeclared replacementResolve accepted roots := by
+  obtain ⟨certificate, includes, inRegion, closed⟩ :=
+    (usable_iff_exists_closed_subset ..).mp original
+  refine (usable_iff_exists_closed_subset ..).mpr
+    ⟨certificate, includes, inRegion.trans available, ?_⟩
+  intro source sourceIn address reference
+  have sourceInRegion := inRegion sourceIn
+  rw [sameDeclared sourceInRegion] at reference
+  obtain ⟨target, targetIn, resolved⟩ := closed sourceIn reference
+  have inDomain : address ∈ ⋃ x ∈ region, declared x :=
+    Set.mem_iUnion.mpr ⟨source, Set.mem_iUnion.mpr ⟨sourceInRegion, reference⟩⟩
+  exact ⟨target, targetIn, (sameResolve inDomain).trans resolved⟩
+
 public theorem not_usable_of_unresolved_root_reference {declared : Artifact → Set Address}
     {resolve : Address → Option Artifact} {accepted roots : Set Artifact}
     {root : Artifact} {address : Address} (requested : root ∈ roots)
@@ -82,5 +105,26 @@ public theorem resolved_root_is_insufficient :
     cases resolved
   · exact not_usable_of_unresolved_root_reference
       (Set.mem_singleton false) (Set.mem_singleton true) rfl
+
+/-- Each required address can have an answer somewhere while every
+individual view fails to resolve the whole requested closure. -/
+public theorem separate_resolutions_are_insufficient :
+    let declared : Option Bool → Set Bool := fun object => if object.isSome then ∅ else Set.univ
+    let full : Bool → Option (Option Bool) := fun address => some (some address)
+    let view := fun (reader address : Bool) => if reader = address then full address else none
+    usable declared full Set.univ {none} ∧
+      (∀ address, ∃ reader, view reader address = full address) ∧
+      ¬ ∃ reader, usable declared (view reader) Set.univ {none} := by
+  dsimp only
+  refine ⟨?_, fun address => ⟨address, by simp⟩, ?_⟩
+  · refine (usable_iff_exists_closed_subset ..).mpr
+      ⟨Set.univ, Set.subset_univ _, Set.Subset.rfl, ?_⟩
+    intro _ _ address _
+    exact ⟨some address, Set.mem_univ _, rfl⟩
+  · rintro ⟨reader, usableThere⟩
+    apply not_usable_of_unresolved_root_reference
+      (root := none) (address := !reader) (Set.mem_singleton none) _ _ usableThere
+    · simp
+    · cases reader <;> rfl
 
 end Hydra.AddressedClosure

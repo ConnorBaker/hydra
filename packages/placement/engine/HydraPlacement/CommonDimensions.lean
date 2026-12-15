@@ -45,10 +45,7 @@ public def keep [BEq α] [Hashable α] [LawfulBEq α] (workers : Array String) (
 /-- Project a row using the same indices as the baseline, failing on any
 missing coordinate. Each position reads its indicated original cell. -/
 public def project? (indices : Array Nat) (row : Row) : Option (Array Nat) :=
-  if known : indices.all (fun i => row[i]?.join.isSome) then
-    some (indices.attach.map fun i =>
-      row[i.val]?.join.get (Array.all_eq_true_iff_forall_mem.mp known i.val i.property))
-  else none
+  indices.mapM fun i => row[i]?.join
 
 /-- A column at its original position has the stated worker and key, a
 known held load and a known value for each alternative. -/
@@ -128,6 +125,24 @@ public theorem peer_kept {workers : Array String} {i : Nat}
   obtain ⟨j, supported⟩ := peers w offered
   exact ⟨j, (mem_keep_iff ..).mpr ⟨count, widths, w, key, supported, offered, peers⟩, supported⟩
 
+private theorem project_spec (indices : Array Nat) (row : Row) :
+    match project? indices row with
+    | some values => values.map some = indices.map (fun i => row[i]?.join)
+    | none => ¬indices.all (fun i => row[i]?.join.isSome) := by
+  let f := fun i : Nat => row[i]?.join
+  have spec (xs : List Nat) : match xs.mapM f with
+      | some values => values.map some = xs.map f
+      | none => ¬xs.all (fun i => (f i).isSome) := by
+    induction xs with
+    | nil => rfl
+    | cons x xs ih =>
+      cases h : f x <;> cases k : xs.mapM f <;>
+        simp_all [List.mapM_cons]
+  rw [project?, Array.mapM_eq_mapM_toList]
+  have h := spec indices.toList
+  cases k : indices.toList.mapM f <;> simp [k, ← Array.toList_inj, f] at h ⊢
+  all_goals exact h
+
 /-- Projection succeeds for the held load and every original offer row
 when using the retained indices, even if only an empty grid remains. -/
 public theorem project_keep (workers : Array String) (row : Row)
@@ -141,10 +156,10 @@ public theorem project_keep (workers : Array String) (row : Row)
     · simp [Array.getElem?_map, found]
     · obtain ⟨n, h⟩ := cells row included
       simp [h]
-  unfold project?
-  split
-  · exact ⟨_, rfl⟩
-  · contradiction
+  have spec := project_spec (keep workers dimensions charges) row
+  cases h : project? (keep workers dimensions charges) row with
+  | some values => exact ⟨values, rfl⟩
+  | none => simp [h, known] at spec
 
 /-- Every projected position carries exactly the known value in its
 original cell. Zero must already have been present in the input. -/
@@ -152,14 +167,12 @@ public theorem project_exact {indices : Array Nat} {row : Row} {values : Array N
     (ok : project? indices row = some values) :
     values.size = indices.size ∧
       ∀ j (hj : j < indices.size), ∃ n, values[j]? = some n ∧ row[indices[j]]? = some (some n) := by
-  unfold project? at ok
-  split at ok
-  · cases ok
-    refine ⟨by simp, ?_⟩
-    intro j hj
-    refine ⟨_, Array.getElem?_eq_getElem (by simpa using hj), ?_⟩
-    rw [Array.getElem_map, Array.getElem_attach]
-    exact Option.join_eq_some_iff.mp (Option.some_get _).symm
-  · contradiction
+  have spec := project_spec indices row
+  rw [ok] at spec
+  have size : values.size = indices.size := by simpa using congrArg Array.size spec
+  refine ⟨size, fun j hj => ?_⟩
+  have within : j < values.size := size.symm ▸ hj
+  refine ⟨values[j], Array.getElem?_eq_getElem within, Option.join_eq_some_iff.mp ?_⟩
+  simpa [Array.getElem?_map, within, hj] using congrArg (·[j]?) spec.symm
 
 end Hydra.Scheduler.CommonDimensions

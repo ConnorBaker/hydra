@@ -28,13 +28,7 @@ public theorem key_injective_iff (ranges : Allocator → Set Key) :
     have equal := injective (a₁ := ⟨left, ⟨key, inLeft⟩⟩) (a₂ := ⟨right, ⟨key, inRight⟩⟩) rfl
     exact congrArg Sigma.fst equal
   · intro separate
-    rintro ⟨left, x⟩ ⟨right, y⟩ equal
-    change x.val = y.val at equal
-    have owners : left = right := separate.elim (Set.mem_univ _) (Set.mem_univ _) fun incompatible => by
-      have alsoRight : x.val ∈ ranges right := equal.symm ▸ y.property
-      exact Set.disjoint_left.mp incompatible x.property alsoRight
-    subst right
-    exact congrArg (Sigma.mk left) (Subtype.ext equal)
+    exact Subtype.val_injective.comp (Set.sigmaToiUnion_injective ranges (Set.pairwise_univ.mp separate))
 
 private def intervalOffset (start width : Nat) : Fin width ↪ Set.Ico start (start + width) where
   toFun offset :=

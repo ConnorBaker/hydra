@@ -69,15 +69,11 @@ private theorem source_of_assigned_path {source : Phase Identity Outcome} {ident
 public theorem terminal_has_no_path (identity : Identity) (outcome : Outcome)
     (target : Phase Identity Outcome) : ¬ Path (.completed identity outcome) target := by
   intro path
-  cases path with
+  induction path with
   | single step =>
     obtain ⟨message⟩ := step
     cases message
-  | tail before step =>
-    obtain ⟨message⟩ := step
-    cases message with
-    | assign => exact no_path_to_ready before
-    | complete => cases source_of_assigned_path before
+  | tail _ _ ih => exact ih
 
 /-- Every intermediate phase between a session start and a completed report is
 the assignment for the same identity. -/

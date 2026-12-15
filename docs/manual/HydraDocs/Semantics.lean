@@ -547,6 +547,11 @@ One view resolves addresses and identifies accepted artifacts. Exact roots must 
 Usability is equivalent to an accepted set containing the roots and a resolution for every address declared by its members. One unresolved root reference suffices for failure.
 :::
 
+:::theorem "addressed-closure-view-agreement" (parent := "reference-closures") (uses := "addressed-closure-certificate") (lean := "Hydra.AddressedClosure.usable_of_eqOn, Hydra.AddressedClosure.separate_resolutions_are_insufficient")
+If the roots are usable in an accepted region, a replacement view preserves usability by accepting that region and agreeing on its declarations and the addresses they mention. Mathlib’s `Set.EqOn` limits comparison to that region and the addresses declared there. A closed certificate covering the roots suffices as the region.
+Each required address can resolve somewhere while every individual view misses a dependency. The law applies to one coherent replacement view at a time.
+:::
+
 :::theorem "unresolved-reference-counterexample" (parent := "reference-closures") (uses := "addressed-closure-certificate") (lean := "Hydra.AddressedClosure.resolved_root_is_insufficient")
 An accepted root can resolve at its own address yet declare an unresolved dependency. Keeping only successful resolutions falsely certifies usability.
 :::
