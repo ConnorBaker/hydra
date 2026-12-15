@@ -1267,7 +1267,7 @@ In one safe authority step, losing a hold is settlement of that assignment. Each
 The model permits a quiescent assignment to remain pending and current. Settling it then removes it from this inventory while leaving the request authority unchanged.
 :::
 
-:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "execution-settlement-history, authority-history-safety, concurrent-grant-history, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "authority-history-correspondence" (parent := "launch-and-settlement") (uses := "execution-settlement-history, authority-history-safety, concurrent-grant-history, grant-handoff-capacity, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Exhibit one history per shared scope covering grants, policy, decisions, worker steps and writer recovery. Separate orders require independent resources, authority and eligibility. Restore authentic complete assignments, principals, workers and charges. Model distinct physical attempts separately. Establish usability through each input read and cessation of all activity before releasing a silent worker’s hold.
 :::
 

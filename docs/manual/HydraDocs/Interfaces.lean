@@ -26,6 +26,7 @@ import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
 import HydraExecutionLaws.BackendSubstitution.Ports
 import HydraExecutionLaws.CompletionContext
+import HydraExecutionLaws.GrantAuthorization.Handoff
 import HydraExecutionLaws.GrantAuthorization.History
 import HydraExecutionLaws.GrantAuthorization.Release
 import HydraExecutionLaws.InvocationHistory
@@ -871,6 +872,16 @@ Compare two full pools with the same slot limit and one unit charged per allocat
 The replies agree for every such client exactly when the held sets agree on the tested identities. If release removes a hold, the grant succeeds. Otherwise the pool remains full and refuses the reservation.
 
 For example, both three-slot pools hold the current attempts for A and B. The remaining slot holds superseded attempt 0 of A in one pool and superseded attempt 1 in the other. Releasing attempt 0 makes room for C only in the first pool. Matching assignments, grant receipts and total charges alone miss this difference. The caller must justify settlement independently.
+:::
+
+:::theorem "grant-handoff-capacity" (parent := "backend-correctness") (uses := "release-then-grant, authority-handoff-history") (lean := "Hydra.GrantAuthorization.grant_after_handoff, Hydra.GrantAuthorization.unprotected_release")
+Interpret one protected journal of grant attempts and releases from a common initial pool. At closure the protected log ends in a successful fresh grant of one allocation. Take a later snapshot eligible for authorization. It extends the protected log, and the closed epoch cannot admit commands. This does not require the route to remain published.
+
+Suppose intervening grants concern other generations or exactly retry that grant, and releases leave its allocation untouched. The exact receipt, pending dispatch and charge survive. At the later snapshot require a full pool with unit charges and a {bpref "release-then-grant"}[fresh operation] that would otherwise succeed after release. Release the old allocation and retry the original operation. The replay returns its receipt and leaves one free slot. The fresh operation installs its dispatch and fills the pool with the old allocation absent. A further old retry still returns the original receipt without changing state. The fresh operation can replace the assignment on the same generation.
+
+An applied release outside the protected log can disappear on promotion. With one slot, the successor recovers the same completion state but still counts the old charge. The fresh operation would succeed after the applied release and fails after recovery.
+
+An authorized snapshot can lag the writer. Applying this continuation to actual commands requires the same state at the effect and the stated order without intervening interference. Providers still have to justify release after physical quiescence, retain the required journal, fence old writers and serve the operations.
 :::
 
 :::theorem "scoped-grant-histories" (parent := "backend-correctness") (uses := "scoped-completion-substitution, concurrent-grant-history, live-grant-history") (lean := "Hydra.GrantAuthorization.Matches, Hydra.GrantAuthorization.covered, Hydra.GrantAuthorization.effect, Hydra.GrantAuthorization.order_agrees, Hydra.GrantAuthorization.admits_iff")
