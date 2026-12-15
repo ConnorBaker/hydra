@@ -2,6 +2,7 @@ module
 
 public import HydraWeb.Jobsets.Durable
 public import HydraCompletionSQLite.Store
+public import HydraNotificationsJson.BuildDecisions
 public import HydraNotificationsSQLite.BuildDecisions
 public import HydraSqlPostgres.Service
 public import HydraNotificationsPostgres.Postgres
@@ -23,7 +24,8 @@ namespace Hydra.Web.Jobsets.BuildNotifications
 open Lean Hydra.Controller Hydra.Controller.Notifications
 
 open Hydra.Controller.Notifications.BuildDecisions
-open Hydra.Controller.Notifications.SQLite.BuildDecisions (Pin bindSource inboxScope outboxScope readSource)
+open Hydra.Controller.Notifications.BuildDecisions.V1 (Pin inboxScope outboxScope)
+open Hydra.Controller.Notifications.SQLite.BuildDecisions (bindSource readSource)
 
 /-- An omitted backend selects the original SQLite configuration. A
 PostgreSQL service must be selected explicitly, separately for each journal. -/

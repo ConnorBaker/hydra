@@ -302,8 +302,50 @@ private def checkManagedRetry (sqlite : System.FilePath) : IO Unit := IO.FS.with
         unless page.reports.isEmpty && page.terminal == some ⟨0, Prelaunch.outcome⟩ do
           throw (IO.userError "the copied history unexpectedly agreed with the original")
 
+private def checkQualifiedPage : IO Unit := withListener fun listener port => do
+  let id ← JournalAuthority.fresh
+  let endpoint : Grpc.Endpoint := ⟨"127.0.0.1", port, 10000⟩
+  let attempt : Journal.Attempt := ⟨41, 7⟩
+  let first : Journal.ReportAt ByteArray := ⟨0, "job".toUTF8⟩
+  let second : Journal.ReportAt ByteArray := ⟨1, ByteArray.mk (Array.replicate Grpc.maxPageBytes 42)⟩
+  let page : Journal.Page ByteArray ByteArray ByteArray :=
+    ⟨attempt, "retained".toUTF8, 0, #[first], some ⟨2, "sealed".toUTF8⟩⟩
+  let limits ← IO.mkRef (#[] : Array Nat)
+  let installed := Grpc.registerBounded _root_.Grpc.Server.empty (fun budget req start limit => do
+    unless budget == Grpc.maxPageBytes && req == attempt && start == 0 do
+      throw (IO.userError "qualified page read changed")
+    limits.modify (·.push limit)
+    -- The second row fits the row limit but cannot fit the unary byte budget.
+    return some (.page (if limit == 2 then { page with reports := #[first, second] } else page))) (some id)
+  let some ⟨service, method, .clientStream handle⟩ := installed.methods.back?
+    | throw (IO.userError "expected a qualified page handler")
+  let traffic ← IO.mkRef (#[] : Array (Array ByteArray × ByteArray))
+  let server := _root_.Grpc.Server.empty.registerClientStream service method fun frames => do
+    let response ← handle frames
+    traffic.modify (·.push (frames, response.1))
+    return response
+  for limit in [1, 2] do
+    let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+    let .ok result ← Grpc.readPageAtAuthority endpoint id attempt 0 limit
+      | throw (IO.userError "qualified page failed")
+    IO.ofExcept (← IO.wait peer)
+    let .page p := result.value | throw (IO.userError "missing qualified page")
+    let #[⟨0, bytes⟩] := p.reports | throw (IO.userError "expected only the first report")
+    unless p.attempt == attempt && p.start == 0 && p.source == page.source &&
+        p.terminal == page.terminal && bytes == "job".toUTF8 do
+      throw (IO.userError "response fitting changed the prefix or metadata")
+  let #[(one, short), (two, fitted)] ← traffic.get | throw (IO.userError "unexpected page retries")
+  unless one != two && short == fitted && (← limits.get) == #[1, 2] do
+    throw (IO.userError "expected distinct requests and identical page replies")
+  let peer ← IO.asTask (prio := .dedicated) (serve listener server)
+  let reader := (Grpc.readerAtAuthority endpoint id).reader
+  let .error .wrongSource ← Remote.pollFresh reader attempt "expected".toUTF8 0 none 1
+    | throw (IO.userError "qualified response bypassed the expected source check")
+  IO.ofExcept (← IO.wait peer)
+
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected SQLITE")
+  checkQualifiedPage
   checkManagedRetry sqlite
   checkSilentHandshake
   checkLateStart

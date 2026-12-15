@@ -321,8 +321,13 @@ def check_component_imports(graph, roots, libraries):
             *registry_storage,
         ),
         "HydraNotifications.Notifications.BuildDecisions": (
+            "hydra-lib-notifications-json", "hydra-lib-notifications-postgres",
             "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
         ),
+        "hydra-lib-notifications-json": (
+            "hydra-lib-notifications-postgres", "hydra-lib-notifications-sqlite", *sql, "hydra-lib-web",
+        ),
+        "HydraNotificationsJson.Occurrence": ("HydraNotifications.Notifications.BuildDecisions",),
         "hydra-lib-completion-promotion": ("hydra-lib-completion-laws", *sql),
         "hydra-lib-completion-laws": sql,
         "HydraForecast.RecordingForecast.Coverage": sql,

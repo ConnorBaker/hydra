@@ -1,3 +1,4 @@
+import HydraNotificationsJson.BuildDecisions
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.PostgresNotifications
 import HydraWeb.Jobsets.PostgresMode
@@ -7,7 +8,7 @@ import HydraCompletionPostgres.Store
 
 open Lean Hydra.Web.Jobsets Hydra.Controller Hydra.Controller.Notifications
 open Hydra.Controller.Notifications.BuildDecisions
-open Hydra.Controller.Notifications.SQLite.BuildDecisions (inboxScope outboxScope)
+open Hydra.Controller.Notifications.BuildDecisions.V1 (inboxScope outboxScope)
 open Hydra.Completion (GuardedStore Key)
 
 private def scope : Scope := ("project", "main")

@@ -1011,6 +1011,8 @@ Use {bpref "notification-subscriber-recovery"}[one key per subscriber and event]
 Hints order the authoritative inventory. The runner journals acknowledgements and exposes uncertainty for reconciliation. Deployment must establish {bpref "notification-backend-refinement"}[persistence and receiver correspondence].
 
 The legacy Perl notifier reads its PostgreSQL build and retry records. Ordinary gateways can project build decisions from SQLite or a fixed PostgreSQL registry to the separate inboxes below.
+
+For build decisions, both journal adapters use the same version 1 JSON encoding for occurrence keys and receipts. The shared codec also defines the build decision scopes and ordered roster. The database adapters own transaction and journal identity checks. The compatibility fixture checks exact retained bytes, including labels outside the gateway’s emitted vocabulary.
 :::
 
 :::definition "sqlite-notification-journal" (parent := "recoverable-dispatch-implementation") (uses := "notification-contract, notification-reconciliation-runner") (lean := "Hydra.Controller.Notifications.SQLite.provision, Hydra.Controller.Notifications.SQLite.resume, Hydra.Controller.Notifications.SQLite.History.store, Hydra.Controller.Notifications.SQLite.History.publisher")

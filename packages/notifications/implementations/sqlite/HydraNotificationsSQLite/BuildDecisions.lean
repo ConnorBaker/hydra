@@ -1,6 +1,6 @@
 module
 
-public import HydraNotifications.Notifications.BuildDecisions
+public import HydraNotificationsJson.BuildDecisions
 public import HydraNotificationsSQLite.SQLite
 import HydraSqlSQLite.Client
 import all Init.System.ST
@@ -11,8 +11,6 @@ the source registry. Sender and inbox journals have separate histories. -/
 namespace Hydra.Controller.Notifications.SQLite.BuildDecisions
 
 open Lean Hydra.Controller.Notifications.BuildDecisions
-
-deriving instance FromJson, ToJson for Subscriber, Event, Payload
 
 /-- Provision once, then configure the returned identity separately. -/
 public structure Journal where
@@ -43,49 +41,19 @@ public def Route.subscriber (route : Route) : Subscriber := ⟨route.name, route
 public def Journal.resume (journal : Journal) (sqlite : System.FilePath) : IO SQLite.History :=
   SQLite.resume sqlite journal.database journal.identity
 
-/-- A journal's durable identity and the local file to exclude from the
-source registry, if any. Remote locations can change on replacement. -/
-public inductive Pin where
-  | sqlite (database : System.FilePath) (identity : String)
-  | remote (provider identity : String)
+-- Preserve the original SQLite entry points for clients resuming v1 journals.
+export Hydra.Controller.Notifications.BuildDecisions.V1 (Pin inboxScope outboxScope)
+
+namespace Pin
+export Hydra.Controller.Notifications.BuildDecisions.V1.Pin (sqlite remote file identity)
+end Pin
 
 public def Journal.pin (journal : Journal) : Pin :=
   .sqlite journal.database journal.identity
 
-public def Pin.file : Pin → Option System.FilePath
-  | .sqlite database _ => some database
-  | .remote .. => none
-
-public def Pin.identity : Pin → String
-  | .sqlite _ id | .remote _ id => id
-
--- Existing SQLite histories keep their exact binding bytes. Changing the
--- provider cannot transfer authority to a copied prefix with the same id.
-private def Pin.binding : Pin → String
-  | .sqlite _ id => id
-  | .remote provider id => provider ++ ":" ++ id
-
-/-- Validate the sender and ordered roster and preserve the original
-binding bytes across source adapters. Exclude any local registry path. -/
 public def rosterBinding (database : Option System.FilePath) (sender : Pin)
-    (subscribers : Array (Subscriber × Pin)) : IO ByteArray := do
-  let mut paths := database.toArray
-  let mut identities := #[]
-  for journal in #[sender] ++ subscribers.map Prod.snd do
-    if let some path := journal.file then
-      unless path.isAbsolute && !paths.contains path do
-        throw (IO.userError "notifications require distinct absolute journal paths and pinned identities")
-      paths := paths.push path
-    unless journal.identity.utf8ByteSize == 64 && journal.identity == journal.identity.toLower &&
-        (Hydra.Sql.decodeBlob journal.identity).isSome &&
-        !identities.contains journal.identity do
-      throw (IO.userError "notifications require distinct absolute journal paths and pinned identities")
-    identities := identities.push journal.identity
-  unless !subscribers.isEmpty && subscribers.all (fun r => !r.1.name.trimAscii.isEmpty) &&
-      (subscribers.map (·.1.name)).toList.eraseDups.length == subscribers.size do
-    throw (IO.userError "notifications require a nonempty roster of distinct named subscribers")
-  let routes := subscribers.map fun (sub, inbox) => (sub, inbox.binding)
-  return (toJson (sender.binding, routes)).compress.toUTF8
+    (subscribers : Array (Subscriber × Pin)) : IO ByteArray :=
+  IO.ofExcept (V1.rosterBinding database sender subscribers)
 
 /-- Pin the ordered roster before any delivery. The publisher namespace
 belongs to the source registry, even when other publishers share a sender
@@ -135,11 +103,6 @@ public def readSource (sqlite database : System.FilePath) (history sql : String)
           AND strict = 1 AND name = 'hydra_web_notifications'));
     {sql}
     COMMIT;"
-
-@[expose] public def inboxScope := "build-decisions-v1"
-
-public def outboxScope (history : String) (subscriber : Subscriber) : String :=
-  (toJson (inboxScope, history, subscriber)).compress
 
 public def outbox (sender : SQLite.History) (history : String) (route : Route) : Ledger :=
   sender.publisher (outboxScope history route.subscriber)

@@ -1,6 +1,7 @@
 module
 
 public import HydraNotifications.Notifications
+public import HydraNotificationsJson.Occurrence
 public import HydraSqlPostgres.Service
 public import Lean.Data.Json
 public import HydraSql.Batch
@@ -236,13 +237,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         return ⟨← decode id, ← decode dest, ← decode payload⟩
   }
 
-local instance : ToJson (Occurrence Id Destination Payload) where
-  toJson row := toJson (row.id, row.binding.destination, row.binding.payload)
-
-local instance : FromJson (Occurrence Id Destination Payload) where
-  fromJson? json := do
-    let (id, dest, payload) ← fromJson? (α := Id × Destination × Payload) json
-    return ⟨id, dest, payload⟩
+open scoped Hydra.Controller.Notifications.OccurrenceJson
 
 /-- A publisher using the exact deposited occurrence as an inbox receipt.
 Admission establishes no subsequent processing by the recipient. -/

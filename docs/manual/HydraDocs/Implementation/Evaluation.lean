@@ -15,6 +15,7 @@ import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluationRpcLaws.ParallelEvaluation.Observation
+import HydraEvaluationRpcLaws.Page.Observation
 import HydraEvaluationRpcLaws.ReportRanges.Fallback
 import HydraEvaluationLaws.Remote.JournalPrefix
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
@@ -373,6 +374,12 @@ Assume exact decoding of this request and pair the caller’s status code with t
 * Pages check attempt, offset, ordinals and terminal bound. For ≤256 requested rows, exact nested protobuf sizes determine the longest prefix fitting 4 MiB with original source and terminal marker.
 * In one transaction SQLite checks the expected authority or absence of enrollment and counts source, outcome and report bytes before exporting a payload prefix. Later rows cannot bypass the first that exceeds the budget. A failed query supplies no size evidence.
 * On resource exhaustion, shrink the limit at the same cursor within the deadline. Oversized single reports can use ranges. Trust peers for journal provenance.
+:::
+
+:::theorem "qualified-evaluation-first-page" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, protected-evaluator-rpcs") (lean := "Hydra.Evaluator.Grpc.Page.First, Hydra.Evaluator.Grpc.Page.canonical, Hydra.Evaluator.Grpc.Page.Served, Hydra.Evaluator.Grpc.Page.RequestCodec, Hydra.Evaluator.Grpc.Page.ReplyCodec, Hydra.Evaluator.Grpc.Page.recorded, Hydra.Evaluator.Grpc.Page.paired, Hydra.Evaluator.Grpc.Page.omitted_fields")
+* For a fixed attempt and start ordinal, if the first unary call succeeds and the qualified reader accepts, the receipt determines the exact protobuf reply payload after decompression. This excludes retries, range reconstruction and lower-level framing.
+* Pair that request and reply with the qualified handler installed by `registerBounded`. Given the request and fitted reply codec round trips for this read, an accepted page preserves the validated callback page's attempt, cursor, source and terminal, with a prefix of its reports. Encoding alone can hide a rival attempt and cursor because it writes the request coordinates.
+* `EvaluatorGrpcDeadline` sends limits one and two. An oversized second row leaves identical replies for distinct requests. The reader accepts the returned source, then `Remote.pollFresh` rejects it against a different expected source. The payload alone cannot identify the request. Routing, physical delivery, fidelity to one protected history and discovery coverage remain separate obligations.
 :::
 
 :::definition "grpc-evaluation-report-chunks" (parent := "journal-evaluator-implementation") (uses := "grpc-evaluation-journal-page, sqlite-evaluation-journal") (lean := "Hydra.Evaluator.Grpc.registerChunks, Hydra.Evaluator.Grpc.readRetainedReport, Hydra.Evaluator.SQLiteJournal.reportChunks")

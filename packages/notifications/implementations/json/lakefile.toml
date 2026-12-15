@@ -1,0 +1,17 @@
+defaultTargets = [ "HydraNotificationsJson" ]
+name           = "hydra-lib-notifications-json"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-notifications"
+path = "../../core"
+
+[[lean_lib]]
+globs = [ "HydraNotificationsJson.+" ]
+name  = "HydraNotificationsJson"

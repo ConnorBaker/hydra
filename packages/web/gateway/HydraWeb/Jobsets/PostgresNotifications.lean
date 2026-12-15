@@ -1,3 +1,4 @@
+import HydraNotificationsJson.BuildDecisions
 import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.PostgresMode
@@ -40,7 +41,7 @@ structure PostgresAccess where
   private wakeOnChange : Bool
 
 private def roster (sender : JournalAccess) (routes : Array Subscription) : IO ByteArray :=
-  SQLite.BuildDecisions.rosterBinding none sender.pin
+  IO.ofExcept <| BuildDecisions.V1.rosterBinding none sender.pin
     (routes.map fun route => (route.subscriber, route.inbox.pin))
 
 /-- Provision the publisher before any gateway opens the registry. -/

@@ -1,3 +1,4 @@
+import HydraNotificationsJson.BuildDecisions
 import HydraNotificationsPostgres.Postgres
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
@@ -5,7 +6,8 @@ import HydraWeb.Jobsets.Notifications
 
 open Lean Hydra.Web.Jobsets Hydra.Controller Hydra.Controller.Notifications
 open Hydra.Controller.Notifications.BuildDecisions
-open Hydra.Controller.Notifications.SQLite.BuildDecisions (Pin bindSource outboxScope inboxScope)
+open Hydra.Controller.Notifications.BuildDecisions.V1 (Pin outboxScope inboxScope)
+open Hydra.Controller.Notifications.SQLite.BuildDecisions (bindSource)
 
 private def scope : Scope := ("demo", "main")
 private def subscriber : Subscriber := ⟨"audit", 3⟩

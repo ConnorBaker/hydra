@@ -9,6 +9,10 @@ name = "hydra-lib-notifications"
 path = "../../core"
 
 [[require]]
+name = "hydra-lib-notifications-json"
+path = "../json"
+
+[[require]]
 name = "hydra-lib-sql"
 path = "../../../sql/core"
 

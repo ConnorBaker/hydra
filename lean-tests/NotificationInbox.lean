@@ -1,4 +1,6 @@
 import Mathlib.Data.Nat.Pairing
+import HydraNotificationsJson.BuildDecisions
+import HydraNotificationsJson.Occurrence
 import HydraNotificationsSQLite.BuildDecisions
 import HydraNotifications.Notifications.Subscribers
 
@@ -259,6 +261,29 @@ private def replacements (sqlite dir : String) : IO Unit := do
   require ((← db sqlite path "SELECT count(*) FROM sqlite_schema;") == "0")
     "provision changed the WAL database schema"
 
+-- A v1 key includes the kind. The v1 codec permits decision strings
+-- outside the three emitted by the gateway, including the empty string.
+open scoped Hydra.Controller.Notifications.OccurrenceJson in
+private def legacyReceipt : IO Unit := do
+  let subscriber := r#"{"generation":1,"name":"audit"}"#
+  let event := r#"{"attempt":0,"generation":0,"history":"H","invocation":1,"jobset":"J","# ++
+    r#""kind":"other","project":"P","request":2}"#
+  let key := "[" ++ event ++ "," ++ subscriber ++ "]"
+  let bytes := "[" ++ key ++ ",[" ++ subscriber ++
+    r#",{"decision":"","job":["job"],"output":"out"}]]"#
+  let restored : BuildDecisions.Row ← IO.ofExcept (Lean.Json.parse bytes >>= Lean.fromJson?)
+  require ((Lean.toJson restored.id).compress == key && (Lean.toJson restored).compress == bytes)
+    "changed the persisted notification key or receipt"
+  let (original, sub) := restored.id
+  require (BuildDecisions.V1.outboxScope original.history sub ==
+    (r#"["build-decisions-v1",["H","# ++ subscriber ++ "]]")) "changed the outbox scope"
+  let other := Subscribers.occurrence {original with kind := "build-decision"} sub restored.binding.payload
+  let changed := Subscribers.occurrence original sub {restored.binding.payload with decision := "success"}
+  let empty : State _ _ _ BuildDecisions.Row := fun _ => none
+  let ledger := (empty.record restored).2
+  require ((ledger.record other).1 == .recorded && (ledger.record changed).1 == .conflict)
+    "aliased two event kinds or discarded a decision conflict"
+
 -- The same physical inbox can contain an exact prior admission from
 -- another source or subscription. Neither operation may accept its row.
 private def buildDecisions (sqlite dir : String) : IO Unit := do
@@ -457,6 +482,7 @@ private def compareHints (sqlite dir : String) : IO Unit := do
 
 def main (args : List String) : IO Unit := do
   let [sqlite] := args | throw (IO.userError "expected the SQLite executable")
+  legacyReceipt
   IO.FS.withTempDir fun root => do
     buildDecisions sqlite root.toString
     compareHints sqlite root.toString
