@@ -235,7 +235,7 @@ htmlSplit := .never
 
 * Trace both grants and launches from the browser trigger to the UI’s publication evidence. Match that evidence to the direct builds already checked for the same selection and revision. Preserve the attribution across recovery when distinct requests produce identical bytes. {bpref "web-jobset-publication"}[Web correspondence] and {bpref "named-delivery-deployment-refinement"}[named delivery correspondence] track these obligations.
 * The {ref "scheduled-niks3-checks"}[paired delivery test] confirms one listed order while a second stays pending, then recovers the original order after the inventory expands. Establish complete discovery of pending orders and recover provisional roots left by interrupted {bpref "named-output-handover"}[handover]. The {ref "stock-delivery-checks"}[guest transfer check] exercises inter-host and receiver-side interruptions. Verify source collection authority across placement and authority changes.
-* Repeat the fixed workload with one change to persistence or notification. Across each tested failure, recover outstanding work and admit a fresh request through the original ingress. The {bpref "replicated-jobset-service"}[service obligation] records the required authorities, capacity and retry assumptions.
+* Repeat the two-revision fixed workload with one change to persistence or notification. For each tested failure, including every covered authority failure, recover outstanding work and admit a fresh request through the original ingress. The {bpref "replicated-jobset-service"}[service obligation] records the required authorities, capacity and retry assumptions.
 
 ## Integration checks
 
