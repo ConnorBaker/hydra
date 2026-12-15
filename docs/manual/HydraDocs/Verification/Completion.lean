@@ -317,7 +317,7 @@ The first two jobsets share a source and offer both evaluators. Verify local HTT
 6. Once B reaches zero, verify the history is unchanged. A still supplies a worker observation. B retains success and `reportedPath` with `worker` and `outputPath` both `null`. HTML attributes the path to the evaluator.
 7. Submit the third form with a distinct source. Offer both evaluators with A first and allow only A to realize. Require execution of the third build and six settled grants. Replay all three tokens and require unchanged runs, intents, requests, grants, charges, launches and journals.
 
-The pre-claim replacement sequence passed in the three-guest VM at `5488a671`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
+The full seven-step sequence passed in the three-guest VM at `568058ec`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
 
 # Comparing worker placement and cache traffic
 %%%

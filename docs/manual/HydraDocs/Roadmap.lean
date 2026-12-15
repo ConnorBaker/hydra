@@ -397,6 +397,7 @@ The NixOS fixtures exercise separate failure sequences within this deployment.
 
 * `nixos-ha` recovers exact trigger registrations over one floating address after ingress loss and an operator-fenced writer handoff. It rejects promotion before committed WAL is applied, and the retired writer stays unavailable after reboot.
 * `nixos-ha-browser` recovers a lost redirect and accepts a second successful remote run after the frontend host crashes. The controller, writer and worker stay live.
+* `nixos-ha-browser-execution` passed at `568058ec`. The browser replays the original trigger while its evaluator and worker host is offline. Rebooting the retained disk recovers the settled report and output. A fresh trigger publishes a distinct output after the reboot. The outage starts after settlement.
 * `nixos-ha-routed-browser` passed at `e9f5891e`. Its fixed frontend covers a controlled PostgreSQL handoff, retained browser receipt, fresh jobset and stale-writer rejection.
 * `nixos-ha-routed-frontends` passed at `087d9cba`. The answering frontend dies, a second takes over the same browser address, and the original browser submission recovers after controlled writer promotion. The gateways, evaluator and worker run on the execution host.
 * `nixos-ha-routed-headless` passed at `79aa72c4`. A detached reconciler host dies with a charged build. After controlled writer promotion, exact replay and fresh registration work over the same address. An orchestrated replacement reconciler resumes work without repeating the original launch.
