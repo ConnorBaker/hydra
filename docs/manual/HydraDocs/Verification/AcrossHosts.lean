@@ -129,6 +129,8 @@ tag := "scheduled-host-competition"
 
 The opt-in `scheduled-jobset-competition` fixture submits two Perl jobsets. The controller hosts the gateway, queue and one gRPC authority listener per claimant. Two other guests each run an evaluator, direct worker and Nix daemon. Both jobsets offer both journals and builders, with opposite guests preferred for evaluation and realization.
 
+The `DurableQueue.lean --highs` fixture compares identical snapshots from named mixed evaluation and realization registrations. In batches of 2, 4 and 8 requests with 3, 7 and 14 offers, first fit selects 1, 3 and 6 requests and HiGHS selects 2, 4 and 8. Reversing evaluator offers in the four-request case lets both select all four. The fixture offers alternate assignments with equal objective value and checks the returned descriptors, grants and slot loads. It times the planner callback and a separate validation replay. Queue wait and execution time need a running workload.
+
 :::table +header
 * * Condition
   * Required observation

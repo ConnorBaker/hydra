@@ -207,7 +207,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Read the source, enabled state and selected outputs.
   * Edit inputs, clone or delete
 * * Inspect an evaluation
-  * Open retained runs and compare selected outputs, statuses, source strings and derivation paths.
+  * Open retained runs and compare selected outputs, statuses, source strings and derivation paths. Each run shows its own diagnostics and publication observations.
   * Full job and input changes, comparisons across jobsets
 * * Follow a job
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
