@@ -119,7 +119,46 @@ let
           };
         }
     // inputs.nixpkgs.lib.optionalAttrs (metadata == { } && name == "base") {
-      standalone = builtins.mapAttrs (_: p: p.drvPath) rt.libraries;
+      # Clients must get the same build regardless of request order or repetition.
+      clients =
+        let
+          delivery = "HydraDelivery.NamedDelivery.Core";
+          directory = "HydraDirectoryApi.ExecutorDirectory.Observation";
+          client = modules: self.lib.mkLeanInterface { inherit system modules; };
+          modules = [
+            delivery
+            directory
+          ];
+          pure = client modules;
+          reversed = client (inputs.nixpkgs.lib.reverseList modules);
+          repeated = client (modules ++ modules);
+          transport = [ "HydraDeliveryRpc.NamedDelivery.Grpc" ];
+          rpc = client transport;
+        in
+        assert pure.roots == modules;
+        assert builtins.all (p: p.roots == modules && p.drvPath == pure.drvPath) [
+          reversed
+          repeated
+        ];
+        assert rpc.roots == transport;
+        assert inputs.nixpkgs.lib.assertMsg (
+          pure.buildInputs == [ ] && map toString pure.nativeBuildInputs == [ (toString pure.leanToolchain) ]
+        ) "Unexpected build input in pure Lean client";
+        builtins.mapAttrs (_: p: { inherit (p) roots drvPath; }) { inherit pure rpc; };
+      standalone = builtins.mapAttrs (
+        name: p:
+        let
+          # Different store paths can still compete for the same SONAME.
+          linked = map builtins.baseNameOf p.linked;
+        in
+        assert inputs.nixpkgs.lib.assertMsg (
+          inputs.nixpkgs.lib.allUnique linked
+          && !(
+            builtins.elem "libhydra-lean-batteries.so" linked && builtins.elem "libhydra-lean-mathlib.so" linked
+          )
+        ) "Duplicate native Lean provider in ${name}";
+        p.drvPath
+      ) rt.libraries;
       # Check the selected source trees against actual derivation inputs.
       libraries = builtins.mapAttrs (
         _: p: builtins.mapAttrs (_: dep: dep.drvPath) p.libraries

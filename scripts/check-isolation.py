@@ -616,6 +616,29 @@ def check_sources(state, graph, roots, directories, opts):
             actual.update(files)
         return actual
 
+    # A downstream client selects individual modules, even when their whole
+    # libraries need other providers. Check both sides of the gRPC boundary.
+    clients = state.pop("clients")
+    info.update(derivations([p["drvPath"] for p in clients.values()], opts))
+    for client in ("pure", "rpc"):
+        drv = clients[client]["drvPath"]
+        requested = {module_path(graph, module) for module in clients[client]["roots"]}
+        if client == "pure" and any(graph[path]["external"] != ["Init"] for path in requested):
+            raise SystemExit("Expected only Init in the pure interface")
+        expected = requested if client == "pure" else closure(graph, requested)
+        actual = staged(drv, Path("."))
+        if actual != expected:
+            raise SystemExit(f"{client} interface: unexpected sources {sorted(actual ^ expected)}")
+        inputs = {path.partition("-")[2] for path in info[Path(drv).name]["inputs"]["drvs"]}
+        grpc = "hydra-lean-grpc-dependencies.drv" in inputs
+        ssl = any(name.startswith("openssl-") for name in inputs)
+        if grpc != (client == "rpc") or ssl != grpc:
+            raise SystemExit(f"{client} interface: unexpected gRPC or OpenSSL inputs {sorted(inputs)}")
+        if client == "pure" and any(
+            name.startswith("hydra-lib-") or name.endswith(("-dependencies.drv", "-shared.drv")) for name in inputs
+        ):
+            raise SystemExit(f"Pure client pulled in a provider: {sorted(inputs)}")
+
     # Standalone libraries expose every owned module but should only
     # inherit the parts of sibling packages those modules actually use.
     libraries = {name for name, path in directories.items() if path.is_relative_to("packages")}
