@@ -64,6 +64,40 @@ private theorem call_ok {c : Command} {r : Reply} (h : Succeeds (client.call gra
     change EST.Out.ok (a.mapError (Error.command c)) u = EST.Out.ok (.ok r) t at h
     cases a <;> simp_all [Except.mapError]
 
+private theorem continue_ok {x : ExceptT Error IO α} {f : α → ExceptT Error IO β} {a : α}
+    (h : Succeeds x a s t) : (x >>= f).run s = (f a).run t := by
+  change EST.bind x.run (ExceptT.bindCont f) s = _
+  change x.run s = .ok (.ok a) t at h
+  unfold EST.bind
+  simp only [h, ExceptT.bindCont]
+  rfl
+
+private theorem call_of_sent {c : Command} {r : Reply}
+    (h : Sent client grant.handle c r s t) :
+    Succeeds (client.call grant c) r s t := by
+  change (client.send grant.handle c).toIO s = .ok (.ok r) t at h
+  change EST.bind (client.send grant.handle c).toIO
+    (fun a => pure (a.mapError (Error.command c))) s = _
+  unfold EST.bind
+  rw [h]
+  rfl
+
+private theorem bind_of_sent
+    (h : Sent client grant.handle .bind (.binding .bound) s t) :
+    Succeeds (client.bind grant) .bound s t := by
+  unfold Client.bind Succeeds
+  rw [continue_ok (call_of_sent h)]
+  rfl
+
+private theorem observe_of_sent {snapshot : Snapshot}
+    (h : Sent client grant.handle .observe (.observation (some snapshot)) s t)
+    (fits : snapshot.replyFitsPhase = true) :
+    Succeeds (client.observe grant) (some snapshot) s t := by
+  unfold Client.observe Succeeds
+  rw [continue_ok (call_of_sent h)]
+  simp only [Option.all_some, fits, ↓reduceIte]
+  rfl
+
 private theorem bound {b} (h : Succeeds (client.bind grant) b s t) :
     Sent client grant.handle .bind (.binding b) s t := by
   unfold Client.bind at h
@@ -103,6 +137,12 @@ private theorem policy {a : IO Bool} {b : Bool}
     EST.Out.ok (.ok (.ok b)) t at h
   unfold EIO.toBaseIO at h
   cases he : a s <;> simp_all
+
+private theorem lifted_policy {action : IO Bool} {b : Bool} (h : action s = .ok b t) :
+    Succeeds (liftM action.toBaseIO) (.ok b) s t := by
+  change EST.Out.ok (Except.ok (action.toBaseIO s).val) (action.toBaseIO s).state = _
+  unfold EIO.toBaseIO
+  rw [h]
 
 variable {accept : Evidence → IO Bool} {snapshot : Snapshot} {started : Option StartResult}
   {completion : Option CompletionReply}
@@ -149,12 +189,23 @@ pending first snapshot causes a start, followed by a fresh observation. -/
       Sent client handle .observe (.observation (some first)) s u ∧
       Sent client handle .start (.start result) u t
 
+/-- The positive prefix with the phase check on the first observation.
+A pending snapshot that carries a local reply stops advance before Start. -/
+@[expose] public def CheckedBeforeObservation (client : Client) (handle : DispatchHandle)
+    (snapshot : Snapshot) (started : Option StartResult) (s t : Token) : Prop :=
+  match started with
+  | none => BeforeObservation client handle snapshot none s t
+  | some result => ∃ (first : Snapshot) (u : Token), first.phase = .pending ∧
+      first.replyFitsPhase = true ∧
+      Sent client handle .observe (.observation (some first)) s u ∧
+      Sent client handle .start (.start result) u t
+
 private theorem advance_checked
     (h : client.advance grant accept s =
       .ok (.ok (.observed (some snapshot) started completion)) t) :
     snapshot.replyFitsPhase = true ∧
     ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
-      BeforeObservation client grant.handle snapshot started b u ∧
+      CheckedBeforeObservation client grant.handle snapshot started b u ∧
       Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
       Proposal client grant.handle accept snapshot completion v t := by
   unfold Client.advance at h
@@ -177,7 +228,8 @@ private theorem advance_checked
     | none => contradiction
     | some first =>
       simp at pending
-      exact ⟨(read fresh).2, _, _, _, bound initiated, ⟨_, _, pending, (read initial).1, call_ok start⟩,
+      exact ⟨(read fresh).2, _, _, _, bound initiated,
+        ⟨_, _, pending, (read initial).2, (read initial).1, call_ok start⟩,
         (read fresh).1, proposal⟩
   · rename_i ordinary
     obtain ⟨rfl, rfl, proposal⟩ := proposal_ok afterRead
@@ -203,6 +255,67 @@ public theorem advance_observed
       BeforeObservation client grant.handle snapshot started b u ∧
       Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
       Proposal client grant.handle accept snapshot completion v t := by
-  exact (advance_checked h).2
+  obtain ⟨_, b, u, v, bound, calls, observed, proposed⟩ := advance_checked h
+  refine ⟨b, u, v, bound, ?_, observed, proposed⟩
+  cases started with
+  | none => exact calls
+  | some result =>
+    obtain ⟨first, w, pending, _, read, start⟩ := calls
+    exact ⟨first, w, pending, read, start⟩
+
+private theorem propose_of_trace (trace : Proposal client grant.handle accept snapshot completion s t) :
+    Succeeds (client.propose grant accept (some snapshot) started)
+      (.observed (some snapshot) started completion) s t := by
+  unfold Proposal at trace
+  unfold Client.propose Succeeds
+  simp only [Option.bind_some]
+  split at trace
+  · rename_i evidence found
+    simp only [found]
+    cases completion with
+    | none =>
+      rw [continue_ok (lifted_policy trace)]
+      rfl
+    | some reply =>
+      obtain ⟨u, accepted, sent⟩ := trace
+      rw [continue_ok (lifted_policy accepted)]
+      simp only
+      rw [continue_ok (call_of_sent sent)]
+      rfl
+  · rename_i noResult
+    obtain ⟨rfl, rfl⟩ := trace
+    split
+    · rename_i evidence found
+      exact (noResult evidence found).elim
+    · rfl
+
+/-- Exact positive advance of one callable worker route. The initial and
+final observations satisfy the worker-phase check. Completing the sequence
+also requires the caller's actual policy result at the observed IO state. -/
+public theorem advance_observed_iff :
+    client.advance grant accept s = .ok (.ok (.observed (some snapshot) started completion)) t ↔
+      snapshot.replyFitsPhase = true ∧
+      ∃ b u v, Sent client grant.handle .bind (.binding .bound) s b ∧
+        CheckedBeforeObservation client grant.handle snapshot started b u ∧
+        Sent client grant.handle .observe (.observation (some snapshot)) u v ∧
+        Proposal client grant.handle accept snapshot completion v t := by
+  refine ⟨advance_checked, ?_⟩
+  rintro ⟨fits, b, u, v, binding, before, observed, proposed⟩
+  unfold Client.advance
+  rw [continue_ok (bind_of_sent binding)]
+  simp only [↓reduceIte]
+  cases started with
+  | none =>
+    obtain ⟨ordinary, rfl⟩ := before
+    rw [continue_ok (observe_of_sent observed fits)]
+    simp only [Option.any_some, beq_iff_eq, ite_eq_right ordinary]
+    exact propose_of_trace proposed
+  | some result =>
+    obtain ⟨first, x, pending, valid, initial, launch⟩ := before
+    rw [continue_ok (observe_of_sent initial valid)]
+    simp only [Option.any_some, pending, beq_self_eq_true, ↓reduceIte]
+    rw [continue_ok (call_of_sent launch)]
+    rw [continue_ok (observe_of_sent observed fits)]
+    exact propose_of_trace proposed
 
 end Hydra.Controller.WorkerDispatch
