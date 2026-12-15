@@ -90,10 +90,11 @@ public def ReportChecked (config : Config E) (scope : SQLite.Obligation) (report
 
 variable {scope : SQLite.Obligation} {r : SQLite.Report} {s t : Token}
 
-private theorem route_fields {route : IetsRun.Route c.geometry}
-    (found : c.route scope r.assignment = .ok route) :
+private theorem route_fields {assignment : SQLite.Assignment} {route : IetsRun.Route c.geometry}
+    (found : c.route scope assignment = .ok route) :
     c.chunkFor scope = some route.chunk ∧
-    JournalBinding.Identity.parse r.assignment.worker = .ok route.identity ∧
+    JournalBinding.Identity.parse assignment.worker = .ok route.identity ∧
+    Materialize.workerIdentity route.origin = assignment.worker ∧
     route.worker.authority = route.identity.authority ∧
     route.worker.attempt = route.identity.producerAttempt ∧
     route.worker.originStore = route.identity.originStore ∧
@@ -102,7 +103,9 @@ private theorem route_fields {route : IetsRun.Route c.geometry}
   simp only [IetsRun.Config.route, bind, Except.bind] at found
   repeat split at found <;> try contradiction
   cases found
-  exact ⟨by assumption, by assumption, rfl, rfl, rfl, rfl⟩
+  refine ⟨by assumption, by assumption, ?_, rfl, rfl, rfl, rfl⟩
+  apply beq_iff_eq.mp
+  assumption
 
 private theorem attempt_eq {x y : Journal.Attempt} (h : (x == y) = true) : x = y := by
   cases x; cases y
@@ -343,6 +346,114 @@ public theorem checkpoint_report
   cases one
   exact ⟨parsed, src.trans (congrArg some (binding.symm.trans sourceEq)),
     report, line, obs, job, outcome, v, first, hd, he, inspected, mark, loaded⟩
+
+private theorem one_entry {α β : Type} (x : α) (b : β) (f : α → β → IO (ForInStep β)) :
+    forIn #[x] b f = (do match ← f x b with | .done a | .yield a => pure a) := by
+  rw [← Array.forIn_toList]
+  rfl
+
+/-- A covered result from the decision callback used by openSQLite with
+ordinary checkpointing enabled. This starts at the callback, before any
+subsequent attempt to commit its decision. -/
+public def CoveredDecision (config : Config E) (store : Store) (manifest : Manifest)
+    (obs : Observation) (coverage : Sealing.Coverage) (s t : Token) : Prop :=
+  config.input.inventoryRowLimit = none ∧ config.incrementalManifest = some manifest ∧
+  config.checkDecision (some (store, manifest)) obs s = .ok (.covered coverage) t
+
+/-- With one settled shard and a protected nonempty sealed journal, the
+covered callback result requires the configured connection, a verified replay
+and a successful certificate. The deployment
+associates that connection with the protected producer history. -/
+public theorem covered_checkpoint
+    {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
+    {coverage : Sealing.Coverage} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    (one : obs.frontier.entries = #[entry])
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
+    (authority : ∀ identity calls u,
+      JournalBinding.Identity.parse assignment.worker = .ok identity →
+      c.connect identity s = .ok (some calls) u →
+      Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩ ∧
+      Probe state calls.reader identity.producerAttempt u)
+    (decision : CoveredDecision c store manifest obs coverage s t) :
+    let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    obs.frontier.parent = c.parent ∧
+    ∃ chunk identity origin calls u v report line observed witness child w,
+      c.chunkFor entry.obligation = some chunk ∧
+      JournalBinding.Identity.parse assignment.worker = .ok identity ∧
+      identity.source = some source ∧ c.connect identity s = .ok (some calls) u ∧
+      Materialize.workerIdentity origin = assignment.worker ∧
+      store.verify request (fun key => pure (if key == identity then
+        some (ParallelEvaluation.readerFor c.input chunk origin calls.reader) else none))
+        (fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+          some "completed" else none)
+        (fun row => do
+          let (r, _) ← row.report?
+          guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
+          return Materialize.positiveProjection r)
+        (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports u =
+          .ok (.verified witness) w ∧
+      calls.reader.readPage identity.producerAttempt 0 1 u = .ok (.page
+        ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v ∧
+      decodeReport bytes = .ok (report, line) ∧
+      decodeObservedTerminal identity.producerAttempt source closed = .ok observed ∧
+      ParallelEvaluation.reportInScope c.geometry chunk report ∧ manifest.allowsReport report ∧
+      manifest.complete obs.frontier.parent entry.obligation #[] observed.outcome ∧
+      CheckpointLoad store request ((Materialize.positiveProjection report).map fun (name, fact) =>
+        ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray
+        (rest.length + 1) "completed" v ∧
+      obs.checkpointReplay witness = some child ∧ coverage.children = #[child] ∧
+      c.certify obs w = .ok (some coverage.evidence) t := by
+  obtain ⟨ordinary, _, callback⟩ := decision
+  unfold IetsRun.Config.checkDecision at callback
+  obtain ⟨result, w, run, reply⟩ := EST.bind_ok.mp callback
+  rcases result with (_ | _ | _) | children <;> try cases reply
+  dsimp only at reply
+  obtain ⟨_ | evidence, final, certify, returned⟩ := EST.bind_ok.mp reply
+  · dsimp only at returned
+    cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases returned
+  cases returned
+  unfold IetsRun.Config.replayChecked at run
+  dsimp only at run
+  split at run <;> try cases run
+  rename_i parent
+  rw [one, one_entry] at run
+  rw [settled] at run
+  simp only [BEq.rfl, ↓reduceIte] at run
+  cases routeEq : c.route entry.obligation assignment with
+  | error => rw [routeEq] at run; cases run
+  | ok route =>
+    rw [routeEq] at run
+    dsimp only at run
+    obtain ⟨acc, z, loop, finish⟩ := EST.bind_ok.mp run
+    obtain ⟨step, y, action, yielded⟩ := EST.bind_ok.mp loop
+    obtain ⟨_ | calls, u, connect, rest⟩ := EST.bind_ok.mp action
+    · cases rest; cases yielded; cases finish
+    dsimp only at rest
+    obtain ⟨_ | progress | witness, v, verify, after⟩ := EST.bind_ok.mp rest
+    · cases after; cases yielded; cases finish
+    · cases after; cases yielded; cases finish
+    dsimp only at after
+    cases check : obs.checkpointReplay witness <;> rw [check] at after <;> cases after <;>
+      cases yielded <;> try cases finish
+    simp at finish
+    cases finish
+    obtain ⟨chunk, parsed, worker, _⟩ := route_fields routeEq
+    obtain ⟨protectedAt, provider⟩ := authority _ _ _ parsed connect
+    obtain ⟨_, src, report, line, observed, job, outcome, v, first, decoded, marker,
+      inspected, accepted, loaded⟩ :=
+      checkpoint_report (c := c) ordinary protectedAt provider verify (by intro h; cases h)
+    simp [ParallelEvaluation.Row.report?, guard] at inspected
+    simp at accepted parent
+    obtain ⟨completed, rfl⟩ := accepted
+    split at inspected <;> cases inspected
+    rename_i allowed
+    exact ⟨parent.1, route.chunk, route.identity, route.origin, calls, u, v, report, line,
+      observed, witness, _, w, chunk, parsed, src, connect, worker, verify, first, decoded,
+      marker, allowed.1, allowed.2, completed, loaded, check, rfl, certify⟩
 end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
@@ -408,7 +519,7 @@ public theorem checked_citation (ok : ReportChecked c scope r s t) :
     rename_i checks header limit
     obtain ⟨observed, rfl⟩ := EST.Out.ok.inj checked
     simp only [Bool.and_eq_true_iff, beq_iff_eq, Materialize.ReportReader.matches] at checks observed header
-    obtain ⟨partition, parsed, authority, number, store, origin⟩ := route_fields routeEq
+    obtain ⟨partition, parsed, _, authority, number, store, origin⟩ := route_fields routeEq
     simp only [and_assoc] at checks
     obtain ⟨shard, invocation, _, _, _, _, assigned, _, owner⟩ := checks
     rw [origin] at assigned

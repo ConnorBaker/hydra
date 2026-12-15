@@ -738,6 +738,14 @@ The lookup returns a cursor within the count. It can default to zero when no che
 In `ShardReplayCheckpoint.lean`, another journal has the same attempt, source and seal. Its first row has different bytes with the same positive projection and its last positive differs. At cursor two of three, the probe passes and checking ordinal two blocks verification. After the original journal completes, the same alternate reader supplies only the probe and verification returns the retained positives. The resolver must keep the same producer history across passes. Interpreting the lookup as a faithful ledger comparison still depends on SQLite.
 :::
 
+:::theorem "shard-checkpoint-decision" (parent := "shard-discovery-implementation") (uses := "shard-checkpoint-probe") (lean := "Hydra.Controller.ShardAuthority.Refinement.CoveredDecision, Hydra.Controller.ShardAuthority.Refinement.covered_checkpoint")
+Consider the ordinary checkpoint callback configured by `openSQLite` for a frontier with one settled entry. Assume the connection for its parsed worker serves the probe above a protected cut for that producer attempt with a sealed, nonempty journal. A covered decision requires the configured parent and chunk. The controller connects to the parsed identity and verifies the settlement under the version 2 policy using the assigned origin and the negotiated page limit.
+
+The raw probe starts in the state returned by that connection. The decoded first report passes both chunk ownership and manifest checks. The terminal passes the manifest completion check. The lookup uses the resulting projection and protected count. The verified witness yields the sole returned child and the configured certificate call starts where verification finished.
+
+The result starts at the callback. It assumes the authority association and leaves opening the store, later pages, SQLite persistence, certificate validity and committing the decision open.
+:::
+
 :::definition "iets-report-ownership" (parent := "shard-discovery-implementation") (uses := "iets-shard-headless-run, iets-durable-replay-checkpoint") (lean := "Hydra.Controller.ParallelEvaluation.reportInScope, Hydra.Controller.ParallelEvaluation.runAssigned, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren, Hydra.Controller.ShardAuthority.IetsCoverage.Manifest.allowsReport")
 Even permissible unrelated nonfatal diagnostics require path ownership above or below the split. Check whole pages before callbacks and recheck independently in full and incremental settlement replay. Only empty-path diagnostics cross shards freely. They block finite requests as prefixes of every required name.
 
@@ -828,7 +836,7 @@ Faithful complete static capture retains ancestors because the patched collector
 *Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Account for unresolved ancestors, skipped nodes and aggregate membership beyond finite positives. With pinned pure evaluation, fixed-hash inputs and IFD disabled, inherited `IETS_OFFLINE` alone changed a positive to a named diagnostic despite successful exit.
 :::
 
-:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-probe") (tags := "open-obligation")
+:::theorem "durable-shard-runtime-refinement" (parent := "shard-discovery-implementation") (uses := "durable-shard-delegation, iets-replacement-binding, sqlite-recorded-shard-check, checked-shard-citation, shard-report-realization-materialization, shard-parent-seal-observations, shard-checkpoint-decision") (tags := "open-obligation")
 *Open obligation.* Refine concurrent SQLite acceptance, settlement and sealing to guarded discovery across restart and lost replies. Bind journal identities to authorities. Establish common inputs and context across configuration, environment, options and store resolution. Require coherent coverage across replacements and cross-shard ancestor diagnostics. Preserve every required selection through replay. SQLite and NixOS fixtures cover particular inputs and policies.
 :::
 
