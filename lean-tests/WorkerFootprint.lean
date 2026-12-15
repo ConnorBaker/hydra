@@ -1,3 +1,4 @@
+import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.Grpc.Footprint.Group
 import HydraNixExecution.LaunchScope.Preparation
 import HydraCompletionApi.ResourceReservation.Json
@@ -115,7 +116,29 @@ private def live (port origin target first second : String) : IO Unit := do
   let stale ← Group.client endpoint 19 "replaced" #[a, b] (← endpoint.deadline)
   IO.println (Lean.toJson [one, two, both, stale]).compress
 
+-- Repeat the held consumer's Bind against a different live claimant.
+-- Keep the exact handle and scope. A transport failure is inconclusive.
+private def crossedBind (port pin key generation operation claimant assignment descriptor : String) :
+    IO Unit := do
+  let some port := port.toNat? | throw (IO.userError "invalid test port")
+  let some request := key.toNat? | throw (IO.userError "invalid request")
+  let some generation := generation.toNat? | throw (IO.userError "invalid generation")
+  let some operation := operation.toNat? | throw (IO.userError "invalid operation")
+  let some claimant := claimant.toNat? | throw (IO.userError "invalid claimant")
+  let some assignment := assignment.toNat? | throw (IO.userError "invalid assignment")
+  unless 0 < port && port < UInt16.size && [request, generation, operation, claimant].all (· < UInt64.size) do
+    throw (IO.userError "invalid worker port or dispatch identifier")
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", port.toUInt16, 5000⟩
+  let transport := Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc fun service method body => do
+    endpoint.callBefore (← endpoint.deadline) service method body
+  let handle : Hydra.Agent.Control.DispatchHandle :=
+    ⟨⟨request.toUInt64, generation.toUInt64⟩, ⟨operation.toUInt64, claimant.toUInt64, assignment, descriptor⟩⟩
+  let .error .scopeRejected ← transport.send pin handle .bind
+    | throw (IO.userError "expected a worker refusal for the crossed claimant")
+
 def main (args : List String) : IO Unit := do
+  if let ["--crossed-bind", port, pin, key, generation, op, claimant, assignment, work] := args then
+    return ← crossedBind port pin key generation op claimant assignment work
   if let ["--live", port, origin, target, first, second] := args then
     return ← live port origin target first second
   let [python, chmod, script] := args | throw (IO.userError "expected Python, chmod and path-info fixture")

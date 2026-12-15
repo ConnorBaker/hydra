@@ -625,6 +625,8 @@ Linux `WorkerStartup.py` checks configuration before listening. A single daemon 
 
 The signed HTTP variant gives each worker its own loopback cache endpoint. Planning fetches metadata only. The granted worker’s endpoint serves 528 compressed archive body bytes with a stable cache and 600,492 after the builder moves. Each trial rechecks its original grant before dispatch. The fixture checks completed response bodies and independent destination registrations. Header and transport overhead, client receipt and cross-host traffic require separate evidence.
 
+In the stable HTTP locality trial, cross the two live ports after granting work to the second claimant. The held sweep reports an unconfirmed command for that grant. A separate `Bind` using the stored handle and pinned scope receives `scopeRejected` at the first listener. The same assignment retains its charge without a launch record. Neither inventory nor cache log changes. Restore the routes and the second worker completes that assignment. An earlier footprint observation cannot establish where a later command goes.
+
 Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2000 and 4160 bytes for job one, 2120 and 2000 for job two. Check inequalities since sizes vary.
 
 :::table +header

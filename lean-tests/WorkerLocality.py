@@ -313,6 +313,39 @@ os.execv({nix!r}, [{nix!r}, *args])
         if http:
             assert [read_cache(server) for server in servers] == probes
 
+        if name == "http-locality":
+            # Both workers are live. Cross the consumer ports after planning.
+            # Keep the eligibility routes consistent for the pins check.
+            routes = queue["realizationWorkers"]
+
+            def cross_ports():
+                for pair in (routes, queue["realizationEligibility"]["workers"]):
+                    pair[0]["port"], pair[1]["port"] = pair[1]["port"], pair[0]["port"]
+
+            with closing(sqlite3.connect(ledger)) as db:
+                handle, = db.execute("""
+                    SELECT request_id, generation, operation, claimant, assignment, CAST(descriptor AS TEXT)
+                    FROM hydra_resource_reserved_grants
+                """)
+            cross_ports()
+            config.write_text(json.dumps(queue))
+            refused = subprocess.run([scheduler, "execute-realizations", config, "--once"],
+                                     capture_output=True, text=True, timeout=30)
+            anchor = ":".join(handle[:3])
+            assert refused.returncode == 1 and (
+                f"held realization {anchor}: unconfirmed realization worker command" in refused.stderr
+            ), refused
+            assert check_grants(ledger, winners) == [("pending", 1, None)]
+            assert json.loads(tool(scheduler, "named-pins", config)) == pins
+            # The sweep reports a generic command error. Repeat its Bind
+            # separately to require a worker refusal on the crossed route.
+            tool(lean, "-DwarningAsError=true", "--run", probe, "--crossed-bind",
+                 str(routes[expected]["port"]), pins["scope"], *handle)
+            assert check_grants(ledger, winners) == [("pending", 1, None)]
+            assert [inventory(nix, target) for target in targets] == at_dispatch
+            assert [read_cache(server) for server in servers] == probes
+            cross_ports()
+
         def completed():
             run("execute-realizations")
             return check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")]
