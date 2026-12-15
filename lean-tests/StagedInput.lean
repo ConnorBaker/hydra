@@ -4,8 +4,9 @@ import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.JournalAuthority
 import HydraEvaluationSQLite.Journal
 
-/-! Staging failures at a protected evaluator. The transfer tools deliberately
-do not exist. No network, daemon or system manager participates in this test. -/
+/-! Staging failures at a protected evaluator. Test missing tools without
+a daemon and, on Linux, a warm private daemon with an incomplete supplier.
+No provider executable or system manager runs. -/
 
 open Lean Hydra.Evaluator Hydra.Web.Jobsets
 open Hydra.Controller.RemoteEvaluationWork (Descriptor)
@@ -36,7 +37,7 @@ private def checkIdentity : IO Unit := do
 
 -- Derive the gateway descriptor from its wire configuration, independently
 -- construct the expected worker descriptor, and compare the exact bindings.
-private def profiles (managed : Bool) (alternate : Option String) :
+private def profiles (managed : Bool) (alternate : Option String) (source : String) (artifact : Artifact) :
     IO (Profiles.Profile × Profiles.Profile) := do
   let remote : RemoteProfile ← IO.ofExcept <| fromJson? (Json.mkObj [
     ("project", toJson "ci"), ("jobset", toJson "main"), ("profile", toJson "jobs"),
@@ -76,15 +77,30 @@ private def detached (authority : ManagedIets.Detached.Authority) (id : JournalA
   check (attempt == request.attempt) "managed capture returned a different attempt"
   return result
 
-private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate : Option String) :
-    IO Unit := do
+private structure Warm where
+  root : String
+  identity : Artifact
+  healthy : Route
+  missing : String
+
+private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate : Option String)
+    (warm : Option Warm) : IO Unit := do
   let db := dir / "journal"
   let id ← JournalAuthority.SQLite.provision sqlite db
   let journal := (← SQLiteJournal.openProtected sqlite db id).store
   let authority : ManagedIets.Detached.Authority :=
     ⟨⟨dir, dir / "missing-manager", dir / "missing-worker"⟩, sqlite, db⟩
-  let (profile, plain) ← profiles managed alternate
-  let route : Route := ⟨profile.key, dir / "missing-nix", dir / "missing-nix-store", "https://cache.invalid"⟩
+  let source := warm.map (·.root) |>.getD source
+  let artifact := warm.map (·.identity) |>.getD artifact
+  let (profile, plain) ← profiles managed alternate source artifact
+  let route : Route ← match warm with
+    | none => pure ⟨profile.key, dir / "missing-nix", dir / "missing-nix-store", "https://cache.invalid"⟩
+    | some w => do
+      -- Confirm the exact input through the healthy cache before changing
+      -- just the route. A daemon hit cannot excuse a missing supplier NAR.
+      let stage ← IO.ofExcept (profile.prepareInput (some w.healthy))
+      stage
+      pure { w.healthy with cache := w.missing }
   let iets := (dir / "missing-iets").toString
   let executable := alternate.getD iets
   let offered ← IetsDurableEvaluator.binding profile iets
@@ -114,7 +130,7 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
   let changed (a : Artifact) : IO Profiles.Profile := do
     let descriptor ← IetsDurableEvaluator.bindingDescriptor managed alternate (some a)
     pure { profile with bindingDescriptor := descriptor }
-  let resized ← changed { artifact with narSize := 129 }
+  let resized ← changed { artifact with narSize := artifact.narSize + 1 }
   let rehashed ← changed other
   for drift in [plain, resized, rehashed, { profile with source := source ++ "-other" }] do
     let .error .bindingMismatch ← worker.start request (some (drift.binding executable)) (some token)
@@ -134,7 +150,7 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
         | throw (IO.userError "lost capture outcome")
       pure result
   let .ok (.sealed 0 (.error (.prelaunchRejected _))) := result
-    | throw (IO.userError "missing transfer tool should reject before producer launch")
+    | throw (IO.userError "expected staging refusal before producer launch")
   let .page page ← (IetsJournal.reader journal.reader).readPage request.attempt 0 1
     | throw (IO.userError "missing admitted attempt")
   check (page.source == Profiles.journalBinding binding (some token) && page.reports.isEmpty &&
@@ -143,7 +159,8 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
 
   -- A replacement worker can use another physical cache. It cannot rebind
   -- the same attempt to a different artifact or operation.
-  let (retry, replayed) ← service profile #[{ route with cache := "https://replacement.invalid" }]
+  let restored := (warm.map (·.healthy)).getD { route with cache := "https://replacement.invalid" }
+  let (retry, replayed) ← service profile #[restored]
   let .ok .existing ← retry.start request (some binding) (some token)
     | throw (IO.userError "exact staged retry did not recover the admitted attempt")
   if managed then
@@ -164,6 +181,10 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
   else
     let some (some (.ok .existing)) ← IO.wait replayed
       | throw (IO.userError "a staged retry repeated capture")
+  let .page recovered ← (IetsJournal.reader journal.reader).readPage request.attempt 0 1
+    | throw (IO.userError "lost staged attempt on replay")
+  check (recovered.source == page.source && recovered.terminal == page.terminal && recovered.reports.isEmpty)
+    "exact replay changed a staged refusal"
   let (competing, _) ← service profile #[route]
   let .error .bindingConflict ← competing.start request (some binding) (some ⟨Array.replicate 32 8⟩)
     | throw (IO.userError "changed operation recovered a staged attempt")
@@ -172,10 +193,15 @@ private def exercise (sqlite dir : System.FilePath) (managed : Bool) (alternate 
     | throw (IO.userError "changed artifact recovered a staged attempt")
 
 def main (args : List String) : IO Unit := do
-  let [sqlite] := args | throw (IO.userError "expected SQLITE")
+  let (sqlite, warm) ← match args with
+    | [sqlite] => pure (sqlite, none)
+    | [sqlite, nix, nixStore, root, raw, healthy, missing] => do
+      let identity : Artifact ← IO.ofExcept (Json.parse raw >>= fromJson?)
+      pure (sqlite, some (⟨root, identity, ⟨"jobs", nix, nixStore, healthy⟩, missing⟩ : Warm))
+    | _ => throw (IO.userError "expected SQLITE [NIX NIX_STORE ROOT ARTIFACT HEALTHY MISSING]")
   checkIdentity
   for managed in [false, true] do
     for useAlternate in [false, true] do
       IO.FS.withTempDir fun dir => do
         let dir ← IO.FS.realPath dir
-        exercise sqlite dir managed (if useAlternate then some (dir / "missing-nix-eval-jobs").toString else none)
+        exercise sqlite dir managed (if useAlternate then some (dir / "missing-nix-eval-jobs").toString else none) warm

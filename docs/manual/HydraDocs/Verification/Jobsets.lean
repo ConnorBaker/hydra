@@ -170,6 +170,8 @@ Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator proc
   * Missing, duplicate or unrelated routes and changed source identities fail before admission. A detached replay under a wrong or omitted journal identity fails before creating a handoff.
 * * Missing transfer tools after admission
   * Seal a generic staging diagnostic with no reports. Changing only the cache route recovers that attempt. Changed operation or input identity conflicts.
+* * Warm private daemon on Linux
+  * Check the same input against two file caches. Withhold the referenced payload archive in one cache after verifying it. Stage from the intact cache before each fresh Start against the incomplete one. All four profile combinations reject before launching a producer, even with both paths registered. Exact replay with the healthy route recovers the refusal. The sandbox supplies immutable files for local verification. This test covers cache availability and binding only.
 :::
 
 ## Keep the evaluator charged until its descendants exit

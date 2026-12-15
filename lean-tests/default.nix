@@ -171,6 +171,49 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./SQLitePrelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused.sqlite3"
   check_lean --run ${./Prelaunch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/unused-profile.sqlite3"
   check_lean --run ${./StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3
+  ${pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+    (
+      echo "Checking evaluator cache changes with a warm private daemon"
+      base="$TMPDIR/stage"
+      mkdir "$base"
+      export NIX_CONFIG=$'experimental-features = nix-command\nplugin-files =\nsubstitute = false\nbuilders =\n'
+      export NIX_CONF_DIR="$base/conf" NIX_USER_CONF_FILES="" XDG_CACHE_HOME="$base/cache"
+      export NIX_DAEMON_SOCKET_PATH="$base/socket"
+      nix=${pkgs.nix}/bin/nix
+      "$nix" daemon --store "local?root=$base/evaluator" --socket-path "$NIX_DAEMON_SOCKET_PATH" &
+      daemon=$!
+      trap 'kill "$daemon" || true; wait "$daemon" || true' EXIT
+      for i in {1..200}; do
+        if [[ -S "$NIX_DAEMON_SOCKET_PATH" ]]; then break; fi
+        sleep 0.05
+      done
+      test -S "$NIX_DAEMON_SOCKET_PATH"
+
+      # Give the daemon client actual /nix/store bytes for local verification.
+      # Registration is private to the daemon and begins empty.
+      origin="local?root=$base/origin"
+      root=$("$nix" --store "$origin" eval --impure --raw --expr \
+        'let data = builtins.toFile "data.nix" "{}"; in builtins.toFile "jobs.nix" "import ''${data}"')
+      test "$root" = "${builtins.toFile "jobs.nix" "import ${builtins.toFile "data.nix" "{}"}"}"
+      if "$nix" --store daemon path-info "$root"; then
+        echo "expected no registration before staging" >&2
+        exit 1
+      fi
+      meta=$("$nix" --store "$origin" path-info --recursive --json --json-format 2 "$root" |
+        ${pkgs.jq}/bin/jq -ec --arg root "''${root##*/}" '.info[$root]')
+      payload=$(echo "$meta" | ${pkgs.jq}/bin/jq -er '.references | select(length==1) | .[0]')
+      "$nix" copy --from "$origin" --to "file://$base/healthy" "$root"
+      cp -r "$base/healthy" "$base/other"
+      "$nix" --store "file://$base/other" store verify --recursive "$root"
+      nar=$(sed -n 's/^URL: //p' "$base/other/''${payload:0:32}.narinfo")
+      test -f "$base/other/$nar"
+      mv "$base/other/$nar" "$base/withheld"
+      check_lean --run ${./StagedInput.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+        "$nix" ${pkgs.nix}/bin/nix-store "$root" "$meta" "file://$base/healthy" "file://$base/other"
+      "$nix" --store daemon store verify --recursive "$root"
+      "$nix" --store "local?root=$base/evaluator" store verify --recursive "$root"
+    )
+  ''}
   echo "Checking optional and attributed evaluation metrics"
   check_lean ${./PortableImports.lean}
   mkdir "$TMPDIR/usage"
