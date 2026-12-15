@@ -3,6 +3,7 @@ module
 public import Cslib.Languages.StatefulProcesses.Network
 public import HydraSessions.Discovery
 import all HydraSessions.Discovery
+import HydraSessions.EndpointSteps
 
 /-!
 A synchronous endpoint projection for the finite discovery example. A value rendezvous
@@ -85,31 +86,10 @@ private def afterFinish (state : Configuration Job) : Configuration Job where
   net := Function.update (Function.update state.net Role.evaluator .nil) Role.scheduler .nil
   store := state.store
 
-private theorem configuration_eq {a b : Configuration Job}
-    (net : a.net = b.net) (store : a.store = b.store) : a = b := by
-  cases a
-  cases b
-  simp_all
-
 private theorem nilNetwork_terminal (state : Configuration Job) (nil : ∀ role, state.net role = .nil) :
     (endpointLts Job).IsTerminal state := by
   intro label next step
-  have noAction {role action process} :
-      ¬ Process.lts.Tr (state.net role) action process := by
-    rw [nil role]
-    intro transition
-    cases transition
-  change Cfg.Tr _ _ state label next at step
-  cases step with
-  | assign step | condThen step | condElse step =>
-    cases step with
-    | «local» _ step _ => exact noAction step
-  | com step =>
-    cases step with
-    | com send _ _ => exact noAction send
-  | sel step =>
-    cases step with
-    | sel send _ _ => exact noAction send
+  exact EndpointSteps.no_step nil step
 
 /-- The projected network can deliver the evaluator's job to the worker before delivering
 the terminal selection. This finite trace ends with all role programs terminated. -/
@@ -135,18 +115,6 @@ public theorem admitBeforeFinish_completeTrace (store : Store Job) :
   exact ⟨final, .stepL report (.stepL dispatch (.stepL finish .refl)), rfl,
     nilNetwork_terminal final (by intro role; cases role <;> rfl)⟩
 
-private theorem noLocal {state next : Configuration Job} {role : Role}
-    (communicates : ∀ p {action program}, Process.lts.Tr (state.net p) action program →
-      action.isInternal = false)
-    (step : (endpointLts Job).Tr state (.local role) next) : False := by
-  change Cfg.Tr _ _ state (.local role) next at step
-  cases step with
-  | assign network | condThen network | condElse network =>
-    cases network with
-    | «local» internal action _ =>
-      rw [communicates role action] at internal
-      contradiction
-
 private theorem onlyReport (store : Store Job) {label next}
     (step : (endpointLts Job).Tr (initial store) label next) :
     label = .com .evaluator .scheduler (store .evaluator .job) ∧
@@ -154,7 +122,7 @@ private theorem onlyReport (store : Store Job) {label next}
   change Cfg.Tr _ _ _ _ _ at step
   cases label with
   | «local» role =>
-    exact (noLocal (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
+    exact (EndpointSteps.no_local (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
   | com sender receiver value =>
     cases step with
     | com network evaluation storeUpdate =>
@@ -163,7 +131,7 @@ private theorem onlyReport (store : Store Job) {label next}
         cases sender <;> cases send
         cases recv
         cases evaluation
-        exact ⟨rfl, configuration_eq netUpdate storeUpdate⟩
+        exact ⟨rfl, EndpointSteps.cfg_eq netUpdate storeUpdate⟩
   | sel sender receiver sig =>
     cases step with
     | sel network _ =>
@@ -177,7 +145,7 @@ private theorem onlyDispatch (store : Store Job) {label next}
   change Cfg.Tr _ _ _ _ _ at step
   cases label with
   | «local» role =>
-    exact (noLocal (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
+    exact (EndpointSteps.no_local (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
   | com sender receiver value =>
     cases step with
     | com network evaluation storeUpdate =>
@@ -186,7 +154,7 @@ private theorem onlyDispatch (store : Store Job) {label next}
         cases sender <;> cases send
         cases recv
         cases evaluation
-        exact ⟨rfl, configuration_eq netUpdate storeUpdate⟩
+        exact ⟨rfl, EndpointSteps.cfg_eq netUpdate storeUpdate⟩
   | sel sender receiver sig =>
     cases step with
     | sel network _ =>
@@ -202,7 +170,7 @@ private theorem onlyFinish (store : Store Job) {label next}
   change Cfg.Tr _ _ _ _ _ at step
   cases label with
   | «local» role =>
-    exact (noLocal (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
+    exact (EndpointSteps.no_local (by intro p _ _ action; cases p <;> cases action <;> rfl) step).elim
   | com sender receiver value =>
     cases step with
     | com network _ _ =>
@@ -218,7 +186,7 @@ private theorem onlyFinish (store : Store Job) {label next}
         | recvLabel branch =>
           simp only [List.mem_singleton, Prod.mk.injEq] at branch
           obtain ⟨_, rfl⟩ := branch
-          exact ⟨rfl, configuration_eq netUpdate storeUpdate⟩
+          exact ⟨rfl, EndpointSteps.cfg_eq netUpdate storeUpdate⟩
 
 /-- Every execution of the projected example observes a prefix of the report, job dispatch,
 and terminal receipt in that order. -/

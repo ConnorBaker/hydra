@@ -130,17 +130,9 @@ public theorem answered_observed {original current : Input} {answer} {events}
   have same : current = original := trace_preserves_proposal trace
   subst current
   refine ⟨rfl, ?_⟩
-  have sound {before after : Phase Input} {labels : List (Event Input)}
-      (path : (planner Observed).MTr before labels after) :
-      before.justified Observed → after.justified Observed := by
-    induction path with
-    | refl => exact id
-    | stepL first _ ih =>
-      obtain ⟨message, _⟩ := first
-      intro _
-      apply ih
-      cases message <;> first | assumption | trivial
-  exact sound trace True.intro
+  refine LTS.mtrInv_of_trInv (p := Phase.justified Observed) ?_ _ _ _ trace True.intro
+  rintro _ _ _ ⟨message, _⟩ _
+  cases message <;> first | assumption | trivial
 
 section AtomicModel
 

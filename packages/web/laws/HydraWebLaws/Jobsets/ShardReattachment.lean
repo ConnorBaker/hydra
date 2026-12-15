@@ -284,9 +284,8 @@ theorem preservesOpening_iff (probe page : Journal.Page ByteArray ByteArray Byte
       (∀ marker, probe.terminal = some marker → page.terminal = some marker) ∧
       (page.start = 0 → ∀ first, probe.reports[0]? = some first →
         ∃ row, page.reports[0]? = some row ∧ row.ordinal = first.ordinal ∧ row.report = first.report) := by
-  simp only [preservesOpening, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, and_assoc]
-  cases probe.terminal <;> cases probe.reports[0]? <;> cases page.reports[0]? <;>
-    simp [Option.all, Option.any, or_iff_not_imp_left]
+  simp only [preservesOpening, Bool.and_eq_true, Bool.or_eq_true, bne_iff_ne, and_assoc,
+    Option.all_eq_true, Option.any_eq_true, decide_eq_true_eq, beq_iff_eq, or_iff_not_imp_left, not_not]
 
 /-- A page delivered through the protected settlement guard is the same page
 returned by that authority's original reader. The guard has run successfully

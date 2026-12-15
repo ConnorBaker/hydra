@@ -119,9 +119,7 @@ public theorem Step.epoch_change_requires_publish {before after : State Entry} (
 journal authority. Withdrawal alone leaves that authority unchanged. -/
 public theorem refines {before after : State Entry} (history : Relation.ReflTransGen Step before after) :
     Relation.ReflTransGen AuthorityPromotion.State.Step before.authority after.authority := by
-  induction history with
-  | refl => exact .refl
-  | tail _ step ih => exact ih.trans step.refines
+  exact history.trans_induction_on (fun _ => .refl) (fun step => step.refines) (fun _ _ first last => first.trans last)
 
 private theorem Step.prior_admission {before after : State Entry} (step : Step before after)
     {epoch : Nat} (old : epoch ≤ before.authority.writer.epoch) (admitted : after.CanUse epoch) :

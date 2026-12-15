@@ -155,12 +155,12 @@ end Change
 /-- The representations agree after replay of any finite sequence of durable changes. -/
 public theorem Journal.recover_applyChanges (journal : Journal Event) (changes : List (Change Event)) :
     (changes.foldl Change.journal journal).recover = changes.foldl Change.queue journal.recover := by
-  induction changes generalizing journal with
-  | nil => rfl
-  | cons change changes ih =>
-    simp only [List.foldl_cons, ih]
-    cases change <;>
-      simp only [Change.journal, Change.queue, Journal.recover_record, Journal.recover_acknowledge]
+  symm
+  apply List.foldl_hom Journal.recover
+  intro state change
+  cases change with
+  | record events => exact (state.recover_record events).symm
+  | acknowledge events => exact (state.recover_acknowledge events).symm
 
 /-- Retaining only the pending set cannot distinguish a fresh commit from an acknowledged replay. -/
 public theorem no_record_from_pending (event : Event) :
