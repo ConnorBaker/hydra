@@ -101,6 +101,7 @@ import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedResult
+import HydraWebLaws.Jobsets.SharedRefusal
 import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
 import HydraWebLaws.Jobsets.PublicationReads
@@ -237,7 +238,17 @@ For a gateway configured with a successfully opened {bpref "direct-gateway-place
 Two callbacks can return the same message with `failed` and `unconfirmed`. The throwing `realize` helper erases the distinction.
 :::
 
-{bpref "request-policy-refinement"}[Request policy] must still bind the admission and origin to the generation and justify treating refusal by this inventory as terminal.
+:::theorem "shared-direct-refusal" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal, request-evidence-guard, request-policy-substitution") (lean := "Hydra.Web.Jobsets.SharedRefusal.Demand, Hydra.Web.Jobsets.SharedRefusal.selection, Hydra.Web.Jobsets.SharedRefusal.selected, Hydra.Web.Jobsets.SharedRefusal.policy, Hydra.Web.Jobsets.SharedRefusal.citation, Hydra.Web.Jobsets.SharedRefusal.noted, Hydra.Web.Jobsets.SharedRefusal.Acknowledged, Hydra.Web.Jobsets.SharedRefusal.pending, Hydra.Web.Jobsets.SharedRefusal.classified, Hydra.Web.Jobsets.SharedRefusal.lost_support, Hydra.Web.Jobsets.SharedRefusal.noExtra_iff")
+Follow `buildShared` through dispatch, decoding, the cancellation check, acquisition of a fresh launch claim and the start of local activity. After an unconfirmed observation the remaining calls record the diagnostic and clear local activity. The caller returns false.
+
+For a typed refusal by the configured pool, the origin read identifies the unsupported system. The caller returns true exactly when resolution reports a commit or replay for the lease, release of that assignment returns either Boolean and local bookkeeping finishes at the reported state. A missing reply can hide a commit. A release reply alone cannot establish physical quiescence.
+
+Under the refusal policy, that same read warrants a failure proposal exactly when the generation and demand match, the intent names the parent attempt and the originally accepted inventory lacks support. For the same request and read, a replacement inventory permits no extra decisions under this refusal-only policy exactly when it preserves support for the returned requirement.
+
+With one worker, changing its advertised system from x86-64 Linux to AArch64 Linux can turn the same x86-64 requirement into a refusal. The shared store binding omits this inventory.
+:::
+
+{bpref "request-policy-refinement"}[Deployment] must supply the accepted demand and inventory independently, trust the store’s requirement and preserve support for previously accepted requirements when replacing workers. This classification covers a fresh claim. It does not authorize another launch on replay.
 
 :::theorem "local-jobset-uncertainty" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway") (lean := "Hydra.Web.Jobsets.localBuild_unconfirmed_iff, Hydra.Web.Jobsets.localStatus_of_unconfirmed")
 A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.
