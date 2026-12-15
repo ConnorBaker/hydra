@@ -36,6 +36,16 @@ private def valid (source : Endpoint) (path : String) : IO Bool := do
   }
   return check.exitCode == 0
 
+-- Use a successful inventory call for absence. An inaccessible store is not cold.
+private def requireAbsent (store : Endpoint) (paths : List String) : IO Unit := do
+  let missing ← checked store.client.executable
+    (#["--store", store.client.store, "--check-validity", "--print-invalid", "--"] ++ paths.toArray)
+  let absent := missing.splitOn "\n"
+  require (paths.all (absent.contains ·)) "expected the requested paths to be absent"
+
+private def collect (store : Endpoint) : IO Unit := do
+  discard <| checked store.client.executable #["--store", store.client.store, "--gc"]
+
 private def namedJob (nix : System.FilePath) (origin : Endpoint) (system builder : String) : IO String := do
   let path ← checked nix #["--store", origin.client.store, "store", "add-path",
     "--name", "hydra-replica-builder", "--", builder]
@@ -312,10 +322,21 @@ def main (args : List String) : IO Unit := do
   let some dependencyBase := (System.FilePath.mk dependency).fileName
     | throw (IO.userError "expected a dependency basename")
   require (witness.table.size == 3) "expected a derivation plus two prerequisites"
-  require (!(← valid primary outputPath)) "the origin fixture already realized the output"
+  requireAbsent primary [outputPath]
 
-  for replica in #[damaged, replica, dirtyWorker] do
+  let unrooted := configured "unrooted"
+  for replica in #[damaged, replica, dirtyWorker, unrooted] do
     primary.client.copyDerivationTo nix replica.client drv
+  -- The fixture owns both isolated local stores. Root the derivation itself,
+  -- without asking Nix to realise any output. No collection races this setup.
+  let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "expected coreutils")
+  let pin := root / "replica" / "nix" / "var" / "nix" / "gcroots" / "selected.drv"
+  discard <| checked (tools / "ln") #["-s", "--", drv, pin.toString]
+  for source in #[replica, unrooted] do
+    let observed ← DerivationReplica.observe nix source selected
+    require (PublicationEvidence.sameMetadata witness.table observed.table)
+      "replica differed before collection"
+    requireAbsent source [outputPath]
   for name in #["damaged", "dirty-worker"] do
     corrupt chmod (root / name / "nix" / "store" / dependencyBase)
   let damagedMetadata ← checked nix #["--store", damaged.client.store, "path-info", "--recursive",
@@ -329,7 +350,18 @@ def main (args : List String) : IO Unit := do
   IO.FS.rename (root / "primary") (root / "lost-primary")
   IO.FS.writeFile (root / "primary") "primary unavailable"
   require (!(← valid primary drv)) "the previously verified origin still responds"
-  require (!(← valid worker drv)) "the worker received the derivation before the fault"
+  let inputs := witness.table.toList.map Prod.fst
+  for store in #[unrooted, replica] do collect store
+  requireAbsent unrooted (outputPath :: inputs)
+  requireAbsent worker (outputPath :: inputs)
+  let .error lost ← DerivationReplica.stage witness nix #[unrooted] worker
+    | throw (IO.userError "collected bytes staged from the historical witness")
+  require (lost.map (·.source) == #["unrooted"]) "expected the unrooted source to fail"
+  requireAbsent worker (outputPath :: inputs)
+  let kept ← DerivationReplica.observe nix replica selected
+  require (PublicationEvidence.sameMetadata witness.table kept.table)
+    "the derivation root failed to preserve its exact closure"
+  requireAbsent replica [outputPath]
   let recovered ← materialize (← IO.FS.readFile transcript)
   let some recoveredCitation := PositiveDiscovery.check recovered attempt binding 0 name
     | throw (IO.userError "the origin outage erased the retained attribution")
@@ -369,6 +401,8 @@ def main (args : List String) : IO Unit := do
   let cache ← advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
   replaceWorker nix sqlite root cache (configured "cold") citation.job outputPath system
 
+  requireAbsent worker (outputPath :: inputs)
+  requireAbsent replica [outputPath]
   let .ok (transfer, failures, bundle) ←
       Hydra.Agent.realizeFromReplicas nix selected witness #[primary, damaged, replica] worker
     | throw (IO.userError "failed over candidates did not produce a worker realization")
@@ -381,7 +415,19 @@ def main (args : List String) : IO Unit := do
     "the realization changed the reported derivation, selected output or verified destination closure"
   let some outputBase := (System.FilePath.mk outputPath).fileName
     | throw (IO.userError "expected the realized output's basename")
-  require ((← IO.FS.readFile (root / "worker" / "nix" / "store" / outputBase)) == "replicated payload\n" &&
-    !(← valid replica outputPath) && !(← valid primary drv))
+  let built := root / "worker" / "nix" / "store" / outputBase
+  requireAbsent replica [outputPath]
+  require ((← IO.FS.readFile built) == "replicated payload\n" && !(← valid primary drv))
     "the worker did not build the selected bytes independently of the unavailable origin"
+  -- Count logical NAR bytes missing at the cold observation, once per address.
+  -- Compression, retries and transport framing can change physical traffic.
+  let missingBytes := witness.table.toList.foldl (fun n row => n + row.2.narSize) 0
+  IO.FS.removeFile pin
+  collect replica
+  requireAbsent replica (outputPath :: inputs)
+  let localCopy ← DerivationReplica.observe nix worker selected
+  require (PublicationEvidence.sameMetadata witness.table localCopy.table &&
+    (← valid worker outputPath) && (← IO.FS.readFile built) == "replicated payload\n")
+    "replica release changed the worker's verified closure or output"
+  IO.println s!"cold input NAR bytes={missingBytes}"
   IO.println "stock Nix verified derivation replica retry passed"
