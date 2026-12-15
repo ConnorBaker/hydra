@@ -257,6 +257,25 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert agents["19"].poll() is None
             return
 
+        # Both services must refuse a routed scalar ledger before trying
+        # any SQL. Keep the named capacity, proposal and launch authority intact.
+        service = {"service": "writer", "serviceFile": str(work / "unused.conf")}
+        route_config = {"scope": "queue", "writers": [service | {"writer": "primary"}],
+                        "postgres": service | {"service": "routes", "database": "routes",
+                                               "systemId": 2, "dataSystemId": 1}}
+        registry = {"backend": "postgres", "postgresRoute": route_config}
+        bad_web = config | {"remote": config["remote"] | {"registry": registry}}
+        bad_worker = worker_settings | {"ledger": worker_settings["ledger"] | {"postgresRoute": route_config}}
+        for program, settings, address, reason in [
+            (gateway, bad_web, str(web), "namedQueue requires SQLite and exclusive scheduler control"),
+            (worker, bad_worker, f"127.0.0.1:{builder}", "named-sqlite requires durable launches without scalar slots or PostgreSQL"),
+        ]:
+            invalid = work / "rejected-route.json"
+            invalid.write_text(json.dumps(settings))
+            rejected = subprocess.run([program, invalid, address], env=env, capture_output=True,
+                                      text=True, timeout=10)
+            assert rejected.returncode != 0 and reason in rejected.stderr, rejected
+
         # This scheduler wakes on a pristine source before a gateway pins it.
         # A cached startup check must not authorize later enrollments.
         stray = work / "stray.sqlite"

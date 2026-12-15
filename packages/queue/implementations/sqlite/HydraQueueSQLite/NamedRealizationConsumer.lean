@@ -221,20 +221,20 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
     if ← IO.checkCanceled then return
     try
       verify
-      let cursor ← observe
-      let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger last cursor.after batch first
-        (some lineage)
-      let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
-        advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
-          (some settleUnused) row.call row.assignment
-      let mut failed := false
-      for (row, task) in rows.zip tasks do
-        if let .error cause ← IO.wait task then
-          failed := true
-          IO.eprintln s!"hydra-scheduler: held realization {row.anchor}: {cause}"
-      verify
-      if let some token := marker then discard <| cursor.advance token
-      if failed && once then throw (IO.userError "the realization pass had unavailable observations")
+      DurableQueue.WindowCursor.withPage observe
+        (fun after => ResourceReservedSQLite.heldRound sqlite config.ledger last after batch first
+          (some lineage)) fun rows finish => do
+        let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
+          advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
+            (some settleUnused) row.call row.assignment
+        let mut failed := false
+        for (row, task) in rows.zip tasks do
+          if let .error cause ← IO.wait task then
+            failed := true
+            IO.eprintln s!"hydra-scheduler: held realization {row.anchor}: {cause}"
+        verify
+        finish do
+          if failed && once then throw (IO.userError "the realization pass had unavailable observations")
     catch cause =>
       if once then throw cause
       IO.eprintln s!"hydra-scheduler: realization sweep: {cause}"

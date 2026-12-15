@@ -357,7 +357,9 @@ If key 1 disappears on the first read after restart, a page ending at 2 can skip
 
 Apply this bound to successful cursor advances in order. The scan needs exact pages in database order, continued progress and a target that stays visible as above. It bounds neither elapsed time nor retries and says nothing about the contents of a grant with that key.
 
-:::definition "held-grant-rounds" (parent := "queue-admission-implementation") (uses := "held-grant-revisit, worker-ledger-continuity, sqlite-named-capacity-ledger, durable-window-cursor") (lean := "Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Completion.ResourceReservedSQLite.heldRound")
+:::definition "held-grant-rounds" (parent := "queue-admission-implementation") (uses := "held-grant-revisit, worker-ledger-continuity, sqlite-named-capacity-ledger, durable-window-cursor") (lean := "Hydra.Completion.ResourceReservedSQLite.heldPage, Hydra.Completion.ResourceReservedSQLite.heldRound, Hydra.Controller.DurableQueue.WindowCursor.withPage")
+The shared page operation reads at the observed anchor. Both consumers call the continuation after joining their per-row tasks. Realization rechecks the pinned authority before reading and again before advancing. Without a marker there is no write. A failed revision comparison leaves the winning cursor intact. A failed IO call can leave advancement uncertain.
+
 Both named consumers pin held-grant reads and cursor updates to the ledger history. Evaluation has one cursor per roster of authority and claimant pairs. Realization has a separate cursor per set of claimants. The upgrade starts v2 cursors from the beginning, leaves v1 cursor rows intact and preserves existing grants.
 
 Each round scans the role’s request range through the highest held request ID seen at the start. Pages sort request IDs numerically, then generations and operations as text. After attempting a page, even if individual calls fail, the consumer saves the last tuple and upper bound together if the cursor revision still matches. An empty suffix starts a fresh round even if the grant at the upper bound disappeared.

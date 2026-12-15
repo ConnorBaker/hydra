@@ -146,18 +146,17 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
   repeat
     if ← IO.checkCanceled then return
     let reportTask ← reports.mapM fun sweep => IO.asTask (prio := .dedicated) (sweep sliceMs)
-    let result ← (do
-      let cursor ← observe
-      let (rows, marker) ← ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation cursor.after
-        batch (lineage := lineage)
+    let result ← (DurableQueue.WindowCursor.withPage observe
+      (fun after => ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation after
+          batch (lineage := lineage)) fun rows finish => do
       let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld sqlite store routes row)
       let mut failed := false
       for (row, worker) in rows.zip workers do
         if let .error cause ← IO.wait worker then
           failed := true
           IO.eprintln s!"hydra-scheduler: held evaluation {row.anchor}: {cause}"
-      if let some token := marker then discard <| cursor.advance token
-      if failed && once then throw (IO.userError "the evaluation pass had unavailable observations")
+      finish do
+        if failed && once then throw (IO.userError "the evaluation pass had unavailable observations")
       : IO Unit).toBaseIO
     let reportResult ← reportTask.mapM fun task => do
       return ← IO.wait task

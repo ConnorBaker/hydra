@@ -1,6 +1,7 @@
 module
 
 public import HydraCompletionApi.Reserved
+public import HydraQueue.DurableQueue.Cursor
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
 import Lean.Data.Json
@@ -9,16 +10,6 @@ import Lean.Data.Json
 guards cursor movement by concurrent planners and grants remain separate. -/
 
 namespace Hydra.Controller.DurableQueue
-
-/-- One consideration cursor observation. Advancing compares with the exact
-observed revision, even when an intervening scan has returned to this anchor. -/
-public structure WindowCursor where
-  /-- Start the next scan strictly after this generation identifier. -/
-  after : Option String
-  /-- Advance from this observation. A newer revision leaves the cursor unchanged. -/
-  advance : String → IO Bool
-  /-- Visit requests in their supplied order when the source is an indexed page. -/
-  orderedPage : Bool := false
 
 namespace SQLiteCursor
 
