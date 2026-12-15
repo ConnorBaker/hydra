@@ -654,11 +654,6 @@ public theorem checkpoint_report
   rw [← sourceEq, binding]
   exact fun witness verified => suffix witness verified (Nat.succ_pos _)
 
-private theorem one_entry {α β : Type} (x : α) (b : β) (f : α → β → IO (ForInStep β)) :
-    forIn #[x] b f = (do match ← f x b with | .done a | .yield a => pure a) := by
-  rw [← Array.forIn_toList]
-  rfl
-
 /-- A covered result from the decision callback used by openSQLite with
 ordinary checkpointing enabled. This starts at the callback, before any
 subsequent attempt to commit its decision. -/
@@ -666,6 +661,229 @@ public def CoveredDecision (config : Config E) (store : Store) (manifest : Manif
     (obs : Observation) (coverage : Sealing.Coverage) (s t : Token) : Prop :=
   config.input.inventoryRowLimit = none ∧ config.incrementalManifest = some manifest ∧
   config.checkDecision (some (store, manifest)) obs s = .ok (.covered coverage) t
+
+/-- One iteration of the configured ordinary verifier. A connection must
+be obtained for the retained identity at this occurrence of the entry. -/
+@[expose] public def CheckpointCall (config : Config E) (store : Store) (manifest : Manifest)
+    (obs : Observation) (entry : SQLite.Entry) (child : ChildReplay) (s t : Token) : Prop :=
+  ∃ assignment a b next chunk identity origin calls u witness,
+    let settlement := SQLite.Command.settle entry.obligation.id assignment a b next
+    let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment,
+      settlement, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    let marker := fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none
+    let inspect := fun (row : ParallelEvaluation.Row) => do
+      let (r, _) ← row.report?
+      guard (ParallelEvaluation.reportInScope config.geometry chunk r && manifest.allowsReport r)
+      return Materialize.positiveProjection r
+    entry.terminal = some settlement ∧
+    config.chunkFor entry.obligation = some chunk ∧
+    JournalBinding.Identity.parse assignment.worker = .ok identity ∧
+    Materialize.workerIdentity origin = assignment.worker ∧
+    (∃ profile, origin = ParallelEvaluation.attributionFor config.input chunk identity.producerAttempt
+      profile identity.authority identity.originStore) ∧
+    config.connect identity s = .ok (some calls) u ∧
+    store.verify request (fun key => pure (if key == identity then
+      some (ParallelEvaluation.readerFor config.input chunk origin calls.reader) else none))
+      marker inspect (min config.pageReports (calls.maxPageReports.getD config.pageReports))
+      config.replayReports u = .ok (.verified witness) t ∧
+    obs.checkpointReplay witness = some child
+
+/-- Ordered replay of the observed frontier. Each occurrence consumes the
+output state of its predecessor and contributes exactly one child. -/
+public inductive FrontierCalls (config : Config E) (store : Store) (manifest : Manifest)
+    (obs : Observation) : List SQLite.Entry → List ChildReplay → Token → Token → Prop where
+  /-- No entries require no calls. -/
+  | nil {s : Token} : FrontierCalls config store manifest obs [] [] s s
+  /-- A verified occurrence is followed by the remaining calls. -/
+  | cons {entry entries child children s u t}
+      (call : CheckpointCall config store manifest obs entry child s u)
+      (tail : FrontierCalls config store manifest obs entries children u t) :
+      FrontierCalls config store manifest obs (entry :: entries) (child :: children) s t
+
+/-- The covered ordinary callback verifies the entire supplied frontier
+in order, before asking the configured certificate policy. -/
+public theorem covered_frontier {store : Store} {manifest : Manifest}
+    {obs : Observation} {coverage : Sealing.Coverage}
+    (decision : CoveredDecision c store manifest obs coverage s t) :
+    obs.frontier.parent = c.parent ∧ ∃ w,
+      FrontierCalls c store manifest obs obs.frontier.entries.toList coverage.children.toList s w ∧
+      c.certify obs w = .ok (some coverage.evidence) t := by
+  obtain ⟨_, _, callback⟩ := decision
+  unfold IetsRun.Config.checkDecision at callback
+  obtain ⟨result, w, run, reply⟩ := EST.bind_ok.mp callback
+  rcases result with (_ | _ | _) | children <;> try cases reply
+  dsimp only at reply
+  obtain ⟨_ | evidence, final, certify, returned⟩ := EST.bind_ok.mp reply
+  · dsimp only at returned
+    cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases returned
+  cases returned
+  unfold IetsRun.Config.replayChecked at run
+  dsimp only at run
+  split at run <;> try cases run
+  rename_i parent
+  simp at parent
+  refine ⟨parent.1, w, ?_, certify⟩
+  clear callback reply
+  rw [← Array.forIn_toList] at run
+  generalize obs.frontier.entries.toList = entries at run ⊢
+  generalize hp : (#[] : Array ChildReplay) = prefixChildren at run
+  suffices ∃ suffixChildren, children.toList = prefixChildren.toList ++ suffixChildren ∧
+      FrontierCalls c store manifest obs entries suffixChildren s w by
+    obtain ⟨suffixChildren, eq, calls⟩ := this
+    simp [← hp] at eq
+    exact eq.symm ▸ calls
+  clear hp
+  induction entries generalizing prefixChildren s with
+  | nil =>
+    rw [List.forIn_nil] at run
+    simp at run
+    cases run
+    exact ⟨[], by simp, .nil⟩
+  | cons entry entries ih =>
+    rw [List.forIn_cons] at run
+    obtain ⟨acc, z, loop, finish⟩ := EST.bind_ok.mp run
+    obtain ⟨step, y, action, yielded⟩ := EST.bind_ok.mp loop
+    cases settled : entry.terminal <;> rw [settled] at action
+    · cases action; cases yielded; cases finish
+    rename_i terminal
+    dsimp only at action
+    cases terminal <;> try (cases action; cases yielded; cases finish)
+    rename_i shard assignment a b next
+    dsimp only at action
+    split at action
+    case isFalse => cases action; cases yielded; cases finish
+    rename_i shardEq
+    have : shard = entry.obligation.id := beq_iff_eq.mp shardEq
+    subst shard
+    cases routeEq : c.route entry.obligation assignment <;> rw [routeEq] at action
+    · cases action; cases yielded; cases finish
+    rename_i route
+    dsimp only at action
+    obtain ⟨_ | calls, u, connect, rest⟩ := EST.bind_ok.mp action
+    · cases rest; cases yielded; cases finish
+    dsimp only at rest
+    obtain ⟨_ | progress | witness, v, verify, after⟩ := EST.bind_ok.mp rest
+    · cases after; cases yielded; cases finish
+    · cases after; cases yielded; cases finish
+    dsimp only at after
+    cases check : obs.checkpointReplay witness <;> rw [check] at after
+    · cases after; cases yielded; cases finish
+    rename_i child
+    cases after
+    obtain ⟨chunk, parsed, worker, authority, attempt, originStore, origin⟩ := route_fields routeEq
+    have call : CheckpointCall c store manifest obs entry child s y :=
+      ⟨assignment, a, b, next, route.chunk, route.identity, route.origin, calls, u, witness,
+        settled, chunk, parsed, worker, ⟨route.worker.profile, by rw [origin, authority, attempt, originStore]⟩, connect, verify, check⟩
+    obtain ⟨suffixChildren, eq, tail⟩ := ih (s := y) (prefixChildren.push child)
+      (EST.bind_ok.mpr ⟨acc, z, yielded, finish⟩)
+    exact ⟨child :: suffixChildren, by simpa using eq, .cons call tail⟩
+
+/-- Repeated entries are counted once per occurrence. -/
+public theorem FrontierCalls.length {store : Store} {manifest : Manifest} {obs : Observation}
+    {entries : List SQLite.Entry} {children : List ChildReplay}
+    (calls : FrontierCalls c store manifest obs entries children s t) :
+    children.length = entries.length := by
+  induction calls <;> simp_all
+
+/-- Every supplied entry has a child verified by a call at some intermediate state. -/
+public theorem FrontierCalls.listed {store : Store} {manifest : Manifest} {obs : Observation}
+    {entries : List SQLite.Entry} {children : List ChildReplay} {entry : SQLite.Entry}
+    (calls : FrontierCalls c store manifest obs entries children s t)
+    (member : entry ∈ entries) :
+    ∃ child ∈ children, ∃ u v, CheckpointCall c store manifest obs entry child u v := by
+  induction calls with
+  | nil => cases member
+  | cons call _ ih =>
+    rcases List.mem_cons.mp member with rfl | later
+    · exact ⟨_, List.mem_cons_self, _, _, call⟩
+    obtain ⟨child, found, u, v, verified⟩ := ih later
+    exact ⟨child, List.mem_cons_of_mem _ found, u, v, verified⟩
+
+/-- A covered decision requires a compatible producer at every listed
+settlement, including entries after a completed checkpoint. -/
+public theorem covered_requires_producer {store : Store} {manifest : Manifest} {obs : Observation}
+    {coverage : Sealing.Coverage} {entry : SQLite.Entry} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    (decision : CoveredDecision c store manifest obs coverage s t)
+    (listed : entry ∈ obs.frontier.entries)
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next)) :
+    ∃ chunk identity profile calls u v,
+      c.chunkFor entry.obligation = some chunk ∧
+      JournalBinding.Identity.parse assignment.worker = .ok identity ∧
+      Materialize.workerIdentity (ParallelEvaluation.attributionFor c.input chunk identity.producerAttempt
+        profile identity.authority identity.originStore) = assignment.worker ∧
+      c.connect identity u = .ok (some calls) v := by
+  obtain ⟨_, _, replay, _⟩ := covered_frontier decision
+  obtain ⟨_, _, _, _, _, _, _, _, chunk, identity, origin, calls, _, _, terminal, scope,
+    parsed, worker, ⟨profile, same⟩, connect, _⟩ := replay.listed (by simpa using listed)
+  cases settled.symm.trans terminal
+  exact ⟨chunk, identity, profile, calls, _, _, scope, parsed, same ▸ worker, connect⟩
+
+/-- At any listed occurrence with a nonempty protected journal, recover
+the raw opening probe and exact typed suffix at the connection's own state. -/
+public theorem CheckpointCall.observed
+    {store : Store} {manifest : Manifest} {obs : Observation} {entry : SQLite.Entry}
+    {child : ChildReplay} {assignment : SQLite.Assignment}
+    {a b : String} {next : Array SQLite.Obligation}
+    {state : Hydra.AuthorityPromotion.State Entry}
+    {source bytes closed : ByteArray} {rest : List ByteArray}
+    (ordinary : c.input.inventoryRowLimit = none)
+    (settled : entry.terminal = some (.settle entry.obligation.id assignment a b next))
+    (authority : ∀ identity calls u,
+      JournalBinding.Identity.parse assignment.worker = .ok identity →
+      c.connect identity s = .ok (some calls) u →
+      Covered state identity.producerAttempt ⟨source, bytes :: rest, some closed⟩ ∧
+      Probe state calls.reader identity.producerAttempt u)
+    (call : CheckpointCall c store manifest obs entry child s t) :
+    let request : Request := ⟨obs.frontier.parent, entry.obligation, assignment,
+      .settle entry.obligation.id assignment a b next, "hydra.iets.ordinary-manifest-replay.v2"⟩
+    let marker := fun outcome => if manifest.complete obs.frontier.parent entry.obligation #[] outcome then
+      some "completed" else none
+    ∃ chunk identity origin calls u v report line observed witness,
+      let inspect := fun (row : ParallelEvaluation.Row) => do
+        let (r, _) ← row.report?
+        guard (ParallelEvaluation.reportInScope c.geometry chunk r && manifest.allowsReport r)
+        return Materialize.positiveProjection r
+      c.chunkFor entry.obligation = some chunk ∧
+      JournalBinding.Identity.parse assignment.worker = .ok identity ∧
+      identity.source = some source ∧ c.connect identity s = .ok (some calls) u ∧
+      Materialize.workerIdentity origin = assignment.worker ∧
+      store.verify request (fun key => pure (if key == identity then
+        some (ParallelEvaluation.readerFor c.input chunk origin calls.reader) else none))
+        marker inspect
+        (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports u =
+          .ok (.verified witness) t ∧
+      calls.reader.readPage identity.producerAttempt 0 1 u = .ok (.page
+        ⟨identity.producerAttempt, source, 0, #[⟨0, bytes⟩], some ⟨rest.length + 1, closed⟩⟩) v ∧
+      decodeReport bytes = .ok (report, line) ∧
+      decodeObservedTerminal identity.producerAttempt source closed = .ok observed ∧
+      ParallelEvaluation.reportInScope c.geometry chunk report ∧ manifest.allowsReport report ∧
+      manifest.complete obs.frontier.parent entry.obligation #[] observed.outcome ∧
+      CheckpointLoad store request ((Materialize.positiveProjection report).map fun (name, fact) =>
+        ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray
+        (rest.length + 1) "completed" v ∧
+      VerifiedSuffix store request (ParallelEvaluation.readerFor c.input chunk origin calls.reader)
+        identity.producerAttempt source (rest.length + 1) "completed" marker inspect
+        (min c.pageReports (calls.maxPageReports.getD c.pageReports)) c.replayReports
+        ((Materialize.positiveProjection report).map fun (name, fact) =>
+          ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v t ∧
+      obs.checkpointReplay witness = some child := by
+  obtain ⟨_, _, _, _, chunk, identity, origin, calls, u, witness, terminal, scope,
+    parsed, worker, _, connect, verify, check⟩ := call
+  cases settled.symm.trans terminal
+  obtain ⟨protectedAt, provider⟩ := authority _ _ _ parsed connect
+  obtain ⟨_, src, report, line, observed, job, outcome, v, first, decoded, marker,
+    inspected, accepted, loaded, suffix⟩ :=
+    checkpoint_report (c := c) ordinary protectedAt provider verify (by intro h; cases h)
+  simp [ParallelEvaluation.Row.report?, guard] at inspected
+  simp at accepted
+  obtain ⟨completed, rfl⟩ := accepted
+  split at inspected <;> cases inspected
+  rename_i allowed
+  exact ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
+    src, connect, worker, verify, first, decoded, marker, allowed.1, allowed.2, completed, loaded,
+    suffix witness rfl, check⟩
 
 /-- With one settled shard and a protected nonempty sealed journal, the
 covered callback result requires the configured connection, a verified replay
@@ -720,53 +938,18 @@ public theorem covered_checkpoint
           ⟨obs.frontier.parent, entry.obligation.id, assignment, 0, name, fact⟩).toArray witness v w ∧
       obs.checkpointReplay witness = some child ∧ coverage.children = #[child] ∧
       c.certify obs w = .ok (some coverage.evidence) t := by
-  obtain ⟨ordinary, _, callback⟩ := decision
-  unfold IetsRun.Config.checkDecision at callback
-  obtain ⟨result, w, run, reply⟩ := EST.bind_ok.mp callback
-  rcases result with (_ | _ | _) | children <;> try cases reply
-  dsimp only at reply
-  obtain ⟨_ | evidence, final, certify, returned⟩ := EST.bind_ok.mp reply
-  · dsimp only at returned
-    cases failed : c.failedSelection obs <;> rw [failed] at returned <;> cases returned
-  cases returned
-  unfold IetsRun.Config.replayChecked at run
-  dsimp only at run
-  split at run <;> try cases run
-  rename_i parent
-  rw [one, one_entry] at run
-  rw [settled] at run
-  simp only [BEq.rfl, ↓reduceIte] at run
-  cases routeEq : c.route entry.obligation assignment with
-  | error => rw [routeEq] at run; cases run
-  | ok route =>
-    rw [routeEq] at run
-    dsimp only at run
-    obtain ⟨acc, z, loop, finish⟩ := EST.bind_ok.mp run
-    obtain ⟨step, y, action, yielded⟩ := EST.bind_ok.mp loop
-    obtain ⟨_ | calls, u, connect, rest⟩ := EST.bind_ok.mp action
-    · cases rest; cases yielded; cases finish
-    dsimp only at rest
-    obtain ⟨_ | progress | witness, v, verify, after⟩ := EST.bind_ok.mp rest
-    · cases after; cases yielded; cases finish
-    · cases after; cases yielded; cases finish
-    dsimp only at after
-    cases check : obs.checkpointReplay witness <;> rw [check] at after <;> cases after <;>
-      cases yielded <;> try cases finish
-    simp at finish
-    cases finish
-    obtain ⟨chunk, parsed, worker, _⟩ := route_fields routeEq
-    obtain ⟨protectedAt, provider⟩ := authority _ _ _ parsed connect
-    obtain ⟨_, src, report, line, observed, job, outcome, v, first, decoded, marker,
-      inspected, accepted, loaded, suffix⟩ :=
-      checkpoint_report (c := c) ordinary protectedAt provider verify (by intro h; cases h)
-    simp [ParallelEvaluation.Row.report?, guard] at inspected
-    simp at accepted parent
-    obtain ⟨completed, rfl⟩ := accepted
-    split at inspected <;> cases inspected
-    rename_i allowed
-    exact ⟨parent.1, route.chunk, route.identity, route.origin, calls, u, v, report, line,
-      observed, witness, _, w, chunk, parsed, src, connect, worker, verify, first, decoded,
-      marker, allowed.1, allowed.2, completed, loaded, suffix witness rfl, check, rfl, certify⟩
+  obtain ⟨parent, w, calls, certify⟩ := covered_frontier decision
+  rw [one] at calls
+  generalize children : coverage.children.toList = cs at calls
+  cases calls with
+  | cons call tail =>
+    cases tail
+    obtain ⟨chunk, identity, origin, calls, u, v, report, line, observed, witness, scope, parsed,
+      src, connect, worker, verify, first, decoded, marker, allowed, accepted, completed, loaded,
+      suffix, check⟩ := call.observed decision.1 settled authority
+    exact ⟨parent, chunk, identity, origin, calls, u, v, report, line, observed, witness, _, w,
+      scope, parsed, src, connect, worker, verify, first, decoded, marker, allowed, accepted,
+      completed, loaded, suffix, check, Array.toList_inj.mp children, certify⟩
 end
 
 /-- A successful fresh check reads the assigned producer at the cited ordinal.
