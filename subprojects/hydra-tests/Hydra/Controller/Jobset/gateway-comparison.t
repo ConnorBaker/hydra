@@ -20,6 +20,7 @@ my @handles = ({epoch => '10', id => 1}, {epoch => '20', id => 2}, (map { +{id =
 my $last = {epoch => '70', id => 37};
 my $selection = {name => ['a.b'], output => 'out'};
 my $missing;
+my $publications;
 my @reads;
 no warnings 'redefine';
 local *Hydra::Helper::JobsetGateway::_request = sub {
@@ -56,6 +57,21 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
         $reply->{run}{builds}[0]{timing} = {startedAtMs => 1000, finishedAtMs => 1001, elapsedMs => undef};
     }
     $reply->{run}{evaluation}{message} = '0' if $reply->{run} && $reply->{run}{id} == 37;
+    if ($publications && $reply->{run}) {
+        my $run = $reply->{run};
+        my $nested = {name => ['a', 'b'], output => 'out'};
+        push @{$reply->{selections}}, $nested;
+        my $build = $run->{builds}[0];
+        $build->{status} = 'succeeded';
+        $build->{publication} = $run->{id} == 1
+            ? {destination => 'cache<1>', retained => JSON::MaybeXS::true}
+            : {destination => 'cache&2', retained => JSON::MaybeXS::false, message => 'lost <reference>'};
+        $build->{outputPath} = '/store/path<1>' if $run->{id} == 1;
+        $build->{reportedPath} = '/reported-only';
+        unshift @{$run->{builds}}, {selection => $nested, status => 'succeeded', derivationPath => '/other.drv',
+            ($run->{id} == 1 ? () : (publication => {destination => 'nested', retained => JSON::MaybeXS::true},
+                                      outputPath => '/store/second'))};
+    }
     return HTTP::Response->new(200, '', [], encode_json($reply));
 };
 
@@ -125,6 +141,21 @@ is(decode_json($json)->{rows}->[0]->{target}->{status}, 'running', 'current obse
 is(get_page("$path&base=20-2")->code, 400, 'reject repeated base');
 is(get_page('runs?base=10-0&target=10-0')->code, 400, 'choose two distinct runs');
 is(get_page('runs?base=20-0&target=20-2')->code, 404, 'reject stale epoch');
+
+$publications = 1;
+@reads = ();
+my $published = get_page($path)->decoded_content;
+is_deeply(\@reads, ['/10/1', '/70/37'], 'publication uses the same two run observations');
+my @cells = $published =~ m{<td data-field="(?:Base|Target)">(.*?)</td>}gs;
+is(scalar @cells, 4, 'separate literal and nested job names despite reversed build order');
+like($cells[0], qr{cache&lt;1&gt;.*Current retention verified for this read.*?/store/path&lt;1&gt;}s,
+    'base shows verified publication for the literal name');
+like($cells[1], qr{cache&amp;2.*Current retention is unconfirmed.*lost &lt;reference&gt;}s,
+    'target preserves an independent retention verdict and diagnostic');
+unlike($cells[1], qr{/store/|reported-only|retention verified}, 'no fallback path on an unconfirmed observation');
+like($cells[2], qr/No publication observation/, 'success can lack a publication observation');
+like($cells[3], qr{nested.*?/store/second}s, 'nested job has its own publication');
+unlike(get_page($path, 'application/json')->content, qr/publication|destination|outputPath/, 'comparison JSON stays unchanged');
 $missing = 1;
 is(get_page($path)->code, 404, 'lost run cannot become an empty comparison');
 

@@ -37,6 +37,7 @@
         </thead>
         <tbody>
           [% FOREACH row IN pair.rows %]
+            [% token = gatewaySelectionToken(row.selection) %]
             <tr>
               <td data-field="Job and output">
                 [% INCLUDE "jobset-gateway-job-link.tt" projectName=gatewayJobsetName.0 jobsetName=gatewayJobsetName.1 segments=row.selection.name %]
@@ -46,11 +47,16 @@
                 [% build = row.$side %]
                 <td data-field="[% IF side == 'base' %]Base[% ELSE %]Target[% END %]">
                   [% IF build.state == 'reported' %]
-                    [% url = c.controller('Jobset').gatewayJobsetUrl(c, pair.project, pair.name, 'build', run.epoch, run.id, gatewaySelectionToken(row.selection)) %]
+                    [% url = c.controller('Jobset').gatewayJobsetUrl(c, pair.project, pair.name, 'build', run.epoch, run.id, token) %]
                     <a [% HTML.attributes(href => url) %]>Run [% HTML.escape(run.id) %] build</a>
                     &middot; [% HTML.escape(build.status) %]
                     [% INCLUDE "jobset-gateway-timing.tt" timing=build.timing %]
                     [% IF build.derivationPath.length %]<div><code>[% HTML.escape(build.derivationPath) %]</code></div>[% END %]
+                    [% IF gatewayComparedRuns.$side.publications.$token %]
+                      [% INCLUDE "jobset-gateway-path.tt" build=gatewayComparedRuns.$side.publications.$token %]
+                    [% ELSIF gatewayComparedRuns.base.publications.$token || gatewayComparedRuns.target.publications.$token %]
+                      <div>No publication observation</div>
+                    [% END %]
                   [% ELSIF build.state == 'unreported' %]
                     No build reported
                   [% ELSE %]
