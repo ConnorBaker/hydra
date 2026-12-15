@@ -7,6 +7,57 @@ drivers = ("reconcile", "execute-evaluations", "execute-realizations")
 interval = 50  # milliseconds between completed sweeps
 
 
+def start_live_driver(machine, driver):
+    machine.succeed(shlex.join(["systemd-run", "--unit", f"live-{driver}", tools["scheduler"],
+                                driver, f"{state}/queue.json"]))
+    machine.wait_for_unit(f"live-{driver}.service", timeout=timeout)
+
+
+def recover_controller(machine, producer, detail):
+    # Permit admission but no execution. The producer and input replica stay up.
+    start_live_driver(machine, "reconcile")
+    held = ("SELECT g.request_id,g.generation,g.operation,g.claimant,g.assignment,g.slot_held,r.state,"
+            "CAST(c.resource AS TEXT),c.units "
+            "FROM hydra_resource_reserved_grants g JOIN hydra_resource_reserved_requests r "
+            "USING(request_id,generation) JOIN hydra_resource_reserved_charges c "
+            "USING(request_id,generation,operation) WHERE r.winning_operation=g.operation")
+    expected = "1|0|17|7|0|1|pending|eval|1"
+    machine.wait_until_succeeds(query(ledger, held) + " | grep -Fx " + shlex.quote(expected), timeout=timeout)
+    boot = "cat /proc/sys/kernel/random/boot_id"
+    previous = machine.succeed(boot).strip()
+    lineage = "SELECT hex(identity) FROM hydra_resource_reserved_lineage WHERE singleton=1"
+    settings = (f"sha256sum {state}/queue.json {state}/gateway.json {state}/cache.env "
+                f"{boundary}/worker.json {boundary}/execution/boundary.json")
+
+    def snapshot():
+        assert read(machine, ledger, held) == expected
+        history = replay_snapshot(machine, producer)
+        assert {key: len(rows) for key, rows in history.items() if rows} == {"runs": 1, "requests": 1, "grants": 1}
+        identity = read(machine, ledger, lineage)
+        assert len(identity) == 64
+        return history, identity, machine.succeed(settings)
+
+    before = snapshot()
+    machine.succeed("systemctl is-active --quiet live-reconcile && sync", timeout=timeout)
+    machine.crash()
+    machine.start()
+    machine.wait_for_unit("multi-user.target", timeout=timeout)
+    current = machine.succeed(boot).strip()
+    assert previous and current and previous != current
+    # Allow SQLite to recover a hot journal without creating a replacement database.
+    for database in (registry, ledger):
+        machine.succeed(shlex.join([sqlite, f"file:{database}?mode=rw", "SELECT count(*) FROM sqlite_master"]))
+    assert snapshot() == before
+    machine.succeed(f"systemctl start scheduled-web {builder['unit']}", timeout=timeout)
+    for port in (3000, builder["port"]):
+        machine.wait_for_open_port(port, addr="127.0.0.1", timeout=timeout)
+    machine.wait_until_succeeds(detail, timeout=timeout)
+    latest = json.loads(machine.succeed(detail))["latest"]
+    assert latest["id"] == 1 and latest["status"] == "pending" and not latest["builds"], latest
+    assert snapshot() == before
+    print(f"Controller reboot {previous} -> {current} retained evaluation grant {expected}", flush=True)
+
+
 def submit_live(machine, producer, post, url, revision, invocation, detail, token):
     # The replica is online before submission. No wrapper waits for the driver.
     staging.cold(machine, revision)
@@ -19,10 +70,13 @@ def submit_live(machine, producer, post, url, revision, invocation, detail, toke
         if cut:
             start = time.monotonic_ns()
             submit_and_restart(machine, producer, post, url, detail, invocation, token, replay=False)
+            recover_controller(machine, producer, detail)
+            staging.cold(machine, revision)
+            # Require cold paths in both the pre-submission and post-boot inventories.
+            inventory(machine, f"{state}/after-boot")
+            machine.succeed(f"cat {state}/after-boot >> {state}/before")
         for driver in drivers:
-            machine.succeed(shlex.join(["systemd-run", "--unit", f"live-{driver}", tools["scheduler"],
-                                        driver, f"{state}/queue.json"]))
-            machine.wait_for_unit(f"live-{driver}.service", timeout=timeout)
+            start_live_driver(machine, driver)
     if not cut:
         start = time.monotonic_ns()
         assert machine.succeed(post) == f"303 {url}"
@@ -82,7 +136,11 @@ def observe_live(machine, producer, provider, revision, invocation, source, star
            "FROM hydra_resource_reserved_grants g JOIN hydra_resource_reserved_requests r "
            "USING(request_id,generation) JOIN hydra_resource_reserved_charges c "
            "USING(request_id,generation,operation)")
-    while elapsed() < 1000 * timeout.total_seconds():
+    # Include the outage in elapsed samples but bound post-boot sweeps separately.
+    deadline = 1000 * timeout.total_seconds()
+    if compare_wake and invocation == 1:
+        deadline += elapsed()
+    while elapsed() < deadline:
         grant_rows = read(machine, ledger, sql).splitlines()
         grants = {}
         usage = {"eval": 0, "build": 0}

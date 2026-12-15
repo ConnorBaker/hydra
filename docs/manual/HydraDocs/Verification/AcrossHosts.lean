@@ -259,9 +259,13 @@ At `01765811`, evaluation and realization reservations overlapped in all four pr
 tag := "scheduled-wake-policies"
 %%%
 
-Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-wake`. Both lanes use Iets and the same workload, with polling in one lane and file hints enabled in the other. After losing the confirmed trigger reply, replace the gateway and let the live queue services finish the original request before replay. At the original Perl URL, recover the exact historic run after the second revision becomes latest. The same invocation under a mismatched epoch returns 404.
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-wake`. Two independent deployments use Iets with the same two revisions and selections. One polls and the other enables file hints. The check requires these observations in each deployment.
 
-Both policies finish and retain the outputs. This comparison exercises service under the two configurations. Observing consumption of an individual file hint requires a separate trace.
+* Drop the confirmed trigger reply, restart the gateway and start only the reconciliation driver. The first request must hold one evaluation unit before any producer or builder launch.
+* Flush the controller disk and crash the controller VM. Keep the producer and input replica online. After a new kernel boot, compare the SQLite registration, request, grant descriptor, ledger identity, charge and service settings with the originals. Restart the gateway and worker and observe the same pending run at the Perl URL before starting the live drivers. Elapsed samples include the reboot.
+* Finish the original request before replay. Submit the second revision through the same ingress and read both exact historical results. A mismatched epoch with the original invocation must return 404. Compare reports, realized paths and closures across the two policies for each revision. Verify the selected closures at the separate receivers after worker shutdown.
+
+Each controller recovers its own disk. Switching a live journal, surviving a torn commit and consuming a particular file hint require separate evidence.
 
 ## Checking the selected results
 

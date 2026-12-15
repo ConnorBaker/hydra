@@ -97,6 +97,8 @@ let
     ]
     ++ lib.optional (niks3 != null) (import ./scheduled-niks3.nix { inherit niks3 cachePort; });
     virtualisation.memorySize = 3072;
+    # Preserve the controller's writable store across the charged reboot.
+    virtualisation.writableStoreUseTmpfs = lib.mkIf compareWake false;
     # Keep tools needed after collection in the system closure. The
     # scheduled derivations and outputs enter the guest only at runtime.
     system.extraDependencies = lib.optionals paired [
