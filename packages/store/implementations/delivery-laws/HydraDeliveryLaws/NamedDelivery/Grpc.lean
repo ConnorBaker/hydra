@@ -88,4 +88,70 @@ theorem handle_observe {order : Order} {registry : Store.Retention.Registry}
     selected, dest, dir, result, u, v, y, observed, encoded, result.roots,
     result.metadata_eq, by rw [label]; exact retained_read capture⟩
 
+/-- The client invoked Reconcile with the given request and received these
+payload bytes. This records a local IO equation, without identifying a peer. -/
+def Received (endpoint : Transport.Grpc.Endpoint) (limit : Nat) (q : Request)
+    (bytes : ByteArray) : Prop :=
+  let budget := 2 * limit + 65536
+  ∃ (deadline : Nat) (u v : World),
+    (endpoint.withConnectionBefore deadline (maxReceivedWireBytes := some budget)
+      (fun connection => do
+        let response ← Transport.Grpc.boundedUnaryResponse connection budget
+          "hydra.delivery.v1.Receiver" "Reconcile" endpoint.authority (encodeRequest q)
+        Transport.Grpc.unaryBody "delivery" limit response) : IO ByteArray) u = .ok bytes v
+
+theorem client_received {endpoint : Transport.Grpc.Endpoint} {reply : Reply}
+    (returned : client endpoint limit q s = .ok reply t) :
+    reply.request = q ∧ Received endpoint limit q (encodeReply reply) ∧
+      decodeReply limit q (encodeReply reply) = some reply := by
+  unfold client at returned
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp returned
+  obtain ⟨deadline, u, _, rest⟩ := EST.bind_ok.mp rest
+  dsimp only at rest
+  split at rest
+  case isFalse => cases rest
+  obtain ⟨bytes, v, received, rest⟩ := EST.bind_ok.mp rest
+  cases decoded : decodeReply limit q bytes with
+  | none => rw [decoded] at rest; cases rest
+  | some answer =>
+    rw [decoded] at rest
+    obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+    split at rest
+    case isTrue => cases rest
+    cases rest
+    obtain ⟨echo, rfl, _⟩ := decodeReply_exact decoded
+    exact ⟨echo, ⟨deadline, u, v, received⟩, decoded⟩
+
+/-- Compare the direct and served cache receivers on the same order. The
+server must decode the exact typed request, and its successful handler
+equation must account for the client's bytes at a common codec limit. -/
+theorem client_confirmed_agree {endpoint : Transport.Grpc.Endpoint} {order : Order}
+    {registry remote : Store.Retention.Registry} {origin source : Store.Nix.Client}
+    {a b c d x y i j : World} {peer : Call} {echoed echo : Request} {reply : Lean.Json}
+    (opened : Receiver.openCall order registry origin a = .ok call b)
+    (also : Receiver.openCall order remote source c = .ok peer d)
+    (direct : call q s = .ok ⟨echoed, .confirmed report⟩ t)
+    (returned : client endpoint limit q i = .ok ⟨echo, .confirmed reply⟩ j)
+    (decoded : decodeRequest limit (encodeRequest q) = some q)
+    (paired : handle limit peer (encodeRequest q) x =
+      .ok (encodeReply ⟨echo, .confirmed reply⟩, .ok) y) :
+    echoed = q ∧ echo = q ∧
+    ∃ actual claim, peer q x = .ok ⟨q, .confirmed actual⟩ y ∧
+      Received endpoint limit q (encodeReply ⟨q, .confirmed actual⟩) ∧
+      (reply == actual) = true ∧ order.check = .ok claim ∧
+      ∃ left right : Confirmed claim,
+        encode left.retained = .ok report ∧ encode right.retained = .ok actual ∧
+        (Handoff.answer left).subject = (Handoff.answer right).subject ∧
+        ∀ path : String, left.retained.original[path]? = right.retained.original[path]? ∧
+          left.retained.observation.table[path]? = right.retained.observation.table[path]? := by
+  obtain ⟨same, received, accepted⟩ := client_received returned
+  change echo = q at same
+  subst echo
+  obtain ⟨_, actual, invoked, bytes, compared⟩ := handled decoded paired accepted
+  obtain ⟨agreed, rfl, claim, checked, results⟩ := Receiver.openCallWith_agree
+    (transfer := cacheTransfer registry.nix origin registry.client)
+    (other := cacheTransfer remote.nix source remote.client) opened also direct invoked
+  rw [bytes] at received
+  exact ⟨agreed, rfl, actual, claim, invoked, received, compared, checked, results⟩
+
 end Hydra.Controller.NamedDelivery.Grpc

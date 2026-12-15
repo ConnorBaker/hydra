@@ -514,6 +514,14 @@ Across separate runs, two confirmations of the same order and request agree on t
 A concurrent installer can win before the receiver rechecks. The tag can then differ from the transfer’s observation and the first saved receipt. A release can intervene before the reply reaches the caller. Authentication of the provisioned order and attribution of the network reply require separate evidence.
 :::
 
+:::theorem "named-delivery-client-agreement" (parent := "retained-publication-implementation") (uses := "named-delivery-handler, named-delivery-echo, named-receiver-confirmation") (lean := "Hydra.Controller.NamedDelivery.Grpc.Received, Hydra.Controller.NamedDelivery.Grpc.client_received, Hydra.Controller.NamedDelivery.Grpc.client_confirmed_agree")
+A successful native client call has a local IO equation for `Reconcile` at the configured endpoint. The request is the caller’s encoding and the returned payload decodes to the client’s reply, including the original request.
+
+Compare a direct cache receiver and a served cache receiver opened for the same order. Suppose the direct call and the client both confirm the same request. At a common codec limit, require the handler to decode that exact typed request and return the client’s bytes successfully. The bytes then encode the served callback’s actual confirmation. The client’s decoded report compares equal to the callback’s report under Lean’s JSON comparison. The two {bpref "named-receiver-confirmation"}[receiving confirmations] agree on the subject and on both metadata tables at every address. Their references and observation tags may differ.
+
+The caller must authenticate the peer and attribute the bytes to that invocation. The local IO equation alone cannot rule out replay. JSON objects built in different insertion orders can compare equal and encode identically while their internal trees differ. The client’s Boolean check alone therefore cannot supply the typed decoding premise. Success on one route does not imply success on the other.
+:::
+
 :::theorem "named-receiver-graph" (parent := "retained-publication-implementation") (uses := "named-receiver-confirmation, named-receipt-transfer, managed-retained-read, publication-capture-calls") (lean := "Hydra.Store.NamedReceipt.Receiver.VerifiedGraph, Hydra.Store.NamedReceipt.Receiver.openCallWith_graph")
 The receiver checks the same graph regardless of the provisioned transfer. For a confirmed probe, installation or observation, interpret the final registrations and acceptance of the verified addresses together in one receiving view. The receiver reaches exactly the closure recorded for the selected worker root. Each reachable artifact resolves at its own path with the recorded direct references.
 
