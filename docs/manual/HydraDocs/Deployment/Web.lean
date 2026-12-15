@@ -132,7 +132,7 @@ The {ref "check-browser-replay"}[`jobset-gateway` VM] checks three runs across t
 tag := "headless-reconciliation"
 %%%
 
-For {bpref "headless-jobset-reconciliation"}[separate controllers] on SQLite or fixed PostgreSQL, set `"headlessReconciliation": true` inside `remote` before first use. For direct admission, run the following commands in separate terminals with the same gateway configuration. Omit `realizationPlanner`.
+For {bpref "headless-jobset-reconciliation"}[separate controllers], set `"headlessReconciliation": true` inside `remote` before first use. For direct admission, run the following commands in separate terminals with the same gateway configuration. Omit `realizationPlanner`.
 
 ```
 nix run .#hydra-web -- ./gateway.json
@@ -141,15 +141,16 @@ nix run .#hydra-web -- --reconcile ./gateway.json
 
 The first process serves the site and gateway. It accepts triggers and reads results without waking a reconciler or scanning for work. The second revisits registered runs without opening a listener. It accepts no port arguments. Start additional reconcilers with the same command and configuration. The message `Hydra reconciliation started` signals that the process has started its polling task. Check progress through the gateway. With every reconciler stopped, a new trigger can be accepted and remain pending.
 
-* Start with a fresh registry. For SQLite, use the same protected database path for processes on one host. For PostgreSQL, set `remote.registry.backend` to `postgres` and supply `remote.registry.postgres.service` and an absolute `serviceFile` naming the same fixed writer. Configure at least one jobset. Keep jobset scopes, evaluator authorities, profiles, store selectors, pools and slot limits identical across replicas. Preserve the journals and outstanding grants across restarts.
-* Configure `remote.evaluator`, `remote.evaluationAdmission`, `remote.reservations` and a fixed worker endpoint. Use fixed profiles for status-only completion. For evidenced completion, configure the worker’s `dynamicScope`, omit its profiles, and use `remote.realizationWorker.publication` to retain outputs. Run the {ref "remote-evaluator-deployment"}[evaluator] and {ref "realization-worker-deployment"}[worker] separately. Match the worker ledger to the realization pool. Use durable launch permissions before replicating or restarting workers.
-* Omit `workers`, `namedQueue`, `shards`, `shardReplayReports`, `triggerRegistry`, `postgresRoute`, movable endpoints and gateway-level `remote.publication`. The launcher supplies the usual pinned tools. It skips web state and the Perl server for `--reconcile`.
+* Start with a fresh registry. For SQLite, use the same protected database path for processes on one host. For a fixed PostgreSQL writer, set `remote.registry.backend` to `postgres` and supply `remote.registry.postgres.service` and an absolute `serviceFile` naming the same fixed writer. Configure at least one jobset. Keep jobset scopes, evaluator authorities, profiles, store selectors, pools and slot limits identical across replicas. Preserve the journals and outstanding grants across restarts.
+* For {bpref "headless-external-route"}[routed PostgreSQL], follow the {ref "routed-realization-deployment"}[external PostgreSQL authority configuration] on the listener, all controllers and the worker. Set `remote.registry.postgresRoute` with its nested `postgres` authority and omit `remote.registry.postgres`. Use fixed worker profiles with direct admission. Omit `plannedRealization`, `dynamicScope` and worker publication. Keep the same route database, data cluster, scope and replicated history when changing the writer.
+* Configure `remote.evaluator`, `remote.evaluationAdmission`, `remote.reservations` and a fixed worker endpoint. Use fixed profiles for status-only completion. For evidenced completion on SQLite or fixed PostgreSQL, configure the worker’s `dynamicScope`, omit its profiles, and use `remote.realizationWorker.publication` to retain outputs. Run the {ref "remote-evaluator-deployment"}[evaluator] and {ref "realization-worker-deployment"}[worker] separately. Match the worker ledger to the realization pool. Use durable launch permissions before replicating or restarting workers.
+* Omit `workers`, `namedQueue`, `shards`, `shardReplayReports`, `triggerRegistry`, movable endpoints and gateway-level `remote.publication`. The launcher supplies the usual pinned tools. It skips web state and the Perl server for `--reconcile`.
 
 TERM or INT stops local polling. Remote calls and work can survive. Restart a reconciler with the same configuration to revisit the retained history. With `remote.headlessReconciliation` absent or false, the gateway keeps its usual behavior. The registry rejects changing this mode after the first binding.
 
 ## Use a planner for native realization
 
-For {bpref "native-realization-admission"}[planned admission], set `"plannedRealization": true` inside `remote` alongside `headlessReconciliation` on every role before opening a fresh registry. Keep the web configuration free of planner endpoints. Copy it to `controller.json` and add the following top-level field only to that copy.
+For {bpref "native-realization-admission"}[planned admission] on SQLite or fixed PostgreSQL, set `"plannedRealization": true` inside `remote` alongside `headlessReconciliation` on every role before opening a fresh registry. Keep the web configuration free of planner endpoints. Copy it to `controller.json` and add the following top-level field only to that copy.
 
 ```
 "realizationPlanner": {"host": "127.0.0.1", "port": 50080}

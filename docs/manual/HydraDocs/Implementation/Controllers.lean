@@ -512,7 +512,13 @@ After successful initialization, a headless listener receives a native worker ob
 
 Separate controllers scan the same protected registry history. Each owns its cursor and running tasks. They can recover the registered evaluation operation and the original realization grant. Authority checks govern launch and settlement. Neither registration nor a scan elects a leader.
 
-For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with SQLite or a fixed PostgreSQL writer, evaluation admission and one reserved native worker. The stored policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
+For {ref "headless-reconciliation"}[separate reconciliation], configure a fresh scope with SQLite or PostgreSQL, evaluation admission and one reserved native worker. The stored policy binding rejects switching modes afterward. Controllers must cover the registered jobsets. Every role must resolve a retained evaluator authority to the same persistent journal.
+
+:::theorem "headless-external-route" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation, postgres-routed-launch-authority") (lean := "Hydra.Web.Jobsets.NativeWorker.Policy.postgresBinding, Hydra.Web.Jobsets.NativeWorker.Policy.headless_postgres_binding")
+For the same worker policy, external route database identity, data cluster identifier and scope, changing the local service reference or writer roster preserves the headless worker binding.
+:::
+
+Routed controllers require fixed worker profiles and direct admission. The gateway mode also binds the scope and evaluation policy. A service can point at an independent copy with matching identifiers. The deployment must fence the former writer and preserve a single history. Testing the separate controller through routed writer replacement remains open.
 
 :::theorem "native-planned-grant-recovery" (parent := "jobset-web-implementation") (uses := "headless-jobset-reconciliation") (lean := "Hydra.Web.Jobsets.NativeWorker.Pool.offer, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_receipt, Hydra.Web.Jobsets.NativeWorker.Pool.advanceGranted_missing")
 If the receipt lookup for the exact first call returns `none`, `advanceGranted` returns false in the state left by the lookup. A true return requires a recorded grant for the offer’s first call in this pool.
