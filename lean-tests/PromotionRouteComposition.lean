@@ -143,4 +143,28 @@ def main (args : List String) : IO Unit := do
         WHERE request_id = {newKey.request}")
     let completion ← routed
     require ((← completion.read newKey) = .terminal .succeeded) "independent route did not preserve successor observation"
+  | "withdraw-again" | "historical" =>
+    let .published receipt ← run store.routes effects request
+      | throw (IO.userError "lost the original publication")
+    let some promotion := verify receipt | throw (IO.userError "invalid first receipt")
+    let later : Request := ⟨"withdraw-again", scope, next, ⟨"third", 2⟩, receipt.fence.watermark⟩
+    if phase = "historical" then
+      require ((← readRoute) = .pending later) "historical retry changed the second reservation"
+      requireError "Hydra writer incarnation is closed or stale"
+        (Postgres.Gate.transaction candidate scope next "SELECT 1")
+      return
+    -- Delay the writer effect across another withdrawal and close.
+    let released ← store.releaseIfCurrent receipt fun _ => do
+      let .pending ← store.routes.begin later | throw (IO.userError "second reservation failed")
+      require ((← readRoute) = .pending later) "the old route was still advertised"
+      require ((← Postgres.Gate.transaction candidate scope next "SELECT 1") = "1")
+        "withdrawal unexpectedly closed a cached route"
+      let some _ ← Postgres.Gate.close candidate later ""
+        | throw (IO.userError "second writer did not close")
+      Postgres.Gate.release candidate promotion ""
+    require (released = some false) "late release reopened a fenced writer"
+    requireError "Hydra writer incarnation is closed or stale"
+      (Postgres.Gate.transaction candidate scope next "SELECT 1")
+    let skipped ← store.releaseIfCurrent receipt fun _ => throw (IO.userError "released during withdrawal")
+    require skipped.isNone "a historical retry attempted to release the pending route"
   | _ => throw (IO.userError s!"unknown route composition phase {phase}")

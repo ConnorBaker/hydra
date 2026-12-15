@@ -85,4 +85,15 @@ public structure Store where
   /-- Reserve, publish, and recover the first exact receipt. -/
   routes : Routes
 
+/-- After a verified publication, consult the routing authority again. No
+callback is issued for a historical receipt whose candidate or cutoff is
+no longer active. The callback must still fence stale requests at its own
+effect. A returned Boolean reports the callback's own answer. -/
+@[expose] public def Store.releaseIfCurrent (store : Store) (receipt : Receipt)
+    (release : Receipt → IO Bool) : IO (Option Bool) := do
+  let current ← store.observe receipt.request.scope
+  if current = .active receipt.request.candidate receipt.fence.watermark then
+    return some (← release receipt)
+  return none
+
 end Hydra.Completion.PromotionRoute

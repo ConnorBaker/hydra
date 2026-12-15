@@ -477,6 +477,74 @@ public theorem coordinator_retry_after_handoff
   rw [recovered] at observed
   exact ⟨excluded, recovered, run_completed observed backend⟩
 
+/-- An active route cannot recur across a state change in one extending
+journal. Reservations hide the view and replacement advances the epoch. -/
+private theorem State.same_of_active {before after : State} {route : Route} {cut : Position}
+    (first : before.current.epoch = route.epoch)
+    (steps : Relation.ReflTransGen State.Step before after)
+    (last : after.view = .active route cut) : after = before := by
+  induction steps with
+  | refl => rfl
+  | @tail mid _ history step ih =>
+    cases step with
+    | begin q =>
+      have same : (mid.begin q).2 = mid := by grind [State.begin, State.view]
+      rw [same] at last ⊢
+      exact ih last
+    | install p =>
+      rcases State.install_cases mid p with unchanged | ⟨pub, _, _, matchesRoute⟩
+      · rw [unchanged] at last ⊢
+        exact ih last
+      have le := (State.history_preserves history).1
+      have lt : mid.current.epoch < (mid.install p).2.current.epoch := by
+        rw [pub, ← matchesRoute.2.1]
+        exact Request.epoch_advances p.ready.valid
+      have next : (mid.install p).2.current = route := by grind [State.view]
+      rw [next, ← first] at lt
+      exact (lt.not_ge le).elim
+
+/-- Two matching active views in the same history force every intervening
+state to agree, including its complete receipt history. -/
+public theorem State.active_interval {before middle after : State} {route : Route} {cut : Position}
+    (first : before.view = .active route cut)
+    (prefixSteps : Relation.ReflTransGen State.Step before middle)
+    (suffixSteps : Relation.ReflTransGen State.Step middle after)
+    (last : after.view = .active route cut) : middle = before := by
+  have start : before.current.epoch = route.epoch := by grind [State.view]
+  have finish := State.same_of_active start (prefixSteps.trans suffixSteps) last
+  have bound := (State.history_preserves suffixSteps).1
+  rw [finish] at bound
+  have eq := Nat.le_antisymm bound (State.history_preserves prefixSteps).1
+  exact (State.same_of_active (eq.trans start) suffixSteps last).symm.trans finish
+
+/-- The first installation may lose its reply. At any later committed
+observation on this history, retrying the writer release enters the callback
+exactly on the unchanged publication. The callback can still fail or lose
+its reply, and the authority may move between observation and effect. -/
+public theorem release_after_install {state later : State} {promotion : VerifiedPromotion}
+    (pending : state.pending = some promotion.ready.request)
+    (unpublished : state.receipt promotion.ready.request.operation = none)
+    (exact : Matches promotion.ready.request state.scope state.current state.watermark)
+    (steps : Relation.ReflTransGen State.Step (state.install promotion).2 later)
+    {store : Store} {s t : Token}
+    (read : store.observe promotion.ready.request.scope s = .ok later.view t)
+    (release : Receipt → IO Bool) :
+    let issued := store.releaseIfCurrent promotion.receipt release s
+    (later = (state.install promotion).2 ∧
+      issued = (do return some (← release promotion.receipt) : IO (Option Bool)) t) ∨
+    (later ≠ (state.install promotion).2 ∧ issued = .ok none t) := by
+  have first := (State.install_publishes pending unpublished exact).2.1
+  have cut : store.observe promotion.receipt.request.scope s = .ok later.view t := read
+  dsimp only [Store.releaseIfCurrent]
+  by_cases same : later = (state.install promotion).2
+  · refine .inl ⟨same, (Hydra.EST.bind_of_ok _ cut).trans ?_⟩
+    simp only [same, first, VerifiedPromotion.receipt, ↓reduceIte]
+  · have changed : later.view ≠ .active promotion.ready.request.candidate promotion.ready.fence.watermark :=
+      fun current => same (State.active_interval first steps .refl current)
+    refine .inr ⟨same, (Hydra.EST.bind_of_ok _ cut).trans ?_⟩
+    simp only [VerifiedPromotion.receipt, changed, ↓reduceIte]
+    rfl
+
 /-- Two independent histories can expose the same active route and watermark
 for the same request yet retain different checked activation observations.
 A coordinator getting the exact begin result from each returns distinct

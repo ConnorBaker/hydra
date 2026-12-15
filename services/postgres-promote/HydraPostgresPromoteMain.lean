@@ -67,9 +67,8 @@ def main (args : List String) : IO UInt32 := do
   | "promote" =>
     match ← run store.routes (backend plan) request with
     | .published receipt =>
-      if (← store.observe request.scope) = .active request.candidate receipt.fence.watermark then
-        unless ← release plan receipt do
-          throw (IO.userError "route receipt committed but PostgreSQL admission awaits exact recovery")
+      if (← store.releaseIfCurrent receipt (release plan)) = some false then
+        throw (IO.userError "route receipt committed but PostgreSQL admission awaits exact recovery")
       IO.println (toJson receipt).compress
       return 0
     | other =>

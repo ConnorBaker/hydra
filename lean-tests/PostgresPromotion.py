@@ -536,9 +536,13 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         drive("before-release")
         assert (root / "published-receipt").read_text() == original
         published = json.loads(original)
-        assert json.loads(promote_cli("promote").stdout) == published
-        assert json.loads(promote_cli("promote").stdout) == published
+        # Discard the first command's response. Observe actual writer
+        # admission through a fresh client before retrying the command.
+        subprocess.run([promoter, psql, sqlite, "promote", str(plan)],
+                       check=True, stdout=subprocess.DEVNULL, timeout=35)
         drive("recover")
+        assert json.loads(promote_cli("promote").stdout) == published
+        assert json.loads(promote_cli("promote").stdout) == published
 
         # Inject a different writable cluster at the retired address. Even
         # with a valid successor available the identity mismatch must surface.
@@ -552,6 +556,10 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
 
         pg(data, "pg_ctl", "-D", root / OLD, "-w", "-t", "15", "-l", root / f"{OLD}.log", "start")
         drive("stale")
+        drive("withdraw-again")
+        # The historical receipt is independent of present writer admission.
+        assert json.loads(promote_cli("promote").stdout) == published
+        drive("historical")
     except BaseException:
         print_logs(root)
         print_logs(ledger_root)
