@@ -49,10 +49,13 @@ local *Hydra::Helper::JobsetGateway::_request = sub {
         $reply->{run}{builds}[0]{status} = 'pending';
     }
     if ($reply->{run} && $reply->{run}{id} == 1) {
+        $reply->{run}{message} = 'Waiting <job>';
+        $reply->{run}{evaluation}{message} = "source & input\nline 2";
         $reply->{run}{timing} = {startedAtMs => 1000, finishedAtMs => 0, elapsedMs => 99};
         $reply->{run}{evaluationTiming} = {startedAtMs => 1000, finishedAtMs => 1000, elapsedMs => 0};
         $reply->{run}{builds}[0]{timing} = {startedAtMs => 1000, finishedAtMs => 1001, elapsedMs => undef};
     }
+    $reply->{run}{evaluation}{message} = '0' if $reply->{run} && $reply->{run}{id} == 37;
     return HTTP::Response->new(200, '', [], encode_json($reply));
 };
 
@@ -66,6 +69,10 @@ is_deeply(\@reads, ['/10/0'], 'requested outputs and build status share one run 
 my ($requested) = $run =~ m{<h3>Requested outputs</h3>(.*?)</table>}s;
 like($requested, qr{pending\s*<a href="[^"]*/build/10/0/}, 'pending build links to the exact run');
 is(scalar(() = $requested =~ /No build reported/g), 2, 'different segments and output names do not inherit pending status');
+
+unlike($run, qr/(?:Run|Evaluator) diagnostic/, 'omit absent diagnostics');
+my $diagnostics = qr{Run diagnostic</dt><dd><pre>Waiting &lt;job&gt;</pre>.*?Evaluator diagnostic</dt><dd><pre>source &amp; input\nline 2</pre>}s;
+like(get_page('run/10/1')->decoded_content, $diagnostics, 'distinguish run and evaluator diagnostics on the run page');
 
 my $page_json = get_page('runs', 'application/json')->content;
 unlike($page_json, qr/"(?:id|after)"\s*:\s*"/, 'row and cursor IDs remain numeric');
@@ -93,6 +100,10 @@ my $path = 'runs?base=10-1&target=70-37';
 @reads = ();
 my $html = get_page($path)->decoded_content;
 is_deeply(\@reads, ['/10/1', '/70/37'], 'only two exact reads across pages');
+my ($base, $target) = split /Target &middot;/, $html, 2;
+like($base, $diagnostics, 'base retains both escaped, multiline diagnostics');
+like($target, qr{Evaluator diagnostic</dt><dd><pre>0</pre>}, 'a zero diagnostic belongs to the target');
+unlike($target, qr/Run diagnostic|Waiting/, 'no diagnostic carried between runs');
 like($html, qr/source&lt;1&gt;.*source&lt;37&gt;/s, 'both original sources escaped');
 like($html, qr{Started 1970-01-01 00:00:01.000 UTC.*?Finished 1970-01-01 00:00:00.000 UTC.*?Elapsed 99 ms}s,
     'elapsed survives a backward clock adjustment');
@@ -108,6 +119,7 @@ is(get_page('runs?base=70-37&target=10-1')->code, 200, 'opposite comparison dire
 like(get_page('runs?base=10-0&target=20-2', 'application/json')->content,
     qr/"id":0\b/, 'exact reads support run zero');
 my $json = get_page($path, 'application/json')->content;
+unlike($json, qr/Waiting|source & input/, 'HTML diagnostics leave the comparison JSON unchanged');
 like($json, qr/"id":1\b/, 'response preserves numeric identifiers');
 is(decode_json($json)->{rows}->[0]->{target}->{status}, 'running', 'current observation');
 is(get_page("$path&base=20-2")->code, 400, 'reject repeated base');
