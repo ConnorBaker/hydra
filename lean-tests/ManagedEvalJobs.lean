@@ -1,3 +1,10 @@
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
+import HydraAdmission.RemoteEvaluationWork.NamedCapacity
+import HydraAdmission.RemoteEvaluationWork.Quiescence
+import HydraCompletionSQLite.ResourceReserved
+import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Start
+import HydraEvaluationLinux.ManagedIets.Observation
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
@@ -193,12 +200,24 @@ while [[ $1 != -- ]]; do
   shift
 done
 shift
-group=${3%/*}/$unit
+dir=${3%/*}
+if [[ $2 == --capture-managed-iets ]]; then
+  ( "$@" && echo 0 > "$dir/status" || echo 1 > "$dir/status"; : > "$dir/finished" ) > "$dir/log" 2>&1 &
+  exit 0
+fi
+group=$dir/$unit
 "$tools/mkdir" "$group"
 echo 'usage_usec 71' > "$group/cpu.stat"
 echo 103 > "$group/memory.current"
 export INVOCATION_ID=11111111111111111111111111111111
-exec "$@"
+if [[ ! -f $dir/status-code ]]; then exec "$@"; fi
+"$@"
+: > "$dir/exited"
+for ((i=0; i<600; i++)); do
+  if [[ -f $dir/release ]]; then exit "$(<"$dir/status-code")"; fi
+  "$tools/sleep" .05
+done
+exit 8
 "#
 
 private def meteredJob := r#"
@@ -253,6 +272,96 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
     expect ((← dest.readDir).isEmpty && (← IO.FS.readFile (root / "queries")) ==
       (if label == "replaced" then "called\n" else "")) s!"marker reuse at {label}"
 
+open Hydra.Completion Hydra.Controller.RemoteEvaluationWork in
+-- Hold the manager reply after the helper has published its exit receipt.
+-- Both outcomes retain the same kind of post-spawn sample.
+private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job ctl : String)
+    (joined : Bool) : IO Unit := do
+  let samples := dir / "samples"
+  IO.FS.createDirAll samples
+  IO.FS.writeFile (dir / "status-code") (if joined then "0" else "7")
+  let owner : ManagedIets.Detached.Authority := ⟨⟨dir, manager, worker⟩, sqlite, dir / "journal.sqlite"⟩
+  owner.validate
+  let id ← JournalAuthority.SQLite.provision sqlite owner.database
+  let handle ← SQLiteJournal.openProtected sqlite owner.database id
+  let meter : ManagedIets.Telemetry.Config := ⟨samples, ctl, dir, "worker", "kind", "jobs", 3, 1⟩
+  let profile : Profiles.Profile := ⟨"jobs", samples.toString, #[],
+    ← IetsDurableEvaluator.bindingDescriptor true (some job)⟩
+  let start := owner.start none (some id) (some meter)
+  let service ← Profiles.openService handle.store job #[profile] (managedIets := some start)
+  let ledger ← ResourceReservedSQLite.openStore sqlite (dir / "ledger.sqlite") "meter" #[⟨"cpu", 2⟩]
+  let grant := fun (number : UInt64) (expected : Option Nat) => do
+    let work ← IO.ofExcept (Descriptor.create ⟨72, number⟩ id.val profile.key (profile.binding job)
+      ⟨Array.replicate 32 number.toUInt8⟩ (requiresAuthority := true))
+    let charged ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+    let call : GrantCall := ⟨⟨72, 0⟩, number, ⟨17, expected, charged⟩⟩
+    ledger.authority.reserve call.key
+    let .grant (.recorded (.granted n)) ← ledger.authority.grant call.key call.operation call.request
+      | throw (IO.userError "metered grant failed")
+    expect (n == number.toNat - 9) "wrong metered assignment"
+    return (call, work)
+  let (call, work) ← grant 9 none
+  let listener ← Std.Async.TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    listener.listen 8
+    let .v4 addr ← listener.getSockName | throw (IO.userError "expected IPv4")
+    let endpoint := Endpoint.grpcProtected id 17 ⟨"127.0.0.1", addr.port, 10000⟩
+    let pages := Grpc.registerBounded _root_.Grpc.Server.empty
+      (SQLiteJournal.readBounded sqlite owner.database (some id)) (some id)
+    let server := Grpc.Start.register pages service (some (id, handle.prelaunch))
+    let peer ← IO.asTask (prio := .dedicated) do
+      for _ in [:3] do
+        let socket ← listener.accept.block
+        try
+          (H2.serveTransportAsync (H2.tcpTransportAsync socket) (Grpc.Start.handlerFor server)).block
+        finally
+          socket.close
+    let .ok .admitted ← NamedCapacity.begin ledger endpoint call
+      | throw (IO.userError "metered Start failed")
+    let (next, _) ← grant 10 (some 0)
+    let settle := NamedCapacity.settleSuperseded ledger endpoint call 0 (·.quiescent true)
+    let deadline := (← IO.monoMsNow) + 15000
+    while !(← (dir / "exited").pathExists) do
+      if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "missing metered exit")
+      IO.sleep 20
+    let #[file] := (← samples.readDir).filter (·.fileName.endsWith ".json")
+      | throw (IO.userError "missing metered recording")
+    let nonce := (file.fileName.dropEnd 5).toString
+    let some (invocation, _) := ManagedIets.Telemetry.readMarker ⟨id.val, work.attempt, nonce⟩
+        (← IO.FS.readFile (dir / s!"{nonce}.started.json"))
+      | throw (IO.userError "wrong producer marker")
+    let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file.path))
+    let record : Hydra.Usage.PhaseRecording.Recording ← IO.ofExcept (fromJson? raw)
+    let unit := ManagedIets.commandUnit nonce
+    let claim : ManagedIets.ExitClaim := ⟨work.attempt, work.source, .nixEvalJobs, job, #[], samples.toString, dir, nonce⟩
+    expect (record.reference == .postSpawn && record.profile.kind == .evaluation && record.profile.points.size == 1 &&
+      record.profile.execution == ⟨id.val, "72/9", nonce⟩ && record.profile.citation.build == invocation &&
+      (← IO.ofExcept (raw.getObjValAs? String "unit")) == unit && (← claim.observe 0) == 0)
+      "metered command identity changed"
+    let .ok .open ← settle | throw (IO.userError "command exit supplied a premature seal")
+    expect ((← ledger.authority.held).size == 2) "sampling released a hold"
+    IO.FS.writeFile (dir / "release") ""
+    awaitCapture dir
+    let evidence ← match ← settle with
+      | .ok (.settled e .stale true) => do
+        expect (joined && e.joined.map (·.unit) == some unit) "wrong stale release"
+        pure e
+      | .ok (.awaitingQuiescence e) => do
+        expect (!joined && e.joined.isNone) "missing command join"
+        pure e
+      | _ => throw (IO.userError "wrong metered settlement")
+    IO.ofExcept (← IO.wait peer)
+    let some live ← ledger.authority.dispatch next.key | throw (IO.userError "successor displaced")
+    let held ← ledger.authority.held
+    expect (evidence.descriptor == work && evidence.assignment == 0 &&
+      evidence.terminal.outcome == .completed && evidence.terminal.reportCount == 0 &&
+      live.descriptor == next.request.descriptor && live.assignment == 1 &&
+      held.contains (call.key, 1) && held.contains (call.key, 0) == !joined)
+      "old settlement affected the wrong hold"
+  finally
+    listener.close
+
 private def fixture (worker sqlite bash chmod nix nixStore system : String)
     (directory : System.FilePath) : IO Unit := do
   let root ← IO.FS.realPath directory
@@ -272,8 +381,12 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
     return file.toString
   let some tools := (System.FilePath.mk chmod).parent | throw (IO.userError "expected coreutils path")
   let prelude := s!"tools='{tools}'\n"
-  checkMarker root worker sqlite (← script "metered" (prelude ++ meteredManager))
-    (← script "waitForSample" (prelude ++ meteredJob)) (← script "show" showUnit)
+  let meter ← script "metered" (prelude ++ meteredManager)
+  let sampling ← script "waitForSample" (prelude ++ meteredJob)
+  let ctl ← script "show" showUnit
+  for mode in ["joined", "unconfirmed"] do
+    checkMeteredGrant (root / mode) worker sqlite meter sampling ctl (mode == "joined")
+  checkMarker root worker sqlite meter sampling ctl
   let job ← script "oneJob" oneJob
   checkReceipts root worker sqlite (← script "wrapper" wrapper) job
   checkDuplicate root worker sqlite (← script "duplicate" (prelude ++ duplicateManager)) job

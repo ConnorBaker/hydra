@@ -31,6 +31,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Restart.Edit
 import HydraAdmissionRpcLaws.RemoteEvaluationWork.NamedCapacity.Restart
+import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.Settlement
 import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueue.ReportMaterialization
@@ -990,7 +991,17 @@ Pair the file with the actual submission and protect the receipt publisher. A wr
 * Trust the helper, stream integrity, nonce freshness and directory protection. Connecting this command to a reservation and establishing whole-unit drain, including all charged descendants, remain separate obligations.
 :::
 
-:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "detached-owner-begin, worker-replacement-settlement") (tags := "open-obligation")
+:::theorem "managed-command-settlement" (parent := "evaluation-admission-implementation") (uses := "managed-start-recovery, detached-owner-begin, managed-command-exit-receipt, managed-evaluation-marker-binding") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.command")
+Take a protected Start sent for an exact named grant. Its reply can be uncertain. Check the same grant and assignment again, then poll ordinal zero with limit one on its protected route. Suppose the decoded profile selects managed execution without inventory partitioning and the attributed page records command success or failure.
+
+The scheduler’s settlement call waits for quiescence when the page lacks a join, even if the route trusts direct success. With a join it proposes the corresponding decision on the original key, claimant and assignment. If resolution returns, it calls release for that key and assignment, even on a stale decision. The two replies remain distinct. An exception can hide effects.
+
+`ManagedEvalJobs` sends Start and reads the journal over loopback gRPC. It supersedes the grant, then compares the detached helper’s marker, phase recording and exit receipt against the protected attempt and command nonce. A manager wrapper withholds its reply after command success. Both holds remain. A nonzero wrapper exit leaves both charged despite a successful journal outcome. With manager confirmation the joined unit matches the sampled command and only the old hold is released.
+:::
+
+Pair the calls in order and establish continuity of the grant ledger, journal and manager. The scheduler trusts the journal’s join and does not consult the recording. A fork with the same authority, attempt and source could supply a plausible join for a different unit while the original owner still waits.
+
+:::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-command-settlement, worker-replacement-settlement") (tags := "open-obligation")
 *Open obligation.* Bind reservations to exact producer attempt, permission and process boundary through failure and replacement. Fence delayed Start after retirement. Preserve unused retirement or whole-boundary completion evidence. A successor may release only the original reservation against that evidence. Overlap needs spare capacity and both charges.
 :::
 
