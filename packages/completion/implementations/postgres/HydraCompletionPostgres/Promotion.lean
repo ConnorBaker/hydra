@@ -2,6 +2,7 @@ module
 
 public import HydraCompletionPostgres.Gate
 import Lean.Data.Json
+import all Init.System.ST
 
 /-!
 # Direct physical PostgreSQL promotion
@@ -214,5 +215,72 @@ public def release (plan : Plan) (receipt : Receipt) : IO Bool := do
   let some timeline := candidate.writerTimeline | return false
   if candidate.gate != .activated || candidate.applied < receipt.activated.applied.offset then return false
   Gate.release plan.candidate checked (writerAssertion plan timeline)
+
+/-- Fields of the same successful candidate read, with the writer gate
+checked and the physical timeline and flush position parsed. -/
+public def ReadWriter (plan : Plan) (s t : ST.Internal.Void IO.RealWorld)
+    (timeline flushed : Nat) (history : String) : Prop :=
+  ∃ candidate, observe plan s = .ok candidate t ∧
+    candidate.systemId = toString plan.systemId ∧ candidate.inRecovery = false ∧
+    (candidate.gate >>= Gate.parseState) = some .activated ∧
+    (candidate.timeline >>= hex) = some timeline ∧ candidate.history = some history ∧
+    (candidate.flushed >>= lsn?) = some flushed
+
+/-- A recovered writer report credits source history only through both the
+direct parent fork and the descendant's flush position. -/
+public theorem replay_writer_cut {plan : Plan} {s t : ST.Internal.Void IO.RealWorld}
+    {request : Request} {position : Position}
+    (success : (backend plan).replay plan.request s =
+      .ok (some ⟨request, .writer, position⟩) t) :
+    request = plan.request ∧
+    ∃ timeline flushed history fork, ReadWriter plan s t timeline flushed history ∧
+      directFork? history plan.sourceTimeline timeline = some fork ∧
+      position = ⟨plan.request.watermark.lineage, min flushed fork⟩ := by
+  simp [backend] at success
+  split at success
+  · change EST.Out.ok none s = _ at success
+    cases success
+  · change EST.bind (observe plan) _ s = _ at success
+    unfold EST.bind at success
+    cases read : observe plan s with
+    | error e u => rw [read] at success; contradiction
+    | ok candidate u =>
+      rw [read] at success
+      change EST.Out.ok ((checkCandidate plan candidate).map (report plan)) u = _ at success
+      obtain ⟨mapped, rfl⟩ := EST.Out.ok.inj success
+      obtain ⟨checked, check, result⟩ := Option.map_eq_some_iff.mp mapped
+      simp [report] at result
+      refine ⟨result.1.symm, ?_⟩
+      replace result := result.2
+      simp [checkCandidate, Option.bind_eq_some_iff] at check
+      obtain ⟨system, gate, applied, accepted⟩ := check
+      split at accepted
+      · obtain ⟨_, _, found⟩ := Option.bind_eq_some_iff.mp accepted
+        split at found <;> grind
+      · rename_i writer
+        obtain ⟨timeline, parsed, found⟩ := Option.bind_eq_some_iff.mp accepted
+        obtain ⟨history, file, found⟩ := Option.bind_eq_some_iff.mp found
+        obtain ⟨fork, direct, found⟩ := Option.bind_eq_some_iff.mp found
+        obtain ⟨flushed, cursor, found⟩ := Option.bind_eq_some_iff.mp found
+        cases Option.some.inj found
+        refine ⟨timeline, flushed, history, fork, ?_, direct, result.2.symm⟩
+        refine ⟨candidate, read, system, by simpa using writer, ?_, parsed, file, cursor⟩
+        exact (Option.bind_eq_some_iff.mpr applied).trans (congrArg some result.1)
+
+/-- In a fixed timeline history an older ancestor cannot replace an
+accepted direct parent, even when the two switch positions agree. -/
+public theorem direct_parent_unique {history : String} {parent child fork other : Nat}
+    (accepted : directFork? history parent child = some fork) (different : other ≠ parent) :
+    directFork? history other child = none := by
+  unfold directFork? at *
+  split at accepted
+  · contradiction
+  split
+  · rfl
+  obtain ⟨⟨timeline, offset⟩, rows, found⟩ := Option.bind_eq_some_iff.mp accepted
+  dsimp only at rows found ⊢
+  rw [rows]
+  change (if timeline = other then some offset else none) = none
+  split at found <;> grind
 
 end Hydra.Completion.Postgres.Promotion

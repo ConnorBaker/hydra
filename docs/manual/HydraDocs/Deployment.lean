@@ -260,6 +260,12 @@ Fresh direct provisioning binds one gate table to one scope. Repeating the comma
 Verify system identifier, source timeline, the dedicated index and the applied close marker. Before promotion the direct physical standby must replay the cutoff record itself for recovery without the old endpoint. Check direct-parent history after promotion, bound coverage at the fork point and stage the cutoff with the new epoch. Keep application admission closed until the route receipt. A fresh coordinator can retry after promotion, staging or publication. The command prints the historical receipt even if a later withdrawal causes it to skip release. The writer rechecks the staged incarnation and fence when enabling admission.
 :::
 
+:::theorem "postgres-replayed-writer-cut" (parent := "authority-promotion") (uses := "postgres-direct-promotion") (lean := "Hydra.Completion.Postgres.Promotion.ReadWriter, Hydra.Completion.Postgres.Promotion.replay_writer_cut, Hydra.Completion.Postgres.Promotion.direct_parent_unique")
+When the PostgreSQL backend’s replay call for the configured request returns a writer observation, it names the configured request. One candidate read reports the configured system identifier, recovery off and an activated gate. The reported position uses the request lineage and the smaller of the parsed flush position and the direct parent’s fork position. For that history and child timeline the parser rejects every other parent.
+
+For example, a descendant flushed through byte 64 after forking at byte 32 can credit only 32 source bytes. The provider must still bind the read to the intended server, verify that the history file is authentic and complete for that child, establish that the gate excludes the old incarnation and show that source positions denote the protected journal prefix.
+:::
+
 :::table +header
 * * Step
   * Requirement
