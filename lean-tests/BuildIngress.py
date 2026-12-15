@@ -38,6 +38,13 @@ def exercise(headless, tools, executable, stack):
         with headless.serve(port, executable, config), grpc.insecure_channel(f"{headless.HOST}:{port}") as channel:
             yield BuildIngressStub(channel)
 
+    def registrations():
+        # Compare the committed allocator and every immutable row, including frozen evidence.
+        registry = json.loads(job.queue.read_text())["registrations"]
+        return headless.command(tools.sqlite, "-readonly", "-quote", registry,
+                                "BEGIN; SELECT * FROM hydra_realization_range; "
+                                "SELECT * FROM hydra_realization_intents ORDER BY request_id; COMMIT;")
+
     def check_scope(call, message):
         for field, value in scope.items():
             changed = ("a" if value[0] != "a" else "b") + value[1:]
@@ -57,19 +64,25 @@ def exercise(headless, tools, executable, stack):
         destination.build.destination = "release-cache"
         unapproved = wire.SubmitRequest(identity=identity, build=build)
         unapproved.build.input_manifest_sha256 = sha256(b"other manifest").digest()
+        before = registrations()
         for unsupported in (destination, unapproved):
             reply = client.Submit(unsupported, timeout=10)
             assert reply == wire.SubmitReply(request=unsupported, rejected=wire.Marker()), reply
+            assert registrations() == before
         assert client.Observe(query, timeout=10) == wire.ObserveReply(query=query, absent=wire.Marker())
         # Keep the reply only for the test oracle. Recovery has just the original identity.
         first = client.Submit(request, timeout=10)
+        saved = registrations()
+        assert saved != before
 
     # A replacement policy cannot rewrite the placement of a replayed request.
     revised = [target | dict(placements=[placement | dict(operation="43")]) for target in targets]
+    sibling = wire.Identity(**scope, token="run-2/out")
+    second = wire.SubmitRequest(identity=sibling, build=build)
+    sibling_query = wire.ObserveRequest(identity=sibling)
     with start(revised) as client:
         check_scope(client.Observe, lambda other: wire.ObserveRequest(identity=other))
-        other = wire.ObserveRequest(identity=wire.Identity(**scope, token="run-2/out"))
-        assert client.Observe(other, timeout=10) == wire.ObserveReply(query=other, absent=wire.Marker())
+        assert client.Observe(sibling_query, timeout=10) == wire.ObserveReply(query=sibling_query, absent=wire.Marker())
         recovered = client.Observe(query, timeout=10)
         key = recovered.registered.key
         assert key.request >= 2**63 and key.generation == 0, recovered
@@ -102,12 +115,19 @@ def exercise(headless, tools, executable, stack):
         terminal = client.Observe(query, timeout=10)
         assert terminal == wire.ObserveReply(query=query, registered=registration), terminal
         assert client.Submit(request, timeout=10) == replay
+        # The same previously rejected requests now conflict even with no approvals.
+        for unsupported in (destination, unapproved):
+            reply = client.Submit(unsupported, timeout=10)
+            assert reply == wire.SubmitReply(request=unsupported, conflict=wire.Marker()), reply
+            assert registrations() == saved
+        # The fresh token has no prior binding and can retry after a policy change.
+        assert client.Submit(second, timeout=10) == wire.SubmitReply(request=second, rejected=wire.Marker())
+        assert client.Observe(sibling_query, timeout=10) == wire.ObserveReply(query=sibling_query, absent=wire.Marker())
+        assert registrations() == saved
         assert job.held() == 0
 
     # The same authorized build under a fresh token has its own binding.
-    sibling = wire.Identity(**scope, token="run-2/out")
     with start(targets) as client:
-        second = wire.SubmitRequest(identity=sibling, build=build)
         created = client.Submit(second, timeout=10)
         assert created.HasField("registered") and created.registered != key, created
     with start([]) as client:

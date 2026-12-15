@@ -15,8 +15,7 @@ import all Init.System.IO
 import all Init.System.ST
 import HydraFoundation.EST
 
-/-! Positive acknowledgments identify a configured lookup or a successful
-registration call. Matching observations to one protected database history
+/-! Submit and Observe identify configured lookups or registration calls. Matching observations to one protected database history
 requires an independent deployment argument. -/
 
 namespace Hydra.Controller.BuildIngress.Session
@@ -54,6 +53,96 @@ public def SubmittedBy (config : Json) (scope : Scope) (service : Service)
     ∃ mid attempted, SQLite.lookup db id a = .ok none mid ∧ (build, attempted) ∈ targets ∧
       ((bytes = attempted ∧ Ensured db id attempted (.registered key) mid b) ∨
        ∃ cut, Ensured db id attempted .conflict mid cut ∧ Indexed db id build key bytes cut b))
+
+private def Disagrees (db : SQLite.Backend) (id : Identity) (build : Build) (a b : World) : Prop :=
+  ∃ saved key json, SQLite.lookup db id a = .ok (some (saved, key, json)) b ∧ saved ≠ build
+
+/-- One exact SQLite refusal trace. A lookup takes precedence over the
+current approval list. Only a miss can reach the allocator and an allocator
+conflict requires a second, successful lookup before returning conflict. -/
+public def RefusedBy (config : Json) (scope : Scope) (service : Service)
+    (id : Identity) (build : Build) (result : Result) (a b : World) : Prop :=
+  ∃ db targets, Configured config scope service db targets ∧
+    ((result = .conflict ∧ Disagrees db id build a b) ∨
+     ∃ mid, SQLite.lookup db id a = .ok none mid ∧
+       ((result = .rejected ∧ targets.find? (·.1 == build) = none ∧ mid = b) ∨
+        ∃ bytes, targets.find? (·.1 == build) = some (build, bytes) ∧
+          ((result = .exhausted ∧ Ensured db id bytes .exhausted mid b) ∨
+           (result = .conflict ∧ ∃ cut, Ensured db id bytes .conflict mid cut ∧
+             Disagrees db id build cut b))))
+
+private theorem replay_refused {result : Result} {saved : Build}
+    (negative : ∀ k, result ≠ .registered k)
+    (returned : replay saved build key = result) :
+    result = .conflict ∧ saved ≠ build := by
+  unfold replay at returned
+  split at returned
+  · exact (negative key returned.symm).elim
+  · exact ⟨returned.symm, by assumption⟩
+
+/-- The three non-registration answers characterize precisely these
+stepwise reads and comparisons. No cross-call snapshot is assumed. -/
+public theorem refusal_iff {result : Result}
+    (configured : SQLite.openService config u = .ok (scope, service) v)
+    (negative : ∀ k, result ≠ .registered k) :
+    service.submit id build a = .ok result b ↔ RefusedBy config scope service id build result a b := by
+  constructor
+  · intro called
+    obtain ⟨db, targets, opened⟩ := selected configured
+    refine ⟨db, targets, opened, ?_⟩
+    rw [opened.2.1] at called
+    change SQLite.submit db targets id build a = _ at called
+    unfold SQLite.submit at called
+    obtain ⟨saved, mid, looked, rest⟩ := Hydra.EST.bind_ok.mp called
+    cases saved with
+    | some binding =>
+      obtain ⟨stored, found, json⟩ := binding
+      change EST.Out.ok (replay stored build found) mid = _ at rest
+      obtain ⟨returned, rfl⟩ := EST.Out.ok.inj rest
+      obtain ⟨tag, different⟩ := replay_refused negative returned
+      exact .inl ⟨tag, stored, found, json, looked, different⟩
+    | none =>
+      refine .inr ⟨mid, looked, ?_⟩
+      generalize picked : targets.find? (·.1 == build) = chosen at rest
+      cases chosen with
+      | none => cases rest; exact .inl ⟨rfl, rfl, rfl⟩
+      | some candidate =>
+        obtain ⟨work, bytes⟩ := candidate
+        have matchesBuild := Array.find?_some picked
+        have same : work = build := eq_of_beq matchesBuild
+        subst work
+        refine .inr ⟨bytes, rfl, ?_⟩
+        obtain ⟨answer, cut, issued, finish⟩ := Hydra.EST.bind_ok.mp rest
+        cases answer with
+        | exhausted => cases finish; exact .inl ⟨rfl, issued⟩
+        | registered k => cases finish; exact (negative k rfl).elim
+        | conflict =>
+          obtain ⟨saved, last, read, endCall⟩ := Hydra.EST.bind_ok.mp finish
+          cases saved with
+          | none => cases endCall
+          | some binding =>
+            obtain ⟨stored, found, json⟩ := binding
+            change EST.Out.ok (replay stored build found) last = _ at endCall
+            obtain ⟨returned, rfl⟩ := EST.Out.ok.inj endCall
+            obtain ⟨tag, different⟩ := replay_refused negative returned
+            exact .inr ⟨tag, cut, issued, stored, found, json, read, different⟩
+  · rintro ⟨db, targets, opened, trace⟩
+    rw [opened.2.1]
+    change SQLite.submit db targets id build a = _
+    unfold SQLite.submit
+    rcases trace with ⟨rfl, saved, k, json, read, different⟩ | ⟨mid, miss, choices⟩
+    · refine Hydra.EST.bind_ok.mpr ⟨_, b, read, ?_⟩
+      change EST.Out.ok (replay saved build k) b = _
+      rw [replay, ite_eq_right different]
+    refine Hydra.EST.bind_ok.mpr ⟨_, mid, miss, ?_⟩
+    rcases choices with ⟨rfl, missing, rfl⟩ | ⟨bytes, picked, attempts⟩
+    · rw [missing]; rfl
+    rw [picked]
+    rcases attempts with ⟨rfl, issued⟩ | ⟨rfl, cut, issued, saved, k, json, read, different⟩
+    · exact Hydra.EST.bind_ok.mpr ⟨_, b, issued, rfl⟩
+    refine Hydra.EST.bind_ok.mpr ⟨_, cut, issued, Hydra.EST.bind_ok.mpr ⟨_, b, read, ?_⟩⟩
+    change EST.Out.ok (replay saved build k) b = _
+    rw [replay, ite_eq_right different]
 
 /-- A registered Observe starts with the checked lookup of this build
 and key. Its later decision and grant come from a separate read. -/

@@ -470,6 +470,16 @@ Pair an accepted registration reply with its invocation on the configured SQLite
 The evidence bytes are witnesses from these operations. The receipt alone does not supply the saved placements.
 :::
 
+:::theorem "build-ingress-refusals" (parent := "build-ingress-exchanges") (uses := "build-ingress-invocation, build-ingress-binding, unary-reply-session") (lean := "Hydra.Controller.BuildIngress.Session.RefusedBy, Hydra.Controller.BuildIngress.Session.refusal_iff, Hydra.Controller.BuildIngress.Native.submit_refusal")
+Pair a decoded unary response with the exact Submit invocation on the configured SQLite service. If the receipt checker accepts a refusal, the payload echoes the input and the handler took one of three paths. At the service boundary these paths also suffice for the corresponding answer.
+
+* `rejected` means the first lookup missed and no approved target matched the build.
+* `exhausted` means the first lookup missed, a target matched and the allocator returned exhaustion for its evidence.
+* `conflict` requires a different saved build. The first lookup found it, or a miss led to an approved allocation attempt that conflicted and a second lookup found it.
+
+The loopback test repeats two rejected requests after another build binds their token. With approvals removed both now conflict. A fresh token is rejected, remains absent and later registers when approval returns. The test compares the allocator and every registration row across refusals. A rejection describes that invocation only. Neither the echo nor these separate reads establish continuous custody of the history.
+:::
+
 :::theorem "build-ingress-confirmation" (parent := "build-ingress-exchanges") (uses := "build-ingress-binding, ordered-runtime-inventory") (lean := "Hydra.Controller.BuildIngress.Session.directIntent, Hydra.Controller.BuildIngress.Session.direct_origin, Hydra.Controller.BuildIngress.Session.Confirmation, Hydra.Controller.BuildIngress.Session.confirmation, Hydra.Controller.BuildIngress.Session.same_binding")
 The direct origin includes authority, history, worker scope and caller token. A separate `Inventory.confirm` can check this origin, the exact evidence and the full key against an ordered inventory. If it succeeds, both inventories reconstruct under the realization range, the earlier rows remain a prefix and a reference history can end in an exact replay. In one protected history the identity fixes the evidence and key.
 
@@ -498,7 +508,7 @@ The ledger retains the request and grant. An earlier state had that dispatch pen
 Independent ledgers can agree on the key, operation, claimant and assignment while selecting different descriptors. Matching those fields cannot establish the shared history.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-refusals, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, build-ingress-successful-dispatch, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Show that the decision and indexed receipt reads reflect one reachable grant ledger. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
 :::
 

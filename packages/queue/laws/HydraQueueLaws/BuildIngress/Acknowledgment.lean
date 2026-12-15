@@ -79,6 +79,31 @@ open Hydra.Protocol.ReportMaterialization (recorded)
 open Hydra.Protocol.AuthorityCall (Answered)
 open Hydra.Transport.Grpc (unaryResult Decoded unaryResult_session)
 
+/-- A non-registration response paired to the exact Submit invocation
+identifies a refusal trace on that configured service. HTTP success alone
+does not identify the invocation or the database history. -/
+theorem submit_refusal {result : Result}
+    {response : H2.Response} {limit : Nat} {p q : World}
+    (configured : SQLite.openService config u = .ok (scope, service) v)
+    (received : unaryResult limit response p = .ok reply q)
+    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Submit" #[input]
+      reply.message reply.status a b)
+    (accepted : acceptReceipt input reply = some result)
+    (negative : ∀ k, result ≠ .registered k) :
+    Decoded limit response reply.message p q ∧
+      reply.message = receipt (echo input) result ∧
+      ∃ id build, decodeRequest submission input = .ok (id, build) ∧
+        Invoked scope service.submit id build result a b ∧
+        RefusedBy config scope service id build result a b := by
+  obtain ⟨payload, id, build, decoded, called⟩ := accepted_result rfl paired accepted
+  unfold acceptReceipt at accepted
+  split at accepted
+  · rename_i good
+    have frame := (unaryResult_session received).resolve_right fun h => h.1 ((Hydra.Transport.Grpc.status_ok_iff _).mp good)
+    exact ⟨frame.2, payload, id, build, decoded, called,
+      (refusal_iff configured negative).mp called.2⟩
+  · cases accepted
+
 /-- A Submit response may be lost after the handler returns. Pair a later
 registered Observe with its own invocation, possibly on another listener.
 The provider must place both operations in one reference history. The
