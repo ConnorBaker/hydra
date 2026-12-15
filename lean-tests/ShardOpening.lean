@@ -2,6 +2,7 @@ import HydraWeb.Jobsets.Sharded
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc
+import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationSQLite.Journal
 import HydraSqlSQLite.Client
 
@@ -45,11 +46,88 @@ open Hydra.Controller Hydra.Web.Jobsets
 private def job := r#"{"attrPath":["job"],"drvPath":"retained.drv","outputs":{"out":null}}"#
 private def changed := r#"{"attrPath":["job"],"drvPath":"changed.drv","outputs":{"out":null}}"#
 
+-- A current claim must fence the old listener even when it is still
+-- available. An incompatible successor must not replace the first citation.
+private def reassign (sqlite dir : System.FilePath) (receipt : DurableReceipt)
+    (plan : ShardConfig.Plan) (input : ParallelEvaluation.Input)
+    (id : JournalAuthority.Id) (first : Journal.Store ByteArray ByteArray ByteArray) : IO Unit := do
+  let db := dir / "authority"
+  let registrations ← SQLiteRealizationRegistration.openRegistration sqlite (dir / "realizations") 100 200
+  let some original := plan.workers[0]? | throw (IO.userError "missing worker")
+  let geometry ← IO.ofExcept plan.geometry
+  let some chunk := geometry.chunks[0]? | throw (IO.userError "missing chunk")
+  let calls ← IO.mkRef 0
+  let initial := Grpc.register _root_.Grpc.Server.empty ⟨fun a n k => do
+    calls.modify (· + 1)
+    first.reader.readPage a n k⟩ (some id)
+  withPeer initial fun old => do
+    let retained := { plan with workers := #[{ original with port := old.port.toNat }] }
+    let cut ← (Sharded.coordinate sqlite db registrations receipt none none (some retained)
+      (fun _ _ => throw (IO.userError "stop after registration"))).toBaseIO
+    let #[(intent, key)] ← registrations.observe | throw (IO.userError "missing original registration")
+    let citation ← IO.ofExcept (ShardAuthority.Materialize.SelectedIntent.report? intent)
+    require (!cut.isOk && citation.assignment.epoch == 1 && citation.ordinal == 0 &&
+      (← Sharded.evaluation sqlite db registrations receipt).status == .pending) "wrong interruption point"
+    let reads ← calls.get
+    let mut previous := id.val
+    for (epoch, line) in [(1, changed), (2, job)] do
+      let file := dir / toString epoch
+      let next ← JournalAuthority.SQLite.provision sqlite file
+      let journal ← SQLiteJournal.openProtected sqlite file next
+      let profile := ParallelEvaluation.profileFor input geometry chunk original.profile next.val original.originStore
+      let attempt : Attempt := ⟨receipt.attempt.invocation, epoch.toUInt64 + 1⟩
+      let source := Profiles.journalBinding (profile.binding input.executable) input.operation
+      require ((← journal.store.begin attempt source) == .created &&
+        (← journal.store.append attempt 0 line.toUTF8) == .appended &&
+        (← journal.store.«seal» attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed)
+        "cannot seed replacement journal"
+      let service ← Profiles.openService journal.store input.executable #[profile]
+      let served ← IO.mkRef 0
+      let pages := Grpc.register _root_.Grpc.Server.empty ⟨fun a n k => do
+        served.modify (· + 1)
+        journal.store.reader.readPage a n k⟩ (some next)
+      withPeer (Grpc.Start.register pages service (some (next, journal.prelaunch))) fun endpoint => do
+        let target := { original with authority := next.val, port := endpoint.port.toNat }
+        let live := { plan with workers := #[target] }
+        let request : ShardConfig.Reassignment := ⟨receipt.attempt.invocation.toNat, 0, epoch, previous, target⟩
+        let coordinate := fun route requests => (Sharded.coordinate sqlite db registrations receipt none none
+          (some route) (fun _ _ => pure ()) (replacements := requests)).toBaseIO
+        let current := Hydra.Sql.SQLite.query sqlite db "SELECT epoch FROM hydra_shard_obligations"
+        for wrong in [{ request with previous := "wrong" }, { request with expectedEpoch := epoch + 1 },
+            { request with invocation := request.invocation + 1 },
+            { request with target := { target with profile := "different" } }] do
+          require (!(← coordinate live #[wrong]).isOk && (← current) == toString epoch)
+            "an unrelated directive changed the assignment"
+        require ((← served.get) == 0) "wrong directive reached the new journal"
+        let result ← coordinate live #[request]
+        require ((← current) == toString (epoch + 1)) "replacement did not advance the epoch"
+        if epoch == 1 then
+          let count ← served.get
+          require (count > 0 && !(← coordinate live #[request]).isOk && (← served.get) > count)
+            "exact replacement retry did not reread the conflicting journal"
+          -- A stale command can record a permanent refusal. Its operation
+          -- must remain independent of the eventual winner's settlement.
+          let authority ← ShardAuthority.SQLite.openRegistry sqlite db (fun _ _ _ _ _ _ => pure false)
+          let stale := authority.submit citation.parent.id "web-shard.terminal.0" (.abandon "0" citation.assignment)
+          require ((← stale) == .recorded .refused && (← stale) == .replayed .refused)
+            "old producer retired the replacement assignment"
+          require (!result.isOk && !(← coordinate retained #[]).isOk && (← calls.get) == reads &&
+            (← Sharded.evaluation sqlite db registrations receipt).status == .pending)
+            "conflicting answer or fenced listener decided the parent"
+        else
+          IO.ofExcept result
+          require ((← Sharded.evaluation sqlite db registrations receipt).status == .succeeded)
+            "compatible successor did not complete the parent"
+        let #[(later, registration)] ← registrations.observe | throw (IO.userError "duplicate realization")
+        require ((← IO.ofExcept (ShardAuthority.Materialize.SelectedIntent.report? later)) == citation &&
+          registration == key) "replacement changed the citation or registration"
+      previous := next.val
+
 -- A copied journal can answer with identical authority, profile,
 -- operation and attempt. Switch histories after the one-row probe or
 -- only during the terminal confirmation for a reserved evaluator.
 private def run (sqlite dir : System.FilePath) (prefixRows : Array String)
-    (marker : Option IetsJournal.TerminalOutcome) (compatible : Bool) (reserved := false) : IO Unit := do
+    (marker : Option IetsJournal.TerminalOutcome) (compatible : Bool) (reserved := false) (replace := false) : IO Unit := do
   let first := dir / "first"
   let second := dir / "second"
   let id ← JournalAuthority.SQLite.provision sqlite first
@@ -100,6 +178,7 @@ private def run (sqlite dir : System.FilePath) (prefixRows : Array String)
       "could not seal original journal"
   require ((← later.append attempt 0 job.toUTF8) == .appended) "missing stream row"
   require ((← later.«seal» attempt ⟨1, IetsJournal.encodeTerminal .completed⟩) == .sealed) "stream not sealed"
+  if replace then return ← reassign sqlite dir receipt plan input id before
   let reads ← IO.mkRef 0
   let server := Grpc.register _root_.Grpc.Server.empty ⟨fun a n k => do
     let count ← reads.modifyGet fun i => (i, i + 1)
@@ -135,4 +214,5 @@ def main (args : List String) : IO Unit := do
   for (row, outcome, ok) in [(job, IetsJournal.TerminalOutcome.completed, true),
       (job, .commandFailed 1 "earlier", false), (changed, .completed, false)] do
     IO.FS.withTempDir fun dir => run ⟨sqlite⟩ dir #[row] (some outcome) ok true
+  IO.FS.withTempDir fun dir => run ⟨sqlite⟩ dir #[job] (some .completed) true (replace := true)
   IO.println "Moved shard checked the opening row and seal before dispatch and reserved settlement"

@@ -45,6 +45,12 @@ private def run (cmd : String) (args : Array String) : IO Unit := do
   let result ← IO.Process.output { cmd, args }
   unless result.exitCode == 0 do throw (IO.userError result.stderr)
 
+private def enrollment (inner : String) : ByteArray :=
+  let offer := Json.mkObj [("id", toJson "one"), ("worker", toJson "builder"),
+    ("operation", toJson "8"), ("claimant", toJson "4"), ("descriptor", toJson inner),
+    ("demand", toJson (#[⟨"cpu", 1⟩] : Array ResourceReservation.Charge))]
+  (Json.mkObj [("placements", toJson #[offer])]).compress.toUTF8
+
 -- The two scopes register identical selected work on different attempts.
 -- Named admission has no subscriber withdrawal. Inject a terminal decision
 -- on one key at the authority and observe a real held sweep over both.
@@ -59,16 +65,12 @@ private def scopedCancellation (sql dir : System.FilePath) (inner outer : String
   let registry ← SQLiteJobsetRunRegistry.openRegistry sql source
   let jobs ← SQLiteRealizationRegistration.openRegistration sql source
     DurableQueue.firstRealization DurableQueue.lastRealization
-  let offer := Json.mkObj [("id", toJson "one"), ("worker", toJson "builder"),
-    ("operation", toJson "8"), ("claimant", toJson "4"), ("descriptor", toJson inner),
-    ("demand", toJson (#[⟨"cpu", 1⟩] : Array ResourceReservation.Charge))]
-  let enrollment := (Json.mkObj [("placements", toJson #[offer])]).compress.toUTF8
   let register := fun (scope : String) => do
     let submit := registry.ensure scope.toUTF8 "same".toUTF8 ByteArray.empty ByteArray.empty
     let .accepted run ← submit | throw (IO.userError "missing scoped trigger")
     let .replayed retry ← submit | throw (IO.userError "same trigger was not replayed")
     expect (retry.attempt == run.attempt) "trigger retry changed attempt"
-    let .registered key ← jobs.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, enrollment⟩
+    let .registered key ← jobs.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, enrollment inner⟩
       | throw (IO.userError "missing scoped realization")
     return (run.attempt, key)
   let (first, stale) ← register "left"
@@ -122,6 +124,101 @@ private def scopedCancellation (sql dir : System.FilePath) (inner outer : String
     (← authority.dispatch live) == some d && (← authority.held) == #[(live, 0)] &&
     (← store.capacity).map (·.held) == #[1]) "unused settlement or local failure crossed keys"
 
+-- Add a new accepted trigger and its realization during every round.
+-- The transport answers every other pass, including on the stuck cursor.
+private def passage (sql dir : System.FilePath) (inner outer : String) (stuck : Bool) : IO Unit := do
+  IO.FS.createDirAll dir
+  let source := dir / "registrations"
+  let db := dir / "ledger"
+  let config := dir / "queue.json"
+  let capacity : Array ResourceReservation.Limit := #[⟨"cpu", 5⟩]
+  let route := Json.mkObj [("claimant", toJson "4"), ("host", toJson "127.0.0.1"), ("port", toJson 1)]
+  IO.FS.writeFile config (Json.mkObj [("sqlite", toJson sql), ("registrations", toJson source),
+    ("ledger", toJson db), ("pool", toJson "fixture"), ("resourceLimits", toJson capacity),
+    ("evaluationScopes", .arr #[]), ("realizationBatch", toJson 1),
+    ("realizationWorkers", toJson #[route])]).compress
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sql source
+  let jobs ← SQLiteRealizationRegistration.openRegistration sql source
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let append := fun (name : String) => do
+    let submit := registry.ensure "ci".toUTF8 name.toUTF8 ByteArray.empty ByteArray.empty
+    let .accepted run ← submit | throw (IO.userError "missing fresh trigger")
+    let .registered key ← jobs.ensure ⟨⟨run.attempt, ["job"], "out"⟩, 0, enrollment inner⟩
+      | throw (IO.userError "missing fresh realization")
+    discard <| DurableQueue.runFile config true
+    return key
+  let a ← append "a"
+  let b ← append "b"
+  let store ← ResourceReservedSQLite.openStore sql db "fixture" capacity
+  let some lineage := store.authority.lineage | throw (IO.userError "missing lineage")
+  let scope ← ReservationScope.readNamedSQLite sql db
+  let cursor ← DurableQueue.SQLiteCursor.openRealizationSweep sql db #[4] lineage
+  let initial ← cursor
+  expect initial.after.isNone "unexpected initial marker"
+  let dispatch : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨8, 4, 0, outer⟩
+  let commands ← Std.Mutex.new (#[] : Array (String × Control.DispatchHandle × Control.Command))
+  let marker := fun (row cut : Key) => (Json.mkObj [
+    ("after", toJson s!"{row.request}:{row.generation}:8"), ("through", toJson cut.request)]).compress
+  let passes ← IO.mkRef 0
+  let contacts ← IO.mkRef (#[] : Array Key)
+  let visit := fun (row cut : Key) => do
+    let ready := (← passes.get) % 2 == 1
+    passes.modify (· + 1)
+    commands.atomically (modify fun _ => #[])
+    let worker : WorkerDispatch.ScopedTransport := ⟨fun pin handle command => do
+      commands.atomically (modify (·.push (pin, handle, command)))
+      match command with
+      | .bind => return .ok (.binding .bound)
+      | .observe =>
+        if !ready then return .error (.unobserved (IO.userError "fixture unavailable"))
+        return .ok (.observation (some ⟨.active, none⟩))
+      | _ => return .error .scopeRejected⟩
+    let result ← (runFile config DurableQueue.firstRealization DurableQueue.lastRealization true
+      (fun _ => worker)).toBaseIO
+    match result with
+    | .ok () =>
+      expect ready "missing simulated observation failure"
+      contacts.modify (·.push row)
+    | .error cause =>
+      expect (!ready && cause.toString.contains "realization pass had unavailable observations")
+        s!"unexpected pass failure: {cause}"
+    let expected : Control.DispatchHandle := ⟨row, dispatch⟩
+    expect ((← commands.atomically get) == #[(scope, expected, .bind), (scope, expected, .observe)])
+      s!"wrong held visit at {row.request}"
+    let saved := if stuck then marker a b else marker row cut
+    expect ((← cursor).after == some saved) "unexpected cursor anchor or cut"
+  visit a b
+  expect (!(← initial.advance (marker b b)) && (← cursor).after == some (marker a b))
+    "stale cursor revision moved the marker"
+  if stuck then
+    -- Inject a missing winner. The update reports a lost comparison but
+    -- no other consumer advances the saved revision.
+    discard <| SQLiteHistory.query sql db s!"
+      CREATE TRIGGER suppress BEFORE UPDATE ON hydra_queue_window_cursor
+      WHEN CAST(OLD.anchor AS TEXT) = '{marker a b}'
+      BEGIN SELECT RAISE(IGNORE); END;"
+  let c ← append "c"
+  visit b b
+  let turn := fun row cut => visit (if stuck then b else row) cut
+  turn a c
+  let d ← append "d"
+  turn b c
+  turn c c
+  turn a d
+  let e ← append "e"
+  turn b d
+  turn c d
+  turn d d
+  expect ((← contacts.get) == (if stuck then #[b, b, b, b] else #[b, b, a, c]))
+    "unexpected successful observations"
+  let held ← store.authority.held
+  expect (a.request < b.request && b.request < c.request && c.request < d.request &&
+    d.request < e.request && held.size == 5 && (← store.capacity).map (·.held) == #[5])
+    "lost arrival or capacity"
+  for key in [a, b, c, d, e] do
+    expect (held.contains (key, 0) && (← store.authority.dispatch key) == some dispatch)
+      "a poll changed a grant or its hold"
+
 def main (args : List String) : IO Unit := do
   let [sql, bash, link, root] := args | throw (IO.userError "expected SQLITE BASH LN DIRECTORY")
   let dir : System.FilePath := root
@@ -133,6 +230,8 @@ def main (args : List String) : IO Unit := do
     ⟨"test", "/nix/store/demo.drv", "out", some "/nix/store/demo", some "/nix/store", some "local", some "local"⟩)
   let outer ← IO.ofExcept (ResourceReservation.Binding.encode ⟨inner, #[⟨"cpu", 1⟩]⟩)
   scopedCancellation sql dir inner outer
+  passage sql (dir / "moving") inner outer false
+  passage sql (dir / "stuck") inner outer true
   let call : Call := ⟨⟨1, 1⟩, 8, ⟨4, none, outer⟩⟩
   let (a, journalA, id) ← prepare sql db call
   let (b, journalB, second) ← prepare sql other call

@@ -367,6 +367,14 @@ For a first assignment, require the descriptor to identify the watched work and 
 The adapter must justify SQL observations, cursor order, history and work attribution, and actual polling at the protected authority. A configured route can fail. The consumer can advance its cursor even when a worker task fails.
 :::
 
+:::theorem "sqlite-held-pairs" (parent := "queue-admission-implementation") (uses := "sqlite-held-service") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan.Matching, Hydra.Completion.ResourceReservedSQLite.Scan.Wins.paired, Hydra.Completion.ResourceReservedSQLite.alternating_pair, Hydra.Completion.ResourceReservedSQLite.Scan.recurring_pairs")
+Consider two {bpref "sqlite-held-service"}[winning scan windows] on one protected history. Fix a first assignment, its work interpretation and its configured route. Require the ordered page keys to agree at corresponding offsets through the first target page in either window. The cuts may differ. Arrivals beyond that prefix can join the second round.
+
+Both windows reach the same exact grant at the same offset within the smaller revisit bound. For every offset through that bound, suppose at least one of the two corresponding calls has service for this worker, including verification and delivery. One of the two visits then makes contact.
+
+For example, service alternating on winning reads covers matching windows starting an odd number of reads apart. Arbitrarily late such pairs give arbitrarily late contacts. With an even separation the two visits can both miss service. The {ref "check-paired-held-visits"}[SQLite check] follows old and new holds across three rounds. Maintaining suitable windows, receiving a report and establishing physical execution remain separate obligations.
+:::
+
 ## Dispatching a named realization
 
 :::definition "headless-named-realization-consumer" (parent := "queue-admission-implementation") (uses := "headless-named-capacity-admission, held-grant-rounds, worker-ledger-continuity, controller-worker-dispatch, durable-worker-launch-permission") (lean := "Hydra.Controller.NamedRealizationConsumer.runFile, Hydra.Controller.NamedRealizationConsumer.attach, Hydra.Controller.NamedRealizationConsumer.Ledger.verify, Hydra.Controller.NamedRealizationConsumer.advance, Hydra.Controller.WorkerDispatch.ScopedTransport.viaGrpc, Hydra.Completion.ResourceReservedSQLite.openPinnedStore, Hydra.Controller.DurableQueue.SQLiteCursor.openRealizationSweep, Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret, Hydra.Controller.WorkerDispatch.Client.advance, Hydra.Controller.WorkerDispatch.Client.retire, Hydra.Agent.Recovery.prepareNamedSQLite, Hydra.Agent.Recovery.openNamedSQLite, Hydra.Agent.ReservationScope.openNamedSQLite, Hydra.Agent.ReservationScope.readNamedSQLite, Hydra.Completion.ResourceReservedSQLite.exactCharges, Hydra.Agent.ExecutionAuthority.openNix")

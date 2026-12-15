@@ -1,6 +1,7 @@
 module
 
 public import HydraMetering.ProfileCharge
+public import HydraMetering.PhaseCharges
 import all HydraMetering.PhaseSampler
 import all HydraMetering.PhaseProfile
 import HydraFoundation.EST
@@ -234,10 +235,10 @@ public theorem Collected.charge (run : Collected src limit wait s t p stop first
 reading. CPU increases then add across the two consecutive chains.
 Matching only a meter name or a time does not supply that reading. -/
 public theorem Collected.append_charge
-    {u : Token} {m a b : Nat} {nextWait : IO Unit} {q : RetainedProfile} {why : Stop}
+    {v u : Token} {m a b : Nat} {nextWait : IO Unit} {q : RetainedProfile} {why : Stop}
     {more : List Reading} {final : Reading}
     (left : Collected src limit wait s t p stop first tail last)
-    (right : Collected src m nextWait t u q why last more final)
+    (right : Collected src m nextWait v u q why last more final)
     (x : p.cpuFor src.scope src.clock src.execution src.kind src.worker src.workKey = some a)
     (y : q.cpuFor src.scope src.clock src.execution src.kind src.worker src.workKey = some b) :
     Chain first (tail ++ more) (p.points.toList ++ q.points.toList) final ∧
@@ -252,5 +253,46 @@ public theorem Collected.append_charge
     rw [cpuTotal_append l r, (lc.cpu_exact a).mpr ⟨l, h⟩, (rc.cpu_exact b).mpr ⟨r, j⟩]
     rfl
   exact ⟨combined, total, ((combined.cpu_exact _).mp total).2.2⟩
+
+open PhaseRecording
+
+/-- For two recordings of this source with the same boundary reading,
+acceptance of a new offset makes the replayed owner total exactly the
+endpoint CPU increase. The caller supplies the actual collection witnesses
+and ties both offsets to the same elapsed event. -/
+public theorem Collected.resumed_cpu
+    {Owner : Type} {owners : Finset Owner} {ref : Reference}
+    {prior next r : Allocation Owner} {delivery : UsageWindow.Batch Nat Nat}
+    {v u : Token} {m : Nat} {nextWait : IO Unit}
+    {more : List Reading} {final : Reading} {event : Nat}
+    (left : Collected src limit wait s t prior.recording.profile prior.recording.stopped
+      first tail last)
+    (right : Collected src m nextWait v u next.recording.profile next.recording.stopped
+      last more final)
+    (begins : event + prior.recording.offsetUsec = first.clockUsec)
+    (continues : event + next.recording.offsetUsec = last.clockUsec)
+    (accepted : Allocation.resume src ref owners prior next = some (r, delivery)) :
+    let charge := Allocation.charges prior next
+    let base := prior.initial
+    let post := UsageWindow.ingest id charge base delivery
+    let retried := UsageWindow.ingest id charge post delivery
+    r = next ∧ Allocation.resume src ref owners r next = some (r, delivery) ∧
+    retried = post ∧ event + next.finish = final.clockUsec ∧
+    ∃ start, first.cpuUsec = some start ∧
+      final.cpuUsec = some (start + ∑ o ∈ owners, retried.totals o) := by
+  obtain ⟨good, valid, _⟩ := Allocation.resume_iff.mp accepted
+  have fresh : prior.recording.offsetUsec ≠ next.recording.offsetUsec := by
+    have lt := good.2.2.2.2.1
+    unfold Allocation.finish at lt
+    have span := left.span.2.2
+    omega
+  obtain ⟨same, replay, idem, totals⟩ := Allocation.resume_totals accepted fresh
+  obtain ⟨_, _, start, initial, lastCpu⟩ :=
+    left.append_charge right good.2.2.2.2.2 valid.2.2.2.2.2
+  refine ⟨same, replay, idem, ?_, start, initial, ?_⟩
+  · unfold Allocation.finish
+    rw [← Nat.add_assoc, continues, right.span.2.2]
+  · rw [idem, Finset.sum_congr rfl totals, Finset.sum_add_distrib]
+    exact lastCpu
 
 end Hydra.Usage.PhaseAccounting

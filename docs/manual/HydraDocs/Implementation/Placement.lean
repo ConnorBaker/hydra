@@ -669,6 +669,20 @@ For the supplied scope and execution, `cpuFor` returns the endpoint increase exa
 Trust the provider for the meter epoch, clock, population and coverage of exited descendants. A reused label can hide replacement. Accounting for unobserved work and avoiding duplicate charges still require independent evidence.
 :::
 
+:::theorem "resumed-phase-charges" (parent := "forecast-implementation") (uses := "native-phase-collection, usage-history-conservation, usage-owner-attribution") (lean := "Hydra.Usage.PhaseRecording.Allocation, Hydra.Usage.PhaseRecording.Allocation.finish, Hydra.Usage.PhaseRecording.Allocation.Matches, Hydra.Usage.PhaseRecording.Allocation.Matches.identity, Hydra.Usage.PhaseRecording.Allocation.batch, Hydra.Usage.PhaseRecording.Allocation.resume, Hydra.Usage.PhaseRecording.Allocation.resume_iff, Hydra.Usage.PhaseRecording.Allocation.charges, Hydra.Usage.PhaseRecording.Allocation.initial, Hydra.Usage.PhaseRecording.Allocation.resume_totals, Hydra.Usage.PhaseAccounting.Collected.resumed_cpu")
+Fix one elapsed meter stream, reference event and owner roster. Supply whole CPU microseconds per owner for each recording. The shares must sum to the measured CPU. Check scope, execution, incarnation, work kind, worker and workload key. Accept a repeat of the latest recording with unchanged roster shares or a successor starting exactly at the previous end.
+
+Use the starting offset as the key within this stream. Rebuild the first allocation, ingest the second and repeat its delivery after a lost reply. With no expiration, each owner pays the two shares once. For two sampler chains sharing a full boundary reading and aligned to the same event, the roster total equals the endpoint CPU increase.
+:::
+
+:::proof "resumed-phase-charges"
+The positive first duration distinguishes the offsets. Apply the window replay law and sum the two checked allocations. The sampler chains telescope at their common reading.
+
+In `lean-tests/PhaseSampler.lean`, CPU rises from 100 to 111 to 120. Split the increments as 4 and 7, then 7 and 2. Replaying the second recording after a JSON round trip leaves totals 11 and 9. A changed split fails against the new cursor but succeeds against the stale one. A reset from 111 to zero before the second segment can still give the same increment of 9.
+
+The guard supplies no durable journal. Serialize cursor and charge updates, preserve the roster and allocation policy, and authenticate the event, common reading and meter epoch. An indistinguishable second physical occurrence would be counted as replay. Work outside the measured intervals still needs {bpref "usage-conservation"}[separate coverage].
+:::
+
 :::definition "linux-phase-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.SystemdTelemetry.Attachment, Hydra.Usage.SystemdTelemetry.Attachment.scope, Hydra.Usage.SystemdTelemetry.attach")
 The Linux adapter checks systemd invocation and cgroup path against its attachment before and after reading cgroup v2 counters. It can require an independent invocation ID. Reuse of the path with a new invocation invalidates even increasing readings.
 

@@ -48,11 +48,28 @@ public instance : ToJson Plan := ⟨fun plan => Json.mkObj <| [
   ("depth", toJson plan.depth), ("parallelism", toJson plan.parallelism), ("workers", toJson plan.workers)
 ] ++ (plan.inventoryRowLimit.map fun limit => ("inventoryRowLimit", toJson limit)).toList⟩
 
+/-- A live operator authorization for one assignment transition. Keep the
+commissioned endpoint in the request when relocating its listener. -/
+public structure Reassignment where
+  /-- Registry invocation of the accepted parent. -/
+  invocation : Nat
+  /-- Zero-based index in the retained partition. -/
+  chunk : Nat
+  /-- Current positive assignment epoch, compared before advancing. -/
+  expectedEpoch : Nat
+  /-- Current journal authority for the named chunk and epoch. -/
+  previous : String
+  /-- Protected journal and its commissioned address for the new attempt. -/
+  target : Worker
+  deriving FromJson, ToJson
+
 /-- Opt in a configured jobset to a static plan. -/
 public structure Policy where
   project : String
   jobset : String
   plan : Plan
+  /-- Explicit changes to pending runs, separate from the retained plan. -/
+  replacements : Option (Array Reassignment) := none
   deriving FromJson
 
 /-- Validate the Iets partition and the configured reader bound. -/

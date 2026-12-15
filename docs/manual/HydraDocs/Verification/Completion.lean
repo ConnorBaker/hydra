@@ -65,12 +65,16 @@ The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assum
 tag := "partition-fence-fixture"
 %%%
 
-Linux `lean-laws` passed with pinned PostgreSQL, SQLite and Lean in one private harness.
+The private harness uses pinned PostgreSQL, SQLite and Lean.
 
-1. Drop a write reply. A separate SQLite register authorizes the revealing read after direct standby flush.
+1. Grant assignment zero for the same key in two databases with distinct descriptors. Drop a write reply. After direct standby flush, a separate SQLite register protects the revealing read, both grant observations and the declared database inventory at one cut.
 2. Move the old SQL socket with a live transaction. Acknowledgements close and routing waits for exclusion.
 3. The supervisor commits a restart hold and stops the designated process. Fresh supervision denies restart. Cached commit fails.
 4. Receipt of WAL alone fails promotion. At the replay cutoff, reject a mismatched pinned timeline, then accept the verified successor. The read survives. A separate Lean process recovers the receipt despite publication reply loss.
+5. Check both databases against the retained snapshot before activation and after publication. On the promoted writer, hold the pool until two replacement sessions wait on its lock. One wins and one records a refusal. Reject a stale resolution and launch claims with a stale assignment, losing operation or changed descriptor. Check the exact launch identity and both outstanding charges. Fill the remaining slot and require a capacity refusal without a receipt.
+6. Cancel the original assignment in the sibling database. The first remains pending. Restart PostgreSQL and use fresh Lean clients to check historical receipts, the launch identity, slot charges and the sibling decision.
+
+Both databases use fixed clients under one supervised switch. The administrator keeps database membership fixed. The fixture checks that the application role cannot create a third database. In a separate gate test, the application cannot provision a new scope. The manager can add it after closing another scope on the same writer. The application then commits through the guarded API for the new scope while the first cutoff stays unchanged. {bpref "shared-writer-deployment-refinement"}[Freezing membership] needs separate coordination.
 
 Independent witness availability and resource fencing remain {bpref "partition-promotion-provider-refinement"}[deployment obligations].
 

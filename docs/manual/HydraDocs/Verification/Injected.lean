@@ -178,6 +178,19 @@ The check uses independently retained histories. Distinct histories can have dif
 
 `BuildNotificationJournals.lean` exercises the gateway's configured polling. It projects from SQLite registrations into a PostgreSQL sender with an initially unavailable SQLite inbox, then restarts polling and recovers the receipt. It also delivers through a SQLite sender and PostgreSQL inbox, and rejects a changed provider in the bound roster.
 
+## Change only the build notification inbox
+%%%
+tag := "check-paired-build-notifications"
+%%%
+
+`PairedBuildNotifications.py` runs two independent ordinary, unscheduled gateways with the same HTTP ingress, SQLite registry and sender configuration, subscriber generation and polling policy. One uses a SQLite inbox and the other uses PostgreSQL. Each starts with a cold local store at the same paths and its own pinned journals. The test changes no provider inside an existing roster.
+
+For each of two revisions of one jobset, pre-instantiate the derivations and run the packaged Iets evaluator without instantiation. Select `dev` for the segmented name `["early","job"]` and the literal name `["early.job"]`. Hold the second import until the first build succeeds and the sender has its exact receipt while evaluation remains pending. Both outputs reference a shared prerequisite. The early job in revision one and its delayed sibling in revision two report unknown output paths. Check the resolved paths with Nix builds disabled and verify the selected closures. Compare the source bytes, evaluation arguments, selected intents, paths, hashes, sizes and references across deployments.
+
+Interrupt the second sender write after admission in revision one. Reopen the gateway at the same address with revision two’s source and profile. Require the pending receipt before submitting a fresh trigger. Replay the original trigger after both new builds complete. It must recover the original invocation and binding while revision two stays latest. Check all four exact admissions and sender receipts under each deployment’s own publisher identity. An audit of successful sender updates catches any repeated write of the first receipt. Inbox work remains pending for its consumer.
+
+This check covers a gateway restart on one host. Scheduled dispatch, receiver-side execution and authority loss have separate obligations.
+
 # Verify inputs and resume a gated evaluation
 
 * Verified transfer. Pinned Nix copies a signed closure into an empty store. Another destination has the same selected path and root NAR but different dependency bytes. Copy may preserve those bytes. Checking exact origin identities rejects that closure.

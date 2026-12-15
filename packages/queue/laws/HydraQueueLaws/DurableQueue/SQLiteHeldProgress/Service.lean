@@ -112,11 +112,10 @@ the returned marker. Winning its cursor update is an external premise. -/
   ∃ u t, heldRound s.exe s.config.ledger s.hi (some (s.marker i))
     (s.config.realizationBatch.getD 8) s.lo (some s.pin) u = .ok (s.rows i, s.next i) t
 
-/-- The exact comparison and assignment reappear, including the original
-expectation and descriptor that the ordering tuple alone omits. -/
-public theorem Scan.Wins.exact_row (seen : s.Wins target start possible)
+private theorem Scan.Wins.first_row (seen : s.Wins target start possible)
     (auth : s.Authentic target) :
-    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) := by
+    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
+      ∀ n < d, s.key target.anchor ∉ (s.rows (start+n)).toList.map (fun r => s.key r.anchor) := by
   classical
   obtain ⟨low, fromLo, inRange, distinguish, calls⟩ := seen
   obtain ⟨first, bound, g, listed, sameKey, sameOp⟩ :=
@@ -154,7 +153,15 @@ public theorem Scan.Wins.exact_row (seen : s.Wins target start possible)
         cases goal
         simp at key operation record
         simp [key, operation, record.1, record.2]
-  exact ⟨d, within, ⟨u, t, reading⟩, same ▸ mem⟩
+  exact ⟨d, within, ⟨u, t, reading⟩, same ▸ mem, fun _ before => Nat.find_min hit before⟩
+
+/-- The exact comparison and assignment reappear, including the original
+expectation and descriptor that the ordering tuple alone omits. -/
+public theorem Scan.Wins.exact_row (seen : s.Wins target start possible)
+    (auth : s.Authentic target) :
+    ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) := by
+  obtain ⟨d, within, read, mem, _⟩ := seen.first_row auth
+  exact ⟨d, within, read, mem⟩
 
 /-- Interpret the first allocation from its registered descriptor. The
 provider must justify the interpretation of the work, including its origin. -/
@@ -177,6 +184,20 @@ variable {α R : Type} {connect : Route → α}
   {clients : Std.HashMap UInt64 α} {interpret : String → Option Work}
   {c : Candidate} {available : ωSequence Bool}
 
+private theorem Scan.contact_of_mem {i : Nat} (mem : target ∈ s.rows i)
+    (opened : s.config.clients connect = .ok clients)
+    (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
+    (selected : target.selection interpret = some c)
+    (ready : available i = true) :
+    Held.contact (s.pages clients interpret) (s.key target.anchor) c available i = true := by
+  have known := ((Config.client_keys opened).2 _).mpr routed
+  obtain ⟨client, lookup⟩ :=
+    Option.isSome_iff_exists.mp (Std.HashMap.mem_iff_isSome_getElem?.mp known)
+  have hit : (s.key target.anchor, c) ∈ s.pages clients interpret i := by
+    apply List.mem_filterMap.mpr
+    exact ⟨target, Array.mem_toList_iff.mpr mem, by simp [lookup, selected]⟩
+  simp [Held.contact, hit, ready]
+
 /-- An exact held read within the service interval has a configured route
 for the original claimant. Service includes successful
 verification, routing, and delivery. Presence in the client map by itself
@@ -190,14 +211,96 @@ public theorem Scan.Wins.contact (seen : s.Wins target start possible)
     ∃ d ≤ s.delay target start possible, s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
       Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+d) = true := by
   obtain ⟨d, bound, read, mem⟩ := seen.exact_row auth
-  have known := ((Config.client_keys opened).2 _).mpr routed
-  obtain ⟨client, lookup⟩ :=
-    Option.isSome_iff_exists.mp (Std.HashMap.mem_iff_isSome_getElem?.mp known)
-  refine ⟨d, bound, read, mem, ?_⟩
-  have hit : (s.key target.anchor, c) ∈ s.pages clients interpret (start+d) := by
-    apply List.mem_filterMap.mpr
-    exact ⟨target, Array.mem_toList_iff.mpr mem, by simp [lookup, selected]⟩
-  simp [Held.contact, hit, ready _ bound]
+  exact ⟨d, bound, read, mem, s.contact_of_mem mem opened routed selected (ready _ bound)⟩
+
+/-- Compare ordered page keys at corresponding offsets, through the
+first target page of either window. Later arrivals can change the suffix.
+Only the order keys must agree. Each winning window independently needs
+SQL and cursor evidence, and both use the same protected history. -/
+@[expose] public def Scan.Matching (s : Scan K) (target : RecordedGrant)
+    (start gap : Nat) (left right : Finset K) : Prop :=
+  let keys := fun i => (s.rows i).toList.map (fun r => s.key r.anchor)
+  ∀ n ≤ min (s.delay target start left) (s.delay target (start+gap) right),
+    (∀ j < n, s.key target.anchor ∉ keys (start+j)) →
+    (∀ j < n, s.key target.anchor ∉ keys (start+gap+j)) →
+    keys (start+n) = keys (start+gap+n)
+
+/-- Complementary service on matching pages suffices even if neither
+window has uninterrupted service. Recover the exact same grant on both
+reads and discharge contact on at least one of them. -/
+public theorem Scan.Wins.paired {gap : Nat} {other : Finset K}
+    (seen : s.Wins target start possible)
+    (again : s.Wins target (start+gap) other)
+    (same : s.Matching target start gap possible other)
+    (auth : s.Authentic target)
+    (opened : s.config.clients connect = .ok clients)
+    (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
+    (selected : target.selection interpret = some c)
+    (service : ∀ d ≤ min (s.delay target start possible) (s.delay target (start+gap) other),
+      available (start+d) = true ∨ available (start+gap+d) = true) :
+    ∃ d ≤ min (s.delay target start possible) (s.delay target (start+gap) other),
+      s.Read (start+d) ∧ target ∈ s.rows (start+d) ∧
+      s.Read (start+gap+d) ∧ target ∈ s.rows (start+gap+d) ∧
+      (Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+d) = true ∨
+        Held.contact (s.pages clients interpret) (s.key target.anchor) c available (start+gap+d) = true) := by
+  obtain ⟨i, hi, read, mem, before⟩ := seen.first_row auth
+  obtain ⟨j, hj, read', mem', before'⟩ := again.first_row auth
+  have keys := same (min i j) (min_le_min hi hj)
+    (fun _ h => before _ (lt_of_lt_of_le h (min_le_left ..)))
+    (fun _ h => before' _ (lt_of_lt_of_le h (min_le_right ..)))
+  dsimp only at keys
+  have eq : i = j := by
+    rcases lt_trichotomy i j with lt | eq | gt
+    · rw [min_eq_left lt.le] at keys
+      apply False.elim
+      apply before' i lt
+      rw [← keys]
+      exact List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem, rfl⟩
+    · exact eq
+    · rw [min_eq_right gt.le] at keys
+      apply False.elim
+      apply before j gt
+      rw [keys]
+      exact List.mem_map.mpr ⟨target, Array.mem_toList_iff.mpr mem', rfl⟩
+  subst j
+  refine ⟨i, le_min hi hj, read, mem, read', mem', ?_⟩
+  exact (service i (le_min hi hj)).imp (s.contact_of_mem mem opened routed selected)
+    (s.contact_of_mem mem' opened routed selected)
+
+/-- One way to obtain complementary service. Count winning reads, starting
+with either phase. An odd offset changes the phase at every position. -/
+public theorem alternating_pair {gap : Nat} (odd : gap % 2 = 1)
+    (alternates : ∀ t, available (t+1) = !available t) (start d : Nat) :
+    available (start+d) = true ∨ available (start+gap+d) = true := by
+  have flip (n : Nat) : available (start+d+(2*n+1)) = !available (start+d) := by
+    induction n with
+    | zero => simpa using alternates (start+d)
+    | succ n ih =>
+      rw [show start+d+(2*(n+1)+1) = start+d+(2*n+1)+1+1 by omega, alternates, alternates,
+        Bool.not_not, ih]
+  rw [show start+gap+d = start+d+(2*(gap/2)+1) by omega, flip]
+  cases available (start+d) <;> simp
+
+/-- Under alternating service, arbitrarily late matching windows an odd
+number of winning reads apart give repeated contacts. No report or release
+is assumed or concluded. -/
+public theorem Scan.recurring_pairs
+    (auth : s.Authentic target)
+    (opened : s.config.clients connect = .ok clients)
+    (routed : target.call.request.claimant ∈ s.config.realizationWorkers.map Route.claimant)
+    (selected : target.selection interpret = some c)
+    (alternates : ∀ t, available (t+1) = !available t)
+    (windows : ∃ᶠ i in atTop, ∃ gap left right, gap % 2 = 1 ∧ s.Wins target i left ∧
+      s.Wins target (i+gap) right ∧ s.Matching target i gap left right) :
+    ∃ᶠ t in atTop, s.Read t ∧ target ∈ s.rows t ∧
+      Held.contact (s.pages clients interpret) (s.key target.anchor) c available t = true := by
+  apply frequently_atTop.mpr
+  intro n
+  obtain ⟨i, later, gap, left, right, odd, seen, again, same⟩ := frequently_atTop.mp windows n
+  obtain ⟨d, _, read, mem, read', mem', hit | hit⟩ := seen.paired again same auth opened
+    routed selected (fun d _ => alternating_pair odd alternates i d)
+  · exact ⟨i+d, by omega, read, mem, hit⟩
+  · exact ⟨i+gap+d, by omega, read', mem', hit⟩
 
 /-- Discharge the polling premise for one continuously pending dispatch.
 Assume arbitrarily late windows of winning calls with service through the

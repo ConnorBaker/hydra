@@ -384,6 +384,14 @@ Match jobset source and user options. Append `--pure-eval`, `--option allow-impo
 
 For {bpref "web-shard-listener-reattachment"}[reattachment], reopen the original journal, update `host` and `port` in active `remote.shards` and restart the gateway. Preserve `authority`, `originStore` and `profile`. Require original attempt and binding. Empty replacement journals leave runs pending. Keep any remaining Start route attached to the same journal.
 
+## Replacing a lost shard journal
+
+Use {bpref "web-shard-replacement"}[explicit replacement] only for open assignments with ordinary reports and no evaluator admission pool. Provision a different protected journal, reserve the invocation there and configure the original chunk profile with its new `bindingDescriptor.authority`. Preserve source, arguments, partition, origin store and effective context. Provide capacity for overlapping processes and control obsolete Start routes independently.
+
+For example, to replace chunk zero of invocation 17 at epoch 1, set `plan.workers[0]` to the new worker. Beside `plan` set `replacements` to an array containing one object. Give it `invocation` 17, `chunk` 0, `expectedEpoch` 1, `previous` equal to the old authority and `target` equal to the full new worker object. With two chunks the new attempt number is 3. Restart the gateway on the original registry. The live plan also governs new triggers.
+
+Keep one current request per replaced chunk until parent closure. Replay it unchanged, even when updating the live listener address. To replace again, use the current authority and epoch as the next comparison. Each chunk commits separately. Omitting `replacements` authorizes no transition. A lost settled journal may still require restoration for replay.
+
 ## Mixed report and inventory rows
 
 For {bpref "web-mixed-shard-orchestration"}[mixed capture] run `nix build --no-link --print-out-paths .#iets-with-branch-inventory` on Linux. Set top-level evaluator and gateway shard plan `iets` to the same absolute packaged `bin/iets`.

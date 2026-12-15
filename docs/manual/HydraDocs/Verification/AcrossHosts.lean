@@ -46,26 +46,34 @@ The managed build joined and released its charge. A subsequent journal read stil
 
 Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-release-live`. This projection of Nixpkgs `cb426f0cdcff` orders `hello.x86_64-linux` first and evaluates the Haskell package set under `unselected`. Only `hello` is selected for realization. Three recurring scheduler commands start before submission. Neither the evaluator nor the builder waits for a test signal.
 
-At Hydra revision `cfe6ada8`, early commands for build operation 29 went unconfirmed. The same assignment completed. The driver recorded these observation windows on its monotonic clock, in seconds from submission.
+In both trials early commands for build operation 29 went unconfirmed. The same assignment completed. The driver recorded these observation windows on its monotonic clock, in seconds from submission.
 
 :::table +header
 * * Observation
-  * Window (s)
+  * Hydra `cfe6ada8`
+  * Hydra `19063d00`
 * * Nix reported the initially absent output valid
   * 69.504406–69.650893
+  * 127.543437–127.740982
 * * The managed worker’s join record was present
   * 69.650895–69.679832
-* * The same producer attempt was still open at 6,032 reports
-  * 69.679835–69.715832
+  * 128.005038–128.035210
+* * A later read found the same producer attempt open
+  * 69.679835–69.715832 at 6,032 reports
+  * 128.035216–128.073037 at 6,074 reports
 * * The driver first observed the seal at 8,204 reports
   * 81.998441–82.007143
+  * 140.747914–140.783799
 :::
 
-The worker finished before the journal sealed. The samples do not establish when Iets stopped computing or how much time this ordering saved. The check requires functional success regardless of the observed order.
+At `19063d00` a separate read after the validity probe and before the join probe also found the journal open at 6,050 reports (127.771899–127.804902 s). In both trials the worker finished before the journal sealed. The samples do not establish when Iets stopped computing or how much time this ordering saved. The check requires functional success regardless of the observed order.
 
-Producer and worker agreed on the 778 paths in the derivation closure. The worker verified those paths and the output, whose executable printed `Hello, world!` The controller copied all 8,204 reports. Both ordered journal queries produced SHA-256 `bedd2d328ecd9268f811d06174a74d9e9e0335982fe172e15c804b3835f3f7ca`.
+Both trials selected the same derivation and output path. Producer and worker agreed on the 778 paths in the derivation closure. The worker verified those paths and the output, whose executable printed `Hello, world!` The controller copied all 8,204 reports. The producer and controller SHA-256 digests over the ordered query rows (ordinal and hex-encoded report) matched within each trial. They differed across trials.
 
-Evaluation operation 17 and build operation 29 both succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
+* `cfe6ada8` produced `bedd2d328ecd9268f811d06174a74d9e9e0335982fe172e15c804b3835f3f7ca`.
+* `19063d00` produced `2bb540fe1ff2feb58c970be1d760d3f774026dd0968fba8033769654ecda7932`.
+
+In each trial evaluation operation 17 and build operation 29 succeeded and released their charges. Replaying the form token returned the original run 1 with one successful build and the expected reported path. The gateway had no worker result route.
 
 ## Repairing a missing export
 
@@ -473,7 +481,9 @@ For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTO
   * Resumed one-row ranges equal whole replay. Reject changed sources, terminal counts, policy versions or frozen reports. Expired or inaccessible journals supply no child witness even at a finished checkpoint.
 :::
 
-Both `sharded-jobset-gateway` and `sharded-inventory-gateway` change ports during an open parent. An empty replacement journal with the exact profile records zero attempts as the peer settles. Reattaching the original SQLite journal preserves run and early realization identities and seals without relaunch. Mixed mode retains a shared evaluator grant. Fresh triggers use the new route.
+Both `sharded-jobset-gateway` and `sharded-inventory-gateway` change ports during an open parent. An empty replacement journal with the exact profile records zero attempts as the peer settles. A second replacement has a copy of every report and the same attempt and terminal count. Change one operation byte in its source. After observing reads of the changed journal, check that the historical HTTP run is pending, the left scope remains open and the parent has no seal. The first successful build keeps its output path. Reattaching the original SQLite journal preserves the original registration bytes, realization key and canonical report and seals without relaunch. Mixed mode retains a shared evaluator grant. Fresh triggers use the new route.
+
+A separate run in `sharded-jobset-gateway` leaves the original left journal offline. With ordinary unreserved evaluation and the right scope settled, use {bpref "web-shard-replacement"}[explicit reassignment] to replace the left authority at epoch one. The new protected journal must finish attempt three under the original invocation, operation, profile and artifact origin. Check the second assignment epoch and the exact source of that attempt. Stop both evaluators and reopen the gateway. The historical run still succeeds. Replaying the trigger preserves the first realization key, report bytes and worker path. This test depends on the surviving gateway registry and origin store.
 
 * Independent Lean processes and SQLite connections recover the exact shard frontier. Race two claims. Replacement during certificate verification fences old settlement.
 * Kill the SQLite writer immediately before commit with the early intent already registered. A concurrent reader and reopened process see the original obligation and early realization key. Exact retry installs both successors and receipt together.

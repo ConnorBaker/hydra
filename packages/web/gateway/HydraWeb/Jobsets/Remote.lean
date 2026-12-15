@@ -692,10 +692,11 @@ private def RemoteService.coordinate (service : RemoteService) (run : DurableRec
   if run.binding.producer.shards.isNone then return ← service.coordinateSingle run
   let some (sqlite, database) := service.shardDatabase
     | throw (IO.userError "No SQLite authority is configured for the retained shard plan")
-  let live := (service.remote.shards.find? fun policy => (policy.project, policy.jobset) == run.scope).map (·.plan)
+  let policy := service.remote.shards.find? fun policy => (policy.project, policy.jobset) == run.scope
   let tasks ← Std.Mutex.new (#[] : Array (Task (Except IO.Error Bool)))
   let consumed ← (Sharded.coordinate sqlite database service.stores.intents run service.stores.evaluation
-    service.remote.shardReplayReports live (reconstructionBytes := service.remote.reconstructionBytes)
+    service.remote.shardReplayReports (policy.map (·.plan)) (reconstructionBytes := service.remote.reconstructionBytes)
+    (replacements := (policy.bind (·.replacements)).getD #[])
     fun intent key => do
       let task ← IO.asTask (prio := .dedicated) (service.build run intent key)
       tasks.atomically (modify (·.push task))).toBaseIO

@@ -3,6 +3,7 @@ import HydraWeb.Jobsets.Durable
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraEvaluationShardSQLite.IetsCoverage
 import HydraEvaluationShardSQLite.IetsRun
+import HydraEvaluationShardSQLite.Replacement
 import HydraEvaluationRpc.Grpc.Start.Client
 
 /-! Run a fixed partition from a retained web trigger. The named positives
@@ -103,15 +104,45 @@ private def watchOpening :
   return (fun page => do observe page; active.set true,
     fun page => do if ← active.get then observe page)
 
+-- Each selected request identifies one comparison at one scope. Check the
+-- entire resulting placement, including unmodified peers, before any claim.
+private def validateReplacements (run : DurableReceipt) (live : Option ShardConfig.Plan)
+    (pool : Option EvaluationAdmission.Pool) (requests : Array ShardConfig.Reassignment) :
+    Except String Unit := do
+  if requests.isEmpty then return
+  let some plan := run.binding.producer.shards | throw "missing retained shard plan"
+  let some current := live | throw "missing live replacement plan"
+  current.validate
+  unless pool.isNone && plan.inventoryRowLimit.isNone && current.inventoryRowLimit.isNone &&
+      current.snapshot == plan.snapshot && current.context == plan.context && current.iets == plan.iets &&
+      current.depth == plan.depth && current.workers.size == plan.workers.size do
+    throw "replacement requires the same ordinary unreserved Iets partition"
+  let mut workers := plan.workers
+  let mut seen : Std.HashSet Nat := {}
+  for request in requests do
+    let some retained := plan.workers[request.chunk]? | throw "unknown replacement chunk"
+    unless !seen.contains request.chunk && request.expectedEpoch > 0 &&
+        request.previous != request.target.authority && JournalAuthority.valid request.target.authority &&
+        retained.profile == request.target.profile && retained.originStore == request.target.originStore do
+      throw "invalid shard replacement authority, profile, origin or epoch"
+    workers := workers.setIfInBounds request.chunk request.target
+    seen := seen.insert request.chunk
+  { plan with workers }.validate
+  unless workers.all (fun worker => (current.resolve worker).isSome) do
+    throw "live shard placements do not serve the selected producers"
+
 private def connect (run : DurableReceipt) (plan : ShardConfig.Plan) (live : Option ShardConfig.Plan)
     (geometry : ShardPlanner.Geometry) (operation : ByteArray) (pool : Option EvaluationAdmission.Pool)
-    (reconstructionBytes : Nat) (identity : JournalBinding.Identity) :
+    (reconstructionBytes : Nat) (requests : Array ShardConfig.Reassignment) (identity : JournalBinding.Identity) :
     IO (Option (ParallelEvaluation.Calls Grpc.Start.Error)) := do
   let input := inputFor run plan
-  let some index := geometry.chunks.find? (fun chunk => producerAttempt run geometry chunk == identity.producerAttempt)
+  let some (index, worker, attempt) := geometry.chunks.findSome? (fun chunk => do
+    let original ← plan.workers[chunk.val]?
+    let request := requests.find? (·.chunk == chunk.val)
+    let attempt ← Replacement.attempt run.attempt chunk ((request.map (·.expectedEpoch)).getD 0)
+    guard (attempt == identity.producerAttempt)
+    return (chunk, (request.map (·.target)).getD original, attempt))
     | return none
-  let some worker := plan.workers[index.val]? | return none
-  let attempt := producerAttempt run geometry index
   let origin := ParallelEvaluation.attributionFor input index attempt worker.profile worker.authority worker.originStore
   let some current := resolve live worker identity attempt origin.binding | return none
   let moved := current.host != worker.host || current.port != worker.port
@@ -156,7 +187,7 @@ private def manifestFor (run : DurableReceipt) : Except String IetsCoverage.Mani
 private def openRun (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool := none)
     (replayBudget : Option Nat := none) (live : Option ShardConfig.Plan := none)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) :
+    (reconstructionBytes : Nat := Grpc.maxReportBytes) (requests : Array ShardConfig.Reassignment := #[]) :
     IO (IetsRun.Service Grpc.Start.Error) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let some operation := run.binding.producer.operation
@@ -174,7 +205,7 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     geometry
     initialScopes := some (geometry.chunks.map (scope geometry))
     chunkFor := chunkFor geometry
-    connect := connect run plan live geometry operation pool reconstructionBytes
+    connect := connect run plan live geometry operation pool reconstructionBytes requests
     select := fun name job => run.selectedOutputs name (job.outputs.map Prod.fst)
     settle := checkSettlement geometry
     complete := manifest.complete
@@ -187,7 +218,31 @@ private def openRun (sqlite database : System.FilePath) (realizations : Material
     incrementalManifest := if plan.inventoryRowLimit.isNone && replayReports > 0 then some manifest else none
   } realizations
 
-private def provision (service : IetsRun.Service Grpc.Start.Error) (run : DurableReceipt) :
+-- The commissioning address is part of the operation. A replay with a
+-- different address cannot turn a relocation into permission to start there.
+private def reassign (service : IetsRun.Service Grpc.Start.Error)
+    (chunk : Fin service.config.geometry.count) (request : ShardConfig.Reassignment) :
+    IO SQLite.Assignment := do
+  let config := service.config
+  let id := toString chunk.val
+  let some snapshot ← service.authority.snapshot config.parent.id | throw (IO.userError "missing shard parent")
+  let some entry := snapshot.entries.find? (·.obligation.id == id) | throw (IO.userError "missing shard")
+  let target := request.target
+  if entry.epoch == request.expectedEpoch then
+    let some prior := Replacement.attempt config.parentAttempt chunk (request.expectedEpoch - 1)
+      | throw (IO.userError "previous shard attempt exceeds the journal range")
+    let origin := ParallelEvaluation.attributionFor config.input chunk prior target.profile request.previous target.originStore
+    unless entry.worker == some (Materialize.workerIdentity origin) && entry.terminal.isNone do
+      throw (IO.userError "replacement requires the named open producer")
+  else if entry.epoch != request.expectedEpoch + 1 then
+    throw (IO.userError "replacement does not match the current shard epoch")
+  let operation := "web-shard.replace." ++ (toJson request).compress
+  match ← Replacement.claim service operation id request.expectedEpoch ⟨target.authority, target.originStore, target.profile⟩ with
+  | .recorded (.assigned assignment) | .replayed (.assigned assignment) => return assignment
+  | _ => throw (IO.userError "the replacement shard assignment could not be confirmed")
+
+private def provision (service : IetsRun.Service Grpc.Start.Error) (run : DurableReceipt)
+    (requests : Array ShardConfig.Reassignment) :
     IO (Array SQLite.Assignment) := do
   let some plan := run.binding.producer.shards | throw (IO.userError "run has no retained shard plan")
   let geometry := service.config.geometry
@@ -195,9 +250,11 @@ private def provision (service : IetsRun.Service Grpc.Start.Error) (run : Durabl
     let obligation := scope geometry chunk
     let some worker := plan.workers[chunk.val]? | throw (IO.userError "retained shard placement is incomplete")
     let supplied : IetsRun.Worker := ⟨worker.authority, producerAttempt run geometry chunk, worker.originStore, worker.profile⟩
-    match ← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied with
+    let initial ← match ← service.claim ("web-shard.claim." ++ obligation.id) obligation.id 0 supplied with
     | .recorded (.assigned assignment) | .replayed (.assigned assignment) => pure assignment
     | _ => throw (IO.userError "the retained shard assignment could not be confirmed")
+    let some request := requests.find? (·.chunk == chunk.val) | return initial
+    reassign service chunk request
 
 private def dispatch (deliver : IntentSink) (materialized : Materialize.Materialized) : IO Unit := do
   let registered ← IO.ofExcept materialized.registrations
@@ -221,18 +278,25 @@ private def terminalEntry (service : IetsRun.Service Grpc.Start.Error) (assignme
   let some obligation := scopes.find? (·.id == occurrence) | throw (IO.userError "invalid terminal shard")
   let command := if failed then SQLite.Command.abandon occurrence assignment
     else .settle occurrence assignment obligation.scope (certificate assignment) #[]
-  match ← service.authority.submit config.parent.id ("web-shard.terminal." ++ occurrence) command with
+  let operation := "web-shard.terminal." ++ occurrence ++
+    (if assignment.epoch == 1 then "" else "." ++ toString assignment.epoch)
+  match ← service.authority.submit config.parent.id operation command with
   | .recorded .settled | .replayed .settled | .recorded .abandoned | .replayed .abandoned => pure ()
   | _ => throw (IO.userError "the retained shard terminal observation could not be recorded")
 
 /-- Recover registered realizations and then consume the assigned journals.
 The sink observes each receipt as it commits. A moved listener must already
-serve the retained attempt before active processing can resume there. -/
+serve the retained attempt before active processing can resume there.
+An explicit replacement uses a distinct attempt under another authority.
+The operator supplies execution capacity and fences physical Start routes.
+Each claim commits independently of the other chunks. -/
 def coordinate (sqlite database : System.FilePath) (realizations : Materialize.RegistrationRegistry)
     (run : DurableReceipt) (pool : Option EvaluationAdmission.Pool) (replayBudget : Option Nat)
     (live : Option ShardConfig.Plan) (onIntent : IntentSink)
-    (reconstructionBytes : Nat := Grpc.maxReportBytes) : IO Unit := do
-  let service ← openRun sqlite database realizations run pool replayBudget live reconstructionBytes
+    (reconstructionBytes : Nat := Grpc.maxReportBytes)
+    (replacements : Array ShardConfig.Reassignment := #[]) : IO Unit := do
+  let requests := replacements.filter (·.invocation == run.attempt.invocation.toNat)
+  let service ← openRun sqlite database realizations run pool replayBudget live reconstructionBytes requests
   let emitted ← Std.Mutex.new ({} : Std.HashSet (UInt64 × UInt64))
   let deliver : IntentSink := fun intent key => do
     let previous ← emitted.atomically (modifyGet fun seen => seen.containsThenInsert (key.request, key.generation))
@@ -240,7 +304,8 @@ def coordinate (sqlite database : System.FilePath) (realizations : Materialize.R
   if let some prior ← service.reconcile then
     for result in prior do dispatch deliver result
   if (← service.seals.observe service.config.parent.id).any (·.receipt.isSome) then return
-  let assignments ← provision service run
+  IO.ofExcept (validateReplacements run live pool requests)
+  let assignments ← provision service run requests
   let diagnosticShards ← Std.Mutex.new ({} : Std.HashSet Nat)
   let streamed ← service.stream { maxIdlePolls := 1200, wait := IO.sleep 250 } fun _ _ event observed => do
     match observed with

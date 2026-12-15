@@ -196,6 +196,8 @@ Freeze the writer’s scope inventory. Require exactly one matching request, fen
 
 :::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut") (tags := "open-obligation")
 *Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
+
+The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. In a separate control the gate manager admits a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")

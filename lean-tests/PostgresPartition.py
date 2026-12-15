@@ -108,7 +108,38 @@ def restart(spec):
         return "started"
 
 
+def inventory(spec, writer):
+    return pg.query(spec, writer, """
+        SELECT string_agg(datname, ',' ORDER BY datname)
+          FROM pg_database WHERE NOT datistemplate
+    """)
+
+
+def observe(spec, writer):
+    # The fixture controls all writers while collecting the two observations.
+    names = inventory(spec, writer)
+    assert names == "postgres,sibling"
+    observed = {"inventory": names, "events": pg.sql(spec, writer,
+        "SELECT string_agg(event, ',' ORDER BY event) FROM events", pg.ROLE).stdout.strip()}
+    for name in names.split(","):
+        args = pg.psql_args(spec, writer, pg.ROLE)
+        args[args.index("--dbname=postgres")] = "--dbname=" + name
+        observed[name] = pg.pg(spec, "psql", *args, "--command", """
+            SET search_path = hydra_reserved_launch_completion;
+            SELECT request_id, generation, state, winning_operation, operation, claimant,
+                   expected IS NULL, convert_from(descriptor, 'UTF8'), assignment, held
+              FROM recoverable_requests JOIN recoverable_grants USING (request_id, generation)
+              JOIN slot_grants USING (request_id, generation, operation)
+        """).stdout.strip()
+        assert observed[name] == f"7|2|pending|10|10|9|t|{name}|0|t", observed
+    assert observed["events"] == "late,protected"
+    return json.dumps(observed, sort_keys=True)
+
+
 def candidate_replay(spec):
+    _, saved = retained_acknowledgement(spec, request_key(spec["request"]))
+    if inventory(spec, pg.NEW) != json.loads(saved)["inventory"]:
+        return None
     raw = pg.query(spec, pg.NEW, """
        SELECT system_identifier::text || '|' || pg_is_in_recovery()::text || '|' ||
          timeline_id::text || '|' || current_setting('recovery_target_timeline') || '|' ||
@@ -131,6 +162,7 @@ def activate(spec, key, required):
         assert stopped(spec)
         observed = candidate_replay(spec)
         assert observed is not None and observed >= required
+        assert observe(spec, pg.NEW) == retained_acknowledgement(spec, key)[1]
         assert pg.query(spec, pg.NEW, "SELECT pg_promote(true, 10)") == "t"
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "f"
         timeline = pg.query(spec, pg.NEW, "SELECT left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)")
@@ -173,6 +205,11 @@ def run(common, lean, driver, pg_bin, sqlite, work):
     old_connection = None
     try:
         pg.setup_primary(spec)
+        pg.sql(spec, pg.OLD, "CREATE DATABASE sibling")
+        for name in ("postgres", "sibling"):
+            pg.sql(spec, pg.OLD, f"GRANT CREATE ON DATABASE {name} TO {pg.ROLE}")
+        denied = pg.sql(spec, pg.OLD, "CREATE DATABASE late", pg.ROLE, check=False)
+        assert denied.returncode != 0 and "permission denied to create database" in denied.stderr
         pg.setup_standby(spec)
         spec["system_id"] = pg.query(spec, pg.OLD, "SELECT system_identifier FROM pg_control_system()")
         spec["source_timeline"] = int(pg.query(spec, pg.OLD, "SELECT timeline_id FROM pg_control_checkpoint()"))
@@ -206,9 +243,11 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             subprocess.run(
                 [lean, "-DwarningAsError=true", "--run", driver, sys.executable,
                  str(Path(__file__).resolve()), common, str(selected), phase],
+                env={**os.environ, "PGHOST": str(work / "replica-socket"), "PGPORT": "5432"},
                 timeout=35, check=True,
             )
 
+        drive("seed-grants")
         drive("provision")
         pg.sql(spec, pg.NEW, "SELECT pg_wal_replay_pause()")
         pg.wait_for("paused replay", lambda: pg.query(spec, pg.NEW,
@@ -216,13 +255,13 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         # Its write response is discarded. The next real read is the first
         # authoritative reply exposing the new state.
         pg.sql(spec, pg.OLD, "INSERT INTO events VALUES ('late')", pg.ROLE)
-        snapshot = pg.sql(spec, pg.OLD, "SELECT string_agg(event, ',' ORDER BY event) FROM events", pg.ROLE).stdout.strip()
+        snapshot = observe(spec, pg.OLD)
         cutoff = pg.query(spec, pg.OLD, "SELECT pg_current_wal_flush_lsn()")
         pg.wait_for("cut flushed on the standby", lambda: pg.query(spec, pg.OLD, f"""
           SELECT flush_lsn >= '{cutoff}'::pg_lsn FROM pg_stat_replication
           WHERE application_name = 'fixture_standby' AND sync_state = 'sync'
         """) == "t")
-        assert pg.lsn(cutoff) > spec["baseline"] and snapshot == "late,protected"
+        assert pg.lsn(cutoff) > spec["baseline"]
         assert authorize(spec, snapshot, pg.lsn(cutoff))
         assert pg.query(spec, pg.NEW, f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'::pg_lsn") == "t"
 
@@ -276,12 +315,18 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         receipt = json.loads((work / "first-receipt.json").read_text())
         assert receipt["fence"]["watermark"] == {"lineage": spec["lineage"], "offset": pg.lsn(cutoff)}
         expected = retained_acknowledgement(spec, request_key(spec["request"]))[1]
-        assert pg.query(spec, pg.NEW, "SELECT string_agg(event, ',' ORDER BY event) FROM events") == expected
+        assert observe(spec, pg.NEW) == expected
         assert pg.query(spec, pg.NEW, "SELECT count(*) FROM events WHERE event = 'uncommitted'") == "0"
         assert stopped(spec)
         with closing(database(spec, "supervisor")) as database_:
             assert database_.execute("SELECT activations FROM control").fetchone() == (1,)
         print("verified direct successor preserved the off-writer read and exact receipt after lost publication reply", flush=True)
+        drive("compete")
+        pg.restart_server(spec, pg.NEW)
+        drive("cold")
+        assert stopped(spec)
+        print("successor retained both comparisons, launch ownership, capacity and sibling cancellation", flush=True)
+        drive("late-scope")
     except BaseException:
         pg.print_logs(work)
         raise

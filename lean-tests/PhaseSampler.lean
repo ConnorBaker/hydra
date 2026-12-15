@@ -1,3 +1,4 @@
+import HydraMetering.PhaseCharges
 import HydraMetering.PhaseRecording
 import HydraMetering.ProfileCharge
 import HydraEvaluation.PhaseTelemetry
@@ -92,6 +93,53 @@ private def checkPeriods (source : Source) : IO Unit := do
       partialProfile.points.map (·.cpuUsec) == #[none, none, none, some 0] &&
       charge partialProfile == none) "a missing charge was lost or confused with zero"
 
+open Hydra.Usage.PhaseRecording
+
+private def checkResume (source : Source) : IO Unit := do
+  let row := fun t n => (⟨source.incarnation, t, some n, none, none⟩ : Reading)
+  let rows := #[row 100 100, row 110 111, row 110 111, row 120 120]
+  let i ← IO.mkRef 0
+  let src := { source with clock := .elapsed, read := do
+    let n ← i.get
+    i.set (n + 1)
+    return rows[n]? }
+  let some a ← collectFrom src .postSpawn 95 1 (pure ())
+    | throw (IO.userError "missing initial recording")
+  let some b ← collectFrom src .postSpawn 95 1 (pure ())
+    | throw (IO.userError "missing resumed recording")
+  let owners : Finset Nat := {7, 9}
+  let prior : Allocation Nat := ⟨a, fun o => if o == 7 then 4 else 7⟩
+  let next : Allocation Nat := ⟨b, fun o => if o == 7 then 7 else 2⟩
+  let resume := Allocation.resume src .postSpawn owners
+  let some (cursor, batch) := resume prior next | throw (IO.userError "adjacent recordings")
+  let charge := Allocation.charges prior next
+  let cache := Hydra.UsageWindow.ingest id charge prior.initial batch
+  -- Lose the response. Retry the retained message, without another sample.
+  let decoded : Recording ← IO.ofExcept (Json.parse (toJson b).compress >>= fromJson?)
+  let some (_, again) := resume cursor { next with recording := decoded }
+    | throw (IO.userError "rejected the replay")
+  let recovered := Hydra.UsageWindow.ingest id charge cache again
+  expect ((← i.get) == 4 && a.offsetUsec == 5 && b.offsetUsec == 15 &&
+    cache.totals 7 == 11 && cache.totals 9 == 9 && recovered.totals 7 == 11 &&
+    recovered.totals 9 == 9 && recovered.active.keys.card == 2)
+    "the replay changed an owner total or the retained window"
+  let shifted := { next with share := fun o => if o == 7 then 5 else 4 }
+  expect ((resume cursor shifted).isNone && (resume prior shifted).isSome)
+    "only the serialized cursor detects the changed split"
+  expect ((resume prior { next with share := fun _ => 5 }).isNone)
+    "shares exceeded measured CPU"
+  for changed in [{ b with offsetUsec := 14 }, { b with offsetUsec := 16 },
+      { b with reference := .launch },
+      { b with profile.citation.build := "new" },
+      { b with profile.scope := some { src.scope with identity := "other" } },
+      { b with profile.execution.occurrence := "retry" },
+      { b with profile.points := #[⟨10, none, none, none⟩] }] do
+    expect (resume prior { next with recording := changed }).isNone
+      "accepted an incompatible, unmeasured or nonconsecutive segment"
+  -- The retained increment cannot distinguish a restarted counter.
+  expect (decide (interval (row 110 0) (row 120 9) = interval (row 110 111) (row 120 120)))
+    "the counter-reset control changed the observed delta"
+
 def main (args : List String) : IO Unit := do
   let [path] := args | throw (IO.userError "expected an output profile path")
   checkLegacy
@@ -174,6 +222,7 @@ def main (args : List String) : IO Unit := do
     ⟨"journal", ⟨42, 7⟩, "physical-start"⟩ "first" "worker-a" "eval-class" scope .running source.read
   checkSourceLoss evaluation
   checkPeriods evaluation
+  checkResume evaluation
   let missing ← collect { evaluation with scope := { scope with identity := " " } } 8 (pure ())
   expect (missing.profile.isNone && missing.stopped == .sourceUnavailable && (← next.get) == 0)
     "an unidentified scope cannot supply attributed readings"

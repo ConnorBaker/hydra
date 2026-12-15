@@ -1,10 +1,11 @@
 """Exercise a durable HTTP jobset with two real Iets RPC services."""
 
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 import json
 import os
 from pathlib import Path
 import socket
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -24,8 +25,8 @@ def wait_for(observe, description, seconds=30):
     raise AssertionError(description)
 
 
-def query(port, token=None):
-    url = f"http://127.0.0.1:{port}/api/v1/jobsets/probe/shards"
+def query(port, token=None, *, suffix=""):
+    url = f"http://127.0.0.1:{port}/api/v1/jobsets/probe/shards{suffix}"
     data = None
     if token is not None:
         url += "/trigger"
@@ -59,7 +60,7 @@ def listening(port):
 
 
 def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode="ordinary"):
-    assert mode in ("ordinary", "mixed"), mode
+    assert mode in ("ordinary", "mixed", "replacement"), mode
     mixed = mode == "mixed"
     row_limit = 1000
     work = Path(tempfile.mkdtemp(prefix="hydra-web-shards-", dir=os.environ["TMPDIR"])).resolve()
@@ -244,6 +245,27 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
             )
             return [json.loads(line) for line in output.splitlines() if line.strip()]
 
+        def retained_left():
+            with closing(sqlite3.connect(work / "gateway.sqlite")) as db:
+                run, = db.execute("SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
+                intent, = db.execute("SELECT request_id, invocation, attempt_number, ordinal, evidence "
+                                     "FROM hydra_realization_intents WHERE job_name = ? AND selection = ?",
+                                     (b'["left","job"]', b"out"))
+                citation, = db.execute("SELECT report FROM hydra_shard_reports WHERE name = ?", (b'["left","job"]',))
+            assert run[:4] == (initial["runId"], b'["probe","shards"]', b"one", b"false")
+            assert intent[1:3] == (str(run[0]), "0") and intent[4] == citation[0]
+            report = json.loads(citation[0])
+            assert str(report["ordinal"]) == intent[3]
+            assert json.loads(report["fact"])["drvPath"] == first_left["derivationPath"]
+            return run, intent
+
+        retained = retained_left()
+        run, intent = retained
+        binding = json.loads(run[4])["producer"]
+        historical = f"/runs/{binding['historyEpoch']}/{run[0]}"
+        identity = json.loads(json.loads(intent[4])["assignment"]["worker"])
+        assert identity["invocation"] == str(run[0]) and identity["attempt"] == "1"
+        assert identity["authority"] == workers[0]["authority"] and identity["originStore"] == origin_stores[0]
         reports = "SELECT CAST(report AS TEXT) FROM hydra_shard_reports"
         if mixed:
             [early_citation] = rows(work / "gateway.sqlite", reports)
@@ -284,6 +306,107 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
         assert sorted(launches.read_text().splitlines()) == ["0", "1"], "relocation restarted the original attempt"
         stop(replacement)
         stop(empty_listener)
+        # A copy can have the same attempt, profile, reports and terminal
+        # count while naming a different operation. Change just one byte.
+        crossed = work / "crossed.sqlite"
+        with (closing(sqlite3.connect(work / "journal-0.sqlite")) as old,
+              closing(sqlite3.connect(crossed)) as copy):
+            old.backup(copy)
+            (original_source,), = copy.execute("SELECT source FROM hydra_eval_attempts")
+            assert original_source.hex() == identity["binding"]
+            prefix = b"\0hydra.jobset-operation.v1"
+            assert original_source.startswith(prefix + bytes(binding["operation"]))
+            changed = bytearray(original_source)
+            changed[len(prefix)] ^= 1
+            copy.execute("UPDATE hydra_eval_attempts SET source = ?", (changed,))
+            copy.commit()
+        # Each opening probe reads a header and one physical report.
+        # A full read would also return at least one more row. Wait for a
+        # retry so the first probe has been processed before checking HTTP.
+        reads = work / "crossed-reads"
+        traced = work / "traced-sqlite"
+        traced.write_text(
+            f"#!{sys.executable}\n"
+            "import subprocess, sys\n"
+            f"result = subprocess.run([{sqlite!r}, *sys.argv[1:]], stdout=subprocess.PIPE)\n"
+            f"if not result.returncode and b'sealed:{changed.hex()}:' in result.stdout:\n"
+            f"    with open({str(reads)!r}, 'a') as log: print(len(result.stdout.splitlines()), file=log)\n"
+            "sys.stdout.buffer.write(result.stdout)\n"
+            "sys.exit(result.returncode)\n"
+        )
+        traced.chmod(0o700)
+        crossed_config = evaluator_configs[0] | {"journal": str(crossed), "sqlite": str(traced)}
+        listener = start(evaluator, crossed_config, f"127.0.0.1:{moved_port}", "evaluator-crossed",
+                         work / "store-0.sock")
+        wait_for(lambda: listening(moved_port), "the crossed listener did not open")
+        suspect = start(gateway, gateway_config, gateway_port, "gateway-crossed")
+        wait_for(lambda: len(reads.read_text().splitlines()) >= 2, "crossed journal was never probed twice")
+        pending = query(gateway_port, suffix=historical)["run"]
+        assert pending["id"] == run[0] and pending["evaluation"]["status"] == "pending", pending
+        left, = [build for build in pending["builds"] if build["selection"]["name"] == ["left", "job"]]
+        assert left["status"] == "succeeded" and left["outputPath"] == first_left["outputPath"], left
+        stop(suspect)
+        stop(listener)
+        assert set(reads.read_text().splitlines()) == {"2"}, "read beyond the crossed opening"
+        assert rows(work / "gateway.sqlite", "SELECT count(*) FROM hydra_shard_seals") == [0]
+        assert rows(work / "gateway.sqlite", """
+            SELECT count(*) FROM hydra_shard_obligations WHERE shard = X'223022' AND terminal IS NULL
+        """) == [1]
+        assert retained_left() == retained
+        assert sorted(launches.read_text().splitlines()) == ["0", "1"]
+
+        if mode == "replacement":
+            # The original process and its journal stay offline. Provision
+            # a distinct authority for a new attempt on the same scope.
+            (work / "journal-0.sqlite").rename(work / "unavailable.sqlite")
+            target_db = work / "successor.sqlite"
+            successor = evaluator_configs[0] | {"journal": str(target_db)}
+            provision = work / "provision.json"
+            provision.write_text(json.dumps(successor))
+            authority = subprocess.check_output(
+                [evaluator, "--provision-journal", provision], env=environment, text=True, timeout=10).strip()
+            assert authority and authority != identity["authority"]
+            successor["prelaunchAuthority"] = authority
+            successor["profiles"][0]["bindingDescriptor"]["authority"] = authority
+            workers[0]["authority"] = authority
+            gateway_config["remote"]["shards"][0]["replacements"] = [{
+                "invocation": run[0], "chunk": 0, "expectedEpoch": 1,
+                "previous": identity["authority"], "target": workers[0],
+            }]
+            gateway_config["remote"]["shardReplayReports"] = 32
+            active = start(evaluator, successor, f"127.0.0.1:{moved_port}", "evaluator-successor",
+                           work / "store-0.sock")
+            wait_for(lambda: listening(moved_port), "the new protected evaluator did not open")
+            replacement = start(gateway, gateway_config, gateway_port, "gateway-successor")
+            wait_for(lambda: latest()["status"] == "succeeded", "new authority did not finish the same parent")
+            result = query(gateway_port, suffix=historical)["run"]
+            assert result["id"] == run[0] and result["evaluation"]["status"] == "succeeded", result
+            stop(replacement)
+            stop(active)
+            stop(evaluator_processes[1])
+            start(gateway, gateway_config, gateway_port, "gateway-sealed")
+            wait_for(lambda: query(gateway_port), "sealed gateway did not reopen")
+            sealed = query(gateway_port, suffix=historical)["run"]
+            assert sealed["id"] == run[0] and sealed["status"] == "succeeded", sealed
+            left, = [build for build in sealed["builds"] if build["selection"]["name"] == ["left", "job"]]
+            assert left["outputPath"] == first_left["outputPath"] and left["worker"] == first_left["worker"]
+            replay = query(gateway_port, "one")
+            assert replay["replayed"] and replay["runId"] == run[0], replay
+            assert retained_left() == retained and not (work / "journal-0.sqlite").exists()
+            with closing(sqlite3.connect(target_db)) as db:
+                attempt, = db.execute("SELECT invocation, number, source, outcome FROM hydra_eval_attempts")
+            assert attempt[:2] == (str(run[0]), "3") and attempt[3] == b'"completed"'
+            with closing(sqlite3.connect(work / "gateway.sqlite")) as db:
+                (epoch, assigned, terminal), = db.execute(
+                    "SELECT epoch, worker, terminal FROM hydra_shard_obligations WHERE shard = ?", (b'"0"',))
+            assert epoch == "2" and terminal is not None
+            target = json.loads(json.loads(assigned))
+            assert target == identity | {"attempt": "3", "authority": authority, "binding": attempt[2].hex()}
+            assert attempt[2].startswith(prefix + bytes(binding["operation"]))
+            assert sorted(launches.read_text().splitlines()) == ["0", "0", "1"]
+            print("A new protected shard attempt completed the original trigger without changing early work")
+            return
+
         start(evaluator, evaluator_configs[0], f"127.0.0.1:{moved_port}", "evaluator-original-journal",
               work / "store-0.sock")
         wait_for(lambda: listening(moved_port), "the moved original journal did not open")
@@ -320,7 +443,8 @@ def fixture(gateway, evaluator, iets, sqlite, nix, nix_store, bash, system, mode
         derivation = right["derivationPath"].lstrip("/")
         assert (origin_roots[1] / derivation).is_file(), right
         assert not (origin_roots[0] / derivation).exists(), right
-        assert query(gateway_port, "one")["replayed"], "lost the original durable operation"
+        replay = query(gateway_port, "one")
+        assert replay["replayed"] and replay["runId"] == run[0] and retained_left() == retained, replay
         assert sorted(launches.read_text().splitlines()) == ["0", "1"], "recovery launched duplicate producers"
         if mixed:
             canonical = {tuple(report["name"]): report for report in rows(work / "gateway.sqlite", reports)}

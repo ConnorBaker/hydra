@@ -335,6 +335,16 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     HYDRA_WEB_PSQL="$pg_bin/psql" check_lean --run ${./BuildNotificationJournals.lean} \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
+    echo "Comparing ordinary gateway build notifications with SQLite and PostgreSQL inboxes"
+    "$pg_bin/createdb" notification_inbox
+    mkdir "$TMPDIR/paired-notifications"
+    printf '[inbox]\nhost=%s\nport=%s\nuser=%s\ndbname=notification_inbox\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/paired-notifications/service.conf"
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 300s \
+      ${pkgs.python3}/bin/python3 ${./PairedBuildNotifications.py} ${./NativeWorkerGateway.py} \
+      ${pkgs.lib.getExe programs.hydra-web-gateway} ${pkgs.lib.getExe programs.hydra-lean-evaluator} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$pg_bin/psql" ${pkgs.lib.getExe iets} ${pkgs.nix}/bin/nix \
+      ${pkgs.bash}/bin/bash ${pkgs.stdenv.hostPlatform.system} "$TMPDIR/paired-notifications"
     "$pg_bin/createdb" publisher_a
     "$pg_bin/createdb" publisher_b
     printf '[publisher]\nhost=%s\nport=%s\nuser=%s\ndbname=publisher_a\n' \

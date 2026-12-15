@@ -8,6 +8,14 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
+  modes =
+    if inventory then
+      [ "mixed" ]
+    else
+      [
+        "ordinary"
+        "replacement"
+      ];
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
   name = if inventory then "hydra-sharded-inventory-gateway" else "hydra-sharded-jobset-gateway";
@@ -25,13 +33,14 @@ in
     machine.start()
     machine.wait_for_unit("nix-daemon.socket")
     machine.succeed("install -d -m 700 /run/hydra-shards")
-    machine.succeed(shlex.join([
+    command = [
         "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
         "${pkgs.python3}/bin/python3", "${../lean-tests/ShardedGateway.py}",
         "${pkgs.lib.getExe leanPrograms.hydra-web-gateway}", "${pkgs.lib.getExe leanPrograms.hydra-lean-evaluator}",
         "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3",
         "${pkgs.nix}/bin/nix", "${pkgs.nix}/bin/nix-store", "${pkgs.bash}/bin/bash", "${system}",
-        "${if inventory then "mixed" else "ordinary"}",
-    ]), timeout=timedelta(seconds=210))
+    ]
+    for mode in ${builtins.toJSON modes}:
+        machine.succeed(shlex.join(command + [mode]), timeout=timedelta(seconds=210))
   '';
 }

@@ -727,6 +727,18 @@ The same VM interrupts the packaged scheduler after an unused retirement commits
   * Identical grants in status-only and evidence pools in one file. Activation, consumption, resolution and release preserve other authority and hold.
 :::
 
+## Alternate service across held pages
+%%%
+tag := "check-paired-held-visits"
+%%%
+
+`NamedRealizationScope.lean` accepts five jobset triggers through the SQLite registry, registers one realization directly for each attempt and runs named admission. Start with holds A and B. Add C, D and E before calls two, four and seven respectively. Reopen the realization consumer for each one-row pass. Check the worker scope, full handle, Bind and Observe, then the saved tuple and upper request bound. A stale revision cannot overwrite the first saved page.
+
+* With cursor updates, the visits are `A B | A B C | A B C D`. The three cuts end at B, C and D. The controlled transport answers Observe on even calls. Calls three and six begin {bpref "sqlite-held-pairs"}[matching prefixes] for A and C. Both miss service in the second round and receive an active observation in the third.
+* Suppress updates after the first marker. Every later comparison reports a loss without a competing winner. The remaining eight visits all concern B. Four return a successful observation.
+
+Both traces finish with the same five grants still pending and charged. This checks finite polling with controlled replies. It supplies no worker result or guarantee of continued service.
+
 ## Match worker scope and reject stale replies
 
 :::table +header
