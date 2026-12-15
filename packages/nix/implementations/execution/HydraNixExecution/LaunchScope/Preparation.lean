@@ -43,6 +43,17 @@ public def scopeFor (scopes : Std.HashMap String ProvisionedScope) (descriptor :
     let .exact expected ← (LaunchDescriptor.decode descriptor).toOption | none
     scopes[expected.profile]?
 
+/-- Select work through the configured descriptor decoder. A matching
+dynamic scope takes precedence, including when it refuses the route. -/
+public def selectWork (profiles : Std.HashMap String NixSelection)
+    (scopes : Std.HashMap String ProvisionedScope) (work : String → Except String String)
+    (encoded : String) : Option NixSelection := do
+  let descriptor ← (work encoded).toOption
+  if let some scope := scopeFor scopes descriptor then
+    (Agent.LaunchScope.resolve scope.launch descriptor).toOption.map fun resolved => resolved.2.selection
+  else
+    Agent.LaunchDescriptor.resolve (fun profile => profiles[profile]?) descriptor
+
 /-- A provisioned binary cache without caller-controlled store options. -/
 public def binaryCacheSelector (selector : String) : Bool :=
   ["https://", "http://", "file://"].any (fun scheme =>

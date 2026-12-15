@@ -79,17 +79,22 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
       return reply
     | .release true => throw (IO.userError "lost committed release reply")
     | _ => return reply
-  let cut ← NamedAuthority.openWorker route interrupted (fun _ => pure ()) true
+  let actions ← IO.mkRef (#[] : Array DispatchHandle)
+  let cut ← NamedAuthority.openWorker route interrupted (fun handle => actions.modify (·.push handle)) true
   let .bound ← cut.bind lost | throw (IO.userError "lost binding")
   uncertain (cut.start lost)
   let .unavailable ← cut.start lost | throw (IO.userError "reissued claim")
   let .claim .alreadyClaimed ← call (.claim lost) | throw (IO.userError "missing launch claim")
+  let some ⟨.pending, none⟩ ← cut.observe lost
+    | throw (IO.userError "lost inner claim reply posted an action")
+  let .busy ← cut.settle lost | throw (IO.userError "uncertain claim released the hold")
   let live ← grant 4
   let .bound ← cut.bind live | throw (IO.userError "direct binding")
   let .started ← cut.start live | throw (IO.userError "direct start")
   for _ in [:100] do
     if let some ⟨_, some (.ok _)⟩ ← cut.observe live then break
     IO.sleep 5
+  require ((← actions.get) == #[live]) "a lost inner claim reply authorized work"
   let wrong := { live with dispatch := { live.dispatch with operation := 8 } }
   uncertain (call (.resolve wrong .succeeded))
   uncertain (call (.release wrong))
@@ -117,9 +122,18 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let warm ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 5)
   let pin := { route with claimant := 5 }
   let service := NamedAuthority.serve pin inspect ledger warm
-  let executions ← IO.mkRef (#[] : Array WorkerInstance)
+  let entered ← IO.mkRef (#[] : Array (WorkerInstance × DispatchHandle))
+  let resume ← IO.mkRef false
+  let executions ← IO.mkRef (#[] : Array (WorkerInstance × DispatchHandle))
   let openBound := fun i => NamedAuthority.openWorker pin service
-    (fun _ => executions.modify (·.push i)) true (.bound i)
+    (fun handle => do
+      entered.modify (·.push (i, handle))
+      for _ in [:12000] do
+        if ← resume.get then
+          executions.modify (·.push (i, handle))
+          return
+        IO.sleep 5
+      throw (IO.userError "timed out waiting for execution")) true (.bound i)
   gate.reopen 5 old
   let prior ← openBound old
   let next ← openBound fresh
@@ -134,12 +148,38 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   gate.reopen 5 fresh
   let .unavailable ← prior.start job | throw (IO.userError "stale worker started")
   let .unrecorded ← journal.read key dispatch | throw (IO.userError "stale contact consumed permission")
-  let .started ← next.start job | throw (IO.userError "replacement could not start")
-  gate.reopen 5 (← IO.ofExcept (WorkerInstance.parse "pod-7"))
-  for _ in [:100] do
+  let rival := { job with dispatch.operation := 8 }
+  let .claim .refused ← service pin (.claimAt rival fresh)
+    | throw (IO.userError "same assignment with a crossed operation acquired the grant")
+  let .unrecorded ← journal.read key dispatch | throw (IO.userError "crossed claim consumed permission")
+  -- This time the claim reaches the worker. Lose the outer Start reply
+  -- while the authorized action is paused, then replace the endpoint.
+  uncertain (do
+    let .started ← next.start job | return ()
+    throw (IO.userError "lost Start reply"))
+  try
+    for _ in [:1000] do
+      unless (← entered.get).isEmpty do break
+      IO.sleep 5
+    require ((← entered.get) == #[(fresh, job)]) "wrong admitted action"
+    let .claimed ← journal.read key dispatch | throw (IO.userError "lost Start did not retain its claim")
+    let last ← IO.ofExcept (WorkerInstance.parse "pod-7")
+    gate.reopen 5 last
+    let latest ← openBound last
+    let .unavailable ← latest.bind job | throw (IO.userError "replacement adopted a consumed direct claim")
+    let .unavailable ← prior.start job | throw (IO.userError "old cache admitted a second task")
+    let .existing ← next.start job | throw (IO.userError "lost Start retry lost the original task")
+    let some .active ← next.confirmQuiescence job | throw (IO.userError "premature direct confirmation")
+    let .busy ← next.settle job | throw (IO.userError "paused task lost its hold")
+    require ((← executions.get).isEmpty && (← ledger.held).contains (key, dispatch.assignment))
+      "rebind dropped the paused execution's charge"
+  finally
+    resume.set true
+  for _ in [:1000] do
     if let some ⟨_, some (.ok _)⟩ ← next.observe job then break
     IO.sleep 5
-  require ((← executions.get) == #[fresh]) "wrong worker or duplicate execution"
+  require ((← entered.get) == #[(fresh, job)] && (← executions.get) == #[(fresh, job)])
+    "wrong worker or duplicate execution"
   let .proposed .succeeded (.ok .committed) ← next.complete job decideSuccess
     | throw (IO.userError "completion after rebind")
   let some .quiescent ← next.confirmQuiescence job

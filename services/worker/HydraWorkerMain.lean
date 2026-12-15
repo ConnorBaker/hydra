@@ -712,12 +712,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
         throw (IO.userError "managed Nix launch scopes require a prepared local store")
   let work : String → Except String String := fun descriptor =>
     if named then (·.1) <$> Agent.LaunchDescriptor.NamedCapacity.interpret descriptor else pure descriptor
-  let selection := fun encoded => do
-    let descriptor ← (work encoded).toOption
-    if let some scope := scopeFor scopes descriptor then
-      (Agent.LaunchScope.resolve scope.launch descriptor).toOption.map fun resolved => resolved.2.selection
-    else
-      Agent.LaunchDescriptor.resolve (fun profile => profiles[profile]?) descriptor
+  let selection := Agent.LaunchScope.Preparation.selectWork profiles scopes work
   let resolve := fun descriptor => do
     let some selected := selection descriptor
       | throw (IO.userError "worker profile or expected selection did not match")

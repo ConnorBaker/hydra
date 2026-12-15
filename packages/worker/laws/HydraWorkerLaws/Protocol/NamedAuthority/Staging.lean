@@ -7,6 +7,8 @@ public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraStoreLaws.DerivationReplica.Advertised
 import all HydraNixExecution.LaunchScope
+import all HydraNixExecution.NamedAuthority
+import all HydraNixExecution.ExecutionAuthority
 import HydraFoundation.EST
 import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
@@ -147,5 +149,147 @@ public theorem Staged.at_target (staged : Staged nix scope cache descriptor h b 
   obtain ⟨expected, launch, r, prepared, z, decoded, _, stage, checked⟩ := staged
   exact ⟨expected, launch, r, prepared, z, decoded, stage, checked, prepared.eligible,
     r.reported, r.received.trans same, r.none_missing, fun _ _ _ coherent => stage_confirms stage coherent⟩
+
+open Hydra.Agent.ExecutionAuthority
+
+/-- The IO action submitted by this Start, independently of whether the
+task runtime ever evaluates it. The action remains private to the worker. -/
+public def Submitted (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
+    (h : DispatchHandle) (action : IO Store.Realization.Bundle) (s u v t : Token) : Prop :=
+  worker.Handoff h s u v t ∧ worker.execute h = action
+
+/-- The action posted on the exact worker cache entry. -/
+public theorem Submitted.handoff {u v : Token} {action}
+    (posted : Submitted worker h action s u v t) : worker.Handoff h s u v t :=
+  posted.1
+
+/-- The configured action at these IO boundaries. Attribution to a
+particular posted task is a runtime premise. -/
+public def Returned (worker : Worker UInt64 UInt64 String Store.Realization.Bundle)
+    (h : DispatchHandle) (x : Token) (out : EST.Out IO.Error IO.RealWorld Store.Realization.Bundle) :
+    Prop := worker.execute h x = out
+
+/-- Relate the private action to the supplied operation on every return,
+including failures. This equation does not expose a worker launch method. -/
+public theorem Submitted.returned_iff {u v x : Token} {action out}
+    (posted : Submitted worker h action s u v t) :
+    Returned worker h x out ↔ action x = out := by
+  unfold Returned
+  rw [posted.2]
+
+/-- If the posted action actually returns a bundle, the same bundle came
+from the configured realization call. Activity capture can perform
+additional IO both before and after that call. -/
+public theorem Submitted.realized {u v : Token} {job : NixSelection} {observer}
+    (posted : Submitted worker h (job.run nix h observer) s u v t)
+    {result : Store.Realization.Bundle} {x y : Token}
+    (ran : Returned worker h x (.ok result y)) :
+    ∃ trace a b, Agent.realizeFrom nix job.origin job.target job.storeDir job.job job.output
+      trace a = .ok result b ∧ trace.isSome = observer.isSome := by
+  have ran := posted.returned_iff.mp ran
+  unfold NixSelection.run NixSelection.runObserved at ran
+  cases observer with
+  | none =>
+    obtain ⟨_, _, read, rest⟩ := EST.bind_ok.mp ran
+    cases rest
+    exact ⟨none, _, _, read, rfl⟩
+  | some callback =>
+    obtain ⟨_, _, _, restRead⟩ := EST.bind_ok.mp ran
+    obtain ⟨_, _, found, finish⟩ := EST.bind_ok.mp restRead
+    obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp finish
+    split at done
+    · obtain ⟨_, _, _, ret⟩ := EST.bind_ok.mp done
+      cases ret
+      exact ⟨_, _, _, found, rfl⟩
+    · cases done
+      exact ⟨_, _, _, found, rfl⟩
+
+/-- After selection, an IO error from the submitted action is the same
+error returned by realization. It leaves physical effects uncertain. -/
+public theorem Submitted.failed {u v : Token} {job : NixSelection} {observer}
+    (posted : Submitted worker h (job.run nix h observer) s u v t)
+    {error : IO.Error} {x y : Token}
+    (ran : Returned worker h x (.error error y)) :
+    ∃ trace a, Agent.realizeFrom nix job.origin job.target job.storeDir job.job job.output
+      trace a = .error error y ∧ trace.isSome = observer.isSome := by
+  have ran := posted.returned_iff.mp ran
+  unfold NixSelection.run NixSelection.runObserved at ran
+  cases observer with
+  | none =>
+    rcases EST.bind_error.mp ran with failed | ⟨_, _, _, done⟩
+    · exact ⟨none, x, failed, rfl⟩
+    · cases done
+  | some callback =>
+    rcases EST.bind_error.mp ran with failed | ⟨_, _, _, next⟩
+    · cases failed
+    rcases EST.bind_error.mp next with failed | ⟨_, _, _, finish⟩
+    · exact ⟨_, _, failed, rfl⟩
+    rcases EST.bind_error.mp finish with failed | ⟨_, _, _, done⟩
+    · cases failed
+    split at done
+    · rcases EST.bind_error.mp done with failed | ⟨_, _, _, done⟩
+      · cases failed
+      · cases done
+    · cases done
+
+/-- The worker service's pure selector chooses this same launch. Even
+an overlapping static profile cannot override a dynamic match. -/
+public theorem select_dynamic {profiles : Std.HashMap String NixSelection}
+    {encoded : String} {work : String → Except String String}
+    {route : ProvisionedScope} {expected : LaunchDescriptor.Expected}
+    {launch : Launch route.launch expected}
+    (selected : work encoded = .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some route)
+    (resolved : resolve route.launch descriptor = .ok ⟨expected, launch⟩) :
+    selectWork profiles scopes work encoded = some launch.selection := by
+  simp [selectWork, selected, Except.toOption, dynamic, resolved]
+
+/-- The named worker's successful Start submits exactly the action for
+the launch selected during preparation. Its claim names the original
+dispatch and instance even if the outer Start reply is subsequently lost.
+No scheduling or completion of the submitted task is assumed. -/
+public theorem staged_task {opened installed x y z : Token} {i : WorkerInstance}
+    {trust : Bool} {observer : Option (NixObserver UInt64 UInt64 String)}
+    {profiles : Std.HashMap String NixSelection} {failure : IO.Error}
+    {configured : Worker UInt64 UInt64 String Store.Realization.Bundle}
+    (created : NamedAuthority.openNix route call nix (fun encoded => do
+      let some job := selectWork profiles scopes
+        (fun value => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret value) encoded
+        | throw failure
+      return job) trust (.bound i) observer opened = .ok worker installed)
+    (checked : checkLaunches worker nix scopes
+      (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) x =
+      .ok configured y)
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (started : configured.start h z = .ok .started t) :
+    ∃ a b c u v expected, ∃ launch : Launch scope expected, ∃ receipt prepared j,
+      worker.Probed h z a b ∧ Delivered call a b (route, .current h) (.current true) ∧
+      resolve scope descriptor = .ok ⟨expected, launch⟩ ∧
+      Store.DerivationReplica.stageAdvertised nix (endpoints scope cache h).1
+        (endpoints scope cache h).2 launch.request b = .ok receipt j ∧
+      launch.prepare nix j = .ok prepared c ∧ worker.Rechecked h c u ∧
+      Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧
+      Submitted configured h (launch.selection.run nix h observer) z u v t := by
+  obtain ⟨a, b, c, u, v, probe, currentCall, staged, rechecked, claim, posted⟩ :=
+    staged_start created checked selected dynamic started
+  obtain ⟨expected, launch, receipt, prepared, j, _, resolved, copied, ready⟩ := staged
+  refine ⟨a, b, c, u, v, expected, launch, receipt, prepared, j,
+    probe, currentCall, resolved, copied, ready, rechecked, claim, posted, ?_⟩
+  have choice := select_dynamic (profiles := profiles) (encoded := h.dispatch.descriptor)
+    (work := fun value => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret value)
+    selected dynamic (launch := launch) resolved
+  unfold checkLaunches at checked
+  split at checked
+  · rename_i empty
+    simp [scopeFor, empty] at dynamic
+  cases checked
+  unfold NamedAuthority.openNix NamedAuthority.openWorker openDirectWorker at created
+  obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp created
+  obtain ⟨_, _, _, done⟩ := EST.bind_ok.mp rest
+  cases done
+  simp only [Worker.withLaunchCheck, choice]
+  rfl
 
 end Hydra.Protocol.NamedAuthority

@@ -45,6 +45,7 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
+import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
 import HydraWorkerLaws.SupervisedExecution
@@ -769,7 +770,19 @@ Supervised quiescence passes the close reference to join and checks both replies
 Open admission lets a second route start after the first drains. Reusing occurrence and join references can yield identical receipts for different bindings even when exchanging their original evidence fails.
 :::
 
-:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement, operator-executor-registration") (tags := "open-obligation")
+:::theorem "named-staged-task" (parent := "worker-control-implementation") (uses := "named-staged-start, named-direct-authority, remote-execution-boundary") (lean := "Hydra.Agent.LaunchScope.Preparation.selectWork, Hydra.Protocol.NamedAuthority.select_dynamic, Hydra.Protocol.NamedAuthority.Submitted, Hydra.Protocol.NamedAuthority.Submitted.handoff, Hydra.Protocol.NamedAuthority.Returned, Hydra.Protocol.NamedAuthority.Submitted.returned_iff, Hydra.Protocol.NamedAuthority.staged_task, Hydra.Protocol.NamedAuthority.Submitted.realized, Hydra.Protocol.NamedAuthority.Submitted.failed")
+Consider the remote named worker with an instance-bound claim, a dynamic launch scope and direct cache staging. Use the worker service’s selector and preflight check on the same named descriptor. A fresh Start stages and prepares a launch, obtains the exact instance claim reply, then posts the Nix action for that launch and dispatch. This holds even if the controller misses the Start reply.
+
+Given a return from that action, the configured realization call returned the same bundle or IO error. Activity capture can add IO around the call. A claim alone leaves submission uncertain. Submission leaves task execution, physical store identity and quiescence open.
+:::
+
+:::proof "named-staged-task"
+Follow the two pending reads around staging. The dynamic lookup during action selection uses the same descriptor and provisioned scope as preparation. Invert worker construction to identify the posted action. Trace its return through both branches of activity capture.
+
+The SQLite fixture in `NamedAuthority.lean` uses a controlled action. Losing the claim reply after commit leaves the cache pending with no task. In a separate grant, a crossed operation fails before consumption. Hide the outer Start reply after successful handoff and pause the action across instance replacement. Only the original worker sees an existing task. The hold survives until the action returns and that worker confirms and settles under its direct trust policy.
+:::
+
+:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement, operator-executor-registration, named-staged-task") (tags := "open-obligation")
 *Open obligation.* Bind grant to run before Start. Arbitrate across aliases. Register routes before granting authority. Charge independent overlapping runs separately. Authenticate scoped samples covering delegated work and delayed starts. Preserve fences through replacement. Claims leave activity uncertain. Hold through drain and durable confirmation. Recover by full binding after lost replies or cleanup.
 :::
 
