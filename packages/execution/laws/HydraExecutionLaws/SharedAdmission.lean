@@ -186,4 +186,104 @@ public theorem two_generations [DecidableEq P] {s : Scope R} {c : Candidate}
   · rw [check, ite_eq_left empty]
     rfl
 
+section Interruption
+
+/-- The key and dispatch of the closed group's initial assignment. A
+matching handle alone does not establish a grant or permission to stop. -/
+@[expose] public def binding : Key × GrantRecovery.Dispatch I W D :=
+  (ledger.execution.key, ⟨ledger.execution.operation, ledger.execution.request.claimant,
+    0, ledger.execution.request.descriptor⟩)
+
+variable [DecidableEq I] [DecidableEq W] [DecidableEq D]
+
+/-- Recheck the exact binding, current reasons and separate permission to
+interrupt at the effect. The authority supplies the phase and protects
+this comparison against concurrent changes. No charge is released. -/
+@[expose] public def interrupt (observed : Key × GrantRecovery.Dispatch I W D)
+    (allowed : Bool) (phase : Phase) : Phase :=
+  if observed = ledger.binding ∧ allowed ∧ ledger.reasons receipts = []
+    then phase.advance (.revoke : Event Unit)
+    else phase
+
+/-- Another grant cannot borrow this group's permission to interrupt. -/
+public theorem interrupt_mismatch {observed : Key × GrantRecovery.Dispatch I W D}
+    (different : observed ≠ ledger.binding) (allowed : Bool) (phase : Phase) :
+    ledger.interrupt receipts observed allowed phase = phase := by
+  simp [interrupt, different]
+
+/-- On the original pending permission this extends the admission check. -/
+public theorem interrupt_pending (allowed : Bool) :
+    ledger.interrupt receipts ledger.binding allowed .pending =
+      (ledger.check receipts allowed).2 := by
+  cases allowed <;> by_cases empty : ledger.reasons receipts = [] <;>
+    simp [interrupt, check, empty]
+
+/-- Across all phases, a permitted interruption test agrees with the
+independently authorized active set exactly when both tests agree on
+emptiness at the effect. This comparison does not cover later changes. -/
+public theorem interrupt_iff {Work : Type} (policy : Policy O Work)
+    (journal : Delivery.Journal (Key × O)) (now : Nat) (active : Set Key) (work : Work)
+    (allowed : Bool) :
+    (∀ phase, ledger.interrupt receipts ledger.binding allowed phase =
+      reconcile (allowed = true) (owing policy journal now) active work phase) ↔
+    (allowed = true → (ledger.reasons receipts = [] ↔
+      liveReasons policy journal now active work = ∅)) := by
+  have absent : work ∉ (owing policy journal now).image active ↔
+      liveReasons policy journal now active work = ∅ := by
+    rw [Set.eq_empty_iff_forall_notMem]
+    constructor
+    · rintro h ⟨k, o⟩ ⟨live, due⟩
+      exact h ⟨k, live, o, due⟩
+    · rintro h ⟨k, live, o, due⟩
+      exact h (k, o) ⟨live, due⟩
+  simp only [interrupt, reconcile, absent, true_and]
+  cases allowed
+  · simp
+  · simp only [true_and, forall_const]
+    constructor
+    · intro same
+      specialize same .pending
+      split at same <;> split at same <;> simp_all [Phase.advance]
+    · intro eq phase
+      simp only [eq]
+
+/-- Both rosters register the same prepared call and the same subscriber
+keys and occurrences. Replay the same withdrawals by the first owner and
+the same delayed receipt. Changing only the second owner's identity changes
+the required interruption, invisible even with the complete dispatch. -/
+public theorem owner_matters :
+    let call : Call UInt64 UInt64 String := ⟨⟨17, 0⟩, 13, ⟨2, none, "build"⟩⟩
+    let a : Subscriber Bool Unit := ⟨⟨5, 1⟩, false, ()⟩
+    let b (owner : Bool) : Subscriber Bool Unit := ⟨⟨5, 2⟩, owner, ()⟩
+    let initial (owner : Bool) :=
+      (register call [(a, call), (b owner, call)]).get (by decide +revert)
+    let effect (owner : Bool) := ((initial owner).withdraw a.key a.owner).withdraw (b owner).key a.owner
+    let ack := [(a.key, a.occurrence)]
+    let next (owner : Bool) := (effect owner).interrupt ack (effect owner).binding true
+    (effect true).binding = (effect false).binding ∧
+      (effect true).reasons ack = [((b true).key, ())] ∧
+      next true .pending = .pending ∧ next true .active = .active ∧
+      next false .pending = .quiescent ∧ next false .active = .stopping ∧
+      (next false .active).holds ∧ (next false .pending).holds ∧
+      ¬ Function.FactorsThrough next (fun owner => (effect owner).binding) := by
+  intro call a b initial effect ack next
+  have still : (effect true).reasons ack = [((b true).key, ())] := rfl
+  have gone : (effect false).reasons ack = [] := rfl
+  have kept (phase : Phase) : next true phase = phase := by
+    simp [next, interrupt, still]
+  have stopped (phase : Phase) :
+      next false phase = phase.advance (.revoke : Event Unit) := by
+    simp [next, interrupt, gone]
+  refine ⟨rfl, still, kept _, kept _, stopped _, stopped _, ?_, ?_, ?_⟩
+  · rw [stopped]
+    exact fun h => nomatch h
+  · rw [stopped]
+    exact fun h => nomatch h
+  · intro factors
+    have eq := congrFun (factors (a := true) (b := false) rfl) .pending
+    rw [kept, stopped] at eq
+    nomatch eq
+
+end Interruption
+
 end Hydra.SharedAdmission.Ledger

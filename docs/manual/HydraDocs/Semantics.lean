@@ -918,7 +918,13 @@ For two such generations, withdraw the first and acknowledge its occurrence. Eve
 
 This comparison uses one authority view. A deployment must preserve a single registration across retries and recheck demand atomically with admission and pending revocation. The {bpref "headless-named-realization-consumer"}[named consumer] currently handles separate grants for independent keys. It has no shared subscriber ledger.
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-admission, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
+:::theorem "closed-shared-interruption" (parent := "standing-policies") (uses := "closed-shared-admission, shared-work-recovery") (lean := "Hydra.SharedAdmission.Ledger.binding, Hydra.SharedAdmission.Ledger.interrupt, Hydra.SharedAdmission.Ledger.interrupt_mismatch, Hydra.SharedAdmission.Ledger.interrupt_pending, Hydra.SharedAdmission.Ledger.interrupt_iff, Hydra.SharedAdmission.Ledger.owner_matters")
+Compare the execution key and its exact initial dispatch at the interruption effect. A mismatch leaves the phase alone. For the matching pending permission the result agrees with the closed group’s admission check. When interruption is permitted, agreement with the independently authorized demand across all phases is equivalent to agreement on whether any live reason remains at this cut.
+
+Two groups can have the same prepared call, subscriber keys and occurrences. The first owner asks to withdraw both generations and a delayed receipt pays the first. With separate owners the second generation survives. With a common owner both withdrawals succeed. Even the full dispatch and phase cannot distinguish those cases. In the latter case permitted revocation disables a pending start or puts active work into stopping. Both retain the charge.
+:::
+
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "closed-shared-interruption, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 
