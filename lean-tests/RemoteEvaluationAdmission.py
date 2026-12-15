@@ -414,7 +414,7 @@ def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
                  "targetStore": "daemon", "demand": [{"name": "builder", "units": 1}]}
     settings = {
         "sqlite": sqlite, "ledger": str(ledger), "pool": "streamed evaluation", "registrations": str(registrations),
-        "evaluationScopes": ["stream"], "resourceLimits": [
+        "evaluationScopes": ["stream"], "registrationPageSize": 1, "resourceLimits": [
             {"name": "producer", "maximum": 1}, {"name": "builder", "maximum": 1}],
         "evaluators": [{"authority": "fixture-evaluator-journal", "claimant": "23",
                         "host": "127.0.0.1", "port": port, "trustDirectSuccess": True}],
@@ -522,7 +522,17 @@ sys.stdout.buffer.write(answer.stdout)
     assert sql(registrations, "SELECT invocation FROM hydra_realization_intents;") == "1"
     once("reconcile")
     assert sql(ledger, held) == "1"
-    assert sql(ledger, "SELECT slot_held FROM hydra_resource_reserved_grants WHERE operation = '42';") == "1"
+    # Registration stores unsigned request IDs biased into SQLite's signed range.
+    # Compare the complete issued proposal before and after replay of the report.
+    grant = """SELECT json_array(request_id, generation, operation, claimant, expected, assignment,
+                     slot_held, json(CAST(descriptor AS TEXT)))
+               FROM hydra_resource_reserved_grants WHERE operation = '42';"""
+    issued = sql(ledger, grant)
+    assert json.loads(issued) == [
+        str((1 << 63) + int(first_key)), "0", offer["operation"], offer["claimant"], None, "0", 1,
+        {"work": offer["descriptor"], "demand": offer["demand"]},
+    ]
+    assert sql(ledger, frontier) == "1", "realization waited for the interrupted checkpoint"
     assert sql(ledger, checkpoints) == "", "the producer sealed before its realization grant"
 
     unblock(gate)
@@ -542,6 +552,7 @@ sys.stdout.buffer.write(answer.stdout)
     assert receipts.read_text().splitlines() == [reply, reply]
     once("execute-evaluations")
     assert receipts.read_text().splitlines() == [reply, reply, reply]
+    assert sql(ledger, grant) == issued, "report replay changed the issued realization"
     assert sql(registrations, keys) == first_key
     assert sql(ledger, frontier) == "3" and sql(ledger, marker) == '484|"completed"'
     assert sql(registrations, rows) == first and sql(ledger, checkpoints) == ""

@@ -282,6 +282,19 @@ private def withdraws (index : Std.HashMap Address QueuedCall) (call : QueuedCal
     throw (IO.userError s!"withdrawal for operation {call.operation} of request {call.key.request}/{call.key.generation} differs from the exact proposal")
   return true
 
+private def authorizeSubmission (sqlite registrations : System.FilePath) (ledgerIdentity : Option String)
+    (withdrawals : Std.HashMap Address QueuedCall) (enrolled : QueuedCall → IO Bool)
+    (eligibility : Option RealizationEligibility.Policy) :
+    AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
+  if ← withdraws withdrawals call then return none
+  unless ← enrolled call do return none
+  if let some policy := eligibility then
+    unless ← policy.allows firstRealization call do return none
+  -- A named ledger can pin an empty source after this scheduler opens.
+  -- Once the enrollment exists, no new pin can be installed.
+  SQLiteIdentity.checkLedger sqlite registrations ledgerIdentity
+  some <$> submit
+
 private abbrev Observation := AdmissionLoop.Observation UInt64 UInt64 String
 
 private def unavailable : Observation → Option IO.Error
@@ -526,15 +539,8 @@ public def run (config : Config) (once : Bool)
   let enrolled := fun call =>
     if paged.isSome then boundByKey sqlite config.registrations config.evaluationScopes mode call
     else return bound (← inventory) call
-  let authorize : AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
-    if ← withdraws (withdrawals.getD {}) call then return none
-    unless ← enrolled call do return none
-    if let some policy := config.realizationEligibility then
-      unless ← policy.allows firstRealization call do return none
-    -- A named ledger can pin an empty source after this scheduler opens.
-    -- Once the enrollment exists, no new pin can be installed.
-    SQLiteIdentity.checkLedger sqlite config.registrations ledgerIdentity
-    some <$> submit
+  let authorize := authorizeSubmission sqlite config.registrations ledgerIdentity
+    (withdrawals.getD {}) enrolled config.realizationEligibility
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop
     observed.set none

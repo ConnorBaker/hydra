@@ -121,6 +121,8 @@ import HydraWorkerRpcLaws.Grpc.Revoke
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
+import HydraQueueLaws.DurableQueue.ReportGrant
+import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraWeb.Jobsets.NamedResult
 import VersoBlueprint
 import VersoManual
@@ -229,7 +231,17 @@ If the batch check and authorization both succeed for the same realization call 
 
 The SQLite fixture offers `out` and `dev` for a citation selecting `dev`. Only `dev` earns a grant. An unanswered preparation for `out` stays pending on a paged retry. Direct registrations without this citation retain their own selection identities.
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check") (tags := "open-obligation")
+:::theorem "registered-report-grant" (parent := "queue-admission-implementation") (uses := "named-report-append-retry, named-realization-citation-check") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Registered.receipts, Hydra.Controller.DurableQueue.ReportGrant.Submitted, Hydra.Controller.DurableQueue.ReportGrant.Continued, Hydra.Controller.DurableQueue.ReportGrant.Submitted.receipt")
+The completed registration loop supplies one ordered parent receipt per due selection using the actual prior answers. It needs no checkpoint acknowledgment. Take a parent intent and its key from those receipts. Consider a submission for that realization key that reports a granted assignment in the paged named queue without withdrawals. Assume the registry reflects its replies, the lookup after the route check reads a valid continuation of that history, and the retained evidence decodes with its report citation.
+
+The scheduler reread the exact intent, including its ordinal and evidence, by key. A registered alternative supplied the proposed operation, claimant and charged descriptor, with the cited job, output and derivation. The route check passed, as did any configured eligibility check and the ledger check. Preparation returned pending, the reservation succeeded and the authority returned that assignment for the same proposal. A grant can replay a previous comparison.
+
+In the native scheduler fixture a one-entry registration page leads to a realization grant while the report checkpoint still awaits retry. Replaying a longer report page preserves the key, assignment, launch descriptor and resource demand.
+:::
+
+Pair the observations with the actual registration and admission calls. Registry continuity, the original producer and the report’s provenance require independent evidence. The proposal alone identifies neither a physical worker nor an execution.
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check, registered-report-grant") (tags := "open-obligation")
 *Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Establish endpoint identity, stable capabilities through commit and fresh authorization across replans. A successful check alone cannot guarantee reachability or build features.
 :::
 

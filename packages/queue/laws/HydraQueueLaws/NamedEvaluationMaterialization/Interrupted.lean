@@ -253,17 +253,6 @@ public def Registered (registry : Writer) (limits : Array Limit) (rules : Array 
       (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
         .ok (.ok (after, pairs)) t
 
-private theorem Registered.confirmed
-    (done : Registered registry limits rules grant work prior rows s t) :
-    Confirmed registry grant work.attempt s
-      (due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList) t := by
-  obtain ⟨after, pairs, loop⟩ := done
-  obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
-  have classified : Classified limits rules grant work prior rows (pairs.toList.map Prod.fst) :=
-    ⟨after, fold⟩
-  rw [← classified.exact]
-  exact positive rounds
-
 /-- Project the positively confirmed calls to the parent request and the
 actual key returned at each occurrence. -/
 private theorem Confirmed.parentRounds {items : List Pending}
@@ -277,6 +266,24 @@ private theorem Confirmed.parentRounds {items : List Pending}
   | @push earlier u v item bytes key _ _ built receipt ih =>
     obtain ⟨pairs, calls, count, same⟩ := ih
     exact ⟨_, .push calls receipt rfl, by simp [count], by simp [same, built, Except.toOption]⟩
+
+/-- Registration receipts are available before any checkpoint response.
+Each selected occurrence contributes one parent intent and key. This uses
+the prior answers actually supplied to the loop. -/
+public theorem Registered.receipts
+    (done : Registered registry limits rules grant work prior rows s t) :
+    let items := due limits rules grant work (prior.toList.map (·.report.1.name)) rows.toList
+    ∃ pairs, Runtime.Rounds registry (fun _ _ => pure ()) s pairs t ∧
+      pairs.length = items.length ∧
+      pairs.map Prod.fst = items.filterMap (fun i =>
+        i.evidence.toOption.map (rekey grant i)) := by
+  obtain ⟨after, pairs, loop⟩ := done
+  obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
+  have classified : Classified limits rules grant work prior rows (pairs.toList.map Prod.fst) :=
+    ⟨after, fold⟩
+  dsimp only
+  rw [← classified.exact]
+  exact (positive rounds).parentRounds
 
 /-- After a failed checkpoint append, a retry from the same frontier can
 extend the page. Its returned parent intents and keys start with all the
@@ -316,7 +323,7 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
       journal.prior grant retry.reports x = .ok seen v ∧
       Runtime.Rounds other (fun _ _ => pure ()) v (pairs ++ more) w ∧
       journal.append grant pos retry.reports retry.terminal w = .ok () y := by
-  obtain ⟨pairs, oldCalls, count, exactOld⟩ := done.confirmed.parentRounds
+  obtain ⟨pairs, oldCalls, count, exactOld⟩ := done.receipts
   rw [due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)] at count exactOld
   obtain ⟨seen, v, w, newRead, confirmed, write⟩ := appended.replayed reopened again
   obtain ⟨all, newCalls, _, exactNew⟩ := confirmed.parentRounds
