@@ -87,6 +87,21 @@ class Ledger:
     def publication(self):
         return self.row("hydra_native_publications", "hydra_reserved_evidenced.publications", True)
 
+    def inject_reference(self, reference):
+        """Fault injection in the one-row fixture only. Keep the two receipt copies equal."""
+        if self.sqlite:
+            with closing(sqlite3.connect(self.database)) as db, db:
+                db.execute("UPDATE hydra_reserved_evidenced_requests SET success_reference=?", (reference,))
+                db.execute("UPDATE hydra_native_publications SET native_result=?", (reference,))
+        else:
+            literal = f"decode('{reference.hex()}', 'hex')"
+            checked(sql_command(self.psql, "paired", f"""
+                BEGIN;
+                UPDATE hydra_reserved_evidenced.recoverable_requests SET success_reference={literal};
+                UPDATE hydra_reserved_evidenced.publications SET native_result={literal};
+                COMMIT;
+            """), env={"PGSERVICEFILE": self.service})
+
     def execution(self, grant, settled):
         launch = self.row("hydra_evidenced_worker_launches", "hydra_reserved_evidenced.launches")
         physical = self.row("hydra_evidenced_worker_executions", "") if self.sqlite else launch
@@ -161,14 +176,15 @@ def check_launch(ledger, authority, grant, settled):
     return record
 
 
-def verify_page(html, history, epoch, invocation, drv, output, retained):
+def verify_page(html, history, epoch, invocation, drv, output, retained, *, attributed=True):
     assert history["project"] == "demo" and history["name"] == "native"
     assert type(history["run"]["id"]) is int
     assert history["epoch"] == epoch and history["run"]["id"] == invocation
     build, = history["run"]["builds"]
     selection = build["selection"]
     assert selection == dict(name=["job"], output="out") and build["derivationPath"] == drv
-    assert build["worker"] == "managed" and build["status"] == "succeeded"
+    assert build["status"] == "succeeded"
+    assert build.get("worker") == ("managed" if attributed else None)
     publication = build["publication"]
     assert publication["destination"] == "verified-receiver" and publication["retained"] is retained
     assert build.get("outputPath") == (output if retained else None)
@@ -178,7 +194,8 @@ def verify_page(html, history, epoch, invocation, drv, output, retained):
     key = json.dumps([selection["name"], selection["output"]], separators=(",", ":")).encode()
     token = urlsafe_b64encode(key).decode().rstrip("=")
     row, = (r for r in re.findall(r"<tr>(.*?)</tr>", html, re.S) if 'class="gateway-path"' in r)
-    assert '<td data-field="Realization worker">managed</td>' in row
+    label = "managed" if attributed else "—"
+    assert f'<td data-field="Realization worker">{label}</td>' in row
     assert "succeeded (recorded)" in row
     cell, = re.findall(r'<td class="gateway-path">(.*?)</td>', row, re.S)
     assert f'href="{jobset}/build/{epoch}/{invocation}/{token}"' in row
@@ -367,13 +384,13 @@ def run(settings, backend, cleanup):
     for path in original:
         assert Path(path).read_bytes() == (work / "receiver" / path.lstrip("/")).read_bytes()
 
-    def detail(page, retained):
+    def detail(page, retained, *, attributed=True):
         trace.write_text("")
         html = page(f"/run/{epoch}/{invocation}")
         record, = map(json.loads, trace.read_bytes().splitlines())
         method, url, body, status, raw = record
         assert (method, url, body, status) == ("GET", f"{api}/runs/{epoch}/{invocation}", "", 200)
-        return verify_page(html, json.loads(raw), epoch, invocation, drv, output, retained)
+        return verify_page(html, json.loads(raw), epoch, invocation, drv, output, retained, attributed=attributed)
 
     with web_pages(settings["server"], work, 20100, 20090, server_env=observer) as page:
         replay, repeated = submit(page, token, True)
@@ -388,7 +405,28 @@ def run(settings, backend, cleanup):
         wait_for(lambda: not ledger.grant(True)[1], "evaluator seal and retirement")
         wait_for(lambda: request(20090)["jobset"]["latest"]["status"] == "succeeded", "sealed run")
         stop(recovered)
-        (roots / (root + ".root-0")).unlink()
+        # Cross only the embedded grant identity. The SQL keys, accepted output,
+        # entire NAR, receiving reference and live root remain unchanged.
+        link = roots / (root + ".root-0")
+        target = link.readlink()
+        original_bytes = completion["success_reference"]
+        for old, new, change in [
+            (b'"generation":"0"', b'"generation":"1"', {"generation": "1"}),
+            (b'"assignment":0', b'"assignment":1', {"assignment": 1}),
+        ]:
+            crossed = original_bytes.replace(old, new, 1)
+            assert json.loads(crossed) == receipt | {"binding": grant | change}
+            try:
+                ledger.inject_reference(crossed)
+                assert ledger.completion() == completion | {"success_reference": crossed}
+                assert ledger.publication() == publication | {"native_result": crossed}
+                detail(page, False, attributed=False)
+                assert link.readlink() == target and link.exists()
+            finally:
+                ledger.inject_reference(original_bytes)
+            assert ledger.completion() == completion and ledger.publication() == publication
+            assert detail(page, True) == visible
+        link.unlink()
         hidden = detail(page, False)
     assert ledger.run() == run and ledger.registration() == intent and ledger.proposal() == proposed
     assert ledger.grant() == (grant, False) and ledger.grant(True) == (evaluator_grant, False)
