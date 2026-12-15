@@ -257,6 +257,60 @@ public def Journal.names (journal : Journal) (domain identity : String) : Prop :
   let lineage := ((box Adapter).get journal).lineage
   lineage.domain = domain ∧ lineage.identity = identity
 
+private theorem read_lineage
+    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {status : Observation} {u v : Token} {prior : Option ByteArray}
+    (read : readCompleted store call s = .ok (status, some result) u)
+    (found : journal.read result v = .ok prior t) :
+    ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
+  unfold Journal.read at found
+  rw [(completed read).1] at found
+  cases h : store.lineage <;> rw [h] at found
+  · cases found
+  · dsimp only at found
+    split at found
+    · rename_i ok
+      rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ok
+      exact ⟨_, rfl, ok.1.symm, ok.2.symm⟩
+    · cases found
+
+/-- Even an ordinary absence from the receiving check requires the same
+pinned ledger. Reusing a terminal receipt with a journal of a different
+identity must fail before that journal's adapter can supply a reference. -/
+public theorem read_observe_lineage
+    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {status : Observation} {u : Token} {answer : Option (Current destination result)}
+    (read : readCompleted store call s = .ok (status, some result) u)
+    (checked : observe journal destination result u = .ok answer t) :
+    ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity := by
+  unfold observe at checked
+  obtain ⟨_, _, _, checked⟩ := Hydra.EST.bind_ok.mp checked
+  obtain ⟨_, _, _, checked⟩ := Hydra.EST.bind_ok.mp checked
+  obtain ⟨_, _, found, _⟩ := Hydra.EST.bind_ok.mp checked
+  exact read_lineage read found
+
+/-- Keep the same completed result and change the journal's ledger
+identity in the same domain. Even the identical receipt cannot be read
+as a positive or negative retention answer in that journal. -/
+public theorem changed_identity
+    {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray}
+    {call : Hydra.GrantProposal.Call UInt64 UInt64 String}
+    {status : Observation} {u : Token} {lineage : LedgerLineage} {other : String}
+    (read : readCompleted store call s = .ok (status, some result) u)
+    (pinned : store.lineage = some lineage)
+    (named : journal.names lineage.domain other)
+    (changed : lineage.identity ≠ other) :
+    ∃ error v, observe journal destination result u = .error error v := by
+  cases seen : observe journal destination result u with
+  | error => exact ⟨_, _, rfl⟩
+  | ok =>
+    obtain ⟨original, same, bound⟩ := read_observe_lineage read seen
+    rw [pinned] at same
+    cases same
+    exact (changed (bound.2.symm.trans named.2)).elim
+
 /-- Either publication path after the terminal read requires a pinned
 ledger whose domain and identity match the publication journal. -/
 public theorem read_publish_lineage
@@ -270,15 +324,6 @@ public theorem read_publish_lineage
   have found : ∃ prior v, journal.read result u = .ok prior v := by
     rcases branch with ⟨r, _⟩ | ⟨r, _⟩ <;> exact ⟨_, _, r⟩
   obtain ⟨prior, v, found⟩ := found
-  unfold Journal.read at found
-  rw [(completed read).1] at found
-  cases h : store.lineage <;> rw [h] at found
-  · cases found
-  · dsimp only at found
-    split at found
-    · rename_i ok
-      rw [Bool.and_eq_true, beq_iff_eq, beq_iff_eq] at ok
-      exact ⟨_, rfl, ok.1.symm, ok.2.symm⟩
-    · cases found
+  exact read_lineage read found
 
 end Hydra.Controller.NativePublication

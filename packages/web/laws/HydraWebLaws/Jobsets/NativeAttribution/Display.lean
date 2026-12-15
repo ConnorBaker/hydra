@@ -336,4 +336,140 @@ theorem fixed_path {store : ReservedStore}
     exact ⟨rfl, rfl, profile, mem, evidence, assignment, descriptor, u, z, decoded, auth, receipt,
       encoded, rfl, rfl, drv, named, out, agrees⟩
 
+/-- Historical reads are independent of the worker client. This comparison
+keeps the opened stores, publication observer, policy and tools fixed. -/
+theorem observer_independent_of_client {other : Pool}
+    (store : Pool.store pool = Pool.store other)
+    (policy : Pool.config pool = Pool.config other)
+    (tools : Pool.tools pool = Pool.tools other)
+    (destination : Pool.publication pool = Pool.publication other) :
+    pool.observer = other.observer := by
+  cases pool
+  cases other
+  cases store
+  cases policy
+  cases tools
+  cases destination
+  rfl
+
+private theorem recheck {store pub result u}
+    (evidenced : Pool.store pool = .inr store)
+    (installed : Pool.publication pool = some pub)
+    (done : Pool.completed pool store key job output s = .ok (.terminal .succeeded, some result) u) :
+    let checked := (NativePublication.observe (Publication.journal pub)
+      (Publication.destination pub) result).toBaseIO u
+    let path := checked.val.toOption.bind fun live =>
+      live.map fun _ => result.receipt.result.path
+    let message := match checked.val with
+      | .ok (some _) => none
+      | .ok none => some "Current retention is unconfirmed"
+      | .error _ => some "Current retention verification failed"
+    pool.observePublication key job output s = .ok (.terminal .succeeded,
+      some ⟨result.receipt.result.path, some (Pool.config pool).name⟩,
+      some (⟨(Publication.destination pub).name, path.isSome, message⟩, path)) checked.state := by
+  unfold Pool.observePublication
+  simp only [evidenced, installed]
+  erw [Hydra.EST.bind_of_ok _ done]
+  dsimp only
+  let action := NativePublication.observe (Publication.journal pub) (Publication.destination pub) result
+  let root := fun observed : Option (Current (Publication.destination pub) result) =>
+    observed.bind fun checked => checked.retained.observation.roots[0]?.map (·.path)
+  let current : IO (Option String) := do return root (← action)
+  have run : (liftM current.toBaseIO : IO _) u = .ok (current.toBaseIO u).val (current.toBaseIO u).state := rfl
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, run, ?_⟩
+  have eq : current u = match action u with
+      | .ok answer v => .ok (root answer) v
+      | .error err v => .error err v := by
+    unfold current
+    erw [Hydra.EST.bind_apply]
+    cases action u <;> rfl
+  unfold EIO.toBaseIO
+  simp only [eq, action]
+  cases NativePublication.observe (Publication.journal pub) (Publication.destination pub) result u with
+  | error => rfl
+  | ok answer =>
+    cases answer with
+    | none => rfl
+    | some live =>
+      have found : root (some live) = some result.receipt.result.path := by
+        simp only [root, Option.bind_some, live.exactRoot]
+        rfl
+      dsimp only
+      rw [found]
+      rfl
+
+/-- After a checked terminal receipt, the direct gateway preserves historical
+success and the worker name even if the receiving check fails. Only a live
+capture exposes the path. Neither the local cache nor the worker receipt
+supplies a fallback path. -/
+theorem receiving_display {store pub result evidence u v}
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
+    (evidenced : Pool.store pool = .inr store)
+    (installed : Pool.publication pool = some pub)
+    (decoded : WorkEvidence.decode intent s = .ok evidence u)
+    (done : Pool.completed pool store key ⟨evidence.derivationPath, evidence.outputs⟩
+      intent.origin.selection u = .ok (.terminal .succeeded, some result) v)
+    (observed : Option Hydra.Web.Jobsets.RunObservation) :
+    let journal := Publication.journal pub
+    let destination := Publication.destination pub
+    let checked := (NativePublication.observe journal destination result).toBaseIO v
+    ∃ build, Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build checked.state ∧
+      build.status = .succeeded ∧ build.worker = some (Pool.config pool).name ∧
+      match checked.val with
+      | .ok (some live) =>
+        build.outputPath = some result.receipt.result.path ∧
+        build.publication = some ⟨destination.name, true, none⟩ ∧
+        live.captured journal v checked.state ∧
+        live.retained.observation.roots = #[result.receipt.result.artifact] ∧
+        ∃ lineage, store.lineage = some lineage ∧ journal.names lineage.domain lineage.identity
+      | .ok none => build.outputPath = none ∧
+        build.publication = some ⟨destination.name, false, some "Current retention is unconfirmed"⟩
+      | .error _ => build.outputPath = none ∧
+        build.publication = some ⟨destination.name, false, some "Current retention verification failed"⟩ := by
+  intro journal destination checked
+  have check := recheck evidenced installed done
+  dsimp only [Hydra.Web.Jobsets.RemoteService.readUnreserved]
+  erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [worker]
+  erw [Hydra.EST.bind_of_ok _ check]
+  refine ⟨_, rfl, rfl, rfl, ?_⟩
+  dsimp only [checked, EIO.toBaseIO, journal, destination]
+  cases h : NativePublication.observe (Publication.journal pub) (Publication.destination pub) result v with
+  | error => exact ⟨rfl, rfl⟩
+  | ok answer =>
+    cases answer with
+    | none => exact ⟨rfl, rfl⟩
+    | some live =>
+      obtain ⟨_, _, _, _, terminal⟩ := completed done
+      exact ⟨rfl, rfl, observe_exact h, live.exactRoot, read_observe_lineage terminal h⟩
+
+/-- The same successful terminal receipt, checked against a journal for
+a different ledger in this domain, yields a verification failure. Even
+a matching cached path cannot make the gateway advertise the artifact. -/
+theorem changed_identity_hides_path {store pub result evidence u v lineage other}
+    (worker : Hydra.Web.Jobsets.Stores.worker (Hydra.Web.Jobsets.RemoteService.stores service) = some pool.observer)
+    (evidenced : Pool.store pool = .inr store)
+    (installed : Pool.publication pool = some pub)
+    (decoded : WorkEvidence.decode intent s = .ok evidence u)
+    (done : Pool.completed pool store key ⟨evidence.derivationPath, evidence.outputs⟩
+      intent.origin.selection u = .ok (.terminal .succeeded, some result) v)
+    (pinned : store.lineage = some lineage)
+    (named : (Publication.journal pub).names lineage.domain other)
+    (changed : lineage.identity ≠ other)
+    (observed : Option Hydra.Web.Jobsets.RunObservation) :
+    ∃ build error w,
+      NativePublication.observe (Publication.journal pub) (Publication.destination pub) result v =
+        .error error w ∧
+      Hydra.Web.Jobsets.RemoteService.readUnreserved service observed intent key s = .ok build w ∧
+      build.status = .succeeded ∧ build.worker = some (Pool.config pool).name ∧
+      build.outputPath = none ∧ build.publication = some ⟨(Publication.destination pub).name,
+        false, some "Current retention verification failed"⟩ := by
+  obtain ⟨_, _, _, _, terminal⟩ := completed done
+  obtain ⟨error, w, failed⟩ := changed_identity (destination := Publication.destination pub)
+    terminal pinned named changed
+  have display := receiving_display worker evidenced installed decoded done observed
+  simp only [EIO.toBaseIO, failed] at display
+  obtain ⟨build, read, status, label, absent, message⟩ := display
+  exact ⟨build, error, w, failed, read, status, label, absent, message⟩
+
 end Hydra.Web.Jobsets.NativeAttribution
