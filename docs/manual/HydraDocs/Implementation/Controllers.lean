@@ -865,7 +865,7 @@ Use one direct gateway with a single unreserved evaluator and reserved realizati
 
 The submission and the singleton GET page identify the same receipt. The evaluator endpoint accepted Start for its attempt, profile, journal source and operation. The GET uses that receipt’s epoch and selections, with requests in the order of the filtered registration inventory. A visible output path then requires one joint receiving capture for the entire display.
 
-An already bound evaluator can finish without Start. The deployment must justify the installed callbacks and routes, scheduling and ordering across these observations, and the registration and completion histories. The proof does not infer fresh launch, physical delivery or continued protection from response bytes.
+An already bound evaluator can finish without Start. The deployment must justify the installed callbacks and routes, scheduling and ordering across these observations, and the registration and completion histories. Fresh launch, physical delivery and continued protection require separate evidence.
 :::
 
 :::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Web.Jobsets.Publication.Origin.supports, Hydra.Web.Jobsets.Publication.compatiblePaths, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
