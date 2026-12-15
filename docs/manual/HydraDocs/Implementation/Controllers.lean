@@ -109,6 +109,7 @@ import HydraWebLaws.Jobsets.PublicationReads
 import HydraWebLaws.Jobsets.PublicationReads.Capture
 import HydraWebLaws.Jobsets.PublicationReads.Run
 import HydraWebLaws.Jobsets.PublicationReads.Selected
+import HydraWebLaws.Jobsets.PublicationReads.Http
 import HydraWebLaws.Jobsets.PublicationReads.Substitution
 import HydraWeb.Jobsets.SelectedPublication
 import HydraWebLaws.Jobsets.Refusal
@@ -840,6 +841,18 @@ Suppose the configured reserved destination opened successfully and its selected
 If that query gives the registrations and direct references at one receiving observation and its policy accepts the verified paths, every displayed root resolves to its exact artifact and all are usable together. A separately checked joint delivery of this same receipt from a coherent origin then gives transfer of those roots. The caller still has to authenticate the inventory, winning grants and their bindings, relate the read to the HTTP reply and justify continuing protection after the lock is released.
 
 The reserved HTTP fixture retires one of two grants for the same artifact. It registers a late indirect root for the retired grant and confirms that Nix lists both links. Both historical successes remain visible, but the release marker still prevents disclosure of either output path.
+:::
+
+:::theorem "reserved-history-requests" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication") (lean := "Hydra.Web.Jobsets.Publication.FromIntent, Hydra.Web.Jobsets.Publication.requestFor, Hydra.Web.Jobsets.Publication.selected_history")
+Take a successful historical read on a direct gateway with reserved publication installed and scheduling disabled. The first row of its requested page carries that invocation and epoch. Filtering the observed registrations by attempt supplies the ordered requests of the selected receiving read. Each preserves its key, report ordinal, segmented name, output and decoded evidence, with the dispatcher’s store as fallback origin. The builds from that read are exactly the historical builds.
+
+The deployment must justify the configuration and the original registrations. A matching attempt can occur in a different registry.
+:::
+
+:::theorem "reserved-history-http" (parent := "jobset-web-implementation") (uses := "reserved-history-requests, reserved-display-capture, jobset-history-http-body, scheduled-worker-result") (lean := "Hydra.Web.Jobsets.Publication.reserved_get")
+Pair the installed historical GET callback with that direct reader and the destination opened for its reserved pool. A 200 at the parsed route identifies the checked answer that produced the UTF-8 body. If any build in that answer exposes a path, one joint capture at the opened destination supplies every path in order. Every row carries a positive publication observation. A {bpref "scheduled-worker-result"}[named worker result] has no publication field set, even for the same path, so it cannot be one of those rows.
+
+The page, intent inventory and receiving read are separate observations. Pair the page with the protected trigger history and establish the winning grants, receiver interpretation and delivery separately. Response bytes alone cannot identify an invocation history.
 :::
 
 :::definition "reserved-publication-origin" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, publication-grant-attribution, compatible-output-observations") (lean := "Hydra.Web.Jobsets.Publication.Origin.supports, Hydra.Web.Jobsets.Publication.compatiblePaths, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Web.Jobsets.Publication.Origin.supports_unique, Hydra.Web.Jobsets.Publication.compatiblePaths_agree")
