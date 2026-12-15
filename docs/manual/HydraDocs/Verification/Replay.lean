@@ -69,6 +69,14 @@ The bounded SQLite reader used for evaluator RPCs fills the requested page from 
 
 The web accounting path keeps 32 rows per request. In a 65-row loopback control, a conflicting report at ordinal 7 caused rejection before the malformed row at ordinal 40 was read. At width 256, the page decode reached both rows and accounting returned retryable pending. Wider pages preserved successful accounting on the healthy journal, while changing which failure the caller saw.
 
+## Auditing the retained release inventory
+
+A read-only audit of the two archived full Nixpkgs release runs counted 79,331 distinct jobs and 4,408 distinct nonfatal diagnostics per invocation. The auditor used the segmented names from the sealed producer journals and checked each configured `out` selection against exactly one producer row and its retained registration.
+
+The two name inventories have equal multiplicities. For example, `findutils` on `x86_64-linux` moved from ordinal 9,155 to 9,156 with the same derivation and outputs. Six other jobs changed derivation or outputs, and diagnostic text differed. Replay still needs the exact ordinal and payload.
+
+Stock Nix independently evaluated all seven configured selectors at both recorded source pins and input arguments. The derivations, systems and outputs matched the corresponding producer reports. This check covers those selected observations. Completeness of Iets discovery and standing coverage across future cuts remain open.
+
 # Distinguish an unavailable reader from a refused start
 
 :::table +header

@@ -860,7 +860,7 @@ If a constituent and its edge both disappear, the surviving list can pass agains
 :::proof "release-policy-correspondence"
 In the Nixpkgs release journal fixture, the driver pairs the effective inputs with the invocation, Iets executable and ordered arguments following the fixed `eval-jobs` subcommand. Before opening SQLite the verifier checks this command against the supplied binding. The reader checks the full binding on replay before projecting the original inputs for revision comparison.
 
-The driver still has to choose the right release expression, arguments, environment and independent list of jobs. The fixture transfers only the greeting package. It establishes no joint destination observation for the full selection.
+The driver still has to choose the right release expression, arguments, environment and independent list of jobs. The fixture transfers only the greeting package. The separate {ref "check-report-backlog"}[archived inventory and stock Nix comparison] checks producer coverage of the configured names at two pins. Joint destination availability for the full selection and complete discovery remain open.
 :::
 
 ## Reconciliation and shared work

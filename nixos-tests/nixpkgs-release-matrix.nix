@@ -70,8 +70,13 @@ let
         "--option", "allow-import-from-derivation", "false",
     ]
     selectors = {
-        "hello": ("hello", system),
         "coreutils": ("coreutils", system),
+        "diffutils": ("diffutils", system),
+        "findutils": ("findutils", system),
+        "gawk": ("gawk", system),
+        "gnugrep": ("gnugrep", system),
+        "gnused": ("gnused", system),
+        "hello": ("hello", system),
         "ivm": ("ivm", system),
         "tarball": ("tarball",),
     }
