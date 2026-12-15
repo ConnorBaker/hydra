@@ -311,7 +311,7 @@ fi
             dest.succeed(shlex.join(["umount", shared]))
         assert selected_closure(dest, output) == self.row.closure
 
-    def replay(self, original):
+    def replay(self, original, browser=None):
         prior = self.dest.succeed(f"cat {self.record}")
         if self.first:
             # Recover the original export only after the later issuance.
@@ -342,9 +342,9 @@ fi
         assert self.snapshot() == self.history
         check_handover(self.host, self.row)
         print(f"Recovered {self.row.output} from pending sender state with niks3 offline", flush=True)
-        self.reconcile(original, prior, {original.tag, observed["tag"], fresh["tag"]})
+        self.reconcile(original, prior, {original.tag, observed["tag"], fresh["tag"]}, browser)
 
-    def reconcile(self, original, prior, tags):
+    def reconcile(self, original, prior, tags, browser):
         host, ack = self.host, self.ack
         passes = f"{state}/passes"
         inventory = f"{state}/inventory.json"
@@ -409,6 +409,9 @@ fi
         host.wait_until_succeeds(f"test $(wc -l < {passes}) -ge {blocked}", timeout=timeout)
         assert summary(blocked) == {"confirmed": 0, "skipped": 1, "unresolved": 2}
         assert host.succeed(f"cat {ack}") == pending and host.succeed(f"cat {wrong}") == unchanged
+        if browser is not None:
+            check_delivered_run(self, browser, "pending")
+            assert host.succeed(f"cat {ack}") == pending
         # Restore writable storage only. The timer must launch a new
         # process, recover the order and obtain a fresh receiver report.
         host.succeed(f"rmdir {ack}.new")
@@ -425,7 +428,11 @@ fi
         assert closure == self.row.closure
         assert host.succeed(f"cat {wrong}") == unchanged
         assert self.dest.succeed(f"cat {self.record}") == prior
+        if browser is not None:
+            check_delivered_run(self, browser, "confirmed")
         self.dest.succeed("systemctl stop delivery sibling", timeout=timeout)
+        if browser is not None:
+            check_delivered_run(self, browser, "offline")
         # Allow any in-flight pass to finish and observe another whole
         # pass with both the receiver and the publishing cache offline.
         target = completed() + 2

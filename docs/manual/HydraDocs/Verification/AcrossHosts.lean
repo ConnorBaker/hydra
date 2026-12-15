@@ -443,6 +443,17 @@ Expand the inventory to include the original order and a copy with a wrong assig
 
 The timer reports the supplied inventory. Discovery of all orders and current availability after a saved confirmation require separate evidence.
 
+*Historical receiving observation.* The second controller uses the {bpref "named-publication-index-read"}[protected ACKs] from this timer scenario. The fixture deliberately restores a pending ACK to test recovery. Production deployments must preserve the first confirmation against rollback.
+
+Keep the second evaluator guest available with its evaluator and cache services stopped during issuance. Reopen the evaluator on its original journal. Keep the original managed worker through collection and check that its service invocation stays the same. Configure the gateway with both first-run ACKs and only the first selection’s trusted listener. Use the original epoch and invocation to check the historical JSON and HTML.
+
+* With only the sibling confirmed, both paths remain worker observations. The sibling’s listener serves a different order.
+* After the timer confirms the selected order, require {bpref "named-publication-read"}[current retention] only for its output. The other job has the same dotted spelling.
+* Stop both listeners. Both worker results must remain visible without a receiving claim. The latest run and the recorded grants, launches, reports and build log must remain unchanged.
+* Stop the worker. Both the latest and original runs must still succeed with their evaluator literals, without worker paths or publication.
+
+A managed worker restart exposed a distinct gap at `e3fb2334`. The original run still succeeded and its selected artifacts were retained, but both worker results were absent. The replacement starts with no local entries. Its sweep visits unsettled bindings, and observation requires a local entry before attempting result recovery. The {bpref "scheduled-publication-observation"}[scheduled receiving read] therefore had no worker result to enrich.
+
 ## Checking the delivery adapter in isolation
 
 * `lean-tests/NamedRetention.lean` uses SQLite and simulated execution records. {bpref "named-delivery-worker-read"}[Issuance] reads the original grant after settlement. It rejects wrong claimants, another generation’s reference for the same output, released bindings and replacement grants. Replacement can still justify worker retention. With a synthetic citation and two grants for one closure, recovery must reject a changed invocation and fail once the original hold ends.

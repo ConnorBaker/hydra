@@ -584,6 +584,77 @@ def run_revision(machine, producer, provider, client, revision, invocation, sett
     return result, (post, url, detail, final, stored), batch
 
 
+def check_delivered_run(transfer, runs, phase):
+    # The fixture restores a pending sender before exercising timer recovery.
+    # Both selected names have the same dotted spelling and different orders.
+    host = transfer.host
+    first, second = runs
+    _, url, _, original, _ = first
+    latest = second[3]
+    selected = transfer.row.selection
+    assert result_route and selected and selected["invocation"] == str(original["id"]) == "1"
+    assert latest["id"] == 2
+    if phase == "pending":
+        config = f"{state}/gateway.json"
+        gateway = json.loads(host.succeed(f"cat {config}"))
+        route = {key: transfer.sender[key] for key in ("receiver", "host", "port", "maxBytes")}
+        entries = []
+        for row, path in ((transfer.row, transfer.ack), (transfer.sibling, transfer.sibling_ack)):
+            assert row.selection
+            entry = {key: row.selection[key] for key in ("project", "jobset", "invocation", "job", "output")}
+            entries.append(entry | {"path": path})
+            host.succeed(f"test -s {path}.publication")
+        # Both ACKs are mapped to the original listener. The sibling's live
+        # reference at a different listener must not count on this route.
+        gateway["remote"]["namedPublication"] = route | {"deadlineMs": 2500, "acknowledgements": entries}
+        configure(host, config, gateway)
+        host.succeed("systemctl restart scheduled-web", timeout=timeout)
+        host.wait_for_open_port(3000, addr="127.0.0.1", timeout=timeout)
+        host.wait_until_succeeds(second[2], timeout=timeout)
+
+    retained = phase == "confirmed"
+    selection = {"name": selected["job"], "output": selected["output"]}
+    destination = transfer.order["receiver"]
+    expected = original | {"builds": [build.copy() for build in original["builds"]]}
+    (row,) = [build for build in expected["builds"] if build["selection"] == selection]
+    assert row["outputPath"] == transfer.row.output and row["message"] == worker_message
+    if retained:
+        row["message"] = None
+        row["publication"] = {"destination": destination, "retained": True, "message": None}
+
+    # The optional worker budget and a busy ACK lock can hide a read.
+    # Require a complete response without merging rows across attempts.
+    run = run_url(host, url, original)
+    for mime in ("application/json", "text/html"):
+        command = shlex.join([tools["curl"], "-fsS", "--max-time", "10", "-H", f"Accept: {mime}", run])
+        deadline = time.monotonic() + timeout.total_seconds()
+        while True:
+            page = host.succeed(command)
+            if mime == "application/json":
+                actual = json.loads(page)
+                assert actual["id"] == original["id"]
+                published = [build for build in actual["builds"] if build["publication"] is not None]
+                if published:
+                    assert retained and published == [row], actual
+                if actual == expected:
+                    break
+            else:
+                cells = re.findall(r'<td class="gateway-path">(.*?)</td>', page, re.S)
+                verified = [cell for cell in cells if "Current retention verified for this read" in cell]
+                if verified:
+                    assert retained and len(verified) == 1, page
+                    assert f"Publication destination <strong>{destination}</strong>" in verified[0]
+                    assert f"<code>{transfer.row.output}</code>" in verified[0]
+                assert page.count("Publication destination") == len(verified), page
+                if len(cells) == 2 and len(verified) == int(retained) and page.count(worker_message) == 2 - int(retained):
+                    assert all(f"<code>{build['outputPath']}</code>" in page for build in original["builds"])
+                    break
+            assert time.monotonic() < deadline, (phase, expected, page)
+            time.sleep(0.2)
+    assert json.loads(result_page(host, second[2]))["latest"] == latest
+    print(f"Historical run {original['id']} selected receiver {destination}, phase {phase}", flush=True)
+
+
 def finish_receiver(machine, destination, client, deliveries, provider):
     machine.shutdown()
     with subtest(f"{provider} receiver verifies retained closures after worker shutdown and collection"):
@@ -617,7 +688,13 @@ for host, remote, destination, name, address, client in (
     if live:
         host.succeed("systemctl stop " + " ".join(f"live-{driver}" for driver in drivers))
     replay_original(host, remote, first, replay)
-    if result_route:
+    # Settled replies live in the original managed worker. A replacement
+    # reconciles unsettled holds only. Defer worker loss on the browser leg.
+    browser = (first, replay) if pending_delivery is not None else None
+    if browser is not None:
+        instance = f"systemctl show {builder['unit']} -p InvocationID --value"
+        original_worker = host.succeed(instance).strip()
+    elif result_route:
         check_unavailable(host, remote, replay, results[name, revisions[-1]])
     for revision in revisions:
         check_input_separation(host, remote, revision)
@@ -628,7 +705,12 @@ for host, remote, destination, name, address, client in (
             staging.cold(host, revision)
     # Each provider has its own empty destination. The two evaluator
     # guests also built these paths independently for the direct comparison.
-    remote.shutdown()
+    # Historical GET rechecks the original evaluator grant. Keep the
+    # alternate evaluator guest ready to reopen its existing journal.
+    if browser is None:
+        remote.shutdown()
+    else:
+        remote.succeed("systemctl stop scheduled-evaluator scheduled-cache", timeout=timeout)
     if pending_delivery is not None:
         first_transfer, prior_deliveries = pending_delivery
         with subtest("Recover the Iets order after another controller retains the same output"):
@@ -647,7 +729,31 @@ for host, remote, destination, name, address, client in (
                 transfer.stop_cache()
                 pending_delivery = transfer, deliveries
                 continue
-            transfer.replay(deliveries[0])
+            assert browser is not None
+            remote.succeed("systemctl start scheduled-evaluator", timeout=timeout)
+            remote.wait_for_open_port(tools["evaluatorPort"], timeout=timeout)
+            transfer.replay(deliveries[0], browser)
+            assert original_worker and host.succeed(instance).strip() == original_worker
+            check_unavailable(host, remote, replay, results[name, revisions[-1]])
+            # The acknowledged first run keeps its history after worker loss.
+            assert first is not None
+            link = run_url(host, first[1], first[3])
+            detail = shlex.join([tools["curl"], "-fsS", "--max-time", "10", "-H", "Accept: application/json", link])
+            deadline = time.monotonic() + timeout.total_seconds()
+            while True:
+                historical = json.loads(host.succeed(detail))
+                assert historical["id"] == 1 and historical["source"] == snapshots["one"]
+                assert all(row["publication"] is None and row["outputPath"] is None and row["worker"] is None
+                           for row in historical["builds"]), historical
+                if historical["status"] != "pending":
+                    break
+                assert time.monotonic() < deadline, historical
+                time.sleep(0.2)
+            assert historical["status"] == historical["evaluation"]["status"] == "succeeded", historical
+            result = results[name, "one"]
+            check_builds(historical, 1, result["reports"], result["realized"], online=False)
+            assert replay_snapshot(host, remote) == replay[-1]
+            remote.shutdown()
     finish_receiver(host, destination, client, deliveries, name)
 
 assert pending_delivery is None
