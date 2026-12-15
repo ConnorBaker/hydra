@@ -296,7 +296,15 @@ tag := "named-result-handoff"
 
 After {ref "named-retention-deployment"}[worker retention], operators can arrange {ref "named-receipt-deployment"}[manual import] or provision one order at both endpoints for {ref "named-delivery-deployment"}[automated transfer]. The {ref "scheduled-niks3-checks"}[niks3 fixture] exercises both {ref "named-result-handoff"}[handoff] routes and {ref "scheduled-receiver-checks"}[receiver checks].
 
-:::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")
+:::theorem "named-retired-recovery" (parent := "retained-publication-implementation") (uses := "headless-named-realization-consumer, managed-nix-result-recovery") (lean := "Hydra.Controller.NamedRetention.Target, Hydra.Controller.NamedRetention.Target.handle, Hydra.Controller.NamedRetention.Retired, Hydra.Controller.NamedRetention.readRetired, Hydra.Controller.NamedRetention.readRetired_source, Hydra.Controller.NamedRetention.Checked, Hydra.Controller.NamedRetention.checkRetired, Hydra.Controller.NamedRetention.checkRetired_iff, Hydra.Controller.NamedRetention.selection, Hydra.Controller.NamedRetention.selection_recovery")
+Before retention or order issuance, a successful selection reads the terminal assignment, exact grant receipt, retired launch and managed drain record. The local reader obtains the assignment from the terminal decision and checks it against the grant. It pins the execution ledger before recovering the result for that exact handle and occurrence.
+
+Given an independent target, the executor check compares reservation family, history, worker scope, proposal, assignment and the boundary's execution identity. The proposal includes the expected predecessor. Changing just that field preserves the execution handle. `NamedRetention.lean` challenges the check after reopening the boundary and also rejects a replay with retirement missing.
+
+The ledger and launch journal must preserve one protected history across these reads. The public record carries the drain evidence unchanged. The equality check cannot authenticate those bytes. A remote deployment still needs an authenticated authority read bound to the request, a protected executor and a way to preserve the original retention binding. The direct {bpref "named-authority-exchange"}[authority exchange] does not serve managed claims.
+:::
+
+:::definition "named-worker-retention" (parent := "retained-publication-implementation") (uses := "named-retired-recovery, nix-retention-registry") (lean := "Hydra.Completion.ResourceReservedSQLite.recordedGrant, Hydra.Controller.NamedRetention.retain")
 `--retain-named` checks the winning SQLite grant, successful assignment and retired, quiescent claim. The original trusted boundary recovers the joined result. The worker checks the selection and live closure, then binds an indirect root to history, request and generation. Retry may pin the reference.
 
 By default, GC may run before retention. Local retention leaves charges, web status and remote stores unchanged.

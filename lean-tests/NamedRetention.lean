@@ -124,6 +124,42 @@ private def replay (boundary : ExecutionBoundary.Boundary) (client : Nix.Client)
       let payload : NixExecutionBoundary.Result.Payload := ⟨doc.replace "EXPECTED" name, report⟩
       return payload.interpret ⟨client, client, "/nix/store", ⟨drv, #[("dev", some path)]⟩, "dev"⟩ }
 
+private def checkRetirement {id : NamedRealizationConsumer.Identity}
+    (ledger : NamedRealizationConsumer.Ledger id)
+    (execution : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (quiet : Recovery.Quiescence) (other : String) : IO Unit := do
+  let target : NamedRetention.Target := ⟨id, call, 1⟩
+  let receipt ← NamedRetention.readRetired ledger call
+  let some checked := NamedRetention.checkRetired target execution receipt
+    | throw (IO.userError "could not correlate the original managed claim")
+  require (checked.val.quiet == quiet) "changed the recorded drain"
+  let reject := fun (changed : NamedRetention.Target) =>
+    require (NamedRetention.checkRetired changed execution receipt).isNone "accepted a different target"
+  reject { target with reservation := { id with domain := "other" } }
+  reject { target with reservation := { id with history := id.scope } }
+  reject { target with reservation := { id with scope := id.history } }
+  reject { target with assignment := 0 }
+  let withoutPrior := { call with request := { call.request with expected := none } }
+  let changed := { target with proposal := withoutPrior }
+  require (changed.handle == target.handle) "expected the same handle without the predecessor"
+  reject changed
+  refuses (NamedRetention.readRetired ledger withoutPrior) "missing exact named grant"
+  for proposal in #[{ call with key := { call.key with request := 6 } },
+                    { call with key := { call.key with generation := 2 } },
+                    { call with operation := 7 },
+                    { call with request := { call.request with claimant := 5 } },
+                    { call with request := { call.request with descriptor := other } }] do
+    reject { target with proposal }
+  for identity in #[{ quiet.identity with boundary := "other" },
+                    { quiet.identity with occurrence := "other" }] do
+    let wrong := { receipt with quiet := { quiet with identity } }
+    require (NamedRetention.checkRetired target execution wrong).isNone "accepted a different occurrence"
+  -- Replaying a previously successful call still needs a retired launch.
+  let changedJournal := { ledger.journal with read := fun _ _ => pure .claimed }
+  let changedLedger := { ledger with journal := changedJournal }
+  refuses (NamedRetention.readRetired changedLedger call) "expected a retired managed launch claim"
+
 def main (args : List String) : IO Unit := do
   let [sql, cmd, storeCmd, root] := args | throw (IO.userError "expected SQLITE NIX NIX-STORE DIRECTORY")
   let dir := System.FilePath.mk root
@@ -220,6 +256,12 @@ def main (args : List String) : IO Unit := do
   require (missing.trimAscii.toString == other) "GC must collect only the unselected control"
   let fresh ← ExecutionBoundary.Boundary.reopen (dir / "boundary")
   let (reopened, _) ← Retention.openLocal cmd client registry.directory "local" "/nix/store"
+  checkRetirement ledger (replay fresh client output) call quiet altered.descriptor
+  let forbidden := { execution with
+    scope := "other"
+    pinLedger := fun _ => throw (IO.userError "wrong authority reached the execution ledger")
+    recoverResult := some fun _ _ => throw (IO.userError "wrong authority reached recovery") }
+  refuses (NamedRetention.retain ledger forbidden reopened call) "expected a quiescent claim"
   let retry := fun ref => NamedRetention.retain ledger (replay fresh client output) reopened call ref
   refuses (retry (some (bytes ++ " ".toUTF8))) "retention reference does not match"
   let live ← retry (some bytes)

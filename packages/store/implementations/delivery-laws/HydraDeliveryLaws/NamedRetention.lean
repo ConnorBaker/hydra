@@ -22,6 +22,125 @@ variable {id : Identity} {ledger : Ledger id}
   {reference : Option ByteArray} {directory : System.FilePath}
   {retained : Retention.Retained} {s t : World}
 
+/-- Acceptance preserves the whole observation and compares both the full
+proposal (including its predecessor) and the executor's scoped identity. -/
+public theorem checkRetired_iff (target : Target)
+    (execution : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (r : Retired) :
+    (checkRetired target execution r).map Subtype.val = some r ↔
+      r.target = target ∧ r.quiet.identity = execution.identity target.handle := by
+  unfold checkRetired
+  split <;> simp_all
+
+/-- Trace the authority side to the exact grant receipt and the managed
+journal's drain record. These are successive observations in the pinned
+history, not a transaction or proof of an adapter's faithfulness. -/
+public theorem readRetired_source {r : Retired}
+    (ok : readRetired ledger call s = .ok r t) :
+    ∃ a b c d journal,
+      r.target = ⟨id, call, r.target.assignment⟩ ∧
+      ledger.verify s = .ok () a ∧
+      ledger.store.authority.authority call.key a =
+        .ok (.terminal r.target.assignment .succeeded) b ∧
+      ledger.store.authority.lookupGrantReceipt call.key call.operation call.request b =
+        .ok (some (.recorded (.granted r.target.assignment))) c ∧
+      ledger.journal.read r.target.handle.key r.target.handle.dispatch c =
+        .ok .retiredClaimed d ∧
+      ledger.journal.managed = some journal ∧
+      journal.read r.target.handle.key r.target.handle.dispatch d =
+        .ok (some ⟨r.quiet.identity, some r.quiet.evidence⟩) t := by
+  unfold readRetired at ok
+  obtain ⟨_, a, verify, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨status, b, terminal, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => cases ok
+  obtain ⟨result, c, recovered, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => cases ok
+  rename_i grant
+  obtain ⟨assignment, receipt, handle⟩ := (WorkerDispatch.recover_iff _ _ _).mp recovered
+  dsimp only at ok
+  split at ok
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp ok
+    cases impossible
+  rename_i same
+  rw [handle] at same
+  simp only [beq_iff_eq] at same
+  subst assignment
+  obtain ⟨permission, d, retired, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp ok
+    cases impossible
+  rename_i retiredEq
+  cases managed : ledger.journal.managed <;> rw [managed] at ok
+  case none => cases ok
+  rename_i journal
+  obtain ⟨permission, _, recorded, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case h_2 => cases ok
+  rename_i claim
+  rcases claim with ⟨identity, _ | evidence⟩ <;> cases ok
+  exact ⟨_, _, _, _, journal, rfl, verify, terminal, receipt,
+    by simpa [Target.handle, handle, eq_of_beq retiredEq] using retired,
+    rfl, by simpa [Target.handle, handle] using recorded⟩
+
+/-- A successful selection actually read the matching retirement and pinned
+the ledger before recovering the result on that exact occurrence. -/
+public theorem selection_recovery {identity assignment output}
+    (ok : selection ledger boundary registry call s = .ok (identity, assignment, output) t) :
+    let target : Target := ⟨id, call, assignment⟩
+    ∃ receipt recover bundle a b,
+      readRetired ledger call s = .ok receipt a ∧
+      receipt.target = target ∧ receipt.quiet.identity = identity ∧
+      identity = boundary.identity target.handle ∧
+      boundary.recoverResult = some recover ∧
+      boundary.pinLedger ledger.store.authority.lineage a = .ok () b ∧
+      recover identity target.handle b = .ok (some bundle) t := by
+  unfold selection at ok
+  split at ok
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp ok
+    cases impossible
+  obtain ⟨⟨_, _⟩, _, parsed, ok⟩ := EST.bind_ok.mp ok
+  unfold IO.ofExcept at parsed
+  cases h : LaunchDescriptor.NamedCapacity.interpret call.request.descriptor <;> rw [h] at parsed <;> cases parsed
+  obtain ⟨⟨_, _, joinedBundle⟩, _, got, ok⟩ := EST.bind_ok.mp ok
+  dsimp only at ok
+  cases outputRead : NativeResult.evidenceOf joinedBundle <;> rw [outputRead] at ok
+  case none => cases ok
+  dsimp only at ok
+  split at ok
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp ok
+    cases impossible
+  cases ok
+  unfold joined at got
+  obtain ⟨receipt, a, read, got⟩ := EST.bind_ok.mp got
+  dsimp only at got
+  cases check : checkRetired ⟨id, call, receipt.target.assignment⟩ boundary receipt <;> rw [check] at got
+  case none => cases got
+  rename_i checked
+  unfold checkRetired at check
+  split at check
+  case isFalse => cases check
+  rename_i same
+  cases check
+  obtain ⟨_, _, recovered, got⟩ := EST.bind_ok.mp got
+  cases got
+  unfold recoverChecked at recovered
+  split at recovered
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp recovered
+    cases impossible
+  cases has : boundary.recoverResult <;> rw [has] at recovered
+  case none => cases recovered
+  rename_i recover
+  obtain ⟨_, b, pinned, recovered⟩ := EST.bind_ok.mp recovered
+  obtain ⟨_ | bundle, _, fetched, recovered⟩ := EST.bind_ok.mp recovered <;> cases recovered
+  exact ⟨receipt, recover, _, a, b, read, same.1, rfl, same.2, rfl, pinned, fetched⟩
+
 private theorem guarded {key : String} {act : IO Unit} {before after : World}
     (ok : registry.withRetained key retained (do ledger.verify; act) before = .ok () after) :
     retained.handle.key = key ∧ Retention.GuardedBy registry key retained

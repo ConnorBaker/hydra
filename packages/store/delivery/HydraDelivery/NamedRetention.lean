@@ -27,10 +27,34 @@ namespace Hydra.Controller.NamedRetention
 open Hydra.Completion Hydra.Agent Hydra.Controller.NamedRealizationConsumer
 open Hydra.Store Hydra.Agent.ExecutionAuthority
 
-private def joined {id : Identity} (ledger : Ledger id)
-    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
-    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
-    IO (Recovery.ExecutionIdentity × Authorized.Assignment × Realization.Bundle) := do
+/-- The independently expected winner. Keep the predecessor comparison in
+the proposal even though the execution handle omits it. -/
+public structure Target where
+  /-- Pinned reservation family, history and worker activation. -/
+  reservation : Identity
+  /-- The entire proposal whose original receipt must match. -/
+  proposal : Hydra.GrantProposal.Call UInt64 UInt64 String
+  /-- The successful terminal assignment in this generation. -/
+  assignment : Authorized.Assignment
+  deriving DecidableEq
+
+/-- Project a target to the exact binding used by the execution boundary. -/
+public def Target.handle (target : Target) : Control.DispatchHandle :=
+  let call := target.proposal
+  ⟨call.key, call.operation, call.request.claimant, target.assignment, call.request.descriptor⟩
+
+/-- Data from a successful authority read. This record is not self-authenticating.
+An adapter must preserve the complete reply and authenticate its origin. -/
+public structure Retired where
+  /-- The exact grant recovered from the original history. -/
+  target : Target
+  /-- The durable drain observation for this managed occurrence. -/
+  quiet : Recovery.Quiescence
+
+/-- Read the successful grant and its retired managed claim without invoking
+the executor. No direct permission observation supplies a managed claim. -/
+public def readRetired {id : Identity} (ledger : Ledger id)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) : IO Retired := do
   ledger.verify
   let store := ledger.store.authority
   let .terminal assignment .succeeded ← store.authority call.key
@@ -46,14 +70,48 @@ private def joined {id : Identity} (ledger : Ledger id)
     | throw (IO.userError "expected a managed launch journal")
   let some claim ← journal.read handle.key handle.dispatch
     | throw (IO.userError "missing managed launch claim")
-  unless claim.identity == boundary.identity handle && claim.quiescence.isSome do
-    throw (IO.userError "expected a quiescent claim at the original boundary")
+  let some evidence := claim.quiescence
+    | throw (IO.userError "expected a quiescent claim at the original boundary")
+  return ⟨⟨id, call, assignment⟩, claim.identity, evidence⟩
+
+/-- A correlated observation for one independently expected grant and
+executor. Equality alone does not authenticate the authority read. -/
+public abbrev Checked (target : Target)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle) :=
+  { r : Retired // r.target = target ∧ r.quiet.identity = boundary.identity target.handle }
+
+/-- Reject a different proposal, assignment, activation, boundary or
+occurrence before touching the execution ledger or looking up a result. -/
+public def checkRetired (target : Target)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle) (r : Retired) :
+    Option (Checked target boundary) :=
+  if h : r.target = target ∧ r.quiet.identity = boundary.identity target.handle then
+    some ⟨r, h⟩
+  else none
+
+private def recoverChecked (target : Target)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (lineage : Option LedgerLineage) (checked : Checked target boundary) :
+    IO Realization.Bundle := do
+  unless origin lineage == some (target.reservation.domain, target.reservation.history) do
+    throw (IO.userError "named recovery ledger differs from the winning history")
   let some recover := boundary.recoverResult
     | throw (IO.userError "managed boundary cannot recover results")
-  boundary.pinLedger store.lineage
-  let some bundle ← recover claim.identity handle
+  boundary.pinLedger lineage
+  let some bundle ← recover checked.val.quiet.identity target.handle
     | throw (IO.userError "missing checked joined output")
-  return (claim.identity, assignment, bundle)
+  return bundle
+
+private def joined {id : Identity} (ledger : Ledger id)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
+    IO (Recovery.ExecutionIdentity × Authorized.Assignment × Realization.Bundle) := do
+  let receipt ← readRetired ledger call
+  let target : Target := ⟨id, call, receipt.target.assignment⟩
+  let some checked := checkRetired target boundary receipt
+    | throw (IO.userError "expected a quiescent claim at the original boundary")
+  let bundle ← recoverChecked target boundary ledger.store.authority.lineage checked
+  return (receipt.quiet.identity, target.assignment, bundle)
 
 /-- Recover the winning assignment and exact checked output at the original
 managed boundary, including after settlement. This lookup does not acquire
