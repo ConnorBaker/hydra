@@ -114,6 +114,8 @@ Each of the following three scenarios uses four guests.
 
 All five steps passed at `4eaaa5a6` on the four-guest fixture. The NixOS driver recorded 644.65 seconds through cleanup. Both requests reached the same output path through independently recorded occurrences.
 
+At `450c8dca`, the extended run passed in 646.16 seconds through cleanup. With the worker still stopped, both checks bracketing the historical reads found the shared output absent and invalid in the worker store. The original run returned its successful result, worker and historical output path. The newer run was pending. It showed the selection and derivation with no reported worker or output path. Neither reply reported a publication. After restoring worker capacity, the fresh run rebuilt the same path under its own occurrence. The historical route accepted each exact issuance and refused crossed epochs after standby rejoin.
+
 ## Lose the evaluator or active builder
 %%%
 tag := "check-split-evaluators"

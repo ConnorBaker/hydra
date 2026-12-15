@@ -110,6 +110,8 @@ Read `pairs` in each revision's `costs.json`. Positions 1 and 2 put Iets first. 
 
 Keep the two orders separate. The second pair may benefit from pages loaded during the first. The driver disables the Iets tracing and IR caches and allocates fresh cache directories. It does not reset the host page cache or Nix store. To compare worker budgets, run the same command in another new directory with only `--workers` changed. To isolate warmth, repeat each budget with the same initial store and a separately controlled page cache. Run order alone cannot identify a cold or warm cache.
 
+At `fbadf657`, a control trial compared one and two workers at the same 1280 memory setting and 30-second deadline. For each budget we ran both provider orders on both pins, using a separate results directory and fresh evaluator caches. All sixteen invocations succeeded. Each returned four jobs and one nonfatal diagnostic. Within each revision the segmented names, systems, derivations, output maps and diagnostic severity agreed across budgets and orders. The file offsets and line digests for the first known output path and `hello` matched the raw streams in all sixteen runs. Only `ivm.x86_64-linux` and `tarball` changed derivations and output maps between revisions. The store, host page cache and concurrent host load remained shared.
+
 These are evaluation-only measurements. The driver does not measure consumption, physical build start, aggregate peak memory or transfer volume. The {ref "scheduled-cross-host-checks"}[scheduled comparisons] exercise evaluation and realization on separate hosts.
 
 ## Read the comparison results and limits
