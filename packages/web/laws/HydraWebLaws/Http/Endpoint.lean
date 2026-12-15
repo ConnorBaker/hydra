@@ -110,6 +110,110 @@ theorem callerTraces_eq (service : Service) (s : Token) (report : IO.Error → I
     callerTraces (replies service report s) = callerTraces (dispatched service s) :=
   congrArg callerTraces (replies_eq service report reportFailure s)
 
+section Trigger
+
+open Lean
+
+variable {service : Service} {s t : Token}
+
+private theorem registered_reply {answer : Jobset.TriggerResult} {id : Nat} {replayed : Bool} :
+    Trigger.reply answer = Trigger.reply (.registered id replayed) ↔
+      answer = .registered id replayed := by
+  refine ⟨fun h => ?_, fun e => by rw [e]⟩
+  cases answer with
+  | accepted other reused =>
+    have flag := congrArg (fun r => r.2.getObjVal? "durable") h
+    change Except.error _ = Except.ok _ at flag
+    cases flag
+  | registered other r =>
+    have run := congrArg (fun x => x.2.getObjVal? "runId") h
+    have bit := congrArg (fun x => x.2.getObjVal? "replayed") h
+    change (Except.ok (.num ⟨other, 0⟩) : Except String Json) = .ok (.num ⟨id, 0⟩) at run
+    change (Except.ok (.bool r) : Except String Json) = .ok (.bool replayed) at bit
+    simp at run bit
+    rw [Int.ofNat.inj run, bit]
+  | _ => cases h
+
+/-- After routing and reading the trigger body, the HTTP adapter constructs
+this durable 202 reply exactly for a checked registration of the decoded
+command. Both actions have the same input and output IO states. -/
+theorem submit_registered_iff {p n : String} {bytes : ByteArray} {id : Nat} {replayed : Bool} :
+    Trigger.submit service p n bytes s =
+      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
+        ("durable", toJson true), ("replayed", toJson replayed)]) t ↔
+      ∃ force token, Trigger.decode bytes = .ok (force, token) ∧
+        dispatch service (.trigger p n force token) s = .ok (.observed (.registered id replayed)) t := by
+  change Trigger.submit service p n bytes s = .ok (Trigger.reply (.registered id replayed)) t ↔ _
+  cases parsed : Trigger.decode bytes with
+  | error problem =>
+    simp [Trigger.submit, parsed]
+    intro h
+    cases h
+  | ok data =>
+    obtain ⟨force, token⟩ := data
+    simp only [Trigger.submit, parsed]
+    erw [Hydra.EST.bind_ok]
+    simp only [Except.ok.injEq, Prod.mk.injEq]
+    constructor
+    · rintro ⟨answer,u,done,same⟩
+      cases answer with
+      | unavailable => cases same
+      | observed result =>
+        change EST.Out.ok (Trigger.reply result) u = _ at same
+        obtain ⟨rfl, rfl⟩ := (show result = .registered id replayed ∧ u = t by
+          simpa only [EST.Out.ok.injEq, registered_reply] using same)
+        exact ⟨_, _, ⟨rfl, rfl⟩, done⟩
+    · rintro ⟨_, _, ⟨rfl, rfl⟩, done⟩
+      exact ⟨_, _, done, rfl⟩
+
+/-- Hide the final IO state to recover the registered caller trace for
+the decoded force and explicit key. Losing this reply is possible.
+A local acceptance of the same number is excluded. -/
+theorem registration_session_iff {p n : String} {bytes : ByteArray} {id : Nat} {replayed : Bool}
+    (report : IO.Error → IO Unit) :
+    (∃ t, Trigger.submit service p n bytes s =
+      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
+        ("durable", toJson true), ("replayed", toJson replayed)]) t) ↔
+      ∃ force key, Trigger.decode bytes = .ok (force, some key) ∧
+        let traces := callerTraces (replies service report s) (.trigger p n force (some key))
+        [.request, .response (.observed (.registered id replayed))] ∈ traces ∧
+        [.request, .cut] ∈ traces ∧
+        ∀ reused, [.request, .response (.observed (.accepted id reused))] ∉ traces := by
+  rw [callerTraces_eq]
+  constructor
+  · rintro ⟨u, sent⟩
+    obtain ⟨force, key, decoded, called⟩ := submit_registered_iff.mp sent
+    cases key with
+    | none =>
+      rw [dispatch_outcome] at called
+      simp only [operation, invoke] at called
+      cases result : service.trigger p n force none s with
+      | error => rw [result] at called; cases called
+      | ok answer v =>
+        rw [result] at called
+        cases answer <;> simp [checkReply, checkedTrigger] at called
+    | some key =>
+      have seen : dispatched service s (.trigger p n force (some key)) (.observed (.registered id replayed)) :=
+        ⟨_, called⟩
+      refine ⟨force, key, decoded, ⟨⟨_, response_trace _⟩, by simpa using seen⟩,
+        ⟨⟨_, cut_trace _⟩, by simp⟩, ?_⟩
+      intro reused localTrace
+      obtain ⟨_, other⟩ := localTrace.2 (.observed (.accepted id reused)) (by simp)
+      rw [called] at other
+      cases other
+  · rintro ⟨force, key, decoded, ⟨_, visible⟩, _, _⟩
+    obtain ⟨u, called⟩ := visible (.observed (.registered id replayed)) (by simp)
+    exact ⟨u, submit_registered_iff.mpr ⟨_, _, decoded, called⟩⟩
+
+/-- A decoding error returns the decoder's 400 payload before dispatch. -/
+theorem submit_rejected {p n : String} {bytes : ByteArray} {reason : Json}
+    (invalid : Trigger.decode bytes = .error reason) :
+    Trigger.submit service p n bytes s = .ok (.badRequest, reason) s := by
+  simp only [Trigger.submit, invalid]
+  rfl
+
+end Trigger
+
 /-- Run number and Boolean alone cannot distinguish local reuse from
 durable replay. Both replies pass the command checks. Only the registered
 one can be delivered for this handler result. A cut remains possible. -/

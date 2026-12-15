@@ -30,11 +30,14 @@ private def jsonResponse (status : Status) (payload : Json) (allow : Option Stri
     | some method => response.header (Header.Name.ofString! "allow") (Header.Value.ofString! method)
   return response.body (← Body.Full.ofString payload.compress)
 
-private def errorResponse (status : Status) (message : String) (allow : Option String := none)
-    (code : Option String := none) : ContextAsync (Response Body.Full) :=
+private def errorJson (message : String) (code : Option String := none) : Json :=
   let fields := [("error", toJson message)]
   let fields := code.elim fields fun value => ("code", toJson value) :: fields
-  jsonResponse status (Json.mkObj fields) allow
+  Json.mkObj fields
+
+private def errorResponse (status : Status) (message : String) (allow : Option String := none)
+    (code : Option String := none) : ContextAsync (Response Body.Full) :=
+  jsonResponse status (errorJson message code) allow
 
 private def unavailable : ContextAsync (Response Body.Full) :=
   errorResponse .internalServerError "gateway request failed"
@@ -68,43 +71,73 @@ private def restart (service : Jobset.Service) (project name : String) (identity
     jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("epoch", toJson epoch), ("durable", toJson true), ("replayed", toJson replayed)])
 
-private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
-    (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
-  unless hasJsonBody request do
-    return ← errorResponse .unsupportedMediaType "expected an application/json body"
-  let body ← request.body.readAll (α := ByteArray)
-  let some body := String.fromUTF8? body
-    | errorResponse .badRequest "expected UTF-8 JSON"
+private def decodeBody (bytes : ByteArray) :
+    Except Json (Bool × Option String × Json) := do
+  let some body := String.fromUTF8? bytes
+    | throw (errorJson "expected UTF-8 JSON")
   let .ok payload := Json.parse body
-    | errorResponse .badRequest "expected valid JSON"
+    | throw (errorJson "expected valid JSON")
   let .ok force := payload.getObjValAs? Bool "force"
-    | errorResponse .badRequest "expected a JSON object with a Boolean force field"
+    | throw (errorJson "expected a JSON object with a Boolean force field")
   let identity : Except Unit (Option String) := match payload.getObjVal? "triggerId" with
     | .error _ | .ok .null => .ok none
     | .ok (.str id) => if id.trimAscii.isEmpty then .error () else .ok (some id)
     | .ok _ => .error ()
   let .ok identity := identity
-    | errorResponse .badRequest "expected a nonblank triggerId string" (code := some "invalid_trigger_id")
-  if linked then return ← restart service project name identity payload
+    | throw (errorJson "expected a nonblank triggerId string" (some "invalid_trigger_id"))
+  return (force, identity, payload)
+
+namespace Trigger
+
+/-- Decode the complete JSON body on the ordinary trigger route.
+The restart route has a separate parent check. -/
+def decode (bytes : ByteArray) : Except Json (Bool × Option String) := do
+  let (force, identity, payload) ← decodeBody bytes
   if (payload.getObjVal? "epoch").isOk || (payload.getObjVal? "runId").isOk then
-    return ← errorResponse .badRequest "use the restart route for a parent run" (code := some "invalid_run")
-  let .observed answer ← dispatch service (.trigger project name force identity)
-    | unavailable
-  match answer with
-  | .unknown => errorResponse .notFound "unknown jobset" (code := some "unknown_jobset")
-  | .disabled => errorResponse .conflict "jobset is disabled" (code := some "jobset_disabled")
+    throw (errorJson "use the restart route for a parent run" (some "invalid_run"))
+  return (force, identity)
+
+/-- HTTP status and JSON payload for the returned trigger result. -/
+def reply : Jobset.TriggerResult → Status × Json
+  | .unknown => (.notFound, errorJson "unknown jobset" (some "unknown_jobset"))
+  | .disabled => (.conflict, errorJson "jobset is disabled" (some "jobset_disabled"))
   | .identityRequired =>
-    errorResponse .badRequest "a triggerId is required for durable registration" (code := some "trigger_id_required")
+    (.badRequest, errorJson "a triggerId is required for durable registration" (some "trigger_id_required"))
   | .triggerConflict =>
-    errorResponse .conflict "triggerId already identifies a different request" (code := some "trigger_conflict")
+    (.conflict, errorJson "triggerId already identifies a different request" (some "trigger_conflict"))
   | .exhausted =>
-    errorResponse .serviceUnavailable "run identity allocation is exhausted" (code := some "run_identity_exhausted")
+    (.serviceUnavailable, errorJson "run identity allocation is exhausted" (some "run_identity_exhausted"))
   | .accepted runId reused =>
-    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+    (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("reused", toJson reused)])
   | .registered runId replayed =>
-    jsonResponse .accepted (Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
+    (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson runId),
       ("durable", toJson true), ("replayed", toJson replayed)])
+
+/-- Serve one complete JSON body after selecting POST /trigger and its jobset.
+The outer HTTP handler still has to send the response. -/
+def submit (service : Jobset.Service) (project name : String) (bytes : ByteArray) :
+    IO (Status × Json) := do
+  match decode bytes with
+  | .error problem => return (.badRequest, problem)
+  | .ok (force, identity) =>
+    let .observed answer ← dispatch service (.trigger project name force identity)
+      | return (.internalServerError, errorJson "gateway request failed")
+    return reply answer
+
+end Trigger
+
+private def trigger (service : Jobset.Service) (project name : String) (linked : Bool)
+    (request : Request Body.Stream) : ContextAsync (Response Body.Full) := do
+  unless hasJsonBody request do
+    return ← errorResponse .unsupportedMediaType "expected an application/json body"
+  let body ← request.body.readAll (α := ByteArray)
+  if linked then
+    match decodeBody body with
+    | .error problem => return ← jsonResponse .badRequest problem
+    | .ok (_, identity, payload) => return ← restart service project name identity payload
+  let (status, payload) ← Trigger.submit service project name body
+  jsonResponse status payload
 
 private def decimal? (segment : String) : Option Nat := do
   let value ← segment.toNat?

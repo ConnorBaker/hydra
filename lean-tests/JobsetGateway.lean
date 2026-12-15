@@ -13,6 +13,7 @@ open Lean
 private def checkCommands (curl : System.FilePath) : IO Unit := do
   let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
   let calls ← IO.mkRef 0
+  let submissions ← IO.mkRef (#[] : Array (String × String × Bool × Option String))
   let service : Hydra.Jobset.Service := {
     list := pure #[]
     read := fun _ name => do
@@ -21,6 +22,9 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       | "error" => throw (IO.userError "private diagnostic")
       | _ => return some detail
     trigger := fun project name force id => do
+      submissions.modify (·.push (project, name, force, id))
+      if (project, name, force, id) == ("other", "publication", false, some "foreign") then
+        return .registered 7 true
       if (project, name) != (detail.project, detail.name) then return .unknown
       if !force then return .accepted 8 false
       if id.isNone then return .registered 7 true
@@ -175,13 +179,24 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     check "fixture/other" 500 failure #[]
     let trigger := check "fixture/publication/trigger"
     trigger 500 failure #["--json", "{\"force\":true}"]
+    submissions.set #[]
     trigger 400 (Json.mkObj [("error", toJson "expected a nonblank triggerId string"),
       ("code", toJson "invalid_trigger_id")]) #["--json", "{\"force\":true,\"triggerId\":\" \"}"]
+    trigger 400 (Json.mkObj [("error", toJson "use the restart route for a parent run"),
+      ("code", toJson "invalid_run")]) #["--json", r#"{"triggerId":"retry","force":true,"runId":null}"#]
+    unless (← submissions.get).isEmpty do throw (IO.userError "invalid body reached the service")
     let identified := #["--json", "{\"force\":true,\"triggerId\":\"retry\"}"]
     trigger 500 failure identified
     unless (← calls.get) == 1 do throw (IO.userError "missing or repeated trigger after reply loss")
-    trigger 202 (Json.mkObj [("accepted", toJson true), ("runId", toJson 7),
-      ("durable", toJson true), ("replayed", toJson true)]) identified
+    let replay := Json.mkObj [("accepted", toJson true), ("runId", toJson 7),
+      ("durable", toJson true), ("replayed", toJson true)]
+    -- The retry uses the other JSON member order. The same response can
+    -- also follow a different scope, token and force.
+    trigger 202 replay #["--json", r#"{"triggerId":"retry","force":true}"#]
+    check "other/publication/trigger" 202 replay #["--json", r#"{"force":false,"triggerId":"foreign"}"#]
+    let original := ("fixture", "publication", true, some "retry")
+    unless (← submissions.get) == #[original, original, ("other", "publication", false, some "foreign")] do
+      throw (IO.userError "trigger reply lost its originating request")
     unless (← calls.get) == 2 do throw (IO.userError "expected one caller retry")
     trigger 202 (Json.mkObj [("accepted", toJson true), ("runId", toJson 8), ("reused", toJson false)])
       #["--json", "{\"force\":false}"]

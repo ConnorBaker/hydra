@@ -314,8 +314,16 @@ The shared handler checks the service answer. On an exception it tries to report
 
 Force authorization and a {bpref "jobset-registration-protected-replay"}[retained submission] require separate evidence.
 
-:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
-*Open obligation.* Relate HTTP bytes to the {bpref "http-gateway-dispatch"}[handler exchange] and justify forced triggers. Preserve the advertised capabilities and complete diagnostic key. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
+:::theorem "jobset-trigger-http-session" (parent := "jobset-gateway-protocol") (uses := "http-gateway-dispatch, jobset-gateway-substitution, jobset-gateway-replies") (lean := "Hydra.Web.Http.Trigger.decode, Hydra.Web.Http.Trigger.reply, Hydra.Web.Http.Trigger.submit, Hydra.Web.Http.Observation.submit_rejected, Hydra.Web.Http.Observation.submit_registered_iff, Hydra.Web.Http.Observation.registration_session_iff")
+Fix the service and initial IO state after routing an ordinary trigger POST, accepting its media type and reading the body. A decoding error returns the decoder’s 400 response before dispatch.
+
+The adapter constructs the durable 202 JSON object for a run and replay flag exactly when the body decodes to a force flag and explicit trigger ID and the checked handler returns that registration for the routed jobset. The handler and adapter agree on the final IO state. Hiding that state gives the corresponding caller trace. A cut remains possible. A local acceptance of that run number cannot answer this invocation.
+:::
+
+The response omits the jobset, trigger ID and force flag. The loopback test in `JobsetGateway.lean` obtains the same registration response for different commands. The {ref "check-native-publication-providers"}[paired Perl fixture] records the client’s actual request and reply together for each fresh submission and replay.
+
+:::theorem "jobset-gateway-transport-refinement" (parent := "jobset-gateway-protocol") (uses := "jobset-trigger-http-session, jobset-gateway-substitution, jobset-gateway-endpoint, jobset-status-replacement, jobset-gateway-run-lookup, jobset-history-follow-up, jobset-history-page, jobset-job-page-exchange, jobset-catalog-exchange, jobset-log-exchange, jobset-history-lookup, jobset-registration-protected-replay") (tags := "open-obligation")
+*Open obligation.* Relate HTTP framing, route selection and the caller’s received bytes to the {bpref "http-gateway-dispatch"}[handler exchange]. The {bpref "jobset-trigger-http-session"}[trigger result] stops at the status and JSON value. Justify forced triggers. Preserve the advertised capabilities and complete diagnostic key. Establish delivery and reply order separately. A retry may answer first. Anonymous local retries can reuse an active run or start another. Durable retries require the same identity and exact submission. Show that replicas preserve each {bpref "jobset-history-lookup"}[run handle and its original selections] across recovery. A gRPC adapter needs its own correspondence.
 :::
 
 ## Registering a trigger and retrying it
