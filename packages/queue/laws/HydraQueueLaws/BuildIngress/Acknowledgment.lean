@@ -8,6 +8,7 @@ import HydraRegistryLaws.RealizationInventory
 import HydraTransport.Grpc.Reply
 import HydraQueueSQLite.BuildIngress
 import HydraQueueLaws.BuildIngress.Binding
+import HydraQueueLaws.BuildIngress.Grant
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueRpc.BuildIngress
@@ -139,6 +140,51 @@ theorem observe_after_submit
     exact (Observation.registered.inj h).2.1
   · rintro rfl
     exact ⟨⟨rfl, agrees⟩, rfl, decision, grant, rfl⟩
+
+/-- Compare one received grant to a previously registered intent, including
+a winning Submit whose receipt was lost. Registration history connects the
+two cuts. The decision page supplies the placement and receipt at one index. -/
+theorem observe_grant
+    {id : Identity} {expected : Option Key} {bytes : ByteArray}
+    {response : H2.Response} {limit : Nat} {p q : World}
+    {found : Key} {build : Build} {decision} {g : Grant}
+    {cut : Model} {calls : List (Nat × RealizationHandoff.SelectedIntent)}
+    (opened : SQLite.openService config u = .ok (scope, service) v)
+    (asked : decodeRequest query input = .ok (id, expected))
+    (received : unaryResult limit response p = .ok reply q)
+    (paired : Ran scope service "/hydra.adhoc.v1.BuildIngress/Observe" #[input]
+      reply.message reply.status a b)
+    (good : reply.status.code = .ok)
+    (bounded : reply.message.size ≤ limit) (native : limit < 2^64)
+    (accepted : Observe.decodeAnswer limit input reply.message =
+      some (.registered found build decision (some g)))
+    (earlier : recorded cut (directIntent id bytes) key)
+    (observedAt : ∀ frozen, ObservedBy config scope service id build found frozen a →
+      recorded (history cut calls) (directIntent id frozen) found) :
+    Decoded limit response reply.message p q ∧ id.toScope = scope ∧ found = key ∧
+      decision ≠ .unknown ∧
+      (∀ k, expected = some k → k = key) ∧
+      ∃ mid entry offer,
+        Invoked scope service.observe id expected (.registered key build decision (some g)) a mid ∧
+        Compared config scope service id build key bytes entry g offer a mid ∧
+        offer.operation = g.operation ∧ entry.assignment = some g.assignment ∧
+        entry.observe = decision := by
+  obtain ⟨_, _, _, mid, decoded, invoked, agrees, _, _⟩ :=
+    observe_binding (input := input) opened rfl paired good bounded native accepted
+  cases asked.symm.trans decoded
+  obtain ⟨frozen, entry, offer, read, checked, op, assignment, result⟩ := grant_read opened invoked
+  have kept := history_keeps cut calls _ _ earlier
+  have seen := observedAt frozen read
+  unfold recorded at kept seen
+  have same : bytes = frozen ∧ key = found := by
+    simpa [directIntent] using kept.symm.trans seen
+  obtain ⟨rfl, rfl⟩ := same
+  have frame := (unaryResult_session received).resolve_right fun h => h.1 good
+  refine ⟨frame.2, invoked.1, rfl, ?_, agrees, mid, entry, offer, invoked, checked, op, assignment, result⟩
+  rw [← result]
+  cases entry with
+  | unknown => cases assignment
+  | pending | terminal => intro impossible; cases impossible
 
 open DurableQueue (firstRealization lastRealization)
 

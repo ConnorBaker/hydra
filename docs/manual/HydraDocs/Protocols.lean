@@ -23,6 +23,7 @@ import HydraQueueLaws.BuildIngress
 import HydraQueueLaws.BuildIngress.Acknowledgment
 import HydraQueueLaws.BuildIngress.Binding
 import HydraQueueLaws.BuildIngress.Default
+import HydraQueueLaws.BuildIngress.Grant
 import HydraQueueLaws.BuildIngress.Grpc
 import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueLaws.BuildIngress.Served
@@ -474,7 +475,13 @@ The two operations then agree on the exact evidence and the full key. The receiv
 Two independent empty registries can allocate the same first realization key to the same scoped token with different evidence. No single registration history contains both rows.
 :::
 
-:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, selection-registration-interface") (tags := "open-obligation")
+:::theorem "build-ingress-observed-grant" (parent := "build-ingress-exchanges") (uses := "build-ingress-observe-after-submit") (lean := "Hydra.Controller.BuildIngress.Session.Compared, Hydra.Controller.BuildIngress.Session.grant_read, Hydra.Controller.BuildIngress.Native.observe_grant")
+Which placement explains a grant in a paired Observe reply? Suppose the earlier registry contains the scoped token, frozen evidence and full key. Place the indexed lookup in a continuation of that registry. For a bounded reply accepted from the configured SQLite service, the decision page uses the saved target’s named offers. The offer at the matching receipt’s position supplies the operation, claimant and descriptor for the query. The receipt records a grant for the reported assignment. The same page entry reports that assignment and the pending or terminal decision.
+
+The reply decoder alone accepts a syntactically valid unknown decision with a grant. A paired successful read rules this out because an unknown entry has no assignment. The page parser also leaves the winner row’s claimant unchecked. Relating the returned rows to actual grants requires faithful SQL reads of the full key and requests on the protected history. The charge flag can be false. Observing this receipt does not authorize another launch or attest to a worker phase or retained artifact.
+:::
+
+:::theorem "build-ingress-transport-refinement" (parent := "build-ingress-exchanges") (uses := "build-ingress-receipt-recovery, build-ingress-invocation, build-ingress-local-representation, build-ingress-served, build-ingress-default-gzip, build-ingress-confirmation, build-ingress-observe-after-submit, build-ingress-observed-grant, selection-registration-interface") (tags := "open-obligation")
 *Open obligation.* Establish which invocation supplied each received response and keep the index lookup, registration transaction and any second lookup on one protected history. Account for cuts, replacement, allocation and the policy authorizing each registration. Delivery and eventual admission require separate evidence.
 :::
 
