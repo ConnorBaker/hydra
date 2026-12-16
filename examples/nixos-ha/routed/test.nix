@@ -2,6 +2,7 @@
   hydra,
   redundantBrowser ? false,
   replaceExecution ? false,
+  roleLoss ? null,
   headless ? false,
   managedRoute ? false,
   system ? "x86_64-linux",
@@ -11,6 +12,7 @@ import ../../../nixos-tests/postgres-native-worker-gateway.nix {
     system
     redundantBrowser
     replaceExecution
+    roleLoss
     headless
     managedRoute
     ;

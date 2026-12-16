@@ -13,8 +13,18 @@
   redundantBrowser ? false,
   managedRoute ? false,
   replaceExecution ? false,
+  roleLoss ? null,
 }:
 
+assert
+  roleLoss == null
+  || (
+    replaceExecution
+    && builtins.elem roleLoss [
+      "evaluator"
+      "builder"
+    ]
+  );
 assert !replaceExecution || redundantBrowser;
 assert !managedRoute || (browserServer != null && !headless && !redundantBrowser);
 assert !redundantBrowser || browserServer != null;
@@ -72,9 +82,13 @@ let
       promoter = nodes.machine.networking.primaryIPAddress;
       readers = [ nodes.machine.networking.primaryIPAddress ];
     };
+  split = roleLoss != null;
   executionIP = "192.168.1.201";
+  evaluatorIP = if split then "192.168.1.202" else executionIP;
   name =
-    if replaceExecution then
+    if split then
+      "hydra-nixos-ha-routed-${roleLoss}"
+    else if replaceExecution then
       "hydra-nixos-ha-routed-execution"
     else if managedRoute then
       "hydra-nixos-ha-route-authority"
@@ -325,9 +339,18 @@ in
     };
     execution = {
       imports = [ (executionNode 2304) ];
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 20070 ] ++ lib.optional (!split) 20060;
+    };
+  }
+  // lib.optionalAttrs split {
+    producer = {
+      imports = [ (executionNode 1536) ];
+      networking.firewall.interfaces.eth1.allowedTCPPorts = [ 20060 ];
+    };
+    spare = {
+      imports = [ (executionNode (if roleLoss == "builder" then 2304 else 1536)) ];
       networking.firewall.interfaces.eth1.allowedTCPPorts = [
-        20060
-        20070
+        (if roleLoss == "builder" then 20070 else 20060)
       ];
     };
   }
@@ -430,6 +453,7 @@ in
       machine.wait_for_unit("nix-daemon.socket")
       ${lib.optionalString replaceExecution ''
         machine.succeed("ip addr add ${executionIP}/32 dev eth1")
+        ${lib.optionalString split ''machine.succeed("ip addr add ${evaluatorIP}/32 dev eth1")''}
       ''}
       fixture = shlex.join([
           "${pkgs.coreutils}/bin/env", "TMPDIR=${state}",
@@ -437,6 +461,10 @@ in
             "HYDRA_FIXTURE_BROWSER=http://${browserAddress nodes}:3003",
             "PYTHONPATH=${browserFiles}",
             ${lib.optionalString replaceExecution ''"HYDRA_FIXTURE_EXECUTION_IP=${executionIP}",''}
+            ${lib.optionalString split ''
+              "HYDRA_FIXTURE_EVALUATOR_IP=${evaluatorIP}",
+              "HYDRA_FIXTURE_ROLE_LOSS=${roleLoss}",
+            ''}
           ''}
           ${lib.optionalString managedRoute ''
             "HYDRA_FIXTURE_ROUTE_GRANTS=${pkgs.writeText "route-reader.sql" (routeRoles nodes).readerGrants}",
@@ -633,6 +661,12 @@ in
           ${lib.optionalString replaceExecution ''
             old_ip = "${nodes.machine.networking.primaryIPAddress}"
             execution_ip = "${executionIP}"
+            evaluator_ip = "${evaluatorIP}"
+            role_loss = "${if split then roleLoss else ""}"
+            evaluator_guest = ${if split then "producer" else "execution"}
+            spare_guest = ${if split then "spare" else "execution"}
+            sqlite = "${pkgs.sqlite.bin}/bin/sqlite3"
+            detached = "${python}/bin/python3 ${../examples/nixos-ha/routed/DetachedBuilder.py}"
             browser_ip = "${browserAddress nodes}"
             state = "${state}"
             nix_store = "${pkgs.nix}/bin/nix-store"

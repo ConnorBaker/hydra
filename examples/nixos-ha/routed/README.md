@@ -138,6 +138,54 @@ realization still share a store. The fixture does not cover losing an
 in-flight executor, losing the saved journal, independently failing the
 evaluator and builder, or publication to an external receiving store.
 
+## Lose the evaluator or builder host separately
+
+Keep both options above and set `roleLoss = "evaluator";` or
+`roleLoss = "builder";` in separate runs. Each test creates eleven guests
+and runs at most seven concurrently. After the cold handoff, the gateway on
+`successor` addresses two independent hosts.
+
+| Host | Endpoint | Restored state |
+| --- | --- | --- |
+| `producer` | `192.168.1.202:20060` | Evaluator journal, sources, roots and prepared derivations |
+| `execution` | `192.168.1.201:20070` | Worker execution directory, prepared derivations and settled outputs |
+
+Both addresses are in the initial configuration. Both stores already have
+the builder and core utilities. The fixture restores the same derivations
+into both stores. It does not transfer a newly discovered derivation
+between the two roles.
+
+Replay both saved requests on the split deployment. Before the outage,
+require an unchanged report journal or execution directory on the selected
+host and no new evaluations or builds. Power off only that host. Probe its
+port from the gateway before and during the outage, keeping the other
+role reachable. Require the surviving role, gateway, browser and both
+promoted PostgreSQL services to retain their host boot IDs and systemd
+invocation IDs. Check both databases remain out of recovery.
+
+Only after exclusion, restore the selected archive onto `spare`. Compare
+the restored history before opening its listener on the same address.
+Replay both saved requests again through the same browser origin, verify
+the protected history and finish the third jobset. This archive remains
+valid only across the interval without intervening work.
+
+### Lose the worker listener during a build
+
+In the builder variant, the new worker claims the third job and starts a
+detached executor. Hold the sandboxed Nix builder on its FIFO. Compare
+the on-disk admission with the exact winning grant, then kill only the
+worker listener. Retry the third form while the listener is down and after
+opening another listener on the same host. Both retries must preserve
+the charge, assignment, operation, execution boundary and occurrence.
+Require the executor service invocation and PID, builder PID and FIFO
+inode to remain unchanged, with no join evidence or output yet.
+
+Release that same builder. Require a join record for the original
+admission, the exact settled launch and released charge, one build call
+and all three outputs verified in the worker store. This interruption
+keeps the detached executor and its host alive. Power loss during a
+consumed launch and recovery without its journal remain open.
+
 ## Separate reconciliation and execution
 
 By default both gateways reconcile on `machine`. With `headless = true`,

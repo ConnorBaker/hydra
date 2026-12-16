@@ -704,8 +704,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     if replacement_ip:
         # The gateway binds every authorized worker profile before first use.
         fresh = work / "fresh.nix"
-        profiles.append(prepare(fresh, "fresh-build", "hydra-replacement-output",
-                                'echo "built after replacement" > "$out"'))
+        fresh_script = 'echo "built after replacement" > "$out"'
+        if os.getenv("HYDRA_FIXTURE_ROLE_LOSS") == "builder":
+            fresh_script = builder.replace("managed build after gateway loss", "built after replacement")
+        profiles.append(prepare(fresh, "fresh-build", "hydra-replacement-output", fresh_script))
 
     roots = work / "evaluation-roots"
     roots.mkdir()
@@ -756,8 +758,8 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     if replacement_ip:
         web["jobsets"].append(web["jobsets"][0] | {"name": "fresh", "source": str(fresh)})
         web["remote"]["profiles"].append({"project": PROJECT, "jobset": "fresh", "profile": "fresh"})
-        for key in ("evaluator", "realizationWorker"):
-            web["remote"][key]["host"] = replacement_ip
+        web["remote"]["evaluator"]["host"] = os.getenv("HYDRA_FIXTURE_EVALUATOR_IP", replacement_ip)
+        web["remote"]["realizationWorker"]["host"] = replacement_ip
     if evaluation_quota:
         web["remote"]["evaluationAdmission"] = {"pool": "gateway-evaluation", "slots": 1}
     if execution_host:
