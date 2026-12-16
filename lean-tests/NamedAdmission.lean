@@ -1,4 +1,4 @@
-import HydraQueuePostgres.RegistrationAdmission.Enrollment
+import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -485,14 +485,110 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   check ((← ledger "SELECT count(*) FROM hydra_grant_proposals.scopes" true) == "1")
     "silently created an unprepared caller scope"
 
+-- The two source databases have different registrations at the same
+-- key. Store the expected pair and ledger pin in the third database.
+open PostgresAdmission.Identity in
+private def fixedIdentity (config source alternate : Postgres.Transaction)
+    (seed : Bool) : IO PostgresAdmission.Identity.Config := do
+  let store ← ResourceReservedPostgres.openWith alternate "paired" limits
+  let some pin := store.authority.lineage | throw (IO.userError "missing named authority")
+  if seed then
+    let roles ← freshOrigin
+    discard <| config s!"CREATE TABLE public.fixture_pins(value text NOT NULL);
+      INSERT INTO public.fixture_pins VALUES ('{pin.identity}:{roles.evaluation}:{roles.realization}')" false
+  let [id, evaluation, realization] ← (·.splitOn ":") <$> config "SELECT value FROM public.fixture_pins" true
+    | throw (IO.userError "missing fixture pins")
+  check (pin.identity == id) "changed independent ledger"
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[]⟩
+  if seed then
+    for tx in [source, alternate] do
+      discard <| PostgresJobsetRunRegistry.openWith tx
+      discard <| PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+    -- An empty inventory alone cannot authorize a used allocator.
+    let change := "UPDATE hydra_realization_registration.allocator SET next_request = first_request"
+    discard <| source (change ++ " + 1") false
+    rejectPage (provisionSource source c)
+    discard <| source change false
+    rejectPage (provisionSource source {c with origin.realization := evaluation})
+    rejectPage (provisionLedger source alternate c)
+    provisionSource source c
+    let other := {c with origin := ← freshOrigin}
+    provisionSource alternate other
+    rejectPage (provisionLedger alternate alternate c)
+    provisionLedger source alternate c
+    rejectPage ((scope alternate alternate other).binding.verify)
+    rejectPage (provisionLedger alternate alternate other)
+    rejectPage (provisionEnrollment source alternate c)
+    provisionCaller source alternate c
+    provisionEnrollment source alternate c
+    rejectPage (provisionEnrollment source alternate c)
+    let reader := PostgresRegistration.reader (read source c)
+    check ((← reader.lastRequest).isNone && (← reader.latestInvocation "project".toUTF8).isNone)
+      "fresh bound source not empty"
+  return c
+
+open PostgresAdmission.Identity in
+private def fixedTurn (source ledger : Postgres.Transaction) (seed : Bool)
+    (c : Config) (first : Call) : IO Unit := do
+  let expected : PostgresAdmission.Expected :=
+    ⟨.realization ⟨⟨⟨1, 0⟩, ["foreign"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩, "build", "worker"⟩
+  let attempt := fun tx writer => runOnce tx writer c 1 "fixed" (fun frame => pure frame.plan) (fun _ => pure ())
+  let s := scope source ledger c
+  s.binding.verify
+  check (s.binding.expected.activation.isNone && !s.binding.pinned) "invented a worker activation"
+  for wrong in [{c with origin := ⟨c.origin.realization, c.origin.evaluation⟩},
+      {c with origin.evaluation := ""}, {c with origin.realization := c.origin.evaluation},
+      {c with pin.identity := c.origin.evaluation.take 32 |>.toString}] do
+    rejectPage ((scope source ledger wrong).binding.verify)
+    rejectPage (read source wrong "SELECT 'unexpected'")
+  rejectPage ((scope source ledger {c with scopes := #["other"]}).binding.verify)
+  rejectPage (attempt ledger ledger)
+  rejectPage (attempt source source)
+  rejectPage (PostgresAdmission.Enrollment.runOnce ledger s (source · true) 1 "unchecked"
+    (fun frame => pure frame.plan) (fun _ => pure ()))
+  let active := PostgresRegistration.reader (read source c)
+  check ((← active.latestInvocation "project".toUTF8) == some 1) "lost bound invocation"
+  check ((← active.evaluationPage "project".toUTF8 0 1 1).size == 1) "lost bound run"
+  let crossed := PostgresRegistration.reader (read ledger c)
+  rejectPage crossed.lastRequest
+  rejectPage (crossed.latestInvocation "missing".toUTF8)
+  rejectPage (crossed.evaluationPage "missing".toUTF8 0 1 1)
+  rejectPage (crossed.realizationPage firstRealization firstRealization 1)
+  let store ← ResourceReservedPostgres.openWith ledger "paired" limits
+  let receipt := store.authority.lookupGrantReceipt first.key first.operation first.request
+  if seed then
+    retain source ledger c first expected
+    check (← receipt).isNone "enrollment granted work"
+    let reserved ← IO.mkRef false
+    let rejected ← IO.mkRef false
+    let writer : Postgres.Transaction := fun sql ro => do
+      let reply ← ledger sql ro
+      if sql.contains "DO $$ DECLARE applied boolean; BEGIN" then reserved.set true
+      return reply
+    let switched : Postgres.Transaction := fun sql ro => do
+      unless (← reserved.get) && sql.contains s!"WHERE request_id = {first.key.request};" do
+        return ← source sql ro
+      try ledger sql ro
+      catch e =>
+        if e.toString.contains "missing or changed registration source" then rejected.set true
+        throw e
+    let .stopped ← attempt switched writer | throw (IO.userError "unexpected interrupted admission")
+    check ((← rejected.get) && (← receipt).isNone) "post-reservation read used a foreign source"
+    return
+  check (decide ((← recover source ledger c first) = some expected)) "changed enrollment on restart"
+  check (← (port source ledger c 1).check first) "lost enrolled registration"
+  let .stopped ← attempt source ledger | throw (IO.userError "fixed scheduler interrupted")
+  check ((← receipt) == some (.recorded (.granted 0))) "missing bound grant"
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
+  let execute := Postgres.transactionOn {cmd := psql}
+  let pinned ← fixedIdentity execute (client other) (client original) seed
   let frame ← source (client original) seed false
   let changed ← source (client other) seed true
-  let execute := Postgres.transactionOn {cmd := psql}
   -- This independent, empty allocator could issue zero, which is reserved
   -- for the initial scheduler position. Even its high-water read must fail.
   discard <| PostgresRealizationRegistration.openWith execute 0 99
@@ -503,6 +599,7 @@ def main (args : List String) : IO Unit := do
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
+  fixedTurn (client other) (client original) seed pinned first
   pointReads (client original) (client other) first
   pages (client original) seed first second
   let some lineage := store.authority.lineage | throw (IO.userError "missing pool ledger")

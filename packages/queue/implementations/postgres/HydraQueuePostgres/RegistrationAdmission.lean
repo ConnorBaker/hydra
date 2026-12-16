@@ -65,6 +65,11 @@ private def scopedCommand (s : Scope) (retained install : Bool) (sql : String) :
     IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed scheduler authorization'; END IF;
   END $roster$;
   DO $mode$ BEGIN
+    IF EXISTS (SELECT FROM pg_attribute WHERE attrelid = '{table}.registration_cursor'::regclass
+        AND attname = 'source_bound' AND NOT attisdropped) AND
+        current_setting('hydra.registration_origin', true) IS DISTINCT FROM '{Sql.encodeBlob s.key}' THEN
+      RAISE EXCEPTION 'protected registration source required';
+    END IF;
     IF (to_regclass('{table}.proposal_enrollment') IS NOT NULL) <> {required} THEN
       RAISE EXCEPTION 'wrong scheduler enrollment mode';
     END IF;
