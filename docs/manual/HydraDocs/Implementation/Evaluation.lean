@@ -1182,6 +1182,8 @@ Assume two supplied files for one exact request and two returned owner calls. Or
 
 In `ManagedEvalJobs.lean`, successive native listeners submit the same grant before either owner runs. A synthetic manager queues both files. Deliver the second first and replay the first while the evaluator is live. Count one evaluator child. The old charge survives child exit and a withheld manager response. Even after the seal, denying quiescence retains both charges. Accepting the joined command releases only the old charge. Retiring first instead leaves zero children and both owners replay.
 
+The Linux `managed-iets-evaluator` VM checks the {bpref "managed-local-evaluator-join"}[installed manager] separately. After the launcher, Iets and the command helper exit, one background descendant remains in the command cgroup with all three standard streams on `/dev/null`. Replace the listener and replay the trigger. Require the same capture owner, systemd invocation and held grant, one open attempt and a waiting second job. Let the descendant exit. Check group drain, a joined failure for the original command unit, attempt and source, release of the same grant and completion of the waiting job.
+
 The {bpref "managed-evaluator-execution-boundary"}[deployment obligation] still requires authenticated handoff, preserved commits and manager coverage of every descendant. Restoring an earlier database copy with the same identity can admit another begin. A manager that waits only for the direct child can report success while a descendant remains live.
 :::
 
