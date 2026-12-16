@@ -158,6 +158,82 @@ open Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork (Protected)
 open private Producer.endpoint Producer.store Pool.store from HydraWeb.Jobsets.EvaluationAdmission
 
+/-- Opening a direct evaluator journal, including terminal replay, passes
+through the exact pool reservation and a recorded successful grant. -/
+theorem journal_grant {p : Producer} {s t : Token} {result}
+    (opened : p.openJournal s = .ok result t) :
+    ∃ assignment u v, (Producer.store p).reserve p.grant.key s = .ok () u ∧
+      (Producer.store p).grant p.grant.key p.grant.operation p.grant.request u =
+        .ok (.grant (.recorded (.granted assignment))) v := by
+  unfold Producer.openJournal at opened
+  obtain ⟨_, u, reserved, rest⟩ := Hydra.EST.bind_ok.mp opened
+  obtain ⟨granted, v, issued, rest⟩ := Hydra.EST.bind_ok.mp rest
+  split at rest <;> try cases rest
+  exact ⟨_, u, v, reserved, issued⟩
+
+open Hydra.Completion.GrantRecovery (State)
+
+/-- The registration and grant progress through separate histories. A
+replacement serving the pinned owner recovers the original receipt. If its
+pool reads the advanced ledger, the open-journal check recovers the exact
+grant that passed admission. Its current hold is a separate observation. -/
+theorem independent_reopen
+    {a : Allocation} {history : List Command} {scope : Scope} {token : String}
+    {receipt : DurableReceipt} {pool other : Pool} {authority endpoint budget} {p q : Producer} {i j : Token}
+    {service replacement : DurableService} {registry next : Registry ByteArray ByteArray ByteArray ByteArray}
+    {s t u v : Token} {force replayed : Bool}
+    {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat} {view : List Command}
+    {original gateway listener pin : ByteArray} {authority' endpoint' budget' result}
+    {k l x y z w : Token} {first later : State UInt64 UInt64 String}
+    (valid : ¬ token.trimAscii.isEmpty = true)
+    (uses : service.Uses registry)
+    (accepted : service.register scope token force s = .ok (.accepted receipt replayed) t)
+    (stored : ∀ run, Recorded service registry scope token force replayed run s t →
+      (recover a history).history (scopeBytes scope, token.toUTF8) = some run)
+    (protectedCalls : history <+: before.protectedLog)
+    (steps : Relation.ReflTransGen (Provision a)
+      (some ((Assignment.mk a (some original)).binding, before)) (some (pin, after)))
+    (authorized : Authorized a gateway listener pin)
+    (served : after.CanServe epoch view)
+    (attached : replacement.Uses next)
+    (lookup : next.lookup (scopeBytes scope) token.toUTF8 u =
+      .ok ((recover a view).history (scopeBytes scope, token.toUTF8)) v)
+    (prepared : pool.forRun authority endpoint receipt budget i = .ok p j)
+    (started : p.start x = .ok result y)
+    (recorded : ∀ assignment m n,
+      (Producer.store p).reserve p.grant.key x = .ok () m →
+      (Producer.store p).grant p.grant.key p.grant.operation p.grant.request m =
+        .ok (.grant (.recorded (.granted assignment))) n →
+      first.lookupGrantReceipt p.grant.key p.grant.operation p.grant.request =
+        some (.recorded (.granted assignment)))
+    (advanced : Relation.ReflTransGen State.Step first later)
+    (resumed : other.forRun authority' endpoint' receipt budget' k = .ok q l)
+    (read : (Producer.store q).lookupGrantReceipt q.grant.key q.grant.operation q.grant.request z =
+      .ok (later.lookupGrantReceipt q.grant.key q.grant.operation q.grant.request) w) :
+    gateway = original ∧ listener = original ∧
+    replacement.register scope token force u = .ok (.accepted receipt true) v ∧
+    authority = authority' ∧ p.grant = q.grant ∧ q.checkOpen z = .ok () w ∧
+    ∃ assignment m n, (Producer.store p).reserve p.grant.key x = .ok () m ∧
+      (Producer.store p).grant p.grant.key p.grant.operation p.grant.request m =
+        .ok (.grant (.recorded (.granted assignment))) n ∧
+      (Producer.store q).lookupGrantReceipt p.grant.key p.grant.operation p.grant.request z =
+        .ok (some (.recorded (.granted assignment))) w := by
+  obtain ⟨run, seen, decoded⟩ := register_recorded uses accepted
+  obtain ⟨caller, writer, visible, _⟩ :=
+    authorized_retry (stored run seen) protectedCalls steps served authorized run.binding
+  rw [visible] at lookup
+  have replay := register_retained valid (retained_of_lookup attached lookup seen.1 decoded)
+  obtain ⟨same, grant⟩ := same_request prepared resumed rfl rfl
+  unfold Producer.start at started
+  obtain ⟨_, _, opened, _⟩ := Hydra.EST.bind_ok.mp started
+  obtain ⟨assignment, m, n, reserved, issued⟩ := journal_grant opened
+  have retained := State.lookupGrantReceipt_survives_steps advanced _ _ _
+    (recorded assignment m n reserved issued)
+  rw [← grant, retained] at read
+  refine ⟨caller, writer, replay, same, grant, ?_, assignment, m, n, reserved, issued, read⟩
+  rw [grant] at read
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, read, rfl⟩
+
 /-- Preparation with a provisioned identity has no ordinary endpoint branch. -/
 private theorem protected_route {pool : Pool} {id : JournalAuthority.Id} {endpoint run budget}
     {p : Producer} {s t : Token}

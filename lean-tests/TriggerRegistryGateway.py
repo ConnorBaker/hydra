@@ -1,4 +1,4 @@
-"""Recover a browser trigger through two native listeners of one SQLite writer."""
+"""Replay browser triggers through independent and attached registration listeners."""
 
 from contextlib import ExitStack, closing
 from copy import deepcopy
@@ -70,15 +70,20 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
     source = str(source_file)
     options = ["--workers", "1", "--no-instantiate"]
 
-    def instrument(name, executable, arguments):
+    def instrument(name, executable, arguments, *, log=launches, resume=None):
         sample = json.dumps({"attrPath": ["one.job"], "drvPath": "test.drv", "outputs": {"out": None}})
         program = directory / name
         program.write_text(
             f"#!{sys.executable}\n"
-            "import os, sys\n"
+            "import os, sys, time\n"
             f"assert sys.argv[1:] == {arguments!r}\n"
-            f"with open({str(launches)!r}, 'a') as log:\n"
+            f"with open({str(log)!r}, 'a') as log:\n"
             f"    print({name!r}, file=log)\n"
+            f"resume = {str(resume) if resume else None!r}\n"
+            "deadline = time.monotonic() + 60\n"
+            "while resume and not os.path.exists(resume):\n"
+            "    if time.monotonic() >= deadline: sys.exit(1)\n"
+            "    time.sleep(0.05)\n"
             f"executable = {executable!r}\n"
             "if executable:\n"
             "    os.execv(executable, [executable, *sys.argv[1:]])\n"
@@ -186,7 +191,13 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         registry_db = directory / "independent.sqlite"
         del remote["triggerRegistry"]
         remote["registry"]["database"] = str(ledger_db)
-        ranges = [{"authority": authority, "first": 51, "last": 60}]
+        alternate = "alternate-owner"
+        ranges = [{"authority": authority, "first": 51, "last": 60},
+                  {"authority": alternate, "first": 61, "last": 70}]
+        observed = directory / "independent-launches"
+        resume = directory / "independent-resume"
+        gated = instrument("independent-iets", iets, ["eval-jobs", *options, source], log=observed, resume=resume)
+        remote["evaluator"].update(authority="independent-evaluator", iets=gated)
         remote["independentRegistry"] = {
             "authority": authority, "host": "127.0.0.1", "port": primary, "invocationRanges": ranges,
         }
@@ -201,23 +212,113 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         setup = directory / "independent-setup.json"
         setup.write_text(json.dumps(settings))
         subprocess.run([registry, "--initialize", setup], check=True, timeout=8)
-        for replay in [False, True]:
-            writer = launch(registry, settings, f"127.0.0.1:{primary}", f"independent-listener-{replay}")
-            ready(writer, primary)
-            caller = launch(gateway, independent, web, f"independent-caller-{replay}")
+
+        def restart(port, stage):
+            remote["independentRegistry"]["port"] = port
+            writer = launch(registry, settings, f"127.0.0.1:{port}", f"independent-listener-{stage}")
+            ready(writer, port)
+            caller = launch(gateway, independent, web, f"independent-caller-{stage}")
             ready(caller, web)
+            return writer, caller
+
+        def submit(replayed):
             answer = request(trigger)
-            assert answer["accepted"] and answer["replayed"] == replay and answer["runId"] == 51, answer
+            assert answer["accepted"] and answer["replayed"] == replayed and answer["runId"] == 51, answer
+
+        writer, caller = restart(primary, "offline")
+        submit(False)
+        stop(caller)
+        stop(writer)
+        retained = registration(registry_db)
+        assert retained[:4] == (51, b'["demo","jobs"]', trigger.encode(), b"false")
+        producer_info = json.loads(retained[4])["producer"]
+        assert producer_info["authority"] == "independent-evaluator" and producer_info["profile"] == "jobs"
+        operation = bytes(producer_info["operation"])
+        profile = bytes(producer_info["journalSource"])
+        assert len(operation) == 32 and json.loads(profile)["source"] == source
+        attempt = ("51", "0", b"\x00hydra.jobset-operation.v1" + operation + profile)
+        owner_query = "SELECT first_id, last_id, binding FROM hydra_jobset_allocation"
+        assignment = one(registry_db, owner_query)
+        assert assignment[:2] == (51, 60)
+        writer, caller = restart(primary, "recovered")
+        submit(True)
+        assert registration(registry_db) == retained and not rows(ledger_db)
+
+        # Admission has its own history. While a real producer is blocked,
+        # replace both the registration listener and the calling gateway.
+        journal = directory / "independent-journal.sqlite"
+        agent = launch(evaluator, {"iets": gated, "sqlite": sqlite, "journal": str(journal),
+                       "profiles": [{"key": "jobs", "source": source, "evaluationArgs": options}]},
+                       f"127.0.0.1:{evaluation}", "independent-worker")
+
+        def journal_entry():
+            return one(journal, "SELECT invocation, number, source, outcome FROM hydra_eval_attempts")
+
+        def charge():
+            return one(ledger_db, """
+                SELECT g.request_id, g.generation, g.operation, g.claimant, g.expected, g.assignment,
+                       g.descriptor, g.slot_held, r.state, r.winning_operation
+                FROM hydra_scoped_reserved_evaluation_grants g
+                JOIN hydra_scoped_reserved_evaluation_requests r USING (request_id, generation)
+            """)
+
+        def intact():
+            assert registration(registry_db) == retained and not rows(ledger_db)
+            assert one(registry_db, owner_query) == assignment
+            assert journal_entry() == attempt + (None,)
+            assert charge() == held
+            assert one(ledger_db, "SELECT lower(hex(identity)) FROM hydra_scoped_reserved_evaluation_lineage") == (ledger,)
+            assert one(ledger_db, "SELECT binding FROM hydra_web_evaluator_pool") == (binding,)
+            assert observed.read_text().splitlines() == ["independent-iets"]
+
+        try:
+            ready(agent, evaluation)
+            until(lambda: observed.exists() and observed.read_text(), "independent producer did not start")
             stop(caller)
-            assert len(rows(registry_db)) == 1 and not rows(ledger_db)
-            if not replay:
-                changed = deepcopy(independent)
-                changed["remote"]["evaluationAdmission"]["slots"] = 2
-                refused(changed, "independent-quota", "cannot change its evaluator admission policy")
-                fresh = deepcopy(independent)
-                fresh["remote"]["registry"]["database"] = str(directory / "new-ledger.sqlite")
-                refused(fresh, "independent-fresh", "different trigger registry authority")
+            held = charge()
+            assert held[:6] == ("51", "0", "0", "0", None, "0") and held[7:] == (1, "pending", "0"), held
+            assert json.loads(held[6]) == {
+                "invocation": "51", "attempt": "0", "authority": producer_info["authority"], "profile": "jobs",
+                "operation": list(operation), "profileBinding": profile.decode(),
+            }
+            intact()
+            changed = deepcopy(independent)
+            changed["remote"]["evaluationAdmission"]["slots"] = 2
+            refused(changed, "independent-quota", "cannot change its evaluator admission policy")
+            intact()
+            fresh = deepcopy(independent)
+            fresh["remote"]["registry"]["database"] = str(directory / "new-ledger.sqlite")
+            refused(fresh, "independent-fresh", "different trigger registry authority")
+            intact()
+            # The other owner belongs to the very same range plan and pool.
+            wrong = deepcopy(independent)
+            wrong["remote"]["independentRegistry"]["authority"] = alternate
+            refused(wrong, "independent-owner", "different trigger registry authority")
+            intact()
             stop(writer)
+            intact()
+            writer, caller = restart(secondary, "charged")
+            intact()
+            submit(True)
+            pending = request()["jobset"]
+            assert pending["epoch"] == producer_info["historyEpoch"] and pending["latest"]["id"] == 51
+            assert pending["latest"]["evaluation"] == {
+                "status": "pending", "message": "The evaluator journal remains open",
+            }, pending
+            intact()
+        finally:
+            resume.touch()
+        epoch = until(lambda: accounted_epoch(51), "independent run did not finish")
+        assert producer_info["historyEpoch"] == epoch
+        until(lambda: charge()[7] == 0, "independent evaluation charge was not released")
+        assert charge() == held[:7] + (0, "succeeded", "0")
+        assert journal_entry() == attempt + (b'"completed"',)
+        assert one(registry_db, owner_query) == assignment
+        assert registration(registry_db) == retained and not rows(ledger_db)
+        assert observed.read_text().splitlines() == ["independent-iets"]
+        stop(caller)
+        stop(writer)
+        stop(agent)
 
         def drop_acceptance(payload):
             if len(payload) < 5 or len(payload) != int.from_bytes(payload[1:5], "big") + 5:
@@ -457,7 +558,7 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
             assert profile["bindingDescriptor"] == {
                 "managedExecution": "systemd-cgroup-v2", "inputArtifact": declared | {"narSize": size},
             }
-    print("Web trigger recovery survived registry listener and gateway replacement on one SQLite history")
+    print("Browser trigger replay preserved the independent charge and the attached registration")
 
 
 if __name__ == "__main__":
