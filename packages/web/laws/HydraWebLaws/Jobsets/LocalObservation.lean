@@ -2,7 +2,7 @@ module
 
 public import HydraWebLocal.Jobsets.LocalHistory
 import all HydraWebLocal.Jobsets.LocalHistory
-import all HydraJobsetApi.Service
+import all HydraJobsetApi.Service.Types
 
 namespace Hydra.Web.Jobsets.LocalHistory
 open Hydra.Jobset

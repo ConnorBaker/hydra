@@ -247,7 +247,7 @@ lake build @hydra-scheduler
 lake build Hydra
 ```
 
-[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. `packages/jobset/direct/` uses `path = "../../evaluation/api"` to require `hydra-lib-evaluation-api`. A Lean source path is relative to its library root. For example, `HydraJobsetApi/Service.lean` in `packages/jobset/api/` is imported as `HydraJobsetApi.Service` and defines `Hydra.Jobset.Service`.
+[Lake](https://lean-lang.org/doc/reference/latest/Build-Tools-and-Distribution/Lake/) resolves local requirements relative to the package that declares them. `packages/jobset/direct/` uses `path = "../../evaluation/api"` to require `hydra-lib-evaluation-api`. A Lean source path is relative to its library root. For example, `HydraJobsetApi/Service/Types.lean` in `packages/jobset/api/` is imported as `HydraJobsetApi.Service.Types` and defines `Hydra.Jobset.Service`. Import `HydraJobsetApi.Service` for the same types with their JSON codecs.
 
 The [pinned Lean implementation](https://github.com/leanprover/lean4/blob/0b77e12952ad39077d80d8bd6b66d601f225c321/src/Lean/Util/Path.lean#L56-L82) selects the first matching root before looking for the rest of a module path. For example, split `Hydra.A`, `Hydra.B` and `Hydra.C` across three packages. Lake can pass explicit artifact paths to the compiler, but a standalone client using `LEAN_PATH` misses imports in all six directory orders. Giving the libraries distinct roots allows the same client to find all three. Separate roots also let the manual locate each source file.
 

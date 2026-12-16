@@ -1,4 +1,5 @@
 import HydraJobsetApi.Protocol.JobsetGateway.Core
+import HydraJobsetApi.Service
 import Std.Http
 
 /-! The local JSON API used by the Perl web application. -/

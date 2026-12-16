@@ -2,7 +2,7 @@ module
 
 public import HydraWeb.Jobsets.ReadDetail
 public import HydraRegistryLaws.Protocol.JobsetRegistryRead
-import all HydraJobsetApi.Service
+import all HydraJobsetApi.Service.Types
 import all HydraRegistryApi.JobsetRunRegistry
 import all HydraRegistryLaws.Protocol.JobsetRegistryRead
 public import HydraWebLaws.Jobsets.GatewayObservation
