@@ -9,6 +9,7 @@ protected managed PostgreSQL writer. A discarded reply stays ambiguous
 at the caller while the original admission remains charged. -/
 
 open Std.Net Std.Async
+open Lean (Json toJson)
 open Hydra.Agent (WorkerInstance)
 open Hydra.Agent.Control (DispatchHandle)
 open Hydra.Agent.Recovery (ExecutionIdentity)
@@ -166,6 +167,93 @@ private def exercise (tx : Transaction) : IO Unit := do
       (← remote.readLaunchableAt route actor fresh freshOccurrence).isSome)
       "a fresh exact admission could not be observed"
 
+private def freeLoopbackPort : IO UInt16 := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    return (← socket.getSockName).port
+  finally
+    socket.close
+
+private def exerciseInstalled (tx : Transaction) (command : String)
+    (serviceFile configFile : System.FilePath) : IO Unit := do
+  let offered := { config with claimants := #[19, 20] }
+  let port ← freeLoopbackPort
+  let host := "127.0.0.1"
+  let writeConfig := fun (c : Config) => IO.FS.writeFile configFile (Json.mkObj [
+    ("postgres", Json.mkObj [("service", toJson "fixture"), ("serviceFile", toJson serviceFile)]),
+    ("history", toJson c.history), ("wireHistory", toJson c.wireHistory),
+    ("scope", toJson c.scope), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits),
+    ("claimants", toJson c.claimants), ("claimant", toJson (19 : UInt64)),
+    ("host", toJson host), ("port", toJson port.toNat)]).compress
+  let launch : IO.Process.SpawnArgs := {
+    cmd := command, args := #[configFile.toString]
+    env := #[("PGDATABASE", some "ignored-database"), ("PGUSER", some "ignored-user")]
+  }
+  let rejectsStartup := fun candidate diagnostic => do
+    writeConfig candidate
+    let result ← IO.Process.output launch
+    require (result.exitCode != 0 && result.stderr.contains diagnostic)
+      s!"unexpected managed admission startup result ({result.stderr})"
+  rejectsStartup { offered with history := String.ofList (List.replicate 32 'b') }
+    "relation \"hydra_resource_reserved.pool\" does not exist"
+  require ((← tx "SELECT to_regnamespace('hydra_resource_reserved') IS NULL" true) == "t")
+    "managed listener provisioned an empty writer"
+  let c ← Managed.provision tx offered
+  rejectsStartup { c with scope := c.wireHistory } "missing, changed or superseded warm fleet"
+  let ledger ← Managed.openLedger tx c
+  let actor ← IO.ofExcept (WorkerInstance.parse "fixture-worker")
+  let peer ← IO.ofExcept (WorkerInstance.parse "fixture-peer")
+  ledger.reopen 19 actor
+  ledger.reopen 20 peer
+  let pool ← Managed.reopen tx c 19
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"exact work", #[⟨"cpu", 1⟩]⟩)
+  let reserve := fun (handle : DispatchHandle) => do
+    pool.store.reserve handle.key
+    let .grant (.recorded (.granted 0)) ← pool.store.grant handle.key handle.dispatch.operation
+        ⟨handle.dispatch.claimant, none, descriptor⟩ | throw (IO.userError "missing held fixture grant")
+  let handle : DispatchHandle := ⟨⟨1, 1⟩, ⟨7, 19, 0, descriptor⟩⟩
+  let other : DispatchHandle := ⟨⟨2, 1⟩, ⟨7, 20, 0, descriptor⟩⟩
+  reserve handle
+  reserve other
+  writeConfig c
+  let child ← IO.Process.spawn launch
+  try
+    let route : Route := ⟨c.wireHistory, c.scope, 19⟩
+    let occurrence : ExecutionIdentity := ⟨"fixture-boundary", "1-1-0"⟩
+    let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨host, port, 3000⟩
+    let remote := client endpoint
+    let read := remote.readLaunchableAt route actor handle occurrence
+    let probe := (client {endpoint with timeoutMs := 250}).readLaunchableAt route actor handle occurrence
+    let mut ready := false
+    for _ in [:100] do
+      if let .ok none ← probe.toBaseIO then
+        ready := true
+        break
+      if (← child.tryWait).isSome then throw (IO.userError "managed listener exited before readiness")
+      IO.sleep 25
+    require ready "managed listener did not observe the pending grant"
+    let rejectRoute := fun submitted worker grant message => do
+      let nonce := ByteArray.mk (Array.replicate 32 17)
+      let request := encodeRequest nonce submitted ⟨.claim, worker, grant, occurrence⟩
+      let reply ← endpoint.callBefore (← endpoint.deadline) service method request
+      require (reply.status.code == .invalidArgument && reply.message.isEmpty) message
+    rejectRoute {route with scope := route.history} actor handle
+      "crossed scope reached installed claimant"
+    rejectRoute {route with claimant := 20} peer other
+      "registered peer reached installed claimant"
+    let .unrecorded ← pool.journal.read other.key other.dispatch
+      | throw (IO.userError "installed listener claimed another worker's permission")
+    require ((← remote.claimAt route actor handle occurrence) == .acquired &&
+      (← remote.claimAt route actor handle occurrence) == .alreadyClaimed && (← read).isSome &&
+      (← pool.readInstance handle.key handle.dispatch occurrence) == some actor)
+      "installed listener did not retain the exact admitted occurrence"
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
 def main : List String → IO Unit
   | [psql] => exercise (transactionOn { cmd := psql })
+  | [psql, command, serviceFile, configFile] =>
+    exerciseInstalled (transactionOn { cmd := psql }) command serviceFile configFile
   | _ => throw (IO.userError "expected the PostgreSQL client for a fresh disposable database")
