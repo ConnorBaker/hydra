@@ -202,6 +202,7 @@ in
         openssl = "${pkgs.openssl.bin}/bin/openssl";
         channel = lib.getExe channel;
         flock = "${pkgs.util-linux}/bin/flock";
+        coreutils = "${pkgs.coreutils}/bin";
       };
     in
     cluster.setup

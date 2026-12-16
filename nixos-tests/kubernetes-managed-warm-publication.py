@@ -219,8 +219,9 @@ with subtest("Deliver once, collect both stores and recheck the exact receiving 
 with subtest("A busy sender lock or missing receiver suppresses only the publication"):
     # Exercise the actual sender inode across the mounted volume.
     marker = settings + "/locked"
+    coreutils = tools["coreutils"]
     start_on(kube1, "scheduled-lock", tools["flock"], "-xn", ack + ".lock",
-             "/bin/sh", "-c", f"touch {marker} && exec sleep infinity")
+             "/bin/sh", "-c", f"{coreutils}/touch {marker} && exec {coreutils}/sleep infinity")
     kube1.wait_until_succeeds("test -e " + marker, timeout=timeout)
     check_publication(False)
     kube1.succeed("systemctl stop scheduled-lock")
