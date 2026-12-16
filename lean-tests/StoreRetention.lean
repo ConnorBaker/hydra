@@ -198,8 +198,16 @@ private def publication (directory : System.FilePath) (registry : Registry)
   rejects (write {replace with next := other} duplicate) "equal rank replaced another release"
   rejects (write {replace with incumbent := some other} live) "equal bytes replaced a different incumbent"
   rejects (write replace duplicate) "another retention handle substituted for the requested one"
+  let before ← read registry id
+  require (before.epoch == 3 && before.observation == some second) "unexpected incumbent before install"
   install registry id 5
+  let installed ← read registry id
+  require (installed.epoch == 5 && installed.observation == before.observation)
+    "an epoch increase changed the incumbent"
   install registry id 4
+  let repeated ← read registry id
+  require (repeated.epoch == installed.epoch && repeated.observation == installed.observation)
+    "a delayed installation changed the head"
   rejects (write replace live) "delayed old writer published at a new epoch"
   let fresh := {replace with epoch := 5}
   let rival ← create registry "other" 5
@@ -213,6 +221,22 @@ private def publication (directory : System.FilePath) (registry : Registry)
   let head ← read registry id
   require (head.epoch == 5 && head.observation == some second) "failed comparison changed the head"
   write fresh live
+
+  -- Negative control on a separate name. Replacing the serving file
+  -- with its exact old bytes breaks both fences despite valid encoding.
+  let unsafeName ← create registry "rollback-control" 3
+  let old := { initial with destination := unsafeName }
+  let prior ← IO.FS.readFile (file registry unsafeName.name)
+  install registry unsafeName 5
+  publish registry unsafeName ⟨unsafeName, 5, none, second⟩ live
+  rejects (publish registry unsafeName old live) "stale writer succeeded before rollback"
+  let higher ← read registry unsafeName
+  require (higher.epoch == 5 && higher.observation == some second) "expected the newer head"
+  IO.FS.writeFile (file registry unsafeName.name) prior
+  publish registry unsafeName old live
+  let lower ← read registry unsafeName
+  require (lower.epoch == 3 && lower.observation == some first)
+    "expected the unprotected control to accept its stale writer after rollback"
 
 private def recover (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
@@ -272,6 +296,21 @@ private def release (nix nixStore : System.FilePath) (directory : System.FilePat
   let _ ← checked nixStore directory #["--gc"]
   let missing ← info nix directory path
   require (missing.exitCode != 0) "the release failed to make its artifact collectable"
+  let invalid ← checked nixStore directory #["--check-validity", "--print-invalid", "--", path]
+  require (invalid.trimAscii == path.toSlice) "expected the published root to be absent after GC"
+  let (replacement, _) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+    registry.destination registry.storeDir
+  let historical ← read replacement id
+  require (historical.epoch == head.epoch && historical.observation == head.observation)
+    "a fresh reader lost the historical head after GC"
+  let .released ← replacement.observeReference reference "after-collection" |
+    throw (IO.userError "a historical head supplied fresh retention")
+  install replacement id 6
+  let fenced ← read replacement id
+  require (fenced.epoch == 6 && fenced.observation == historical.observation)
+    "fencing a collected release changed its identity"
+  rejects (publish replacement id ⟨id, 6, fenced.observation, releaseOf 5 live⟩ live)
+    "a fresh writer republished the collected incumbent"
 
 -- A cooperating release uses the same lock file. Replacing its directory
 -- mid-handoff deliberately breaks that assumption, even at the same path.

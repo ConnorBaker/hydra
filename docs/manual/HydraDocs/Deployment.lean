@@ -550,10 +550,24 @@ This interpretation assumes trusted installation, authorized writers and release
 In `StoreRetention.lean`, a delayed higher release misses its incumbent, an older writer loses authority and identical metadata cannot substitute for another binding. A replacement reader sees the historical pointer after release. Another update using that released handle fails. Serving later requires its own availability guarantee.
 :::
 
-:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, delayed-publication-order, publication-acknowledgment-refinement, unmatched-retention-release, retained-pointer-commit") (tags := "open-obligation")
+:::theorem "mutable-head-history" (parent := "deployment-refinement") (uses := "retained-pointer-commit, guarded-release-order") (lean := "Hydra.Fencing.State.install_eq, Hydra.Store.MutablePublication.Observed, Hydra.Store.MutablePublication.observed, Hydra.Store.MutablePublication.Installed, Hydra.Store.MutablePublication.installed, Hydra.Store.MutablePublication.Commit.compared, Hydra.Store.MutablePublication.Renamed, Hydra.Store.MutablePublication.Ordered, Hydra.Store.MutablePublication.Installed.fences, Hydra.Store.MutablePublication.ordered_reads")
+Consider two successful reads of one local name in the same registry and history. Assume canonical records identify their states unambiguously. Suppose the bytes observed under the first lock reach those observed under the second by a finite sequence of installation and publication renames.
+
+The second epoch is at least the first. Every later publication along such a history must meet or exceed an installed epoch and strictly outrank its incumbent if one existed. An occupied head stays occupied. Its entire release, including the retention reference and ordered roots, is unchanged or its rank strictly increases. These comparisons give no assurance that a reader can still fetch the artifact.
+:::
+
+:::proof "mutable-head-history"
+Invert the locked reads to get their canonical bytes. An installation stages the greater of the installed and requested epochs with the incumbent unchanged. A publication reads exactly the epoch and incumbent in its comparison and can replace an occupied name only at a higher rank. Compose these alternatives along the file history.
+
+To establish reachability, serialize every committed rename at the protected name, including effects followed by a failed unlock or lost reply. Each read must see the preceding record and each rename must install the staged bytes. Endpoint reachability alone cannot detect an intervening rollback. In `StoreRetention.lean`, restoring the original empty record on a separate control name lets a rejected writer at epoch three install release one after epoch five had installed release two.
+
+On the protected name, a fresh registry reader still sees epoch five and release four after release of the pin and stock Nix collection of the published root. Installing epoch six preserves that release. Republishing with its retired handle fails.
+:::
+
+:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, delayed-publication-order, publication-acknowledgment-refinement, unmatched-retention-release, retained-pointer-commit, mutable-head-history") (tags := "open-obligation")
 *Open obligation.* Interpret each committed name update at its authoritative observation point. Preserve epoch and release order. Justify the acknowledgement even if artifacts become unusable between validation and commit.
 
-{bpref "native-publication-acknowledgment"}[Native publication] records a retained reference for a request and generation. Replaying that link can succeed after release. A mutable name still needs a destination operation that compares the installed epoch and visible release while replacing the pointer.
+{bpref "native-publication-acknowledgment"}[Native publication] records a retained reference for a request and generation. Replaying that link can succeed after release. The local adapter compares both the installed epoch and the visible release at replacement. No deployed jobset service calls this mutable pointer operation. Connecting a service requires authorized installation, release ranks and a protected history. The destination must preserve the captured closure through commit and separately cover any later serving interval.
 
 The {bpref "unmatched-retention-release"}[retention guard] tests binding identity. It provides no ordering between epochs. Replacing the lock directory during handoff can also defeat exclusion even when every release checks the exact handle.
 :::

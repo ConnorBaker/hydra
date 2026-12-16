@@ -104,4 +104,137 @@ public theorem Commit.usable_at_rename (ok : Commit registry id q retained s t) 
   rw [← roots]
   exact live.usable coherent
 
+/-- Observe canonical bytes during a successful locked read. The result
+contains no claim that the release is still protected. -/
+public def Observed (registry : Registry) (id : Destination) (raw : String) (s t : World) : Prop :=
+  ∃ lock u v w,
+    IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u ∧
+    lock.lock true u = .ok () v ∧ IO.FS.readFile (file registry id.name) v = .ok raw w ∧
+    lock.unlock w = .ok () t
+
+/-- A successful adapter read returns the head represented by the
+canonical record read under this registry's lock. -/
+public theorem observed {head : State (Option Release)}
+    (ok : read registry id s = .ok head t) :
+    Observed registry id (encode registry id head) s t := by
+  obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
+  exact ⟨lock, u, v, w, opened, enter, read_exact body, leave⟩
+
+/-- The installation effect ends at rename, even if unlock or delivery
+of the acknowledgement subsequently fails. -/
+public def Installed (registry : Registry) (id : Destination) (epoch : Nat)
+    (before : State (Option Release)) (s t : World) : Prop :=
+  ∃ u v, IO.FS.readFile (file registry id.name) s = .ok (encode registry id before) u ∧
+    IO.FS.writeFile ((file registry id.name).toString ++ ".new")
+      (encode registry id (before.install epoch)) u = .ok () v ∧
+    IO.FS.rename ((file registry id.name).toString ++ ".new") (file registry id.name) v = .ok () t
+
+/-- Invert an actual installation, including its lock and staged write. -/
+public theorem installed {epoch : Nat} (ok : install registry id epoch s = .ok () t) :
+    ∃ lock u v w before,
+      IO.FS.Handle.mk (registry.directory / ".lock") .append s = .ok lock u ∧
+      lock.lock true u = .ok () v ∧ Installed registry id epoch before v w ∧
+      lock.unlock w = .ok () t := by
+  unfold install at ok
+  obtain ⟨lock, u, v, w, opened, enter, body, leave⟩ := lock_ok ok
+  obtain ⟨before, x, got, write⟩ := EST.bind_ok.mp body
+  unfold writeRecord at write
+  obtain ⟨_, y, staged, renamed⟩ := EST.bind_ok.mp write
+  exact ⟨lock, u, v, w, before, opened, enter, ⟨x, y, read_exact got, staged, renamed⟩, leave⟩
+
+/-- One protected name's file at consecutive rename points. Capture
+the effect even when no reply was delivered. The caller must establish
+that the rename installed the bytes staged here and that its input was
+the previous head, without intervening writers or rollback. -/
+public inductive Renamed (registry : Registry) (id : Destination) : String → String → Prop where
+  /-- The endpoint of the installation body extracted by `installed`. -/
+  | installation {epoch : Nat} {before : State (Option Release)} {s t : World} (effect : Installed registry id epoch before s t) :
+      Renamed registry id (encode registry id before) (encode registry id (before.install epoch))
+  /-- The endpoint of the publication body extracted by `published`. -/
+  | publication {q : Update Release} {retained : Retained} {s t : World} (effect : Commit registry id q retained s t) :
+      Renamed registry id (encode registry id ⟨q.epoch, q.incumbent⟩)
+        (encode registry id ⟨q.epoch, some q.next⟩)
+
+/-- Epoch can advance without changing a release. An occupied head stays
+occupied, retaining the entire value unless the rank strictly increases. -/
+public def Ordered (before after : State (Option Release)) : Prop :=
+  before.epoch ≤ after.epoch ∧ ∀ old, before.observation = some old →
+    ∃ next, after.observation = some next ∧ (old = next ∨ old.rank < next.rank)
+
+private theorem ordered_trans {a b c} (ab : Ordered a b) (bc : Ordered b c) : Ordered a c := by
+  refine ⟨ab.1.trans bc.1, ?_⟩
+  intro old present
+  obtain ⟨mid, visible, left⟩ := ab.2 old present
+  obtain ⟨next, final, right⟩ := bc.2 mid visible
+  refine ⟨next, final, ?_⟩
+  rcases left with rfl | less
+  · exact right
+  rcases right with rfl | more
+  · exact .inr less
+  exact .inr (less.trans more)
+
+/-- At a publication rename, the compared incumbent and epoch are
+exactly those encoded in the serving file that the publisher read. -/
+public theorem Commit.compared (effect : Commit registry id q retained s t) :
+    (∃ u, IO.FS.readFile (file registry id.name) s =
+      .ok (encode registry id ⟨q.epoch, q.incumbent⟩) u) ∧
+    ∀ old, q.incumbent = some old → old.rank < q.next.rank := by
+  obtain ⟨⟨epoch, visible⟩, _, u, _, _, got, _, same, incumbent, later, _⟩ := effect
+  exact ⟨⟨u, by rw [same, incumbent]; exact got⟩, by rw [incumbent]; exact later⟩
+
+private theorem reached (faithful : Function.Injective (encode registry id))
+    {before : State (Option Release)} {raw}
+    (steps : Relation.ReflTransGen (Renamed registry id) (encode registry id before) raw) :
+    ∃ after, raw = encode registry id after ∧ Ordered before after := by
+  induction steps with
+  | refl => exact ⟨before, rfl, le_rfl, fun old present => ⟨old, present, .inl rfl⟩⟩
+  | tail _ edge ih =>
+    obtain ⟨prior, same, previous⟩ := ih
+    cases edge with
+    | installation effect =>
+      obtain rfl := faithful same
+      refine ⟨_, rfl, ordered_trans previous ?_⟩
+      rw [State.install_eq]
+      exact ⟨Nat.le_max_left .., fun old present => ⟨old, present, .inl rfl⟩⟩
+    | publication effect =>
+      obtain rfl := faithful same
+      exact ⟨_, rfl, ordered_trans previous
+        ⟨le_rfl, fun old present => ⟨_, rfl, .inr (effect.compared.2 old present)⟩⟩⟩
+
+/-- At a later publication rename on the same history, the installed
+epoch still fences older writers. A previously visible release must be
+strictly outranked, even after intervening installations or publications. -/
+public theorem Installed.fences {epoch : Nat} {before : State (Option Release)} {u v : World}
+    (installation : Installed registry id epoch before s t)
+    (publication : Commit registry id q retained u v)
+    (faithful : Function.Injective (encode registry id))
+    (between : Relation.ReflTransGen (Renamed registry id)
+      (encode registry id (before.install epoch)) (encode registry id ⟨q.epoch, q.incumbent⟩)) :
+    epoch ≤ q.epoch ∧ ∀ old, before.observation = some old → old.rank < q.next.rank := by
+  have path := Relation.ReflTransGen.head (Renamed.installation installation) between
+  obtain ⟨_, same, order⟩ := reached faithful path
+  obtain rfl := faithful same
+  obtain ⟨_, last, since⟩ := reached faithful between
+  obtain rfl := faithful last
+  rw [State.install_eq] at since
+  refine ⟨(Nat.le_max_right ..).trans since.1, ?_⟩
+  intro old visible
+  obtain ⟨mid, present, prior⟩ := order.2 old visible
+  have next := publication.compared.2 mid present
+  rcases prior with rfl | less
+  · exact next
+  exact less.trans next
+
+/-- Relate two actual successful reads. Assume unambiguous encoding
+and reachability by the file effects between their two locked
+observations. No inference about the bytes at the store follows. -/
+public theorem ordered_reads {before after : State (Option Release)} {u v : World}
+    (first : read registry id s = .ok before t) (last : read registry id u = .ok after v)
+    (faithful : Function.Injective (encode registry id))
+    (serialized : ∀ x y, Observed registry id x s t → Observed registry id y u v →
+      Relation.ReflTransGen (Renamed registry id) x y) : Ordered before after := by
+  obtain ⟨head, same, order⟩ := reached faithful
+    (serialized _ _ (observed first) (observed last))
+  exact faithful same ▸ order
+
 end Hydra.Store.MutablePublication
