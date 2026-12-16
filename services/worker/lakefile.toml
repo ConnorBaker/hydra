@@ -35,7 +35,7 @@ path = "../../packages/nix/implementations/execution"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../packages/store/core"
+path = "../../packages/store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-transport"

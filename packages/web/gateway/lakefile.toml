@@ -150,7 +150,7 @@ path = "../../sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../store/core"
+path = "../../store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-transport"

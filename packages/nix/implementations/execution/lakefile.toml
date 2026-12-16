@@ -34,7 +34,7 @@ path = "../cli"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../../store/core"
+path = "../../../store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-worker"

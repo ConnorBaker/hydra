@@ -14,7 +14,7 @@ path = "../../../../sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../../../core"
+path = "../../nix"
 
 [[lean_lib]]
 globs = [ "HydraStoreReplicaSQLite.+" ]

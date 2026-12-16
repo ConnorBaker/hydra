@@ -23,7 +23,7 @@ path = "../../protocol/sessions"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../core"
+path = "../implementations/nix"
 
 [[lean_lib]]
 globs = [ "HydraDeliveryProtocolLaws.+" ]

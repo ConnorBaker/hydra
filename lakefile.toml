@@ -413,7 +413,7 @@ path = "packages/sql/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-store"
-path = "packages/store/core"
+path = "packages/store/implementations/nix"
 
 [[require]]
 name = "hydra-lib-store-api"

@@ -169,6 +169,8 @@ For example, the Lake package `hydra-lib-placement-rpc` exposes `Hydra.Scheduler
   * Source directory
 * * Define a client contract
   * The `api/` leaf in `packages/jobset/`, `evaluation/`, `placement/`, `completion/` or `store/`
+* * Check Nix receipts and retention
+  * `packages/store/implementations/nix/` provides the `HydraStore` modules in `hydra-lib-store`
 * * Trace an admission decision
   * `packages/admission/core/` for proposals, `packages/queue/core/` for queue mechanics, `packages/queue/implementations/nix/` for Nix eligibility and locality, and `packages/queue/implementations/sqlite/` for the stored queue
 * * Trace a shared protocol

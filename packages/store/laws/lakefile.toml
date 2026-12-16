@@ -22,7 +22,7 @@ path = "../../protocol/sessions"
 
 [[require]]
 name = "hydra-lib-store"
-path = "../core"
+path = "../implementations/nix"
 
 [[require]]
 name = "hydra-lib-store-api"

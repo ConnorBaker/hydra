@@ -6,19 +6,19 @@ warningAsError = true
 
 [[require]]
 name = "hydra-lib-foundation"
-path = "../../foundation"
+path = "../../../foundation"
 
 [[require]]
 name = "hydra-lib-nix"
-path = "../../nix/implementations/cli"
+path = "../../../nix/implementations/cli"
 
 [[require]]
 name = "hydra-lib-sessions"
-path = "../../protocol/sessions"
+path = "../../../protocol/sessions"
 
 [[require]]
 name = "hydra-lib-store-api"
-path = "../api"
+path = "../../api"
 
 [[lean_lib]]
 globs = [ "HydraStore.+" ]
