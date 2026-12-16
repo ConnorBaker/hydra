@@ -1088,6 +1088,22 @@ Two owners register the same call under distinct generations with equal occurren
 Follow the same execution key, assignment zero, worker and descriptor from an empty authority through reservation, grant and permission to start. The execution authority alone admits revocation of this unused permission. The resulting quiescent attempt still holds the slot. A separate settlement removes it and preserves capacity safety, even though the ledger would have kept the permission.
 :::
 
+:::theorem "shared-start-interruption-order" (parent := "standing-policies") (uses := "shared-receipt-replay, shared-revocation-and-capacity") (lean := "Hydra.SharedAdmission.Ledger.Discharged, Hydra.SharedAdmission.Ledger.replay_empty_iff, Hydra.SharedAdmission.Ledger.replay_start_race, Hydra.SharedAdmission.Ledger.natural_finish, Hydra.SharedAdmission.Ledger.stopping_without_confirmation")
+Fix one protected history and a complete closed roster of recorded occurrences. Replay authenticated withdrawal attempts and verified receipts. At the effect, require the receipt list to match the recovered journal for every member. No reason remains exactly when every generation has withdrawn through its owner or has its own receipt. Each receipt survives independently, including for a withdrawn generation.
+
+Start with a pending permission. Compare interruption just before the physical start with interruption just after it, using the same subscriber cut. Lose the start reply in both orders. The phases differ exactly when the execution key and complete dispatch match, interruption is permitted and no reason remains. In that case interruption first prevents the start and leaves the attempt quiescent. Start first leaves it stopping. Otherwise both orders leave it active. All outcomes retain the charge.
+
+After a start, verified natural quiescence before or after the interruption check leaves the attempt quiescent and charged, even if demand remains. Without confirmation, a stopping attempt stays stopping through any finite sequence of execution events, including logical completion and settlement attempts.
+:::
+
+:::proof "shared-start-interruption-order"
+Apply the replay law to each generation and its occurrence. The edits preserve the original binding and roster. Compare the two start orders on the current phase. Only the guarded revocation distinguishes them. Induct over later events to preserve the stopping phase until confirmation.
+
+In `SharedRealization.lean`, use the grant from a real lease to evaluate both orders in the phase model. A stale pending phase would incorrectly report quiescence after a start. Separately, two generations withdraw after an uncertain executor response. The fixture’s synthetic receiver rejects evidence for the other generation and accepts one late receipt. A replacement controller sees that receipt alone, the pending decision and the original hold.
+
+The typed controller edits demand. An issued call can still start after the final withdrawal. This comparison assumes that an execution authority rechecks the complete cut, binding, permission and phase at the interruption effect. The fixture supplies no physical interruption or external delivery evidence.
+:::
+
 :::theorem "closed-subscriber-issuance" (parent := "standing-policies") (uses := "closed-shared-admission, shared-receipt-replay") (lean := "Hydra.Controller.SharedRealization.Group.mayIssue_iff, Hydra.Controller.SharedRealization.Group.empty_prevents_issue")
 For a closed group the launch check passes exactly when the call has never been issued and at least one reason remains. With fixed members and accumulating withdrawals and receipts, an empty check rules out every later issue. Reopening a window or adding a subscriber would invalidate that argument.
 :::
@@ -1110,7 +1126,7 @@ The proof follows the read and guarded write calls. Under the pinned SQLite tran
 In `SharedRealization.lean`, one controller withdraws a reason while the Nix builder waits. A suppressed write and a crossed dispatch cannot acknowledge withdrawal. In a separate run, two generations of one request withdraw after an uncertain start. Even with no reasons left, the replacement still observes a pending result and a charged slot. Neither withdrawal authorizes stopping a worker or releasing that slot.
 :::
 
-:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "held-subscriber-withdrawal, shared-subscriber-commands, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
+:::theorem "shared-work-cancellation" (parent := "standing-policies") (uses := "shared-start-interruption-order, held-subscriber-withdrawal, shared-subscriber-commands, shared-revocation-and-capacity, shared-withdrawal-replay, shared-gateway-lease-withdrawals, shared-work-recovery, shared-work-recovery-suffixes, shared-work-stop-window, managed-use-drain") (tags := "open-obligation")
 *Open obligation.* Verify owner authentication, immutable terms, complete sharing and rechecks at the effect. Before revoking because subscribers withdrew, match the exact execution, check permission and establish that no live reason remains. A worker can finish naturally while demand remains. Settlement still requires evidence of quiescence. The {bpref "shared-gateway-lease-withdrawals"}[acquired lease comparison] requires a protected subscriber history and an independent phase observation. A {bpref "exact-prepared-proposal-retirement"}[retired grant proposal] alone cannot establish that all subscriber claims have lapsed. Recovery must preserve grant attribution on late reports, subscriber retry keys, accepted evidence, acknowledgments and all live reasons. An authenticated withdrawal still needs separate evidence of stopped use before ending a {bpref "managed-use-drain"}[consumer hold]. Justify interruption, publication removal, window freshness, continuous retention and eventual delivery separately.
 :::
 

@@ -315,9 +315,18 @@ private def Fixture.lastHeld (fixture : Fixture) : IO Unit := do
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
   expect ((← replacement.subscribers) == ([], []) && (← replacement.result) == .pending &&
     (← authority.held) == #[(latest, 0)]) "last withdrawal settled an uncertain start"
+  -- The fixture receiver supplies synthetic delivery evidence, independently
+  -- of the executor. The same token on a different generation cannot pay.
+  let accept := fun k => replacement.request ⟨scope, .receiver, .acknowledge second "out" k⟩
+  expect (!(← accept later) && (← accept second)) "accepted crossed evidence or refused a late receipt"
+  let resumed ← fixture.openService scope offline
+  resumed.advance
+  expect ((← resumed.subscribers) == ([], [(second, "out")]) && (← resumed.result) == .pending &&
+    (← authority.held) == #[(latest, 0)]) "receipt paid another generation or settled the attempt"
 
 -- Supply two possible closed groups for one real lease. The pool knows
 -- the execution grant, but cannot identify the subscriber's owner.
+open Hydra.WorkerExecution in
 private def withdrawal (lease : Hydra.Web.Jobsets.SharedResult.Lease) (descriptor : String) :
     IO Unit := do
   let call : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨first, 0, ⟨0, none, descriptor⟩⟩
@@ -335,14 +344,26 @@ private def withdrawal (lease : Hydra.Web.Jobsets.SharedResult.Lease) (descripto
       "a retry or a receipt for another generation removed a live sibling"
     let current := retry.withdraw later false
     let test := current.interrupt receipts observed true
+    -- Compare both orders on the same lease. Neither start reply arrives.
+    let early := (test .pending).observeStart false
+    let started := Phase.pending.observeStart false
+    let late := test started.2
+    let quiet : Event Unit := .confirmQuiescence
+    expect (early.1.isNone && started.1.isNone && late.advance quiet == .quiescent &&
+      test (Phase.active.advance quiet) == .quiescent) "natural finish depended on interruption"
     if owner then
+      expect (early.2 == .active && late == .active) "racing test ignored a surviving generation"
       expect (test .pending == .pending && test .active == .active)
         "another owner or occurrence withdrew the live reason"
       expect (current.interrupt [(later, 7)] observed true .active == .stopping)
         "the accepted occurrence did not discharge its own reason"
     else
-      expect (test .pending == .quiescent && test .active == .stopping)
+      expect (early.2 == .quiescent && late == .stopping)
         "withdrawal confused a pending permission with active use"
+      let retries : List (Event Unit) := [.completion (.terminal (.succeeded ())), .start, .revoke, .settle]
+      let still := retries.foldl Phase.advance late
+      expect (still == .stopping && (still.advance quiet).advance (.settle : Event Unit) == .settled)
+        "completion or settlement supplied missing quiescence"
       expect (current.interrupt [] observed false .active == .active)
         "withdrawal supplied interruption permission"
       let other := (lease.key, {lease.dispatch with assignment := lease.dispatch.assignment + 1})

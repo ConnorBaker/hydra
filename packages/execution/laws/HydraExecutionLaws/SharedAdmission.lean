@@ -556,6 +556,112 @@ public theorem replay_reason [DecidableEq I] [DecidableEq W] [DecidableEq D] :
     simp [check, interrupt, nonempty]
     exact bound
 
+/-- Every registered generation was withdrawn by its owner or paid for
+its own occurrence, either previously or in this replay. -/
+public def Discharged : Prop :=
+  ∀ m ∈ ledger.members, m.key ∈ ledger.withdrawn ∨ .withdraw m.key m.owner ∈ changes ∨
+    (m.key, m.occurrence) ∈ journal.acknowledged ∨ .acknowledge m.key m.occurrence ∈ changes
+
+omit [DecidableEq O] in
+private theorem replay_fixed :
+    let final := changes.foldl applyChange (ledger, journal)
+    final.1.binding = ledger.binding ∧ final.1.members = ledger.members := by
+  induction changes generalizing ledger journal with
+  | nil => exact ⟨rfl, rfl⟩
+  | cons change rest ih =>
+    rw [List.foldl_cons]
+    cases change with
+    | acknowledge key occurrence => exact ih _ _
+    | withdraw key principal =>
+      have same : (ledger.withdraw key principal).binding = ledger.binding ∧
+          (ledger.withdraw key principal).members = ledger.members := by
+        unfold withdraw
+        split <;> exact ⟨rfl, rfl⟩
+      exact ⟨(ih _ _).1.trans same.1, (ih _ _).2.trans same.2⟩
+
+variable [DecidableEq I] [DecidableEq W] [DecidableEq D]
+
+/-- Recover the test for no remaining reasons and, separately, every
+receipt. Even a fully withdrawn roster can still be unpaid. -/
+public theorem replay_empty_iff
+    (recorded : ∀ m ∈ ledger.members, (m.key, m.occurrence) ∈ journal.occurred)
+    (paid : List (Key × O))
+    (accurate : ∀ m ∈ ledger.members, (m.key, m.occurrence) ∈ paid ↔
+      (m.key, m.occurrence) ∈ (changes.foldl applyChange (ledger, journal)).2.recover.acknowledged) :
+    let final := changes.foldl applyChange (ledger, journal)
+    (final.1.reasons paid = [] ↔ ledger.Discharged journal changes) ∧
+    ∀ m ∈ ledger.members, (m.key, m.occurrence) ∈ paid ↔
+      (m.key, m.occurrence) ∈ journal.acknowledged ∨ .acknowledge m.key m.occurrence ∈ changes := by
+  intro final
+  have each (m) (mem : m ∈ ledger.members) :=
+    (ledger.replay_reason journal changes m mem (recorded m mem) paid (accurate m mem)).1
+  refine ⟨?_, fun m mem => (accurate m mem).trans
+    (ledger.subscriber_replay journal changes m mem (recorded m mem)).2.2.2⟩
+  rw [List.eq_nil_iff_forall_not_mem]
+  constructor
+  · intro empty m mem
+    have gone := mt (each m mem).mpr (empty _)
+    tauto
+  · intro done reason live
+    have listed : reason ∈ ledger.members.map fun m => (m.key, m.occurrence) := by
+      rw [← (ledger.replay_fixed journal changes).2]
+      exact (List.mem_filter.mp live).1
+    obtain ⟨m, mem, rfl⟩ := List.mem_map.mp listed
+    have kept := (each m mem).mp live
+    specialize done m mem
+    tauto
+
+/-- At one fixed execution authority, compare revocation just before and
+just after the pending start. Losing the reply hides which happened.
+The caller pairs the exact binding and physical phase at the effect. -/
+public theorem replay_start_race
+    (recorded : ∀ m ∈ ledger.members, (m.key, m.occurrence) ∈ journal.occurred)
+    (paid : List (Key × O))
+    (accurate : ∀ m ∈ ledger.members, (m.key, m.occurrence) ∈ paid ↔
+      (m.key, m.occurrence) ∈ (changes.foldl applyChange (ledger, journal)).2.recover.acknowledged)
+    (observed : Key × GrantRecovery.Dispatch I W D) (allowed : Bool) :
+    let final := changes.foldl applyChange (ledger, journal)
+    let test := final.1.interrupt paid observed allowed
+    let early := (test .pending).observeStart false
+    let started := Phase.pending.observeStart false
+    let late := test started.2
+    early.1 = started.1 ∧ early.2.holds ∧ late.holds ∧
+      (early.2 ≠ late ↔ observed = ledger.binding ∧ allowed ∧ ledger.Discharged journal changes) ∧
+      ((early.2 = .quiescent ∧ late = .stopping) ∨ (early.2 = .active ∧ late = .active)) := by
+  intro final test early started late
+  have fixed : final.1.binding = ledger.binding := (ledger.replay_fixed journal changes).1
+  have cleared : final.1.reasons paid = [] ↔ ledger.Discharged journal changes :=
+    (ledger.replay_empty_iff journal changes recorded paid accurate).1
+  by_cases act : observed = ledger.binding ∧ allowed ∧ ledger.Discharged journal changes <;>
+    simp only [early, late, started, test, interrupt, fixed, cleared, act] <;> unfold Phase.holds <;> decide
+
+omit [DecidableEq P] in
+/-- Natural quiescence on the same active attempt can precede or follow
+the interruption check. It retires the attempt without releasing its hold,
+even when an unpaid sibling keeps the interruption guard false. -/
+public theorem natural_finish (observed : Key × GrantRecovery.Dispatch I W D) (allowed : Bool) :
+    let test := ledger.interrupt receipts observed allowed
+    let quiet := Event.confirmQuiescence (Reference := Unit)
+    (test .active).advance quiet = .quiescent ∧
+    test (Phase.active.advance quiet) = .quiescent ∧ Phase.quiescent.holds := by
+  unfold interrupt
+  split <;> unfold Phase.holds <;> decide
+
+omit [DecidableEq P] [DecidableEq O] [DecidableEq I] [DecidableEq W] [DecidableEq D] in
+/-- Completions, repeat starts and attempted settlements cannot remove
+the stopping phase without confirmation for this attempt. -/
+public theorem stopping_without_confirmation {Reference : Type*} (events : List (Event Reference))
+    (missing : .confirmQuiescence ∉ events) :
+    events.foldl Phase.advance .stopping = .stopping := by
+  induction events with
+  | nil => rfl
+  | cons e es ih =>
+    simp only [List.mem_cons, not_or] at missing
+    rw [List.foldl_cons]
+    have keep : Phase.stopping.advance e = .stopping := by
+      cases e <;> first | rfl | exact (missing.1 rfl).elim
+    rw [keep, ih missing.2]
+
 end SubscriberReplay
 
 end Hydra.SharedAdmission.Ledger
