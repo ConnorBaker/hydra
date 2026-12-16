@@ -6,6 +6,7 @@
   image,
   pressure ? false,
   directory ? false,
+  staleDownscale ? false,
   writerLoss ? false,
   queueReboot ? false,
   queueRelocation ? false,
@@ -14,6 +15,7 @@
   locality ? transfer,
 }:
 
+assert !staleDownscale || directory;
 assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
@@ -42,6 +44,8 @@ let
       "hydra-kubernetes-warm-jobset-writer-loss"
     else if browser then
       "hydra-kubernetes-warm-jobset"
+    else if staleDownscale then
+      "hydra-kubernetes-warm-directory-stale-downscale"
     else if directory then
       "hydra-kubernetes-warm-directory"
     else if pressure then
@@ -360,6 +364,19 @@ in
       // lib.optionalAttrs directory {
         psql = "${nodes.kube2.services.postgresql.package}/bin/psql";
       }
+      // lib.optionalAttrs staleDownscale {
+        # Delay only the old scaler's PATCH. All reads and the successor
+        # go to K3s. Preserve every argument for delivery after readmission.
+        delayScale = pkgs.writeShellScript "delay-warm-worker-patch" ''
+          set -euo pipefail
+          if [[ "$7" == patch && "$8" == deployment/hydra-worker-b ]]; then
+            printf '%s\0' "$@" | ${pkgs.coreutils}/bin/base64 -w0 > /run/zero.pending
+            ${pkgs.coreutils}/bin/mv /run/zero.pending /run/zero.args
+            exec ${pkgs.coreutils}/bin/sleep 180
+          fi
+          exec ${nodes.kube2.services.k3s.package}/bin/k3s "$@"
+        '';
+      }
       // lib.optionalAttrs (!transfer && !pressure) {
         # Probe replacement workers through their fixed Services from kube2.
         grpcurl = lib.getExe pkgs.grpcurl;
@@ -455,6 +472,12 @@ in
         )
       else
         builtins.readFile ./kubernetes-warm-intents.py
+        + lib.optionalString directory (
+          if staleDownscale then
+            builtins.readFile ./kubernetes-warm-stale-downscale.py
+          else
+            "DelayedDownscale = None\n"
+        )
         + builtins.readFile (
           if pressure then
             ./kubernetes-warm-pressure.py
