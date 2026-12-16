@@ -271,10 +271,22 @@ private theorem edit_success {group : Group} {change : Snapshot → Snapshot × 
 public def Aligned : Prop :=
   controller.group.roster.members = controller.scope.members
 
-/-- Opening an authenticated controller fixes the exact member order. -/
-public theorem opened {sqlite database name slots policy executor scope credential s t}
+/-- The service accepts commands for this policy, exact execution and roster
+on the configured history. -/
+public def Bound (policy : Policy Credential Receipt) (scope : Scope) : Prop :=
+  controller.Aligned ∧ controller.scope = scope ∧ controller.policy = policy ∧
+    controller.group.roster.execution = scope.call ∧
+    controller.group.pool.store.lineage.map (·.identity) = some scope.history
+
+/-- Admission pins the initial call, roster, policy and pool history.
+The configured principal permits interruption of unused work for this
+closed group's lifetime. Physical credentials and policy are trusted. -/
+public theorem opened_authorized {sqlite database name slots policy executor scope credential s t}
     (ok : openControllerSQLite sqlite database name slots policy executor scope credential s =
-      .ok (some controller) t) : controller.Aligned := by
+      .ok (some controller) t) :
+    controller.Bound policy scope ∧
+    ∃ principal, policy.authenticate ⟨scope, credential, .register⟩ = some principal ∧
+      policy.admit scope principal ∧ policy.interruptUnused scope := by
   unfold openControllerSQLite at ok
   cases h : authorize policy scope ⟨scope, credential, .register⟩ <;> rw [h] at ok <;> try cases ok
   obtain ⟨group, _, bound, done⟩ := EST.bind_ok.mp ok
@@ -284,20 +296,38 @@ public theorem opened {sqlite database name slots policy executor scope credenti
   cases registered : SharedAdmission.Ledger.register call (scope.members.map (·, scope.call)) <;>
     erw [registered] at bound <;> try cases bound
   rename_i roster
-  have members : roster.members = scope.members := by
+  have terms : roster.members = scope.members ∧ roster.execution = scope.call := by
     unfold SharedAdmission.Ledger.register at registered
     dsimp only at registered
     split at registered <;> cases registered
-    simp [Function.comp_def]
+    rename_i valid
+    have nonempty : scope.members ≠ [] := by
+      intro empty
+      exact valid.2.1 (by simp [empty])
+    obtain ⟨member, mem⟩ := List.exists_mem_of_ne_nil _ nonempty
+    have admitted := List.all_eq_true.mp valid.2.2.2.2 (member, scope.call)
+      (List.mem_map.mpr ⟨member, mem, rfl⟩)
+    exact ⟨by simp [Function.comp_def], (of_decide_eq_true admitted).symm⟩
   dsimp only at bound
   repeat' obtain ⟨_, _, _, bound⟩ := EST.bind_ok.mp bound
   rename_i pool _ _
   cases pin : pool.store.lineage <;> rw [pin] at bound <;> try cases bound
   dsimp only at bound
   split at bound <;> try cases bound
+  rename_i history
   obtain ⟨_, _, _, bound⟩ := EST.bind_ok.mp bound
   split at bound <;> cases bound
-  exact members
+  refine ⟨⟨terms.1, rfl, rfl, terms.2, ?_⟩, _, (register_iff ..).mp h⟩
+  simp only [Option.all_some, beq_iff_eq] at history
+  change pool.store.lineage.map _ = _
+  rw [pin, history]
+  rfl
+
+/-- Opening an authenticated controller fixes the exact member order. -/
+public theorem opened {sqlite database name slots policy executor scope credential s t}
+    (ok : openControllerSQLite sqlite database name slots policy executor scope credential s =
+      .ok (some controller) t) : controller.Aligned := by
+  exact (controller.opened_authorized ok).1.1
 
 /-- One edit of the installed closed roster. -/
 public def Edit (before after : Cut) : Prop := Applied controller.group before after
@@ -525,6 +555,168 @@ public theorem reconcile_success {s t : World} (ok : controller.reconcile s = .o
   obtain ⟨changed, resolved⟩ := settled done
   exact ⟨cut controller.group state, x, _, evidence, decision, u, _, changed, ⟨_, read, rfl⟩,
     issued, ⟨rfl, observed, stopped, accepted⟩, resolved⟩
+
+/-- Changes to a closed journal. A registration retry, refused issue or
+duplicate receipt can leave the cut unchanged. Include committed changes
+even when a caller never obtains a reply. -/
+public inductive Cut.Step : Cut → Cut → Prop where
+  /-- Both withdrawal paths use the same owner filter. -/
+  | withdraw (before : Cut) (key : Key) (owner : String) :
+      Step before {before with ledger := before.ledger.withdraw key owner}
+  /-- A fresh receipt is prepended to the journal. -/
+  | receipt (before : Cut) (key : Key) (token : String) :
+      Step before {before with paid := (key, token) :: before.paid}
+  /-- Only a live reason on the compared snapshot can authorize issuance. -/
+  | issue (before : Cut) (allowed : Group.mayIssue before.ledger before.paid before.issued) :
+      Step before {before with issued := true}
+
+/-- The three equalities from ordinary withdrawal identify one owner edit. -/
+public theorem withdrawal_step {before after : Cut} {key : Key} {owner : String}
+    (ledger : after.ledger = before.ledger.withdraw key owner)
+    (paid : after.paid = before.paid) (issued : after.issued = before.issued) :
+    before.Step after := by
+  cases after
+  simp only at ledger paid issued
+  subst_vars
+  exact .withdraw before key owner
+
+/-- A held withdrawal installs the same owner edit as ordinary withdrawal. -/
+public theorem HeldEdit.step {controller : Service Credential Receipt Evidence}
+    {attempt key owner old s t} (edit : controller.HeldEdit attempt key owner old s t) :
+    ∃ before after : Cut, before.reasons = old ∧ before.issued ∧ before.Step after ∧
+      after.ledger = before.ledger.withdraw key owner ∧ after.paid = before.paid ∧
+      after.issued := by
+  obtain ⟨state, _, _, _, _, _, issued, reasons, _, _, _⟩ := edit
+  exact ⟨cut controller.group state, cut controller.group (remove controller.group state key owner),
+    reasons.symm, issued, withdrawal_step (removed ..) rfl rfl, removed .., rfl, issued⟩
+
+/-- The installed policy accepted one authenticated receipt for an exact
+occurrence in this service's scope. -/
+public def Verified (requested : Scope) (credential : Credential) (key : Key)
+    (token : String) (receipt : Receipt) : Prop :=
+  ∃ principal, requested = controller.scope ∧
+    controller.policy.authenticate ⟨requested, credential, .acknowledge key token receipt⟩ =
+      some principal ∧
+    (∃ member ∈ controller.scope.members, member.key = key ∧ member.occurrence = token) ∧
+    controller.policy.delivered controller.scope principal key token receipt
+
+/-- A verified receipt leaves both issuance and the roster unchanged.
+Replaying a receipt keeps the original list. -/
+public theorem receipt_step {requested : Scope} {credential : Credential}
+    {key : Key} {token : String} {receipt : Receipt} {s t : World}
+    (ok : controller.request ⟨requested, credential, .acknowledge key token receipt⟩ s = .ok true t) :
+    controller.Verified requested credential key token receipt ∧
+    ∃ before after, controller.Edit before after ∧
+      (before = after ∨ after = {before with paid := (key, token) :: before.paid}) ∧
+      Relation.ReflTransGen Cut.Step before after := by
+  unfold request at ok
+  obtain ⟨principal, authorized, applied⟩ := (submit_success_iff ..).mp ok
+  refine ⟨⟨principal, (acknowledge_iff ..).mp authorized⟩, ?_⟩
+  obtain ⟨reply, _, recorded, done⟩ := EST.bind_ok.mp applied
+  cases reply <;> cases done
+  unfold Group.acknowledge at recorded
+  obtain ⟨state, edit, result⟩ := edit_success recorded
+  split at result <;> cases result
+  rename_i yes
+  rw [ite_eq_left yes] at edit
+  by_cases known : (idOf key, token) ∈ state.paid
+  · rw [List.insert_of_mem known] at edit
+    exact ⟨_, _, edit, .inl rfl, .refl⟩
+  · rw [List.insert_of_not_mem known] at edit
+    exact ⟨_, _, edit, .inr rfl, .single (.receipt _ key token)⟩
+
+/-- A returned lease uses the same issue guard as the journal step. -/
+public theorem Issued.step {pending : Group.Pending} {before lease}
+    (issued : Issued pending before lease) : Cut.Step before {before with issued := true} :=
+  .issue before ((Group.mayIssue_iff ..).mpr ⟨issued.2.1, issued.2.2.1⟩)
+
+/-- An empty, unissued journal stays empty and unissued under every
+finite sequence of subscriber edits on its protected history. -/
+public theorem Cut.unused_through {before after : Cut}
+    (empty : before.reasons = []) (unused : before.issued = false)
+    (history : Relation.ReflTransGen Cut.Step before after) :
+    after.reasons = [] ∧ after.issued = false ∧ before.Extends after := by
+  induction history with
+  | refl => exact ⟨empty, unused, rfl, rfl, fun _ h => h, fun _ h => h, id⟩
+  | tail _ edit ih =>
+    obtain ⟨_, unissued, prior⟩ := ih
+    have extend {next : Cut} (same : next.ledger.execution = before.ledger.execution)
+        (fixed : next.ledger.members = before.ledger.members)
+        (withdrawn : before.ledger.withdrawn ⊆ next.ledger.withdrawn)
+        (paid : before.paid ⊆ next.paid) (bit : next.issued = false) :
+        next.reasons = [] ∧ next.issued = false ∧ before.Extends next := by
+      have denied := Group.empty_prevents_issue _ _ _ _ false fixed withdrawn paid empty
+      rw [Group.mayIssue_iff] at denied
+      refine ⟨?_, bit, same, fixed, withdrawn, paid, by simp [unused]⟩
+      exact List.eq_nil_iff_forall_not_mem.mpr fun reason mem => denied ⟨rfl, reason, mem⟩
+    cases edit with
+    | withdraw key owner =>
+      refine extend ?_ ?_ ?_ prior.paid unissued
+      all_goals
+        dsimp only [SharedAdmission.Ledger.withdraw]
+        split <;> first | exact prior.same | exact prior.fixed | exact prior.withdrawn |
+          exact List.subset_cons_of_subset _ prior.withdrawn
+    | receipt key token =>
+      exact extend prior.same prior.fixed prior.withdrawn
+        (List.subset_cons_of_subset _ prior.paid) unissued
+    | issue allowed =>
+      exact False.elim (Group.empty_prevents_issue _ _ _ _ _ prior.fixed prior.withdrawn
+        prior.paid empty allowed)
+
+/-- Follow the successful cancellation from its journal read to the
+resolver and release. Supply the serialized edits through the effect,
+including commits whose replies were lost. -/
+public theorem cancelUnused_effect {group : Group} {s t : World}
+    (ok : group.cancelUnused s = .ok true t) :
+    ∃ before u v changed, ReadCut group before s u ∧ Settled group .cancelled changed v t ∧
+      ∀ atEffect, Relation.ReflTransGen Cut.Step before atEffect →
+        atEffect.reasons = [] ∧ atEffect.issued = false ∧ before.Extends atEffect := by
+  obtain ⟨before, u, v, changed, read, unused, empty, settled⟩ := cancelUnused_success ok
+  exact ⟨before, u, v, changed, read, settled, fun _ => Cut.unused_through empty unused⟩
+
+/-- Match the unused cancellation pass in the controller to the exact
+attempt named at admission. The raw group interface by itself has no
+credentials. -/
+public def Cancelled (s t : World) : Prop :=
+  controller.group.cancelUnused s = .ok true t
+
+/-- The snapshot read by this controller at the start of unused cancellation. -/
+public def Observed (before : Cut) (s u : World) : Prop :=
+  ReadCut controller.group before s u
+
+/-- The cancellation resolver and slot release use the same dispatch
+and history as this admitted attempt. -/
+public def ResolvedUnused (attempt : Attempt) (changed : Bool) (s t : World) : Prop :=
+  controller.group.pool.store.lineage.map (·.identity) = some attempt.history ∧
+    controller.group.roster.execution.key = attempt.key ∧
+    controller.group.dispatch = attempt.dispatch ∧
+    Settled controller.group .cancelled changed s t
+
+/-- The admitted policy, fixed terms and cancellation effect refer to
+one service. Under complete serialization of edits through the effect,
+there was still no reason for this execution and no lease had escaped. -/
+public theorem cancelled_authorized {sqlite database name slots policy executor scope credential}
+    {a b s t : World}
+    (opened : openControllerSQLite sqlite database name slots policy executor scope credential a =
+      .ok (some controller) b)
+    (cancelled : controller.Cancelled s t) :
+    policy.interruptUnused scope ∧
+    ∃ before u v changed, controller.Observed before s u ∧
+      controller.ResolvedUnused scope.attempt changed v t ∧
+      before.ledger.execution = scope.call ∧ before.ledger.members = scope.members ∧
+      ∀ atEffect, Relation.ReflTransGen Cut.Step before atEffect →
+        atEffect.reasons = [] ∧ atEffect.issued = false ∧ before.Extends atEffect := by
+  obtain ⟨⟨aligned, same, _, call, pin⟩, _, _, _, permission⟩ :=
+    controller.opened_authorized opened
+  obtain ⟨before, u, v, changed, ⟨state, read, rfl⟩, settled, kept⟩ :=
+    cancelUnused_effect (group := controller.group) cancelled
+  refine ⟨permission, cut controller.group state, u, v, changed, ⟨state, read, rfl⟩,
+    ⟨pin, congrArg (·.key) call, ?_, settled⟩, call, ?_, kept⟩
+  · unfold Group.dispatch
+    rw [call]
+    rfl
+  · exact (show controller.group.roster.members = controller.scope.members from aligned).trans
+      (congrArg (·.members) same)
 
 end Service
 

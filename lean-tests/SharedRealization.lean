@@ -371,6 +371,60 @@ private def Fixture.issueRace (fixture : Fixture) (wrapper : System.FilePath)
   expect ((← replacement.subscribers) == ([], paid)) "settlement erased the receipt"
   IO.println (if issuedFirst then "subscriber issuance won" else "subscriber withdrawal won")
 
+-- Capture the cancellation read, then interpose edits before the resolver
+-- sees the grant. Rollback is confined to a separate disposable database.
+private def Fixture.cancelRace (fixture : Fixture) (wrapper : System.FilePath)
+    (rollback : Bool) : IO Unit := do
+  let db := fixture.directory / "group.sqlite"
+  let query := SQLiteHistory.query fixture.sqlite db
+  IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
+  let scope ← fixture.terms
+  let owner ← fixture.openService scope offline
+  let openGroup := fun sqlite => openGroupSQLite sqlite db "closed" 1 latest
+    scope.call.request.descriptor (scope.members.map (·, scope.call)) (some scope.history)
+  let group ← openGroup fixture.sqlite
+  let blocked ← openGroup wrapper
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+  let some stale ← group.prepare | throw (IO.userError "missing tentative claim")
+  let paid := [(second, "out")]
+  let live := [(third, "out")]
+  expect ((← owner.request ⟨scope, .receiver, .acknowledge second "out" second⟩) &&
+    !(← owner.request ⟨scope, .left, .withdraw third⟩) &&
+    (← owner.subscribers) == (live, paid) && !(← group.cancelUnused))
+    "crossed owner or receipt removed live demand"
+  let previous ← query "SELECT hex(snapshot) FROM hydra_shared_groups;"
+  expect ((← owner.request ⟨scope, .right, .withdraw third⟩) &&
+    (← owner.subscribers) == ([], paid)) "last withdrawal failed"
+  let task ← IO.asTask (prio := .dedicated) blocked.cancelUnused
+  try
+    fixture.waitFor "paused" 600
+    let added := {scope with members := scope.members ++ [⟨fourth, "Carol", "out"⟩]}
+    let .error _ ← (openControllerSQLite fixture.sqlite db "closed" 1 (policy added) offline
+        added .registrar).toBaseIO
+      | throw (IO.userError "late subscriber changed a sealed roster")
+    let replacement ← fixture.openService scope offline
+    expect ((← replacement.request ⟨scope, .right, .withdraw third⟩) &&
+      (← replacement.request ⟨scope, .receiver, .acknowledge third "out" third⟩) &&
+      (← replacement.subscribers) == ([], (third, "out") :: paid) &&
+      (← replacement.result) == .pending && (← authority.held) == #[(latest, 0)])
+      "an intervening edit reopened demand or settled the grant"
+    if rollback then
+      discard <| query s!"UPDATE hydra_shared_groups SET snapshot = X'{previous}';"
+      expect ((← replacement.subscribers) == (live, paid) && !(← group.cancelUnused) &&
+        (← stale.issue).isSome && !(← group.cancelUnused))
+        "rollback did not restore demand and allow the old handle to issue"
+  finally
+    IO.FS.writeFile (fixture.directory / "resume") "resume"
+  let .ok true ← IO.wait task | throw (IO.userError "unused cancellation failed")
+  let replacement ← fixture.openService scope offline
+  expect ((← replacement.result) == .terminal .cancelled && (← authority.held).isEmpty &&
+    (← stale.issue).isNone) "the cancellation did not retire its exact grant"
+  expect ((← replacement.subscribers) ==
+    (if rollback then (live, paid) else ([], (third, "out") :: paid)))
+    "cancellation changed subscriber history"
+  IO.println (if rollback then "subscriber rollback admitted stale cancellation"
+    else "subscriber cancellation preserved sealed history")
+
 private def later : Key := {second with generation := 1}
 
 private def Fixture.lastScope (fixture : Fixture) : IO Scope := do
@@ -664,8 +718,10 @@ private def replaced (sqlite wrapper directory : System.FilePath) (evidence : Bo
 
 def main (args : List String) : IO Unit := do
   if let ["issue-race", order, sqlite, wrapper, directory] := args then
-    unless order == "withdrawn" || order == "issued" do throw (IO.userError "invalid race order")
     let fixture : Fixture := ⟨"", "", sqlite, directory⟩
+    if order == "sealed" || order == "rollback" then
+      return ← fixture.cancelRace wrapper (order == "rollback")
+    unless order == "withdrawn" || order == "issued" do throw (IO.userError "invalid race order")
     return ← fixture.issueRace wrapper (order == "issued")
   if let ["replace", kind, sqlite, wrapper, directory] := args then
     match kind with

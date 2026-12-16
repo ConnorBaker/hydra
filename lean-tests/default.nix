@@ -47,6 +47,11 @@ let
       exit 28
     }
     case "$*" in
+      *"SELECT lower(hex(snapshot)) FROM hydra_shared_groups"*)
+        reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
+        if [[ "$raceOrder" == sealed || "$raceOrder" == rollback ]]; then pause; fi
+        printf '%s\n' "$reply"
+        ;;
       *"UPDATE hydra_shared_groups SET snapshot ="*"THEN 'retry'"*)
         if [[ "$raceOrder" == withdrawn && ! -e "$raceDir/paused" ]]; then pause; fi
         reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
@@ -705,7 +710,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./SharedRealization.lean} exercise \
     ${leanLibrary}/bin/hydra-lean ${./SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/shared-realization"
-  for order in withdrawn issued; do
+  for order in withdrawn issued sealed rollback; do
     mkdir "$TMPDIR/subscriber-$order"
     raceDir="$TMPDIR/subscriber-$order" raceOrder="$order" \
       check_lean --run ${./SharedRealization.lean} issue-race "$order" \
