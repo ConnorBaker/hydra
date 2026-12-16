@@ -138,7 +138,9 @@ tag := "parallel-review"
 1. *Assign.* Record each change and integration, owner, independent reviewer, claim and observable acceptance check in a shared register.
 2. *Challenge.* Before reading code, vary backend or order. Remove a premise. Check positive and unresponsive runs. A guarantee for prepared work holds vacuously if nothing prepares.
 3. *Repair.* Record failures and rerun both controls. Replace reviewers who helped implement fixes. Track assumptions in Blueprint or the {ref "completion-plan"}[completion plan].
-4. *Integrate.* Build libraries, applications, drivers and manual at one revision. Run {ref "verification"}[packaged checks] together. Record providers, failures and observations.
+4. *Integrate.* Build libraries, applications, drivers and manual from one revision. Rebuild changed packages and all affected dependents, including proof libraries, using that revision’s dependency sources. Run {ref "verification"}[packaged checks] together. Record providers, failures and observations.
 5. *Review the whole project* at baseline, on shared interface changes, after integration and before milestones. Rotate reviewers. Check naming and layout across languages and documentation against tests. Trace each claim through Lean imports, protocol, adapter, launch configuration and visible result.
+
+For example, after changing `HydraQueue.DurableQueue.EnrollmentPlacements`, run `lake build @hydra-lib-queue @hydra-lib-queue-laws` or `nix build --no-link .#hydra-lib-queue .#hydra-lib-queue-laws`. The `HydraQueueLaws.+` glob includes `HydraQueueLaws.DurableQueue.ReportGrant` and `HydraQueueLaws.DurableQueue.HeldService.Admission`. `lake build Hydra` reaches neither proof. The manifest check (`--check-imports`) checks source headers and package requirements without elaborating proofs.
 
 *Early admission control.* With capacity free, withhold a sibling report until the first admitted job starts. With the evaluator holding the last slot, check that the build waits until evaluation finishes and starts after release.
