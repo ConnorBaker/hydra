@@ -237,6 +237,70 @@ def restored := Release.confirmed full (fun _ _ => true) cut original
 #guard (Joint.validate expected full restored).map Prod.fst == [later]
 #guard outstanding restored == ["unseen"]
 
+-- The independent policy admits all three candidates and both job paths.
+-- Delivery order can change. The policy still sees its own manifest order.
+def revision : String × Nat := ("policy", 17)
+def assembly : Release.Assembly :=
+  ⟨expected, cut, ⟨revision, full.left⟩, ⟨revision, full.right⟩, full.destination⟩
+
+def replay (input : Release.Assembly) (o : Observations := full)
+    (check : Joint.Check := approved) (read : Release.Read := original) :=
+  (Release.Assembly.validate expected o check cut read revision input).map
+    (List.map fun (entry : Attempt × List (Path × Receipt)) =>
+      (entry.1, entry.2.map fun (n, r) => (n, r.key.request)))
+
+def reversed : Release.Assembly := { assembly with
+  manifest.selection := expected.selection.reverse
+  manifest.candidates := expected.candidates.reverse
+  left := assembly.right
+  right := assembly.left
+  receiver.objects := full.destination.objects.reverse }
+
+#guard replay reversed == some [(first, [(x, 1), (y, 2)]), (retry, [(x, 3), (y, 4)])]
+#guard replay { reversed with right.batch.successes :=
+  full.left.successes ++ full.right.successes } == replay assembly
+#guard replay assembly full (fun _ _ => false) == some []
+#guard replay assembly full (fun _ _ => true) == some [(later, [(x, 5), (y, 6)])]
+
+-- Missing one tie and missing the highest candidate can each make a
+-- partial report look convincing. Neither is a complete reconstruction.
+#guard (replay {assembly with right.batch.successes := [receipt app 2, receipt app 6]}).isNone
+#guard (replay {assembly with right.batch := observed.right} full (fun _ _ => true)).isNone
+#guard (replay assembly full (fun _ _ => true)
+  (fun a => if a == later then none else original a)).isNone
+#guard (replay {assembly with manifest.candidates :=
+  [(first, src, 4), (retry, src, 3), (later, nextSrc, 5)]}).isNone
+#guard (replay {assembly with manifest.candidates :=
+  [(first, src, 4), (retry, nextSrc, 4), (later, nextSrc, 5)]}).isNone
+#guard (replay {assembly with manifest.candidates := expected.candidates.take 2}).isNone
+#guard (replay {assembly with manifest.selection := [(x, "dev"), (["renamed"], "out")]}).isNone
+
+-- Dropping a constituent, its receipt and a dependency edge can leave a
+-- locally closed certificate. The independent inventory and table survive.
+#guard (replay { assembly with
+  manifest.selection := [(x, "dev")], right.batch.successes := []
+  receiver.objects := [("library", [])]}).isNone
+#guard (replay {assembly with receiver := omitted.destination}).isNone
+#guard (replay {assembly with left.revision := ("policy", 16)}).isNone
+#guard (replay {assembly with journal := ("other", 42)}).isNone
+#guard (replay {assembly with receiver := before.destination}).isNone
+#guard (replay {assembly with receiver := after.destination}).isNone
+#guard (replay {assembly with receiver.cut := ("receiver", 8)}).isNone
+#guard (replay assembly {full with registry.scope := "other"}).isNone
+#guard (replay assembly {full with left.scope := "other"}).isNone
+#guard (replay assembly {full with registry.rows := rows ++ rows}).isNone
+#guard (replay assembly {full with history := fun a => if a == later then none else some (scan a)}).isNone
+#guard (replay {assembly with receiver.objects := full.destination.objects.take 2}
+  {full with destination.objects := full.destination.objects.take 2}).isNone
+
+-- Authoritative adverse evidence has a different result from a missing
+-- history. Every selected diagnostic is fatal under the direct profile.
+def denied (a : Attempt) : Scan :=
+  { scan a with reports := [(x, .ok lib), (y, .error ())] }
+#guard replay assembly {full with scan := denied, history := some ∘ denied} == some []
+def uncovered (a : Attempt) : Scan := { scan a with coverage := [x] }
+#guard (replay assembly {full with scan := uncovered, history := some ∘ uncovered}).isNone
+
 open Hydra.Evaluator
 
 private abbrev Row := Iets.Report × String
@@ -423,6 +487,20 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
     (Joint.validate single renumbered approved).map Prod.fst == [first] &&
     (validateAt renumbered).isEmpty)
     "coherent renumbering escaped the recorded journal"
+
+  -- Feed the registered attempt's exact protected read into the same
+  -- two-provider check. A different authority is unavailable. A complete
+  -- contradictory journal gives a definite negative citation instead.
+  let packet : Release.Assembly := ⟨single, preview.cut,
+    ⟨revision, observed.right⟩, ⟨revision, observed.left⟩, observed.destination⟩
+  let validated := fun lookup =>
+    (Release.Assembly.validate single observed approved preview.cut lookup revision packet).map
+      (List.map fun (entry : Attempt × List (Path × Receipt)) =>
+        (entry.1, entry.2.map fun (n, r) => (n, r.key.request, r.job.ordinal)))
+  check (validated read == some [(first, [(x, 1, 4), (y, 2, 8)])] &&
+    validated shiftedRead == some [] && (validated (fun _ => some identical)).isNone &&
+    (validated (fun _ => none)).isNone)
+    "versioned replay lost the protected journal or confused unavailable and contradicted evidence"
 
 end ReleaseCheck
 

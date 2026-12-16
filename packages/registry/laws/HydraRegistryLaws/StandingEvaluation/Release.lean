@@ -7,6 +7,8 @@ import all Init.System.IO
 import all Init.System.ST
 public import HydraExecutionLaws.ReleaseValidator.Joint
 import all HydraRegistry.StandingEvaluation
+import all HydraExecutionLaws.Release
+import all HydraExecutionLaws.ReleasePolicy
 import all HydraExecutionLaws.ReleaseValidator
 import all HydraExecutionLaws.ReleaseValidator.Joint
 
@@ -256,6 +258,181 @@ public theorem copied_selection (copy : Copy Metadata) (a : Attempt) (n : Path) 
     simp only [h, matchesCopy, matchesInventory, Bool.and_eq_true, decide_eq_true_eq] at ok
     obtain ⟨⟨⟨bound, unique, _, same⟩, root, refs⟩, objects⟩ := ok
     refine ⟨cited, ?_, ?_, ?_, ?_, ?_, objects, unique, same, root, refs⟩ <;> rw [bound]
+
+/-- One provider's contribution to a bounded release replay. The revision
+identifies the protected observation, including the registry generation. -/
+public structure Contribution where
+  /-- Authority and immutable revision claimed by this provider. -/
+  revision : String × Nat
+  /-- Successful receipts in the declared registry scope. -/
+  batch : Batch
+
+/-- Proposed reassembly of a versioned direct release. Independent reads
+supply the manifest, registry, scans, history and accepted receipts. -/
+public structure Assembly where
+  /-- Proposed selection and candidate table, possibly in another order. -/
+  manifest : Manifest
+  /-- Producer journal authority and epoch. -/
+  journal : String × Nat
+  /-- First delivery. -/
+  left : Contribution
+  /-- Second delivery. -/
+  right : Contribution
+  /-- Complete receiving certificate at one observation. -/
+  receiver : Destination
+
+namespace Assembly
+
+variable (revision : String × Nat) (input : Assembly)
+
+private def contains (xs : List Receipt) (r : Receipt) : Prop :=
+  ∃ x ∈ xs, x.key = r.key ∧ x.job = r.job ∧ x.artifact = r.artifact
+
+private theorem contains_iff (xs : List Receipt) (r : Receipt) :
+    contains xs r ↔ r ∈ xs := by
+  constructor
+  · rintro ⟨⟨k, j, a⟩, mem, rfl, rfl, rfl⟩
+    exact mem
+  · exact fun h => ⟨r, h, rfl, rfl, rfl⟩
+
+/-- All delivered receipts, independently of retries or batch boundaries. -/
+public def receipts := input.left.batch.successes ++ input.right.batch.successes
+
+/-- Even an empty result needs the right scopes, valid registry,
+closed receiving certificate and complete scan history for every candidate. -/
+public def coherent : Bool :=
+  Hydra.Release.Validator.context m o && decide ((names m).Nodup ∧ names m ≠ []) &&
+    m.candidates.all fun row =>
+      let s := o.scan row.1
+      decide (s.attempt = row.1 ∧ s.source = row.2.1 ∧ o.history row.1 = some s ∧
+        names m ⊆ s.coverage)
+
+/-- Compare the entire independently admitted roster, not just the row
+being displayed. Require a definite citation answer for every otherwise
+qualifying family. Absence of a higher journal cannot promote a lower row. -/
+public def Agrees : Prop :=
+  input.left.revision = revision ∧ input.right.revision = revision ∧
+  input.manifest.selection.Perm m.selection ∧ input.manifest.candidates.Perm m.candidates ∧
+  input.manifest.registry = m.registry ∧ input.left.batch.scope = m.registry ∧
+  input.right.batch.scope = m.registry ∧ input.journal = cut ∧
+  input.manifest.destination = m.destination ∧ input.receiver.cut = m.destination ∧
+  o.destination.cut = m.destination ∧ input.receiver.objects.Perm o.destination.objects ∧
+  (∀ r ∈ input.receipts, contains (o.left.successes ++ o.right.successes) r) ∧
+  (∀ r ∈ o.left.successes ++ o.right.successes, contains input.receipts r) ∧
+  coherent m o = true ∧
+  ∀ row ∈ Joint.candidates m o check, (citations o cut read row.1 row.2).isSome
+
+private instance : Decidable (Agrees m o check cut read revision input) := by
+  unfold Agrees contains
+  infer_instance
+
+/-- Rank in the protected manifest order. A failed reconstruction is
+unavailable, distinct from a complete observation with no winners. -/
+public def validate : Option (List (Attempt × List (Path × Receipt))) :=
+  if Agrees m o check cut read revision input then
+    some (Joint.validate m o (confirmed o check cut read))
+  else none
+
+variable {m o check cut read revision input} {entries : List (Attempt × List (Path × Receipt))}
+
+/-- Every otherwise qualifying family has a positive or negative journal
+answer at the designated producer cut before rank comparison. -/
+public theorem observed (ok : validate m o check cut read revision input = some entries) :
+    Agrees m o check cut read revision input ∧
+    entries = Joint.validate m o (confirmed o check cut read) := by
+  unfold validate at ok
+  split at ok
+  · exact ⟨by assumption, (Option.some.inj ok).symm⟩
+  · contradiction
+
+/-- Preserve the complete constituent witnesses when interpreting both
+deliveries under the standing policy. -/
+public def delivery (assembly : Assembly) :
+    Hydra.Release.Policy.Delivery (String × Nat) (Hydra.Release.Constituent Job String String String) :=
+  ⟨assembly.left.revision, Receipt.witness '' {r | r ∈ assembly.left.batch.successes},
+    assembly.right.revision, Receipt.witness '' {r | r ∈ assembly.right.batch.successes}⟩
+
+/-- The executable check implies common support and exact family
+equivalence under the versioned policy, before comparing ranks. -/
+public theorem complete (ok : validate m o check cut read revision input = some entries) :
+    let p := Joint.constrained m o (confirmed o check cut read)
+    p.Compatible input.delivery revision ∧
+      ∀ a r family, (p.delivered input.delivery).accepts a r family ↔ p.accepts a r family := by
+  intro p
+  obtain ⟨h, _⟩ := observed ok
+  obtain ⟨first, second, _, _, _, _, _, _, _, _, _, _, issued, all, _⟩ := h
+  have same : input.delivery.left ∪ input.delivery.right = p.left ∪ p.right := by
+    change Receipt.witness '' {r | r ∈ input.left.batch.successes} ∪
+      Receipt.witness '' {r | r ∈ input.right.batch.successes} =
+      Receipt.witness '' {r | r ∈ o.left.successes} ∪ Receipt.witness '' {r | r ∈ o.right.successes}
+    rw [← Set.image_union, ← Set.image_union]
+    congr 1
+    ext r
+    simp only [Set.mem_union, Set.mem_ofPred_eq, ← List.mem_append]
+    exact ⟨fun mem => (contains_iff ..).mp (issued r mem), fun mem => (contains_iff ..).mp (all r mem)⟩
+  have support : p.Compatible input.delivery revision := by
+    refine ⟨first, second, ?_⟩
+    intro a r _
+    apply (Hydra.Release.View.merge_supportedBy_iff ..).mp
+    simp only [Hydra.Release.View.SupportedBy, Hydra.Release.View.merge, Hydra.Release.Policy.batch,
+      Set.union_self, Set.subset_def, Set.mem_union, Set.mem_ofPred_eq]
+    have eq := Set.ext_iff.mp same
+    simp only [Set.mem_union] at eq
+    grind
+  refine ⟨support, support.complete_iff.mpr ?_⟩
+  intro a r family yes n
+  rw [same]
+  exact ((((p.accepts_iff ..).mp yes).2.2.2.2.1 n).1)
+
+/-- Membership uses the same receipts, journal and joint constraint,
+including every tied family at the greatest qualifying rank. -/
+public theorem winners (ok : validate m o check cut read revision input = some entries)
+    (a : Attempt) (rows : List (Path × Receipt)) :
+    (a, rows) ∈ entries ↔
+    ∃ r chosen, (Joint.constrained m o check).qualifies a r chosen ∧
+      Joint.rows m o chosen = rows ∧ Cited o cut read a rows ∧
+      ∀ b s family, (Joint.constrained m o check).qualifies b s family →
+        Cited o cut read b (Joint.rows m o family) →
+        ((policy m o).expected b).2 ≤ ((policy m o).expected a).2 := by
+  rw [(observed ok).2]
+  exact mem_validate_iff ..
+
+/-- Recover every displayed receipt in the actual deliveries. With
+independent receiver agreement, the entire family is usable together. -/
+public theorem received (ok : validate m o check cut read revision input = some entries)
+    {a : Attempt} {rows : List (Path × Receipt)} (winner : (a, rows) ∈ entries)
+    (declared : String → Set String) (resolve : String → Option String) (available : Set String)
+    (included : (policy m o).destination.accepted ⊆ available)
+    (sameRefs : Set.EqOn declared (policy m o).destination.references
+      (policy m o).destination.accepted)
+    (sameResolve : Set.EqOn resolve (policy m o).destination.resolve
+      (⋃ x ∈ (policy m o).destination.accepted, (policy m o).destination.references x)) :
+    input.left.revision = revision ∧ input.right.revision = revision ∧
+    input.receiver.cut = m.destination ∧ Cited o cut read a rows ∧
+    (∀ row ∈ rows, row.2 ∈ input.receipts) ∧
+    AddressedClosure.usable declared resolve available
+      {artifact | ∃ row ∈ rows, row.2.artifact = artifact} := by
+  obtain ⟨⟨left, right, _, _, _, _, _, _, _, dest, _, _, _, all, _⟩, same⟩ := observed ok
+  obtain ⟨_, family, yes, order, cited, _⟩ := (winners ok a rows).mp winner
+  refine ⟨left, right, dest, cited, ?_, Joint.received m o (confirmed o check cut read)
+    (Joint.validated m o _ (same ▸ winner)) declared resolve available included sameRefs sameResolve⟩
+  rw [← order]
+  intro row mem
+  obtain ⟨name, _, rfl⟩ := List.mem_map.mp mem
+  let n : (policy m o).selected.toFinset := ⟨name.val, List.mem_toFinset.mpr name.property⟩
+  have delivered := (yes.2.2.2.2.1 n).1
+  change family n ∈ Receipt.witness '' {r | r ∈ o.left.successes} ∪
+    Receipt.witness '' {r | r ∈ o.right.successes} at delivered
+  have found : ∃ r ∈ o.left.successes ++ o.right.successes, r.witness = family n := by
+    rcases delivered with ⟨r, mem, eq⟩ | ⟨r, mem, eq⟩
+    · exact ⟨r, List.mem_append_left _ mem, eq⟩
+    · exact ⟨r, List.mem_append_right _ mem, eq⟩
+  obtain ⟨r, mem, eq⟩ := found
+  change Receipt.mk (family n).key (family n).job (family n).artifact ∈ input.receipts
+  rw [← eq]
+  exact (contains_iff ..).mp (all r mem)
+
+end Assembly
 
 section Trigger
 

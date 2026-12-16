@@ -1127,12 +1127,56 @@ In `lean-tests/ReleaseValidator.lean`, restrict the scan and its history to one 
 The provider must protect both observations and their association with the registered receipt. Preserve canonical reference lists and verify contents independently. If both providers erase the same reference and its dependency, the remaining tables can agree and appear closed.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy, standing-release-trigger, registered-release-replay") (tags := "open-obligation")
+:::theorem "versioned-release-families" (parent := "standing-policies") (uses := "registered-release-policy, merge-release-evidence, release-manifest-scan") (lean := "Hydra.Release.Policy.Delivery, Hydra.Release.Policy.delivered, Hydra.Release.Policy.Compatible, Hydra.Release.Policy.Visible, Hydra.Release.Policy.Compatible.accepts_iff, Hydra.Release.Policy.Compatible.complete_iff, Hydra.Release.Policy.Compatible.published")
+Fix an independently admitted release policy at one version. Its inventory, source and rank for each attempt, retained scans, coverage, fatal diagnostics, registration history, realization semantics, joint constraint and destination stay fixed. A delivery replaces only the two receipt sets. Require both versions to match and both interpreted views to be supported by the same reference at every bound attempt.
+
+Exactly the accepted reference families whose every witness arrived survive. This includes generated outputs and distinct interpretations with the same reported artifact. Preserving all accepted families is equivalent to delivering every witness in each of those families. An accepted delivery therefore identifies the original attempt, retained result and registered source and publishes its chosen artifacts together.
+:::
+
+:::proof "versioned-release-families"
+Merge the two support proofs. The common diagnostic policy and retained result give the same blockers. Transfer eligibility for the same chosen witnesses. In the other direction keep every reference check and use the delivered receipts for membership. Apply the publication law to that original family.
+:::
+
+:::theorem "versioned-release-ranks" (parent := "standing-policies") (uses := "versioned-release-families, registered-release-policy") (lean := "Hydra.Release.Policy.Compatible.current_iff, Hydra.Release.Policy.Compatible.ties_iff")
+A delivered winner remains current exactly when every missing admissible family has rank at most that winner’s. A missing incomparable rank can also defeat greatestness.
+
+Suppose at least one greatest reference family exists. The complete set of winners agrees exactly when every tied reference family is visible. Agreement at the top alone cannot establish discharge of a standing request pinned to a lower revision.
+:::
+
+:::proof "versioned-release-ranks"
+Split comparisons into visible and missing families. If all greatest families are visible, a delivered winner dominates one of them and hence every reference family by transitivity. Conversely every reference winner preserved by the delivery supplies all its own receipts.
+:::
+
+:::theorem "versioned-release-assembly" (parent := "standing-policies") (uses := "versioned-release-families, versioned-release-ranks, finite-release-validation, joint-release-validation, standing-release-citations, addressed-closure-view-agreement") (lean := "Hydra.Controller.StandingEvaluation.Release.Contribution, Hydra.Controller.StandingEvaluation.Release.Assembly, Hydra.Controller.StandingEvaluation.Release.Assembly.receipts, Hydra.Controller.StandingEvaluation.Release.Assembly.coherent, Hydra.Controller.StandingEvaluation.Release.Assembly.Agrees, Hydra.Controller.StandingEvaluation.Release.Assembly.validate, Hydra.Controller.StandingEvaluation.Release.Assembly.observed, Hydra.Controller.StandingEvaluation.Release.Assembly.delivery, Hydra.Controller.StandingEvaluation.Release.Assembly.complete, Hydra.Controller.StandingEvaluation.Release.Assembly.winners, Hydra.Controller.StandingEvaluation.Release.Assembly.received")
+For a bounded direct release supply an independent manifest, observations, whole-family check, journal cut and release revision. Compare both deliveries with that revision. Require the exact selection and candidate, source and rank tables up to permutation. Check registry scopes and validity, one closed receiving certificate at its declared cut, and matching scan, source, history and selected coverage for every candidate. The union of delivered receipts must equal the protected receipt set. Duplicate deliveries are harmless.
+
+Every otherwise jointly qualifying family needs a definite journal answer before ranking. An unavailable reconstruction differs from an empty winner list. On success the delivered policy accepts exactly the reference families. Preserve the protected manifest order for the joint check and return all greatest ties among families with positive citations. Every winning receipt appears in a delivery. If an actual receiver accepts the certificate and agrees on references and resolution, all roots of each winning family are usable together there.
+:::
+
+:::proof "versioned-release-assembly"
+The two receipt inclusions give equality of the unions of interpreted witnesses. Apply the complete family criterion. Apply the cited search to the protected order and transfer the whole list to the receiving view.
+
+In `lean-tests/ReleaseValidator.lean`, the order-sensitive joint rule accepts two earlier ties and rejects the later pair. Reversing the submitted inventory and candidate order and swapping deliveries preserves both ties. Changing one rank or source, renaming a path, losing a tied receipt or deleting a constituent with its receipt and a dependency edge makes reconstruction unavailable. Two separate singleton receptions cannot supply the common certificate. With the joint restriction lifted, losing the later journal makes the answer unavailable. A covered diagnostic on a selected path instead rules out that attempt.
+
+The caller authenticates the revision and supplies complete scans and receipts. An incomplete read must not be represented as a known failed scan. Ranking is relative to this certificate. Extra artifacts at a receiver can enable additional families.
+:::
+
+:::theorem "registered-release-winner" (parent := "standing-policies") (uses := "versioned-release-assembly, registered-release-replay, standing-release-citations") (lean := "Hydra.Controller.StandingEvaluation.Release.Replay.winner")
+For a returned family, let the bounded read of the registered attempt supply its actual journal lookup. Require the protected page history and serving epoch of {bpref "registered-release-replay"}[registered replay]. The winning attempt identifies the producer, invocation and retry. The source encodes to the retained binding. Each receipt’s original ordinal indexes raw bytes in the same successful journal. Decoding that report and looking up the manifest output gives the cited job path, derivation and artifact.
+:::
+
+:::proof "registered-release-winner"
+The winning citations force a successful seal. Substitute the served report sequence at each receipt’s ordinal and invert decoding and named output selection.
+
+In the SQLite portion of `ReleaseValidator.lean`, replay after reopening the registered trigger returns keys one and two at positions four and eight. The writable fork with the same identity gives a negative answer at eight. A different journal authority with identical reports or no read gives no answer. This exercises the trigger and producer journal with a supplied release roster, ranks, completion registry, realization receipts and receiver data.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "registered-release-winner, versioned-release-assembly, versioned-release-ranks, release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy, standing-release-trigger, registered-release-replay") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
 :::proof "release-policy-correspondence"
-Connecting the finite validator to an installed release still requires independent authority for the manifest and current epoch, complete references and evidence that each direct output interpretation describes the actual derivation.
+Connecting the {bpref "registered-release-winner"}[versioned replay] to an installed release still requires independent authority for the manifest and current epoch, complete references and evidence that each direct output interpretation describes the actual derivation.
 
 The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion. In the finite fixture, consistently renumbering a report in the scan, registration, receipt and retained copy passes validation. Keeping the original history rejects the change.
 

@@ -248,5 +248,123 @@ public theorem current_iff (a : Attempt) (r : Run) (chosen : Family) :
   · rintro ⟨ok, _, upper⟩
     exact ⟨ok, fun b s family qualified => upper ⟨b, s, family, qualified, rfl⟩⟩
 
+/-- Two possibly incomplete deliveries. The version identifies the complete
+policy observation, including the admitted roster and ranks, retained
+history, registration scope, joint constraints and receiving cut. -/
+public structure Delivery (Version Witness : Type*) where
+  /-- Version cited by the first provider. -/
+  first : Version
+  /-- First receipt set, including the actual interpretation. -/
+  left : Set Witness
+  /-- Version cited by the second provider. -/
+  second : Version
+  /-- Second receipt set. -/
+  right : Set Witness
+
+variable {Version : Type*} (d : Delivery Version (Constituent Job Derivation Output Artifact))
+
+/-- Use the independent policy for every field other than the two
+delivered sets. In particular neither batch sets diagnostic fatality. -/
+@[expose] public def delivered := { p with left := d.left, right := d.right }
+
+/-- The named version is supplied independently of both deliveries.
+Even matching versions require both sets of interpreted observations
+to be supported by the same authoritative history. -/
+public def Compatible (version : Version) : Prop :=
+  d.first = version ∧ d.second = version ∧
+  ∀ a r, p.bound a r →
+    let reference := (p.batch a r p.left).merge (p.batch a r p.right)
+    (p.batch a r d.left).SupportedBy reference ∧
+    (p.batch a r d.right).SupportedBy reference
+
+/-- Visibility concerns every actual witness, not just the selected keys,
+output paths or the existence of some family at that attempt. -/
+public def Visible (family : Family) := ∀ n, family n ∈ d.left ∪ d.right
+
+variable {p d} {version : Version}
+
+omit [Preorder Rank] in
+/-- Partial delivery preserves precisely the reference families whose
+entire receipt assignment is available, even for generated outputs. -/
+public theorem Compatible.accepts_iff (h : p.Compatible d version)
+    (a : Attempt) (r : Run) (family : Family) :
+    (p.delivered d).accepts a r family ↔ p.accepts a r family ∧ p.Visible d family := by
+  constructor
+  · intro yes
+    have obs := yes
+    obtain ⟨bound, scan, eligible, joint⟩ := yes
+    have supported := (View.merge_supportedBy_iff ..).mpr (h.2.2 a r bound)
+    have heard := supported.eligible_iff p.selected.toFinset (chosen := family) eligible
+    have clear : ¬ ((p.batch a r p.left).merge (p.batch a r p.right)).blocked
+        p.selected.toFinset := eligible.2.1
+    refine ⟨⟨bound, scan, heard.mpr clear, joint⟩, fun n => ?_⟩
+    exact ((((p.delivered d).accepts_iff ..).mp obs).2.2.2.2.1 n).1
+  · rintro ⟨yes, seen⟩
+    obtain ⟨bound, distinct, perm, clean, members, usable, joint⟩ := (p.accepts_iff ..).mp yes
+    exact ((p.delivered d).accepts_iff ..).mpr
+      ⟨bound, distinct, perm, clean, fun n => ⟨seen n, (members n).2⟩, usable, joint⟩
+
+omit [Preorder Rank] in
+/-- Full family equivalence requires covering even witnesses that never win. -/
+public theorem Compatible.complete_iff (h : p.Compatible d version) :
+    (∀ a r family, (p.delivered d).accepts a r family ↔ p.accepts a r family) ↔
+    (∀ a r family, p.accepts a r family → p.Visible d family) := by
+  constructor
+  · exact fun same a r family yes => ((h.accepts_iff ..).mp ((same a r family).mpr yes)).2
+  · intro all a r family
+    exact ⟨fun ok => ((h.accepts_iff ..).mp ok).1,
+      fun ok => (h.accepts_iff ..).mpr ⟨ok, all a r family ok⟩⟩
+
+omit [Preorder Rank] in
+/-- Recover the same attempt, source, retained result and accepted
+publication of the original artifact family under the reference policy. -/
+public theorem Compatible.published (h : p.Compatible d version)
+    (yes : (p.delivered d).accepts a r chosen) :
+    d.first = version ∧ d.second = version ∧ (p.scan a).1 = (a, r) ∧
+    r.source = (p.expected a).1 ∧ a ∈ p.completed ∧
+    ∃ recorded : p.history a = some r,
+      (fun (n : p.selected.toFinset) (_ : ↥({p.output n.val} : Set Output)) =>
+        (chosen n).artifact) ∈
+        (published p.history a r (↑p.selected.toFinset) p.fatal p.allowed
+          p.root p.asDerivation p.chain (fun n => {p.output n}) p.destination p.facts
+          recorded).eligible p.selected.toFinset := by
+  have original := ((h.accepts_iff ..).mp yes).1
+  obtain ⟨scan, source, completed⟩ := exact_scan original
+  exact ⟨h.1, h.2.1, scan, source, completed, recorded original, publishes original⟩
+
+/-- A delivered winner is current at the reference exactly when every
+omitted admissible family ranks at most as high. Incomparable ranks matter. -/
+public theorem Compatible.current_iff (h : p.Compatible d version)
+    (winner : (p.delivered d).current a r chosen) :
+    p.current a r chosen ↔
+    ∀ b s family, p.accepts b s family → ¬ p.Visible d family →
+      (p.expected b).2 ≤ (p.expected a).2 := by
+  refine ⟨fun best b s family yes _ => best.2 b s family yes,
+    fun missing => ⟨((h.accepts_iff ..).mp winner.1).1, ?_⟩⟩
+  intro b s family yes
+  by_cases seen : p.Visible d family
+  · exact winner.2 b s family ((h.accepts_iff ..).mpr ⟨yes, seen⟩)
+  · exact missing b s family yes seen
+
+/-- If a greatest reference family exists, preserving the exact set of
+winners requires and suffices to deliver every tie. Lower witnesses can
+still matter to standing requests. -/
+public theorem Compatible.ties_iff (h : p.Compatible d version)
+    (existsBest : ∃ a r family, p.current a r family) :
+    (∀ a r family, (p.delivered d).current a r family ↔ p.current a r family) ↔
+    ∀ a r family, p.current a r family → p.Visible d family := by
+  refine ⟨fun same a r family best =>
+    ((h.accepts_iff ..).mp (((same a r family).mpr best).1)).2, ?_⟩
+  intro all
+  have keep : ∀ a r family, p.current a r family → (p.delivered d).current a r family := by
+    intro a r family best
+    refine ⟨(h.accepts_iff ..).mpr ⟨best.1, all a r family best⟩, ?_⟩
+    exact fun b s f ok => best.2 b s f (((h.accepts_iff ..).mp ok).1)
+  obtain ⟨b, s, f, best⟩ := existsBest
+  intro a r family
+  refine ⟨fun winner => (h.current_iff winner).mpr ?_, keep a r family⟩
+  intro u v g ok _
+  exact le_trans (best.2 u v g ok) (winner.2 b s f (keep b s f best).1)
+
 end Policy
 end Hydra.Release

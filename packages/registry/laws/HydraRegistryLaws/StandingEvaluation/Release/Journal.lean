@@ -276,6 +276,62 @@ public theorem complete {p : Preview ByteArray J} {decode : ByteArray → Option
     · simpa [Function.comp_def] using preview
     · simpa [Function.comp_def] using members
 
+/-- Link the winning receipt list to the actual bounded read that supplied
+its lookup. Recover the registered source and the original raw report at
+every cited ordinal, including across changes of page boundaries. -/
+public theorem winner {p : Preview ByteArray J} {decode : ByteArray → Option (Path × Option J)}
+    {success : ByteArray} {encode : Source → ByteArray} {producer : String} {epoch : Nat}
+    {snap : Remote.PageHistory.Snapshot} {o : Observations} {check : Joint.Check}
+    {cut revision : String × Nat} {input : Assembly} {lookup : Read}
+    {entries : List (Attempt × List (Path × Receipt))} {a : Attempt} {rows : List (Path × Receipt)}
+    (storage : ∀ offset u v page, handle.reader.readPage run.attempt offset limit u =
+      .ok (.page page) v → CoveredPage state page)
+    (served : state.CanServe epoch (Remote.PageHistory.log run.attempt snap))
+    (read : readSeal m p decode direct success encode run producer epoch handle limit fuel s =
+      .ok (lookup a) t)
+    (built : Assembly.validate m o check cut lookup revision input = some entries)
+    (selected : (a, rows) ∈ entries) :
+    cut = (id.val, state.writer.epoch) ∧
+    a = (producer, run.attempt.invocation.toNat, run.attempt.number.toNat) ∧
+    (m.candidates.lookup a).map Prod.fst = some (o.scan a).source ∧
+    encode (o.scan a).source = run.binding ∧ snap.source = run.binding ∧
+    snap.outcome = some success ∧
+    ∀ row ∈ rows, ∃ bytes job,
+      snap.rows[row.2.job.ordinal]? = some bytes ∧ decode bytes = some (row.1, some job) ∧
+      m.selection.lookup row.1 = some row.2.job.output ∧
+      direct job row.2.job.output = some (row.2.job.derivation, row.2.artifact) := by
+  obtain ⟨_, _, _, _, ⟨answer, got, acut, attempt, source, _, receipts⟩, _⟩ :=
+    (Assembly.winners built a rows).mp selected
+  rw [got] at read
+  obtain ⟨owner, now, key, binding, encoded, _, pin, done, _, _, _, reports⟩ :=
+    complete m direct storage served read
+  rw [attempt, source] at binding
+  rw [source] at encoded
+  refine ⟨acut.symm.trans (by rw [owner, now]), attempt.symm.trans key, binding,
+    encoded, pin, done, ?_⟩
+  intro row member
+  have pos := receipts row member
+  rw [reports, List.getElem?_map] at pos
+  obtain ⟨bytes, atRow, result⟩ := Option.map_eq_some_iff.mp pos
+  unfold citation citeOutput at result
+  cases parsed : decode bytes with
+  | none => simp [parsed] at result
+  | some pair =>
+    obtain ⟨name, job⟩ := pair
+    cases job with
+    | none => simp [parsed] at result
+    | some j =>
+      cases found : m.selection.lookup name with
+      | none => simp [parsed, found] at result
+      | some output =>
+        cases supplied : direct j output with
+        | none => simp [parsed, found, supplied] at result
+        | some pair =>
+          obtain ⟨drv, artifact⟩ := pair
+          simp [parsed, found, supplied] at result
+          obtain ⟨rfl, rfl, rfl, rfl⟩ := result
+          exact ⟨bytes, j, atRow, parsed, found, supplied⟩
+
 end Replay
 
 end Hydra.Controller.StandingEvaluation.Release
