@@ -1060,6 +1060,16 @@ The same fixture writes ten Iets records to a protected SQLite journal. It reads
 The caller must bind the producer to the journal cut, the expected source to its encoded binding and the preview to the independent selection. A reported output path alone does not establish realization or receiver retention. Polling permits reader changes. Authenticate every page and any resumed prefix against the same protected journal at the accepted cut. Matching a count and ordinal cannot authenticate a journal or detect a coherent rewrite. An unavailable read must omit the projection. Encoding a read failure as an absent job would instead assert evidence against a citation.
 :::
 
+:::theorem "standing-release-trigger" (parent := "standing-policies") (uses := "standing-release-citations, standing-evaluation-snapshot-plan, reserved-registration-history") (lean := "Hydra.Controller.StandingEvaluation.registerPinned, Hydra.Controller.StandingEvaluation.checkPin, Hydra.Controller.StandingEvaluation.Release.registered_iff, Hydra.Controller.StandingEvaluation.Release.discharged, Hydra.Controller.StandingEvaluation.Release.protected_pin")
+At a supplied release observation, the opt-in standing registration returns an accepted or replayed run exactly when the trigger and request occur together, no jointly qualifying cited family discharges them, the proposed source pair is permitted and the registry returns that run with the same submission and complete input binding. A discharging family skips the registry entirely.
+
+Suppose the original run is protected under one allocation and the replacement delivers the reply from that owner’s recovered history. A generic retry can return the original attempt even for a changed resolution. For an eligible standing retry, an injective encoding of the resolved input makes a changed source, provenance or specification conflict. An unchanged pin recovers the original run.
+:::
+
+In `ReleaseValidator.lean` a SQLite trigger registry supplies the actual attempt and binding for the release journal. Crossing two accepted occurrences, the source identifier or the effective inputs prevents allocation. After reopening, a different request conflicts. Changing only provenance or specification passes the generic retry and fails the standing check. Once the completed journal supplies its citations, the current sample skips registration. Reusing the earlier sample still replays the original attempt.
+
+This interface has no production scheduler caller. Authenticate the accepted sample, permitted sources, encoding, registry owner and producer journal independently. Recheck demand and execution authority before dispatch. A matching binding cannot authenticate the returned attempt by itself.
+
 :::theorem "standing-release-copy" (parent := "standing-policies") (uses := "standing-release-citations, joint-release-validation") (lean := "Hydra.Controller.StandingEvaluation.matchesCopy, Hydra.Controller.StandingEvaluation.Release.CopyBinding, Hydra.Controller.StandingEvaluation.Release.Copy, Hydra.Controller.StandingEvaluation.Release.copied, Hydra.Controller.StandingEvaluation.Release.copied_selection")
 For one direct output, apply the copy check and the {bpref "standing-release-citations"}[journal check] before ranking. Each selected receipt matches its original report position, registered key, attempt, expected source, rank and receiving cut. The receiver supplies exactly the destination rows used for eligibility. The received table agrees with the origin up to row order, contains the root once and resolves every listed reference.
 :::
@@ -1070,7 +1080,7 @@ In `lean-tests/ReleaseValidator.lean`, restrict the scan and its history to one 
 The provider must protect both observations and their association with the registered receipt. Preserve canonical reference lists and verify contents independently. If both providers erase the same reference and its dependency, the remaining tables can agree and appear closed.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy") (tags := "open-obligation")
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources, standing-release-citations, standing-release-copy, standing-release-trigger") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 

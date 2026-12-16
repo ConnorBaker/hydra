@@ -1,3 +1,4 @@
+import HydraRegistrySQLite.JobsetRunRegistry
 import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraRegistryLaws.StandingEvaluation.Release
@@ -251,10 +252,61 @@ private def extract (preview : Release.Preview ByteArray Iets.Job) (cursor : Cur
 private def check (ok : Bool) (why : String) : IO Unit :=
   unless ok do throw (IO.userError why)
 
+open Hydra.Controller
+
+private abbrev Input := ResolvedInput String String String String
+
+private def pinned : Input := ⟨⟨src.1, src.2.1, src.2.2⟩, "release.nix"⟩
+
+private def encode (input : Input) : ByteArray :=
+  (Lean.toJson (input.source.id, input.source.effectiveInputs, input.source.provenance,
+    input.specification)).compress.toUTF8
+
 private def recorded (sqlite db : System.FilePath) : IO Unit := do
   let id ← JournalAuthority.SQLite.provision sqlite db
-  let attempt : Journal.Attempt := ⟨12, 0⟩
-  let binding := (Lean.toJson src).compress.toUTF8
+  let scope := "release".toUTF8
+  let token := "first".toUTF8
+  let request := "inputs".toUTF8
+  let other := "other".toUTF8
+  let accepted := [(token, request), (other, "inputs2".toUTF8)]
+  let permits := fun (q : ByteArray × ByteArray) (pair : String × String) =>
+    everyRevision (fun occurrence => occurrence == src.1) q.2 (pair.1, pair.2.toUTF8)
+  let sample := fun read => Release.snapshot single observed
+    (Release.confirmed observed approved (id.val, 42) read) accepted
+  let pending := sample (fun _ => none)
+  let allocation ← IO.ofExcept (JobsetRunRegistry.Allocation.reserve "release" #[⟨"release", 12, 13⟩])
+  let openRuns := SQLiteJobsetRunRegistry.openWithRange sqlite (db.addExtension "runs") allocation
+  let runs ← openRuns
+  let .none ← registerPinned runs scope pending permits other request pinned encode
+    | throw (IO.userError "crossed accepted occurrences")
+  let .none ← registerPinned runs scope pending permits token request
+      { pinned with source.effectiveInputs := "inputs2" } encode
+    | throw (IO.userError "crossed effective input")
+  let .none ← registerPinned runs scope pending permits token request
+      { pinned with source.id := "pin2" } encode
+    | throw (IO.userError "changed occurrence passed the cutoff")
+  check (← runs.inventory scope).isEmpty "ineligible sample allocated a trigger"
+  let some (.accepted issued) ← registerPinned runs scope pending permits token request pinned encode
+    | throw (IO.userError "missing original registration")
+  let runs ← openRuns
+  let changedRequest := "inputs2".toUTF8
+  let changedSample := { pending with accepted := [(token, changedRequest)] }
+  let some .conflict ← registerPinned runs scope changedSample permits token changedRequest
+      { pinned with source.effectiveInputs := "inputs2" } encode
+    | throw (IO.userError "reused a trigger for a different standing request")
+  for changed in [{ pinned with source.provenance := "changed" },
+                  { pinned with specification := "changed" }] do
+    let .replayed prior ← runs.ensure scope token request (encode changed)
+      | throw (IO.userError "generic retry did not retain the first resolution")
+    check (prior.descriptor == issued.descriptor) "generic retry changed the original attempt"
+    let some .conflict ← registerPinned runs scope pending permits token request changed encode
+      | throw (IO.userError "standing retry accepted a different pin")
+  let some (.replayed run) ← registerPinned runs scope pending permits token request pinned encode
+    | throw (IO.userError "lost exact standing retry")
+  check (run.descriptor == issued.descriptor && run.binding == encode pinned &&
+    run.attempt == (⟨12, 0⟩ : Journal.Attempt)) "changed original standing descriptor"
+  let attempt := run.descriptor.attempt
+  let binding := run.descriptor.input
   -- The independently supplied preview lists application before library.
   let preview : Release.Preview ByteArray Iets.Job := ⟨(id.val, 42), first, src, binding,
     [(y, ⟨"two.drv", #[("out", some "application")]⟩),
@@ -289,6 +341,12 @@ private def recorded (sqlite db : System.FilePath) : IO Unit := do
     (extract { preview with jobs := (y, bad) :: preview.jobs.drop 1 } cursor).isNone)
     "crossed attempt, binding or changed independent preview"
   let read : Release.Read := fun a => if a = first then some retained else none
+  let .none ← registerPinned runs scope (sample read) permits token request pinned encode
+    | throw (IO.userError "reopened a discharged standing request")
+  let some (.replayed stale) ← registerPinned runs scope pending permits token request pinned encode
+    | throw (IO.userError "expected the earlier sample to remain advisory")
+  check (stale.descriptor == run.descriptor && (← runs.inventory scope).size == 1)
+    "stale sample issued a new attempt"
   check (Release.citations observed preview.cut read first rowsAtFirst == some true &&
     Release.citations renumbered preview.cut read first
       [(x, receipt lib 1), (y, receipt moved 2)] == some false)

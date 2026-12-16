@@ -1,6 +1,10 @@
 module
 
 public import HydraRegistry.StandingEvaluation
+public import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
+import HydraFoundation.EST
+import all Init.System.IO
+import all Init.System.ST
 public import HydraExecutionLaws.ReleaseValidator.Joint
 import all HydraRegistry.StandingEvaluation
 import all HydraExecutionLaws.ReleaseValidator
@@ -252,5 +256,131 @@ public theorem copied_selection (copy : Copy Metadata) (a : Attempt) (n : Path) 
     simp only [h, matchesCopy, matchesInventory, Bool.and_eq_true, decide_eq_true_eq] at ok
     obtain ⟨⟨⟨bound, unique, _, same⟩, root, refs⟩, objects⟩ := ok
     refine ⟨cited, ?_, ?_, ?_, ?_, ?_, objects, unique, same, root, refs⟩ <;> rw [bound]
+
+section Trigger
+
+open JobsetRunRegistry (Registry Run Allocation)
+open Hydra.Protocol.JobsetRegistration
+open Hydra.Protocol.JobsetRegistration.AllocationHistory
+
+variable {Scope Trigger Submission Binding Provenance Specification : Type}
+  [DecidableEq Trigger] [DecidableEq Submission] [DecidableEq Binding]
+  {registry : Registry Scope Trigger Submission Binding}
+  {scope : Scope} {trigger : Trigger} {request : Submission}
+  {input : ResolvedInput String String Provenance Specification}
+  {encode : ResolvedInput String String Provenance Specification → Binding}
+  {run : Run Submission Binding}
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+local notation "Command" => Service.Command (Scope × Trigger) Submission Binding
+local notation "Reply" => JobsetRunRegistry.Registration Submission Binding
+
+private theorem checked (reply : Reply) (replayed : Bool) (binding : Binding) :
+    checkPin request binding reply = (if replayed then .replayed run else .accepted run) ↔
+      reply = (if replayed then .replayed run else .accepted run) ∧
+      run.request = request ∧ run.binding = binding := by
+  cases reply <;> cases replayed <;> simp [checkPin] <;> split <;> simp_all <;> rintro rfl <;> assumption
+
+/-- A standing registration supplies precisely the original registry
+answer for this outstanding occurrence and the proposed complete pin.
+A separately accepted trigger and request cannot be combined. -/
+public theorem registered_iff {s t : Token}
+    (accepted : List (Trigger × Submission))
+    (permits : (Trigger × Submission) → String × String → Bool) (replayed : Bool) :
+    registerPinned registry scope (snapshot m o (confirmed o check cut read) accepted) permits
+      trigger request input encode s =
+        .ok (some (if replayed then .replayed run else .accepted run)) t ↔
+    (trigger, request) ∈ accepted ∧
+    (¬ ∃ a r chosen, (Joint.constrained m o check).qualifies a r chosen ∧
+      Cited o cut read a (Joint.rows m o chosen) ∧
+      permits (trigger, request) (r.source.id, r.source.effectiveInputs) = true) ∧
+    permits (trigger, request) (input.source.id, input.source.effectiveInputs) = true ∧
+    registry.ensure scope trigger request (encode input) s =
+      .ok (if replayed then .replayed run else .accepted run) t ∧
+    run.request = request ∧ run.binding = encode input := by
+  unfold registerPinned
+  split
+  · rename_i eligible
+    rw [mem_plan, outstanding_iff] at eligible
+    obtain ⟨⟨accepted, unmet⟩, allowed⟩ := eligible
+    constructor
+    · intro h
+      obtain ⟨reply, _, call, final⟩ := EST.bind_ok.mp h
+      change EST.Out.ok _ _ = _ at final
+      obtain ⟨eq, rfl⟩ := EST.Out.ok.inj final
+      obtain ⟨rfl, same⟩ := (checked reply replayed _).mp (Option.some.inj eq)
+      exact ⟨accepted, unmet, allowed, call, same⟩
+    · rintro ⟨_, _, _, call, req, pin⟩
+      refine EST.bind_ok.mpr ⟨_, _, call, ?_⟩
+      change EST.Out.ok (some (checkPin _ _ _)) _ = _
+      rw [(checked _ replayed _).mpr ⟨rfl, req, pin⟩]
+  · rename_i skipped
+    rw [mem_plan, outstanding_iff] at skipped
+    constructor
+    · intro h; cases h
+    · rintro ⟨accepted, unmet, allowed, _⟩
+      exact (skipped ⟨⟨accepted, unmet⟩, allowed⟩).elim
+
+/-- Discharging this occurrence suppresses even an exact registry retry.
+No IO step is needed to reject a plan at the supplied observation. -/
+public theorem discharged (s : Token) (accepted : List (Trigger × Submission))
+    (permits : (Trigger × Submission) → String × String → Bool)
+    {a r chosen}
+    (qualified : (Joint.constrained m o check).qualifies a r chosen)
+    (cited : Cited o cut read a (Joint.rows m o chosen))
+    (allowed : permits (trigger, request) (r.source.id, r.source.effectiveInputs) = true) :
+    registerPinned registry scope (snapshot m o (confirmed o check cut read) accepted) permits
+      trigger request input encode s = .ok none s := by
+  have excluded : (trigger, request) ∉ plan
+      (snapshot m o (confirmed o check cut read) accepted) permits input := by
+    intro planned
+    exact ((outstanding_iff m o check cut read accepted permits _).mp
+      ((mem_plan ..).mp planned).1).2 ⟨a, r, chosen, qualified, cited, allowed⟩
+  unfold registerPinned
+  rw [ite_eq_right excluded]
+  rfl
+
+/-- Replaying a protected trigger through the allocation authority recovers
+its original attempt even when resolution changes. The standing caller
+accepts that reply only for the complete original input. The provider
+must deliver the result from the indicated owner and history. -/
+public theorem protected_pin [DecidableEq Scope]
+    {allocation : Allocation} {log view : List Command} {epoch : Nat}
+    {before after : AuthorityPromotion.State Command} {s t : Token}
+    {original : ResolvedInput String String Provenance Specification}
+    {sample : Snapshot (Trigger × Submission) String String}
+    {permits : (Trigger × Submission) → String × String → Bool}
+    (planned : (trigger, run.request) ∈ plan sample permits input)
+    (bound : run.binding = encode original)
+    (faithful : Function.Injective encode)
+    (stored : (recover allocation log).history (scope, trigger) = some run)
+    (covered : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch view)
+    (delivered : registry.ensure scope trigger run.request (encode input) s =
+      .ok (register allocation (recover allocation after.writer.observation)
+        ⟨⟨(scope, trigger), run.request⟩, encode input⟩).1 t) :
+    registry.ensure scope trigger run.request (encode input) s = .ok (.replayed run) t ∧
+    (input = original → registerPinned registry scope sample permits trigger run.request input encode s =
+      .ok (some (.replayed run)) t) ∧
+    (input ≠ original → registerPinned registry scope sample permits trigger run.request input encode s =
+      .ok (some .conflict) t) := by
+  rw [(protected_retry stored covered steps served (encode input)).2] at delivered
+  refine ⟨delivered, ?_, ?_⟩
+  · intro same
+    unfold registerPinned
+    rw [ite_eq_left planned]
+    refine EST.bind_ok.mpr ⟨_, _, delivered, ?_⟩
+    simp [checkPin, bound, same]
+    rfl
+  · intro changed
+    have mismatch : run.binding ≠ encode input := fun h => changed (faithful (h.symm.trans bound))
+    unfold registerPinned
+    rw [ite_eq_left planned]
+    refine EST.bind_ok.mpr ⟨_, _, delivered, ?_⟩
+    simp [checkPin, mismatch]
+    rfl
+
+end Trigger
 
 end Hydra.Controller.StandingEvaluation.Release

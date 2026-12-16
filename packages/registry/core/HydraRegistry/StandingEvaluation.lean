@@ -1,6 +1,7 @@
 module
 
 public import HydraRegistry.EvaluationWork
+public import HydraRegistry.JobsetRunRegistry
 public import HydraAuthority.StandingDemand
 import all HydraAuthority.StandingDemand
 
@@ -211,5 +212,31 @@ public def RegistrationResult.descriptor {Input : Type} {input : Input}
   match receipt with
   | .registered key attempt => some (key, ⟨attempt, input⟩)
   | .conflict | .exhausted => none
+
+/-- A dedicated trigger can legitimately replay an older binding when
+resolution changes. A caller requiring a particular pin must check both
+the returned submission and the complete input binding before dispatch. -/
+public def checkPin {Binding : Type} [DecidableEq Request] [DecidableEq Binding]
+    (request : Request) (binding : Binding) (reply : JobsetRunRegistry.Registration Request Binding) :
+    JobsetRunRegistry.Registration Request Binding :=
+  match reply with
+  | .accepted run | .replayed run =>
+    if run.request = request ∧ run.binding = binding then reply else .conflict
+  | .conflict | .exhausted => reply
+
+/-- Register one outstanding occurrence against a pinned source. The
+binding must identify the complete resolved input in this registry scope.
+An ineligible sample returns none without consulting the registry.
+The caller must separately authorize execution at the current cut. -/
+public def registerPinned {Scope Binding : Type} [DecidableEq TriggerId] [DecidableEq Request]
+    [DecidableEq Binding] (registry : JobsetRunRegistry.Registry Scope TriggerId Request Binding)
+    (scope : Scope) (snapshot : Snapshot (TriggerId × Request) Id InputKey)
+    (permits : (TriggerId × Request) → Id × InputKey → Bool)
+    (trigger : TriggerId) (request : Request) (input : ResolvedInput Id InputKey Provenance Specification)
+    (encode : ResolvedInput Id InputKey Provenance Specification → Binding) :
+    IO (Option (JobsetRunRegistry.Registration Request Binding)) := do
+  unless (trigger, request) ∈ plan snapshot permits input do return none
+  let binding := encode input
+  return some (checkPin request binding (← registry.ensure scope trigger request binding))
 
 end Hydra.Controller.StandingEvaluation
