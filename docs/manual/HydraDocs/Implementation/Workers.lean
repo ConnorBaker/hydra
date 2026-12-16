@@ -1,3 +1,4 @@
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.JointFence
 import HydraWorkerServer.Grpc.Joint
 import HydraStoreLaws.NamedReceipt.Guard
 import HydraNixExecution.Agent
@@ -986,6 +987,14 @@ The v2 listener runs no inventory sweep. A fresh retention request requires the 
 The managed evidence fixture changes the scope, claimant, assignment, sibling selection, path constraint and terminal length. It exercises restart, settlement before retention, partial handoff with and without a successor, a wrong attachment and historical replay after release.
 
 *Open obligation.* Pair each delivery to the actual authenticated execution and justify the immutable authority, writer exclusion, coherent store and lock behavior through process recovery. A refused or lost response can follow a prior effect. The lock ends before subsequent use. Supply protection over the whole required interval and justify release separately. Automated scheduling, generated chains and remote publication remain outside this listener.
+:::
+
+:::theorem "joint-worker-alias-fence" (parent := "worker-control-implementation") (uses := "joint-worker-command, worker-completion-history, routed-worker-quiescence, evidenced-terminal-history") (lean := "Hydra.Agent.Grpc.Joint.Aliases, Hydra.Agent.Grpc.Joint.Aliases.Shared, Hydra.Agent.Grpc.Joint.Aliases.closed, Hydra.Agent.Grpc.Joint.Aliases.fenced, Hydra.Agent.Grpc.Joint.Aliases.Drained, Hydra.Agent.Grpc.Joint.Aliases.quiet, Hydra.Agent.Grpc.Joint.Installed.accepted_fence, Hydra.Agent.Grpc.Joint.Aliases.delayed_permission, Hydra.Agent.Grpc.Joint.Aliases.missed_scope, Hydra.Agent.Grpc.Joint.Aliases.copied_writer")
+A successful installed static commit reads the original exact decision. Place that read in one retained completion history shared by both listener addresses. Each new permission for the original dispatch must correspond to a successful insertion while the dispatch is pending. Under these premises the terminal read prevents any later insertion for that dispatch. Each first start must exercise an already counted permission for the same occurrence, including delegated work. A delayed reply can still lead to a start using an earlier permission.
+
+To establish quiescence, independently observe empty inventories that together cover the whole occurrence domain. They may be observed at different post-read cuts. The fence preserves each empty observation until the settlement effect. An omitted scope or a writable ledger copy invalidates the argument.
+
+Two interpreted gRPC listeners shared one SQLite ledger and execution directory. The loopback test used stock Nix with a process-manager stand-in and recorded one manager invocation. In a separate SQLite control, a synthetic success preceded delivery of the original claim reply. Release failed while that permission remained outstanding.
 :::
 
 ## Checking a named worker route
