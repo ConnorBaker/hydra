@@ -35,6 +35,7 @@ import HydraExecutionLaws.ReleaseValidator
 import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraExecutionLaws.RequestResolution.Retirement
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.FailurePolicy
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
@@ -816,7 +817,19 @@ Invert the client’s observed advance. Its final policy check compares only the
 In `NamedRealizationScope.lean`, submit two tokens with distinct approved labels to the SQLite ingress. Remove both approvals on reopen. The original submissions replay, changing a label conflicts and a fresh token is refused. The named queue assigns two keys with identical dispatches. Both receive the same scripted active results. The worker route abstains on every completion request. Repeated sweeps keep both assignments pending and charged. A diagnostic, absent local result or crossed derivation or output name causes no completion command. Two paths from synthetic native reports both pass with an omitted expected path. Only one passes with the expected path set. Separate checks reject an undeclared output and a selection missing from the report.
 :::
 
-:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "named-request-policy, request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution, joined-attempt-resolution, exit-diagnostic-policy") (tags := "open-obligation")
+:::theorem "managed-joined-exit-policy" (parent := "requests-and-reports") (uses := "nix-joined-failure-record, request-evidence-guard, exit-diagnostic-policy") (lean := "Hydra.Agent.ExecutionAuthority.Worker.JoinedExit, Hydra.Agent.ExecutionAuthority.Worker.joinedPolicy, Hydra.Agent.ExecutionAuthority.Worker.FailureReceipt.policy_iff, Hydra.Agent.ExecutionAuthority.Worker.joined_transition_iff, Hydra.Agent.ExecutionAuthority.Worker.retry_abstains, Hydra.Agent.ExecutionAuthority.Worker.negative_page")
+When does an ordinary managed SQLite worker’s `terminalJoinedFailure` decision agree with the accepted request? Start with a committed or replayed failure receipt from the {bpref "nix-joined-failure-record"}[configured Nix callback]. The request policy proposes failure exactly when the generation, claimant, assignment, full dispatch, execution identity and resolved selection match, the caller approved this grant and occurrence, the retained exit is authentic and the caller counts that code as definitive. In that case the modeled transition is precisely the guarded failure transition for the worker’s handle. Otherwise the modeled request abstains.
+
+The runtime option applies to every matching joined nonzero exit, including infrastructure errors. It does not consult a per-request classifier. A caller allowing retry can therefore disagree even on an authentic record. Deployment must preserve the original approval, the ledger and directory histories and the link from the manager to the actual command. A failure receipt can precede independent confirmation of whole-attempt quiescence and release.
+:::
+
+:::proof "managed-joined-exit-policy"
+Trace the permission, record and resolution calls. A negative callback on a one-row page for the current claimed dispatch returns `busy` at the callback’s return, before resolution or retirement.
+
+In `lean-tests/NamedFailure.lean`, the fixture supplies retained records. Changing only the expected path or origin store preserves the same pending, charged assignment across two cold inspections. The default worker retires a matching joined failure without a terminal decision. With the terminal option, a cut after commit leaves failure visible while the charge is still held.
+:::
+
+:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "managed-joined-exit-policy, named-request-policy, request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution, joined-attempt-resolution, exit-diagnostic-policy") (tags := "open-obligation")
 *Open obligation.* Validate each adapter against the accepted request and policy. Require provenance and result evidence for success. Treat Nix errors, limits and cuts as failures only with definitive policy evidence. Preserve recovery while the outcome is unknown. The {bpref "shared-direct-policy"}[direct shared gateway] pins support across replacement and checks fresh observations. Its registry must still associate the generation with the accepted selection, report and policy throughout execution. Establish the corresponding policy links for evaluator, scheduled and other realization paths, including recovery of unknown outcomes.
 
 The {bpref "direct-scalar-request-resolution"}[scalar direct path] preserves a retained pending assignment when its observation is inconclusive. It still needs protected result evidence and a way to recover that original attempt under its accepted policy.
