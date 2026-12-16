@@ -34,7 +34,8 @@ private def Fixture.launch (fixture : Fixture) (mode : String) :
       fixture.sqlite.toString, fixture.directory.toString]
   }
 
-private def Fixture.waitFor (fixture : Fixture) (marker : String) (attempts := 300) : IO Unit := do
+-- A competing controller elaborates the entire fixture before it can signal.
+private def Fixture.waitFor (fixture : Fixture) (marker : String) (attempts := 1500) : IO Unit := do
   for _ in [:attempts] do
     if ← (fixture.directory / marker).pathExists then return
     IO.sleep 20
