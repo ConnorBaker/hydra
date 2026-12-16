@@ -38,17 +38,15 @@ def Receiving (target : Destination) (result : Completed) (root : Artifact)
         referenceClosure (recordedView pin.original).resolved.refersTo {root} ∧
       referenceClosure view.resolved.refersTo {root} ⊆ view.accepted
 
-/-- A retained native read identifies the exact root, including NAR hash
-and size. The final recursive query must be interpreted together with
-verification, including all addresses and direct references. -/
-theorem receiving {target : Destination} {result : Completed} {current : Current target result}
-    {journal : NativePublication.Journal} {s t : Token}
-    (observed : NativePublication.observe journal target result s = .ok (some current) t) :
-    ∃ registry tag b, Receiving target result result.receipt.result.artifact current.retained registry tag b := by
-  obtain ⟨registry, tag, _, _, configured, _, _, _, a, b, captured⟩ := observe_exact observed
-  rw [← current.exactRoot] at captured
+private theorem receiving_capture {target : Destination} {result : Completed}
+    {current : Current target result} {registry : Retention.Registry} {tag : String} {a b : Token}
+    (configured : target.targets result registry current.retained.handle.key)
+    (captured : PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ current.retained.observation.roots
+      (some current.retained.original) a = .ok current.retained.observation b) :
+    Receiving target result result.receipt.result.artifact current.retained registry tag b := by
   have verified := retained_read captured
-  refine ⟨registry, tag, b, configured, current.exactRoot, verified, ?_⟩
+  refine ⟨configured, current.exactRoot, verified, ?_⟩
   intro view meaning
   obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := capture_calls captured
   obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
@@ -67,6 +65,96 @@ theorem receiving {target : Destination} {result : Completed} {current : Current
     result.receipt.result.artifact (by simp [current.exactRoot]))
   obtain ⟨_, found, identity⟩ := Option.map_eq_some_iff.mp resolved
   exact (coherent found).1.trans (congrArg some identity)
+
+/-- A retained native read identifies the exact root, including NAR hash
+and size. The final recursive query must be interpreted together with
+verification, including all addresses and direct references. -/
+theorem receiving {target : Destination} {result : Completed} {current : Current target result}
+    {journal : NativePublication.Journal} {s t : Token}
+    (observed : NativePublication.observe journal target result s = .ok (some current) t) :
+    ∃ registry tag b, Receiving target result result.receipt.result.artifact current.retained registry tag b := by
+  obtain ⟨registry, tag, _, _, configured, _, _, _, a, b, captured⟩ := observe_exact observed
+  rw [← current.exactRoot] at captured
+  exact ⟨registry, tag, b, receiving_capture configured captured⟩
+
+/-- The final recursive query ends at `b`. Its selector is the configured
+receiver's. No exclusion is assumed between that read and journal commit. -/
+def AcceptedCapture (journal : NativePublication.Journal) (target : Destination)
+    (result : Completed) (current : Current target result) (registry : Retention.Registry)
+    (tag : String) (s b t : Token) : Prop :=
+  Receiving target result result.receipt.result.artifact current.retained registry tag b ∧
+  current.retained.observation.selector = registry.client.store ∧
+  result.receipt.result.storeDir = registry.storeDir.toString ∧
+  ∃ v x y a, journal.read result s = .ok none v ∧
+    registry.observeReference current.retained.handle.reference tag x = .ok (.retained current.retained) y ∧
+    PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ current.retained.observation.roots
+      (some current.retained.original) a = .ok current.retained.observation b ∧
+    journal.accepted result current.retained.handle.reference y t
+
+/-- Only the capture branch supplies verification. A historical replay
+compares the root and reference without requiring current retention. -/
+theorem publish_at_capture {target : Destination} {result : Completed}
+    {journal : NativePublication.Journal} {s t : Token}
+    (ok : NativePublication.publish journal target result s = .ok true t) :
+    (∃ registry key ref v, target.targets result registry key ∧
+      result.receipt.result.storeDir = registry.storeDir.toString ∧
+      journal.read result s = .ok (some ref) v ∧
+      registry.matchesReference key ref #[result.receipt.result.artifact] v = .ok true t) ∨
+    ∃ current registry tag b, AcceptedCapture journal target result current registry tag s b t := by
+  obtain ⟨registry, key, ref, v, configured, scope, prior | fresh⟩ := publish_exact ok
+  · exact .inl ⟨registry, key, ref, v, configured, scope, prior⟩
+  obtain ⟨read, current, tag, x, y, reference, operation, observed, ⟨a, b, captured⟩, accepted⟩ := fresh
+  subst key ref
+  rw [← current.exactRoot] at captured
+  exact .inr ⟨current, registry, tag, b, receiving_capture configured captured,
+    (capture_result captured).2.1, scope, v, x, y, a, read, observed, captured, accepted⟩
+
+/-- A fresh successful observation under the same configuration recovers
+the exact handle if the journal returns the accepted link. Only equality
+of the two reachable sets also needs the registry to preserve the bound
+metadata. Each capture has its own final query and interpretation. -/
+theorem AcceptedCapture.recheck {target : Destination} {result : Completed}
+    {journal later : NativePublication.Journal} {before now : Current target result}
+    {registry : Retention.Registry} {tag : String} {s b t x y : Token}
+    (first : AcceptedCapture journal target result before registry tag s b t)
+    (again : NativePublication.observe later target result x = .ok (some now) y)
+    (link : ∀ ref u read v, journal.accepted result ref u t →
+      later.read result x = .ok (some read) v → ref = read) :
+    before.retained.handle = now.retained.handle ∧
+    now.retained.observation.selector = registry.client.store ∧
+    ∃ fresh z, Receiving target result result.receipt.result.artifact now.retained registry fresh z ∧
+      (∃ u v a, later.read result x = .ok (some now.retained.handle.reference) u ∧
+        registry.observeReference now.retained.handle.reference fresh v = .ok (.retained now.retained) y ∧
+        PublicationEvidence.capture registry.nix registry.client
+          ⟨registry.destination, fresh, registry.storeDir⟩ now.retained.observation.roots
+          (some now.retained.original) a = .ok now.retained.observation z) ∧
+      ∀ previous view, Interprets registry tag before.retained b previous →
+        Interprets registry fresh now.retained z view →
+        sameMetadata now.retained.original before.retained.original = true →
+        let root := result.receipt.result.artifact
+        referenceClosure view.resolved.refersTo {root} =
+          referenceClosure previous.resolved.refersTo {root} ∧
+        ∀ lost, usable view.resolved.refersTo (view.accepted \ lost) {root} ↔
+          Disjoint (referenceClosure previous.resolved.refersTo {root}) lost := by
+  obtain ⟨prior, _, _, _, _, _, _, _, observed, _, accepted⟩ := first
+  obtain ⟨other, fresh, u, v, configured, _, read, live, a, z, captured⟩ := observe_exact again
+  have same : registry = other := prior.1.1.symm.trans configured.1
+  subst other
+  have decoded := (NamedReceipt.Handoff.active_capture observed).1
+  rw [link _ _ _ _ accepted read] at decoded
+  rw [← now.exactRoot] at captured
+  have current := receiving_capture configured captured
+  refine ⟨Except.ok.inj (decoded.symm.trans (NamedReceipt.Handoff.active_capture live).1),
+    (capture_result captured).2.1, fresh, z, current, ⟨u, v, a, read, live, captured⟩, ?_⟩
+  intro previous view oldMeaning newMeaning stable root
+  have roots : {a | a ∈ before.retained.observation.roots} = ({root} : Set Artifact) := by
+    ext a
+    simp [before.exactRoot, root]
+  have replay := fun lost => prior.2.2.1.replay oldMeaning current.2.2.1 newMeaning
+    (now.exactRoot.trans before.exactRoot.symm) stable lost
+  simp only [roots] at replay
+  exact ⟨(replay ∅).1, fun lost => (replay lost).2⟩
 
 /-- The ordinary gateway and registration codec round trip this particular
 positive job. Sharded evidence has a different envelope. -/

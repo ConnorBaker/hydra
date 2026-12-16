@@ -245,11 +245,21 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
     try
       IO.FS.writeFile binding.path (original.setObjVal! "entries" (Json.arr changed)).compress
       rejected (Option.isSome <$> observe journal destination completed) "a changed same-path NAR"
+      -- Replay compares the original selected root. It cannot certify the
+      -- rest of the saved table against the live receiving store.
+      if (← IO.ofExcept (row.getObjValAs? String "path")) == root.path then
+        rejected (publish journal destination completed) "a changed historical root identity"
+      else
+        require (← publish journal destination completed)
+          "a changed dependency prevented replay of the original root reference"
     finally
       IO.FS.writeFile binding.path text
   let some restored ← observe journal destination completed
     | throw (IO.userError "restoring the manifest did not restore the observation")
-  require (restored.retained.observation.roots == #[root]) "replay selected another artifact"
+  require (restored.retained.handle == current.retained.handle &&
+    restored.retained.observation.roots == #[root] &&
+    PublicationEvidence.sameMetadata restored.retained.original current.retained.original)
+    "replay changed the handle, selected artifact or retained closure"
   let sql := fun command => SQLiteHistory.query sqlite (directory / "ledger.sqlite") command
   discard <| sql "CREATE TABLE saved AS SELECT retention_reference FROM hydra_native_publications;
     UPDATE hydra_native_publications SET retention_reference = CAST(X'20' || retention_reference AS BLOB);"
