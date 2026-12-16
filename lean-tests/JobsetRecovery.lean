@@ -113,6 +113,53 @@ private def waitUntil (condition : BaseIO Bool) (timeout : Nat) : BaseIO Bool :=
     if (← IO.checkCanceled) || deadline ≤ (← IO.monoMsNow) then return false
     IO.sleep 10
 
+/-- A fixed scan must keep the receipt from Latest across page failures.
+Use real SQLite rows with a gap between scoped invocations. Interpose only
+at the registry read port, including a changed binding at the same key. -/
+private def fixedCut (sqlite database : System.FilePath) : IO Unit := do
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite (database.addExtension "cut")
+  let targets := #[configured busy, configured waiting]
+  let resolve : Jobset → IO ProducerBinding := fun _ => pure
+    { profile := "fixture", journalSource := "original".toUTF8 }
+  let source ← openDurable targets registry resolve
+  let a ← register source busy "first"
+  discard <| register source waiting "other-scope"
+  let b ← register source busy "second"
+  let c ← register source busy "third"
+  let last ← register source busy "through"
+  let later ← openDurable targets registry fun _ =>
+    pure { profile := "fixture", journalSource := "newer".toUTF8 }
+  let latest ← Std.Mutex.new 0
+  let cursors ← IO.mkRef (#[] : Array UInt64)
+  let submissions ← IO.mkRef (#[] : Array DurableReceipt)
+  let service ← openDurable targets { registry with
+    latest := fun scope => do
+      if (← latest.atomically (modifyGet fun n => (n, n + 1))) > 0 then return none
+      let head ← registry.latest scope
+      discard <| register later busy "after-cut"
+      return head
+    page := fun scope after limit => do
+      let index ← cursors.modifyGet fun seen => (seen.size, seen.push after)
+      let rows ← registry.page scope after limit
+      match index with
+      | 0 => return #[]
+      | 1 => throw (IO.userError "interrupted page")
+      | 2 => return rows.extract 0 2
+      | 3 | 4 =>
+        let #[before, high, newer] := rows | throw (IO.userError "unexpected recovery window")
+        if index == 3 then return #[before, newer]
+        return #[before, (high.1, { high.2 with binding := newer.2.binding })]
+      | _ => return rows } resolve
+  let recovery ← Recovery.create
+  recovery.withPolling #[busy] service (fun run => do
+      submissions.modify (·.push run)
+      return true) do
+    unless ← waitUntil (latest.atomically do return (← get) > 1) 20000 do
+      throw (IO.userError "recovery failed to finish the original window")
+    let k := b.attempt.invocation
+    unless (← cursors.get) == #[0, 0, 0, k, k, k] && (← submissions.get) == #[a, b, c, last] do
+      throw (IO.userError "recovery dropped its cut or submitted from a contradictory page")
+
 private structure Sweep where
   refusals : Nat := 0
   accepted : Array (Scope × String × Attempt) := #[]
@@ -188,5 +235,6 @@ private def run (sqlite database : System.FilePath) : IO Unit := do
 def main : List String → IO Unit
   | [sqlite, database] => do
     catalog sqlite database
+    fixedCut sqlite database
     run sqlite database
   | _ => throw (IO.userError "expected SQLITE DATABASE")
