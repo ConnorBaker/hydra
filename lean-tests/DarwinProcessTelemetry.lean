@@ -56,7 +56,7 @@ private def live (helper worker : String) : IO Unit := do
     let some scope := profile.scope | throw (IO.userError "missing scope")
     let #[point] := profile.points | throw (IO.userError "expected one interval")
     let some cpu := point.cpuUsec | throw (IO.userError "missing cumulative CPU")
-    unless scope.domain == .process && scope.memoryBasis == some .physicalFootprint &&
+    unless scope == source.scope && scope.domain == .process && scope.memoryBasis == some .physicalFootprint &&
         profile.clock == some .elapsed && profile.kind == .realization &&
         profile.execution == source.execution && profile.citation.build == source.incarnation &&
         cpu ≥ 80000 && cpu ≤ 200000 && point.memoryBytes.any (· > 0) &&
@@ -65,9 +65,11 @@ private def live (helper worker : String) : IO Unit := do
     child.stdin.flush
     unless (← child.wait) == 0 && (← source.read).isNone do
       throw (IO.userError "failed worker or reading after exit")
+    IO.println s!"Darwin process profile {(Lean.toJson profile).compress}"
   finally
-    child.kill
-    discard child.wait
+    if (← child.tryWait).isNone then
+      child.kill
+      discard child.wait
 
 def main (args : List String) : IO Unit := do
   checkConversion
