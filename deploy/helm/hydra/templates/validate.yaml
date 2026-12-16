@@ -4,6 +4,9 @@
 {{- $services := dict }}
 {{- if .Values.managedWarmGateway }}
   {{- $_ := set $services "hydra-managed-warm-gateway" true }}
+{{- range $index, $_ := .Values.managedWarmGateway.hostnames }}
+  {{- $_ := set $services (printf "hydra-managed-warm-gateway-%d" $index) true }}
+{{- end }}
 {{- end }}
 {{- range $builder := .Values.builders }}
   {{- range $key := list $builder.name (printf "%s:%d" $builder.address (int $builder.port)) }}

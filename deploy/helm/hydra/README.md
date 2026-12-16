@@ -272,7 +272,30 @@ kubectl -n hydra create secret generic scheduled-gateway \
 helm install scheduled deploy/helm/hydra -n hydra -f scheduled.yaml
 ```
 
-The fixture driver supervises one request. It saves the exact `triggerId`
+For a fresh multi-host release, replace the single `hostname` field with
+`hostnames: [kube2, kube5]`. Supply at least two distinct Kubernetes hostname
+labels and preload the same image on every selected node. Each list entry
+creates a one-Pod Deployment named `hydra-managed-warm-gateway-INDEX`,
+starting at zero. Required Pod anti-affinity keeps the gateways on separate
+nodes. One `hydra-managed-warm-gateway` Service selects all Ready replicas
+on port 8080. All replicas mount the same Secret and use the same source
+writer, protected histories and evaluator authority.
+
+Install this topology in a clean namespace. Changing between single and
+multi-host mode in place can overlap selectors. Keep the hostname order
+stable. Each Deployment uses Recreate, so a simultaneous image update can
+interrupt all replicas. Check the Service endpoints after installation.
+
+Multi-host mode excludes `acknowledgementClaim`. To observe retained
+publication, configure the same `remote.namedPublication.archive` and
+receiver endpoints for every replica. Keep the sender's acknowledgement
+and its publication record together under the sender's lock. The
+[replica fixture](../../../nixos-tests/kubernetes-managed-warm-gateways.py)
+uses a separate receiving store and restricts both RPC listeners to its
+test Pods. Provide authenticated routes appropriate to your network.
+The chart does not install the archive, receiver or database cluster.
+
+The single-gateway fixture driver supervises one request. It saves the exact `triggerId`
 and force choice before posting to `/api/v1/jobsets/demo/scheduled/trigger`.
 It checks the original scoped registry row before every invocation of
 `hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID`. Unknown tokens
@@ -317,8 +340,17 @@ original worker after retirement and before source garbage collection.
 It uses the ordinary sender with signed Nix copy through mutually
 authenticated channels to the other guest. Its local persistent volume
 pins the replacement gateway to the sender node. This supports pod
-replacement on that node only. Cross-node gateway recovery would require
-a shared volume with verified locking and protected histories.
+replacement on that node only. Reading these files from another node
+requires a shared volume with verified locking and protected histories.
+
+The [archive variant](../../../nixos-tests/kubernetes-managed-warm-archive.py)
+moves the gateway to the receiver node behind the same Service. Omit
+`acknowledgementClaim` and replace `remote.namedPublication.acknowledgements`
+with `archive` containing `host`, `port` and `maxBytes`. Keep the separate
+receiver endpoint. The sender runs `hydra-publication-archive` against the
+original records. The fixture trusts local pod traffic from the gateway and
+uses a separately authenticated RPC channel between nodes. The sender must
+remain reachable to confirm publication.
 
 The [transfer variant](../../../nixos-tests/kubernetes-managed-warm-transfer.py)
 runs managed Iets on a third guest. It selects `ci.job` and exports the

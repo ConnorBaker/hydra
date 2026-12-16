@@ -85,6 +85,8 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
                 "profiles": [source | {"key": "consumer"}]}
     if transfer is not None:
         transfer.configure(producer)
+        if replicas is not None:
+            write(evaluation_host, state + "/revision", "managed scheduled result\n")
     evaluator_file = state + "/evaluator.json"
     evaluation_host.succeed("mkfifo " + state + "/release.nix")
     write(evaluation_host, evaluator_file, producer)
@@ -169,13 +171,18 @@ with subtest("Install the gateway independently of the evaluator and realization
               "profiles": [profile if transfer is None else profile | {"managedExecution": True}],
               "evaluator": evaluator_route | {"authority": authority, "iets": tools["iets"]},
               "managedWarmQueue": history(True)}
+    if replicas is not None:
+        remote["namedPublication"] = replicas.archive_route()
     write(kube2, settings + "/gateway.json", {"jobsets": [job], "remote": remote})
     write(kube2, settings + "/web.conf", pg_profile("source", "source_ro", "ledger_ro", "managed_ro"))
     kubectl("create", "secret", "generic", tools["web"]["secret"], "--from-file=" + settings + "/gateway.json",
             "--from-file=pg_service.conf=" + settings + "/web.conf")
-    install_hydra(kube2, "scheduled", {"managedWarmGateway": tools["web"]}, timeout,
-                  ["deployment/" + gateway, "service/" + gateway])
-    first = ready_gateway()
+    if replicas is None:
+        install_hydra(kube2, "scheduled", {"managedWarmGateway": tools["web"]}, timeout,
+                      ["deployment/" + gateway, "service/" + gateway])
+        first = ready_gateway()
+    else:
+        first = replicas.install()
     web_ip = get("service/" + gateway)["spec"]["clusterIP"]
     url = f"http://{web_ip}:8080/api/v1/jobsets/demo/scheduled"
     reconcile_file = settings + "/reconcile.json"
@@ -186,8 +193,8 @@ with subtest("Install the gateway independently of the evaluator and realization
     write(kube2, token_file, {"triggerId": secrets.token_hex(16), "force": True})
 
 
-def http(suffix, request=None, expected=200):
-    args = [tools["curl"], "-q", "-sS", "--max-time", "30", "-w", "\n%{http_code}", url + suffix]
+def http(suffix, request=None, expected=200, *, base=None):
+    args = [tools["curl"], "-q", "-sS", "--max-time", "30", "-w", "\n%{http_code}", (base or url) + suffix]
     if request is not None:
         args += ["--json", json.dumps(request)]
     raw = kube2.succeed(shlex.join(args), timeout=timeout)
@@ -200,12 +207,12 @@ def saved():
     return json.loads(kube2.succeed("cat " + token_file))
 
 
-def trigger_row():
+def trigger_row(run=None):
     return admin("source", """
         SELECT json_build_object('id', invocation, 'scope', convert_from(scope, 'UTF8'),
                'token', convert_from(trigger_id, 'UTF8'), 'submission', encode(submission, 'hex'),
                'binding', convert_from(binding, 'UTF8')) FROM hydra_jobset_run_registry.runs
-    """)
+    """ + ("" if run is None else f" WHERE invocation={int(run)}"))
 
 
 def grants(db):
@@ -234,7 +241,7 @@ def held():
     """)
 
 
-def child():
+def child(run=None):
     return admin("managed", """
         SELECT b.invocation,b.attempt,b.ordinal,g.operation,g.claimant,s.held,r.state,
                convert_from(l.instance,'UTF8'),l.state,l.quiet_evidence IS NOT NULL,
@@ -245,7 +252,7 @@ def child():
           JOIN hydra_resource_reserved.slot_grants s USING (request_id,generation,operation)
           JOIN hydra_resource_reserved.launches l USING (request_id,generation,assignment)
          WHERE g.operation=r.winning_operation
-    """)
+    """ + ("" if run is None else f" AND b.invocation={int(run)}"))
 
 
 def replay():
@@ -257,9 +264,13 @@ def replay():
 with subtest("Register a saved intent and reject an unknown supervisor token without admitting work"):
     kube2.wait_until_succeeds(shlex.join([tools["curl"], "-fsS", "--max-time", "10", url]), timeout=timeout)
     intent = saved()
+    if replicas is not None:
+        replicas.before_commit()
     response = http("/trigger", intent, 202)
     invocation = response["runId"]
     assert not response["replayed"] and invocation > 0
+    if replicas is not None:
+        replicas.committed(intent, invocation)
     original = trigger_row()
     record = json.loads(original)
     assert record["token"] == intent["triggerId"] and record["id"] == invocation
@@ -319,9 +330,12 @@ with subtest("Observe a settled stock Nix result through the gateway while the e
     kube2.succeed("systemctl stop scheduled-builds")
 
 
-with subtest("Replace the gateway and recover the same result before sealing the producer"):
-    kubectl("delete", "pod", "-l", "app=" + gateway, "--timeout=90s")
-    assert ready_gateway() != first and get("service/" + gateway)["spec"]["clusterIP"] == web_ip
+with subtest("Recover the same result before sealing the producer"):
+    if replicas is None:
+        kubectl("delete", "pod", "-l", "app=" + gateway, "--timeout=90s")
+        assert ready_gateway() != first and get("service/" + gateway)["spec"]["clusterIP"] == web_ip
+    else:
+        replicas.unchanged()
     kube2.wait_until_succeeds(shlex.join([tools["curl"], "-fsS", "--max-time", "10", url]), timeout=timeout)
     replay()
     assert reconcile()
@@ -338,6 +352,11 @@ with subtest("Replace the gateway and recover the same result before sealing the
         # Only this dedicated direct producer treats successful exit as quiescence.
         write(kube2, reconcile_file, config | {"trustDirectSuccess": True})
         assert reconcile() and held() == charge + "f"
+    if replicas is not None:
+        # Each gateway checks retained evaluator reports asynchronously on its first read.
+        for serving_pod in replicas.live.values():
+            serving_url = url.replace(web_ip, serving_pod["ip"])
+            retry(lambda _: http(run_path, base=serving_url)["run"]["status"] == "succeeded", timeout=timeout)
     retry(lambda _: completed_run(True), timeout=timeout)
     replay()
     assert child() == receipt and grants("managed") == grants("ledger") == "1"

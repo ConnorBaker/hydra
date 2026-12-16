@@ -149,50 +149,51 @@ def check_publication(published):
     assert run["status"] == build["status"] == "succeeded"
     assert build["outputPath"] == output and build["worker"] == "claimant 19"
     badge = build["publication"]
-    if published:
+    if published and replicas is None:
         assert badge["destination"] == receiver and badge["retained"] is True
     else:
         assert badge is None
     assert child() == receipt and trigger_row() == original
 
 
-with subtest("Mount the original sender files on a replacement gateway through a read-only claim"):
-    # This local volume pins the reader to kube1. It provides no node failover.
-    claim = "scheduled-acks"
-    capacity = {"storage": "8Mi"}
-    common = {"accessModes": ["ReadWriteOnce"], "storageClassName": ""}
-    node_match = {"key": "kubernetes.io/hostname", "operator": "In", "values": ["kube1"]}
-    pv = {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": claim},
-          "spec": common | {"capacity": capacity, "persistentVolumeReclaimPolicy": "Retain",
-                            "local": {"path": ack_dir}, "claimRef": {"namespace": "hydra", "name": claim},
-                            "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [node_match]}]}}}}
-    pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": claim, "namespace": "hydra"},
-           "spec": common | {"volumeName": claim, "resources": {"requests": capacity}}}
-    for obj in (pv, pvc):
-        write(kube2, settings + "/volume.json", obj)
-        kubectl("create", "-f", settings + "/volume.json")
-    kubectl("wait", "--for=jsonpath={.status.phase}=Bound", "pvc/" + claim, "--timeout=60s")
-    # Only the local pod subnet can reach the RPC forwarder. The Nix
-    # daemon socket stays private to the sender on the worker host.
-    bridge, = json.loads(kube1.succeed("ip -4 -j address show cni0"))
-    local_ip, = [entry["local"] for entry in bridge["addr_info"] if entry["family"] == "inet"]
-    subnet = get("node/kube1")["spec"]["podCIDR"]
-    start_on(kube1, "scheduled-observer", tools["web"]["socat"],
-             f"TCP4-LISTEN:18083,bind={local_ip},range={subnet},reuseaddr,fork", "TCP4:127.0.0.1:18077")
-    entry = {"project": "demo", "jobset": "scheduled", "invocation": str(invocation),
-             "job": ["ci", "job"], "output": "out", "path": mount + "/ack"}
-    publication = route_local | {"host": local_ip, "port": 18083, "deadlineMs": 10000, "acknowledgements": [entry]}
-    write(kube2, settings + "/gateway.json", {"jobsets": [job], "remote": remote | {"namedPublication": publication}})
-    gateway_values = tools["web"] | {"hostname": "kube1", "secret": "scheduled-publication",
-                                     "acknowledgementClaim": claim}
-    kubectl("create", "secret", "generic", gateway_values["secret"], "--from-file=" + settings + "/gateway.json",
-            "--from-file=pg_service.conf=" + settings + "/web.conf")
-    values = settings + "/values.json"
-    write(kube2, values, {"managedWarmGateway": gateway_values})
-    run_on(kube2, tools["helm"], "--kubeconfig", "/etc/rancher/k3s/k3s.yaml", "--namespace", "hydra",
-           "upgrade", "scheduled", tools["chart"], "--values", values)
-    before_delivery = publication_gateway()
-    check_publication(False)
+if replicas is None:
+    with subtest("Mount the original sender files on a replacement gateway through a read-only claim"):
+        # This local volume pins the reader to kube1. It provides no node failover.
+        claim = "scheduled-acks"
+        capacity = {"storage": "8Mi"}
+        common = {"accessModes": ["ReadWriteOnce"], "storageClassName": ""}
+        node_match = {"key": "kubernetes.io/hostname", "operator": "In", "values": ["kube1"]}
+        pv = {"apiVersion": "v1", "kind": "PersistentVolume", "metadata": {"name": claim},
+              "spec": common | {"capacity": capacity, "persistentVolumeReclaimPolicy": "Retain",
+                                "local": {"path": ack_dir}, "claimRef": {"namespace": "hydra", "name": claim},
+                                "nodeAffinity": {"required": {"nodeSelectorTerms": [{"matchExpressions": [node_match]}]}}}}
+        pvc = {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": claim, "namespace": "hydra"},
+               "spec": common | {"volumeName": claim, "resources": {"requests": capacity}}}
+        for obj in (pv, pvc):
+            write(kube2, settings + "/volume.json", obj)
+            kubectl("create", "-f", settings + "/volume.json")
+        kubectl("wait", "--for=jsonpath={.status.phase}=Bound", "pvc/" + claim, "--timeout=60s")
+        # Only the local pod subnet can reach the RPC forwarder. The Nix
+        # daemon socket stays private to the sender on the worker host.
+        bridge, = json.loads(kube1.succeed("ip -4 -j address show cni0"))
+        local_ip, = [entry["local"] for entry in bridge["addr_info"] if entry["family"] == "inet"]
+        subnet = get("node/kube1")["spec"]["podCIDR"]
+        start_on(kube1, "scheduled-observer", tools["web"]["socat"],
+                 f"TCP4-LISTEN:18083,bind={local_ip},range={subnet},reuseaddr,fork", "TCP4:127.0.0.1:18077")
+        entry = {"project": "demo", "jobset": "scheduled", "invocation": str(invocation),
+                 "job": ["ci", "job"], "output": "out", "path": mount + "/ack"}
+        publication = route_local | {"host": local_ip, "port": 18083, "deadlineMs": 10000, "acknowledgements": [entry]}
+        write(kube2, settings + "/gateway.json", {"jobsets": [job], "remote": remote | {"namedPublication": publication}})
+        gateway_values = tools["web"] | {"hostname": "kube1", "secret": "scheduled-publication",
+                                         "acknowledgementClaim": claim}
+        kubectl("create", "secret", "generic", gateway_values["secret"], "--from-file=" + settings + "/gateway.json",
+                "--from-file=pg_service.conf=" + settings + "/web.conf")
+        values = settings + "/values.json"
+        write(kube2, values, {"managedWarmGateway": gateway_values})
+        run_on(kube2, tools["helm"], "--kubeconfig", "/etc/rancher/k3s/k3s.yaml", "--namespace", "hydra",
+               "upgrade", "scheduled", tools["chart"], "--values", values)
+        before_delivery = publication_gateway()
+        check_publication(False)
 
 
 with subtest("Deliver once, collect both stores and recheck the exact receiving reference"):
@@ -216,24 +217,25 @@ with subtest("Deliver once, collect both stores and recheck the exact receiving 
     check_publication(True)
 
 
-with subtest("A busy sender lock or missing receiver suppresses only the publication"):
-    # Exercise the actual sender inode across the mounted volume.
-    marker = settings + "/locked"
-    coreutils = tools["coreutils"]
-    start_on(kube1, "scheduled-lock", tools["flock"], "-xn", ack + ".lock",
-             "/bin/sh", "-c", f"{coreutils}/touch {marker} && exec {coreutils}/sleep infinity")
-    kube1.wait_until_succeeds("test -e " + marker, timeout=timeout)
-    check_publication(False)
-    kube1.succeed("systemctl stop scheduled-lock")
-    check_publication(True)
-    kubectl("delete", "pod", "-l", "app=" + gateway, "--timeout=90s")
-    assert publication_gateway() != before_delivery
-    replay()
-    check_publication(True)
-    kube2.succeed("systemctl stop scheduled-receiver")
-    check_publication(False)
-    start_on(kube2, "cold-receiver", *trusted, tools["worker"], "--serve-named-receiver", listener_file, order)
-    kube2.wait_for_open_port(route_local["port"], addr="127.0.0.1", timeout=timeout)
-    check_publication(True)
-    assert owner() == actor and held() == charge + "f" and grants("managed") == grants("ledger") == "1"
-    assert admin("managed", "SELECT count(*) FROM hydra_resource_reserved.launches") == "1"
+if replicas is None:
+    with subtest("A busy sender lock or missing receiver suppresses only the publication"):
+        # Exercise the actual sender inode across the mounted volume.
+        marker = settings + "/locked"
+        coreutils = tools["coreutils"]
+        start_on(kube1, "scheduled-lock", tools["flock"], "-xn", ack + ".lock",
+                 "/bin/sh", "-c", f"{coreutils}/touch {marker} && exec {coreutils}/sleep infinity")
+        kube1.wait_until_succeeds("test -e " + marker, timeout=timeout)
+        check_publication(False)
+        kube1.succeed("systemctl stop scheduled-lock")
+        check_publication(True)
+        kubectl("delete", "pod", "-l", "app=" + gateway, "--timeout=90s")
+        assert publication_gateway() != before_delivery
+        replay()
+        check_publication(True)
+        kube2.succeed("systemctl stop scheduled-receiver")
+        check_publication(False)
+        start_on(kube2, "cold-receiver", *trusted, tools["worker"], "--serve-named-receiver", listener_file, order)
+        kube2.wait_for_open_port(route_local["port"], addr="127.0.0.1", timeout=timeout)
+        check_publication(True)
+        assert owner() == actor and held() == charge + "f" and grants("managed") == grants("ledger") == "1"
+        assert admin("managed", "SELECT count(*) FROM hydra_resource_reserved.launches") == "1"
