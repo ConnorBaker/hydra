@@ -304,6 +304,66 @@ public theorem Progress.resume {Attempt Occurrence : Type}
       exact held
   · exact .inl live
 
+/-- A partial restore trace suffices for an elapsed sample. The provider
+bounds the lifetime of requests after a clear and the lifetime of physical
+suspension after disappearance. Neither assumption supplies a finish time. -/
+public theorem Progress.eligible (progress : Progress pin steps ready l)
+    {checked poll stop lag : Nat}
+    (issue : checked ≤ poll ∧ poll ≤ checked + l.issue)
+    (wake : poll ≤ ready ∧ ready ≤ poll + (stop - poll))
+    (requests suspended : Pin → Set Nat)
+    (start : requests pin ⊆ Set.Ici checked)
+    (provider : ∀ i t r, Due pin steps ready i t → steps i = some r → r.pin = pin →
+      (r.reply = .cleared → requests pin ⊆ Set.Iio r.finished) ∧
+      (r.reply = .gone → suspended pin ⊆ Set.Iio r.finished))
+    (response : Responsive (requests pin) (suspended pin) lag)
+    {profile : RetainedProfile} {first last : Reading}
+    {completed : Pin → Reading → Option Nat} {paused eligible : Nat}
+    (split : durations profile first last (completed pin) = some (paused, eligible))
+    [DecidablePred (· ∈ suspended pin)]
+    (aligned : paused = ((Finset.Ico first.clockUsec last.clockUsec).filter (· ∈ suspended pin)).card) :
+    last.clockUsec - first.clockUsec ≤ eligible +
+      (max (checked + l.issue) stop + l.wake + l.attempt +
+        l.failures * (l.retry + l.attempt) - checked) + lag := by
+  obtain ⟨i, t, r, due, step, same, terminal, _, bound⟩ := progress.finishes
+  obtain ⟨clear, gone⟩ := provider i t r due step same
+  -- After disappearance only earlier requests can witness physical pauses.
+  have prior : Responsive (requests pin ∩ Set.Iio r.finished) (suspended pin) lag := by
+    intro u pausedAt
+    obtain ⟨s, requestedAt, past, recent⟩ := response u pausedAt
+    refine ⟨s, ⟨requestedAt, ?_⟩, past, recent⟩
+    cases reply : r.reply with
+    | retry => exact (terminal reply).elim
+    | cleared => exact clear reply requestedAt
+    | gone => exact lt_of_le_of_lt past (gone reply pausedAt)
+  apply eligible_bound split (opened := checked) (clear := none) _ prior aligned
+  rintro s ⟨requestedAt, earlier⟩
+  have lower : checked ≤ s := start requestedAt
+  change s < r.finished at earlier
+  simp only [requested, Option.getD_none, min_self, Set.mem_Ico]
+  omega
+
+/-- A punctual clear on a replacement file cannot serve the original pin,
+even when the operating system reused its descriptor number. -/
+public theorem wrong_pin {other : Pin} (different : other ≠ pin) :
+    let steps := fun _ : Nat => some (Restore.mk other ready ready .cleared)
+    Progress other steps ready l ∧ ¬ Progress pin steps ready l := by
+  intro steps
+  constructor
+  · refine ⟨fun _ => 0, Nat.zero_le _, ?_⟩
+    intro i t due
+    cases due with
+    | first => exact ⟨_, rfl, rfl, le_rfl, Nat.le_add_right _ _, le_rfl, Nat.le_add_right _ _, by simp⟩
+    | next _ step _ retry =>
+      simp only [steps, Option.some.injEq] at step
+      cases step
+      cases retry
+  · rintro ⟨_, _, run⟩
+    obtain ⟨_, step, same, _⟩ := run 0 ready .first
+    cases step
+    exact different same
+
+
 /-- An arbitrarily long succession of punctual retries on the right
 object can leave cleanup unfinished. No finite failure budget fits it. -/
 public theorem retries_forever (pin : Pin) (start delay : Nat) :
