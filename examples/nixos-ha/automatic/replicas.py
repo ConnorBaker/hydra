@@ -1,0 +1,393 @@
+# The listeners and reconcilers have no shared filesystem. Both use the
+# same worker, evaluator and PostgreSQL authority through their local proxies.
+state = tools["state"]
+nix, nix_store = tools["nix"], tools["nixStore"]
+jobs = tools["jobs"]
+boundary = f"{state}/execution"
+journal = f"{state}/reports.sqlite"
+inputs = "http://evaluator:5000"
+selection = dict(name=["ci", "job"], output="out")
+curl = [tools["curl"], "-sS", "--max-time", "15"]
+build_schema = "hydra_reserved_evidenced"
+apps = (first, second)
+
+
+def save(node, name, data):
+    node.succeed("umask 077; " + shlex.join(["printf", "%s", json.dumps(data)]) + f" > {state}/{name}.json")
+
+
+def invalid(node, paths):
+    command = [nix_store, "--store", "local", "--check-validity", "--print-invalid", "--", *paths]
+    return set(node.succeed(shlex.join(command)).splitlines())
+
+
+def check_proxy(node, address):
+    cmd = shlex.join(["env", "PGSERVICEFILE=" + tools["services"], tools["psql"], "-XAtqw", "service=writer",
+                      "-c", "SELECT host(inet_server_addr()), host(inet_client_addr())"])
+    node.wait_until_succeeds(f'test "$({cmd})" = "{addresses[leader]}|{address}"', timeout=timeout)
+
+
+def detail(name):
+    return shlex.join(curl + ["-f", "-H", "Accept: application/json", f"{browser}/jobset/demo/{name}"])
+
+
+with subtest("Independently stage the two signed derivations on both application hosts"):
+    for node, label in ((first, "first"), (second, "second"), (worker, "worker"), (evaluator, "evaluator")):
+        node.wait_for_unit("multi-user.target", timeout=timeout)
+        node.wait_for_unit("nix-daemon.socket", timeout=timeout)
+        if label != "evaluator":
+            check_proxy(node, addresses[label])
+    key = cache_signer(evaluator, nix, f"{state}/cache.key")
+    evaluator.succeed("systemctl start nix-serve")
+    keys = cache_keys(worker, nix, state, "worker-base", key)
+    worker.succeed(shlex.join(["printf", "%s\\n", "extra-trusted-public-keys = " + " ".join(keys)])
+                   + " > /run/retained-trust.conf")
+    artifacts = {}
+    for name, source in jobs.items():
+        drv = evaluator.succeed(f"{nix}-instantiate --store daemon {source} -A ci.job").strip()
+        output = evaluator.succeed(f"{nix_store} --store local -q --outputs {drv}").strip()
+        refs = evaluator.succeed(f"{nix_store} --store local -q --references {drv}").splitlines()
+        dependency, = [path for path in refs if path.endswith("-patroni-input")]
+        paths = (drv, dependency, output)
+        assert invalid(evaluator, paths) == {output} and invalid(worker, paths) == set(paths)
+        for app in apps:
+            app.wait_until_succeeds(shlex.join(curl + ["-f", inputs + "/nix-cache-info"]), timeout=timeout)
+            assert invalid(app, paths) == set(paths)
+            app.succeed(shlex.join([nix, "copy", "--derivation", "--from", inputs, "--to", "local",
+                                    "--option", "extra-trusted-public-keys", key, drv]), timeout=timeout)
+            assert invalid(app, paths) == {output}
+        artifacts[name] = paths
+    assert set(artifacts["original"]).isdisjoint(artifacts["fresh"])
+    worker.succeed(f"echo {artifacts['original'][2]} > /run/original-output && systemctl start hold-output")
+    worker.wait_until_succeeds("test -e /run/holding-output", timeout=timeout)
+
+
+with subtest("Two live browser and gateway stacks share the worker and admission histories"):
+    args = ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]
+    save(evaluator, "evaluator", dict(
+        iets=tools["iets"], sqlite=tools["sqlite"], journal=journal,
+        profiles=[dict(key=k, source=v, evaluationArgs=args) for k, v in jobs.items()]))
+    registry = dict(backend="postgres", executable=tools["psql"],
+                    postgres=dict(service="writer", serviceFile=tools["services"]))
+    quota = dict(pool="builds", slots=1)
+    dynamic = dict(key="dynamic", originStore="local", targetStore="local", systems=[tools["system"]])
+    save(worker, "worker", dict(
+        nix=nix, nixStore=nix_store,
+        ledger=registry | quota | dict(durableLaunches=True, evidencedResults=True),
+        managedNix=dict(directory=boundary, systemdRun=tools["systemdRun"]),
+        launchScopes=[dynamic | dict(derivationCache=inputs, storeDir="/nix/store")]))
+    worker.succeed(shlex.join([tools["worker"], "--init-managed-nix", boundary]))
+    remote = dict(
+        headlessReconciliation=True, registry=registry,
+        evaluator=dict(authority="journal", host=addresses["evaluator"], port=20060, iets=tools["iets"]),
+        profiles=[dict(project="demo", jobset=k, profile=k) for k in jobs],
+        evaluationAdmission=dict(pool="evaluations", slots=1), reservations=quota,
+        realizationWorker=dict(name="managed", host=addresses["worker"], port=20070, dynamicScope=dynamic))
+    gateway = dict(
+        tools=dict(iets=tools["iets"], nix=nix, nixStore=nix_store, store="local", storeDir="/nix/store"),
+        jobsets=[dict(project="demo", name=k, source=v, evaluationArgs=args, selections=[selection])
+                 for k, v in jobs.items()], remote=remote)
+    for app in apps:
+        save(app, "gateway", gateway)
+        save(app, "reconciler", gateway | {"remote": remote | {"registry": registry | {"executable": tools["trace"]}}})
+        app.fail("systemctl is-active --quiet hydra-reconciler")
+    for node, service, port in ((evaluator, "evaluator", 20060), (worker, "worker", 20070),
+                                (first, "listener", 18090), (second, "listener", 18090)):
+        node.succeed(f"systemctl start {service}")
+        node.wait_for_open_port(port, timeout=timeout)
+    for app in apps:
+        app.wait_until_succeeds(shlex.join(curl + ["-f", "-H", "Host: " + browser.split("//")[1],
+                                                  "http://127.0.0.1:3004/jobset/demo/original"]), timeout=timeout)
+    first.wait_until_succeeds(owns, timeout=timeout)
+    second.fail(owns)
+    evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
+
+
+def signal(event):
+    evaluator.succeed(f"touch /run/{event}")
+
+
+def response(event):
+    try:
+        evaluator.wait_until_succeeds(f"test -s /run/{event}", timeout=timeout)
+    except Exception:
+        print(evaluator.succeed("journalctl -u forms --no-pager"))
+        raise
+    return json.loads(evaluator.succeed(f"cat /run/{event}"))
+
+
+def receipt(name, trigger, conflict=False):
+    url = f"http://127.0.0.1:18090/api/v1/jobsets/demo/{name}/trigger"
+    result = second.succeed(shlex.join(curl + ["--json", json.dumps(trigger), "-w", "\\n%{http_code}", url]))
+    body, code = result.strip().rsplit("\n", 1)
+    parsed = json.loads(body)
+    if conflict:
+        assert code == "409" and parsed["code"] == "trigger_conflict"
+    else:
+        assert code == "202" and parsed["accepted"] and parsed["durable"] and parsed["replayed"]
+    return parsed
+
+
+def blob(value):
+    assert value.startswith("\\x")
+    return bytes.fromhex(value[2:])
+
+
+# Read all nine relations in one statement, including any unmatched rows.
+tables = [
+    "hydra_jobset_run_registry.runs", "hydra_realization_registration.bindings",
+    "hydra_reserved_evaluation.recoverable_requests", "hydra_reserved_evaluation.recoverable_grants",
+    "hydra_reserved_evaluation.slot_grants", "hydra_reserved_evidenced.recoverable_grants",
+    "hydra_reserved_evidenced.slot_grants", "hydra_reserved_evidenced.launches",
+    "hydra_reserved_evidenced.recoverable_requests",
+]
+inventory = "SELECT json_build_array(" + ", ".join(
+    f"(SELECT json_agg(t ORDER BY {'invocation' if i < 2 else 'request_id'}) FROM {table} t)"
+    for i, table in enumerate(tables)
+) + ")"
+
+
+def snapshot(count):
+    records = json.loads(query(leader, inventory))
+    assert all(len(group) == count for group in records)
+    return records
+
+
+def reports():
+    return json.loads(evaluator.succeed(shlex.join([tools["sqlite"], "-readonly", "-json", "-cmd", ".timeout 5000",
+        journal, """SELECT invocation, number, ordinal, next_ordinal, hex(source) AS source, hex(report) AS report,
+                    hex(outcome) AS outcome FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)
+                    ORDER BY invocation, number, ordinal"""])))
+
+
+def active(node, *units):
+    ids = [node.succeed("cat /proc/sys/kernel/random/boot_id")]
+    for unit in units:
+        uid = node.succeed(f"systemctl is-active --quiet {unit} && systemctl show -P InvocationID {unit}").strip()
+        assert len(uid) == 32
+        ids.append(uid)
+    return ids
+
+
+stack = ("keepalived", "haproxy", "hydra-browser", "listener", "hydra-reconciler")
+
+
+def surviving():
+    assert one(dbs, "primary") == leader and query(leader, "SELECT " + sync_sql) == "t"
+    return (active(second, *stack), active(evaluator, "evaluator", "nix-serve"),
+            active(worker, "worker", "haproxy"),
+            [query(name, "SELECT system_identifier, timeline_id, pg_postmaster_start_time(), pg_is_in_recovery() "
+                         "FROM pg_control_system(), pg_control_checkpoint()") for name in dbs])
+
+
+def observed_pending(app, grant):
+    # Successful psql transcripts belong exclusively to the reconciler.
+    # Require a pending, charged dispatch and its exact key in one transcript.
+    request_id = grant["request_id"]
+    answer = f"{grant['operation']}:{grant['claimant']}:{grant['assignment']}:{blob(grant['descriptor']).hex()}"
+    app.wait_until_succeeds(
+        f"for f in {state}/poll-*.done; do "
+        f"grep -Eqx '[[:space:]]*{answer}[[:space:]]*' \"$f\" && "
+        f"grep -Fq 'FROM {build_schema}.recoverable_requests AS r' \"$f\" && "
+        f"grep -Fq '(r.request_id, r.generation) = ({request_id}, 0)' \"$f\" && exit 0; done; exit 1",
+        timeout=timeout)
+
+
+def held():
+    assert query(leader, "SELECT count(*) FROM public.releases") == "0"
+    worker.succeed(f"test ! -e {artifacts['original'][2]} && test ! -e {boundary}/{occurrence}.quiescence")
+    return (snapshot(1), reports(), active(worker, *units), worker.succeed(f"cat {boundary}/{occurrence}.decision"))
+
+
+redirect = "journalctl -u haproxy -o cat | grep -F 'status=303 method=POST path=/jobset/demo/original'"
+
+
+with subtest("Lose the committed redirect and let the answering host drive the first claim"):
+    evaluator.succeed(f"systemd-run --unit=forms {tools['client']} {browser}")
+    token = response("submitted")
+    first.wait_until_succeeds(redirect, timeout=timeout)
+    second.fail(redirect)
+    registered = json.loads(query(leader, rows))
+    assert blob(registered["trigger_id"]).decode() == token["triggerId"]
+    signal("discard")
+    assert response("discarded")
+    query(leader, f"""
+        CREATE TABLE public.releases (prior json);
+        GRANT INSERT ON public.releases TO hydra_registry;
+        CREATE FUNCTION public.record_release() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN
+          INSERT INTO public.releases VALUES (row_to_json(OLD));
+          RETURN NULL;
+        END;
+        $$;
+        CREATE TRIGGER release_history AFTER UPDATE OF held ON {build_schema}.slot_grants
+          FOR EACH ROW WHEN (OLD.held AND NOT NEW.held) EXECUTE FUNCTION public.record_release();
+    """)
+    first.succeed("systemctl start hydra-reconciler")
+    until(leader, f"EXISTS (SELECT FROM {build_schema}.launches WHERE state='claimed')")
+    until(leader, "EXISTS (SELECT FROM hydra_reserved_evaluation.slot_grants WHERE NOT held)")
+    initial = snapshot(1)
+    assert initial[0] == [registered]
+    grant, charge, launch, request = [group[0] for group in initial[5:]]
+    rid = grant["request_id"]
+    assert rid == charge["request_id"] == launch["request_id"] == request["request_id"]
+    assert grant["assignment"] == launch["assignment"] == 0 and launch["state"] == "claimed"
+    assert request["winning_operation"] == grant["operation"] == charge["operation"] == 0
+    assert charge["held"] and request["state"] == "pending" and launch["quiet_evidence"] is None
+    occurrence = f"{rid}-0-0"
+    scope = worker.succeed(f"cat {boundary}/boundary.json").strip()
+    lineage = query(leader, f"SELECT encode(uuid_send(lineage), 'hex') FROM {build_schema}.slot_pool")
+    assert json.loads(worker.succeed(f"cat {boundary}/ledger.json")) == [scope, [build_schema, lineage]]
+    assert blob(launch["boundary"]).decode() == scope and blob(launch["occurrence"]).decode() == occurrence
+    suffix = "-".join(map(str, json.loads(scope))) + "-" + occurrence + ".service"
+    units = ["hydra-" + role + "-" + suffix for role in ("executor", "build")]
+    for unit in units:
+        worker.wait_until_succeeds(f"systemctl is-active --quiet {unit}", timeout=timeout)
+    observed_pending(first, grant)
+    original = held()
+    assert original[0] == initial and len(original[1]) == 1
+    assert json.loads(original[3]) == dict(
+        request=str(rid), generation="0", assignment="0", operation="0", claimant=str(grant["claimant"]),
+        descriptor=blob(grant["descriptor"]).decode(), decision="admitted-bound-join")
+
+
+with subtest("Both reconcilers observe the one held assignment before the answering host powers off"):
+    second.succeed("systemctl start hydra-reconciler")
+    observed_pending(second, grant)
+    cut = query(leader, "SELECT pg_current_wal_flush_lsn()")
+    for name in (synced, other):
+        until(name, f"pg_is_in_recovery() AND pg_last_wal_replay_lsn() >= '{cut}'")
+        assert json.loads(query(name, inventory)) == initial
+    lifetime = surviving()
+    form_client = active(evaluator, "forms")
+    assert held() == original
+    active(first, *stack)
+    first.succeed(owns)
+    second.fail(owns)
+    first.succeed(redirect)
+    second.fail(redirect)
+    started = time.monotonic()
+    first.crash()
+    assert not first.booted and first.process is not None and first.process.poll() is not None
+    second.wait_until_succeeds(owns, timeout=timeout)
+    evaluator.wait_until_succeeds(detail("original"), timeout=timeout)
+    signal("retry")
+    assert response("retried") == registered["invocation"]
+    second.wait_until_succeeds(redirect, timeout=timeout)
+    registration = receipt("original", token)
+    assert registration["runId"] == registered["invocation"]
+    receipt("original", token | {"force": True}, conflict=True)
+    assert held() == original and surviving() == lifetime
+    print(f"Original registration replayed via {browser} after {time.monotonic() - started:.2f}s")
+
+
+def settled(name, count):
+    evaluator.wait_until_succeeds(detail(name) + " | " + shlex.join([
+        tools["jq"], "-e", '.latest.status == "succeeded"',
+    ]), timeout=timeout)
+    for schema in ("hydra_reserved_evaluation", build_schema):
+        until(leader, f"(SELECT count(*) FROM {schema}.slot_grants WHERE NOT held) = {count}")
+    assert query(leader, "SELECT count(*) FROM public.releases") == str(count)
+    assert query(leader, f"SELECT count(*) FROM {build_schema}.publications") == "0"
+    assert len(reports()) == count
+    return snapshot(count)
+
+
+def verify(records, name, trigger, registration):
+    drv, dependency, output = artifacts[name]
+    invocation = registration["runId"]
+    run, intent, attempt, evaluation, evaluation_slot = [
+        next(row for row in group if row[column] == invocation)
+        for group, column in zip(records[:5], ["invocation"] * 2 + ["request_id"] * 3, strict=True)
+    ]
+    request_id = intent["request_id"]
+    grant, slot, launch, request = [
+        next(row for row in group if row["request_id"] == request_id) for group in records[5:]
+    ]
+    assert blob(run["trigger_id"]).decode() == trigger["triggerId"]
+    assert int(intent["attempt"]) == int(intent["ordinal"]) == 0
+    assert json.loads(blob(intent["name"])) == selection["name"] and blob(intent["selection"]) == b"out"
+    producer = json.loads(blob(run["binding"]))["producer"]
+    source = bytes(producer["journalSource"])
+    assert json.loads(blob(evaluation["descriptor"])) == dict(
+        invocation=str(invocation), attempt="0", authority="journal",
+        profile=name, profileBinding=source.decode(), operation=producer["operation"])
+    entry, = [row for row in reports() if int(row["invocation"]) == invocation]
+    assert int(entry["next_ordinal"]) == 1 and int(entry["number"]) == int(entry["ordinal"]) == 0
+    assert bytes.fromhex(entry["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
+    assert json.loads(bytes.fromhex(entry["outcome"])) == "completed"
+    job = json.loads(bytes.fromhex(entry["report"]))
+    assert job["attrPath"] == selection["name"] and job["drvPath"] == drv and job["outputs"]["out"] == output
+    assert json.loads(blob(intent["evidence"])) == {"derivationPath": drv, "outputs": [["out", output]]}
+
+    for item in (attempt, evaluation, evaluation_slot, grant, slot, launch, request):
+        assert item["generation"] == 0
+    assert not evaluation_slot["held"] and not slot["held"]
+    assert attempt["state"] == "succeeded"
+    assert attempt["winning_operation"] == evaluation_slot["operation"] == evaluation["operation"]
+    assert request["state"] == "succeeded" and request["winning_operation"] == grant["operation"] == slot["operation"] == 0
+    assert launch["assignment"] == grant["assignment"] == 0 and launch["state"] == "retired-claimed"
+    assert blob(launch["quiet_evidence"]) == b"whole-action-joined"
+    assert blob(launch["boundary"]).decode() == scope and blob(launch["occurrence"]).decode() == f"{request_id}-0-0"
+    native = json.loads(blob(request["success_reference"]))
+    descriptor = blob(grant["descriptor"]).decode()
+    assert native["binding"] == dict(
+        request=str(request_id), generation="0", operation="0", claimant=str(grant["claimant"]),
+        assignment=0, descriptor=descriptor)
+    assert json.loads(descriptor.removeprefix("hydra-realization:1:")) == dict(
+        profile="dynamic", originStore="local", targetStore="local", storeDir="/nix/store",
+        derivationPath=drv, outputName="out", outputPath=output)
+    result = native["result"]
+    assert (result["derivationPath"], result["outputName"], result["path"]) == (drv, "out", output)
+    paths = json.loads(worker.succeed(shlex.join([
+        nix, "--store", "local", "path-info", "--recursive", "--json", "--json-format", "1", output,
+    ])))
+    assert set(paths) == {output, dependency} and paths[output]["references"] == [dependency]
+    assert all(paths[output][field] == result[field] for field in ("narHash", "narSize"))
+    worker.succeed(f"{nix_store} --store local --verify-path {output} {dependency}")
+    assert worker.succeed(f"cat {output}") == f"{name} with {dependency}\n"
+    assert worker.succeed(f"cat {dependency}") == name
+    assert invalid(second, [output]) == invalid(evaluator, [output]) == {output}
+    latest = json.loads(evaluator.succeed(detail(name)))["latest"]
+    assert latest["id"] == invocation and latest["source"] == jobs[name] and latest["status"] == "succeeded"
+    assert latest["evaluation"]["status"] == "succeeded"
+    build, = latest["builds"]
+    assert build["worker"] == "managed" and build["status"] == "succeeded" and build["selection"] == selection
+    assert build["derivationPath"] == drv and build["outputPath"] == output and build.get("publication") is None
+    assert receipt(name, trigger) == registration
+    return request_id, entry, build
+
+
+with subtest("The surviving reconciler settles the original work without issuing a second launch"):
+    worker.succeed("touch /run/release-output")
+    saved = settled("original", 1)
+    assert saved[:6] == initial[:6] and saved[6] == [charge | {"held": False}]
+    assert saved[7] == [launch | {"state": "retired-claimed", "quiet_evidence": "\\x" + b"whole-action-joined".hex()}]
+    joined = json.loads(worker.succeed(f"cat {boundary}/{occurrence}.quiescence"))
+    assert joined["scope"] == scope and joined["admission"] == original[3].strip()
+    assert json.loads(query(leader, "SELECT prior FROM public.releases")) == charge
+    assert reports() == original[1]
+    original_result = verify(saved, "original", token, registration)
+    assert original_result[0] == rid and surviving() == lifetime
+
+
+with subtest("Serve a distinct cold build and replay both submissions through the same address"):
+    assert invalid(worker, artifacts["fresh"]) == set(artifacts["fresh"])
+    signal("submit-fresh")
+    new_token, invocation = response("accepted")
+    assert new_token != token and invocation != registration["runId"]
+    fresh = receipt("fresh", new_token)
+    assert fresh["runId"] == invocation
+    complete = settled("fresh", 2)
+    assert all(old[0] in group for old, group in zip(saved, complete, strict=True))
+    fresh_result = verify(complete, "fresh", new_token, fresh)
+    assert fresh_result[0] != rid
+    assert active(evaluator, "forms") == form_client
+    signal("rejoined")
+    assert response("replayed") == [registration["runId"], invocation]
+    assert verify(complete, "original", token, registration) == original_result
+    assert verify(complete, "fresh", new_token, fresh) == fresh_result
+    assert snapshot(2) == complete and surviving() == lifetime
+    second.succeed(owns)
+    assert not first.booted
+    print(f"Surviving replica settled requests {rid} and {fresh_result[0]} on the same worker")

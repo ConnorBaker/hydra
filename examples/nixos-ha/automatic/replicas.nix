@@ -1,0 +1,161 @@
+{
+  hydra,
+  system ? "x86_64-linux",
+}:
+let
+  pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
+  inherit (pkgs) lib;
+  roles = import ../../../nixos-tests/retained-roles.nix {
+    inherit pkgs system;
+    leanPrograms = hydra.packages.${system}.hydra-lean-runtime.components;
+    iets = hydra.inputs.iets.packages.${system}.default;
+  };
+  # Different sources and dependencies prevent the second execution from
+  # reusing the already valid derivation, input or output of the first.
+  jobs = lib.genAttrs [ "original" "fresh" ] (
+    name:
+    toString (
+      pkgs.writeText "patroni-${name}.nix" ''
+        {
+          ci.job = derivation {
+            name = "patroni-${name}";
+            system = "${system}";
+            builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
+            input = builtins.toFile "patroni-input" "${name}";
+            allowSubstitutes = false;
+            args = [ "-ec" "printf '${name} with %s\\n' \"$input\" > \"$out\"" ];
+          };
+        }
+      ''
+    )
+  );
+  services = pkgs.writeText "patroni-retained.conf" ''
+    [writer]
+    host=127.0.0.1
+    dbname=hydra_registry
+    user=hydra_registry
+    connect_timeout=5
+    target_session_attrs=read-write
+  '';
+  browser = pkgs.writeText "patroni-forms.py" (
+    builtins.readFile ../routed/RoutedBrowser.py + "\n" + builtins.readFile ./forms.py
+  );
+  # Only the deployed reconciler uses this client. Preserve stdout, stderr
+  # and failures. A completed file witnesses psql returning successfully.
+  trace = pkgs.writeShellScript "reconciler-psql" ''
+    set -eu
+    umask 077
+    file=${roles.state}/poll-$$
+    ${roles.tools.psql} --log-file="$file" "$@"
+    ${pkgs.coreutils}/bin/mv "$file" "$file.done"
+  '';
+  tools = roles.tools // {
+    inherit jobs;
+    services = toString services;
+    trace = toString trace;
+    client = "${pkgs.python3}/bin/python ${browser}";
+  };
+  virtualIP = "192.168.1.240";
+in
+pkgs.testers.runNixOSTest (
+  { nodes, ... }:
+  let
+    ip = name: nodes.${name}.networking.primaryIPAddress;
+    members = lib.genAttrs [ "db1" "db2" "db3" ] ip;
+    clients = lib.genAttrs [ "first" "second" "worker" "evaluator" ] ip;
+    fleet = import ./. (
+      members
+      // {
+        inherit hydra virtualIP;
+        inherit (clients) first second;
+        extraClients = [ clients.worker ];
+        interface = "eth1";
+        authority = "replicas";
+        environmentFiles = {
+          PATRONI_REPLICATION_PASSWORD = pkgs.writeText "fixture-replication" "fixture-replication";
+          PATRONI_SUPERUSER_PASSWORD = pkgs.writeText "fixture-postgres" "fixture-postgres";
+        };
+      }
+    );
+    proxy.services.haproxy.config = import ./writer-proxy.nix { inherit lib members; };
+    application = local: peer: priority: {
+      imports = [
+        roles.controller
+        proxy
+        (import ../browser/frontend.nix {
+          inherit lib pkgs virtualIP;
+          server = hydra.packages.${system}.hydra-gateway-server;
+          gateway = "http://127.0.0.1:18090";
+          caller = clients.evaluator;
+          interface = "eth1";
+          election = {
+            inherit local peer priority;
+            routerId = 64;
+          };
+          probePath = "/static/css/hydra.css";
+          logRequests = true;
+        })
+      ];
+      services.hydra-reconciler.configFile = lib.mkForce "${roles.state}/reconciler.json";
+    };
+  in
+  {
+    name = "hydra-nixos-ha-patroni-replicas";
+    nodes =
+      lib.mapAttrs (name: _: {
+        imports = [ fleet.${name} ];
+        virtualisation.memorySize = 1280;
+        boot.kernel.sysctl."vm.overcommit_memory" = 1;
+        environment.systemPackages = [
+          pkgs.curl
+          pkgs.jq
+        ];
+      }) members
+      // {
+        inherit (roles) evaluator;
+        first = application clients.first clients.second 150;
+        second = application clients.second clients.first 100;
+        worker = {
+          imports = [
+            roles.worker
+            proxy
+          ];
+          services.haproxy = {
+            enable = true;
+            config = ''
+              defaults
+                mode tcp
+                timeout connect 2s
+                timeout client 30s
+                timeout server 30s
+            '';
+          };
+          # Block only the original cold output. Neither command is wrapped.
+          systemd.services.hold-output = {
+            path = [ pkgs.util-linux ];
+            serviceConfig.PrivateMounts = true;
+            script = ''
+              set -eu
+              mount -o remount,rw,bind /nix/store /nix/store
+              exec 9>"$(cat /run/original-output).lock"
+              flock -x 9
+              flock --fcntl -x 9
+              touch /run/holding-output
+              while [ ! -e /run/release-output ]; do sleep 0.1; done
+            '';
+          };
+        };
+      };
+    testScript = ''
+      import json
+      addresses = json.loads(${builtins.toJSON (builtins.toJSON (members // clients))})
+      tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
+      browser = "http://${virtualIP}:3003"
+      owns = "ip -4 addr show dev eth1 | grep -F 'inet ${virtualIP}/32 '"
+      hook = "${nodes.db1.services.patroni.settings.postgresql.pre_promote}"
+    ''
+    + builtins.readFile ../../../nixos-tests/scheduled-cache.py
+    + builtins.readFile ./cluster.py
+    + builtins.readFile ./replicas.py;
+  }
+)

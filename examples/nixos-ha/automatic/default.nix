@@ -11,6 +11,7 @@
   authority,
   routerId ? 63,
   environmentFiles,
+  extraClients ? [ ],
 }:
 let
   inherit (hydra.inputs.nixpkgs) lib;
@@ -62,7 +63,7 @@ let
         {
           assertion =
             lib.allUnique addresses && lib.all (address: builtins.match private address != null) addresses;
-          message = "Use six distinct private IPv4 addresses for the automatic registry.";
+          message = "Use distinct private IPv4 addresses for the automatic registry and SQL clients.";
         }
       ];
       networking.firewall.interfaces.${interface}.allowedTCPPorts = [
@@ -129,21 +130,27 @@ let
               "host replication replicator ${addr}/32 scram-sha-256"
               "host all postgres ${addr}/32 scram-sha-256"
             ]) ips
-            ++ map (addr: "host hydra_registry hydra_registry ${addr}/32 trust") [
-              first
-              second
-            ];
+            ++ map (addr: "host hydra_registry hydra_registry ${addr}/32 trust") (
+              [
+                first
+                second
+              ]
+              ++ extraClients
+            );
           };
         };
       };
     };
   octet = "(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])";
   private = "(10[.]${octet}|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.]${octet}[.]${octet}";
-  addresses = ips ++ [
-    first
-    second
-    virtualIP
-  ];
+  addresses =
+    ips
+    ++ [
+      first
+      second
+      virtualIP
+    ]
+    ++ extraClients;
 in
 lib.mapAttrs database members
 // {
