@@ -666,7 +666,11 @@ A faulty page can change only the source and still pass the handle checks, even 
 :::
 
 :::definition "remote-jobset-registration-recovery" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-recovery-no-skip, durable-jobset-evaluator-adapter, grpc-evaluation-start") (lean := "Hydra.Web.Jobsets.withRemoteService, Hydra.Web.Jobsets.Recovery.withPolling, Hydra.Web.Jobsets.Recovery.schedule, Hydra.Web.Jobsets.DurableService.inventoryPage, Hydra.Web.Jobsets.DurableEvaluator.Resolver.open")
-Local coordinators scan bounded pages at startup and periodically, rotating scopes and fixing each cut at its initial latest invocation. Acceptance, known submission or an unserviceable binding advances the cursor. Concurrency limits reserve recovery capacity. Replacement rebuilds cached reconciliation identities from registration and report histories.
+Local coordinators scan bounded pages at startup and periodically, rotating scopes and retaining the latest decoded receipt as the end of each scan. Acceptance, known submission or an unserviceable binding advances the cursor. Concurrency limits reserve recovery capacity. Replacement rebuilds cached reconciliation identities from registration and report histories.
+
+Before submitting from a page, the sweep checks increasing invocations above the cursor up to the retained receipt. A short page can end earlier. An empty page, a jump past the receipt or a different receipt at that invocation leaves the window intact for retry, as does a failed page read. A page containing the receipt can include newer rows. Those rows wait for a later scan.
+
+`JobsetRecovery.lean` exercises these cases with scoped SQLite rows. Comparing the decoded receipt cannot detect changed opaque fields, a different earlier row with the same final receipt or a rollback before the scan began.
 
 At capacity the sweep retries the exact deferred receipt before rotating. Acceptance advances the cursor. Priority is process-local and requires tasks to leave.
 

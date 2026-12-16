@@ -81,28 +81,43 @@ private def Recovery.close (recovery : Recovery) : BaseIO Unit := do
 
 private structure SweepWindow where
   after : UInt64
-  through : UInt64
+  through : DurableReceipt
+
+/-- Check the entire part we could submit before offering any row.
+A short page can stop below the cut. Reaching or passing its invocation
+requires the original decoded receipt at that position. -/
+private def SweepWindow.allows (window : SweepWindow) (runs : Array DurableReceipt) : Bool := Id.run do
+  let mut after := window.after
+  for run in runs do
+    let current := run.attempt.invocation
+    if current ≤ after then return false
+    if window.through.attempt.invocation ≤ current then return run == window.through
+    after := current
+  return !runs.isEmpty
 
 private def SweepWindow.accept (window : SweepWindow) (receipt : DurableReceipt) : Option SweepWindow :=
   let after := receipt.attempt.invocation
-  if after == window.through then none else some { window with after }
+  if receipt == window.through then none else some { window with after }
 
 private inductive SweepResult where
   | advanced (cursor : Option SweepWindow)
+  | failed (cursor : SweepWindow) (cause : IO.Error)
   | deferred (cursor : SweepWindow) (receipt : DurableReceipt)
 
 private def scanScope (service : DurableService) (scope : Scope) (cursor : Option SweepWindow)
     (submit : DurableReceipt → BaseIO Bool) : IO SweepResult := do
   let window ← match cursor with
     | some window => pure (some window)
-    | none => pure ((← service.latest scope).map fun last => ⟨0, last.attempt.invocation⟩)
+    | none => pure ((← service.latest scope).map fun last => ⟨0, last⟩)
   let some window := window | return .advanced none
-  let runs ← service.inventoryPage scope window.after sweepLimit
-  if runs.isEmpty then return .advanced none
+  let runs ← match ← (service.inventoryPage scope window.after sweepLimit).toBaseIO with
+    | .error cause => return .failed window cause
+    | .ok runs => pure runs
+  unless window.allows runs do
+    return .failed window (IO.userError "registry page contradicts the recovery cursor or latest receipt")
   let mut current := window
   for run in runs do
     if ← IO.checkCanceled then break
-    if current.through < run.attempt.invocation then return .advanced none
     unless ← submit run do return .deferred current run
     let some advanced := current.accept run | return .advanced none
     current := advanced
@@ -130,11 +145,15 @@ public def Recovery.withPolling (recovery : Recovery) (scopes : Array Scope)
           cursors := cursors.set! scopeIndex (window.accept receipt)
           deferred := none
       else
+        let report := fun (cause : IO.Error) => do
+          discard <| (IO.eprintln s!"hydra-web-gateway: cannot recover jobset {scope.1}/{scope.2}: {cause}").toBaseIO
         match ← (scanScope service scope (cursors[scopeIndex]?.join) submit).toBaseIO with
         | .ok (.advanced cursor) => cursors := cursors.set! scopeIndex cursor
         | .ok (.deferred window receipt) => deferred := some (window, receipt)
-        | .error cause =>
-          discard <| (IO.eprintln s!"hydra-web-gateway: cannot recover jobset {scope.1}/{scope.2}: {cause}").toBaseIO
+        | .ok (.failed window cause) =>
+          cursors := cursors.set! scopeIndex (some window)
+          report cause
+        | .error cause => report cause
       if deferred.isNone then scopeIndex := (scopeIndex + 1) % scopes.size
       IO.sleep 2000
   try use finally
