@@ -23,6 +23,7 @@ local notation "Row" => Obligation String String
 and producer journal supplied by the authority. Repeating a pair never
 licenses an additional assignment. -/
 public structure Config extends Contract where
+  /-- The eligible obligation and worker identities for this parent. -/
   roster : List (String × String)
 
 variable {c : Config} {f g : Frontier}
@@ -96,16 +97,22 @@ does not choose the roster or interpret its own certificate. -/
 /-- All current assignments are from the finite roster. No path has two
 live obligations and retired identifiers remain allocated. -/
 public structure Valid (c : Config) (f : Frontier) : Prop where
+  /-- Only finitely many obligation identifiers have been allocated. -/
   finite : f.used.Finite
+  /-- Each live identifier belongs to the allocation history. -/
   used : ∀ i r, f.frontier i = some r → i ∈ f.used
+  /-- An assigned worker is authorized for that obligation. -/
   eligible : ∀ i r, f.frontier i = some r → ∀ w, r.worker = some w → (i, w) ∈ c.roster
+  /-- Distinct outstanding obligations cannot share a name. -/
   unique : ∀ i r, f.frontier i = some r → ∀ j s, f.frontier j = some s →
     ∀ name ∈ c.policy.denote r.scope, name ∈ c.policy.denote s.scope → i = j
 
 /-- At any later checkpoint an old identifier is retired or still denotes
 the same obligation at an equal or higher epoch. -/
 public structure Later (f g : Frontier) : Prop where
+  /-- The later state remembers even retired identifiers. -/
   retained : f.used ⊆ g.used
+  /-- An old identifier still live has the original scope and no earlier epoch. -/
   active : ∀ i ∈ f.used, ∀ r, g.frontier i = some r →
     ∃ old, f.frontier i = some old ∧ old.scope = r.scope ∧ old.epoch ≤ r.epoch
 
@@ -238,7 +245,9 @@ private theorem valid_action {cmd : Action} (v : Valid c f) (op : String)
 /-- One effect in the parent authority order. Report guards use the
 frontier at this effect, independently of when the journal was read. -/
 public inductive Event (c : Config) where
+  /-- A roster and partition checked frontier command. -/
   | command (operation : String) (cmd : Action) (allowed : Allowed c cmd)
+  /-- A report evaluated against the current frontier. -/
   | report (submitted : Ledger.Report)
 
 /-- The two kinds of operation share a single checkpoint boundary. -/
@@ -256,10 +265,15 @@ public inductive Event (c : Config) where
 
 /-- Facts retained across a checkpoint and an arbitrary suffix. -/
 public structure Progress (c : Config) (s t : StatePair) : Prop where
+  /-- The recovered frontier satisfies roster and scope constraints. -/
   valid : Valid c t.1
+  /-- No retired identifier or superseded epoch can be revived. -/
   later : Later s.1 t.1
+  /-- The union of covered, failed and outstanding names is conserved. -/
   accounted : t.1.accounted c.policy.denote = s.1.accounted c.policy.denote
+  /-- The frontier receipt history extends the earlier history. -/
   saved : ∀ op record, s.1.records op = some record → t.1.records op = some record
+  /-- Each intervening report effect follows the citation protocol. -/
   reports : Relation.ReflTransGen ShardReportIdentity.State.Step s.2 t.2
 
 variable {s t u : StatePair}

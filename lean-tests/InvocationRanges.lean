@@ -2,6 +2,7 @@ import HydraWeb.Jobsets.Remote
 import HydraQueue.NamedEvaluationConsumer
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraWeb.Jobsets.IndependentRegistry
+import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.IetsJournal.Reader
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -246,7 +247,8 @@ private def checkScheduled (sqlite directory _service : System.FilePath) (exe : 
   let .error .wrongEndpoint ← NamedCapacity.begin store (Endpoint.grpcProtected other 7 ep) call
     | throw (IO.userError "an unselected journal could start the scheduled attempt")
   let route := Endpoint.grpcProtected id 7 ep
-  NamedEvaluationConsumer.advance store route call 0 (fun _ => pure false)
+  NamedEvaluationConsumer.advance Hydra.Evaluator.IetsInventoryProfile.executionDecoder
+    store route call 0 (fun _ => pure false)
   let reopened ← openRegistry
   let changed := {config with evaluation := .alternatives (alternative other.val "new" 99) #[]}
   let restored := NamedQueue.enroll changed (← openDurable #[] reopened fun _ =>

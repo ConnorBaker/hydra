@@ -131,8 +131,10 @@ expanded. Every non-root discovery has a predecessor at a smaller rank.
 The ranks constrain discovery, not reference edges, which may form cycles. -/
 public structure Observation (client : Client) (edge : String → String → Prop)
     (within : World → World → Prop) : Prop where
+  /-- A direct query returns exactly the immediately referenced paths. -/
   direct : ∀ {root rows a b}, within a b → Query client "--references" root rows a b →
     ∀ next, next ∈ rows ↔ edge root next
+  /-- A recursive query returns a closed set whose members are grounded at the root. -/
   recursive : ∀ {root rows a b}, within a b → Query client "--requisites" root rows a b →
     root ∈ rows ∧ (∀ x ∈ rows, ∀ y, edge x y → y ∈ rows) ∧
       ∃ rank : String → Nat, ∀ y ∈ rows, y ≠ root →
