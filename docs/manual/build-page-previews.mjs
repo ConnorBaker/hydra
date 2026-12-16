@@ -58,8 +58,12 @@ renameSync("previews", folder);
 
 const runtime = "blueprint-page-runtime.mjs";
 const source = readFileSync(runtime, "utf8");
+// The public preview module binds a default renderer at import time. The page
+// must bind its own keyed renderer first, including the summary templates.
+const api = 'import { createPreview } from "./api/preview.mjs";';
+assert.equal(source.split(api).length, 2, "Review Blueprint preview import");
 const hook = "const preview = createPreview(options);";
 assert.equal(source.split(hook).length, 2, "Review Blueprint page initialization");
 writeFileSync(runtime, 'import { pagePreview } from "./page-previews.mjs";\n' +
-  source.replace(hook, 'const preview = pagePreview(createPreview(options), options, new URL("./' +
+  source.replace(api, "").replace(hook, 'const preview = pagePreview(options, new URL("./' +
     folder + '/", import.meta.url));'));

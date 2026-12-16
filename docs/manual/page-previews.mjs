@@ -2,6 +2,9 @@
 import {
   createBlueprintDataApi, decodeBlueprintHtmlCache, decodeBlueprintManifest
 } from "./Commands/preview-runtime-data.mjs";
+import { createPreviewRuntimeApi } from "./Commands/preview-runtime-api.mjs";
+import { optionsWithDefaultDataBaseUrl } from "./blueprint-api-common.mjs";
+import { bindTemplatePreviewDescriptors } from "./Commands/preview-runtime-template.mjs";
 
 export function bucket(key) {
   let hash = 0;
@@ -11,8 +14,9 @@ export function bucket(key) {
 
 // Only the default HTML page uses these lookups. The public data and graph
 // APIs, explicit render options and native CLI still use their original files.
-export function pagePreview(preview, options, directory) {
-  if (Object.keys(options).length || typeof DecompressionStream !== "function") return preview;
+export function pagePreview(options, directory) {
+  const createPreview = opts => createPreviewRuntimeApi(optionsWithDefaultDataBaseUrl(opts, import.meta.url));
+  if (Object.keys(options).length || typeof DecompressionStream !== "function") return createPreview(options);
   const cache = new Map();
   async function load(id) {
     const response = await fetch(new URL(id + ".bin", directory));
@@ -40,6 +44,13 @@ export function pagePreview(preview, options, directory) {
   const dataApi = createBlueprintDataApi({ dataBaseUrl: import.meta.url });
   dataApi.loadManifestEntry = lookup("previews", dataApi.loadManifestEntry);
   dataApi.loadHtmlCacheEntry = lookup("entries", dataApi.loadHtmlCacheEntry);
+  // The summary binds its hover handlers inside createPreview, before the
+  // page gets the rendering methods used by inline, relation and graph previews.
+  const preview = createPreview({
+    templateBinder(root, opts) {
+      return bindTemplatePreviewDescriptors(root, { ...opts, dataApi });
+    },
+  });
   const renderOptions = opts => opts?.fetchJson || opts?.dataApi ? opts : { ...opts, dataApi };
   return {
     ...preview,
