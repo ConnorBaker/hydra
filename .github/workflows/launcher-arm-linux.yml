@@ -1,0 +1,56 @@
+name: Direct launcher on Arm Linux
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - vibe-coding/denotational-design
+permissions:
+  contents: read
+jobs:
+  greeting:
+    # Opt in by starting the pushed tip's subject with "[run-arm-direct] " (case-insensitive).
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'push' && !github.event.deleted &&
+       startsWith(github.event.head_commit.message, '[run-arm-direct] '))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Prepare the native runner
+      run: |
+        test "$(uname -m)" = aarch64
+        mkdir -p .lake/tmp
+        echo "TMPDIR=$PWD/.lake/tmp" >> "$GITHUB_ENV"
+    - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      with:
+        enable_kvm: false
+    - name: Build and run the greeting through the Perl site and direct gateway
+      timeout-minutes: 110
+      run: |
+        test "$(nix eval --impure --raw --expr builtins.currentSystem)" = aarch64-linux
+        # Sample the runner during builds, before Nix removes temporary files.
+        sample_resources() {
+          date -u
+          df -h /nix "$TMPDIR"
+          free -h
+          for file in /sys/fs/cgroup/system.slice/nix-daemon.service/memory.{peak,events}; do
+            if [[ -r "$file" ]]; then
+              echo "$file"
+              cat "$file"
+            fi
+          done
+        }
+        sample_resources
+        # Keep the sampler and sleep in one process group for cleanup.
+        set -m
+        while sleep 60; do sample_resources; done &
+        sampler=$!
+        set +m
+        trap 'kill -- "-$sampler" 2>/dev/null || true; sample_resources' EXIT
+        nix build -L --no-update-lock-file --out-link .lake/direct .#hydra-local-direct
+        nix path-info -Sh .lake/direct
+        nix shell --inputs-from . --no-update-lock-file nixpkgs#python3 nixpkgs#nix --command python3 scripts/check-local-direct.py .lake/direct/bin/hydra
