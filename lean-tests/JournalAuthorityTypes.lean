@@ -65,13 +65,13 @@ example (work : Descriptor)
   obtain ⟨id, route, exactId, _⟩ := checked.bound_of_protected required
   exact ⟨id, ⟨exactId, ⟨route⟩⟩, fun _ h => Subtype.ext (h.1.symm.trans exactId)⟩
 
-variable (store : Hydra.Completion.ResourceReservation.Store) (old : GrantCall) (token : ByteArray)
+variable (decode : ExecutionDecoder) (store : Hydra.Completion.ResourceReservation.Store) (old : GrantCall) (token : ByteArray)
 
 example : IO Hydra.Completion.Authorized.Assignment :=
-  Hydra.Controller.NamedEvaluationConsumer.replace store left old 0 1 2 token
+  Hydra.Controller.NamedEvaluationConsumer.replace decode store left old 0 1 2 token
 
 #guard_msgs (drop info) in
-#check_failure Hydra.Controller.NamedEvaluationConsumer.replace store ordinary old 0 1 2 token
+#check_failure Hydra.Controller.NamedEvaluationConsumer.replace decode store ordinary old 0 1 2 token
 
 end Controller
 

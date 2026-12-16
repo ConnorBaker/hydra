@@ -78,6 +78,7 @@ import HydraEvaluation.IetsInventory
 import HydraEvaluationLaws.IetsInventory.Agreement
 import HydraEvaluation.IetsInventoryJournal
 import HydraEvaluation.IetsInventoryLive
+import HydraEvaluation.ExecutionEvidence
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraEvaluation.IetsJournal
@@ -942,10 +943,12 @@ tag := "evaluation-dispatch-adapters"
 Remote evaluation admission
 :::
 
-:::definition "reserved-remote-evaluation" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-dispatch-work, durable-evaluation-operation-attribution, start-operation-correlation, evaluation-settlement-evidence") (lean := "Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.begin, Hydra.Controller.RemoteEvaluationWork.settle, Hydra.Controller.RemoteEvaluationWork.Endpoint, Hydra.Evaluator.Remote.PayloadDecoder.reader, Hydra.Controller.RemoteEvaluationWork.settleWith, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.settleWith")
+:::definition "reserved-remote-evaluation" (parent := "evaluation-admission-implementation") (uses := "atomic-reservation-and-grant, evaluation-dispatch-work, durable-evaluation-operation-attribution, start-operation-correlation, evaluation-settlement-evidence") (lean := "Hydra.Controller.RemoteEvaluationWork.Descriptor.create, Hydra.Controller.RemoteEvaluationWork.begin, Hydra.Controller.RemoteEvaluationWork.settle, Hydra.Controller.RemoteEvaluationWork.Endpoint, Hydra.Evaluator.ExecutionDecoder, Hydra.Evaluator.IetsInventoryProfile.executionDecoder, Hydra.Evaluator.Remote.PayloadDecoder.reader, Hydra.Controller.RemoteEvaluationWork.settleWith, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.settleWith")
 One immutable attempt descriptor can span placement, grant and launch. Check original grant and current held dispatch before Start. Reassignment can race the Start call and reply loss can hide it. The charge survives both. Prefix reads proceed independently. Resolution and release require the exact attributed marker and a policy-backed quiescence observation. A quiescent predecessor releases only its own hold. Stale outcomes leave current decisions unchanged. Empty journals cannot exclude delayed launch.
 
-Ordinary settlement accepts an adapter’s decoders for report and terminal payloads. The checked reader fixes authority, attempt, source, ordinals and terminal count. The adapter interprets the outcome and a separate policy confirms whole-attempt quiescence. The configured queue still selects the Iets profile interpreter, managed execution evidence and protected prelaunch receipt handling.
+Ordinary settlement accepts an adapter’s decoders for report and terminal payloads. The checked reader fixes authority, attempt, source, ordinals and terminal count. The adapter interprets the outcome and a separate policy confirms whole-attempt quiescence. The scheduler passes the same profile decoder to settlement, the reread after a prelaunch receipt and the predecessor check during replacement. The gateway selects that decoder for direct evaluations. The decoder must validate physical rows, marker counts and embedded execution identity. A valid marker cannot rescue a malformed row.
+
+Lean callers of `settle`, `NamedCapacity.settle`, `NamedCapacity.settleSuperseded` and the named evaluation consumer now supply an `ExecutionDecoder` first. Import `HydraEvaluation.IetsInventoryProfile` and pass `IetsInventoryProfile.executionDecoder` for the ordinary and mixed journal formats.
 :::
 
 :::definition "named-capacity-evaluator-dispatch" (parent := "evaluation-admission-implementation") (uses := "reserved-remote-evaluation, sqlite-named-capacity-ledger") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.interpret, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.begin, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.settle")

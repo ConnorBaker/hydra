@@ -227,12 +227,6 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-registry-colocated", "hydra-lib-registry-rpc", *registry_storage,
     )
     registry_adapters = (*registry_implementations, *sql, "hydra-lib-transport")
-    # RemoteEvaluationWork reads the evaluator journal through the Iets
-    # report decoder. Queue mechanics need no other Nix CLI module.
-    nix_cli = tuple(
-        row["module"] for path, row in graph.items()
-        if path.startswith(f"{libraries['hydra-lib-nix']}/") and row["module"] != "HydraNix.Iets.Report"
-    )
     directory_storage = ("hydra-lib-directory-memory", "hydra-lib-directory-postgres")
     directory_consumers = (
         "hydra-lib-directory-named", "hydra-lib-directory-kubernetes", "hydra-lib-directory-scheduler",
@@ -361,7 +355,7 @@ def check_component_imports(graph, roots, libraries):
         "HydraDelivery.PublicationDispatch": ("hydra-lib-store", "hydra-lib-nix"),
         "Hydra": ("hydra-lib-queue-rpc",),
         "hydra-lib-queue": (
-            "hydra-lib-queue-nix", "hydra-lib-nix-execution", *nix_cli,
+            "hydra-lib-queue-nix", "hydra-lib-nix-execution", "hydra-lib-nix",
             "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
         ),
         "hydra-lib-queue-nix": (
@@ -448,7 +442,7 @@ def check_component_imports(graph, roots, libraries):
             "HydraForecast.RecordingForecast",
         ),
         "hydra-lib-admission": (
-            "hydra-lib-admission-postgres", "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
+            "hydra-lib-admission-postgres", "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc", "hydra-lib-nix",
             "hydra-lib-admission-sqlite", "hydra-lib-worker-recovery-sqlite",
             *sql, *registry_storage,
         ),

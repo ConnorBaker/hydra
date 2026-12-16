@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraEvaluationShards.ParallelEvaluation
 import HydraEvaluation.Profiles
@@ -5,6 +6,7 @@ import HydraNix.IetsContext
 import HydraAdmission.RemoteEvaluationWork
 import HydraEvaluationSQLite.Journal
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Controller
 open Hydra.Evaluator
 open Lean
@@ -149,24 +151,24 @@ private def checkRelease (sqlite database : System.FilePath) : IO Unit := do
     | throw (IO.userError "could not reserve a producer slot")
   let .ok .admitted ← RemoteEvaluationWork.begin pool (.legacy endpoint) call
     | throw (IO.userError "the granted attempt did not begin")
-  let .ok .open ← RemoteEvaluationWork.settle pool (.legacy endpoint) call (fun _ => pure true)
+  let .ok .open ← RemoteEvaluationWork.settle executionDecoder pool (.legacy endpoint) call (fun _ => pure true)
     | throw (IO.userError "a begun attempt with unknown launch state released its slot")
   let refusal := IetsJournal.encodeTerminal (.prelaunchRejected "unexpected source NAR")
   let invalid := { endpoint with reader := ⟨fun attempt start _ =>
     pure (.page ⟨attempt, descriptor.source, start, #[], some ⟨1, refusal⟩⟩)⟩ }
-  let .error _ ← (RemoteEvaluationWork.settle pool (.legacy invalid) call (fun _ => pure true)).toBaseIO
+  let .error _ ← (RemoteEvaluationWork.settle executionDecoder pool (.legacy invalid) call (fun _ => pure true)).toBaseIO
     | throw (IO.userError "a contradictory prelaunch count reached quota settlement")
   check ((← pool.held).size == 1) "an invalid or unfinished journal released its slot"
   let .sealed ← journal.«seal» descriptor.attempt ⟨0, refusal⟩
     | throw (IO.userError "the zero-report refusal could not be retained")
-  let .ok (.awaitingQuiescence _) ← RemoteEvaluationWork.settle pool (.legacy endpoint) call (fun _ => pure false)
+  let .ok (.awaitingQuiescence _) ← RemoteEvaluationWork.settle executionDecoder pool (.legacy endpoint) call (fun _ => pure false)
     | throw (IO.userError "the terminal refusal bypassed the caller's release policy")
-  let .ok (.settled recovered .committed true) ← RemoteEvaluationWork.settle pool (.legacy endpoint) call (fun _ => pure true)
+  let .ok (.settled recovered .committed true) ← RemoteEvaluationWork.settle executionDecoder pool (.legacy endpoint) call (fun _ => pure true)
     | throw (IO.userError "the exact zero-report refusal did not release the observed slot")
   check (recovered.terminal.outcome == .prelaunchRejected "unexpected source NAR") "recovery changed the outcome"
   let .terminal .failed ← pool.read call.key | throw (IO.userError "quota settlement changed the failure disposition")
   check ((← pool.held).isEmpty) "the original hold survived its definite terminal evidence"
-  let .ok (.settled _ .alreadyCommitted false) ← RemoteEvaluationWork.settle pool (.legacy endpoint) call (fun _ => pure true)
+  let .ok (.settled _ .alreadyCommitted false) ← RemoteEvaluationWork.settle executionDecoder pool (.legacy endpoint) call (fun _ => pure true)
     | throw (IO.userError "replaying the preparation refusal released capacity twice")
 
 def main (args : List String) : IO Unit := do

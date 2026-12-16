@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.ResourceReserved
 import HydraQueueSQLite.DurableQueue
@@ -8,6 +9,7 @@ import HydraAdmissionSQLite.GrantProposalJournal
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
 open Lean (Json toJson)
@@ -145,13 +147,13 @@ private def superseded (sqlite : System.FilePath) (database : System.FilePath)
     let .page page ← endpoint.reader.readPage attempt offset limit
       | throw (IO.userError "fixture could not read the original terminal page")
     return .page { page with source := replacement.source }⟩ }
-  let .error (.journal .wrongSource) ← settle store (.legacy siblingSource) call
+  let .error (.journal .wrongSource) ← settle executionDecoder store (.legacy siblingSource) call
       (fun _ => throw (IO.userError "a sibling's binding reached original attestation"))
     | throw (IO.userError "the original hold accepted a terminal attributed to its successor")
   let held ← store.held
   ensure (held.size == 2 && held.contains (call.key, 0) && held.contains (successor.key, 1))
     "a misattributed terminal released a hold"
-  let .ok (.settled _ .stale true) ← settle store (.legacy endpoint) call (checkAttestation call descriptor)
+  let .ok (.settled _ .stale true) ← settle executionDecoder store (.legacy endpoint) call (checkAttestation call descriptor)
     | throw (IO.userError "the old attempt could not safely release its own hold")
   ensure ((← store.held) == #[(successor.key, 1)]) "old settlement changed the successor allocation"
 
@@ -167,7 +169,7 @@ private def named (phase : String) (sqlite directory executable : System.FilePat
     "named evaluation fixture" #[⟨"cpu-a", 2⟩, ⟨"cpu-b", 3⟩, ⟨"shared", 1⟩]
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "named-proposals.sqlite")
     "named evaluator coordinator"
-  let admission : Admission := ⟨store.authority, NamedCapacity.begin store, NamedCapacity.settle store⟩
+  let admission : Admission := ⟨store.authority, NamedCapacity.begin store, NamedCapacity.settle executionDecoder store⟩
   let profile : Profiles.Profile := ⟨"named", "named-fixture", #[], none⟩
   let attempt : Journal.Attempt := ⟨45, 7⟩
   let descriptor ← IO.ofExcept (Descriptor.create attempt authority profile.key
@@ -280,7 +282,7 @@ def main (args : List String) : IO Unit := do
   if mode == "stream-enroll" then
     return ← enrollStream sqlite directory executable
   let store ← ReservedSQLite.openStore sqlite (directory / "capacity.sqlite") "fixture evaluator pool" 1
-  let admission : Admission := ⟨store, begin store, settle store⟩
+  let admission : Admission := ⟨store, begin store, settle executionDecoder store⟩
   let journal ← SQLiteGrantProposalJournal.openJournal sqlite (directory / "proposals.sqlite") "test coordinator"
   let descriptor ← IO.ofExcept (Descriptor.create attempt authority profile.key (profile.binding executable) token)
   let competing ← IO.ofExcept (Descriptor.create ⟨43, 1⟩ authority profile.key (profile.binding executable)

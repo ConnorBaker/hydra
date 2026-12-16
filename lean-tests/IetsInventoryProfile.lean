@@ -1,8 +1,10 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraAdmission.RemoteEvaluationWork
 import HydraEvaluation.Profiles
 import HydraEvaluationSQLite.Journal
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Lean Hydra.Completion Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
 
@@ -87,7 +89,7 @@ def main (args : List String) : IO Unit := do
     let leading ← firstRow journal.reader
     let .ok (.inventory _) := IetsInventoryJournal.decode invocation leading
       | throw (IO.userError "the test did not place a branch inventory at ordinal zero")
-    let .ok .open ← settle capacity (.legacy endpoint) call (fun _ => throw (IO.userError "an open prefix reached settlement"))
+    let .ok .open ← settle executionDecoder capacity (.legacy endpoint) call (fun _ => throw (IO.userError "an open prefix reached settlement"))
       | throw (IO.userError "the grant probe refused the open mixed prefix")
     let .ok .existing ← begin capacity (.legacy endpoint) call
       | throw (IO.userError "the exact Start retry did not recover the running collector")
@@ -114,7 +116,7 @@ def main (args : List String) : IO Unit := do
     let .page page ← journal.reader.readPage readAttempt offset limit
       | throw (IO.userError "could not read the terminal fixture")
     return .page { page with source := Profiles.journalBinding binding (some ⟨Array.replicate 32 10⟩) }⟩ }
-  let .error (.journal .wrongSource) ← settle capacity (.legacy wrongSource) call (fun _ => pure true)
+  let .error (.journal .wrongSource) ← settle executionDecoder capacity (.legacy wrongSource) call (fun _ => pure true)
     | throw (IO.userError "mixed settlement accepted a different operation")
   let managedTerminal : Legacy Profiles.Refusal := { endpoint with reader := ⟨fun readAttempt offset limit => do
     let .page page ← journal.reader.readPage readAttempt offset limit
@@ -124,16 +126,16 @@ def main (args : List String) : IO Unit := do
         "hydra-iets-00000000000000000000000000000000.service" terminal.outcome
       | throw (IO.userError "could not construct the managed receipt fixture")
     return .page { page with terminal := some { terminal with outcome := joined } }⟩ }
-  let .error _ ← (settle capacity (.legacy managedTerminal) call (fun _ => pure true)).toBaseIO
+  let .error _ ← (settle executionDecoder capacity (.legacy managedTerminal) call (fun _ => pure true)).toBaseIO
     | throw (IO.userError "the direct mixed profile accepted a managed terminal envelope")
   check ((← capacity.held).size == 1) "an unusable terminal released the original grant"
 
-  let .ok (.settled evidence .committed true) ← settle capacity (.legacy endpoint) call (fun observed =>
+  let .ok (.settled evidence .committed true) ← settle executionDecoder capacity (.legacy endpoint) call (fun observed =>
     pure (observed.terminal.outcome == .completed && observed.terminal.reportCount == count && observed.joined.isNone))
     | throw (IO.userError "the verified mixed terminal did not release the original grant")
   check (evidence.descriptor.source == invocation.producer.binding && (← capacity.held).isEmpty)
     "settlement changed the retained attribution or the held allocation"
-  let .ok (.settled _ .alreadyCommitted false) ← settle capacity (.legacy endpoint) call (fun _ => pure true)
+  let .ok (.settled _ .alreadyCommitted false) ← settle executionDecoder capacity (.legacy endpoint) call (fun _ => pure true)
     | throw (IO.userError "exact mixed settlement replay released capacity twice")
   let .ok observed ← IetsInventoryJournal.replay invocation (fun requested =>
     pure (if requested == invocation.producer then some journal.reader else none)) 1 64

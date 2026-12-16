@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.JournalAuthority.Wire
 import HydraCompletionSQLite.ResourceReserved
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
@@ -7,6 +8,7 @@ import HydraEvaluationSQLite.Journal
 
 /-! Delay an authorized Start across replacement and evaluator restart. -/
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Evaluator
 open Hydra.Controller.RemoteEvaluationWork
 
@@ -95,7 +97,7 @@ private def delay (c : Case) (dir : System.FilePath)
     (other legacy unqualified : Route) : IO Unit := do
   grant c.store c.old 0
   let noDispatch := { c.store with authority.dispatch := fun _ => pure none }
-  let .ok .open ← NamedCapacity.settleSuperseded noDispatch (noFence c.endpoint) c.old 0 noProof
+  let .ok .open ← NamedCapacity.settleSuperseded executionDecoder noDispatch (noFence c.endpoint) c.old 0 noProof
     | throw (IO.userError "an absent dispatch established supersession")
   let delayed := inject c.endpoint fun live => { live with start := fun request binding operation => do
     -- These are the exact bytes authorized for the first listener. All three
@@ -129,16 +131,16 @@ private def delay (c : Case) (dir : System.FilePath)
 private def cut (c : Case) : IO Unit := do
   c.replace
   let guarded := noFence c.endpoint
-  let .error .unconfirmedGrant ← NamedCapacity.settleSuperseded c.store guarded c.old 1 noProof
+  let .error .unconfirmedGrant ← NamedCapacity.settleSuperseded executionDecoder c.store guarded c.old 1 noProof
     | throw (IO.userError "accepted the successor's assignment for the old grant")
   let altered ← IO.ofExcept (ResourceReservation.Binding.decode c.old.request.descriptor)
   let wrong ← IO.ofExcept (ResourceReservation.Binding.encode { altered with demand := #[⟨"cpu", 1⟩] })
   let forged := { c.old with request.descriptor := wrong }
-  let .error .unconfirmedGrant ← NamedCapacity.settleSuperseded c.store guarded forged 0 noProof
+  let .error .unconfirmedGrant ← NamedCapacity.settleSuperseded executionDecoder c.store guarded forged 0 noProof
     | throw (IO.userError "a different resource envelope authorized prelaunch")
   let expired := inject guarded fun live =>
     { live with reader := faultyReader guarded.authority ⟨fun _ _ _ => pure (.expired 3)⟩ }
-  let .error (.journal _) ← NamedCapacity.settleSuperseded c.store expired c.old 0 noProof
+  let .error (.journal _) ← NamedCapacity.settleSuperseded executionDecoder c.store expired c.old 0 noProof
     | throw (IO.userError "mistook journal expiry for an unused attempt")
   c.assertHeld true
   let some fence := c.endpoint.prelaunch | throw (IO.userError "missing gRPC prelaunch operation")
@@ -146,7 +148,7 @@ private def cut (c : Case) : IO Unit := do
     check (request == c.original) "the cancellation changed the attributed Start"
     let .ok .created ← fence request | throw (IO.userError "prelaunch did not win the race")
     return .error (.transport (IO.userError "lost committed prelaunch reply")) }
-  let .error (.prelaunch (.transport _)) ← NamedCapacity.settleSuperseded c.store lost c.old 0 noProof
+  let .error (.prelaunch (.transport _)) ← NamedCapacity.settleSuperseded executionDecoder c.store lost c.old 0 noProof
     | throw (IO.userError "a lost prelaunch reply supplied a decision")
   c.assertHeld true
   c.terminal
@@ -179,7 +181,7 @@ private def replay (c : Case) (executable : String) (sqlite dir : System.FilePat
         | throw (IO.userError "missing prior page")
       if ← replayed.get then return .page { page with source := "changed".toUTF8 }
       return .page page⟩ }
-  let .error (.journal _) ← NamedCapacity.settleSuperseded c.store changed c.old 0 noProof
+  let .error (.journal _) ← NamedCapacity.settleSuperseded executionDecoder c.store changed c.old 0 noProof
     | throw (IO.userError "a prelaunch receipt bypassed exact reread")
   check (← replayed.get) "never replayed the lost prelaunch receipt"
   c.assertHeld true
@@ -192,7 +194,7 @@ private def startFirst (c : Case) : IO Unit := do
   c.replace
   let some fence := c.endpoint.prelaunch | throw (IO.userError "prelaunch endpoint unavailable")
   let .ok .occupied ← fence c.original | throw (IO.userError "prelaunch erased an actual Start")
-  let .ok .open ← NamedCapacity.settleSuperseded c.store c.endpoint c.old 0 noProof
+  let .ok .open ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 noProof
     | throw (IO.userError "an open producer with zero reports allowed settlement")
   let .page page ← c.endpoint.reader.readPage c.original.attempt 0 1
     | throw (IO.userError "the producer binding disappeared")
@@ -201,13 +203,13 @@ private def startFirst (c : Case) : IO Unit := do
   c.assertHeld true
 
 private def finish (c : Case) : IO Unit := do
-  let .ok (.awaitingQuiescence _) ← NamedCapacity.settleSuperseded c.store c.endpoint c.old 0 noProof
+  let .ok (.awaitingQuiescence _) ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 noProof
     | throw (IO.userError "the producer terminal alone discharged its hold")
   c.assertHeld true
   -- This fixture producer runs a single foreground shell and has no descendants.
   let joined := fun (evidence : Seal) => pure (evidence.descriptor.source == c.original.source &&
     evidence.assignment == 0 && evidence.terminal.reportCount == 1 && evidence.terminal.outcome == .completed)
-  let .ok (.settled _ .stale true) ← NamedCapacity.settleSuperseded c.store c.endpoint c.old 0 joined
+  let .ok (.settled _ .stale true) ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 joined
     | throw (IO.userError "verified old producer could not release its own hold")
   c.assertHeld false
 
@@ -222,7 +224,7 @@ private def ordinary (c : Case) (sqlite dir : System.FilePath) : IO Unit := do
   c.terminal
   let some fence := c.endpoint.prelaunch | throw (IO.userError "prelaunch endpoint unavailable")
   let .ok .occupied ← fence c.original | throw (IO.userError "an ordinary marker forged prelaunch provenance")
-  let .ok .open ← NamedCapacity.settleSuperseded c.store c.endpoint c.old 0 noProof
+  let .ok .open ← NamedCapacity.settleSuperseded executionDecoder c.store c.endpoint c.old 0 noProof
     | throw (IO.userError "an occupied attempt supplied a fence receipt")
   c.assertHeld true
 
@@ -236,9 +238,37 @@ private def alternative : TerminalAdapter Bool Bool Unit where
   split := fun success => (success, none)
   proposal := fun success => if success then .succeeded else .failed
 
+-- A second wire format carries one report and the common execution outcome.
+-- An extra byte invalidates the row even when the marker is valid.
+private def singleRow : ExecutionDecoder := fun _ _ _ => .ok ⟨Unit, {
+  report := fun ordinal bytes =>
+    if ordinal == 0 && bytes == "R".toUTF8 then .ok () else .error "invalid single report"
+  terminal := fun _ _ count bytes =>
+    if count == 1 && bytes == "Y".toUTF8 then .ok ⟨.completed, none⟩ else .error "invalid single marker" }⟩
+
+private def checkDecoder (c : Case) : IO Unit := do
+  let observe (decode : ExecutionDecoder) (row : String) := do
+    let route := inject (noFence c.endpoint) fun live =>
+      { live with reader := faultyReader c.endpoint.authority ⟨fun _ _ _ =>
+          pure (.page ⟨c.original.attempt, c.original.source, 0, #[⟨0, row.toUTF8⟩], some ⟨1, "Y".toUTF8⟩⟩)⟩ }
+    NamedCapacity.settleSuperseded decode c.store route c.old 0 noProof
+  let .error cause ← (observe singleRow "R!").toBaseIO
+    | throw (IO.userError "an invalid report reached settlement")
+  check (cause.toString == "invalid single report") "an invalid report triggered an unrelated failure"
+  let .error foreign ← (observe executionDecoder "R").toBaseIO
+    | throw (IO.userError "an Iets reader accepted a foreign report")
+  check (foreign.toString.startsWith "cannot read Iets report at ordinal 0:")
+    "the Iets reader skipped the foreign row and failed later"
+  let .ok (.awaitingQuiescence evidence) ← observe singleRow "R"
+    | throw (IO.userError "a decoded row bypassed quiescence or remained unreadable")
+  check (evidence.terminal.reportCount == 1 && evidence.terminal.outcome == .completed &&
+    evidence.joined.isNone && decide (evidence.call = c.old)) "the reader changed the evidence"
+  c.assertHeld true
+
 private def alternate (c : Case) (other : Route) : IO Unit := do
   grant c.store c.old 0
   c.replace
+  checkDecoder c
   let page (attempt : Journal.Attempt) (source bytes : ByteArray) := inject c.endpoint fun live =>
     { live with reader := faultyReader c.endpoint.authority ⟨fun _ _ _ =>
         pure (.page ⟨attempt, source, 0, #[], some ⟨0, bytes⟩⟩)⟩ }
@@ -253,7 +283,7 @@ private def alternate (c : Case) (other : Route) : IO Unit := do
     | throw (IO.userError "accepted a foreign source")
   let .error _ ← (settle (page c.original.attempt c.original.source "bad".toUTF8)).toBaseIO
     | throw (IO.userError "malformed marker reached settlement")
-  let .error _ ← (NamedCapacity.settle c.store exact c.old noProof).toBaseIO
+  let .error _ ← (NamedCapacity.settle executionDecoder c.store exact c.old noProof).toBaseIO
     | throw (IO.userError "the ordinary Iets decoder accepted foreign marker bytes")
   let .ok (.awaitingQuiescence evidence) ←
       NamedCapacity.settleWith alternative c.store exact c.old (fun _ => pure false)
@@ -320,7 +350,7 @@ def main (args : List String) : IO Unit := do
     let c ← setup "alias" 64 true
     grant c.store c.old 0
     c.replace
-    let .error .sharedAttempt ← NamedCapacity.settleSuperseded c.store (noFence c.endpoint) c.old 0 noProof
+    let .error .sharedAttempt ← NamedCapacity.settleSuperseded executionDecoder c.store (noFence c.endpoint) c.old 0 noProof
       | throw (IO.userError "the successor still targets the attempt being fenced")
     c.assertHeld true
   | _ => throw (IO.userError "unknown test phase")

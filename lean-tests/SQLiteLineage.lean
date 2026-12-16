@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
@@ -5,6 +6,7 @@ import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork Hydra.Evaluator
 
 private def rejected (action : IO α) : IO Unit := do
@@ -115,7 +117,7 @@ private def checkSettlement (sqlite dir : System.FilePath) : IO Unit := do
     start := fun _ _ _ => throw (IO.userError "unexpected start")
     prelaunch := fun _ => throw (IO.userError "unexpected prelaunch")
     reader := ← SQLiteJournal.openReader sqlite (dir / "journal") first }
-  rejected (NamedCapacity.settleSuperseded store (.bound route) call 0 fun proof => do
+  rejected (NamedCapacity.settleSuperseded executionDecoder store (.bound route) call 0 fun proof => do
     unless proof.call = call do throw (IO.userError "wrong seal")
     IO.FS.rename db saved
     IO.FS.rename replacement db
@@ -129,7 +131,7 @@ private def checkSettlement (sqlite dir : System.FilePath) : IO Unit := do
   unless page.terminal.isNone do throw (IO.userError "another producer sealed the live journal")
   IO.FS.rename db replacement
   IO.FS.rename saved db
-  let .ok (.settled _ .committed true) ← NamedCapacity.settleSuperseded store (.bound route) call 0
+  let .ok (.settled _ .committed true) ← NamedCapacity.settleSuperseded executionDecoder store (.bound route) call 0
       (fun proof => pure (decide (proof.call = call)))
     | throw (IO.userError "restoring the original ledger did not recover settlement")
 

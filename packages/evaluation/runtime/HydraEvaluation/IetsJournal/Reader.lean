@@ -3,6 +3,7 @@ module
 public import HydraEvaluation.IetsJournal.Terminal
 public import HydraNix.Iets.Report
 public import HydraEvaluation.Remote
+import all HydraEvaluation.ExecutionEvidence
 import all HydraEvaluation.IetsJournal.Terminal
 import all HydraStoreApi.Evaluation
 import all HydraIngestion.EvaluationIngestion
@@ -23,19 +24,6 @@ private structure JoinedJson where
   unit : String
   outcome : Json
   deriving FromJson, ToJson
-
-/-- A terminal command outcome associated with the drained local evaluator
-service. The reader constructs this fact only for the exact attempt and source. -/
-public structure ExecutionJoin where
-  private mk ::
-  unit : String
-  deriving DecidableEq, Repr
-
-/-- The logical command outcome and independent local execution evidence. -/
-public structure ObservedTerminal where
-  outcome : TerminalOutcome
-  joined : Option ExecutionJoin
-  deriving DecidableEq, Repr
 
 private def validUnit (unit : String) : Bool :=
   let nonce := (unit.drop 11 |>.dropEnd 8).toString

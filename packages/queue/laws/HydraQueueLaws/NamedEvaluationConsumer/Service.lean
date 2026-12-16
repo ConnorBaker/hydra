@@ -4,6 +4,7 @@ public import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 public import HydraRegistryLaws.Protocol.EvaluationRecovery
 import all HydraEvaluationLaws.Protocol.EvaluationStart
 public import HydraAdmission.RemoteEvaluationWork.Quiescence
+public import HydraEvaluation.IetsInventoryProfile
 public import HydraQueueSQLite.NamedEvaluationConsumer
 public import HydraRegistryLaws.RemoteEvaluationWork.NamedCapacity.StartObservation
 import all HydraQueueSQLite.NamedEvaluationConsumer
@@ -33,17 +34,17 @@ typed transport failure. A thrown IO exception supplies no such result. -/
 @[expose] public def Observed (store : ResourceReservation.Store) (remote : Protected e id)
     (row : RecordedGrant) (q : Seal → IO Bool) (enabled : Bool) (s : Token) : Prop :=
   ∃ u t, ∃ (reply : Except e Profiles.Admission),
-    NamedCapacity.settleSuperseded store (.bound remote) row.call row.assignment q enabled s =
+    NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok .open) u ∧
     NamedCapacity.begin store (.bound remote) row.call u = .ok (reply.mapError Error.start) t
 
 /-- The return value of the consumer alone cannot distinguish no dispatch
 from a successful Start. -/
 public theorem no_dispatch
-    (opened : NamedCapacity.settleSuperseded store (.bound remote) row.call row.assignment q enabled s =
+    (opened : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok .open) u)
     (stale : NamedCapacity.begin store (.bound remote) row.call u = .ok (.error .notDispatched) t) :
-    advance store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
+    advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
   · unfold advance
@@ -55,9 +56,9 @@ public theorem no_dispatch
 
 /-- A closed attempt awaiting physical evidence does not retry Start. -/
 public theorem awaiting {evidence : Seal}
-    (waiting : NamedCapacity.settleSuperseded store (.bound remote) row.call row.assignment q enabled s =
+    (waiting : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok (.awaitingQuiescence evidence)) t) :
-    advance store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
+    advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
   · unfold advance
@@ -68,7 +69,7 @@ public theorem awaiting {evidence : Seal}
 /-- An unavailable receipt, a failed journal check, or an IO error before
 Begin leaves no observed call. -/
 public theorem unavailable
-    (failed : ∀ u, NamedCapacity.settleSuperseded store (.bound remote) row.call row.assignment q enabled s ≠
+    (failed : ∀ u, NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s ≠
       .ok (.ok .open) u) : ¬Observed store remote row q enabled s := by
   rintro ⟨v, _, _, first, _⟩
   exact failed v first
@@ -130,7 +131,7 @@ public def selectEndpoint (exe : System.FilePath) (route : Route) (endpoint : En
 /-- The dedicated IO action submitted for a held evaluation. -/
 public def task (exe : System.FilePath) (store : ResourceReservation.Store)
     (table : Std.HashMap String (Route × Endpoint e))
-    (row : RecordedGrant) := advanceHeld exe store table row
+    (row : RecordedGrant) := advanceHeld IetsInventoryProfile.executionDecoder exe store table row
 
 variable {x : Target e id} {exe : System.FilePath} {table : Std.HashMap String (Route × Endpoint e)}
   {history receipts dispatch : Ledger}
@@ -147,7 +148,7 @@ No ordering between separate actors' IO tokens is presumed. -/
   table[x.work.authority]? = some (x.route, .bound x.remote) ∧
   ∃ a u v w,
     selectEndpoint exe x.route (.bound x.remote) x.work s = .ok (.bound x.remote) a ∧
-    NamedCapacity.settleSuperseded store (.bound x.remote) c g.assignment
+    NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound x.remote) c g.assignment
       (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
       .ok (.ok .open) u ∧
     Relation.ReflTransGen GrantRecovery.State.Step history receipt ∧
@@ -177,13 +178,13 @@ and the outer held-row action, with their actual world tokens. -/
   table[x.work.authority]? = some (x.route, .bound x.remote) ∧
   ∃ a u t answer,
     selectEndpoint exe x.route (.bound x.remote) x.work s = .ok (.bound x.remote) a ∧
-    NamedCapacity.settleSuperseded store (.bound x.remote) g.call g.assignment q enabled a =
+    NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound x.remote) g.call g.assignment q enabled a =
       .ok (.ok .open) u ∧
     NamedCapacity.Sent store x.remote g.call x.work g.assignment answer u t ∧
     let reply := answer.map JournalAuthority.Receipt.value
     NamedCapacity.begin store (.bound x.remote) g.call u = .ok (reply.mapError Error.start) t ∧
     Observed store x.remote g q enabled a ∧
-    advance store (.bound x.remote) g.call g.assignment q enabled a = finish reply t ∧
+    advance IetsInventoryProfile.executionDecoder store (.bound x.remote) g.call g.assignment q enabled a = finish reply t ∧
     task exe store table g s = finish reply t
 
 /-- The winning receipt fixes the second lookup as well. The fresh
@@ -202,7 +203,7 @@ public theorem Target.Opportunity.issued (ready : x.Opportunity exe store table 
   have ⟨_, _, _, _, recovered, _⟩ := sent
   cases found.symm.trans recovered
   subst reply
-  have advanced : advance store (.bound x.remote) x.grant.call x.grant.assignment
+  have advanced : advance IetsInventoryProfile.executionDecoder store (.bound x.remote) x.grant.call x.grant.assignment
       (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
       finish (answer.map JournalAuthority.Receipt.value) t := by
     unfold advance
@@ -259,7 +260,7 @@ public theorem Target.no_remote
 /-- An IO exception during Begin cannot be used as a typed Start reply.
 There can still have been physical effects. -/
 public theorem begin_exception {cause : IO.Error}
-    (opened : NamedCapacity.settleSuperseded store (.bound remote) row.call row.assignment q enabled s =
+    (opened : NamedCapacity.settleSuperseded IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s =
       .ok (.ok .open) u)
     (failed : NamedCapacity.begin store (.bound remote) row.call u = .error cause t) :
     ¬Observed store remote row q enabled s := by

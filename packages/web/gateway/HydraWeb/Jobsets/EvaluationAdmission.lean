@@ -5,6 +5,7 @@ import HydraSqlSQLite.Client
 import HydraCompletionSql.Codec
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.Quiescence
+import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.JournalAuthority
 import HydraWeb.Jobsets.Durable
 
@@ -206,7 +207,7 @@ exit needs separate whole-cgroup evidence for either outcome. The legacy direct
 route trusts an ordinary successful exit for the directly configured process.
 A verified prelaunch marker accounts for a producer that never started. -/
 def Producer.observeTerminal (producer : Producer) : IO Bool := do
-  match ← settle producer.store producer.endpoint producer.call (·.quiescent true) with
+  match ← settle IetsInventoryProfile.executionDecoder producer.store producer.endpoint producer.call (·.quiescent true) with
   | .ok .open => pure false
   | .ok (.awaitingQuiescence _) | .ok (.settled ..) => pure true
   | _ => throw (IO.userError "Could not verify the original evaluator terminal observation")

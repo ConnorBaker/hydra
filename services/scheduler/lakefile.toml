@@ -17,6 +17,10 @@ name = "hydra-lib-elasticity-scheduler"
 path = "../../packages/elasticity/implementations/scheduler"
 
 [[require]]
+name = "hydra-lib-evaluation"
+path = "../../packages/evaluation/runtime"
+
+[[require]]
 name = "hydra-lib-placement-rpc"
 path = "../../packages/placement/implementations/grpc"
 

@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraPlacementHighs.Highs
 import HydraWorkerRecoverySQLite.Recovery
 import HydraMeteringLinux.SystemdTelemetry
@@ -24,6 +25,7 @@ Follow-up sweeps use hard capacity alone. Histories are synthetic.
 The paired mode replays growing mixed batches with tied placements
 and times local callbacks and child processes without telemetry. -/
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Hydra.Completion Hydra.Controller Hydra.Scheduler
 open Hydra.Controller.Planning
 open Hydra.Usage.PhaseRecording (Recording)
@@ -227,7 +229,7 @@ private def evaluate (sqlite dir : System.FilePath) (iets worker : String) (stor
     | throw (IO.userError "missing evaluation page")
   let #[row] := page.reports | throw (IO.userError "missing evaluation report")
   expect (row.report.1.name == ["job"] && row.report.1.result.isOk) "unexpected evaluation result"
-  let .ok (.awaitingQuiescence evidence) ← NamedCapacity.settle store endpoint call (fun _ => pure false)
+  let .ok (.awaitingQuiescence evidence) ← NamedCapacity.settle executionDecoder store endpoint call (fun _ => pure false)
     | throw (IO.userError "evaluation released on seal alone")
   expect (evidence.call == call && evidence.descriptor.authority == worker &&
     evidence.descriptor.attempt == attempt && page.attempt == attempt &&
@@ -239,9 +241,9 @@ private def evaluate (sqlite dir : System.FilePath) (iets worker : String) (stor
   -- the fixture's join. It cannot attest to arbitrary producer descendants.
   let joined : Seal → IO Bool := fun s => pure (s.call == call && s.descriptor == evidence.descriptor &&
     s.assignment == evidence.assignment && s.terminal.outcome == .completed && s.terminal.reportCount == 1)
-  let .ok (.settled settled .committed true) ← NamedCapacity.settle store endpoint call joined
+  let .ok (.settled settled .committed true) ← NamedCapacity.settle executionDecoder store endpoint call joined
     | throw (IO.userError "evaluation settlement")
-  let .ok (.settled _ .alreadyCommitted false) ← NamedCapacity.settle store endpoint call joined
+  let .ok (.settled _ .alreadyCommitted false) ← NamedCapacity.settle executionDecoder store endpoint call joined
     | throw (IO.userError "evaluation released twice")
   return settled
 

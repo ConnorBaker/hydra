@@ -1,5 +1,6 @@
 module
 
+public import HydraEvaluation.ExecutionEvidence
 public import Lean.Data.Json
 
 /-! The existing journal's terminal JSON encoding, independent of report
@@ -9,16 +10,6 @@ same bytes. Interpreting their origin requires separate evidence. -/
 namespace Hydra.Evaluator.IetsJournal
 
 open Lean
-
-/-- Evidence that the evaluator never started or a record of its exit. The outcome
-supplies no coverage of job names. -/
-public inductive TerminalOutcome where
-  /-- The evaluator never started. Preparation failure and a successful
-  prelaunch request can produce identical diagnostics. -/
-  | prelaunchRejected (diagnostic : String)
-  | completed
-  | commandFailed (exitCode : UInt32) (stderr : String)
-  deriving DecidableEq, BEq, Repr
 
 private inductive TerminalJson where
   | prelaunchRejected (diagnostic : String)

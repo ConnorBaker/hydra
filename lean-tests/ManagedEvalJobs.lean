@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import HydraAdmission.RemoteEvaluationWork.Quiescence
@@ -11,6 +12,7 @@ import HydraEvaluationSQLite.JournalAuthority
 import HydraMetering.PhaseRecording
 import HydraWeb.Jobsets.IetsDurableEvaluator
 
+open Hydra.Evaluator.IetsInventoryProfile (executionDecoder)
 open Lean Hydra.Evaluator Hydra.Evaluator.Journal Hydra.Web.Jobsets
 
 private def expect (ok : Bool) (message : String) : IO Unit :=
@@ -320,7 +322,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     let .ok .admitted ← NamedCapacity.begin ledger endpoint call
       | throw (IO.userError "metered Start failed")
     let (next, _) ← grant 10 (some 0)
-    let settle := NamedCapacity.settleSuperseded ledger endpoint call 0 (·.quiescent true)
+    let settle := NamedCapacity.settleSuperseded executionDecoder ledger endpoint call 0 (·.quiescent true)
     let deadline := (← IO.monoMsNow) + 15000
     while !(← (dir / "exited").pathExists) do
       if (← IO.monoMsNow) ≥ deadline then throw (IO.userError "missing metered exit")

@@ -68,7 +68,8 @@ private def recoveryEndpoint (sqlite : System.FilePath) (route : Route)
       unless asked == request do throw (IO.userError "unexpected prelaunch request")
       return .ok receipt }
 
-private def advanceHeld (sqlite : System.FilePath) (store : ResourceReservation.Store)
+private def advanceHeld (decode : ExecutionDecoder) (sqlite : System.FilePath)
+    (store : ResourceReservation.Store)
     (routes : Std.HashMap String (Route × Endpoint StartFailure))
     (held : ResourceReservedSQLite.HeldGrant) : IO Unit := do
   let call := held.call
@@ -76,7 +77,7 @@ private def advanceHeld (sqlite : System.FilePath) (store : ResourceReservation.
   let some (route, endpoint) := routes[descriptor.authority]?
     | throw (IO.userError "the granted evaluator authority has no configured route")
   let endpoint ← recoveryEndpoint sqlite route endpoint descriptor
-  advance store endpoint call held.assignment (·.quiescent (route.trustDirectSuccess.getD false))
+  advance decode store endpoint call held.assignment (·.quiescent (route.trustDirectSuccess.getD false))
     (route.enablePrelaunch.getD false)
 
 private def routes (configured : Array Route) (endpointFor : Route → Except String (Endpoint StartFailure)) :
@@ -124,7 +125,7 @@ private def openQueue (config : Config) : IO (System.FilePath × ResourceReserva
 also find terminal or superseded assignments awaiting physical release.
 Failures leave holds charged and other calls in the page can proceed. The
 persisted scan position is a consideration hint, separate from authority. -/
-public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
+public def run (decode : ExecutionDecoder) (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     (endpointFor : Route → Except String (Endpoint StartFailure)) : IO Unit := do
   let batch := config.evaluationBatch.getD 8
   let defaultInterval := 1000
@@ -149,7 +150,7 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     let result ← (DurableQueue.WindowCursor.withPage observe
       (fun after => ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation after
           batch (lineage := lineage)) fun rows finish => do
-      let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld sqlite store routes row)
+      let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld decode sqlite store routes row)
       let mut failed := false
       for (row, worker) in rows.zip workers do
         if let .error cause ← IO.wait worker then
@@ -176,10 +177,10 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
     if delay > 0 then IO.sleep delay.toUInt32
 
 /-- Read the headless consumer configuration and run the configured queue. -/
-public def runFile (file : System.FilePath) (maximumEvaluation : UInt64) (once : Bool)
+public def runFile (decode : ExecutionDecoder) (file : System.FilePath) (maximumEvaluation : UInt64) (once : Bool)
     (endpointFor : Route → Except String (Endpoint StartFailure)) : IO Unit := do
   let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
-  run config maximumEvaluation once endpointFor
+  run decode config maximumEvaluation once endpointFor
 
 -- An older command requires the numeric nextAttempt. Omitting it for a
 -- transfer makes old parsers reject the request instead of ignoring a
@@ -235,7 +236,7 @@ private def checkHeadless (config : Config) (sqlite : System.FilePath) (key : Ke
 /-- Authorize one fresh attempt on the linked headless ledger, or return
 the prior assignment on exact replay. The normal sweep drives its Start.
 Existing selections and reports remain attached to the original grant. -/
-public def replaceFile (file request : System.FilePath) (maximumEvaluation : UInt64)
+public def replaceFile (decode : ExecutionDecoder) (file request : System.FilePath) (maximumEvaluation : UInt64)
     (endpointFor : Route → Except String (Endpoint StartFailure)) : IO Authorized.Assignment := do
   let config : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
   let intent : Replacement ← IO.ofExcept (Json.parse (← IO.FS.readFile request) >>= fromJson?)
@@ -256,7 +257,7 @@ public def replaceFile (file request : System.FilePath) (maximumEvaluation : UIn
     let .bound (authority := id) target := candidate
       | throw (IO.userError "missing protected successor evaluator route")
     return (⟨id, target⟩ : (id : JournalAuthority.Id) × Protected StartFailure id)
-  replace store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64
+  replace decode store protectedRoute old intent.assignment attempt intent.nextOperation.toUInt64
     ⟨intent.nextToken.map UInt8.ofNat⟩ destination
 
 end Hydra.Controller.NamedEvaluationConsumer

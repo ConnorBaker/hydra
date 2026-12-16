@@ -8,6 +8,7 @@ import all HydraAdmission.RemoteEvaluationWork.Quiescence
 import all HydraRegistry.EvaluationWork
 import all HydraEvaluation.Prelaunch
 import all HydraEvaluation.IetsJournal.Terminal
+public import HydraEvaluation.IetsInventoryProfile
 import all HydraEvaluation.IetsInventoryProfile
 import all HydraEvaluation.IetsJournal.Reader
 import HydraFoundation.EST
@@ -50,7 +51,7 @@ private theorem observed (same : work.authority = id.val)
     (read : Remote.pollFresh (IetsJournal.executionReader route.reader.reader)
       work.attempt work.source 0 none 1 v = .ok (.ok page) w)
     (marker : page.terminal = some ⟨n, outcome, join⟩) :
-    observeSeal (.bound route same) call assignment v =
+    observeSeal IetsInventoryProfile.executionDecoder (.bound route same) call assignment v =
       .ok (.ok (some ⟨call, assignment, work, ⟨n, outcome⟩, join⟩)) w := by
   let d : EvaluationWork.Descriptor ByteArray := ⟨work.attempt, work.source⟩
   have sealedPage : EvaluationWork.observe (IetsJournal.executionReader route.reader.reader) d v =
@@ -59,7 +60,7 @@ private theorem observed (same : work.authority = id.val)
     erw [EST.bind_of_ok _ read]
     simp [Except.map, marker]
     rfl
-  simp only [observeSeal, observeWith, iets, IetsInventoryProfile.executionDecoder, ordinary, Checked.reader]
+  simp only [observeSeal, observeWith, executionAdapter, IetsInventoryProfile.executionDecoder, ordinary, Checked.reader]
   unfold IetsJournal.executionReader IetsJournal.readWith at sealedPage
   erw [EST.bind_of_ok _ sealedPage]
   rfl
@@ -99,7 +100,7 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
     let proposal : Hydra.Completion.Outcome := match (generalizing := false) outcome with
       | .completed => .succeeded
       | .commandFailed .. | .prelaunchRejected .. => .failed
-    settleSuperseded store (.bound route) call assignment (·.quiescent direct) fence u =
+    settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route) call assignment (·.quiescent direct) fence u =
       if join.isSome then
         (do
           let decision ← store.authority.resolve call.key call.request.claimant assignment proposal

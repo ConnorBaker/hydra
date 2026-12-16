@@ -8,6 +8,7 @@ import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraQueueRpc.Planning.WorkerLocality
 import HydraElasticityScheduler.WarmPool.Command
 import HydraQueueSQLite.NamedEvaluationConsumer
+import HydraEvaluation.IetsInventoryProfile
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
@@ -86,7 +87,8 @@ private def evaluatorEndpoint (route : Hydra.Controller.NamedEvaluationConsumer.
   return Hydra.Controller.RemoteEvaluationWork.Endpoint.grpc route.authority route.claimant transport budget
 
 private def executeEvaluations (file : String) (once : Bool) : IO UInt32 := do
-  Hydra.Controller.NamedEvaluationConsumer.runFile file Hydra.Controller.DurableQueue.lastEvaluation once
+  Hydra.Controller.NamedEvaluationConsumer.runFile Hydra.Evaluator.IetsInventoryProfile.executionDecoder
+    file Hydra.Controller.DurableQueue.lastEvaluation once
     evaluatorEndpoint
   return 0
 
@@ -117,7 +119,8 @@ def main : List String → IO UInt32
   | ["execute-evaluations", file, "--once"] => executeEvaluations file true
   | "execute-evaluations" :: _ => throw (IO.userError usage)
   | ["replace-evaluation", file, request] => do
-    let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile file request
+    let assignment ← Hydra.Controller.NamedEvaluationConsumer.replaceFile
+      Hydra.Evaluator.IetsInventoryProfile.executionDecoder file request
       Hydra.Controller.DurableQueue.lastEvaluation evaluatorEndpoint
     IO.println assignment
     return 0

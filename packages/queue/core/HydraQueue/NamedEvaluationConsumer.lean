@@ -1,7 +1,6 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
-import all HydraAdmission.RemoteEvaluationWork
 
 namespace Hydra.Controller.NamedEvaluationConsumer
 
@@ -12,10 +11,11 @@ open Hydra.Controller.RemoteEvaluationWork
 retry only under a current dispatch. Settlement can instead concern an
 older hold. Reserve the cancellation marker even on routes where prelaunch
 has since been disabled, so a lost receipt cannot weaken recovery policy. -/
-public def advance (store : ResourceReservation.Store) (endpoint : Endpoint StartFailure)
+public def advance (decode : Hydra.Evaluator.ExecutionDecoder) (store : ResourceReservation.Store)
+    (endpoint : Endpoint StartFailure)
     (call : GrantCall) (assignment : Authorized.Assignment) (quiescent : Seal → IO Bool)
     (enablePrelaunch : Bool := false) : IO Unit := do
-  match ← NamedCapacity.settleSuperseded store endpoint call assignment quiescent enablePrelaunch with
+  match ← NamedCapacity.settleSuperseded decode store endpoint call assignment quiescent enablePrelaunch with
   | .ok .open =>
     match ← NamedCapacity.begin store endpoint call with
     | .ok _ | .error .notDispatched => pure ()
@@ -40,7 +40,8 @@ They do not establish a producer's death. The grant comparison commits only
 against the designated pending assignment with capacity for the entire new
 demand. It neither starts work nor releases the old charge. Exact replay
 recovers the receipt even after further replacement or terminal settlement. -/
-public def replace {id : Hydra.Evaluator.JournalAuthority.Id} (store : ResourceReservation.Store)
+public def replace {id : Hydra.Evaluator.JournalAuthority.Id} (decode : Hydra.Evaluator.ExecutionDecoder)
+    (store : ResourceReservation.Store)
     (route : Protected StartFailure id)
     (old : GrantCall) (assignment : Authorized.Assignment) (nextAttempt nextOperation : UInt64)
     (nextToken : ByteArray)
@@ -76,7 +77,7 @@ public def replace {id : Hydra.Evaluator.JournalAuthority.Id} (store : ResourceR
     return ← refused "replacement requires the exact charged current predecessor"
   if destination.isNone then
     if exact : prior.authority = id.val then
-      let .ok none ← observeSeal (descriptor := prior) (.bound route exact) old assignment
+      let .ok none ← observeSeal decode (descriptor := prior) (.bound route exact) old assignment
         | return ← refused "replacement requires the original open attributed journal"
     else throw (IO.userError "wrong replacement authority")
   let .unknown ← successor.reader.reader.readPage next.attempt 0 1

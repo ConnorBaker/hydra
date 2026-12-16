@@ -33,9 +33,10 @@ public def settleWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded
 
 /-- Settle the charged attempt using the same exact grant descriptor and a
 positive whole-attempt quiescence observation. -/
-public def settle (store : Store) (endpoint : Endpoint StartFailure) (call : GrantCall)
+public def settle (decode : Hydra.Evaluator.ExecutionDecoder) (store : Store)
+    (endpoint : Endpoint StartFailure) (call : GrantCall)
     (quiescent : Seal → IO Bool) : IO (Except (Error StartFailure) Settlement) :=
-  settleWith iets store endpoint call quiescent
+  settleWith (executionAdapter decode) store endpoint call quiescent
 
 open Hydra.Evaluator
 
@@ -51,20 +52,21 @@ Ordinary seals still require the supplied physical evidence. For an absent
 attempt or the reserved marker we need both an atomic fence receipt and
 the corresponding durable observation. An ordinary preparation failure
 with the same marker may therefore retain a charge indefinitely. -/
-public def settleSuperseded (store : Store) (endpoint : Endpoint StartFailure)
+public def settleSuperseded (decode : ExecutionDecoder) (store : Store)
+    (endpoint : Endpoint StartFailure)
     (call : GrantCall) (assignment : Hydra.Completion.Authorized.Assignment)
     (quiescent : Seal → IO Bool) (enablePrelaunch := true) : IO (Except (Error StartFailure) Settlement) := do
   let ⟨descriptor, checked, recorded⟩ ← match ← checkedUsing interpret store.authority endpoint call with
     | .ok checked => pure checked
     | .error error => return .error error
   unless recorded == assignment do return .error .unconfirmedGrant
-  match ← observeSeal checked call assignment with
+  match ← observeSeal decode checked call assignment with
   | .error (.journal .unknownAttempt) => pure ()
   | .error cause => return .error cause
   | .ok none => return .ok .open
   | .ok (some evidence) =>
     unless evidence.terminal.outcome == Prelaunch.outcome do
-      return .ok (← settleSeal iets.proposal store.authority evidence quiescent)
+      return .ok (← settleSeal (executionAdapter decode).proposal store.authority evidence quiescent)
     if !enablePrelaunch then return .ok (.awaitingQuiescence evidence)
   unless enablePrelaunch do return .ok .open
   let .bound route _ := checked | return .ok .open
@@ -87,7 +89,7 @@ public def settleSuperseded (store : Store) (endpoint : Endpoint StartFailure)
   | .occupied => return .ok .open
   | .conflict => return .error .sharedAttempt
   | .created | .replayed => pure ()
-  let evidence ← match ← observeSeal checked call assignment with
+  let evidence ← match ← observeSeal decode checked call assignment with
     | .error error => return .error error
     | .ok none => return .error .unconfirmedSeal
     | .ok (some checked) => pure checked

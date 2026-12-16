@@ -4,7 +4,7 @@ public import HydraRegistry.EvaluationWork
 public import HydraCompletionApi.Reserved
 public import HydraAdmission.RemoteEvaluationWork.Descriptor
 public import HydraEvaluation.Prelaunch
-public import HydraEvaluation.IetsInventoryProfile
+public import HydraEvaluation.ExecutionEvidence
 
 /-!
 An evaluator placement carries the original attempt and journal binding into
@@ -228,9 +228,10 @@ public abbrev Seal := SealOf IetsJournal.TerminalOutcome IetsJournal.ExecutionJo
 /-- The result of settling an existing evaluator journal. -/
 public abbrev Settlement := SettlementOf IetsJournal.TerminalOutcome IetsJournal.ExecutionJoin
 
-private def iets : TerminalAdapter IetsJournal.ObservedTerminal IetsJournal.TerminalOutcome
+private def executionAdapter (decode : ExecutionDecoder) :
+    TerminalAdapter IetsJournal.ObservedTerminal IetsJournal.TerminalOutcome
     IetsJournal.ExecutionJoin where
-  decoder := fun d => IetsInventoryProfile.executionDecoder d.profileBinding d.attempt d.source
+  decoder := fun d => decode d.profileBinding d.attempt d.source
   split := fun marker => (marker.outcome, marker.joined)
   proposal := fun
     | .completed => .succeeded
@@ -255,9 +256,14 @@ private def observeWith [DecidableEq Recorded] (adapter : TerminalAdapter Record
       let (result, joined) := adapter.split terminal.outcome
       return .ok (some ⟨call, assignment, descriptor, ⟨terminal.reportCount, result⟩, joined⟩)
 
-private def observeSeal {descriptor : Descriptor} (checked : Checked StartFailure descriptor) (call : GrantCall)
+/-- Probe the attributed journal of an already checked route. Only an
+existing open attempt returns `ok none`. An unknown attempt is a journal error.
+This read supplies journal evidence only. The caller must independently
+confirm the grant receipt and assignment before using that evidence. -/
+public def observeSeal (decode : ExecutionDecoder) {descriptor : Descriptor}
+    (checked : Checked StartFailure descriptor) (call : GrantCall)
     (assignment : Authorized.Assignment) : IO (Except (Error StartFailure) (Option Seal)) :=
-  observeWith iets checked call assignment
+  observeWith (executionAdapter decode) checked call assignment
 
 /-- Advance a confirmed seal under the caller's physical evidence policy.
 Only the original claimant and assignment can propose its outcome. -/
@@ -298,8 +304,9 @@ public def settleWith [DecidableEq Recorded] (adapter : TerminalAdapter Recorded
 
 /-- Recover terminal evidence and settle work whose grant carries the
 ordinary evaluator descriptor. -/
-public def settle (store : ReservedStore UInt64 UInt64 String) (endpoint : Endpoint StartFailure)
+public def settle (decode : ExecutionDecoder) (store : ReservedStore UInt64 UInt64 String)
+    (endpoint : Endpoint StartFailure)
     (call : GrantCall) (quiescent : Seal → IO Bool) : IO (Except (Error StartFailure) Settlement) :=
-  settleWith iets store endpoint call quiescent
+  settleWith (executionAdapter decode) store endpoint call quiescent
 
 end Hydra.Controller.RemoteEvaluationWork
