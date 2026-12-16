@@ -218,6 +218,15 @@ supervisor on the original execution directory and checks receipt replay.
 Helm supplies discovery only. The fixture neither schedules worker Pods
 nor changes machine capacity.
 
+The [writer-loss variant](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py)
+places the grant, launch gate, launch record and directory in one
+synchronous CloudNativePG cluster. The client discards the Start reply
+while the build waits in its sandbox. The driver crashes the writer host
+and compares the promoted database with the original claimed occurrence
+before letting the client retry. The retained worker and execution
+directory stay on the same host. This check still uses explicit grants
+and gate changes and does not exercise the browser or automatic scaling.
+
 ## Scale reusable realization workers
 
 Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
@@ -446,6 +455,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | --- | --- | --- |
 | [`kubernetes-host-directory`](../../../nixos-tests/kubernetes-host-directory.py) | Replace a systemd supervisor while keeping one Service and execution directory. Check explicit re-enrollment and refusal of ungranted work. | 8 GiB |
 | [`kubernetes-managed-warm-host`](../../../nixos-tests/kubernetes-managed-warm-host.py) | Check route enrollment, closed-gate refusal, admitted stock Nix execution and replay across supervisor replacement. | 8 GiB |
+| [`kubernetes-managed-warm-host-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py) | Lose the synchronous writer during a stock build. Retry through the original Service and replay completion after supervisor replacement. | 16 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |
 | [`kubernetes-hydra-evaluator-loss`](../../../nixos-tests/kubernetes-hydra-evaluator-loss.py) | Reboot the evaluator on its retained disk. The sealed evaluation survives and the open one stays pending. | 16 GiB |
