@@ -146,6 +146,21 @@ let
     ${runBuildNotifications}
     touch "$out"
   '';
+  packagedWorker = pkgs.callPackage programs.hydra-worker.wrap { };
+  cleanWorkerManager = pkgs.writeShellScript "hydra-clean-worker-manager" ''
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    test "$#" -gt 1 || exit 30
+    shift
+    if [ "$1" != "$HYDRA_TEST_EXECUTOR" ]; then
+      printf 'unexpected detached executor %s\n' "$1" > "$HYDRA_TEST_LOG"
+      exit 31
+    fi
+    output=$(${pkgs.coreutils}/bin/env -i PATH= "$@" 2>&1)
+    status=$?
+    printf '%s\n' "$output" > "$HYDRA_TEST_LOG.pending"
+    ${pkgs.coreutils}/bin/mv "$HYDRA_TEST_LOG.pending" "$HYDRA_TEST_LOG"
+    exit "$status"
+  '';
   runWorkerRouteCheck = ''
     mkdir "$TMPDIR/worker-route-check"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -700,6 +715,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./NamedCompletionCut.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/named-completion-cut"
   check_lean --run ${./WorkerCompletionEcho.lean}
+  PATH=${pkgs.gzip}/bin check_lean --run ${./WorkerGzip.lean} \
+    ${pkgs.lib.getExe packagedWorker} ${pkgs.lib.getExe programs.hydra-worker} \
+    ${pkgs.gzip}/bin/gzip ${cleanWorkerManager} "$TMPDIR/worker-gzip"
   check_lean ${./PostgresLaunchAuthority.lean}
   check_lean --run ${./WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \
     ${pkgs.coreutils}/bin/chmod ${./WorkerFootprintNix.py}

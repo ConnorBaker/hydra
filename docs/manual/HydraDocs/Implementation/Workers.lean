@@ -842,6 +842,10 @@ Enable `enableRouteCheck` on a trusted named worker listener. The packaged comma
 The client draws a fresh 32-byte challenge. The worker accepts only a verification request and reads the route without claiming work. Only an exact worker receipt before the deadline yields `responded: true` and exit 0. A generic health check or an authority reply cannot supply that receipt. A missing response leaves the route unconfirmed.
 
 A configured route can outlast a listener. Retained results can outlast a worker. A response establishes neither job eligibility nor future availability. Freshness and trusted delivery remain assumptions.
+
+The Nix worker wrapper supplies gzip and passes its own absolute path to the managed launcher. A detached executor can use the same tools when the manager starts it with a clean environment. The direct worker image provides gzip in its own closure.
+
+`WorkerGzip.lean` checks the generated wrapper and the worker’s managed launch path independently. With an empty input PATH, the foreground route check decodes a loopback peer’s compressed reply. The worker then starts a detached executor through a simulated manager with no inherited PATH. The executor decodes the peer’s dynamic-Huffman reply and rejects the fixture’s mismatched execution identity. The scoped check used the pinned Lean interpreter for the service entry point.
 :::
 
 ## Checking a launch before claiming it
