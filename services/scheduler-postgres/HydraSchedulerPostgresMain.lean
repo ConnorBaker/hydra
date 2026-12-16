@@ -269,7 +269,9 @@ private structure AdmissionConfig extends AdmissionFields where
 -- The cursor advances over the whole considered page. Send every offer
 -- to the configured adviser or fail before that advancement.
 private def AdmissionConfig.read (json : Json) : IO AdmissionConfig := do
-  let fields : AdmissionFields ← IO.ofExcept (fromJson? json)
+  let configured := if (json.getObjVal? "reserveWhileCold").isOk then json
+    else json.setObjVal! "reserveWhileCold" (toJson false)
+  let fields : AdmissionFields ← IO.ofExcept (fromJson? configured)
   let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
   return { fields with
     planner := fun snapshot => do
