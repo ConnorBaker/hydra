@@ -154,7 +154,7 @@ private inductive ForecastCase where
   | projected (heldA heldB : Nat)
 
 open Hydra.Controller.Planning in
-private def checkComparison (solver : Option Highs.Config) (path : System.FilePath)
+private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (path : System.FilePath)
     (lineage : Hydra.Completion.LedgerLineage) (offers : Offers UInt64 UInt64 String)
     (now : Nat) (label : String) (mode : ForecastCase) : IO Unit := do
   -- A failed second planner call can also return unavailable. Count entries
@@ -197,6 +197,33 @@ private def checkComparison (solver : Option Highs.Config) (path : System.FilePa
         hard.resources ++ dimensions "A" heldA ++ dimensions "B" heldB,
         #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1,950,950,0,0]⟩, ⟨"b", "B", #[1,0,0,950,950]⟩]⟩]⟩
       expect (forecast == expected) "unexpected projection or changed offers"
+      -- Files stay fixed during this comparison and its diagnostic replay.
+      let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+      let feed ← Baseline.generate (pure now) raw
+      let replay := feed.report
+      let files ← IO.ofExcept (raw.getObjValAs? (Array System.FilePath) "recordings")
+      let rows ← RecordingForecast.readHistory files
+      -- HeldLoad.project receives the decoded rows separately.
+      let cfg : RecordingForecast.Config := {
+        history := replay.history
+        grid := ⟨replay.originMs, replay.slotUsec, replay.slots, replay.series, replay.clock⟩
+        recordings := #[]
+        cutMs := now
+        offers := ← IO.ofExcept (raw.getObjValAs? (Array RecordingForecast.Offer) "offers")
+        snapshotId := replay.snapshotId
+        validUntilMs := replay.validUntilMs }
+      let audit := RecordingFile.auditCpu cfg rows now .complete hard incumbent now
+      expect ((feed.checkCoverage .complete).isOk && audit forecast == !clippedA)
+        "slot coverage and whole-history CPU replay disagreed"
+      let single := RecordingForecast.retainedCpu? cfg rows now .complete hard incumbent now "1/0"
+      expect ((single "b").isSome && (single "a").isSome == !clippedA)
+        "clipping one recording changed another worker's CPU replay"
+      let onlyB := forecast.requests.map fun job =>
+        { job with alternatives := job.alternatives.filter (·.machine == "B") }
+      expect (!(audit { forecast with requests := #[] }) &&
+        !(audit { forecast with requests := onlyB }) &&
+        !(audit { forecast with id := forecast.id ++ "/other" }))
+        "empty or different planner input passed CPU replay"
       if heldA + 950 > 1000 && heldB + 950 > 1000 then
         expect (proposed.selected.isEmpty && effect == some .declined) "lost work on overload"
         pure incumbent
@@ -526,11 +553,16 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
   let load := fun worker n => IO.FS.writeFile (file worker) (sample worker (some n) now).compress
   for backend in [none, some solver] do
     IO.FS.writeFile path manifest.compress
-    let run := checkComparison backend path lineage capture now
+    let run := checkComparison false backend path lineage capture now
     load "A" 10
     load "B" 5
     run "without" .disabled
     run "only B fits" (.projected 100 50)
+    -- Keep the two visible slots unchanged and append a busier interval
+    -- to A alone. Checking the winning B would miss A's unscored tail.
+    write sourceA { busy with profile.points := busy.profile.points.push ⟨100, some 150, none, none⟩ }
+    checkComparison true backend path lineage capture now "A clipped" (.projected 100 50)
+    write sourceA busy
     load "A" 5
     load "B" 10
     run "only A fits" (.projected 50 100)
@@ -555,7 +587,7 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
     IO.FS.removeFile (file "A")
     run "missing pair" .unavailable
     load "A" 10
-    let later := checkComparison backend path lineage capture (now + 1)
+    let later := checkComparison false backend path lineage capture (now + 1)
     later "old recording" .unavailable
     let renewed := toJson #[target (now + 1) "a" busy a, target (now + 1) "b" other b]
     IO.FS.writeFile path (manifest.setObjVal! "offers" renewed).compress
