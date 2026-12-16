@@ -4,6 +4,7 @@ import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.InputQuote
 import HydraEvaluationSQLite.JournalAuthority
 import Grpc.Health
 
@@ -35,6 +36,7 @@ private structure Config where
   deriving FromJson
 
 private def usage (program : String) : String := s!"usage: {program} CONFIG [HOST:PORT] (default 127.0.0.1:50060)\n" ++
+  s!"       {program} --estimate-input CONFIG PROFILE\n" ++
   s!"       {program} --provision-journal CONFIG\n" ++
   s!"       {program} --repair-publication CONFIG CITATION.json"
 
@@ -69,6 +71,16 @@ private def readConfig (file : String) : IO (Config × System.FilePath) := do
   let config : Config ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind fromJson?)
   let sqlite ← tool config.sqlite "HYDRA_EVALUATOR_SQLITE"
   return (config, sqlite)
+
+private def estimateInput (file key : String) : IO Unit := do
+  let (config, sqlite) ← readConfig file
+  let some authority := config.prelaunchAuthority
+    | throw (IO.userError "evaluation input estimate requires a provisioned prelaunchAuthority")
+  let id ← IO.ofExcept (JournalAuthority.parse authority)
+  let iets ← tool config.iets "HYDRA_EVALUATOR_IETS"
+  let observation ← InputQuote.measure sqlite config.journal id config.profiles
+    (config.inputStaging.getD #[]) iets key
+  IO.println (toJson observation).compress
 
 private def provision (file : String) : IO Unit := do
   let (config, sqlite) ← readConfig file
@@ -170,6 +182,7 @@ private def serve (file bind : String) : IO Unit := do
 
 private def runCommand (usage : String) : List String → IO Unit
   | ["--repair-publication", file, citation] => repair file citation
+  | ["--estimate-input", file, key] => estimateInput file key
   | ["--provision-journal", file] => provision file
   | ["--help"] | ["-h"] => IO.println usage
   | ["--execute-managed-iets", handoff] => ManagedIets.execute handoff

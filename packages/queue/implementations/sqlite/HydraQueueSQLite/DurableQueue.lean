@@ -13,8 +13,11 @@ public import HydraQueueSQLite.DurableQueue.Cursor
 public import HydraQueueNix.Planning.WorkerLocality.Grouped
 public import HydraForecast.ForecastGuard
 public import HydraForecast.PhaseAdvice
+public import HydraPlanning.Planning.LocalityFile
 import HydraPlanning.Planning.RecordingFile
-import HydraPlanning.Planning.LocalityFile
+import HydraAdmission.RemoteEvaluationWork.Descriptor
+import HydraCompletionApi.ResourceReservation.Json
+import HydraEvaluationSQLite.InputQuote
 import HydraAdmission.SweepWake
 import HydraMetering.PhaseProfile
 import HydraWorkerRecoverySQLite.Recovery
@@ -141,6 +144,17 @@ private def clockMs : IO Nat := do
   let .ofNat ms := (← Std.Time.Timestamp.now).toMillisecondsSinceUnixEpoch.val
     | throw (IO.userError "clock precedes the Unix epoch")
   return ms
+
+/-- Match a protected input quote to the journal and launch bytes in a
+canonical named evaluation grant. The manifest binds the machine and call. -/
+public def evaluationInputCost : Planning.LocalityFile.InputReader := fun encoded json => do
+  let named ← Hydra.Completion.ResourceReservation.Binding.decode encoded
+  let work ← RemoteEvaluationWork.Descriptor.decode named.work
+  let observed : Hydra.Evaluator.InputQuote ← fromJson? json
+  unless work.requiresAuthority && observed.authority == work.authority &&
+      observed.profile == work.profile && observed.profileBinding == work.profileBinding do
+    throw "evaluation input does not match the named call"
+  return ⟨observed.startedMs, observed.finishedMs, observed.transferBytes⟩
 
 /-- Compare placements for a checked, nonempty incumbent. Only explicit
 expiry requires a wall clock. An origin alone retains offline semantics. -/
@@ -309,7 +323,8 @@ public def run (config : Config) (once : Bool)
   let live := live <|> config.recordingForecast.map (Planning.RecordingFile.refine clockMs)
   if live.isSome && config.localityForecast.isSome then
     throw (IO.userError "configure localityForecast without a recording forecast or live comparison")
-  let live := live <|> config.localityForecast.map (Planning.LocalityFile.refine clockMs)
+  let input := config.resourceLimits.map fun _ => evaluationInputCost
+  let live := live <|> config.localityForecast.map (Planning.LocalityFile.refineWithInput input clockMs)
   let live ← match config.workerLocality with
     | none => pure live
     | some comparison => do
