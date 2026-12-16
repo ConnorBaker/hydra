@@ -452,7 +452,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" resource_large
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} seed "$pg_bin/psql" resource_large resource_peer
     "$pg_bin/createdb" warm_ledger
-    PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} seed "$pg_bin/psql" "$TMPDIR/warm-ledger-history"
+    "$pg_bin/createdb" warm_ledger_peer
+    PGDATABASE=warm_ledger check_lean --run ${./WarmLedgerPostgres.lean} seed "$pg_bin/psql" "$TMPDIR/warm-ledger-history" warm_ledger_peer
     "$pg_bin/createdb" named_launch
     "$pg_bin/createdb" named_ordinary
     PGDATABASE=named_launch check_lean --run ${./NamedLaunchPostgres.lean} seed "$pg_bin/psql" named_ordinary

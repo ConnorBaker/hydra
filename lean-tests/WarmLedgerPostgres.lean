@@ -15,7 +15,7 @@ private def reject (op : IO α) (message : String) : IO Unit := do
   let .error _ ← op.toBaseIO | throw (IO.userError message)
 
 private def config (history : String) : Hydra.Controller.WarmPool.Postgres.Config :=
-  ⟨history, "fleet", #[⟨"cpu", 2⟩, ⟨"gpu", 0⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩
+  ⟨history, String.ofList (List.replicate 64 'c'), "fleet", #[⟨"cpu", 2⟩, ⟨"gpu", 0⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩
 
 private def grant (pool : Pool) (key : Key) (operation who : UInt64) (expected : Option Nat)
     (result : Nat) : IO Unit := do
@@ -38,7 +38,43 @@ namespace WarmTest
 
 open Hydra.Controller.WarmPool.Postgres
 
-def seed (tx : Transaction) (file : System.FilePath) : IO Unit := do
+private def route (c : Config) : Hydra.Agent.NamedAuthority.Route :=
+  ⟨c.wireHistory, c.scope, 19⟩
+
+-- Same roster, scope, limits and claimant on two real pools. Both the
+-- configured listener and the submitted route can be independently wrong.
+private def crossed (tx peer : Transaction) (c : Config) : IO Unit := do
+  let pool ← ResourceReservedPostgres.openWith peer c.pool c.limits
+  let some pin := pool.authority.lineage | throw (IO.userError "missing peer history")
+  let other := {c with history := pin.identity, wireHistory := String.ofList (List.replicate 64 'd')}
+  check (other.history != c.history) "expected distinct native histories"
+  provision peer other
+  let owner ← openLedger peer other
+  let actor ← IO.ofExcept (WorkerInstance.parse "peer-A")
+  owner.reopen 19 actor
+  check ((← observeRoute peer other 19 (route other)) == some actor) "peer route unavailable"
+  reject (observeRoute tx c 19 (route other)) "crossed worker route"
+  reject (observeRoute tx c 19 {route c with scope := other.wireHistory}) "crossed route scope"
+  reject (observeRoute tx c 20 (route c)) "crossed listener claimant"
+  reject (observeRoute tx c 21 {route c with claimant := 21}) "unconfigured worker"
+  reject (observeRoute peer c 19 (route c)) "crossed database"
+  reject (observeRoute peer {other with history := c.history} 19 (route other)) "crossed UUID"
+  let crossedWire := {c with wireHistory := other.wireHistory}
+  reject (observeRoute tx crossedWire 19 (route other)) "rebound native history to another route"
+  reject (openLedger tx crossedWire) "scaler acquired another worker history"
+  reject (provision tx crossedWire) "reprovisioned another worker history"
+  -- Remove only the new column to model the old fleet. A runtime open
+  -- cannot choose a new history on behalf of already enrolled workers.
+  discard <| peer "ALTER TABLE hydra_resource_reserved.warm_fleet DROP COLUMN wire_history" false
+  let snapshot := peer "SELECT to_jsonb(f)::text FROM hydra_resource_reserved.warm_fleet f;
+    SELECT to_jsonb(w)::text FROM hydra_resource_reserved.warm_workers w ORDER BY claimant" true
+  let before ← snapshot
+  reject (observeRoute peer other 19 (route other)) "observed an unbound legacy fleet"
+  reject (openLedger peer other) "implicitly upgraded a legacy fleet"
+  reject (provision peer other) "overwrote a legacy fleet"
+  check ((← snapshot) == before) "legacy state changed"
+
+def seed (tx peer : Transaction) (file : System.FilePath) : IO Unit := do
   let base := config ""
   let pool ← ResourceReservedPostgres.openWith tx base.pool base.limits
   let some pin := pool.authority.lineage | throw (IO.userError "missing named history")
@@ -55,6 +91,8 @@ def seed (tx : Transaction) (file : System.FilePath) : IO Unit := do
   demand ledger false none 1
   let old ← IO.ofExcept (WorkerInstance.parse "old-A")
   ledger.reopen 19 old
+  check ((← observeRoute tx c 19 (route c)) == some old) "initial worker binding"
+  crossed tx peer c
   let later : Key := ⟨2, 0⟩
   pool.authority.reserve later
   grant pool later 2 19 none 0
@@ -84,22 +122,26 @@ def seed (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let (_, action) ← reconcile replacement provider 0 (pure 0) ⟨19, true⟩ none
   check (action == .activated) "failed to activate replacement"
   demand replacement true (some next) 2
+  check ((← observeRoute tx c 19 (route c)) == some next) "stale UID after replacement"
   reject (ledger.reopen 19 old) "late worker binding overwrote the successor"
   reject (ledger.closeIdle 20 1) "late close accepted"
   reject (ledger.observe 19) "old epoch continued to read"
   demand replacement true (some next) 2
 
+private def waitFor (condition : String) := s!"SET LOCAL statement_timeout = '10s';
+  DO $$ BEGIN LOOP EXIT WHEN EXISTS (
+    SELECT FROM pg_locks WHERE {condition});
+    PERFORM pg_sleep(0.01); END LOOP; END $$;"
+
+private def pauseWriter (tx : Transaction) (pause : IO.Ref Bool) : Transaction := fun sql ro => do
+  let wait := waitFor "NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
+  tx (if ← pause.get then sql ++ ";" ++ wait else sql) ro
+
 -- Keep a real grant uncommitted until closeIdle is blocked on this writer.
 -- A decision using the waiting statement's snapshot would miss the grant.
 private def blockedClose (tx : Transaction) (c : Config) (ledger : Ledger) : IO Unit := do
-  let waitFor := fun condition => s!"SET LOCAL statement_timeout = '10s';
-    DO $$ BEGIN LOOP EXIT WHEN EXISTS (
-      SELECT FROM pg_locks WHERE {condition});
-      PERFORM pg_sleep(0.01); END LOOP; END $$;"
-  let wait := waitFor "NOT granted AND pg_backend_pid() = ANY(pg_blocking_pids(pid))"
   let pause ← IO.mkRef false
-  let writer : Transaction := fun sql ro => do
-    tx (if ← pause.get then sql ++ ";" ++ wait else sql) ro
+  let writer := pauseWriter tx pause
   let pool ← ResourceReservedPostgres.reopen writer c.pool c.limits c.history
   let key : Key := ⟨4, 0⟩
   pool.authority.reserve key
@@ -118,7 +160,9 @@ def recover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let c := config (← IO.FS.readFile file)
   let pool ← ResourceReservedPostgres.reopen tx c.pool c.limits c.history
   let next ← IO.ofExcept (WorkerInstance.parse "new-A")
-  let original ← openLedger tx c
+  let pause ← IO.mkRef false
+  let original ← openLedger (pauseWriter tx pause) c
+  check ((← observeRoute tx c 19 (route c)) == some next) "lost worker history across restart"
   demand original true (some next) 2
   reject (openLedger tx {c with scope := String.ofList (List.replicate 64 'b')}) "changed deployment"
   reject (openLedger tx {c with history := c.history ++ c.history}) "accepted padded UUID"
@@ -141,7 +185,16 @@ def recover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   demand original false (some next) 3
   blockedClose tx c original
   demand original false (some next) 4
-  check (← original.closeIdle 19 4) "failed a fresh close"
+  -- An observation waiting behind closure must not publish the old UID.
+  pause.set true
+  let closing ← IO.asTask (prio := .dedicated) (original.closeIdle 19 4)
+  discard <| tx (waitFor "relation = 'hydra_resource_reserved.warm_workers'::regclass
+    AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+    AND granted AND mode = 'RowExclusiveLock'") true
+  let seen ← (observeRoute tx c 19 (route c)).toBaseIO
+  check (← IO.ofExcept (← IO.wait closing)) "failed a fresh close"
+  check (← IO.ofExcept seen).isNone "observed a stale UID after closure"
+  pause.set false
   demand original false none 4
   -- Delay the enrollment transaction after its epoch sample until a
   -- competing scaler has both acquired the epoch and changed a gate.
@@ -170,6 +223,7 @@ def recover (tx : Transaction) (file : System.FilePath) : IO Unit := do
 end WarmTest
 
 def main : List String → IO Unit
-  | ["seed", psql, path] => WarmTest.seed (transactionOn {cmd := psql}) path
+  | ["seed", psql, path, peer] => WarmTest.seed (transactionOn {cmd := psql})
+      (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["recover", psql, path] => WarmTest.recover (transactionOn {cmd := psql}) path
-  | _ => throw (IO.userError "expected seed|recover PSQL HISTORY_FILE")
+  | _ => throw (IO.userError "expected seed|recover PSQL HISTORY_FILE [PEER]")
