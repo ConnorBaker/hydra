@@ -556,6 +556,8 @@ The pinned HTTP/2 client could time out after 200 receive attempts with time and
   * Single evaluation fits either worker. Before reply, synthetic CPU estimates exclude the first choice regardless of tie. Check SQLite records the other worker’s original operation, claimant, descriptor and one held slot. Stop at grant.
 :::
 
+At `cbf625c3` on `x86_64-linux`, the aggregate built `hydra-direct-gateway` and passed the `lean-laws` and `managed-warm-worker-service` checks. In the latter check with PostgreSQL 17.12, the {bpref "managed-warm-scheduler-command"}[managed scheduler] ran first fit and loopback gRPC HiGHS in separate databases. An unavailable planner, a mismatched snapshot ID and a request limit one byte too small left the fresh ledger without proposals, reservations, holds or cursor advances. At the exact protobuf request size HiGHS selected one realization. In both runs the grant and single charge survived a stale worker refusing Start. A subsequent scheduling pass started that grant on the current worker. Later `visit-managed-warm` calls checked activity and completion. Each run checked one launch, release and byte-identical receipt replay after replacement using simulated Nix and systemd commands.
+
 `hydra-scheduler reconcile` with {bpref "remote-queue-placement"}[external planning] changes realization worker relative to inline policy. Invalid batch worker, extra unary reply, refused connection or stalled HTTP/2 handshake leaves new work ungranted. Original receipt and charge recover despite unavailable plan.
 
 With fixed protobuf plan, reject wrong media type, absent or duplicate HTTP status and duplicate content type or success trailers. Accept parameterized gRPC media type. Preserve non-success gRPC status.
