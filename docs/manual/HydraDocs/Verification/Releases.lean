@@ -403,63 +403,119 @@ done
 
 On 16 December 2026 two smaller development guests exercised the four control jobs and one deliberate diagnostic per invocation. Across both orders the earlier four-worker cold trial recorded zero resident pages per tree, and the later six-worker warm trial recorded all 87,761 pages per tree. Each tree had 56,012 regular files. All eight builds reached the unpack phase and their five-path signed transfers delivered 8,165,496 compressed NAR bytes each. A warm attempt with only 3.5 GiB guest RAM stopped before the second evaluator launch. The original tree's `.mailmap` had zero resident pages despite the prior read. The warm repeat used 6.5 GiB. These controls test the residency requirement and the build path. They do not measure a complete traversal.
 
-The full earlier four-worker cold cell passed at `93062f1f` on 16 December 2026. The check was `hydraJobs.nixosTests.release-cache-earlier-4-cold.x86_64-linux`. The recorded archive can be identified by its store path and SHA-256 digest. A fresh run will produce different timings and signing keys.
+*Full-stream results.* On 16 December 2026 all eight VM checks at `93062f1f` passed. Each cell ran both orders serially with four or six workers and `--max-memory-size 1280`. The pinned `SHELL`, release arguments and fresh stores followed the {ref "release-build-pilot"}[pilot] procedure apart from the stated revision, worker and cache choices. Before every evaluator invocation the driver checked 56,012 regular files per tree. Each cold sweep found zero of 87,761 pages resident and each warm sweep found all 87,761 pages resident, in both trees.
+
+* *Agreement.* Within each revision, all 16 streams agreed by segmented name on the system, derivation and named output map for 79,331 jobs, and the system and severity for 4,408 nonfatal diagnostics. This accounts for every emitted name. Whether both providers omitted anything remains open.
+* *Messages.* On each revision all 64 cross-provider pairs differed on every diagnostic text. Warning fields differed on 24–30 names for the earlier input and 25–27 names for the later one. Within each provider, diagnostic texts matched on the same revision. Across the 56 same-provider pairs per revision, warning fields differed on zero to nine names for the earlier input and zero to eight names for the later one.
+* *Revision changes.* Compare the first Iets stream in each four-worker cold guest. All 83,739 names, systems and diagnostic statuses matched. Only `ivm.x86_64-linux`, `manual`, `metrics`, `release-checks`, `tarball` and `tested` changed derivations and `out` paths. The `raw` path for `metrics` changed too. All 4,408 diagnostic texts changed in this pair.
+
+The table gives selected build launch bounds in seconds from the clock reading just before evaluator wrapper launch. Compare runs 1 and 2, then 3 and 4. All bounds round outwards.
+
+:::table +header
+* * Cell
+  * 1 Iets
+  * 2 `nix-eval-jobs`
+  * 3 `nix-eval-jobs`
+  * 4 Iets
+* * Earlier 4 cold
+  * 30.987–31.118
+  * 26.599–26.722
+  * 37.941–38.102
+  * 38.658–38.836
+* * Earlier 4 warm
+  * 33.547–33.702
+  * 25.775–25.940
+  * 28.372–28.515
+  * 35.487–35.645
+* * Earlier 6 cold
+  * 20.953–21.082
+  * 22.213–22.408
+  * 19.348–19.463
+  * 20.326–20.447
+* * Earlier 6 warm
+  * 30.089–30.260
+  * 21.119–21.249
+  * 19.585–19.700
+  * 19.360–19.500
+* * Later 4 cold
+  * 34.109–34.251
+  * 27.491–27.613
+  * 29.895–30.074
+  * 31.859–32.009
+* * Later 4 warm
+  * 29.436–29.558
+  * 24.541–24.647
+  * 27.034–27.177
+  * 35.382–35.564
+* * Later 6 cold
+  * 18.342–18.461
+  * 18.067–18.199
+  * 18.438–18.556
+  * 19.914–20.072
+* * Later 6 warm
+  * 24.439–24.656
+  * 28.667–28.832
+  * 19.912–20.033
+  * 24.825–25.020
+:::
+
+In all 16 ordered pairs Iets used less evaluator CPU. The pilot observed both the first x86-64 Linux job with a concrete `out` and evaluator exit sooner with Iets. The selected `hello` build launched earlier with `nix-eval-jobs` in 13 pairs and with Iets in three. The earlier six-worker cold cell illustrates the distinction. Iets led the first pair and `nix-eval-jobs` led the second. The guests ran at different times on a shared host, so these differences cannot be attributed to the worker count or cache treatment alone.
+
+The next table gives ranges across 16 trials per provider. First records when the reader parsed the first x86-64 Linux job with a concrete `out`. Selected records when the reader parsed the `hello` report that matched the independently instantiated derivation and output map. Exit records when the pilot observed evaluator wrapper exit. The pilot measured CPU and peak memory in the evaluator cgroup. Import measures the subsequent signed HTTP copy. All bounds round outwards.
+
+:::table +header
+* * Measure
+  * Iets
+  * `nix-eval-jobs`
+* * First (s)
+  * 0.123–0.472
+  * 0.517–0.761
+* * Selected (s)
+  * 18.342–38.659
+  * 18.067–37.942
+* * Exit observed (s)
+  * 21.430–40.372
+  * 71.622–132.207
+* * CPU (s)
+  * 119.406–192.013
+  * 365.961–523.539
+* * Peak (MiB)
+  * 4890.988–7717.633
+  * 4949.894–7892.270
+* * Import (s)
+  * 0.289–0.381
+  * 0.290–0.502
+:::
+
+In all 32 runs the pilot observed the unpack marker before it observed evaluator exit. All trials recorded both meters and the compressed transfer count. Each trial used a fresh signing key and required verification to fail without that key. Each receiver verified the same five-path closure offline, totaling 38,515,480 NAR bytes from 8,165,496 compressed NAR body bytes. Wire traffic remains unmeasured.
+
+*Archived measurements.* Each store path is followed by the SHA-256 digest of `evidence.tar.gz`. The archive order follows the launch table. A fresh run produces different timings and signing keys.
 
 ```
 /nix/store/150pvv3y5c403q3xyrdlp6g3ysy74lmb-vm-test-run-release-cache-earlier-4-cold/evidence.tar.gz
 5e6ca1c78c9bebf296ab4b74d77bb8895ce584463fddb799b38076173dbf5fe6
-```
 
-Each sweep found zero of 87,761 pages resident per tree. Every pair agreed on 83,739 names and their job or diagnostic observations. Across providers the text differed for all 4,408 diagnostics and warning fields differed on 25 names. In all four runs the pilot observed unpack before it observed evaluator exit. Both the CPU and peak memory readings were present throughout. Each signed import copied the same five-path closure with 8,165,496 compressed NAR bytes.
-
-In the first pair, `nix-eval-jobs` launched the selected build at 26.599–26.722 seconds compared with 30.987–31.118 seconds for Iets. In reverse order the bounds were 37.941–38.102 and 38.658–38.836 seconds respectively, rounded outwards. The pilot observed earlier evaluator exit with Iets in both pairs. This example distinguishes time to the first selected build from total evaluation time even with measured source residency.
-
-The matching `hydraJobs.nixosTests.release-cache-earlier-4-warm.x86_64-linux` check at `93062f1f` passed the same day. All four invocations measured all 87,761 pages resident in each tree. The archive and digest were
-
-```
 /nix/store/f7aixkws06wyd5gk30q3d8bdqh7msiqv-vm-test-run-release-cache-earlier-4-warm/evidence.tar.gz
 e7fa7bd26cfc53b8d56074a0d7240447991f5e388ce8c25bc11f6fb85540b4c5
-```
 
-Replaying the eight cold and warm streams by segmented name gave identical systems, derivations and named output maps for 79,331 jobs and identical nonfatal status for 4,408 diagnostics. The 16 pairs across providers differed on all diagnostic texts and on warning fields for 24, 25 or 30 names. The 12 pairs within a provider agreed on all diagnostic texts and differed on warning fields for zero, one, seven or eight names. Agreement on report identity and status therefore coexists with visible message differences.
-
-In the two warm pairs, the selected build launched with `nix-eval-jobs` at 25.775–25.940 and 28.372–28.515 seconds, and with Iets at 33.547–33.702 and 35.487–35.645 seconds. Bounds round outwards. Across both treatments and both orders, the pilot observed earlier arrival of the first job with a concrete `out` path, earlier evaluator exit and lower evaluator CPU usage with Iets. The selected `hello` report and physical build came earlier with `nix-eval-jobs` in all four pairs. All eight builds delivered identical five-path closures and compressed NAR counts. Both meters were available for all eight runs. The guests ran at different times on a shared host, so differences between trials cannot be attributed to cache treatment alone.
-
-The six-worker cold check on the earlier revision also passed at `93062f1f`. Its four streams matched the eight four-worker streams on all 83,739 report identities and statuses. Each source tree measured zero resident pages. The pilot observed unpack before it observed evaluator exit in all four runs. Each receiver verified the same five paths. Unlike the four-worker trials, launch order differed between pairs. The selected build launched at 20.953–21.082 seconds with Iets and at 22.213–22.408 seconds with `nix-eval-jobs` in the first pair. In reverse order it launched at 19.348–19.463 seconds with `nix-eval-jobs` and at 20.326–20.447 seconds with Iets. Evaluator peaks in run order were 7,808,606,208, 8,134,877,184, 8,275,644,416 and 8,092,524,544 bytes.
-
-```
 /nix/store/77jmkmalfl74iargxplgi8bck3y0mhls-vm-test-run-release-cache-earlier-6-cold/evidence.tar.gz
 dd1408d61ba6d5d513f7de28c3a20832ebfb4178bd5935cc09cd1a03682d075d
-```
 
-The corresponding six-worker warm check passed at `93062f1f`. Both trees showed all 87,761 pages resident before each evaluator started. In the first pair the selected build launched at 30.089–30.260 seconds with Iets and at 21.119–21.249 seconds with `nix-eval-jobs`. In reverse order it launched at 19.585–19.700 seconds with `nix-eval-jobs` and at 19.360–19.500 seconds with Iets. These intervals round outwards.
-
-```
 /nix/store/xp301vhggs65qw00yp95r8gczv06xw38-vm-test-run-release-cache-earlier-6-warm/evidence.tar.gz
 971cccbaf2f8c2b6fbcc9db07f865081e06d7a001e9f2fa7d675e0eb1d87df91
-```
 
-Across all 16 earlier-revision streams, replay matched 79,331 jobs on segmented name, system, derivation and output map, and 4,408 diagnostics on name, system and severity. The 64 cross-provider pairs differed on every diagnostic text and on warning fields for 24–30 names. The 56 same-provider pairs agreed on every diagnostic text and differed on warning fields for zero to nine names.
-
-In all eight ordered pairs the pilot observed earlier arrival of the first x86-64 Linux job with a concrete `out`, earlier evaluator exit and lower evaluator CPU usage with Iets. The selected build launched earlier twice with Iets and six times with `nix-eval-jobs`. In all 16 runs the pilot observed unpack before it observed evaluator exit. All signed transfers reproduced the same five-path closure. All CPU and peak memory readings were available. Evaluator peaks ranged from 4,890 to 7,718 MiB for Iets and 4,949 to 7,893 MiB for `nix-eval-jobs`, rounding outwards. Wire traffic remains unmeasured.
-
-The later four-worker cold check at `93062f1f` matched all 83,739 report identities and statuses across its four streams. Both trees measured zero resident pages before each evaluation. The pilot observed all unpack markers before it observed the corresponding evaluator exits. In the first pair, the selected build launched at 34.109–34.251 seconds with Iets and 27.491–27.613 seconds with `nix-eval-jobs`. In reverse order the bounds were 29.895–30.074 seconds with `nix-eval-jobs` and 31.859–32.009 seconds with Iets. Bounds round outwards.
-
-```
 /nix/store/c4ch2m729qcz5qnmxlcnc5rrgf9f70gf-vm-test-run-release-cache-later-4-cold/evidence.tar.gz
 d5b67fda7e36bcfac7772b47f4d2e2346169bd062e10343b4b2ff8ac40adbf32
-```
 
-Across revisions, the first Iets stream from each four-worker cold guest had the same 83,739 names, systems and diagnostic statuses. Only `ivm.x86_64-linux`, `manual`, `metrics`, `release-checks`, `tarball` and `tested` changed derivations and `out` paths. The `raw` path for `metrics` changed too. All 4,408 diagnostic texts changed in this pair.
-
-In the later four-worker warm check at `93062f1f`, both trees showed all 87,761 pages resident before each evaluator started. Selected build launch bounds, in run order and rounded outwards in seconds, were 29.436–29.558, 24.541–24.647, 27.034–27.177 and 35.382–35.564. The pilot observed unpack before it observed evaluator exit in all four runs.
-
-```
 /nix/store/2mcyyk36h5z8j49hbql7nhws95j85wnk-vm-test-run-release-cache-later-4-warm/evidence.tar.gz
 1b767b0dfedc149abdf109f52b56c864810599f2e59543063c5030968844a11d
-```
 
-All eight later four-worker streams agreed on the same 79,331 jobs and 4,408 nonfatal diagnostic statuses. The 16 cross-provider pairs differed on all diagnostic texts and on warning fields for 25 or 27 names. The 12 same-provider pairs agreed on the texts and differed on warning fields for zero, two or four names. In both orders under both treatments, the selected build launched earlier with `nix-eval-jobs` and the pilot observed earlier evaluator exit with Iets.
+/nix/store/3yr4yvij300dc3i3phxfk7w1j8n9cf89-vm-test-run-release-cache-later-6-cold/evidence.tar.gz
+9fffa672ba8a2bbf9137ffe2f802728083311dfd0142a6ff541eddfcf87d4483
+
+/nix/store/g6w5cbj1i7cxvb74dagzdidpfnzgbwx6-vm-test-run-release-cache-later-6-warm/evidence.tar.gz
+1f74a021f69a6a4b5c8361cd7339eaad78e14c1f861d6e5e8fa3bf3af72e564d
+```
 
 ### Physical build start with two capacity settings
 
