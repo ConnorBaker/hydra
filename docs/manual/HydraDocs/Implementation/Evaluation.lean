@@ -12,6 +12,7 @@ import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry
 import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
@@ -1369,6 +1370,16 @@ The common consumer independently checks the current dispatch before Start. A re
 After restarting PostgreSQL, `PostgresEvaluationTurnover.lean` reads the successor from the held cursor. Missing provenance, a different claimant, a different authority, a crossed token and a discrepant assignment refuse the visit. A protected SQLite fixture callback admits once and returns existing on replay. A joined successor failure leaves the request pending under the original abstention rule. After explicit release, receipt recovery still works and the retained held row cannot reenter the consumer.
 
 The visitor handles one explicit successor. The first-grant visitor still checks assignment zero. Automatic discovery, deployed retry commands and further successors require additional enrollment and policy evidence.
+:::
+
+:::theorem "postgres-evaluation-successor-retirement" (parent := "evaluation-admission-implementation") (uses := "postgres-evaluation-turnover-successor, evaluation-prelaunch-race, managed-evaluator-retirement, execution-settlement-history") (lean := "Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.request, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.confirm, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.confirmed, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.occupied_requires_join, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.cancel, Hydra.Controller.NamedEvaluationConsumer.Postgres.Retry.Successor.Retirement.retired")
+An operator can cancel one exact successor. Recover the paired turnover, select the original protected journal and prove retirement for the granted attempt and source. A successful prelaunch fence and its exact zero-report readback exclude a new producer in any preserved history. If Begin won, require an attributed command terminal with a joined occurrence and verify whole-attempt quiescence before trying cancellation.
+
+Release requires a committed or replayed cancellation for the same claimant and assignment. A losing cancellation leaves the lawful competing outcome and its hold for ordinary settlement. A lost cancellation reply can leave a terminal request charged until the exact caller retries. Distinguish the trusted physical observation and reply pairing from the database’s retained decision.
+
+`PostgresEvaluationTurnover.lean` pauses the visitor after the last positive dispatch read. A protected SQLite fence wins before release and the delayed Begin returns existing. Losing the fence reply holds capacity until exact replay. When Begin wins, an open journal, a joined marker without independent confirmation and confirmation for another unit each retain the charge. The fixture also hides the cancellation reply and races a lawful successful outcome in PostgreSQL.
+
+This is an explicit cancellation adapter. Its release proof covers calls through that adapter under authenticated roles and preserved histories. Low-level ledger access and the common terminal settlement path have their own authorization requirements. The installed evaluator routes still need the same physical-boundary and writer protection before rollout.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
