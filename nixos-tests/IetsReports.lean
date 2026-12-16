@@ -317,35 +317,43 @@ private def checkDerivationJson (discoveryPath derivationsPath system dependency
   checkSelectedBuildReport document job
 
 private def checkGeneratedPublication (nix : String) (origin receiving : Client)
-    (transcript : Hydra.Store.Realization.ChainObservation) (root generated artifact reference : String)
+    (transcript partialReport : Hydra.Store.Realization.ChainObservation)
+    (root generated artifact dev reference : String)
     (runNix : Array String → IO String) : IO Unit := do
   let storeDir : System.FilePath := "/nix/store"
   let metadata ← runNix #["path-info", "--recursive", "--json", "--json-format", "2", "--",
-    generated, artifact]
+    generated, artifact, dev]
   let table ← IO.ofExcept <|
     (Hydra.Store.PublicationEvidence.readMetadata storeDir metadata).mapError IO.userError
   let some generatedArtifact := Hydra.Store.PublicationEvidence.resolve table generated
     | throw (IO.userError "expected exact metadata for the generated derivation")
   let some outputArtifact := Hydra.Store.PublicationEvidence.resolve table artifact
     | throw (IO.userError "expected exact metadata for the selected output")
+  let some devArtifact := Hydra.Store.PublicationEvidence.resolve table dev
+    | throw (IO.userError "expected exact metadata for dev")
   let some referenceArtifact := Hydra.Store.PublicationEvidence.resolve table reference
     | throw (IO.userError "expected exact metadata for the output's reference")
   let originScope : Hydra.Store.PublicationEvidence.Scope := ⟨"build store", "generated fixture", storeDir⟩
   let receivingScope : Hydra.Store.PublicationEvidence.Scope := ⟨"artifact store", "copied fixture", storeDir⟩
   let source ← Hydra.Store.PublicationEvidence.capture nix origin originScope
-    #[generatedArtifact, outputArtifact] (some table)
-  let request : Hydra.Store.Capabilities.Request String String := ⟨root, ["out"], {"out"}⟩
+    #[generatedArtifact, outputArtifact, devArtifact] (some table)
+  let request : Hydra.Store.Capabilities.Request String String := ⟨root, ["out"], {"out", "dev"}⟩
+  unless (Hydra.Store.PublicationRefinement.select request partialReport source).isNone do
+    throw (IO.userError "origin metadata supplied a name omitted from the terminal report")
   let some selected := Hydra.Store.PublicationRefinement.select request transcript source
     | throw (IO.userError "expected an exact joint selection from the generated build")
-  unless selected.result.terminal == generated && selected.result.roots == {outputArtifact} do
+  unless selected.result.terminal == generated && selected.result.roots == {outputArtifact, devArtifact} &&
+      selected.result.output ⟨"out", by simp [request]⟩ == outputArtifact &&
+      selected.result.output ⟨"dev", by simp [request]⟩ == devArtifact do
     throw (IO.userError "expected the terminal generated build and exact output NAR identity")
   let missingOutput := { request with names := insert "debug" request.names }
   unless (Hydra.Store.PublicationRefinement.select missingOutput transcript source).isNone do
     throw (IO.userError "a different or missing terminal output supplied the joint selection")
-  let afterCopy ← Hydra.Store.PublicationEvidence.capture nix receiving receivingScope #[outputArtifact]
-  let incomplete ← Hydra.Store.PublicationEvidence.capture nix receiving receivingScope #[referenceArtifact]
+  let afterCopy ← Hydra.Store.PublicationEvidence.capture nix receiving receivingScope #[outputArtifact, devArtifact]
+  let incomplete ← Hydra.Store.PublicationEvidence.capture nix receiving receivingScope #[outputArtifact]
+  let dependency ← Hydra.Store.PublicationEvidence.capture nix receiving receivingScope #[referenceArtifact]
   let confirm := Hydra.Store.PublicationRefinement.checkDestination selected receivingScope receiving.store
-  unless confirm afterCopy && !confirm incomplete do
+  unless confirm afterCopy && !confirm incomplete && !confirm dependency do
     throw (IO.userError "only the complete receiving capture should establish publication")
   if Hydra.Store.PublicationRefinement.checkDestination selected
     { receivingScope with observation := "other revision" } receiving.store afterCopy then
@@ -354,7 +362,7 @@ private def checkGeneratedPublication (nix : String) (origin receiving : Client)
     | throw (IO.userError "the receiving closure omitted a reference")
   let mixed := afterCopy.table.insert reference
     { referenceMetadata with narHash := "different dependency bytes" }
-  unless Hydra.Store.PublicationEvidence.checkClosure mixed #[outputArtifact] &&
+  unless Hydra.Store.PublicationEvidence.checkClosure mixed #[outputArtifact, devArtifact] &&
       !Hydra.Store.PublicationRefinement.agreesOnRows source.table mixed do
     throw (IO.userError "one matching root must not conceal a substituted dependency")
 
@@ -373,10 +381,8 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
     unless report.exitCode == 0 do
       throw (IO.userError s!"Nix command {args} failed: {report.stderr}")
     pure report.stdout
-  let build := fun installable =>
-    runNix #["build", "--no-link", "--json", "--option", "substitute", "false", installable]
   let producer := job.drvPath
-  let result ← Hydra.Store.Realization.realizeGenerated nix client client storeDir job "out" "out"
+  let result ← Hydra.Store.Realization.realizeGenerated nix client client storeDir job "out" "out" ["dev"]
   let producerBundle := result.producer
   let generatedReport := result.report
   let generatedDocument := generatedReport.document
@@ -396,10 +402,12 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
   unless leaf.startsWith "/nix/store/" && leaf.endsWith "-hydra-generated-leaf" do
     throw (IO.userError "expected the transitive reference from the fixture file")
 
-  let directBuild ← build s!"{generatedPath}^out"
-  let directBundle ← IO.ofExcept <|
-    (Hydra.Store.Realization.observeBuild client storeDir generatedDocument generatedPath directBuild)
-      |>.mapError IO.userError
+  unless generated.outputs.size == 2 && generated.outputs.all (fun e => e.2 matches .floating _ _) do
+    throw (IO.userError "expected two floating terminal declarations")
+  for extra in [["out"], ["dev", "dev"], ["dev,out"], [""], ["debug"]] do
+    if (Hydra.Store.Realization.checkAdditionalOutputs storeDir generatedPath "out" extra
+        generatedDocument).isOk then
+      throw (IO.userError s!"accepted invalid additional output names {extra}")
   let chainBuild := generatedReport.report
   let chainBundle := observed.terminal
   let paths := observed.observed
@@ -412,23 +420,28 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
     let changed := { generatedReport with report := (Lean.Json.arr rows).compress }
     if (Hydra.Store.Realization.observeGeneratedChain producerBundle [changed]).isOk then
       throw (IO.userError "accepted a crossed producer name or repeated terminal report")
-  discard <| IO.ofExcept <| (paths.accept directBundle).mapError IO.userError
-  unless paths.interpretation.resolveOutput paths.asDerivation producer ["out"] "out" == some artifact do
-    throw (IO.userError "the Nix chain build differs from following the observed named outputs")
+  let some dev := chainBundle.output? "dev"
+    | throw (IO.userError "the nested report omitted dev")
+  unless dev != artifact && chainBundle.outputs.size == 2 do
+    throw (IO.userError "expected two distinct paths from one terminal report")
+  for (name, path) in [("out", artifact), ("dev", dev)] do
+    unless paths.interpretation.resolveOutput paths.asDerivation producer ["out"] name == some path do
+      throw (IO.userError s!"joint lookup disagrees on {name}")
   let wrongTarget := chainBuild.replace generatedPath producer
   unless wrongTarget != chainBuild do
     throw (IO.userError "expected the generated derivation in the nested build report")
   if (Hydra.Store.Realization.observeGeneratedChain producerBundle
       [{ generatedReport with report := wrongTarget }]).isOk then
     throw (IO.userError "accepted a different generated derivation than the producer's named output")
-  let conflictingBuild := directBuild.replace artifact leaf
-  unless conflictingBuild != directBuild do
-    throw (IO.userError "expected the direct report to contain the built output path")
-  let conflictingBundle ← IO.ofExcept <|
-    (Hydra.Store.Realization.observeBuild client storeDir generatedDocument generatedPath conflictingBuild)
-      |>.mapError IO.userError
-  if (paths.accept conflictingBundle).isOk then
-    throw (IO.userError "accepted two paths for one generated derivation output")
+  let replay := fun outputs => do
+    let report := (Lean.Json.arr #[row.setObjVal! "outputs" (Lean.Json.mkObj outputs)]).compress
+    IO.ofExcept <| (Hydra.Store.Realization.observeGeneratedChain producerBundle
+      [{ generatedReport with report }]).mapError IO.userError
+  let partialReport ← replay [("out", .str artifact)]
+  discard <| IO.ofExcept <| (paths.accept partialReport.terminal).mapError IO.userError
+  let swapped ← replay [("out", .str dev), ("dev", .str artifact)]
+  if (paths.accept swapped.terminal).isOk then
+    throw (IO.userError "accepted crossed paths for two floating terminal outputs")
 
   let destinationRoot := directory / "destination"
   let destination : Client := { client with store := s!"local?root={destinationRoot}" }
@@ -450,7 +463,17 @@ private def realizeGenerated (client : Client) (nix : String) (directory : Syste
     unless (← IO.FS.readFile path) == contents &&
         (← IO.FS.readFile (destinationRoot / "nix" / "store" / name)) == contents do
       throw (IO.userError s!"unexpected source or destination contents for {path}")
-  checkGeneratedPublication nix client destination observed producer generatedPath artifact reference runNix
+  chainBundle.copyTo nix destination "dev"
+  for store in [client, destination] do
+    unless (← chainBundle.requisitesAt store "dev") == #[dev] do
+      throw (IO.userError "expected dev to have no references")
+  let some devName := (System.FilePath.mk dev).fileName
+    | throw (IO.userError "expected a dev store basename")
+  for path in [System.FilePath.mk dev, destinationRoot / "nix" / "store" / devName] do
+    unless (← IO.FS.readFile path) == "dev from generation\n" do
+      throw (IO.userError s!"unexpected contents for {path}")
+  checkGeneratedPublication nix client destination observed partialReport producer generatedPath
+    artifact dev reference runNix
   return chainBundle
 
 private def checkGeneratedAdmission (directory : System.FilePath) (executable nixStore nix knownPath : String)

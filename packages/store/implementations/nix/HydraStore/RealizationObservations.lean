@@ -107,33 +107,49 @@ public structure GeneratedResult where
   report : GeneratedReport
   /-- Joint observations through the generated derivation. -/
   chain : ChainObservation
-  /-- The requested terminal output's observed path. -/
+  /-- The first requested terminal output's observed path. -/
   path : String
 
 open Hydra.Evaluator
 
+/-- Validate each additional literal name against the same child document
+before constructing a comma-separated Nix output selection. -/
+public def checkAdditionalOutputs (dir : System.FilePath) (child first : String)
+    (additional : List String) (document : Document) : Except String Unit := do
+  unless (first :: additional).Nodup do
+    throw "duplicate generated output selection"
+  for name in additional do
+    let selected ← DerivationEvidence.request dir ⟨child, #[(name, none)]⟩ name
+    discard <| DerivationEvidence.observe selected document
+
 /-- Realize a producer, query its selected output as a derivation on the
-target and build exactly one named child output through that producer.
+target and build the named child outputs in one nested invocation.
+The first path is returned directly. The terminal bundle supplies every
+requested path, including those for any additional names.
 The client and store must support dynamic derivations. A cross-store
 producer is staged first. The generated derivation lives at the target. -/
 public def realizeGenerated (nix : System.FilePath) (origin target : Nix.Client)
-    (dir : System.FilePath) (job : Iets.Job) (name terminal : String) :
+    (dir : System.FilePath) (job : Iets.Job) (name terminal : String) (additional : List String := []) :
     IO GeneratedResult := do
   let producer ← Hydra.Agent.realizeFrom nix origin target dir job name
   let some child := producer.output? name
     | throw (IO.userError "missing selected producer output")
   let selected ← IO.ofExcept (DerivationEvidence.request dir ⟨child, #[(terminal, none)]⟩ terminal)
   let observed ← Hydra.Agent.observeDerivation nix target selected
+  IO.ofExcept (checkAdditionalOutputs dir child terminal additional observed.document)
+  let outputs := String.intercalate "," (terminal :: additional)
   let reply ← IO.Process.output {
     cmd := nix.toString
     args := #["--store", target.store, "--extra-experimental-features", "nix-command",
-      "build", "--no-link", "--json", "--", s!"{job.drvPath}^{name}^{terminal}"] }
+      "build", "--no-link", "--json", "--", s!"{job.drvPath}^{name}^{outputs}"] }
   unless reply.exitCode == 0 do
     throw (IO.userError s!"Nix generated build exited with code {reply.exitCode}\n{reply.stderr}")
   let report := GeneratedReport.mk name observed.document reply.stdout
   let chain ← IO.ofExcept (observeGeneratedChain producer [report])
   let some path := chain.terminal.output? terminal
     | throw (IO.userError s!"missing generated output {terminal}")
+  unless ∀ name ∈ additional, (chain.terminal.output? name).isSome do
+    throw (IO.userError "missing additional generated output")
   return ⟨producer, report, chain, path⟩
 
 end Hydra.Store.Realization
