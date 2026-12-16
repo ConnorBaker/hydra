@@ -422,7 +422,14 @@ e7fa7bd26cfc53b8d56074a0d7240447991f5e388ce8c25bc11f6fb85540b4c5
 
 Replaying the eight cold and warm streams by segmented name gave identical systems, derivations and named output maps for 79,331 jobs and identical nonfatal status for 4,408 diagnostics. The 16 pairs across providers differed on all diagnostic texts and on warning fields for 24, 25 or 30 names. The 12 pairs within a provider agreed on all diagnostic texts and differed on warning fields for zero, one, seven or eight names. Agreement on report identity and status therefore coexists with visible message differences.
 
-In the two warm pairs, `nix-eval-jobs` launched at 25.775–25.940 and 28.372–28.515 seconds. Iets launched at 33.547–33.702 and 35.487–35.645 seconds. Bounds round outwards. Across both treatments and both orders Iets reached the first comparable job sooner, finished sooner and used less evaluator CPU. The selected `hello` report and physical build came earlier with `nix-eval-jobs` in all four pairs. All eight builds delivered identical five-path closures and compressed NAR counts. Both meters were available for all eight runs. The guests ran at different times on a shared host, so differences between trials cannot be attributed to cache treatment alone.
+In the two warm pairs, `nix-eval-jobs` launched at 25.775–25.940 and 28.372–28.515 seconds. Iets launched at 33.547–33.702 and 35.487–35.645 seconds. Bounds round outwards. Across both treatments and both orders Iets reached the first job with a concrete `out` path sooner, finished sooner and used less evaluator CPU. The selected `hello` report and physical build came earlier with `nix-eval-jobs` in all four pairs. All eight builds delivered identical five-path closures and compressed NAR counts. Both meters were available for all eight runs. The guests ran at different times on a shared host, so differences between trials cannot be attributed to cache treatment alone.
+
+The six-worker cold check on the earlier revision also passed at `93062f1f`. Its four streams matched the eight four-worker streams on all 83,739 report identities and statuses. Each source tree measured zero resident pages. All four builds reached unpack before evaluator exit, and each receiver verified the same five paths. Unlike the four-worker trials, launch order differed between pairs. Iets launched at 20.953–21.082 seconds and `nix-eval-jobs` at 22.213–22.408 seconds in the first pair. In reverse order `nix-eval-jobs` launched at 19.348–19.463 seconds and Iets at 20.326–20.447 seconds. Evaluator peaks in run order were 7,808,606,208, 8,134,877,184, 8,275,644,416 and 8,092,524,544 bytes.
+
+```
+/nix/store/77jmkmalfl74iargxplgi8bck3y0mhls-vm-test-run-release-cache-earlier-6-cold/evidence.tar.gz
+dd1408d61ba6d5d513f7de28c3a20832ebfb4178bd5935cc09cd1a03682d075d
+```
 
 ### Physical build start with two capacity settings
 
