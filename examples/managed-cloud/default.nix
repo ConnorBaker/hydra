@@ -22,6 +22,9 @@ let
   '';
   dataService = name: host: service name host "hydra" "hydra";
   validName = name: builtins.match "[a-zA-Z0-9_-]+" name != null;
+  label = "[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?";
+  validHost =
+    host: builtins.stringLength host <= 253 && builtins.match "${label}([.]${label})+" host != null;
   validId = id: builtins.isInt id && id > 0;
   # Use the same external route and writer roster for every registry client,
   # including the worker's detached executor. Only the operator may promote.
@@ -44,10 +47,10 @@ let
       );
       writerService = name: "hydra_data_${name}";
     in
-    assert builtins.isString scope && scope != "";
+    assert builtins.match "[[:space:]]*" scope == null;
     assert validId systemId && validId dataSystemId && systemId != dataSystemId;
     assert names != [ ] && builtins.all validName names;
-    assert builtins.all (name: builtins.match "[a-z0-9-]+([.][a-z0-9-]+)+" name != null) hosts;
+    assert builtins.all validHost hosts;
     assert builtins.length (builtins.attrNames distinct) == builtins.length hosts;
     {
       target.postgresRoute = {
