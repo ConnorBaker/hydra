@@ -8,6 +8,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
@@ -1448,15 +1449,45 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     let next ← register "next"
     let .conflict ← service.register scope "first" true | throw (IO.userError "changed force replayed")
     unless first.run.attempt != next.run.attempt do throw (IO.userError "duplicate invocation")
+    let queries : ScheduledObservation.Reader :=
+      ⟨⟨(source · true), (ledger · true), c⟩, ⟨(target · true), (target · true), dest⟩,
+        id, endpoint.claimant, link.route, link.rule, render⟩
+    let inspect := ScheduledObservation.inspect
+    let historical := fun trigger expected saved => do
+      let some (seen, some result) ← inspect queries trigger
+        | throw (IO.userError "missing scheduled history")
+      check (decide (seen.call = expected) && seen.assignment == 0 && seen.authority == id.val &&
+        decide (result = saved) && result.1.ordinal == 0) "changed scheduled history"
+      -- Return the identical stored report bytes at a different ordinal.
+      let altered ← IO.mkRef false
+      let misplaced := fun sql => do
+        let reply ← ledger sql true
+        unless sql.contains ".report_rows" do return reply
+        let [(0, bytes)] := (← IO.ofExcept (parse reply)).rows
+          | throw (IO.userError "expected original ordinal")
+        let rows := toJson #[("1", Hydra.Sql.encodeBlob bytes)]
+        let #[a,b,d,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
+          | throw (IO.userError "unexpected checkpoint")
+        altered.set true
+        return (Json.arr #[a,b,d,rows]).compress
+      rejectPage (inspect {queries with evaluator.ledger := misplaced} trigger)
+      check (← altered.get) "changed ordinal did not reach the checkpoint"
+      rejectPage (inspect {queries with route.history := fleet.scope} trigger)
+      rejectPage (inspect {queries with destination.ledger := (ledger · true)} trigger)
+      rejectPage (inspect {queries with claimant := 99} trigger)
+      let disconnected := {queries with destination.source := fun _ => throw (IO.userError "offline")}
+      check (← ScheduledObservation.evaluation disconnected trigger).isSome "grant depended on destination"
+      rejectPage (inspect disconnected trigger)
     let observe := fun trigger => Scheduled.observe link trigger endpoint
     if seed then
-      check (← observe first).isNone "invented evaluator grant"
+      check ((← observe first).isNone && (← inspect queries first).isNone) "invented evaluator grant"
       let altered := (← IO.ofExcept (Json.parse (String.fromUTF8! first.run.binding))).setObjVal!
         "evaluationPlacement" (toJson {placement with operation := 9})
       for wrong in [{first with token := next.token}, {first with scope := "other"},
           {first with run.request := "true".toUTF8}, {first with run.attempt := next.run.attempt},
           {first with run.binding := altered.compress.toUTF8}] do
         rejectPage (Scheduled.enroll link wrong endpoint)
+        rejectPage (inspect queries wrong)
       let attempted ← IO.mkRef false
       let switched : Postgres.Transaction := fun sql ro => do
         if sql.contains "register_run(" then
@@ -1507,6 +1538,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         rejectPage (deliver {link with route.scope := fleet.wireHistory} render g endpoint)
         rejectPage (deliver link render {g with assignment := 1} endpoint)
         check (← lookup).isNone "crossed transfer registered a child"
+        let some (_, none) ← inspect queries first | throw (IO.userError "expected unregistered prefix")
         let lose : Postgres.Transaction := fun sql ro => do
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
@@ -1514,10 +1546,12 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         rejectPage (Scheduled.deliver {link with destination.source := lose} render first endpoint)
         check (decide ((← lookup) = some original)) "missing committed warm child"
         rejectPage (recoverChild link g child)
+        rejectPage (inspect queries first)
         discard <| poll otherWork false
         let saved ← Scheduled.deliver link render next endpoint
         check (saved.2.key != child && saved.1.origin.attempt == next.run.attempt &&
           decide ((← recoverChild link fresh saved.2.key) = saved)) "lost pre-seal managed enrollment"
+        historical next fresh.call saved
         rejectPage (recoverChild link g saved.2.key)
         discard <| poll otherWork false
       finally IO.FS.writeFile (directory / "release.nix") "ready"
@@ -1526,6 +1560,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     else
       let .conflict ← PostgresRealizationRegistration.ensureUsing target other
         | throw (IO.userError "crossed history replaced original child")
+      rejectPage (inspect queries first)
       let saved ← Scheduled.deliver link render first endpoint
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
       visit true
@@ -1533,6 +1568,8 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       let some replayed ← observe first | throw (IO.userError "released producer lost its grant")
       let again ← recoverChild link replayed child
       check (decide (again = saved)) "changed managed enrollment after producer release"
+      historical first g.call saved
+      rejectPage (inspect queries {first with run.request := "changed".toUTF8})
       rejectPage (recoverChild crossed g child)
       rejectPage (recoverChild link g {child with generation := 1})
       rejectPage (recoverChild link {g with assignment := 1} child)

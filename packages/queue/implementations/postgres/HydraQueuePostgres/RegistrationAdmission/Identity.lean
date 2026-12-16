@@ -194,6 +194,16 @@ public def recover (source writer : Tx) (c : Config) (call : Call) : IO (Option 
   let s := scope source writer c
   Enrollment.recover (ledger writer s) s call
 
+/-- Observe an immutable expectation without taking the admission lock.
+Check both source and ledger and pin the exact cursor and mode in the read.
+Never install, migrate or consume an enrollment during this observation. -/
+public def observeEnrollment (source writer : Tx) (c : Config) (mode : Mode) (call : Call) :
+    IO (Option Expected) := do
+  let s := scope source writer c mode
+  s.binding.verify
+  let reply ← ledger writer s (Enrollment.statement s call) true
+  IO.ofExcept (Enrollment.parse s call reply)
+
 /-- The ordinary retained port obtains both bounded pages and resumed
 point reads from the same source adapter. -/
 public def port (source writer : Tx) (c : Config) (limit : Nat) : RegistrationAdmission.Port :=
