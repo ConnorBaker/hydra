@@ -2,13 +2,180 @@ import HydraAdmission.EvaluationEnrollment
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluation.IetsInventoryProfile
+import HydraEvaluation.ManagedIets.JoinReceipt
+import HydraEvaluation.Profiles.LaunchBinding
 import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationConsumer.Retry.Successor.Retirement
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
+
+/-! Explicit operator commands on one dedicated evaluator retry history.
+Use the retained command and the protected producer's local archive. -/
+
+namespace EvaluationRetry
+
+open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Evaluator RemoteEvaluationWork
+open NamedEvaluationConsumer NamedEvaluationConsumer.Postgres
+open NamedEvaluationMaterialization.Postgres
+
+inductive Action where
+  | retry
+  | visit
+  | cancel
+
+private def Action.field : Action → String
+  | .retry => "retry"
+  | .visit => "visit"
+  | .cancel => "cancel"
+
+private structure Config where
+  evaluator : ScheduledConfig.History
+  scope : String
+  authority : String
+  claimant : UInt64
+  host : String
+  port : Nat
+  deadlineMs : Option Nat := none
+  joinDirectory : System.FilePath
+  deriving FromJson
+
+private structure Instruction where
+  action : String
+  ledgerHistory : String
+  request : UInt64
+  generation : UInt64
+  operation : UInt64
+  claimant : UInt64
+  descriptor : String
+  assignment : Nat
+  nextAttempt : UInt64
+  nextOperation : UInt64
+  nextToken : Array Nat
+  unit : String
+  reportCount : Nat
+  exitCode : Nat
+  stderr : String
+  deriving FromJson
+
+private def readObject (file : System.FilePath) (fields : List String) : IO Json := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let object ← IO.ofExcept json.getObj?
+  unless object.toList.all (fun (key, _) => fields.contains key) do
+    throw (IO.userError "unrecognized evaluator retry field")
+  return json
+
+private def readConfig (file : System.FilePath) : IO Config :=
+  readObject file ["evaluator", "scope", "authority", "claimant", "host", "port", "deadlineMs", "joinDirectory"] >>=
+    fun json => IO.ofExcept (fromJson? json)
+
+private def readInstruction (file : System.FilePath) : IO Instruction :=
+  readObject file ["action", "ledgerHistory", "request", "generation", "operation", "claimant",
+    "descriptor", "assignment", "nextAttempt", "nextOperation", "nextToken", "unit", "reportCount", "exitCode", "stderr"] >>=
+    fun json => IO.ofExcept (fromJson? json)
+
+private def Config.route (config : Config) : IO Hydra.Evaluator.Grpc.Endpoint := do
+  let deadline := config.deadlineMs.getD 10000
+  unless (Hydra.Transport.Grpc.ipv4Address? config.host).isSome && 0 < config.port &&
+      config.port < UInt16.size && 0 < deadline && !config.scope.trimAscii.isEmpty &&
+      config.joinDirectory.isAbsolute do
+    throw (IO.userError "invalid dedicated evaluator route, scope or join directory")
+  return ⟨config.host, config.port.toUInt16, deadline⟩
+
+private def Instruction.intent (command : Instruction) (config : Config) (action : Action) :
+    Except String JoinedRetry.Intent := do
+  unless command.action == action.field && command.ledgerHistory == config.evaluator.ledgerHistory &&
+      command.claimant == config.claimant && 0 < command.request && command.request ≤ DurableQueue.lastEvaluation &&
+      command.generation == 0 && command.assignment == 0 && command.nextAttempt > 0 &&
+      command.nextToken.size == 32 && command.nextToken.all (· < 256) &&
+      (IetsJournal.commandNonce? command.unit).isSome && 0 < command.exitCode && command.exitCode < UInt32.size do
+    throw "invalid evaluator retry instruction or deployment pin"
+  let original : GrantCall := ⟨⟨command.request, 0⟩, command.operation, ⟨command.claimant, none, command.descriptor⟩⟩
+  let prior ← NamedCapacity.interpret original.request.descriptor
+  unless prior.authority == config.authority && prior.attempt == ⟨command.request, 0⟩ && prior.requiresAuthority do
+    throw "retry instruction does not match the selected protected evaluator"
+  return ⟨original, command.assignment, command.nextAttempt, command.nextOperation,
+    ⟨command.nextToken.map UInt8.ofNat⟩⟩
+
+private def Instruction.matches (command : Instruction) (evidence : Seal) : Bool :=
+  match evidence.terminal.outcome, evidence.joined with
+  | .commandFailed code diagnostic, some joined =>
+    code.toNat == command.exitCode && diagnostic == command.stderr &&
+      evidence.terminal.reportCount == command.reportCount && joined.unit == command.unit
+  | _, _ => false
+
+private def provider (work : Descriptor) : Except String ManagedIets.Provider := do
+  let profileJson ← Json.parse work.profileBinding
+  let executable ← profileJson.getObjValAs? String "executable"
+  let key ← profileJson.getObjValAs? String "profile"
+  let profile : Profiles.Profile ← fromJson? (profileJson.setObjVal! "key" (toJson key))
+  unless key == work.profile && profile.binding executable == work.profileBinding.toUTF8 do
+    throw "managed evaluator archive requires the exact original profile"
+  profile.managedProvider executable
+
+private def quiescence (directory : System.FilePath) (id : JournalAuthority.Id) (evidence : Seal) : IO Bool := do
+  unless evidence.descriptor.authority == id.val do return false
+  let some joined := evidence.joined | return false
+  let code? : Option UInt32 := match evidence.terminal.outcome with
+    | .completed => some 0
+    | .commandFailed code _ => some code
+    | .prelaunchRejected _ => none
+  let some code := code? | return false
+  let producer ← IO.ofExcept (provider evidence.descriptor)
+  let claim : ManagedIets.JoinReceipt.Claim := ⟨id, evidence.descriptor.attempt, evidence.descriptor.source,
+    producer, joined.unit, evidence.terminal.reportCount, code⟩
+  claim.confirmed directory
+
+private def retained (source writer : Hydra.Sql.Postgres.Transaction)
+    (config : DurableQueue.PostgresAdmission.Identity.Config) (command : Instruction) (intent : JoinedRetry.Intent) :
+    IO (Retry.Provenance intent) := do
+  let some saved ← Retry.recover source writer config intent
+    | throw (IO.userError "missing exact evaluator turnover receipt")
+  unless command.matches saved.failure.failure.val do
+    throw (IO.userError "retry instruction does not match the retained joined failure")
+  return saved
+
+def run (psql : System.FilePath) (file request : System.FilePath) (action : Action) : IO Unit := do
+  let config ← readConfig file
+  let instruction ← readInstruction request
+  let intent ← IO.ofExcept (instruction.intent config action)
+  let id ← IO.ofExcept (JournalAuthority.parse config.authority)
+  let route := Protected.grpc id config.claimant (← config.route)
+  let routes := #[Endpoint.bound route]
+  let read := (config.evaluator.registry.connection psql).transaction
+  let writer := Retry.dedicated (config.evaluator.ledger.connection psql).transaction
+  unless (← writer "SELECT 'dedicated'" true) == "dedicated" do
+    throw (IO.userError "unconfirmed dedicated evaluator retry history")
+  let ledger ← config.evaluator.open psql #[config.scope] .ordinary
+  let decode := IetsInventoryProfile.executionDecoder
+  let joined := quiescence config.joinDirectory id
+  match action with
+  | .retry =>
+    match ← Retry.run read writer ledger.config route decode joined intent (fun _ => instruction.matches) with
+    | .refused => throw (IO.userError "evaluator retry refused")
+    | .recorded assignment =>
+      discard <| retained read writer ledger.config instruction intent
+      IO.println s!"recorded {assignment}"
+    | .transferred assignment => IO.println s!"transferred {assignment}"
+  | .visit =>
+    let saved ← retained read writer ledger.config instruction intent
+    let ok ← Retry.Successor.visit read writer ledger.config routes decode joined intent
+      ⟨saved.successor, intent.assignment.succ⟩
+    unless ok do throw (IO.userError "evaluator successor visit refused")
+    IO.println "visited"
+  | .cancel =>
+    let saved ← retained read writer ledger.config instruction intent
+    let permit := fun call assignment => pure (call == saved.successor && assignment == intent.assignment.succ)
+    match ← Retry.Successor.Retirement.cancel read writer ledger.config routes decode joined permit intent
+      ⟨saved.successor, intent.assignment.succ⟩ with
+    | .refused => throw (IO.userError "evaluator successor cancellation refused")
+    | .denied decision => throw (IO.userError s!"evaluator successor cancellation denied: {repr decision}")
+    | .retired _ _ released => IO.println (if released then "cancelled and released" else "cancelled")
+
+end EvaluationRetry
 
 open Lean Hydra Hydra.Controller Hydra.Controller.RemoteEvaluationWork
 open Hydra.Controller.NamedEvaluationMaterialization.Postgres
@@ -43,14 +210,19 @@ private inductive Visit where
   | scan
   | exact (token : String)
 
-def main (args : List String) : IO Unit := do
+private def reconcile (args : List String) : IO Unit := do
+  let usage := String.intercalate "\n" [
+    "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG",
+    "       hydra-evaluation-reconciler-postgres (--retry-evaluation | --visit-retry-successor | --cancel-retry-successor) CONFIG REQUEST"]
   let (psql, path, command) ← match args with
     | [psql, "--install-roster", path] => pure (psql, path, none)
     | [psql, "--visit-roster", path] => pure (psql, path, some Visit.scan)
     | [psql, path, token] =>
+      if ["--retry-evaluation", "--visit-retry-successor", "--cancel-retry-successor"].contains path then
+        throw (IO.userError usage)
       if token.isEmpty then throw (IO.userError "missing scheduled trigger")
       pure (psql, path, some (Visit.exact token))
-    | _ => throw (IO.userError "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG")
+    | _ => throw (IO.userError usage)
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let cfg : Config ← IO.ofExcept (fromJson? json)
   let visit? ← command.mapM fun action => do return (action, ← endpoint json)
@@ -85,3 +257,10 @@ def main (args : List String) : IO Unit := do
     | .ok value => report value
     | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
   | .exact token => report (← visit token.toUTF8)
+
+
+def main : List String → IO Unit
+  | [psql, "--retry-evaluation", config, request] => EvaluationRetry.run psql config request .retry
+  | [psql, "--visit-retry-successor", config, request] => EvaluationRetry.run psql config request .visit
+  | [psql, "--cancel-retry-successor", config, request] => EvaluationRetry.run psql config request .cancel
+  | args => reconcile args

@@ -1,3 +1,5 @@
+import Std.Async.TCP
+import HydraEvaluationLinux.ManagedIets
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraEvaluation.IetsInventoryProfile
@@ -79,7 +81,7 @@ private def outcome := IetsJournal.TerminalOutcome.commandFailed 7 "fixture fail
 
 private def openOriginal (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
     (id : JournalAuthority.Id) (name : String) (producer : UInt8) (seed : Bool)
-    (registered : Option ByteArray := none) : IO (GrantCall × Descriptor) := do
+    (registered : Option ByteArray := none) (seedJournal := true) : IO (GrantCall × Descriptor) := do
   let registry ← PostgresJobsetRunRegistry.recoverWith source
   let label := name.toUTF8
   if seed then
@@ -100,6 +102,7 @@ private def openOriginal (source writer : Tx) (c : Config) (sqlite dir : System.
       let .stopped ← runOnce source writer c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
         | throw (IO.userError "interrupted original evaluation admission")
     let some (.recorded (.granted 0)) ← receipt | throw (IO.userError "missing original grant")
+  if seed && seedJournal then
     let journal := (← SQLiteJournal.openProtected sqlite (dir / "journal.sqlite") id).store
     let .created ← journal.begin work.attempt work.source | throw (IO.userError "could not seed original journal")
     let some bytes := IetsJournal.encodeJoined work.attempt work.source
@@ -597,7 +600,211 @@ private def comparePostImages (psql atomic spare : String) : IO Unit := do
   let b ← postImage (Postgres.transactionOn {cmd := psql, args := #["-d", spare]}) false
   check (a == b && (a.splitOn "\n").length == 5) "atomic and ordinary paths did not have identical grant rows"
 
+private def script (dir : System.FilePath) (bash chmod name body : String) : IO System.FilePath := do
+  let path := dir / name
+  IO.FS.writeFile path s!"#!{bash}\n{body}"
+  discard <| IO.Process.run {cmd := chmod, args := #["0755", path.toString]}
+  return path
+
+private def cliManager := r#"
+set -eu
+while [[ $1 != -- ]]; do shift; done
+shift
+if [[ $2 == --capture-managed-iets ]]; then
+  if [[ -n ${HYDRA_RETRY_TEST_CAPTURE:-} ]]; then
+    "$HYDRA_RETRY_TEST_CAPTURE" "$3" >/dev/null 2>&1 &
+  else
+    "$@" >/dev/null 2>&1 &
+  fi
+else
+  "$@"
+fi
+"#
+
+private def availableAddress : IO UInt16 := do
+  let listener ← Std.Async.TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    return (← listener.getSockName).port
+  finally listener.close
+
+private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql registry reconciler evaluator bash chmod : String) :
+    IO Unit := do
+  IO.FS.createDirAll dir
+  let c ← readPins source writer dir true
+  let database := dir / "journal.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite database
+  let journal ← SQLiteJournal.openProtected sqlite database id
+  let runner ← script dir bash chmod "manager" cliManager
+  let launches := dir / "launches"
+  let executable ← script dir bash chmod "evaluator-command"
+    s!"printf 'launch\n' >> '{launches}'\necho 'fixture command failed' >&2; exit 7"
+  let worker : ManagedIets.Configuration := ⟨dir, runner, evaluator⟩
+  worker.validate
+  let prepare := fun label producer => do
+    let letPolicy := [FailureRule.field .abstain, retryPermission, emptySelections]
+    let raw ← IO.ofExcept (Json.parse (String.fromUTF8! (registration id producer letPolicy)))
+    let data ← IO.ofExcept (raw.getObjVal? "producer")
+    let complete := data.setObjVal! "journalSource" (toJson ((profile.binding executable.toString).data.map UInt8.toNat))
+    let registered := (raw.setObjVal! "producer" complete).compress.toUTF8
+    let (old, work) ← openOriginal source writer c sqlite dir id label producer true (some registered) false
+    let .ok (.sealed 0 (.error _)) ← ManagedIets.capture worker journal.store work.attempt work.source
+      executable.toString #["input"] (identity := some id)
+      | throw (IO.userError "fixture helper did not record the initial failure")
+    let .page observed ← journal.store.reader.readPage work.attempt 0 1
+      | throw (IO.userError "could not read the actual producer terminal")
+    let some terminal := observed.terminal | throw (IO.userError "missing actual producer terminal")
+    let decoded ← IO.ofExcept (IetsJournal.decodeObservedTerminal work.attempt work.source terminal.outcome)
+    let .commandFailed code diagnostic := decoded.outcome | throw (IO.userError "missing failed command")
+    let some joined := decoded.joined | throw (IO.userError "missing manager join")
+    let archive : ManagedIets.JoinReceipt.Claim := ⟨id, work.attempt, work.source, .iets, joined.unit, 0, code⟩
+    check (← archive.confirmed dir) "missing actual managed archive"
+
+    let i := { intent old with nextOperation := UInt64.ofNat (producer.toNat + 30), nextToken := token (producer + 1) }
+    let (target, next) ← successor i work
+    let instruction := Json.mkObj [("ledgerHistory", toJson c.pin.identity), ("request", toJson old.key.request),
+      ("generation", toJson old.key.generation), ("operation", toJson old.operation), ("claimant", toJson old.request.claimant),
+      ("assignment", toJson i.assignment), ("descriptor", toJson old.request.descriptor), ("nextAttempt", toJson i.nextAttempt),
+      ("nextOperation", toJson i.nextOperation), ("nextToken", toJson (i.nextToken.data.map UInt8.toNat)),
+      ("unit", toJson joined.unit), ("reportCount", toJson terminal.reportCount), ("exitCode", toJson code.toNat),
+      ("stderr", toJson diagnostic)]
+    return (old, next, target, archive, instruction)
+  let (old, next, _, archive, instruction) ← prepare "operator retry" 91
+  let receiptFile ← IO.ofExcept (archive.path dir)
+  let some host ← IO.getEnv "PGHOST" | throw (IO.userError "missing fixture PGHOST")
+  let port := (← IO.getEnv "PGPORT").getD "5432"
+  let some ledgerName ← IO.getEnv "PGDATABASE" | throw (IO.userError "missing fixture PGDATABASE")
+  let services := dir / "services"
+  IO.FS.writeFile services s!"[source]\nhost={host}\nport={port}\ndbname={registry}\n[writer]\nhost={host}\nport={port}\ndbname={ledgerName}\n"
+  let service := fun name => Json.mkObj [("service", toJson name), ("serviceFile", toJson services)]
+  let history := Json.mkObj [("registry", service ("source" : String)), ("ledger", service ("writer" : String)),
+    ("evaluationOrigin", toJson c.origin.evaluation), ("realizationOrigin", toJson c.origin.realization),
+    ("ledgerHistory", toJson c.pin.identity), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+  let config := dir / "retry.json"
+  let request := dir / "instruction.json"
+  let journalPort ← availableAddress
+  let endpoint := s!"127.0.0.1:{journalPort}"
+  let body := Json.mkObj [("evaluator", history), ("scope", toJson scopeName), ("authority", toJson id.val),
+    ("claimant", toJson old.request.claimant), ("host", .str "127.0.0.1"), ("port", toJson journalPort.toNat),
+    ("joinDirectory", toJson dir)]
+  IO.FS.writeFile config body.compress
+  let commandFor := fun instruction verb action operation => do
+    IO.FS.writeFile request ((operation instruction).setObjVal! "action" (.str action)).compress
+    IO.Process.output {cmd := reconciler, args := #[psql, verb, config.toString, request.toString]}
+  let command := commandFor instruction
+  let deny := fun (call : IO IO.Process.Output) message => do
+    let answer ← call
+    check (answer.exitCode != 0 && answer.stderr.contains message) s!"wanted {message}: {answer.stderr}"
+  let accept := fun (call : IO IO.Process.Output) expected => do
+    let answer ← call
+    check (answer.exitCode == 0 && answer.stdout.trimAscii.toString == expected) s!"expected {expected}: {answer.stderr}"
+  let launch := Json.mkObj [("sqlite", toJson sqlite), ("journal", toJson database),
+    ("prelaunchAuthority", toJson id.val), ("iets", toJson executable), ("profiles", toJson #[profile]),
+    ("managedIets", Json.mkObj [("directory", toJson dir), ("systemdRun", toJson runner)])]
+  let evaluatorFile := dir / "evaluator.json"
+  IO.FS.writeFile evaluatorFile launch.compress
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+  let child ← IO.Process.spawn {cmd := evaluator, args := #[evaluatorFile.toString, endpoint], stderr := .piped}
+  try
+    let deadline := (← IO.monoMsNow) + 10000
+    repeat
+      let socket ← Std.Async.TCP.Socket.Client.mk
+      let result ← try ((socket.connect (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, journalPort⟩)).block).toBaseIO
+        finally socket.close
+      if result.isOk then break
+      if (← child.tryWait).isSome then throw (IO.userError (← child.stderr.readToEnd))
+      check ((← IO.monoMsNow) < deadline) "evaluator listener did not start"
+      IO.sleep 25
+    let run := command "--retry-evaluation" "retry"
+    deny (command "--cancel-retry-successor" "visit" (fun json => json)) "invalid evaluator retry instruction"
+    deny (run (·.setObjVal! "ledgerHistory" (.str "wrong history"))) "deployment pin"
+    IO.FS.writeFile config (body.setObjVal! "scope" (.str "crossed scope")).compress
+    try deny (run (fun json => json)) "bound scheduler roster"
+    finally IO.FS.writeFile config body.compress
+    let crossed := history.setObjVal! "evaluationOrigin" (toJson c.origin.realization)
+    let crossed := crossed.setObjVal! "realizationOrigin" (toJson c.origin.evaluation)
+    IO.FS.writeFile config (body.setObjVal! "evaluator" crossed).compress
+    try deny (run (fun json => json)) "missing bound scheduler roster"
+    finally IO.FS.writeFile config body.compress
+    let receipt ← IO.FS.readFile receiptFile
+    IO.FS.removeFile receiptFile
+    try
+      deny (run (fun json => json)) "evaluator retry refused"
+      held store old next
+    finally IO.FS.writeFile receiptFile receipt
+    deny (run (·.setObjVal! "stderr" (.str "another failure"))) "evaluator retry refused"
+    held store old next
+    -- Install the actual old observer shape long enough to show that this
+    -- command refuses to share a ledger whose holds it could interpret.
+    let route : Protected Unit id := {
+      reader := ← SQLiteJournal.openReader sqlite database id
+      claimant := old.request.claimant
+      start := fun _ _ _ => throw (IO.userError "legacy observer reached Start")
+      prelaunch := fun _ => throw (IO.userError "legacy observer reached prelaunch") }
+    NamedEvaluationConsumer.Postgres.provision source writer c #[.bound route]
+    try deny (run (fun json => json)) "expected a dedicated evaluator retry history"
+    finally discard <| writer "DROP TABLE hydra_resource_reserved.held_cursor" false
+    accept (run (fun json => json)) "transferred 1"
+    -- The selected successor was never started. Cancellation first closes
+    -- its protected journal before returning the charge.
+    accept (command "--cancel-retry-successor" "cancel" (fun json => json)) "cancelled and released"
+    deny (command "--visit-retry-successor" "visit" (fun json => json)) "evaluator successor visit refused"
+    check ((← store.authority.authority old.key) == .terminal 1 .cancelled &&
+      !(← store.authority.held).contains (old.key, 1)) "CLI cancellation left the wrong held stamp"
+    let (_, live, target, originalArchive, liveInstruction) ← prepare "live successor" 94
+    let withRequest := commandFor liveInstruction
+    accept (withRequest "--retry-evaluation" "retry" (fun json => json)) "transferred 1"
+    let visit := withRequest "--visit-retry-successor" "visit" (fun json => json)
+    accept visit "visited"
+    let deadline := (← IO.monoMsNow) + 10000
+    let observe : IO IetsJournal.ExecutionJoin := do
+      repeat
+        if let .page page ← journal.store.reader.readPage target.attempt 0 1 then
+          if let some terminal := page.terminal then
+            let observed ← IO.ofExcept
+              (IetsJournal.decodeObservedTerminal target.attempt target.source terminal.outcome)
+            let some joined := observed.joined | throw (IO.userError "successor process did not join")
+            return joined
+        check ((← IO.monoMsNow) < deadline) "successor visit did not reach native Start"
+        IO.sleep 25
+    let joined ← observe
+    let liveArchive := { originalArchive with attempt := target.attempt, source := target.source, unit := joined.unit }
+    let liveFile ← IO.ofExcept (liveArchive.path dir)
+    check (← liveArchive.confirmed dir) "successor capture did not archive the actual manager join"
+    let saved ← IO.FS.readFile liveFile
+    IO.FS.removeFile liveFile
+    let cancel := withRequest "--cancel-retry-successor" "cancel" (fun json => json)
+    try
+      accept visit "visited"
+      deny cancel "evaluator successor cancellation refused"
+      check ((← IO.FS.readFile launches) == "launch\nlaunch\nlaunch\n" &&
+        (← store.authority.held).contains (live.key, 1))
+        "successor replay relaunched work or released an unconfirmed join"
+    finally IO.FS.writeFile liveFile saved
+    accept cancel "cancelled and released"
+    check ((← store.authority.authority live.key) == .terminal 1 .cancelled &&
+      !(← store.authority.held).contains (live.key, 1)) "occupied CLI cancellation lost the joined release"
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+  let run := command "--retry-evaluation" "retry"
+  IO.FS.removeFile receiptFile
+  accept (run (fun json => json)) "recorded 1"
+  deny (run (·.setObjVal! "exitCode" (toJson (archive.exitCode.toNat + 1)))) "retained joined failure"
+  deny (IO.Process.output {cmd := reconciler, args := #[psql, "--retry-evaluation", config.toString]})
+    "usage: hydra-evaluation-reconciler-postgres"
+  let unavailable := dir / "unavailable-legacy-config.json"
+  for args in [#[psql, "--install-roster", unavailable.toString], #[psql, "--visit-roster", unavailable.toString],
+      #[psql, unavailable.toString, "trigger"]] do
+    deny (IO.Process.output {cmd := reconciler, args}) unavailable.toString
+  IO.println "PostgreSQL evaluator retry command passed"
+
 def main (args : List String) : IO Unit := do
+  if let ["cli", psql, registry, sqlite, dir, reconciler, evaluator, bash, chmod] := args then
+    let source := Postgres.transactionOn {cmd := psql, args := #["-d", registry]}
+    let writer := Postgres.transactionOn {cmd := psql}
+    checkCli source writer sqlite dir psql registry reconciler evaluator bash chmod
+    return
   if let ["equal", psql, atomic, spare] := args then
     comparePostImages psql atomic spare
     IO.println "PostgreSQL evaluator turnover equal-row control passed"
