@@ -267,6 +267,7 @@ private inductive Reports where
   | agree
   | split
   | swapped
+  | disjoint
   deriving BEq
 
 private def recordNamed (sqlite nix nixStore directory : System.FilePath) (reports : Reports) : IO Unit := do
@@ -306,6 +307,17 @@ private def recordNamed (sqlite nix nixStore directory : System.FilePath) (repor
     let some (.succeeded reference) ← destination.propose lease tools.store 0 admission accepted
       | throw (IO.userError "the selected output was not retained")
     require (← lease.complete (.succeeded reference)) "the named output did not complete"
+    if reports == .disjoint && owner == key then
+      -- Same reports as the agreeing pair. End the first retention
+      -- before even acquiring the second grant.
+      checkSurvivor destination pool key root
+      let (_, config) ← openFixture sqlite nix nixStore directory
+      let handle ← IO.ofExcept (Retention.Handle.decodeReference reference)
+      let (registry, authority) ← Retention.openLocal tools.nix ⟨tools.nixStore, config.store⟩
+        config.rootDirectory config.destination tools.storeDir
+      require (← authority.release handle) "could not retire the first output"
+      let .released ← registry.observe handle "between-grants"
+        | throw (IO.userError "the first retention survived until the second grant")
 
 private def reopenNamed (sqlite nix nixStore directory curl : System.FilePath) (reports : Reports) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
@@ -313,7 +325,12 @@ private def reopenNamed (sqlite nix nixStore directory curl : System.FilePath) (
   let paths : Array String ← IO.ofExcept (Json.parse (← IO.FS.readFile (directory / "paths")) >>= fromJson?)
   require (paths.size == 2) "the fixture must check both selected roots"
   for owner in #[key, second], path in paths do
-    checkSurvivor destination pool owner path
+    if reports == .disjoint && owner == key then
+      let (.terminal .succeeded, some (current, none)) ← destination.read pool.read owner
+        | throw (IO.userError "the retired output lost its history or regained a path")
+      require (!current.retained) "the second grant revived the first retention"
+    else
+      checkSurvivor destination pool owner path
   withHttp tools config sqlite directory named fun url => do
     checkHttp curl url named (if reports == .agree then some paths else none)
 
@@ -420,6 +437,7 @@ def main : List String → IO Unit
     do
       let directory ← IO.FS.realPath directory
       reopenNamed sqlite nix nixStore (directory / "agree") curl .agree
+      reopenNamed sqlite nix nixStore (directory / "disjoint") curl .disjoint
       reopenNamed sqlite nix nixStore (directory / "split") curl .split
       reopenNamed sqlite nix nixStore (directory / "swapped") curl .swapped
       reopenReserved sqlite nix nixStore directory curl
@@ -430,6 +448,7 @@ def main : List String → IO Unit
     | "reopen" => reopen sqlite nix nixStore directory
     | "record-reserved" =>
       recordNamed sqlite nix nixStore (directory / "agree") .agree
+      recordNamed sqlite nix nixStore (directory / "disjoint") .disjoint
       recordNamed sqlite nix nixStore (directory / "split") .split
       recordNamed sqlite nix nixStore (directory / "swapped") .swapped
       recordReserved sqlite nix nixStore directory
