@@ -207,6 +207,10 @@ done
 shift
 dir=${3%/*}
 if [[ $2 == --capture-managed-iets ]]; then
+  if [[ -f $dir/queue ]]; then
+    printf '%s\n' "$3" >> "$dir/queue"
+    exit 0
+  fi
   ( "$@" && echo 0 > "$dir/status" || echo 1 > "$dir/status"; : > "$dir/finished" ) > "$dir/log" 2>&1 &
   exit 0
 fi
@@ -228,6 +232,15 @@ exit 8
 private def meteredReport := r#"{"attrPath":["first"],"drvPath":"job.drv","outputs":{"out":null}}"#
 
 private def meteredJob := r#"
+dir=${!#}/..
+if [[ -f $dir/queue ]]; then
+  echo "$$" >> "$dir/children"
+  for ((i=0; i<600; i++)); do
+    if [[ -f $dir/proceed ]]; then break; fi
+    "$tools/sleep" .05
+  done
+  [[ -f $dir/proceed ]] || exit 13
+fi
 for ((i=0; i<300; i++)); do
   files=("${!#}"/*.json)
   if [[ -f ${files[0]} ]]; then
@@ -383,7 +396,7 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
       (if label == "replaced" then "called\n" else "")) s!"marker reuse at {label}"
 
 private inductive Mode where
-  | joined | unconfirmed | retired | consumed
+  | joined | unconfirmed | retired | consumed | competing | fenced
   deriving BEq
 
 open Hydra.Completion Hydra.Controller.RemoteEvaluationWork in
@@ -391,7 +404,8 @@ open Hydra.Completion Hydra.Controller.RemoteEvaluationWork in
 -- spawn. For launched commands, withhold the manager reply after exit.
 private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job ctl : String)
     (mode : Mode) : IO Unit := do
-  let joined := mode == .joined
+  let racing := mode == .competing || mode == .fenced
+  let joined := mode == .joined || mode == .competing
   let delayed := mode == .retired || mode == .consumed
   let manager := if delayed then (dir / "absent-manager").toString else manager
   let samples := dir / "samples"
@@ -423,6 +437,33 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     expect (n == number.toNat - 9) "wrong metered assignment"
     return (call, work)
   let (call, work) ← grant 9 none
+  let serveOnce := fun (pool : ResourceReservation.Store) (request : GrantCall) timeout (handler : _root_.Grpc.Server) => do
+    let socket ← Std.Async.TCP.Socket.Server.mk
+    try
+      socket.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
+      socket.listen 1
+      let .v4 address ← socket.getSockName | throw (IO.userError "expected IPv4")
+      let serverTask ← IO.asTask (prio := .dedicated) do
+        let connection ← socket.accept.block
+        try
+          (H2.serveTransportAsync (H2.tcpTransportAsync connection) (Grpc.Start.handlerFor handler)).block
+        finally
+          connection.close
+      let route := Endpoint.grpcProtected id 17 ⟨"127.0.0.1", address.port, timeout⟩
+      return (← NamedCapacity.begin pool route request, serverTask)
+    finally
+      socket.close
+  let queue := dir / "queue"
+  if racing then
+    -- Preserve both service submissions without delivering either owner.
+    IO.FS.writeFile queue ""
+    let (result, task) ← serveOnce ledger call 10000 (Grpc.Start.register _root_.Grpc.Server.empty
+      service (some (id, handle.prelaunch)))
+    IO.ofExcept (← IO.wait task)
+    let .error (.start _) := result | throw (IO.userError "queued owner acknowledged Start")
+    expect (((← IO.FS.readFile queue).splitOn "\n").length == 2) "first Start did not queue one owner"
+  let current ← SQLiteJournal.openProtected sqlite owner.database id
+  let active ← Profiles.openService current.store job #[profile] (managedIets := some start)
   let listener ← Std.Async.TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -431,16 +472,16 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     let endpoint := Endpoint.grpcProtected id 17 ⟨"127.0.0.1", addr.port, 10000⟩
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty
       (SQLiteJournal.readBounded sqlite owner.database (some id)) (some id)
-    let server := Grpc.Start.register pages service (some (id, handle.prelaunch))
+    let server := Grpc.Start.register pages active (some (id, current.prelaunch))
     let peer ← IO.asTask (prio := .dedicated) do
-      let calls := if mode == .retired then 4 else if delayed then 2 else 3
+      let calls := if racing || mode == .retired then 4 else if delayed then 2 else 3
       for _ in [:calls] do
         let socket ← listener.accept.block
         try
           (H2.serveTransportAsync (H2.tcpTransportAsync socket) (Grpc.Start.handlerFor server)).block
         finally
           socket.close
-    let submitted ← NamedCapacity.begin ledger endpoint call
+    let submitted ← NamedCapacity.begin (← reopen) endpoint call
     let (next, replacementWork) ← grant 10 (some 0)
     let (third, _) ← prepare 11 (some 1)
     let .reservationRefused ← ledger.authority.grant third.key third.operation third.request
@@ -449,24 +490,8 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     expect (load.limit == 2 && load.held == 2 &&
       (← ledger.authority.lookupGrantReceipt third.key third.operation third.request).isNone)
       "capacity refusal displaced an assignment or left a grant receipt"
-    if mode == .retired || joined then
+    if mode == .retired || mode == .joined then
       -- Admit just the successor's journal permission. No command uses it.
-      let serveOnce := fun (pool : ResourceReservation.Store) timeout (handler : _root_.Grpc.Server) => do
-        let socket ← Std.Async.TCP.Socket.Server.mk
-        try
-          socket.bind (.v4 ⟨Std.Net.IPv4Addr.ofParts 127 0 0 1, 0⟩)
-          socket.listen 1
-          let .v4 address ← socket.getSockName | throw (IO.userError "expected IPv4")
-          let serverTask ← IO.asTask (prio := .dedicated) do
-            let connection ← socket.accept.block
-            try
-              (H2.serveTransportAsync (H2.tcpTransportAsync connection) (Grpc.Start.handlerFor handler)).block
-            finally
-              connection.close
-          let route := Endpoint.grpcProtected id 17 ⟨"127.0.0.1", address.port, timeout⟩
-          return (← NamedCapacity.begin pool route next, serverTask)
-        finally
-          socket.close
       let create ← Profiles.openService handle.store job #[profile] (managedIets := some fun key p exe token =>
         handle.store.begin key (Profiles.journalBinding (p.binding exe) (some token)))
       let release ← IO.Promise.new (α := Unit)
@@ -478,7 +503,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
           IO.wait release.result!
           return reply
       let ((lost, task), raw) ← try
-        let result ← serveOnce ledger 2000 first
+        let result ← serveOnce ledger next 2000 first
         pure (result, ← hidden.get)
       finally release.resolve ()
       discard (IO.wait task)
@@ -491,7 +516,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       let journal ← SQLiteJournal.openProtected sqlite owner.database id
       let retry ← Profiles.openService journal.store job #[profile] (managedIets := some start)
       let pool ← reopen
-      let (result, task) ← serveOnce pool 10000 (Grpc.Start.register _root_.Grpc.Server.empty
+      let (result, task) ← serveOnce pool next 10000 (Grpc.Start.register _root_.Grpc.Server.empty
         retry (some (id, journal.prelaunch)))
       IO.ofExcept (← IO.wait task)
       let .ok .existing := result | throw (IO.userError "replacement reacquired permission")
@@ -508,6 +533,78 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
         (← pool.authority.lookupGrantReceipt call.key call.operation call.request) ==
           some (.recorded (.granted 0))) "wrong retained charges or original receipt"
     let settle := NamedCapacity.settleSuperseded executionDecoder ledger endpoint call 0 (·.quiescent true)
+    if racing then
+      let .error (.start _) := submitted | throw (IO.userError "second queued Start confirmed")
+      let [first, second, ""] := (← IO.FS.readFile queue).splitOn "\n"
+        | throw (IO.userError "expected two submitted owners")
+      let read := fun (path : String) => do
+        let wire ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+        return (← IO.ofExcept (wire.getObjValAs? String "nonce"), wire.setObjVal! "nonce" .null)
+      let (a, left) ← read first
+      let (b, right) ← read second
+      expect (first != second && a != b && left == right &&
+        (← SQLiteJournal.readBeginSource sqlite owner.database (some id) work.attempt).isNone)
+        "a queued owner changed the request or consumed permission"
+      checkCharges false
+      let request : Prelaunch.Request :=
+        ⟨work.attempt, work.profile, work.profileBinding.toUTF8, work.operation⟩
+      let replay := fun (path : String) => do
+        let (key, .ok .existing) ← ManagedIets.Detached.execute path
+          | throw (IO.userError "late owner reacquired launch permission")
+        expect (key == work.attempt) "wrong delayed attempt"
+      let children := dir / "children"
+      if mode == .fenced then
+        let .ok (.settled e .stale true) ← settle | throw (IO.userError "lost prelaunch race")
+        expect (e.descriptor == work && e.assignment == 0 && e.terminal.reportCount == 0 &&
+          e.terminal.outcome == Prelaunch.outcome && e.joined.isNone) "wrong prelaunch seal"
+        checkCharges true
+        replay second
+        replay first
+        let reopened ← SQLiteJournal.openProtected sqlite owner.database id
+        let .replayed ← Prelaunch.apply reopened.prelaunch request | throw (IO.userError "lost refusal")
+        expect (!(← children.pathExists) && !(← dir.readDir).any (·.fileName.endsWith ".command.json"))
+          "retired owner ran"
+      else
+        let task ← IO.asTask (prio := .dedicated) (ManagedIets.Detached.execute second)
+        try
+          let awaitFile := fun (path : System.FilePath) => do
+            let deadline := (← IO.monoMsNow) + 15000
+            while !(← path.pathExists) do
+              if (← IO.monoMsNow) ≥ deadline then throw (IO.userError s!"missing {path}")
+              IO.sleep 20
+          awaitFile children
+          replay first
+          let reopened ← SQLiteJournal.openProtected sqlite owner.database id
+          let .occupied ← Prelaunch.apply reopened.prelaunch request | throw (IO.userError "retired live child")
+          let .page page ← reopened.store.reader.readPage work.attempt 0 1
+            | throw (IO.userError "missing running owner")
+          expect (page.source == work.source && page.terminal.isNone && page.reports.isEmpty)
+            "wrong source or premature report"
+          IO.FS.writeFile (dir / "proceed") ""
+          awaitFile (dir / "exited")
+          let .ok .open ← settle | throw (IO.userError "child exit released the charge")
+          checkCharges false
+        finally
+          IO.FS.writeFile (dir / "proceed") ""
+          IO.FS.writeFile (dir / "release") ""
+        let (key, .ok (.sealed 1 (.ok ()))) ← IO.ofExcept (← IO.wait task)
+          | throw (IO.userError "second owner failed to seal")
+        let [pid, ""] := (← IO.FS.readFile children).splitOn "\n"
+          | throw (IO.userError "expected exactly one evaluator child")
+        expect (key == work.attempt && pid.toNat?.isSome) "unknown child"
+        let .ok (.awaitingQuiescence _) ← NamedCapacity.settleSuperseded executionDecoder
+          (← reopen) endpoint call 0 (fun _ => pure false) | throw (IO.userError "ignored quiescence")
+        checkCharges false
+        let .ok (.settled e .stale true) ← settle | throw (IO.userError "missing release")
+        let #[sample] := (← samples.readDir).filter (·.fileName.endsWith ".json")
+          | throw (IO.userError "missing unique command recording")
+        let command := (sample.fileName.dropEnd 5).toString
+        expect (e.descriptor == work && e.assignment == 0 && e.terminal.reportCount == 1 &&
+          e.terminal.outcome == .completed && e.joined.map (·.unit) == some (ManagedIets.commandUnit command))
+          "wrong owner settled"
+      checkCharges true
+      IO.ofExcept (← IO.wait peer)
+      return
     if delayed then
       let .error (.start _) := submitted | throw (IO.userError "absent manager acknowledged Start")
       let #[file] := (← dir.readDir).filter (·.fileName.endsWith ".capture.json")
@@ -634,7 +731,7 @@ private def fixture (worker sqlite bash chmod nix nixStore system : String)
   let sampling ← script "waitForSample" (prelude ++ meteredJob)
   let ctl ← script "show" showUnit
   for (label, mode) in [("joined", Mode.joined), ("unconfirmed", .unconfirmed),
-      ("retired", .retired), ("consumed", .consumed)] do
+      ("retired", .retired), ("consumed", .consumed), ("competing", .competing), ("fenced", .fenced)] do
     checkMeteredGrant (root / label) worker sqlite meter sampling ctl mode
   checkMarker root (tools / "stat") worker sqlite meter sampling ctl
   let job ← script "oneJob" oneJob
