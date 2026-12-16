@@ -379,9 +379,23 @@ private def checkCursorBudget (n : Nat) : IO Unit := do
     else
       let opened ← IO.ofExcept (UploadAck.decode body)
       let id := opened.upload_id
-      let batch := encodeRequestBatch input.resources requests
-      let (ack, appended) ← invoke "Append" (UploadInputPage.encode ⟨id, "0", batch⟩)
+      let page := fun (start stop : Nat) => UploadInputPage.encode
+        ⟨id, toString start, encodeRequestBatch input.resources (requests.extract start stop)⟩
+      let firstPage := page 0 (n - 1)
+      let (first, accepted) ← invoke "Append" firstPage
+      expect (accepted.code == .ok && (← IO.ofExcept (UploadAck.decode first)).position == toString (n - 1))
+        "missing firstPage receipt"
+      let (empty, early) ← invoke "Finish" (UploadPosition.encode ⟨id, total⟩)
+      expect (empty.isEmpty && early.code == .failedPrecondition && (← calls.get) == 0)
+        "declared extent substituted for the final request"
+      let (ack, appended) ← invoke "Append" (page (n - 1) n)
       expect (appended.code == .ok && ack.size == budget) "final cursor did not use its exact budget"
+      let (unsealed, denied) ← invoke "Read" (UploadPosition.encode ⟨id, "0"⟩)
+      expect (unsealed.isEmpty && denied.code == .failedPrecondition && (← calls.get) == 0)
+        "complete input exposed an unsealed plan"
+      -- The same firstPage receipt is possible on both sides of the last Append.
+      let (again, replayed) ← invoke "Append" firstPage
+      expect (replayed.code == .ok && again == first) "replay changed the prefix receipt"
       for _ in [:2] do
         let (receipt, closed) ← invoke "Finish" (UploadPosition.encode ⟨id, total⟩)
         expect (closed.code == .ok && (← IO.ofExcept (UploadAck.decode receipt)).total == total &&
