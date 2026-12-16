@@ -193,6 +193,9 @@ On 15 December 2026, a full trial at `70dde5a9` explicitly set `SHELL` to the pi
 In all four ordered pairs Iets finished the traversal sooner and `nix-eval-jobs` reached the `hello` line’s final byte sooner. On the later pin with `nix-eval-jobs` first, its `hello` window was 33.226–33.237 seconds and it finished in 106.41 seconds. Iets reached the same job in 34.692–34.703 seconds and finished in 35.95 seconds. The bounds round outwards. Host load varied. The windows measure when the report became available in the raw output file. Physical build start was outside this trial.
 
 ### Follow one release report through a fresh build
+%%%
+tag := "release-build-pilot"
+%%%
 
 On x86-64 Linux with a systemd user manager, delegated cgroup v2 CPU and memory controllers and unprivileged Nix sandbox builds, run the following from the repository root. Use a new private results directory. Allow several GiB for the stores and reports.
 
