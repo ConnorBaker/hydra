@@ -64,7 +64,7 @@ with subtest("Power off the application host after both standbys applied the ret
     assert status in (7, 28) and code.strip() == "000", (status, code)
     assert not spare.booted and survivors() == unchanged and snapshot(leader, 1) == saved
 
-with subtest("Move only the original receiver disk to the cold host and collect before starting Hydra"):
+with subtest("Move only the original receiver disk to the cold host and collect before starting the gateway listener and reconciler"):
     # The launcher reuses an existing empty0.qcow2. Never copy the former
     # system disk or start the replacement before the old process has exited.
     old_image = primary.state_dir / "empty0.qcow2"
