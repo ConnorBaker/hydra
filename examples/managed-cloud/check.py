@@ -1,37 +1,38 @@
 """Run the rendered headless registration path against a private PostgreSQL socket."""
 
-from contextlib import contextmanager, ExitStack
-from http.client import HTTPConnection
 import json
 import os
-from pathlib import Path
 import runpy
 import shutil
 import socket
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
 import time
+from contextlib import ExitStack, contextmanager
+from http.client import HTTPConnection
+from pathlib import Path
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
 def run(*args):
     return subprocess.check_output(args, timeout=20, text=True).strip()
 
 
-@contextmanager
-def serve(binary, config, work, *, reconcile=False, evaluator=False):
+def free_port():
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
-        port = probe.getsockname()[1]
-    endpoint = f"127.0.0.1:{port}" if evaluator else str(port)
-    args = [binary, "--reconcile", config] if reconcile else [binary, config, endpoint]
-    log = work / f"{port}.log"
-    with log.open("w") as output, subprocess.Popen(args, cwd=work, stderr=output) as process:
+        return probe.getsockname()[1]
+
+
+@contextmanager
+def serve(args, work, port=None):
+    with NamedTemporaryFile(dir=work) as output, subprocess.Popen(args, cwd=work, stderr=output) as process:
+        log = Path(output.name)
         try:
             for _ in range(100):
                 if process.poll() is not None:
                     raise RuntimeError(log.read_text())
-                if reconcile:
+                if port is None:
                     if "Hydra reconciliation started" in log.read_text():
                         break
                     time.sleep(0.1)
@@ -43,9 +44,9 @@ def serve(binary, config, work, *, reconcile=False, evaluator=False):
                     time.sleep(0.1)
             else:
                 raise TimeoutError(log.read_text())
-            yield port
+            yield
             if process.poll() is not None:
-                raise RuntimeError(f"{binary} exited early: {log.read_text()}")
+                raise RuntimeError(f"{args[0]} exited early: {log.read_text()}")
         finally:
             process.terminate()
             try:
@@ -54,21 +55,90 @@ def serve(binary, config, work, *, reconcile=False, evaluator=False):
                 process.kill()
 
 
-def trigger(port, token, discard=False):
+@contextmanager
+def ingress(work, locations):
+    # The health checker stays up across both gateway lifetimes. Both nginx
+    # virtual hosts use the role's locations. Neither hop retries a POST.
+    with ExitStack() as stack:
+        probes = [stack.enter_context(socket.socket()) for _ in range(5)]
+        for probe in probes:
+            probe.bind(("127.0.0.1", 0))
+        public, front_a, front_b, a, b = [s.getsockname()[1] for s in probes]
+    servers = ""
+    for front, gateway in ((front_a, a), (front_b, b)):
+        servers += f"""
+        server {{
+            listen 127.0.0.1:{front};
+            {locations.replace('@gateway@', str(gateway))}
+        }}
+        """
+    nginx = work / "nginx.conf"
+    nginx.write_text(f"""
+        daemon off;
+        master_process off;
+        pid nginx.pid;
+        events {{}}
+        http {{
+            log_format route '$request_method $status $upstream_addr';
+            access_log routes.log route;
+            proxy_next_upstream off;
+            {servers}
+        }}
+    """)
+    proxy = work / "haproxy.conf"
+    proxy.write_text(f"""
+        listen private
+            bind 127.0.0.1:{public}
+            mode http
+            timeout client 10s
+            timeout server 10s
+            timeout connect 1s
+            retries 0
+            option httpchk
+            http-check send meth GET uri /api/v1/jobsets ver HTTP/1.1 hdr Host localhost
+            http-check expect status 200
+            default-server check inter 500ms fall 1 rise 1 init-state fully-down
+            server first 127.0.0.1:{front_a}
+            server second 127.0.0.1:{front_b} backup
+    """.strip() + "\n")
+    with serve(["nginx", "-p", work, "-e", "stderr", "-c", nginx], work, front_a), \
+            serve(["haproxy", "-db", "-f", proxy], work, public):
+        yield public, a, b
+
+
+def status(port, path="/api/v1/jobsets"):
     client = HTTPConnection("127.0.0.1", port, timeout=8)
     try:
-        client.request("POST", "/api/v1/jobsets/demo/hello/trigger",
-                       json.dumps({"force": False, "triggerId": token}),
-                       {"Content-Type": "application/json"})
-        if not discard:
-            response = client.getresponse()
-            assert response.status in (200, 202), response.read()
-            return json.load(response)
+        client.request("GET", path)
+        return client.getresponse().status
     finally:
         client.close()
 
 
-def check(binary, profile, work, evaluator_binary, worker_socket, pair):
+def trigger(port, token, *, force=False, discard_after=None):
+    client = HTTPConnection("127.0.0.1", port, timeout=8)
+    try:
+        client.request("POST", "/api/v1/jobsets/demo/hello/trigger",
+                       json.dumps({"force": force, "triggerId": token}),
+                       {"Content-Type": "application/json"})
+        if discard_after:
+            discard_after()
+            return
+        response = client.getresponse()
+        assert response.status == (409 if force else 202), response.read()
+        result = json.load(response)
+        if force:
+            assert result["code"] == "trigger_conflict"
+        else:
+            assert result["accepted"] is True and result["durable"] is True
+            assert type(result["runId"]) is int and result["runId"] > 0
+            assert type(result["replayed"]) is bool
+        return result
+    finally:
+        client.close()
+
+
+def check(binary, profile, work, evaluator_binary, worker_socket, pair, locations):
     gateway = profile["gateway"]
     remote = gateway["remote"]
     registry = remote["registry"]
@@ -112,9 +182,11 @@ def check(binary, profile, work, evaluator_binary, worker_socket, pair):
     evaluator_config.write_text(json.dumps(evaluator))
     worker_socket.bind(("127.0.0.1", 0))
     remote["realizationWorker"]["port"] = worker_socket.getsockname()[1]
-    with serve(evaluator_binary, evaluator_config, work, evaluator=True) as port:
+    port = free_port()
+    with serve([evaluator_binary, evaluator_config, f"127.0.0.1:{port}"], work, port), \
+            ingress(work, locations) as endpoints:
         remote["evaluator"]["port"] = port
-        reconcile(binary, gateway, launches, work, pair)
+        reconcile(binary, gateway, launches, work, pair, endpoints)
 
 
 class WriterPair:
@@ -198,7 +270,7 @@ class WriterPair:
         return original
 
 
-def reconcile(binary, gateway, launches, work, pair):
+def reconcile(binary, gateway, launches, work, pair, endpoints):
     config = work / "gateway.json"
     config.write_text(json.dumps(gateway))
 
@@ -206,22 +278,35 @@ def reconcile(binary, gateway, launches, work, pair):
         return run("psql", "-XAtw", "-h", work / "writer", "-U", "postgres", "-c", statement)
 
     # Ensure the very same profile opens in the listener-free controller.
-    with serve(binary, config, work, reconcile=True):
+    with serve([binary, "--reconcile", config], work):
         assert sql("SELECT count(*) FROM hydra_jobset_run_registry.runs") == "0"
 
     runs = "SELECT invocation FROM hydra_jobset_run_registry.runs"
-    with serve(binary, config, work) as first:
-        pair.pause_standby()
-        trigger(first, "lost", discard=True)
-        for _ in range(80):
-            original = sql(runs)
-            if original:
-                break
-            time.sleep(0.1)
-        assert original.isdecimal(), original
+    record = "SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r"
+    public, first, replacement = endpoints
+    wait_for = pair.fixture["wait_for"]
 
-    committed = pair.handoff()
-    assert sql("SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r") == committed
+    def posts():
+        return [line for line in (work / "routes.log").read_text().splitlines()
+                if line.startswith("POST ")]
+
+    with serve([binary, config, str(first)], work, first):
+        wait_for("healthy first gateway", lambda: status(public) == 200)
+        assert status(public, "/") == 404
+        pair.pause_standby()
+        # Hold the socket until nginx records completion, then close unread.
+        trigger(public, "lost", discard_after=lambda: wait_for("original POST", posts))
+        assert posts() == [f"POST 202 127.0.0.1:{first}"]
+        committed = sql(record)
+        row = json.loads(committed)
+        assert bytes.fromhex(row["trigger_id"][2:]) == b"lost"
+        original = str(row["invocation"])
+
+    down = time.monotonic()
+    wait_for("no healthy gateway", lambda: status(public) == 503)
+    handoff = pair.handoff()
+    assert handoff == committed
+    assert sql(record) == committed
 
     def settled(expected):
         # Account for every invocation in each history, including extra grants.
@@ -250,37 +335,47 @@ def reconcile(binary, gateway, launches, work, pair):
                                               f"WHERE invocation = {original}")
         return held
 
-    with serve(binary, config, work) as replacement:
-        replay = trigger(replacement, "lost")
-        assert replay["replayed"] and str(replay["runId"]) == original
+    assert status(public) == 503
+    with serve([binary, config, str(replacement)], work, replacement):
+        wait_for("healthy replacement", lambda: status(public) == 200)
+        replay = trigger(public, "lost")
+        assert replay["replayed"] is True and str(replay["runId"]) == original
+        print(f"Replayed run {original} through {public} ({first} to {replacement}) "
+              f"{time.monotonic() - down:.3f}s after stopping the first gateway")
+        trigger(public, "lost", force=True)
+        assert sql(record) == committed
         assert sql("SELECT count(*) FROM hydra_reserved_evaluation.slot_grants") == "0"
         assert not launches.exists()
 
         # No hint follows the commit. Ordinary controller startup rediscovers it.
         with ExitStack() as first_controller, ExitStack() as duplicate:
-            first_controller.enter_context(serve(binary, config, work, reconcile=True))
+            first_controller.enter_context(serve([binary, "--reconcile", config], work))
             held = settled([original])
 
             # Duplicate activation starts a second poller for the same inventory.
-            duplicate.enter_context(serve(binary, config, work, reconcile=True))
-            fresh = trigger(replacement, "fresh")
-            assert fresh["durable"] and not fresh["replayed"]
+            duplicate.enter_context(serve([binary, "--reconcile", config], work))
+            fresh = trigger(public, "fresh")
+            assert not fresh["replayed"]
             second = str(fresh["runId"])
             assert second != original
             assert settled([original, second]) == held
 
             first_controller.close()
-            later = trigger(replacement, "after-stop")
+            later = trigger(public, "after-stop")
             third = str(later["runId"])
-            assert later["durable"] and not later["replayed"] and third not in (original, second)
+            assert not later["replayed"] and third not in (original, second)
             assert settled([original, second, third]) == held
         assert settled([original, second, third]) == held
+
+        assert posts() == [f"POST 202 127.0.0.1:{first}"] + [
+            f"POST {code} 127.0.0.1:{replacement}" for code in (202, 409, 202, 202)
+        ], posts()
 
 
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("checks require Python assertions")
-    _, gateway, evaluator_binary, fixture, rendered = sys.argv
+    _, gateway, evaluator_binary, fixture, rendered, locations = sys.argv
     for key in list(os.environ):
         if key.startswith("PG"):
             del os.environ[key]
@@ -296,7 +391,8 @@ if __name__ == "__main__":
         try:
             pair.start()
             with socket.socket() as worker:
-                check(Path(gateway).resolve(), profile, work, Path(evaluator_binary).resolve(), worker, pair)
+                check(Path(gateway).resolve(), profile, work, Path(evaluator_binary).resolve(), worker, pair,
+                      Path(locations).read_text())
         finally:
             pair.stop()
     print("Replayed a lost trigger after writer handoff, recovered three evaluations and preserved one grant.")

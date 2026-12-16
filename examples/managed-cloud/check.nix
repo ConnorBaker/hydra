@@ -3,6 +3,18 @@
   leanRuntime,
 }:
 let
+  locations = import ./ingress.nix "@gateway@";
+  frontend = pkgs.writeText "hydra-cloud-locations.conf" (
+    pkgs.lib.concatStringsSep "\n" (
+      pkgs.lib.mapAttrsToList (
+        path: rule:
+        let
+          directive = if rule ? proxyPass then "proxy_pass ${rule.proxyPass}" else "return ${rule.return}";
+        in
+        "location ${path} { ${directive}; }"
+      ) locations
+    )
+  );
   bundle = import ./package.nix {
     inherit pkgs;
     writer = "db.example.invalid";
@@ -12,6 +24,8 @@ in
 pkgs.runCommand "hydra-managed-cloud-check"
   {
     nativeBuildInputs = [
+      pkgs.haproxy
+      pkgs.nginx
       pkgs.postgresql_17
       pkgs.python3
       pkgs.sqlite
@@ -22,6 +36,6 @@ pkgs.runCommand "hydra-managed-cloud-check"
       ${pkgs.lib.getExe leanRuntime.components.hydra-web-gateway} \
       ${pkgs.lib.getExe leanRuntime.components.hydra-lean-evaluator} \
       ${../../lean-tests/PostgresPromotion.py} \
-      ${bundle}
+      ${bundle} ${frontend}
     touch "$out"
   ''
