@@ -4,6 +4,7 @@ public import HydraQueuePostgres.RegistrationAdmission.Identity
 public import HydraQueuePostgres.HeldRound.Cursor
 public import HydraQueue.NamedEvaluationConsumer
 import all HydraQueuePostgres.RegistrationAdmission.Identity
+import all HydraQueue.NamedEvaluationConsumer
 import HydraFoundation.EST
 import all Init.System.IO
 import all Init.System.ST
@@ -117,6 +118,26 @@ public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoi
   cases checked
   · contradiction
   exact ⟨endpoint, u, choice, same, sent⟩
+
+/-- After retained enrollment, a waiting or settled seal ends the actual
+visit at the common settlement call. Neither branch attempts Start. -/
+public theorem sealed_visit {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
+    {decode quiescent store row endpoint settlement s u t}
+    (chosen : select routes row.call row.assignment = .ok endpoint)
+    (enrolled : (PostgresAdmission.Identity.port source writer c 1).check row.call s = .ok true u)
+    (observed : NamedCapacity.settleSuperseded decode store endpoint row.call row.assignment quiescent false u =
+      .ok (.ok settlement) t)
+    (sealed : settlement ≠ .open) :
+    visit source writer c routes decode quiescent store row s = .ok () t := by
+  unfold visit
+  rw [chosen]
+  refine EST.bind_ok.mpr ⟨endpoint, s, rfl, ?_⟩
+  refine EST.bind_ok.mpr ⟨true, u, enrolled, ?_⟩
+  unfold advance
+  refine EST.bind_ok.mpr ⟨_, t, observed, ?_⟩
+  cases settlement with
+  | «open» => exact (sealed rfl).elim
+  | awaitingQuiescence | settled => rfl
 
 /-- A rejected selection stops before reading either history or contacting
 an evaluator, including for a mismatched invocation in a held row. -/
