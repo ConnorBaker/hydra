@@ -127,20 +127,8 @@ def Emitted (l : Listener) (h : DispatchHandle) (e : Evidence) (scope : String)
 /-- Each successful encoding at the registered handler checks against
 the original request and reproduces the actual interpreter result. -/
 theorem checked_reply {reply : Reply} (ok : checkedReply q reply scope = .ok body) :
-    encodeReply q reply scope = .ok body ∧ Accepts scope reply q body := by
-  unfold Accepts
-  cases encoded : encodeReply q reply scope with
-  | error => simp [checkedReply, encoded, bind, Except.bind] at ok
-  | ok bytes =>
-    cases decoded : decodeReply q bytes scope with
-    | error => simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
-    | ok actual =>
-      by_cases eq : actual = reply
-      · subst actual
-        simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
-        cases ok
-        exact ⟨rfl, decoded⟩
-      · simp [checkedReply, encoded, decoded, eq, bind, Except.bind] at ok
+    encodeReply q reply scope = .ok body ∧ Accepts scope reply q body :=
+  Client.checked_reply ok
 
 /-- Every positive response can be attributed to an actual interpreter
 call and its receipt source, including a concurrent replay in the guard. -/

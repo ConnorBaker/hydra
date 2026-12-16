@@ -5,9 +5,10 @@ import HydraTransport.Grpc.Reply
 namespace Hydra.Controller.WorkerDispatch.Client
 
 open private Hydra.Agent.Grpc.encodeRequest Hydra.Agent.Grpc.decodeRequest Hydra.Agent.Grpc.decodeReply
-  Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName from HydraWorkerRpc.Grpc
+  Hydra.Agent.Grpc.serviceName Hydra.Agent.Grpc.methodName Hydra.Agent.Grpc.checkedReply
+  Hydra.Agent.Grpc.encodeReply from HydraWorkerRpc.Grpc
 open Hydra.Agent.Control (DispatchHandle Command Reply)
-open Hydra.Agent.Grpc (decodeRequest encodeRequest decodeReply serviceName methodName)
+open Hydra.Agent.Grpc (decodeRequest encodeRequest decodeReply serviceName methodName checkedReply encodeReply)
 open Hydra.Transport.Grpc (unaryResult Decoded unaryResult_answered)
 open Hydra.Protocol.AuthorityCall (Answered Value)
 
@@ -18,6 +19,25 @@ private abbrev Call := String → String → ByteArray → IO _root_.Grpc.CallRe
 scope and exact dispatch. -/
 def Accepts (scope : String) (reply : Reply) (request : Agent.Grpc.Request) (body : ByteArray) : Prop :=
   decodeReply request body scope = .ok reply
+
+/-- Each successful encoding at the registered handler checks against
+the original request and reproduces the actual interpreter result. -/
+theorem checked_reply {q : Agent.Grpc.Request} {scope : String} {body : ByteArray}
+    {reply : Reply} (ok : checkedReply q reply scope = .ok body) :
+    encodeReply q reply scope = .ok body ∧ Accepts scope reply q body := by
+  unfold Accepts
+  cases encoded : encodeReply q reply scope with
+  | error => simp [checkedReply, encoded, bind, Except.bind] at ok
+  | ok bytes =>
+    cases decoded : decodeReply q bytes scope with
+    | error => simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
+    | ok actual =>
+      by_cases eq : actual = reply
+      · subst actual
+        simp [checkedReply, encoded, decoded, bind, Except.bind] at ok
+        cases ok
+        exact ⟨rfl, decoded⟩
+      · simp [checkedReply, encoded, decoded, eq, bind, Except.bind] at ok
 
 variable {scope : String} {call : Call} {handle : DispatchHandle}
   {command : Command} {reply : Reply} {s t : Token}

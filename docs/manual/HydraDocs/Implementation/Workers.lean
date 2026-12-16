@@ -3,6 +3,7 @@ import HydraNixExecution.ActivityCache
 import HydraWorkerRpcLaws.Grpc.Activities.Exchange
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -721,10 +722,16 @@ For either worker table, if the control decoder rejects the sole message, the ha
 
 `WorkerCompletionEcho.lean` tests the decoder separately. Before range checks on the original varints, adding 2⁶⁴ to Start or Settled preserved its decoded value. The adapter also rejects malformed UTF-8 and empty evidence submessages. Reordered fields and explicit scalar defaults remain valid outside canonical completion.
 
-:::theorem "worker-reply-session" (parent := "worker-control-implementation") (uses := "grpc-worker-control, unary-reply-observation") (lean := "Hydra.Controller.WorkerDispatch.Client.Accepts, Hydra.Controller.WorkerDispatch.Client.viaGrpc_request, Hydra.Controller.WorkerDispatch.Client.viaGrpc_answered")
+:::theorem "worker-reply-session" (parent := "worker-control-implementation") (uses := "grpc-worker-control, unary-reply-observation") (lean := "Hydra.Controller.WorkerDispatch.Client.Accepts, Hydra.Controller.WorkerDispatch.Client.viaGrpc_request, Hydra.Controller.WorkerDispatch.Client.viaGrpc_answered, Hydra.Controller.WorkerDispatch.Client.checked_reply")
 An accepted worker reply comes from the callback on the encoded command at the client’s IO boundaries. Its status is OK and the reply checker accepts the payload for this dispatch, command and scope.
 
 For each complete response that yields this callback result through {bpref "unary-reply-observation"}[unary validation], the projected exchange admits exactly that payload under the client’s checks. Deployment must link the response to this invocation. A replay can pass the same checks.
+:::
+
+:::theorem "named-worker-control-projection" (parent := "worker-control-implementation") (uses := "worker-reply-session, worker-cache-start, managed-retired-observation, worker-settlement-effect") (lean := "Hydra.Controller.WorkerDispatch.Client.NamedControl.Listener, Hydra.Controller.WorkerDispatch.Client.NamedControl.Listener.control, Hydra.Controller.WorkerDispatch.Client.NamedControl.Listener.Installed, Hydra.Controller.WorkerDispatch.Client.NamedControl.Listener.installed, Hydra.Controller.WorkerDispatch.Client.NamedControl.Permitted, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.control, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.bind, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.start, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.observe, Hydra.Controller.WorkerDispatch.Client.NamedControl.Paired.settle, Hydra.Controller.WorkerDispatch.Client.NamedControl.settlement_without_pairing")
+For an ordinary or managed named worker, Health, footprint probes, route checking and the optional activity reader preserve the installed Control callback. For a nonempty scope, pair the scheduler transport’s successful typed reply with that invocation. The interpreter receives the exact request after reading the active scope, matching the worker’s history pin and claimant, and checking the descriptor. Both projected roles end the exchange and the caller retains its reply.
+
+Bind recovers or inserts an exact cache attachment on success. A fresh Start on a journaled worker identifies the claim and handoff. An Observe returning a snapshot reads a matching cache entry or, on an ordinary miss in the managed interpreter, recovers the result of the exact retired claim from the journal and execution boundary. A cache hit can itself recover a result through its attachment. Settle identifies the exact worker call. A transport that supplies plausible replies without invoking a worker can satisfy the caller’s retirement sequence. Actual delivery, continuity across invocations and physical quiescence require separate evidence.
 :::
 
 :::theorem "worker-refusal-attribution" (parent := "worker-control-implementation") (uses := "worker-reply-session, grpc-method-lookup") (lean := "Hydra.Controller.WorkerDispatch.Client.Refusal.RoundTrip, Hydra.Controller.WorkerDispatch.Client.Refusal.Paired, Hydra.Controller.WorkerDispatch.Client.Refusal.Declined, Hydra.Controller.WorkerDispatch.Client.Refusal.paired_refusal")
@@ -889,7 +896,7 @@ Confirmation either read cached quiescence or obtained the journal evidence for 
 
 In `NamedObservationSQLite.lean`, an admitted command remains charged while waiting for a join and again when SQLite ignores the quiescence write. Suppressing the release after recording the join gives an uncertain Settle. Retry from cached quiescence releases once. A different consumed claim retires before admission and its delayed handoff fails.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, worker-control-start-retry, worker-control-replay, worker-terminal-readback-projection, worker-retirement-calls, managed-retirement-release, managed-settlement-progress, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, named-worker-control-projection, worker-control-start-retry, worker-control-replay, worker-terminal-readback-projection, worker-retirement-calls, managed-retirement-release, managed-settlement-progress, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. For {bpref "managed-settlement-progress"}[eventual settlement], justify visits that reach the authority with the matching attachment and the availability of whole-attempt evidence. Cut tests leave trace refinement and endpoint selection open.
 :::
 
