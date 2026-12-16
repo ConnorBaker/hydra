@@ -57,6 +57,24 @@ public theorem usable_range_iff (view : DestinationObservation Artifact Address)
       ∀ n, AddressedClosure.usable view.references view.resolve view.accepted {answer n} := by
   simpa using Release.usable_iUnion view (fun n => {answer n})
 
+/-- Even at one receiving observation with both leaves usable, separate
+allowed interpretations can disagree. Each allowed bundle assigns the
+same leaf to both names. The mixed answer never belongs to one bundle. -/
+public theorem incompatible_singletons :
+    ∃ (allowed : Demand Unit (Hydra.Realization.Interpretation Unit Bool Bool))
+      (view : DestinationObservation Bool Bool),
+      (∀ i, (fun _ => i) ∈ directResults allowed (fun _ => none) () [] {i} view ∅) ∧
+      AddressedClosure.usable view.references view.resolve view.accepted Set.univ ∧
+      (fun i : ↥(Set.univ : Set Bool) => i.val) ∉
+        directResults allowed (fun _ => none) () [] Set.univ view ∅ := by
+  obtain ⟨_, each, mixed⟩ := Realization.compatible_reports_without_joint_answer
+  let view : DestinationObservation Bool Bool := ⟨fun _ => ∅, some, Set.univ⟩
+  have usable (roots : Set Bool) :
+      AddressedClosure.usable view.references view.resolve view.accepted roots :=
+    (AddressedClosure.usable_iff_exists_closed_subset ..).mpr
+      ⟨Set.univ, Set.subset_univ _, Set.Subset.rfl, by simp [view]⟩
+  exact ⟨_, view, fun i => ⟨each i, usable _⟩, usable _, fun joint => mixed joint.1⟩
+
 open Evaluation
 
 variable {Fact Invocation Id Key Provenance JobName Job Diagnostic Derivation Output : Type*}

@@ -228,6 +228,36 @@ public def Interprets (registry : Retention.Registry) (tag : String)
 
 variable {pin : Retention.Retained} {view : DestinationObservation Artifact String}
 
+/-- Interpret the verification and final query of the retained read at
+one view. The original and observed tables agree at every address. -/
+public theorem VerifiedRead.coherent
+    (read : VerifiedRead registry tag pin t)
+    (meaning : Interprets registry tag pin t view) :
+    Coherent pin.observation.table view.references view.resolve view.accepted := by
+  obtain ⟨_, _, _, live, verify, query, recorded, _⟩ := read
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify query
+  intro path metadata found
+  have actual : pin.original[path]? = some metadata :=
+    (sameMetadata_lookup pin.exactMetadata).trans found
+  have look : resolve live path = some (metadata.artifact path) := by
+    change (recordedView live).resolve _ = _
+    rw [← recorded]
+    simp [recordedView, resolve, actual]
+  unfold resolve at look
+  obtain ⟨row, entry, same⟩ := Option.map_eq_some_iff.mp look
+  obtain ⟨resolved, references⟩ := rows path row entry
+  rw [same] at resolved references
+  have member : path ∈ pin.observation.table.toList.map Prod.fst := List.mem_map.mpr
+    ⟨(path, metadata), Std.TreeMap.mem_toList_iff_getElem?_eq_some.mpr found, rfl⟩
+  refine ⟨resolved, trusted _ member _ resolved, references.trans ?_⟩
+  have refs := congrArg (fun r => r.references (metadata.artifact path)) recorded
+  change (recordedView pin.original).references _ = (recordedView live).references _ at refs
+  have first : (recordedView pin.original).references (metadata.artifact path) =
+      {a | a ∈ metadata.references} := by simp [recordedView, Metadata.artifact, actual]
+  have second : (recordedView live).references (metadata.artifact path) =
+      {a | a ∈ row.references} := by rw [← same]; simp [recordedView, Metadata.artifact, entry]
+  exact second.symm.trans (refs.symm.trans first)
+
 /-- Either a first read or a replay, including a replay after the worker
 disappeared, certifies the exact saved reachable set in the receiving view.
 The statement applies to a verification trace from any transfer provider. -/
