@@ -22,6 +22,8 @@ def write(guest, path, value):
 
 
 def admin(database, query):
+    if replication is not None:
+        return replication.admin(database, query)
     return kube2.succeed("cd / && " + shlex.join([tools["runuser"], "-u", "postgres", "--", tools["psql"],
                                      "-XqAtw", "-v", "ON_ERROR_STOP=1", "-d", database, "-c", query])).strip()
 
@@ -47,7 +49,7 @@ def pg_profile(*names):
     for name in names:
         db = name.removesuffix("_ro")
         user = "web_reader" if name.endswith("_ro") else db
-        lines.extend([f"[{name}]", "host=" + tools["database"], "dbname=" + db, "user=" + user,
+        lines.extend([f"[{name}]", "host=" + pg_host, "dbname=" + db, "user=" + user,
                       "password=" + passwords[user], "connect_timeout=5", "target_session_attrs=primary"])
     return "\n".join(lines) + "\n"
 
@@ -61,7 +63,11 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
     install_backend(kube2, timeout)
     route = get("service/" + endpoint["name"])["spec"]["clusterIP"]
     assert route and route != worker_ip
-    kube2.wait_for_unit("postgresql-setup.service", timeout=timeout)
+    if replication is None:
+        kube2.wait_for_unit("postgresql-setup.service", timeout=timeout)
+        pg_host = tools["database"]
+    else:
+        pg_host = replication.install()
     passwords = {name: secrets.token_hex(24) for name in (*dbs, "web_reader")}
     admin("postgres", "CREATE ROLE web_reader LOGIN; ALTER ROLE web_reader SET default_transaction_read_only=on")
     for user, password in passwords.items():

@@ -329,6 +329,13 @@ in
     advertised = true;
   };
 
+  kubernetes-managed-warm-advertised-writer-loss.x86_64-linux = scheduledWarm {
+    publication = true;
+    separateEvaluator = true;
+    advertised = true;
+    writerLoss = true;
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {

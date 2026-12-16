@@ -359,6 +359,19 @@ before the evaluator seals. The cache must serve exactly one successful
 body for each of the two new archives across all attempts. The independent
 receiver then checks delivery and recovery as in the transfer variant.
 
+The [advertised writer-loss variant](../../../nixos-tests/kubernetes-managed-warm-advertised-writer-loss.py)
+places the trigger registry, evaluator ledger and managed realization
+database on one synchronous CloudNativePG cluster. Its three database
+guests are separate from the evaluator, builder and receiver. The driver
+crashes the current primary’s guest after the third failed pass, while
+the input advertisement is still missing and before any launch claim.
+It compares the promoted Pod’s two charges, registration, directory and
+scheduler cursors with the original rows. The builder and controller
+must reach the promoted Pod through their unchanged libpq profiles.
+One more scheduler pass must fail on the missing advertisement before
+restoration and completion. This tests one database host loss between
+passes. All application hosts and their local stores survive.
+
 ## Scale reusable realization workers
 
 Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
@@ -590,6 +603,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-managed-warm-scheduled`](../../../nixos-tests/kubernetes-managed-warm-scheduled.py) | Reconcile a saved trigger, realize its first report and replace the gateway before sealing evaluation. | 8 GiB |
 | [`kubernetes-managed-warm-transfer`](../../../nixos-tests/kubernetes-managed-warm-transfer.py) | Stage a signed derivation on a cold builder, build before the remote evaluator seals and publish to a third store. | 10 GiB |
 | [`kubernetes-managed-warm-advertised`](../../../nixos-tests/kubernetes-managed-warm-advertised.py) | Retry a charged assignment after missing cache inputs and reuse the partially copied closure before seal. | 10 GiB |
+| [`kubernetes-managed-warm-advertised-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-advertised-writer-loss.py) | Lose the synchronous database writer with a partial input copy and retry the same charged assignment before launch. | 22 GiB |
 | [`kubernetes-managed-warm-host-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py) | Lose the synchronous writer during a stock build. Retry through the original Service and replay completion after supervisor replacement. | 16 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |

@@ -9,7 +9,9 @@
   publication ? false,
   separateEvaluator ? false,
   advertised ? false,
+  writerLoss ? false,
 }:
+assert !writerLoss || advertised;
 assert !advertised || separateEvaluator;
 assert !separateEvaluator || publication;
 let
@@ -31,12 +33,26 @@ let
     config.Env = [ "PATH=/bin" ];
   };
   imageRef = "${image.imageName}:${image.imageTag}";
+  db = import ./kubernetes-postgres.nix {
+    inherit pkgs;
+    databaseHosts = [
+      "kube3"
+      "kube4"
+      "kube5"
+    ];
+  };
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
-    servers = [ "kube2" ];
-    agents = [ "kube1" ];
-    images = [ image ];
-    imageRefs = [ "docker.io/library/${imageRef}" ];
+    servers = [
+      "kube2"
+    ]
+    ++ lib.optionals writerLoss [
+      "kube3"
+      "kube4"
+    ];
+    agents = [ "kube1" ] ++ lib.optional writerLoss "kube5";
+    images = [ image ] ++ lib.optionals writerLoss db.images;
+    imageRefs = [ "docker.io/library/${imageRef}" ] ++ lib.optionals writerLoss db.imageRefs;
     imageImportSeconds = 360;
   };
   host = import ./managed-warm-worker/host.nix {
@@ -121,7 +137,8 @@ in
         "publication"
       else
         "scheduled"
-    );
+    )
+    + lib.optionalString writerLoss "-writer-loss";
   nodes = {
     kube1 = {
       imports = [
@@ -146,7 +163,7 @@ in
         cluster.nodes.kube2
         common
       ];
-      services.postgresql = {
+      services.postgresql = lib.mkIf (!writerLoss) {
         enable = true;
         package = pg;
         enableTCPIP = true;
@@ -172,13 +189,12 @@ in
           host source,ledger,managed web_reader 0.0.0.0/0 scram-sha-256
         '';
       };
-      networking.firewall.allowedTCPPorts = [
-        5432
-      ]
-      ++ lib.optionals publication [
-        18081
-        18082
-      ];
+      networking.firewall.allowedTCPPorts =
+        lib.optional (!writerLoss) 5432
+        ++ lib.optionals publication [
+          18081
+          18082
+        ];
       virtualisation.writableStore = lib.mkIf publication true;
       nix = lib.mkIf publication {
         package = pkgs.nix;
@@ -195,6 +211,12 @@ in
       };
     };
   }
+  // lib.optionalAttrs writerLoss (
+    lib.genAttrs db.databaseHosts (name: {
+      imports = [ cluster.nodes.${name} ];
+      virtualisation.diskSize = lib.mkForce 20480;
+    })
+  )
   // lib.optionalAttrs separateEvaluator {
     origin = {
       boot.kernel.sysctl."vm.overcommit_memory" = 1;
@@ -266,6 +288,9 @@ in
         origin = nodes.origin.networking.primaryIPAddress;
         bash = "${pkgs.bash}";
       }
+      // lib.optionalAttrs writerLoss {
+        inherit (db) operatorManifest resources;
+      }
       // lib.optionalAttrs advertised {
         cacheScript = "${./kubernetes-warm-cache.py}";
       }
@@ -308,6 +333,12 @@ in
         "transfer = None\n"
     )
     + lib.optionalString advertised (builtins.readFile ./kubernetes-managed-warm-advertised.py)
+    + (
+      if writerLoss then
+        db.python + builtins.readFile ./kubernetes-managed-warm-advertised-writer-loss.py
+      else
+        "replication = None\n"
+    )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
     + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
     + lib.optionalString separateEvaluator ''
