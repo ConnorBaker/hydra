@@ -1,8 +1,7 @@
 module
 
-public import HydraQueuePostgres.RegistrationAdmission.Identity
+public import HydraQueuePostgres.NamedEvaluationConsumer.Policy
 public import HydraQueuePostgres.HeldRound.Cursor
-public import HydraQueue.NamedEvaluationConsumer
 import all HydraQueuePostgres.RegistrationAdmission.Identity
 import all HydraQueue.NamedEvaluationConsumer
 import HydraFoundation.EST
@@ -56,25 +55,35 @@ public def select (routes : Array (Endpoint ε)) (call : GrantCall) (assignment 
 /-- Recheck the retained enrollment and its source before any journal
 effect. The common consumer confirms the receipt and current dispatch
 before Start and requires positive quiescence before ordinary release. -/
+public def visitWithPolicy (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (store : ResourceReservation.Store)
+    (row : HeldRound.Grant (role routes) c.pin) (mode : PolicyMode) : IO Unit := do
+  let endpoint ← IO.ofExcept (select routes row.call row.assignment)
+  let policy ← policyAt source writer c row.call row.assignment mode
+  advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy
+
+/-- Advance a legacy enrollment with the original one-shot interpretation. -/
 public def visit (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
     (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (store : ResourceReservation.Store)
-    (row : HeldRound.Grant (role routes) c.pin) : IO Unit := do
-  let endpoint ← IO.ofExcept (select routes row.call row.assignment)
-  unless ← (PostgresAdmission.Identity.port source writer c 1).check row.call do
-    throw (IO.userError "unconfirmed original evaluation enrollment")
-  advance decode store endpoint row.call row.assignment quiescent false
+    (row : HeldRound.Grant (role routes) c.pin) : IO Unit :=
+  visitWithPolicy source writer c routes decode quiescent store row .legacy
 
 /-- Reopen the same store and held cursor for one bounded evaluation
 round. Failed visits report an error even if the marker has advanced. -/
-public def runOnce (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
-    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (batch : Nat) : IO Unit := do
+public def runOnceWithPolicy (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (batch : Nat) (mode : PolicyMode) : IO Unit := do
   validate routes
   let verify := (PostgresAdmission.Identity.scope source writer c).binding.verify
   verify
   let tx := guarded source writer c
   let held ← HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits, .ordinary⟩ batch
   let store ← ResourceReservedPostgres.openWith tx c.pool c.limits
-  HeldRound.run held (visit source writer c routes decode quiescent store) verify true
+  HeldRound.run held (fun row => visitWithPolicy source writer c routes decode quiescent store row mode) verify true
+
+/-- Run the legacy round for registrations carrying no explicit policy. -/
+public def runOnce (source writer : Tx) (c : Config) (routes : Array (Endpoint ε))
+    (decode : ExecutionDecoder) (quiescent : Seal → IO Bool) (batch : Nat) : IO Unit :=
+  runOnceWithPolicy source writer c routes decode quiescent batch .legacy
 
 /-- Selection recovers a protected route in the roster, matching the
 authority and claimant of this first assignment. -/
@@ -106,65 +115,75 @@ public theorem selected {routes : Array (Endpoint ε)} {call assignment endpoint
 /-- Every successful visit compared the retained registration immediately
 before invoking the common consumer on the identical call and assignment. -/
 public theorem visited {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent store row a b}
-    (ok : visit source writer c routes decode quiescent store row a = .ok () b) :
-    ∃ endpoint u, select routes row.call row.assignment = .ok endpoint ∧
-      (PostgresAdmission.Identity.port source writer c 1).check row.call a = .ok true u ∧
-      advance decode store endpoint row.call row.assignment quiescent false u = .ok () b := by
-  unfold visit at ok
+    {decode quiescent store row mode a b}
+    (ok : visitWithPolicy source writer c routes decode quiescent store row mode a = .ok () b) :
+    ∃ endpoint policy u, select routes row.call row.assignment = .ok endpoint ∧
+      policyAt source writer c row.call row.assignment mode a = .ok policy u ∧
+      advanceWithPolicy decode store endpoint row.call row.assignment quiescent false policy u = .ok () b := by
+  unfold visitWithPolicy at ok
   obtain ⟨endpoint, _, valid, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨choice, rfl⟩ := PostgresCursor.ofExcept_ok.mp valid
-  obtain ⟨checked, u, same, sent⟩ := EST.bind_ok.mp ok
-  cases checked
-  · contradiction
-  exact ⟨endpoint, u, choice, same, sent⟩
+  obtain ⟨policy, u, same, sent⟩ := EST.bind_ok.mp ok
+  exact ⟨endpoint, policy, u, choice, same, sent⟩
 
 /-- After retained enrollment, a waiting or settled seal ends the actual
 visit at the common settlement call. Neither branch attempts Start. -/
 public theorem sealed_visit {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent store row endpoint settlement s u t}
+    {decode quiescent store row mode policy endpoint settlement s u t}
     (chosen : select routes row.call row.assignment = .ok endpoint)
-    (enrolled : (PostgresAdmission.Identity.port source writer c 1).check row.call s = .ok true u)
-    (observed : NamedCapacity.settleSuperseded decode store endpoint row.call row.assignment quiescent false u =
+    (enrolled : policyAt source writer c row.call row.assignment mode s = .ok policy u)
+    (observed : NamedCapacity.settleSupersededWithPolicy decode store endpoint row.call row.assignment quiescent false policy u =
       .ok (.ok settlement) t)
     (sealed : settlement ≠ .open) :
-    visit source writer c routes decode quiescent store row s = .ok () t := by
-  unfold visit
+    visitWithPolicy source writer c routes decode quiescent store row mode s = .ok () t := by
+  unfold visitWithPolicy
   rw [chosen]
   refine EST.bind_ok.mpr ⟨endpoint, s, rfl, ?_⟩
-  refine EST.bind_ok.mpr ⟨true, u, enrolled, ?_⟩
-  unfold advance
+  refine EST.bind_ok.mpr ⟨policy, u, enrolled, ?_⟩
+  unfold advanceWithPolicy
   refine EST.bind_ok.mpr ⟨_, t, observed, ?_⟩
   cases settlement with
   | «open» => exact (sealed rfl).elim
-  | awaitingQuiescence | settled => rfl
+  | awaitingQuiescence | withheldDecision | settled => rfl
 
 /-- A rejected selection stops before reading either history or contacting
 an evaluator, including for a mismatched invocation in a held row. -/
 public theorem refused {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
     {row : HeldRound.Grant (role routes) c.pin} {reason}
     (bad : select routes row.call row.assignment = .error reason)
-    (decode quiescent store) :
-    visit source writer c routes decode quiescent store row = throw (IO.userError reason) := by
-  unfold visit
+    (decode quiescent store mode) :
+    visitWithPolicy source writer c routes decode quiescent store row mode = throw (IO.userError reason) := by
+  unfold visitWithPolicy
   rw [bad]
   rfl
+
+/-- If policy selection fails after route selection, no evaluator visit
+starts and the error retains the state returned by that observation. -/
+public theorem policy_refused {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
+    {decode quiescent store row mode endpoint cause s t}
+    (chosen : select routes row.call row.assignment = .ok endpoint)
+    (unavailable : policyAt source writer c row.call row.assignment mode s = .error cause t) :
+    visitWithPolicy source writer c routes decode quiescent store row mode s = .error cause t := by
+  unfold visitWithPolicy
+  rw [chosen]
+  refine EST.bind_error.mpr (.inr ⟨endpoint, s, rfl, ?_⟩)
+  exact EST.bind_error.mpr (.inl unavailable)
 
 /-- A successful pass checked the source and reverse binding before
 opening the original evaluation cursor and pool through one ledger adapter.
 The shared round verifies the binding again after joining its visits. -/
 public theorem reopened {source writer : Tx} {c : Config} {routes : Array (Endpoint ε)}
-    {decode quiescent batch a b}
-    (ok : runOnce source writer c routes decode quiescent batch a = .ok () b) :
+    {decode quiescent batch mode a b}
+    (ok : runOnceWithPolicy source writer c routes decode quiescent batch mode a = .ok () b) :
     ∃ tx u v held w store x,
       validate routes a = .ok () u ∧
       (PostgresAdmission.Identity.scope source writer c).binding.verify u = .ok () v ∧
       HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits, .ordinary⟩ batch v =
         .ok held w ∧
       ResourceReservedPostgres.openWith tx c.pool c.limits w = .ok store x ∧
-      HeldRound.run held (visit source writer c routes decode quiescent store)
+      HeldRound.run held (fun row => visitWithPolicy source writer c routes decode quiescent store row mode)
         (PostgresAdmission.Identity.scope source writer c).binding.verify true x = .ok () b := by
-  unfold runOnce at ok
+  unfold runOnceWithPolicy at ok
   obtain ⟨⟨⟩, _, configured, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨⟨⟩, _, verified, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨_, _, opened, ok⟩ := EST.bind_ok.mp ok

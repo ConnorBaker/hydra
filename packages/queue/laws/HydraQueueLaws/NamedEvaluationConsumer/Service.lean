@@ -47,7 +47,7 @@ public theorem no_dispatch
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
-  · unfold advance
+  · unfold advance advanceWithPolicy
     refine EST.bind_ok.mpr ⟨_, _, opened, ?_⟩
     exact EST.bind_ok.mpr ⟨_, _, stale, rfl⟩
   · rintro ⟨_, _, reply, first, second⟩
@@ -61,7 +61,7 @@ public theorem awaiting {evidence : Seal}
     advance IetsInventoryProfile.executionDecoder store (.bound remote) row.call row.assignment q enabled s = .ok () t ∧
       ¬Observed store remote row q enabled s := by
   constructor
-  · unfold advance
+  · unfold advance advanceWithPolicy
     exact EST.bind_ok.mpr ⟨_, _, waiting, rfl⟩
   · rintro ⟨_, _, _, first, _⟩
     cases first.symm.trans waiting
@@ -206,7 +206,7 @@ public theorem Target.Opportunity.issued (ready : x.Opportunity exe store table 
   have advanced : advance IetsInventoryProfile.executionDecoder store (.bound x.remote) x.grant.call x.grant.assignment
       (·.quiescent (x.route.trustDirectSuccess.getD false)) (x.route.enablePrelaunch.getD false) a =
       finish (answer.map JournalAuthority.Receipt.value) t := by
-    unfold advance
+    unfold advance advanceWithPolicy
     erw [EST.bind_of_ok _ opened]
     dsimp only
     erw [EST.bind_of_ok _ began]

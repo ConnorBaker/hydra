@@ -11,17 +11,23 @@ open Hydra.Controller.RemoteEvaluationWork
 retry only under a current dispatch. Settlement can instead concern an
 older hold. Reserve the cancellation marker even on routes where prelaunch
 has since been disabled, so a lost receipt cannot weaken recovery policy. -/
-public def advance (decode : Hydra.Evaluator.ExecutionDecoder) (store : ResourceReservation.Store)
+public def advanceWithPolicy (decode : Hydra.Evaluator.ExecutionDecoder) (store : ResourceReservation.Store)
     (endpoint : Endpoint StartFailure)
     (call : GrantCall) (assignment : Authorized.Assignment) (quiescent : Seal → IO Bool)
-    (enablePrelaunch : Bool := false) : IO Unit := do
-  match ← NamedCapacity.settleSuperseded decode store endpoint call assignment quiescent enablePrelaunch with
+    (enablePrelaunch : Bool) (policy : Option (FailurePolicy call assignment)) : IO Unit := do
+  match ← NamedCapacity.settleSupersededWithPolicy decode store endpoint call assignment quiescent enablePrelaunch policy with
   | .ok .open =>
     match ← NamedCapacity.begin store endpoint call with
     | .ok _ | .error .notDispatched => pure ()
     | .error _ => throw (IO.userError "could not obtain the original evaluator Start observation")
-  | .ok (.awaitingQuiescence _) | .ok (.settled ..) => pure ()
+  | .ok (.awaitingQuiescence _) | .ok (.withheldDecision _) | .ok (.settled ..) => pure ()
   | .error _ => throw (IO.userError "could not observe the exact granted evaluator terminal")
+
+/-- Advance work using the original one-shot evaluator interpretation. -/
+public def advance (decode : Hydra.Evaluator.ExecutionDecoder) (store : ResourceReservation.Store)
+    (endpoint : Endpoint StartFailure) (call : GrantCall) (assignment : Authorized.Assignment) (quiescent : Seal → IO Bool)
+    (enablePrelaunch : Bool := false) : IO Unit :=
+  advanceWithPolicy decode store endpoint call assignment quiescent enablePrelaunch none
 
 private def granted (assignment : Authorized.Assignment) (result : GrantRecovery.Result) :
     IO Authorized.Assignment := do

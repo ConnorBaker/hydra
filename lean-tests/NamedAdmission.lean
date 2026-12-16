@@ -684,20 +684,25 @@ private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id
 
 -- Use a separate registered generation so the ordinary successful evaluation
 -- and its child replay stay covered. The protected journal supplies the join.
+open NamedEvaluationConsumer.Postgres in
 private def failurePolicy (source ledger : Postgres.Transaction) (c : Config)
     (sqlite directory : System.FilePath) (exe : String) {id : JournalAuthority.Id}
-    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) : IO Unit := do
+    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) (accepted : Option FailureRule)
+    (malformed := false) : IO Unit := do
   let p := { profile directory with bindingDescriptor := some ManagedIets.profileDescriptor }
   let inputs := p.binding exe
-  let token := Array.replicate 32 (8 : UInt8)
+  let token ← IO.getRandomBytes 32
   let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
-  let binding := (Json.mkObj [
+  let base := [
     ("producer", Json.mkObj [("profile", toJson p.key), ("authority", toJson id.val),
-      ("journalSource", toJson (inputs.data.map UInt8.toNat)), ("operation", toJson (token.map UInt8.toNat))]),
-    ("evaluationPlacement", toJson placement)]).compress.toUTF8
+      ("journalSource", toJson (inputs.data.map UInt8.toNat)), ("operation", toJson (token.data.map UInt8.toNat))]),
+    ("evaluationPlacement", toJson placement)]
+  let binding := (Json.mkObj (base ++ if malformed then [("evaluationFailurePolicy", .null)]
+    else accepted.toList.map FailureRule.field)).compress.toUTF8
   let registry ← PostgresJobsetRunRegistry.openWith source
   let scope := "consumer".toUTF8
-  let label := "one-shot failure".toUTF8
+  let label := (if malformed then "malformed policy" else
+    match accepted with | none => "legacy failure" | some .oneShot => "one-shot failure" | some .abstain => "abstain").toUTF8
   let .accepted run ← registry.ensure scope label label binding
     | throw (IO.userError "missing failure registration")
   let entry := PostgresEnrollment.Entry.evaluation scope run.request run.binding run.attempt
@@ -705,15 +710,17 @@ private def failurePolicy (source ledger : Postgres.Transaction) (c : Config)
   let offer : Call := ⟨⟨run.attempt.invocation, run.attempt.number⟩, choice.operation,
     ⟨choice.claimant, none, choice.descriptor⟩⟩
   let work ← IO.ofExcept (PostgresEnrollment.evaluationWork offer)
-  check (work.profileBinding.toUTF8 == inputs && work.operation == ⟨token⟩ && work.authority == id.val)
+  check (work.profileBinding.toUTF8 == inputs && work.operation == token && work.authority == id.val)
     "crossed managed failure binding"
   retain source ledger c offer ⟨entry, choice.id, choice.worker⟩
-  let .stopped ← runOnce source ledger c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
-    | throw (IO.userError "failed admission for failure control")
   let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
-  let some (.recorded (.granted 0)) ←
-      store.authority.lookupGrantReceipt offer.key offer.operation offer.request
-    | throw (IO.userError "missing failure control grant")
+  let receipt := store.authority.lookupGrantReceipt offer.key offer.operation offer.request
+  for _ in [:4] do
+    if (← receipt).isSome then break
+    let .stopped ← runOnce source ledger c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
+      | throw (IO.userError "failed admission for failure control")
+  let some (.recorded (.granted 0)) ← receipt
+    | throw (IO.userError s!"missing failure control grant for {offer.key.request}")
   let journal := (← SQLiteJournal.openProtected sqlite (directory / "evaluation.sqlite") id).store
   let .created ← journal.begin work.attempt work.source | throw (IO.userError "failure fixture did not begin")
   let outcome := IetsJournal.TerminalOutcome.commandFailed 2 "same diagnostic"
@@ -724,28 +731,59 @@ private def failurePolicy (source ledger : Postgres.Transaction) (c : Config)
   let route := { endpoint with start := fun _ _ _ => throw (IO.userError "sealed failure reached Start") }
   let capacity ← store.capacity
   let seen ← IO.mkRef (0 : Nat)
-  let compare := fun permit (evidence : Seal) => do
+  let compare := fun (permit : Bool) (evidence : Seal) => do
     check (decide (evidence.call = offer) && evidence.assignment == 0 && evidence.descriptor == work &&
       evidence.terminal.reportCount == 0 && evidence.terminal.outcome == outcome && evidence.joined.isSome)
       "crossed one-shot failure evidence"
     seen.modify (· + 1)
     if permit then evidence.quiescent false else pure false
-  let visit := fun tx permit => NamedEvaluationConsumer.Postgres.visit tx ledger c #[.bound route]
-    IetsInventoryProfile.executionDecoder (compare permit) store ⟨offer, 0⟩
-  rejectPage (visit ledger false)
-  check ((← seen.get) == 0) "a changed registration source reached the failure classifier"
-  visit source false
-  check ((← seen.get) == 1 && (← store.authority.authority offer.key) == .pending (some 0) &&
-      (← store.authority.held).contains (offer.key, 0) && (← store.capacity) == capacity)
-    "unconfirmed quiescence changed the pending decision or released the charge"
-  visit source true
-  check ((← seen.get) == 2 && (← store.authority.authority offer.key) == .terminal 0 .failed &&
-      !(← store.authority.held).contains (offer.key, 0))
-    "the default one-shot visit did not settle the exact failure"
-  visit source true
-  check ((← seen.get) == 3 && (← store.authority.authority offer.key) == .terminal 0 .failed &&
-      !(← store.authority.held).contains (offer.key, 0))
-    "a stale charge replay changed the failure decision"
+  let visit := fun tx mode permit => do
+    let store ← ResourceReservedPostgres.reopen ledger c.pool c.limits c.pin.identity
+    visitWithPolicy tx ledger c #[.bound route] IetsInventoryProfile.executionDecoder
+      (compare permit) store ⟨offer, 0⟩ mode
+  let assertPending := fun (message : String) => do
+    check ((← store.authority.authority offer.key) == .pending (some 0) &&
+      (← store.authority.held).contains (offer.key, 0) && (← store.capacity) == capacity) message
+  let mode : PolicyMode := if accepted.isSome || malformed then .retained else .legacy
+  rejectPage (visit ledger mode false)
+  if malformed then
+    rejectPage (visit source .legacy true)
+    rejectPage (visit source .retained true)
+  else
+    rejectPage (visit source (if accepted.isSome then .legacy else .retained) true)
+  check ((← seen.get) == 0) "incorrect policy source or mode reached the failure observation"
+  assertPending "a refused policy read changed the pending assignment"
+  if !malformed then
+    visit source mode false
+    check ((← seen.get) == 1) "the valid policy read did not reach the exact failure observation"
+    assertPending "unconfirmed quiescence changed the pending decision or released the charge"
+    if accepted == some .abstain then
+      let other := (Json.mkObj (base ++ [FailureRule.field .oneShot])).compress.toUTF8
+      let .replayed replay ← registry.ensure scope label label other
+        | throw (IO.userError "changed candidate did not recover the original policy")
+      check (replay.attempt == work.attempt && replay.binding == binding) "retry changed accepted policy"
+      let rewrite := fun (body : ByteArray) => do
+        discard <| source s!"UPDATE hydra_jobset_run_registry.runs
+          SET binding = decode('{Hydra.Sql.encodeBlob body}', 'hex') WHERE invocation = {offer.key.request}" false
+      rewrite other
+      try
+        rejectPage (visit source .retained true)
+        check ((← seen.get) == 1) "changed policy bytes reached the evaluator"
+        assertPending "changed policy bytes replaced the original decision"
+      finally rewrite binding
+    visit source mode true
+    visit source mode true
+    check ((← seen.get) == 3) "the restarted visitor did not read the exact seal twice"
+    if accepted != some .abstain then
+      check ((← store.authority.authority offer.key) == .terminal 0 .failed &&
+          !(← store.authority.held).contains (offer.key, 0))
+        "one-shot policy did not settle the exact failure once"
+      return
+  assertPending "the declined or invalid policy changed the pending decision or released the charge"
+  -- End the fixture's own outstanding generations before the unrelated queue checks.
+  let .committed ← store.authority.resolve offer.key offer.request.claimant 0 .cancelled
+    | throw (IO.userError "could not cancel the fixture-only policy case")
+  check (← store.authority.release offer.key 0) "could not release the cancelled fixture case"
 
 private def rule (id : JournalAuthority.Id) : NamedEvaluationMaterialization.Rule :=
   { authority := id.val, profile := "consumer", name := ["early"], output := "out"
@@ -1460,7 +1498,10 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
     attempted.set false
     visit source refuse wait
     check (!(← attempted.get)) "settled grant was submitted again"
-    failurePolicy source ledger c sqlite directory exe endpoint
+    failurePolicy source ledger c sqlite directory exe endpoint none
+    failurePolicy source ledger c sqlite directory exe endpoint (some .oneShot)
+    failurePolicy source ledger c sqlite directory exe endpoint (some .abstain)
+    failurePolicy source ledger c sqlite directory exe endpoint none true
 
 structure ManagedTools where
   psql : System.FilePath

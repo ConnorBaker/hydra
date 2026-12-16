@@ -111,7 +111,7 @@ public theorem Sent.command (sent : Sent store route call work assignment answer
           return .ok (.settled evidence decision released) : IO (Except (Error e) Settlement)) w
       else .ok (.ok (.awaitingQuiescence evidence)) w := by
   intro evidence proposal
-  unfold settleSuperseded
+  unfold settleSuperseded settleSupersededWithPolicy
   erw [EST.bind_of_ok _ (recheck sent decoded again)]
   dsimp only
   erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked e j × Assignment)) v = .ok _ v from rfl)]
@@ -221,7 +221,7 @@ public theorem retired {decision evidence direct released}
         (initial, .ready) events (final, .answered receipt.value) ∧
         ∀ recovered, Preserves final recovered →
         ∀ source, (Hydra.Evaluation.Prelaunch.begin (recovered work.attempt) source).1 ≠ .created := by
-  unfold settleSuperseded at done
+  unfold settleSuperseded settleSupersededWithPolicy at done
   erw [EST.bind_of_ok _ (recheck sent decoded again)] at done
   dsimp only at done
   erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked e j × Assignment)) v = .ok _ v from rfl)] at done
@@ -297,7 +297,7 @@ public theorem Sent.pending (sent : Sent store route call work assignment answer
     (quiescent : Seal → IO Bool) (fence : Bool) :
     settleSuperseded IetsInventoryProfile.executionDecoder store (.bound route)
       call assignment quiescent fence u = .ok (.ok .open) w := by
-  unfold settleSuperseded
+  unfold settleSuperseded settleSupersededWithPolicy
   erw [EST.bind_of_ok _ (recheck sent decoded again)]
   dsimp only
   erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked e j × Assignment)) v = .ok _ v from rfl)]
