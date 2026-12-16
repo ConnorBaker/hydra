@@ -201,6 +201,42 @@ This local check uses no AWS services, message broker, real Iets
 evaluation or Nix build of the greeting. Killing the controller process
 leaves the gateway, database and execution journal available.
 
+## Check separate evaluator and builder hosts
+
+On Linux, run the [three-VM check](workload.nix) from the checkout root.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link .#checks.x86_64-linux.managed-cloud-workload
+```
+
+The [driver](workload.py) submits through one nginx address while the
+controller is stopped. PostgreSQL 17 runs on that frontend with a test-only
+libpq service file and trusted VM network. The other two VMs run the
+installed evaluator with pinned Iets and the managed worker with stock
+Nix. The worker starts after the evaluation slot is released and the
+build slot is charged. A private mount namespace lets the test hold the
+cold output lock while it kills the controller. The same ingress must
+replay the original run and reject changed intent. The replacement
+poller must preserve the grant. After unlocking, the test compares
+the sealed evaluator report, retained Nix result, joined launch, released
+slot and greeting on the builder. It checks that the evaluator store
+still lacks that output. A fresh token must then produce a distinct
+evaluation and launch with its own release. The output may already be
+available for this second run.
+
+For this fixed greeting, add a distinct private IPv4 `builder` alongside
+`executor` in the role arguments. Import `roles.evaluator` at `executor`
+and `roles.builder` at `builder` in place of `roles.execution`. Allow
+the frontend to reach 20060 and 20070 on their respective hosts.
+Preserve both hosts’ state and stores and initialize the managed
+execution directory only on the builder. Omitting `builder` retains
+the original combined host. Each store has the same preinstalled
+derivation and input closure from the bundle. This check covers no
+derivation transport, general remote source availability, ingress
+failover or cloud provisioning.
+
 ## Live acceptance still required
 
 * Stop both controllers, register work, replace one frontend and retry

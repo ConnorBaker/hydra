@@ -3,9 +3,17 @@
   writer ? null,
   route ? null,
   executor,
+  builder ? executor,
 }:
 let
-  profile = import ./. { inherit writer route executor; };
+  profile = import ./. {
+    inherit
+      writer
+      route
+      executor
+      builder
+      ;
+  };
   json = role: pkgs.writeText "hydra-cloud-${role}.json" (builtins.toJSON profile.${role});
 in
 pkgs.linkFarm "hydra-cloud" {

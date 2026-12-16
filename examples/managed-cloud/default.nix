@@ -3,6 +3,7 @@
   writer ? null,
   route ? null,
   executor,
+  builder ? executor,
   bin ? "/run/current-system/sw/bin",
 }:
 let
@@ -125,13 +126,15 @@ let
     }
   ];
   octet = "(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])";
+  privateIP =
+    address:
+    builtins.match "(10[.]${octet}|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.]${octet}[.]${octet}" address
+    != null;
 in
 assert (writer == null) != (route == null);
 assert builtins.substring 0 1 bin == "/";
 assert builtins.seq connection true;
-assert
-  builtins.match "(10[.]${octet}|172[.](1[6-9]|2[0-9]|3[01])|192[.]168)[.]${octet}[.]${octet}" executor
-  != null;
+assert privateIP executor && privateIP builder;
 {
   serviceFile = connection.services;
 
@@ -177,7 +180,7 @@ assert
       ];
       realizationWorker = {
         name = "managed";
-        host = executor;
+        host = builder;
         port = 20070;
         inherit profiles;
       };
