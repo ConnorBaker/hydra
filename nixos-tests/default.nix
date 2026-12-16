@@ -803,6 +803,15 @@ in
     }
   );
 
+  managed-iets-retry = forEachSystem (
+    system:
+    import ./managed-iets-retry.nix {
+      inherit system nixpkgs;
+      iets = ietsFor system;
+      leanPrograms = leanProgramsFor system;
+    }
+  );
+
   paired-native-publication = forEachSystem (
     system:
     import ./paired-native-publication.nix {
