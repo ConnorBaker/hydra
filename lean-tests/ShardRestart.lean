@@ -461,6 +461,38 @@ private def finish (sqlite database : String) : IO Unit := do
   checkLookup (← observe sealing missingPositive) missingReport.name
     (fun | .unknown => true | _ => false) "an uncertified region exposed absence"
 
+-- Change private snapshots, never the authority exercised by later retries.
+-- The first and replacement producers return the same logical citation.
+private def checkHistory (sqlite database : String) : IO Unit := IO.FS.withTempDir fun scratch => do
+  let key := blob parent.id
+  let saved := "hydra_shard_history"
+  let receipts := "hydra_shard_receipts"
+  let physical := "hydra_shard_report_receipts"
+  let checkFork := fun name sql => do
+    let path := scratch / name
+    runSql sqlite database s!"VACUUM INTO '{path.toString.replace "'" "''"}';"
+    runSql sqlite path.toString sql
+    fails (readCheckpoint ⟨sqlite⟩ path roster) s!"accepted damaged checkpoint {name}"
+  let refusal := s!"parent={key} AND operation={blob "overlap"}"
+  let published := s!"parent={key} AND report={blob repeatedEarly}"
+  checkFork "missing-command" s!"DELETE FROM {saved} WHERE {refusal};"
+  checkFork "missing-publication" s!"DELETE FROM {saved} WHERE {published};"
+  checkFork "missing-command-receipt" s!"DELETE FROM {receipts} WHERE {refusal};"
+  checkFork "missing-physical-receipt" s!"DELETE FROM {physical} WHERE {published};"
+  checkFork "changed-ordinal" s!"UPDATE {physical} SET ordinal='123' WHERE {published};"
+  checkFork "duplicate-command" s!"UPDATE {saved} SET operation={blob "duplicate"} WHERE {refusal};"
+  checkFork "duplicate-publication" s!"UPDATE {saved} SET report={blob early} WHERE {published};"
+  checkFork "reordered-publications" s!"UPDATE {saved}
+    SET report=CASE WHEN report={blob early} THEN {blob repeatedEarly} ELSE {blob early} END
+    WHERE parent={key} AND name={blob early.name};"
+  checkFork "crossed-canonical" s!"UPDATE hydra_shard_reports SET report={blob repeatedEarly}
+    WHERE parent={key} AND name={blob early.name};"
+  -- Distinct SQL operation blobs can decode to the same command identifier.
+  let alternate := "CAST('\"\\u0064uplicate\"' AS BLOB)"
+  checkFork "decoded-duplicate" s!"BEGIN; PRAGMA defer_foreign_keys=ON;
+    UPDATE {receipts} SET operation={alternate} WHERE {refusal};
+    UPDATE {saved} SET operation={alternate} WHERE {refusal}; COMMIT;"
+
 private def recover (sqlite database : String) : IO Unit := do
   let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some fun _ _ =>
     throw (IO.userError "historical report replays should not consult the producer verifier")) (roster := some roster)
@@ -474,6 +506,7 @@ private def recover (sqlite database : String) : IO Unit := do
         (certificate parent.root newChild) #[left, right]) .settled) ∧
       history[10]? = some (.report leftReport leftReport) ∧ history[13]? = some (.report rightReport rightReport))
     "lost a command, refusal, physical report or canonical citation at recovery"
+  checkHistory sqlite database
   check (checkpoint.frontier.entries.size = 3 ∧ checkpoint.frontier.entries.all (·.terminal.isSome) ∧
     checkpoint.canonical.size = 3) "the joint checkpoint lost a settled obligation or report"
   checkReports registry #[early, leftReport, rightReport]
@@ -481,6 +514,10 @@ private def recover (sqlite database : String) : IO Unit := do
     "a reopened controller lost the original worker's receipt"
   check ((← registry.acceptReport repeatedEarly) = .replayed early)
     "a reopened controller lost the replacement's receipt or original citation"
+  check ((← registry.submit parent.id "claim/root/1" firstClaim) = .replayed (.assigned oldChild))
+    "the superseded claim lost its receipt"
+  check ((← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster).history = history)
+    "a command or publication retry added a duplicate event"
   checkEarlyIntent (← openRealizations sqlite database) early
   let sealing ← Sealing.openStore ⟨sqlite⟩ ⟨database⟩ fun _ =>
     throw (IO.userError "a committed seal should replay without consulting the coverage verifier")
