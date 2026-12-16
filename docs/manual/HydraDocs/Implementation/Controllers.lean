@@ -58,6 +58,7 @@ import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
 import HydraRegistryLaws.Reconcile
 import HydraAdmission.Recoverable
+import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraDelivery.RetainedPublication
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
@@ -120,6 +121,7 @@ import HydraWeb.Jobsets.ReadDetail
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
+import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
@@ -417,6 +419,16 @@ Give `remote.registry` the PostgreSQL backend, an absolute `executable` path to 
 Only fresh registration uses the writer. External controllers admit the evaluator, deliver its report and schedule the managed realization. A historical GET checks the epoch, invocation, retained launch and grant, then recovers the named receipt by key and winning assignment. The path describes the observed result. It establishes neither current availability nor publication.
 
 The `managed-http` branch of `NamedAdmission.lean` forces a jobset over HTTP. A separate scheduler and managed worker with fixture store and supervisor commands finish its child before the evaluator seals. Replace the gateway at the same address with the configured writer service absent. The original trigger replays and its historical URL still shows the result after settlement. A fresh trigger fails and leaves no registration.
+:::
+
+:::definition "managed-warm-scheduled-evaluator" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.runOnce, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm.deliverIfReady, Hydra.Controller.RemoteEvaluationWork.Seal.quiescent")
+Run `hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID` once per visit to an existing trigger. Give the JSON file `project`, `jobset`, the protected evaluator’s IPv4 `host` and `port`, an optional positive `deadlineMs` (default 10000), and the gateway’s `managedWarmQueue` with controller credentials. Keep the evaluator registry read-only. Grant write access to its ledger and to both destination services. Provision the pair, report policy and held evaluator roster separately.
+
+Before enrollment the command checks the installed transfer policy and compares the registered evaluation placement with the configured one. Each visit also advances a bounded admission round and held-grant round across the dedicated evaluator roster. Only the requested trigger supplies the report for transfer. A protected grant observation recovers attribution even after release. Starting work requires a current dispatch.
+
+Repeat the command under external supervision while the evaluator runs. A successful visit prints `pending` while awaiting a grant or first report and `transferred` when the destination confirms the proposal. Either answer leaves physical release to the held-grant visit. Arrange an observation while the first report is open. A first observation after seal requires an existing matching registration. Retry an uncertain response with the same token and histories. Trigger discovery and fair visits remain the supervisor’s responsibility.
+
+Managed command success and failure require a join before release. By default a successful direct command remains charged. Set `trustDirectSuccess` to true only when success establishes quiescence for every direct producer on the dedicated roster, including other triggers visited in the same round. The `managed-http` fixture holds back the first report, checks the charge, then lets a fresh controller transfer it before seal. After seal it checks both direct policies and recovers the identical child proposal.
 :::
 
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")

@@ -1,7 +1,8 @@
 import HydraAdmission.EvaluationEnrollment
-import HydraCompletionPostgres.ResourceReserved.HeldPage
+import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraNixExecution.NativeResult
 import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
@@ -82,42 +83,7 @@ open Hydra.Controller.NamedEvaluationMaterialization.Postgres
 open Hydra.Controller.NamedRealizationConsumer.Postgres
 open Hydra.Sql.Postgres (ServiceTarget Transaction)
 
-private structure History where
-  registry : ServiceTarget
-  ledger : ServiceTarget
-  evaluationOrigin : String
-  realizationOrigin : String
-  ledgerHistory : String
-  pool : String
-  resourceLimits : Array ResourceReservation.Limit
-  deriving FromJson
-
-structure Config where
-  evaluator : History
-  destination : History
-  wireHistory : String
-  scope : String
-  evaluationPlacement : EvaluationEnrollment.Placement
-  rule : NamedEvaluationMaterialization.Rule
-  deriving FromJson
-
-private def History.open (h : History) (psql : System.FilePath) (scopes : Array String)
-    (mode : ResourceReservedPostgres.Mode) : IO ScheduledObservation.History := do
-  let source := (h.registry.connection psql).transaction
-  let ledger := (h.ledger.connection psql).transaction
-  let limits := h.resourceLimits.qsort (fun a b => a.name < b.name)
-  -- An empty request interval in this dedicated namespace still checks
-  -- the native UUID and the mode-specific pool header.
-  let window : ResourceReservedPostgres.HeldPage.Window := ⟨h.ledgerHistory, h.pool, limits, 0, 0, mode⟩
-  let verify := do
-    let page ← ResourceReservedPostgres.HeldPage.query ledger window none 1
-    discard <| IO.ofExcept (ResourceReservedPostgres.HeldPage.checked window none 1
-      page.history page.binding page.rows)
-  let config : PostgresAdmission.Identity.Config :=
-    ⟨⟨"hydra_resource_reserved", h.ledgerHistory, verify⟩,
-      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes⟩
-  config.pin.verify
-  return ⟨(source · true), (ledger · true), config⟩
+abbrev Config := ScheduledConfig.Config
 
 private abbrev Lookup := ByteArray → ByteArray → IO (Option (JobsetRunRegistry.Run ByteArray ByteArray))
 

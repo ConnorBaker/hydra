@@ -15,10 +15,15 @@ let
     ]
   );
   producer = pkgs.writeShellScript "managed-web-report-producer" ''
-    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":null}}'
     for arg in "$@"; do
       case "$arg" in
         */release.nix)
+          for ((i=0; i<1200; i++)); do
+            if test -f "$arg.report"; then break; fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          test -f "$arg.report" || exit 2
+          printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":null}}'
           for ((i=0; i<1200; i++)); do
             if test -f "$arg"; then exit 0; fi
             ${pkgs.coreutils}/bin/sleep 0.1
@@ -87,6 +92,7 @@ let
     ln -s ${supervisor} "$out/bin/systemd-run"
   '';
   adviser = pkgs.callPackage leanRuntime.programs.hydra-scheduler-highs.wrap { };
+  reconciler = pkgs.callPackage leanRuntime.programs.hydra-evaluation-reconciler-postgres.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   worker = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-worker-postgres.wrap {
     inherit detachedWorker;
@@ -155,6 +161,6 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       "$pg/psql" "$TMPDIR/web.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/http" \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
-      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker}
+      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker} ${pkgs.lib.getExe reconciler}
   touch "$out"
 ''

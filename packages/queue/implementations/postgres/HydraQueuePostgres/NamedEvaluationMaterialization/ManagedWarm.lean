@@ -189,11 +189,12 @@ public theorem recovered {l : Link} {render g} {id : JournalAuthority.Id} {route
 /-- Transfer an open first positive report. Retry uncertain registration
 on the same destination. After seal the identical registration must already
 exist. The ordinary authority never receives a child placement. -/
-public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
-    (route : Protected ε id) : IO (SelectedIntent × Call) := do
+public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Option (SelectedIntent × Call)) := do
   let work ← prepare l g route
   let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 0 none 1
     | throw (IO.userError "failed managed first report lookup")
+  if page.reports.isEmpty && page.terminal.isNone then return none
   let item ← IO.ofExcept (classify l render g page)
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
@@ -204,6 +205,13 @@ public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthori
     throw (IO.userError "unconfirmed managed first report")
   let child := proposal key offer
   PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
-  return (item, child)
+  return some (item, child)
+
+/-- Require a first report, including when replaying a retained transfer. -/
+public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (SelectedIntent × Call) := do
+  let some result ← deliverIfReady l render g route
+    | throw (IO.userError "expected one evaluation report")
+  return result
 
 end Hydra.Controller.NamedEvaluationMaterialization.Postgres.ManagedWarm

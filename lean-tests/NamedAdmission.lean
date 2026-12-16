@@ -1396,6 +1396,7 @@ structure ManagedTools where
   curl : System.FilePath
   scheduler : System.FilePath
   worker : System.FilePath
+  reconciler : System.FilePath
 
 private def freePort : IO UInt16 := do
   let socket ← TCP.Socket.Server.mk
@@ -1550,8 +1551,22 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     check (phase == "pending" && status != "succeeded") "early result required a seal"
     return true
   let endpoint := Protected.grpc id 4 address
-  let visit := fun finished => NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
-    #[Endpoint.bound endpoint] IetsInventoryProfile.executionDecoder (fun _ => pure finished) 8
+  let writable := (config.setObjVal! "evaluator" (tools.history "source_ro" "ledger" e.config)).setObjVal!
+    "destination" (tools.history "managed" "managed" d.config)
+  let invoke := fun (settings : Json) (token : String) (trust : Bool) => do
+    let file := directory / "reconciler.json"
+    let cfg := Json.mkObj [("project", "project"), ("jobset", "scheduled"),
+      ("managedWarmQueue", settings), ("host", toJson address.host), ("port", toJson address.port.toNat)]
+    IO.FS.writeFile file (if trust then cfg.setObjVal! "trustDirectSuccess" (.bool true) else cfg).compress
+    IO.Process.output {cmd := tools.reconciler.toString, args := #[file.toString, token]}
+  let reconcile := fun trust => do
+    let result ← invoke writable "managed-web" trust
+    check (result.exitCode == 0) s!"evaluator reconciliation failed: {result.stderr}"
+    return result.stdout.trimAscii.toString
+  let store ← ResourceReservedPostgres.reopen e.writer e.config.pool e.config.limits e.config.pin.identity
+  let queries : ScheduledObservation.Reader :=
+    ⟨⟨(e.source · true), (e.writer · true), e.config⟩, ⟨(d.source · true), (d.writer · true), d.config⟩,
+      id, endpoint.claimant, link.route, link.rule, NamedPlacement.encodeOffer d.config.limits⟩
   let pool ← WarmPool.Postgres.Managed.reopen d.writer fleet 19
   let submit := fun replay => do
     let response ← http "/trigger" (some true) "202"
@@ -1567,17 +1582,29 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     let initial ← shown runPath epoch
     check ((initial.getObjValAs? (Array Json) "builds").toOption == some #[] &&
       (← Scheduled.observe link trigger endpoint).isNone) "gateway initiated admission"
-    discard <| Scheduled.enroll link trigger endpoint
-    let .stopped ← runOnce e.source e.writer e.config 8 "evaluation" (fun frame => pure frame.plan)
-        (fun _ => pure ()) | throw (IO.userError "failed external evaluator admission")
-    visit false
+    for (settings, token, diagnostic) in [
+        (writable, "missing", "missing scheduled trigger"),
+        (writable.setObjVal! "wireHistory" (toJson fleet.scope), "managed-web", "scheduled transfer policy differs"),
+        (writable.setObjVal! "evaluationPlacement" (toJson {placement with operation := 9}),
+          "managed-web", "changed scheduled evaluation placement")] do
+      let refusal ← invoke settings token false
+      check (refusal.exitCode != (0 : UInt32) && refusal.stderr.contains diagnostic)
+        s!"unexpected evaluator refusal: {refusal.stderr}"
+    check ((← Scheduled.observe link trigger endpoint).isNone) "rejected controller admitted work"
+    check ((← reconcile false) == "pending" && (← store.authority.held).size == 1)
+      "missing hold while awaiting the first report"
+    let some (_, none) ← ScheduledObservation.inspect queries trigger
+      | throw (IO.userError "premature managed transfer")
+    IO.FS.writeFile (directory / "release.nix.report") "ready"
     let some grant ← Scheduled.observe link trigger endpoint | throw (IO.userError "missing evaluator grant")
     let work ← IO.ofExcept grant.work
     let page := Remote.pollFresh (IetsJournal.reader endpoint.reader.reader) work.attempt work.source 0 none 1
     eventually (do
       let .ok first ← page | return false
       return first.reports.size == 1 && first.terminal.isNone) "missing open evaluator report"
-    let (_, call) ← Scheduled.deliver link (NamedPlacement.encodeOffer d.config.limits) trigger endpoint
+    check ((← reconcile false) == "transferred") "cold controller missed open evaluator"
+    let some (_, some (_, call)) ← ScheduledObservation.inspect queries trigger
+      | throw (IO.userError "missing scheduled transfer")
     let pending ← shown runPath epoch
     let #[build] ← IO.ofExcept (pending.getObjValAs? (Array Json) "builds")
       | throw (IO.userError "registered selection missing from GET")
@@ -1592,7 +1619,13 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
     eventually (do
       let .ok final ← page | return false
       return final.terminal.isSome) "missing evaluator seal"
-    visit true
+    check ((← reconcile false) == "transferred" && (← store.authority.held).size == 1)
+      "default controller released the direct producer"
+    check ((← reconcile true) == "transferred" && (← store.authority.held).isEmpty)
+      "trusted direct success did not release the evaluator"
+    let some (_, some (_, replayed)) ← ScheduledObservation.inspect queries trigger
+      | throw (IO.userError "missing released transfer")
+    check (decide (replayed = call)) "sealed retry changed the managed proposal"
     return (trigger, epoch, runPath)
   -- Keep only the read credentials on the replacement. A fresh submission
   -- must not reach any alternative authority.
@@ -1657,6 +1690,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       try
         return ← managedHttp tools directory fleet link id address exe
       finally
+        IO.FS.writeFile (directory / "release.nix.report") "ready"
         IO.FS.writeFile (directory / "release.nix") "ready"
     let registry ← Scheduled.registry link.evaluator
     let job : Hydra.Web.Jobsets.Jobset := {
@@ -1815,10 +1849,10 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
 end Delivery
 
 def main (args : List String) : IO Unit := do
-  if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker] := args then
+  if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker, reconciler] := args then
     let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
-      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker⟩)
+      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler⟩)
   if let [phase, "managed", psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (phase == "seed" || phase == "recover") "expected seed or recover"
     let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
