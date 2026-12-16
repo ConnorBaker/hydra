@@ -239,24 +239,33 @@ def Historical.inputs (service : Jobset.Service) (project name epoch id encoded 
   | .unavailable => return (.ok, Json.mkObj [("inputs", .null)])
   | .observed inputs => return (.ok, Json.mkObj [("inputs", toJson inputs)])
 
-private def logRequest (service : Jobset.Service) (project name epoch id encoded : String)
-    (activity : Option String) : ContextAsync (Response Body.Full) := do
-  let invalid := errorResponse .badRequest "invalid log request" (code := some "invalid_log")
-  let some runId := decimal? id | invalid
-  let some selection := token? (α := Jobset.Selection) encoded | invalid
-  unless !epoch.trimAscii.isEmpty && Jobset.validJob selection.name &&
-      Jobset.validOutput selection.output do return ← invalid
+/-- Use the historical build key and retain the entire optional activity.
+A malformed step cannot select the enclosing build. -/
+def Historical.logKey? (project name epoch id encoded : String) (activity : Option String) :
+    Option Jobset.LogKey := do
+  let key ← inputKey? project name epoch id encoded
   let step ← match activity with
     | none => pure none
-    | some segment =>
-      let some item := token? (α := Jobset.LogStep) segment | return ← invalid
-      if item.subject.isEmpty then return ← invalid
+    | some segment => do
+      let item ← token? (α := Jobset.LogStep) segment
+      guard (!item.subject.isEmpty)
       pure (some item)
-  let .observed answer ← dispatch service (.log ⟨project, name, epoch, runId, selection, step⟩)
-    | unavailable
-  match answer with
-  | some log => jsonResponse .ok (toJson log.val)
-  | none => errorResponse .notFound "unknown log" (code := some "unknown_log")
+  return ⟨key.project, key.name, key.epoch, key.id, key.selection, step⟩
+
+/-- Only a checked derivation log can produce a successful v1 response. -/
+def logReply {key : Jobset.LogKey} : Result (.log key) → Status × Json
+  | .unavailable => (.internalServerError, errorJson "gateway request failed")
+  | .observed none => (.notFound, errorJson "unknown log" (some "unknown_log"))
+  | .observed (some log) => (.ok, toJson log.val)
+
+private def logRequest (service : Jobset.Service) (project name epoch id encoded : String)
+    (activity : Option String) : ContextAsync (Response Body.Full) :=
+  match Historical.logKey? project name epoch id encoded activity with
+  | none => errorResponse .badRequest "invalid log request" (code := some "invalid_log")
+  | some key => do
+    let answer ← EAsync.lift (dispatch service (.log key))
+    let (status, payload) := logReply answer
+    jsonResponse status payload
 
 private def catalog (service : Jobset.Service) (width : String) (resume : Option (String × String)) :
     ContextAsync (Response Body.Full) := do

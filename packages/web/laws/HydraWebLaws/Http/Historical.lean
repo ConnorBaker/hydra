@@ -397,6 +397,167 @@ theorem detail_body_iff (service : Jobset.Service) (ctx : CancellationContext) (
     cases called.symm.trans accepted
     exact ⟨response, u, returned, code, data⟩
 
+open private logRequest in route
+open private token? decimal? in Historical.inputKey?
+
+section Logs
+
+variable {encoded : String} {activity : Option String} {key : Jobset.LogKey}
+
+/-- Successful decoding preserves the historical address, exact selection,
+and both ordinal and subject of any step. Compare parsed JSON values, so
+white space and member order do not identify separate logs. -/
+theorem log_key_exact
+    (parsed : Historical.logKey? p n epoch segment encoded activity = some key) :
+    key.project = p ∧ key.name = n ∧ key.epoch = epoch ∧ toString key.id = segment ∧
+    (∃ json, (Json.parse encoded).toOption = some json ∧
+      (fromJson? json).toOption = some key.selection ∧ (toJson key.selection == json)) ∧
+    match activity with
+    | none => key.step = none
+    | some text => ∃ step json, key.step = some step ∧
+        (Json.parse text).toOption = some json ∧ (fromJson? json).toOption = some step ∧
+        (toJson step == json) ∧ step.subject ≠ "" := by
+  cases activity <;>
+    simp [Historical.logKey?, Historical.inputKey?, decimal?, token?, Option.bind_eq_some_iff,
+      guard, Option.pure_def] at parsed
+  · obtain ⟨_, _, ⟨⟨_, id⟩, selection, _⟩, rfl⟩ := parsed
+    exact ⟨rfl, rfl, rfl, id, selection, rfl⟩
+  · obtain ⟨_, _, ⟨⟨_, id⟩, selection, _⟩, step, ⟨json, raw, decoded, same⟩, subject, rfl⟩ := parsed
+    exact ⟨rfl, rfl, rfl, id, selection, step, json, rfl, raw, decoded, same, subject⟩
+
+private theorem selectLog (service : Jobset.Service)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some (#["api", "v1", "jobsets", p, n, "logs", epoch, segment, encoded] ++ activity.toArray)) :
+    route service req = logRequest service p n epoch segment encoded activity := by
+  delta route
+  rw [target]
+  dsimp only
+  rw [parts, method]
+  cases activity <;> rfl
+
+/-- An invalid build or step key prepares the fixed 400 body. -/
+theorem log_invalid (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some (#["api", "v1", "jobsets", p, n, "logs", epoch, segment, encoded] ++ activity.toArray))
+    (invalid : Historical.logKey? p n epoch segment encoded activity = none) :
+    ∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .badRequest ∧ Std.Http.Body.Full.data response.body =
+        (Json.mkObj [("code", toJson "invalid_log"), ("error", toJson "invalid log request")]).compress.toUTF8 := by
+  obtain ⟨response, u, rendered, code, data⟩ := jsonDone .badRequest
+    (Json.mkObj [("code", toJson "invalid_log"), ("error", toJson "invalid log request")]) ctx s
+  refine ⟨response, u, ?_, code, data⟩
+  unfold handleRequest
+  change (tryCatch (route service req) _) ctx s = _
+  apply catchOk
+  rw [selectLog service target method parts]
+  unfold logRequest
+  rw [invalid]
+  exact rendered
+
+/-- Both installed log GETs use the same full-key command for the service
+operation, projected exchange and prepared response. -/
+theorem routed_log (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some (#["api", "v1", "jobsets", p, n, "logs", epoch, segment, encoded] ++ activity.toArray))
+    (parsed : Historical.logKey? p n epoch segment encoded activity = some key) (old : Value) :
+    ∃ answer t response u,
+      dispatch service (.log key) s = .ok answer t ∧
+      handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = (logReply answer).1 ∧
+      Std.Http.Body.Full.data response.body = (logReply answer).2.compress.toUTF8 ∧
+      ∃ final, (endpointLts (dispatched service s)).MTr (initial (.log key) old)
+        [.com .caller .gateway (.command (.log key)),
+         .com .gateway .caller (.result (.log key) answer)] final ∧
+        final.store .caller () = .result (.log key) answer ∧ ∀ role, final.net role = .nil := by
+  have returns : ∃ answer t, dispatch service (.log key) s = .ok answer t := by
+    rw [dispatch_outcome]
+    cases operation service _ s <;> exact ⟨_, _, rfl⟩
+  obtain ⟨answer, t, done⟩ := returns
+  obtain ⟨response, u, rendered, code, data⟩ :=
+    jsonDone (logReply answer).1 (logReply answer).2 ctx t
+  refine ⟨answer, t, response, u, done, ?_, code, data,
+    exchange_trace (dispatched service s) _ old answer ⟨_, done⟩⟩
+  unfold handleRequest
+  change (tryCatch (route service req) _) ctx s = _
+  apply catchOk
+  rw [selectLog service target method parts]
+  unfold logRequest
+  rw [parsed]
+  dsimp only
+  erw [bindIO done]
+  exact rendered
+
+/-- Successful v1 bytes come from the installed reader on this exact key.
+Even if the same derivation occurs twice, the log remains derivation-scoped. -/
+theorem log_body_iff (service : Jobset.Service) (ctx : CancellationContext) (s : Token)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some (#["api", "v1", "jobsets", p, n, "logs", epoch, segment, encoded] ++ activity.toArray))
+    (parsed : Historical.logKey? p n epoch segment encoded activity = some key) (bytes : ByteArray) :
+    (∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body = bytes) ↔
+    ∃ reader observation t, service.logReader = some reader ∧
+      reader key s = .ok (some observation) t ∧ logMatches key observation ∧
+      observation.log.key = key ∧ observation.logScope = .derivation ∧
+      bytes = (toJson observation).compress.toUTF8 := by
+  obtain ⟨answer, t, response, u, called, returned, code, data, trace⟩ :=
+    routed_log service ctx s target method parts parsed (.command (.log key))
+  constructor
+  · rintro ⟨_, _, got, ok, rfl⟩
+    cases returned.symm.trans got
+    have status := code.symm.trans ok
+    cases answer with
+    | unavailable => cases status
+    | observed result =>
+      cases result with
+      | none => cases status
+      | some item =>
+        obtain ⟨final, trace, _⟩ := trace
+        rcases (log_exchange_iff service s _ key (some item)).mp ⟨final, trace⟩ with
+          ⟨_, h⟩ | ⟨reader, v, installed, read⟩
+        · contradiction
+        have good := item.property
+        have same : item.val.log.key = key := by
+          simp [logMatches, scopedLogMatches, and_assoc] at good
+          exact good.1
+        exact ⟨reader, item.val, v, installed, read, item.property, same,
+          logMatches_derivation item.property, data⟩
+  · rintro ⟨reader, observation, v, installed, read, good, _, _, rfl⟩
+    rw [dispatch_outcome] at called
+    simp [operation, invoke, Jobset.Service.log, installed, read, checkReply, good] at called
+    obtain ⟨rfl, rfl⟩ := called
+    exact ⟨response, u, returned, code, data⟩
+
+/-- The installed route reports a gateway failure for a crossed key or
+attempt-scoped text, even when the derivation path is the same. -/
+theorem log_rejected (service : Jobset.Service) (ctx : CancellationContext)
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some (#["api", "v1", "jobsets", p, n, "logs", epoch, segment, encoded] ++ activity.toArray))
+    (parsed : Historical.logKey? p n epoch segment encoded activity = some key)
+    {observation : Jobset.LogObservation}
+    (read : service.log key s = .ok (some observation) t)
+    (crossed : observation.log.key ≠ key ∨ observation.logScope ≠ .derivation) :
+    ∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .internalServerError ∧ Std.Http.Body.Full.data response.body =
+        (Json.mkObj [("error", toJson "gateway request failed")]).compress.toUTF8 := by
+  obtain ⟨answer, _, response, u, called, returned, code, data, _⟩ :=
+    routed_log service ctx s target method parts parsed (.command (.log key))
+  have bad : ¬logMatches key observation := by
+    intro good
+    rcases crossed with different | different
+    · simp [logMatches, scopedLogMatches, different] at good
+    · exact different (logMatches_derivation good)
+  rw [dispatch_outcome] at called
+  simp [operation, invoke, read, checkReply, bad] at called
+  obtain ⟨rfl, rfl⟩ := called
+  exact ⟨response, u, returned, code, data⟩
+
+end Logs
+
 namespace Ingress
 
 open Std.Http.Protocol
