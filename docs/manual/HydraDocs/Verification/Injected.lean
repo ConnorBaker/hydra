@@ -112,7 +112,7 @@ This fixture submits one job at a time with one evaluator slot. At producer entr
 * {bpref "managed-nix-publication"}[Private Nix store]. Lose staging reply before root installation and replay preparation. Active hold and independent root protect against collection. Recover lost release reply, release separate root and observe collection. Historical success retains the original reference.
 * Route authorities. Compare every reply and an independent reader's snapshot against the Lean ledger for {bpref "sqlite-promotion-route"}[SQLite] and {bpref "postgres-route-authority"}[PostgreSQL] over 18 generated histories of 20 commands each. Vary epoch and watermark sizes and reuse writer addresses across epochs.
 
-Route controls include long scope and operation identities, a receipt transaction exceeding command argument limits, process restarts with pending and published operations, competing reservations and competing installations with different valid evidence for one request. The {bpref "sqlite-promotion-route-refinement"}[SQLite proof] assumes one retained locking domain and faithful transactions. The {bpref "postgres-route-provider-refinement"}[PostgreSQL refinement] remains open.
+Route controls include long scope and operation identities, a receipt transaction exceeding command argument limits, process restarts with pending and published operations, competing reservations and competing installations with different valid evidence for one request. Both the {bpref "sqlite-promotion-route-refinement"}[SQLite proof] and the {bpref "postgres-route-provider-refinement"}[PostgreSQL proof] require faithful transactions and one retained history.
 
 ## Recover a route after writer loss
 
@@ -124,7 +124,7 @@ Four private PostgreSQL processes test the promotion CLI with the external provi
 4. A changed submission conflicts. An exact retry with a new candidate returns the original binding. Changed ordinal or evidence conflicts, and the original intent replays at exhaustion. Another jobset with the same trigger gets a higher invocation from this PostgreSQL sequence but cannot reuse the realization key. The detached client recovers its consumed launch. A writable cluster with the same database name at the retired route endpoint fails the system identity check.
 5. Restart the former data writer. Independent SQL sees one trigger there and two on the successor. The epoch gate refuses the stale writer. A fresh routed lookup recovers the second invocation.
 
-This case checks {bpref "invoked-registration-history"}[protected replay] for one controlled handoff. The driver controls both promotions. General {bpref "native-trigger-registry-refinement"}[handler and history correspondence] and {bpref "postgres-route-provider-refinement"}[route provider refinement] remain open.
+This case checks {bpref "invoked-registration-history"}[protected replay] for one controlled handoff. The driver controls both promotions. The {bpref "postgres-route-provider-refinement"}[route proof] requires the protected prefix and writer exclusion that the driver supplies. General {bpref "native-trigger-registry-refinement"}[handler and history correspondence] remains open.
 
 The five-guest `postgres-external-route-gateway` test loses the route primary *before* route publication. The route and data clusters each have a primary and a standby. Two gateways and a managed worker share the fifth guest.
 

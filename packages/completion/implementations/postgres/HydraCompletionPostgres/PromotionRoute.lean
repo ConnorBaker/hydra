@@ -3,7 +3,8 @@ module
 public import HydraSqlPostgres.Transaction
 public import HydraCompletionPromotion.Route
 import HydraCompletionSql.PromotionJson
-import HydraCompletionSql.RouteObservation
+public import HydraCompletionSql.RouteObservation
+import all Init.System.ST
 import HydraSql.Batch
 import Lean.Data.Json
 
@@ -32,7 +33,7 @@ public def Identity.valid (identity : Identity) : Bool :=
   identity.systemId > 0 && identity.systemId < UInt64.size && !identity.database.isEmpty &&
     !identity.database.contains '\x00'
 
-private def schema : String := r#"
+public def schema : String := r#"
 DO $$ BEGIN PERFORM pg_advisory_xact_lock(218913221, 0); END $$;
 CREATE SCHEMA IF NOT EXISTS hydra_promotion_route;
 CREATE TABLE IF NOT EXISTS hydra_promotion_route.routes (
@@ -77,7 +78,13 @@ BEGIN
   END IF;
   INSERT INTO hydra_promotion_route.routes
     (scope, initial_route, initial_position, current_route, protected_position)
-    VALUES (wanted_scope, wanted_route, wanted_position, wanted_route, wanted_position);
+    VALUES (wanted_scope, wanted_route, wanted_position, wanted_route, wanted_position)
+    RETURNING * INTO STRICT route;
+  IF route.scope <> wanted_scope OR route.initial_route <> wanted_route
+      OR route.initial_position <> wanted_position OR route.current_route <> wanted_route
+      OR route.protected_position <> wanted_position OR route.pending_operation IS NOT NULL THEN
+    RAISE EXCEPTION 'incorrect PostgreSQL promotion binding';
+  END IF;
   RETURN 'created';
 END;
 $provision$;
@@ -110,8 +117,16 @@ BEGIN
     RETURN 'refused';
   END IF;
   INSERT INTO hydra_promotion_route.operations (route_id, operation, request)
-    VALUES (route.id, wanted_operation, wanted_request) RETURNING id INTO reserved;
+    VALUES (route.id, wanted_operation, wanted_request) RETURNING id INTO STRICT reserved;
   UPDATE hydra_promotion_route.routes SET pending_operation = reserved WHERE id = route.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL promotion withdrawal'; END IF;
+  PERFORM 1 FROM hydra_promotion_route.routes r JOIN hydra_promotion_route.operations o
+    ON (r.id, r.pending_operation) = (o.route_id, o.id)
+    WHERE r.id = route.id AND r.scope = wanted_scope AND r.current_route = expected_route
+      AND r.protected_position = expected_position AND r.initial_route = route.initial_route
+      AND r.initial_position = route.initial_position AND o.id = reserved
+      AND o.operation = wanted_operation AND o.request = wanted_request AND o.receipt IS NULL;
+  IF NOT FOUND THEN RAISE EXCEPTION 'incorrect PostgreSQL promotion withdrawal'; END IF;
   RETURN 'pending';
 END;
 $reserve$;
@@ -138,8 +153,18 @@ BEGIN
     RETURN 'refused';
   END IF;
   UPDATE hydra_promotion_route.operations SET receipt = proposed_receipt WHERE id = recorded.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL promotion receipt'; END IF;
   UPDATE hydra_promotion_route.routes SET current_route = replacement,
     protected_position = protected_cut, pending_operation = NULL WHERE id = route.id;
+  IF NOT FOUND THEN RAISE EXCEPTION 'missing PostgreSQL promotion publication'; END IF;
+  PERFORM 1 FROM hydra_promotion_route.routes r JOIN hydra_promotion_route.operations o
+    ON r.id = o.route_id
+    WHERE r.id = route.id AND r.scope = wanted_scope AND r.current_route = replacement
+      AND r.protected_position = protected_cut AND r.initial_route = route.initial_route
+      AND r.initial_position = route.initial_position AND r.pending_operation IS NULL
+      AND o.id = recorded.id AND o.operation = wanted_operation AND o.request = wanted_request
+      AND o.receipt = proposed_receipt;
+  IF NOT FOUND THEN RAISE EXCEPTION 'incorrect PostgreSQL promotion publication'; END IF;
   RETURN 'published:' || encode(proposed_receipt, 'hex');
 END;
 $publish$;
@@ -207,10 +232,14 @@ that checks the connection's identity. No registry is initialized. -/
 public def observeNamed (execute : Transaction) (identity : Identity) (scope : String) : IO View :=
   observeWith (bindIdentity execute identity) scope
 
-private def begin (execute : Transaction) (request : Request) : IO Begin := do
-  SqlObservation.begin request (← execute s!"SELECT hydra_promotion_route.reserve(
+/-- Full predecessor comparison and operation lookup on the named writer. -/
+public def reservationQuery (request : Request) : String :=
+  s!"SELECT hydra_promotion_route.reserve(
     {blob request.scope}, {blob request.operation}, {jsonBlob request},
-    {jsonBlob request.expected}, {jsonBlob request.watermark}, {request.valid})" false)
+    {jsonBlob request.expected}, {jsonBlob request.watermark}, {request.valid})"
+
+private def begin (execute : Transaction) (request : Request) : IO Begin :=
+  execute (reservationQuery request) false >>= SqlObservation.begin request
 
 private def install (execute : Transaction) (checked : VerifiedPromotion) : IO Install := do
   let receipt := checked.receipt
@@ -227,11 +256,40 @@ scope lock. Publication installs the new route, watermark and receipt in one
 commit. Keep the route database available independently of the data writer. -/
 public def openWith (execute : Transaction) : IO Store := do
   let execute := requireWriter execute
-  discard <| execute schema false
+  let _ ← execute schema false
   return ⟨provision execute, readView execute, ⟨begin execute, install execute⟩⟩
 
 /-- Open and mutate only the explicitly identified route database. -/
 public def openNamed (execute : Transaction) (identity : Identity) : IO Store :=
   openWith (bindIdentity execute identity)
+
+/-- Identity, writer and durability checks run inside each transaction. -/
+public def namedTransaction (execute : Transaction) (identity : Identity) : Transaction :=
+  requireWriter (bindIdentity execute identity)
+
+/-- Feed the observed reply from that named reservation transaction to
+the decoder after opening the schema on the same logical database. -/
+public theorem completed_retry {execute : Transaction} {identity : Identity}
+    {r s t : ST.Internal.Void IO.RealWorld} {opened answer encoded : String} {p : VerifiedPromotion}
+    (ready : namedTransaction execute identity schema false r = .ok opened s)
+    (observed : namedTransaction execute identity (reservationQuery p.receipt.request) false s =
+      .ok answer t)
+    (tag : answer.splitOn ":" = ["completed", encoded])
+    (value : SqlObservation.DecodesReceipt encoded p.receipt) :
+    (openNamed execute identity >>= fun store => store.routes.begin p.receipt.request) r =
+      .ok (.completed p.receipt) t := by
+  let sql := namedTransaction execute identity
+  have store : openNamed execute identity r =
+      .ok ⟨provision sql, readView sql, ⟨begin sql, install sql⟩⟩ s := by
+    unfold openNamed openWith
+    change EST.bind _ _ _ = _
+    unfold EST.bind
+    unfold namedTransaction at ready
+    rw [ready]
+    rfl
+  change EST.bind _ _ _ = _
+  unfold EST.bind
+  rw [store]
+  exact SqlObservation.completed_transaction observed tag value
 
 end Hydra.Completion.PromotionRoute.Postgres

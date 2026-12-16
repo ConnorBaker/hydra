@@ -224,31 +224,46 @@ private def recover (store other : Store) : IO Unit := do
   compareLargeReceipt store other
   IO.println "Promotion routes matched the Lean model across generated histories."
 
--- A failed companion statement must never leave an orphan operation or
--- a publication receipt pointing into a still-pending route.
-private def interruptedWrite (store : Store) (executable database : String) : IO Unit := do
-  let sql := fun statement => IO.Process.run {
+-- Block or substitute each route write independently. In particular,
+-- silent suppression of the companion statement must abort the first.
+private def interruptedWrite (store : Store) (backend executable database : String) : IO Unit := do
+  let sqlite := fun statement => IO.Process.run {
     cmd := executable
     args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database, statement] }
+  let postgres := Hydra.Completion.Postgres.transactionOn {
+    cmd := executable, args := #["--dbname", database] }
   let q := { first with scope := "interrupted" }
   let p ← checked (evidence q 125)
-  let blocked {α} (event : String) (action : IO α) := do
-    for failure in ["ABORT,'injected'", "IGNORE"] do
-      discard <| sql s!"CREATE TRIGGER interrupt_write BEFORE {event}
-        BEGIN SELECT RAISE({failure}); END;"
-      let result ← action.toBaseIO
-      discard <| sql "DROP TRIGGER interrupt_write;"
-      let .error _ := result | throw (IO.userError s!"accepted {event} with RAISE({failure})")
+  let blocked {α} (verb table field : String) (action : IO α) := do
+    if backend = "sqlite" then
+      for failure in ["ABORT,'injected'", "IGNORE"] do
+        discard <| sqlite s!"CREATE TRIGGER interrupt_write BEFORE {verb} ON hydra_promotion_{table}
+          BEGIN SELECT RAISE({failure}); END;"
+        let result ← action.toBaseIO
+        discard <| sqlite "DROP TRIGGER interrupt_write;"
+        let .error _ := result | throw (IO.userError s!"accepted {verb} {table} with RAISE({failure})")
+    else
+      for body in ["RETURN NULL;", s!"NEW.{field} := ''::bytea; RETURN NEW;"] do
+        discard <| postgres s!"
+          CREATE FUNCTION hydra_promotion_route.interrupt_write() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN {body} END $$;
+          CREATE TRIGGER interrupt_write BEFORE {verb} ON hydra_promotion_route.{table}
+            FOR EACH ROW EXECUTE FUNCTION hydra_promotion_route.interrupt_write();" false
+        let result ← action.toBaseIO
+        discard <| postgres s!"
+          DROP TRIGGER interrupt_write ON hydra_promotion_route.{table};
+          DROP FUNCTION hydra_promotion_route.interrupt_write();" false
+        let .error _ := result | throw (IO.userError s!"accepted {verb} {table} with {body}")
   let provision := store.provision q.scope q.expected q.watermark
-  blocked "INSERT ON hydra_promotion_routes" provision
+  blocked "INSERT" "routes" "initial_position" provision
   require ((← store.observe q.scope) = .unknown) "failed provisioning changed the scope"
   require ((← provision) = .created) "could not retry provisioning"
-  for event in ["INSERT ON hydra_promotion_operations", "UPDATE ON hydra_promotion_routes"] do
-    blocked event (store.routes.begin q)
-    require ((← store.observe q.scope) = .active q.expected q.watermark) "withdrawal leaked"
+  blocked "INSERT" "operations" "request" (store.routes.begin q)
+  blocked "UPDATE" "routes" "protected_position" (store.routes.begin q)
+  require ((← store.observe q.scope) = .active q.expected q.watermark) "withdrawal leaked"
   require ((← store.routes.begin q) = .pending) "orphan reservation blocked retry"
-  for event in ["UPDATE ON hydra_promotion_operations", "UPDATE ON hydra_promotion_routes"] do
-    blocked event (store.routes.install p)
+  for (table, field) in [("operations", "receipt"), ("routes", "current_route")] do
+    blocked "UPDATE" table field (store.routes.install p)
     require ((← store.observe q.scope) = .pending q) "partial publication changed the join"
     require ((← store.routes.begin q) = .pending) "receipt escaped rollback"
   require ((← store.routes.install p) = .published p.receipt) "could not retry publication"
@@ -265,7 +280,7 @@ def main (args : List String) : IO Unit := do
   let store ← openStore
   match phase with
   | "seed" =>
-    if backend = "sqlite" then interruptedWrite store executable database
+    interruptedWrite store backend executable database
     seed store
   | "publish" => publish store
   | "recover" => recover store (← openStore)
