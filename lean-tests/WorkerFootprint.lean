@@ -39,9 +39,10 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
     let route : ProvisionedScope := ⟨⟨"builder", client, client, "/nix/store", #["fixture"]⟩, policy⟩
     let alternate := { route with launch := { route.launch with profile := "alias" } }
     let scopes := (Std.HashMap.emptyWithCapacity.insert "builder" route).insert "alias" alternate
-    let worker := handle 7 scope (footprint nix scopes)
-    let group := Group.handle 7 scope (footprintGroup nix scopes)
-    let check (mode : String) (calls : Array Call) (expected : Option Nat) (queries : Nat) := do
+    let check (mode : String) (calls : Array Call) (expected : Option Nat) (queries : Nat)
+        (routes := scopes) := do
+      let worker := handle 7 scope (footprint nix routes)
+      let group := Group.handle 7 scope (footprintGroup nix routes)
       IO.FS.writeFile (dir / "case") (mode ++ "\n" ++ store)
       IO.FS.writeFile (dir / "calls") ""
       let (request, handler) := match calls with
@@ -60,6 +61,18 @@ private def registrations (python chmod script : String) (dir : System.FilePath)
     let b ← sample store store (drv := "/nix/store/22222222222222222222222222222222-other.drv") (key := 6)
     let same ← sample store store (key := 7)
     let other ← sample store store "alias" (key := 8)
+    for selector in ["http://127.0.0.1:50075", "https://cache.example.org/ci/",
+        "https://[::1]:65535", "http://user:pass@cache.test", "file:///cache%20dir"] do
+      unless binaryCacheSelector selector do throw (IO.userError s!"rejected cache {selector}")
+    for selector in ["file://relative", "file://host/cache", "local", "http:///path",
+        "https://host:", "https://host:0", "http://host:65536", "https://host/a b",
+        "http://host/\x00", "https://host/%00", "https://host/%FF", "https://host/%zz",
+        "https://host/?", "http://host#part", "file:///cache?trusted=1"] do
+      let bad := { cache with store := selector }
+      let source := if store == daemon then LaunchCache.direct bad else .managed bad
+      let routes := scopes.insert "builder" {route with cache := source}
+      check "invalid-cache" #[a] none 0 routes
+      check "invalid-cache" #[a, b] none 0 routes
     check "wrong-origin" #[← sample "other" store] none 0
     check "wrong-target" #[← sample store "other"] none 0
     check "source-null" #[a] none 2

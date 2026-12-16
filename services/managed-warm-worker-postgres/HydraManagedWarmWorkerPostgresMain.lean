@@ -73,9 +73,7 @@ private def Config.scopes (config : Config) (nixStore : System.FilePath) :
     let some scope := scopes[key]?
       | throw (IO.userError s!"no managed warm launch scope for advertised cache {repr key}")
     let selector ← IO.ofExcept url.getStr?
-    unless binaryCacheSelector selector &&
-        (!selector.startsWith "file://" || selector.startsWith "file:///") &&
-        !selector.toList.any (fun c => c == '\x00' || c.isWhitespace) do
+    unless binaryCacheSelector selector do
       throw (IO.userError s!"invalid advertised derivation cache for {repr key}")
     -- Only the transfer is direct. Preparation and managed execution
     -- share the fixed local store, so no second input transfer is needed.
