@@ -175,6 +175,35 @@ public structure Report where
   fact : String
   deriving DecidableEq, Repr, FromJson, ToJson
 
+/-- A finite authority for a newly provisioned dynamic root. The policy
+identifier names one stable scope and certificate interpretation. The
+ordered roster binds exact worker journal identities to obligation IDs.
+An empty roster deliberately admits no claims. -/
+public structure Roster where
+  /-- Exact input and dynamic root. -/
+  parent : Parent
+  /-- Stable identifier for the scope and certificate interpretation. -/
+  policy : String
+  /-- Eligible obligation and journal identity pairs, in provisioned order. -/
+  members : List (String × String)
+  deriving DecidableEq, Repr, FromJson, ToJson
+
+/-- A replacement must be eligible for the specific target obligation.
+Settlement and abandonment still compare the current assignment. -/
+public def Roster.admits (roster : Roster) : Command → Bool
+  | .claim id _ worker => decide ((id, worker) ∈ roster.members)
+  | _ => true
+
+/-- The first durable receipt at one position of the parent history.
+Command refusals consume their operation. Replays and report refusals
+create no entry. A physical report keeps the first logical citation. -/
+public inductive Committed where
+  /-- A first normalized frontier command and its durable response. -/
+  | command (operation : String) (request : Command) (reply : Receipt)
+  /-- An accepted physical publication and its immutable first citation. -/
+  | report (submitted canonical : Report)
+  deriving DecidableEq, Repr
+
 /-- An accepted compatible answer always recovers the first citation. -/
 public inductive ReportResult where
   | recorded (canonical : Report)

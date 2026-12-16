@@ -5,6 +5,9 @@ import HydraAdmissionSQLite.SubscriberController
 import HydraRegistry.JobsetRunRegistry.Allocation
 import HydraEvaluationShards.ShardAuthority.Registry
 import HydraEvaluationShardLaws.ShardAuthority.Delegation
+import HydraEvaluationShardLaws.ShardAuthority.Recovery
+import HydraEvaluationShardLaws.ShardAuthority.SQLite
+import HydraEvaluationShardSQLite.Delegation
 import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraExecutionLaws.Denotation
 import HydraExecutionLaws.CausalAdmission
@@ -323,10 +326,26 @@ Start with one waiting root. Serialize frontier operations and report admissions
 Exact command and report retries recover the stored receipts. Retired identifiers and superseded epochs cannot settle or add fresh reports. An authorized replacement reporting the same fact reuses the original citation and realization key if the registration survives. Substituting its own distinct citation conflicts.
 :::
 
-:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt, shard-delegation-checkpoint") (tags := "open-obligation")
+:::theorem "shard-joint-recovery" (parent := "distributed-evaluator-correspondence") (uses := "shard-delegation-checkpoint, protected-authority-promotion-history") (lean := "Hydra.Controller.ShardAuthority.Ledger.Roster, Hydra.Controller.ShardAuthority.Ledger.Roster.admits, Hydra.Controller.ShardAuthority.Ledger.Committed, Hydra.Controller.ShardAuthority.Delegation.Joint.Bound, Hydra.Controller.ShardAuthority.Delegation.Joint.children_exact, Hydra.Controller.ShardAuthority.Delegation.Joint.action, Hydra.Controller.ShardAuthority.Delegation.Joint.advance, Hydra.Controller.ShardAuthority.Delegation.Joint.restore, Hydra.Controller.ShardAuthority.Delegation.Joint.ScopeCheck, Hydra.Controller.ShardAuthority.Delegation.Joint.Compared, Hydra.Controller.ShardAuthority.Delegation.Joint.Checked, Hydra.Controller.ShardAuthority.Delegation.Joint.Checked.recovery, Hydra.Controller.ShardAuthority.Delegation.Joint.Checked.command, Hydra.Controller.ShardAuthority.Delegation.Joint.Checked.settled, Hydra.Controller.ShardAuthority.Delegation.Joint.Checked.report, Hydra.Controller.ShardAuthority.Delegation.Joint.protected_recovery")
+For one dynamic root, fix the input, scope and certificate interpretation, policy identifier and ordered list of eligible obligation and worker pairs. Compare each first command or physical report receipt with the preceding joint state. A refused command consumes its operation without changing the frontier. This includes rejected settlements with overlapping successors. Only successful settlements require a partition. Distinct successor identifiers make the stored array an exact successor map.
+
+Under these comparisons a successful settlement certifies the current assignment’s scope with all uncovered successors installed waiting at that cut. Each physical publication came from an eligible producer with the required input and scope at its effect. Its physical receipt and first logical citation survive the suffix. A replacement serving after modeled promotion retains the protected prefix of both receipt histories and the original root accounting. The earlier fencing and realization reuse results apply to this progress when the realization binding survives.
+:::
+
+:::theorem "sqlite-shard-joint-checkpoint" (parent := "distributed-evaluator-correspondence") (uses := "shard-joint-recovery") (lean := "Hydra.Controller.ShardAuthority.SQLite.openRegistry, Hydra.Controller.ShardAuthority.SQLite.roster_claim, Hydra.Controller.ShardAuthority.SQLite.Checkpoint, Hydra.Controller.ShardAuthority.SQLite.Checkpoint.permitted, Hydra.Controller.ShardAuthority.SQLite.readCheckpoint, Hydra.Controller.ShardAuthority.SQLite.read_permitted, Hydra.Controller.ShardAuthority.SQLite.read_recovery, Hydra.Controller.ShardAuthority.Sealing.openDecisionStore")
+Supply a roster when provisioning a new SQLite dynamic root. A claim through this port requires the exact obligation and worker pair, even for retry. Reopen with the same parent, ordered roster and policy identifier. Existing unconfigured roots and fixed partitions keep their original mode. An existing root cannot acquire or drop a roster. Writers and seal checkers must use the corresponding mode.
+
+Before upgrading, stop all writers and seal checkers using earlier binaries. Run the current SQLite registry opener once on each retained database before using the seal store directly. It creates the additional tables and preserves legacy receipts without inventing a joint order. Keep earlier binaries fenced because they do not check the roster.
+
+The authority writes one ordered entry in the same transaction as each new command receipt or accepted physical report. Exact replay adds no entry. One query reads the frontier, canonical reports and ordered receipts. The decoder checks the returned parent and roster, including the workers behind superseded reports. The recovery proof additionally requires the actual per-entry comparisons, protected order and serving position. It concerns replay of the decoded log. Comparing every persisted table with that replay remains a storage obligation.
+
+The four-process SQLite fixture replaces the root producer during an outstanding report check, delegates two successors, waits for the missing worker and recovers all fifteen entries including four refusal receipts. It rejects roster drift, an unlisted producer, cross-scope claims and unconfigured access. Aborting or suppressing a history insert rolls back both a claim and a physical publication in separate trials.
+:::
+
+:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt, shard-delegation-checkpoint, sqlite-shard-joint-checkpoint") (tags := "open-obligation")
 *Open obligation.* Show that recovered frontier operations and citations belong to the same protected parent history. Bind assignment identities to the eligible roster and certified scopes to the accepted inputs. A replacement must see the original obligation or its settlement with all uncovered successors. Preserve exact receipts, physical evidence and the first realization binding across recovery. An earlier journal check cannot authorize a fresh effect after supersession.
 
-The SQLite child replay fixture reopens a provisioned journal across three processes and rejects the wrong identity. A completed cursor can still miss a fork beyond its probe. Establishing a joint authority checkpoint, exclusive histories and the meaning of certificates remains part of {bpref "durable-shard-runtime-refinement"}[runtime correspondence].
+The SQLite child replay fixture reopens a provisioned journal across three processes and rejects the wrong identity. A completed cursor can still miss a fork beyond its probe. Establish that the {bpref "sqlite-shard-joint-checkpoint"}[configured joint checkpoint] covers the actual effects. A matching policy identifier cannot authenticate callback behavior, effective inputs or exclusive storage. These remain part of {bpref "durable-shard-runtime-refinement"}[runtime correspondence].
 :::
 
 ## Membership and report replay

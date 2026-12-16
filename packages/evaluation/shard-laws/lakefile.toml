@@ -10,6 +10,10 @@ name = "batteries"
 rev  = "87486d547af639cb39c01f0d2f8025aa47d7dde1"
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../execution/authority"
+
+[[require]]
 name = "hydra-lib-evaluation"
 path = "../runtime"
 

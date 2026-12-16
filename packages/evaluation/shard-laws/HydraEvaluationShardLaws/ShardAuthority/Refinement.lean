@@ -1041,7 +1041,7 @@ port configured by the controller. The returned report can be an earlier
 producer's canonical citation. -/
 public def ReportCall (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
     (reply : SQLite.ReportResult) (s t : Token) : Prop :=
-  SQLite.acceptReport exe db (some (Materialize.checkReport config.reader)) report s = .ok reply t
+  SQLite.acceptReport exe db (some (Materialize.checkReport config.reader)) report none s = .ok reply t
 
 namespace ReportCall
 
@@ -1074,19 +1074,19 @@ public theorem installed {path : System.FilePath} {realizations : Materialize.Re
 /-- The physical receipt lookup, before any producer read. -/
 public def Lookup (exe db : System.FilePath) (report : SQLite.Report)
     (reply : Option SQLite.ReportResult) (s t : Token) : Prop :=
-  SQLite.lookupReport exe db report s = .ok reply t
+  SQLite.lookupReport exe db report none s = .ok reply t
 
 /-- The controller consulted the live scope and its configured verifier. -/
 public def ScopeCheck (config : Config E) (exe db : System.FilePath) (report : SQLite.Report)
     (scope : String) (s t : Token) : Prop :=
-  SQLite.reportScope exe db (some (Materialize.checkReport config.reader)) report s =
+  SQLite.reportScope exe db (some (Materialize.checkReport config.reader)) report none s =
     .ok (some scope) t
 
 /-- The observed result of the guarded write, including any concurrent winner.
 A returned tag alone supplies no proof of durability or history continuity. -/
 public def Decision (exe db : System.FilePath) (report : SQLite.Report) (scope : Option String)
     (reply : SQLite.ReportResult) (s t : Token) : Prop :=
-  SQLite.commitReport exe db report scope s = .ok reply t
+  SQLite.commitReport exe db report scope none s = .ok reply t
 
 /-- A prior receipt can be recovered even with an unrelated or unavailable
 producer configuration. No fresh check or subsequent write is needed. -/

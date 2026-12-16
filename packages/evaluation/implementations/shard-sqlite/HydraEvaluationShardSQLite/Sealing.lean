@@ -286,19 +286,20 @@ public structure Store where
   «seal» : Parent → IO Result
   observe : String → IO (Option Observation)
 
-private def observe (executable database : System.FilePath) (parent : String) :
+private def observe (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
     IO (Option Observation) := do
   let key := blob parent
   let answer ← query executable database s!"
     WITH frontier(value) AS ({SQLite.snapshotSql parent})
-    SELECT json_object(
+    SELECT CASE WHEN {SQLite.matchesRoster parent roster} THEN json_object(
       'frontier', json(frontier.value),
       'canonical', json(({SQLite.reportInventorySql parent})),
       'physical', json((
         SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY shard, epoch, worker, ordinal)
         FROM hydra_shard_report_receipts WHERE parent = {key})),
       'receipt', json((SELECT CAST(receipt AS TEXT) FROM hydra_shard_seals WHERE parent = {key})))
-    FROM frontier;"
+    ELSE 'mismatch' END FROM frontier;"
+  if answer == "mismatch" then throw (IO.userError "different shard roster")
   if answer.isEmpty then return none
   let observation ← decode (α := Observation) answer
   if let some receipt := observation.receipt then
@@ -421,7 +422,7 @@ public theorem Observation.certify_reconciles_positives {observation : Observati
     rw [← beq_iff_eq.mp fields.2, Array.mem_mergeSort, Array.mem_filter]
     simp only [Bool.and_eq_true_iff, beq_iff_eq]
 
-private def commit (executable database : System.FilePath) (observation : Observation)
+private def commit (executable database : System.FilePath) (roster : Option Ledger.Roster) (observation : Observation)
     (outcome : Outcome) : IO Result := do
   let parent := observation.frontier.parent
   let key := blob parent.id
@@ -433,7 +434,7 @@ private def commit (executable database : System.FilePath) (observation : Observ
     BEGIN IMMEDIATE;
     INSERT INTO hydra_shard_seals (parent, receipt)
     SELECT p.parent, {blob receipt} FROM hydra_shard_parents AS p
-    WHERE p.parent = {key} AND p.description = {blob parent}
+    WHERE p.parent = {key} AND p.description = {blob parent} AND {SQLite.matchesRoster parent.id roster}
       AND NOT EXISTS (SELECT 1 FROM hydra_shard_obligations WHERE parent = p.parent AND terminal IS NULL)
       AND (SELECT count(*) FROM hydra_shard_obligations WHERE parent = p.parent)
         = {observation.frontier.entries.size}
@@ -446,7 +447,7 @@ private def commit (executable database : System.FilePath) (observation : Observ
         WHERE o.parent = p.parent AND r.result = 'abandoned') = {expectsAbandonment}
     ON CONFLICT (parent) DO NOTHING;
     SELECT json_array(changes() = 1, json(CAST(receipt AS TEXT)))
-      FROM hydra_shard_seals WHERE parent = {key};
+      FROM hydra_shard_seals WHERE parent = {key} AND {SQLite.matchesRoster parent.id roster};
     COMMIT;"
   if answer.isEmpty then return .notReady
   let (inserted, retained) ← decode (α := Nat × Receipt) answer
@@ -454,35 +455,39 @@ private def commit (executable database : System.FilePath) (observation : Observ
     throw (IO.userError "seal does not match the requested parent binding")
   return if inserted == 1 then .sealed retained else .replayed retained
 
-private def closeParent (executable database : System.FilePath) (check : CheckDecision) (parent : Parent) :
+private def closeParent (executable database : System.FilePath) (roster : Option Ledger.Roster) (check : CheckDecision) (parent : Parent) :
     IO Result := do
-  let some view ← observe executable database parent.id | return .unknownParent
+  let some view ← observe executable database roster parent.id | return .unknownParent
   unless view.frontier.parent = parent do return .conflict
   if let some prior := view.receipt then return .replayed prior
   if view.frontier.entries.any (·.terminal.isNone) then return .notReady
-  if view.frontier.entries.any isAbandoned then return ← commit executable database view .partialFailure
+  if view.frontier.entries.any isAbandoned then return ← commit executable database roster view .partialFailure
   match ← check view with
   | .pending => return .uncertified
   | .replayBudgetExceeded detail => return .replayBudgetExceeded detail
   | .replayProgress shard checked => return .replayProgress shard checked
   | .covered coverage =>
     let some certified := view.certify coverage | return .uncertified
-    commit executable database view (.succeeded certified)
+    commit executable database roster view (.succeeded certified)
   | .unsatisfied reason children =>
     let some verified := view.certify ⟨reason, children⟩ | return .uncertified
-    commit executable database view (.unsatisfied reason verified.children)
+    commit executable database roster view (.unsatisfied reason verified.children)
 
 /-- Open an adapter for coverage and final eligibility decisions on an existing
 registry. The checker can read independent journals without holding the write
-lock. A retry recovers the first terminal receipt without invoking the checker. -/
-public def openDecisionStore (executable database : System.FilePath) (check : CheckDecision) : IO Store := do
+lock. A retry recovers the first terminal receipt without invoking the checker.
+After upgrading, run the current SQLite.openRegistry on the retained database
+first to install the roster tables. Keep earlier writer binaries fenced. -/
+public def openDecisionStore (executable database : System.FilePath) (check : CheckDecision)
+    (roster : Option Ledger.Roster := none) : IO Store := do
   let database ← absoluteDatabasePath database
-  return ⟨closeParent executable database check, observe executable database⟩
+  return ⟨closeParent executable database roster check, observe executable database roster⟩
 
 /-- Open an adapter for policies that determine coverage or leave the request
 open. The database must have been initialized by `SQLite.openRegistry`. -/
-public def openStore (executable database : System.FilePath) (check : CheckSuccess) : IO Store :=
-  openDecisionStore executable database fun observation => do
+public def openStore (executable database : System.FilePath) (check : CheckSuccess)
+    (roster : Option Ledger.Roster := none) : IO Store :=
+  openDecisionStore executable database (roster := roster) fun observation => do
     return (← check observation).elim .pending .covered
 
 end Hydra.Controller.ShardAuthority.Sealing

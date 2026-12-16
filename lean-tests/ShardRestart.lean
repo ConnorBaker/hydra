@@ -1,5 +1,6 @@
 import HydraEvaluationShards.ShardAuthority.Materialize
 import HydraEvaluationShardSQLite.Sealing
+import HydraEvaluationShardSQLite.Delegation
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationSQLite.Journal
 
@@ -89,8 +90,12 @@ private def verifyReport : CheckReport := fun original report => do
   let some first := report.name.head? | return false
   return report.parent == parent && (coveredNames original.scope).contains first
 
+private def roster : Ledger.Roster := ⟨parent, "finite names v1", [
+    (parent.root.id, oldChild.worker), (parent.root.id, newChild.worker),
+    (left.id, leftChild.worker), (right.id, rightChild.worker)]⟩
+
 private def openAuthority (sqlite database : String) : IO Registry :=
-  openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport)
+  openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport) (roster := some roster)
 
 private def check (condition : Prop) [Decidable condition] (failure : String) : IO Unit := do
   unless condition do throw (IO.userError failure)
@@ -136,8 +141,8 @@ private def resolve (journal : ProducerJournal) (authority : String) (identity :
   pure (if identity.authority == authority then some journal.reader else none)
 
 private def openSealing (sqlite database : String) (journal : ProducerJournal)
-    (allowDiagnostic : Bool := true) : IO Sealing.Store :=
-  Sealing.openStore ⟨sqlite⟩ ⟨database⟩ fun observation => do
+    (allowDiagnostic : Bool := true) (pin : Option Ledger.Roster := some roster) : IO Sealing.Store :=
+  Sealing.openStore ⟨sqlite⟩ ⟨database⟩ (roster := pin) fun observation => do
     let replay bound scope assignment :=
       Sealing.replay (resolve journal fixtureAuthority) bound scope assignment
         1 (complete allowDiagnostic) project
@@ -212,18 +217,88 @@ private def checkEarlyIntent (realizations : Realizations) (citation : Report) :
     recorded.ordinal = early.ordinal ∧ recorded.evidence = (Lean.toJson early).compress.toUTF8)
     "the realization intent lost its first accepted citation"
 
+private def fails (action : IO α) (message : String) : IO Unit := do
+  let .error _ ← action.toBaseIO | throw (IO.userError message)
+
+private def runSql (sqlite database batch : String) : IO Unit := do
+  let result ← IO.Process.output {
+    cmd := sqlite, args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database, batch] }
+  unless result.exitCode == 0 do throw (IO.userError result.stderr)
+
+private def interrupt (sqlite database : String) (action : IO α) : IO Unit := do
+  let sql := runSql sqlite database
+  for failure in ["RAISE(ABORT, 'interrupted joint history')", "RAISE(IGNORE)"] do
+    sql s!"CREATE TRIGGER stop_history BEFORE INSERT ON hydra_shard_history
+      BEGIN SELECT {failure}; END;"
+    try fails action "committed without a history entry"
+    finally sql "DROP TRIGGER stop_history;"
+
+private def firstClaim : Command := .claim parent.root.id 0 oldChild.worker
+
+private def initialHistory : Array Ledger.Committed :=
+  #[.command "claim/root/1" firstClaim (.assigned oldChild), .report early early]
+
+-- Model an existing unconfigured root from before roster support.
+-- Upgrade through the registry before opening the seal reader directly.
+private def legacyUpgrade (sqlite database : String) : IO Unit := do
+  let openLegacy := openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement
+  let old ← openLegacy
+  check ((← old.ensure abandoned) = .created) "legacy fixture did not create the root"
+  bindScope old abandoned abandoned.root abandonedChild
+  let close := Command.abandon abandoned.root.id abandonedChild
+  check ((← old.submit abandoned.id "finish" close) = .recorded .abandoned) "legacy abandon failed"
+  let seals := Sealing.openDecisionStore ⟨sqlite⟩ ⟨database⟩ (fun _ => pure .pending)
+  check ((← (← seals).seal abandoned) = .sealed ⟨abandoned, .partialFailure⟩) "legacy seal failed"
+  runSql sqlite database "DROP TABLE hydra_shard_history; DROP TABLE hydra_shard_rosters;"
+  let upgraded ← openLegacy
+  check ((← upgraded.ensure abandoned) = .existing) "upgrading changed the parent"
+  check ((← upgraded.submit abandoned.id "finish" close) = .replayed .abandoned)
+    "upgrading lost the original command receipt"
+  check ((← (← seals).seal abandoned) = .replayed ⟨abandoned, .partialFailure⟩)
+    "upgrading lost the historical seal"
+  fails (readCheckpoint ⟨sqlite⟩ ⟨database⟩ { roster with parent := abandoned })
+    "upgrading manufactured an order for legacy receipts"
+
 private def seed (sqlite database : String) : IO Unit := do
+  legacyUpgrade sqlite (database ++ ".legacy")
   let registry ← openAuthority sqlite database
   let journal ← openProducer sqlite database
+  let consulted ← IO.mkRef false
+  let legacy ← openRegistry ⟨sqlite⟩ ⟨database⟩
+    (fun _ _ _ _ _ _ => do consulted.set true; return true)
+    (checkReport := some fun _ _ => throw (IO.userError "legacy verifier saw a guarded report"))
   check ((← registry.ensure parent) = .created) "parent creation failed"
+  check ((← legacy.ensure parent) = .conflict) "removed a roster"
+  fails (legacy.submit parent.id "legacy" firstClaim) "an old writer bypassed the roster"
+  fails (registry.submit parent.id "claim/root/1" (.claim parent.root.id 0 leftChild.worker))
+    "the left worker acquired the root"
+  let omitted := assignmentFor parent parent.root ⟨77, 5⟩ 1
+  fails (registry.submit parent.id "claim/root/1" (.claim parent.root.id 0 omitted.worker))
+    "an omitted producer acquired the root"
+  interrupt sqlite database (registry.submit parent.id "claim/root/1" firstClaim)
+  let before ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+  check (before.history.isEmpty ∧ before.frontier.entries.all (·.worker.isNone))
+    "a claim survived an interrupted history insert"
   bindScope registry parent parent.root oldChild
   writeProducer journal ⟨77, 1⟩ parent parent.root oldChild
     (Array.replicate 4 namedDiagnostic |>.push (observed early)) (finish := false)
+  check ((← legacy.acceptReport early) = .unauthorized) "an old handle added a report"
+  fails (legacy.submit parent.id "old-seal" (.settle parent.root.id oldChild parent.root.scope "legacy" #[]))
+    "an old handle settled a guarded obligation"
+  check (!(← consulted.get)) "legacy verifier saw the guarded scope"
+  interrupt sqlite database (registry.acceptReport early)
+  let assigned ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+  check (assigned.canonical.isEmpty ∧ assigned.history = initialHistory.extract 0 1)
+    "a report survived an interrupted history insert"
   check ((← registry.acceptReport early) = .recorded early) "could not accept the early report"
   checkEarlyIntent (← openRealizations sqlite database) early
 
+  let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport)
   check ((← registry.ensure abandoned) = .created) "abandoned parent creation failed"
   bindScope registry abandoned abandoned.root abandonedChild
+  let takeover ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement
+    (roster := some { roster with parent := abandoned })
+  check ((← takeover.ensure abandoned) = .conflict) "retrofitted a roster onto an old history"
   check ((← registry.submit abandoned.id "abandon/root" (.abandon abandoned.root.id abandonedChild)) =
     .recorded .abandoned) "the authority did not abandon the empty obligation"
 
@@ -255,7 +330,7 @@ private def replaceDuringReportCheck (registry : Registry) (sqlite database : St
     let valid ← verifyReport original report
     entered.resolve true
     let some () ← IO.wait resume.result? | throw (IO.userError "report verifier could not resume")
-    return valid)
+    return valid) (roster := some roster)
   let candidate := { early with ordinal := 5, name := ["right", "racing with replacement"] }
   let pending ← IO.asTask do
     try delayed.acceptReport candidate
@@ -273,6 +348,18 @@ private def advance (sqlite database : String) : IO Unit := do
   let journal ← openProducer sqlite database
   let realizations ← openRealizations sqlite database
   checkReports registry #[early]
+  let previous ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+  check (previous.history = initialHistory ∧ previous.canonical = #[early]) "joint seed order changed"
+  for other in [{ roster with policy := "v2" }, { roster with members := roster.members.drop 1 }] do
+    let altered ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport)
+      (roster := some other)
+    fails (altered.snapshot parent.id) "observed the frontier through a different roster"
+    fails (altered.reports parent.id) "observed reports through a different roster"
+    check ((← altered.ensure parent) = .conflict) "changed the retained roster or policy"
+    fails (readCheckpoint ⟨sqlite⟩ ⟨database⟩ other) "read a checkpoint under different bindings"
+    fails (altered.submit parent.id "claim/root/2" (.claim parent.root.id 1 newChild.worker))
+      "submitted through a mismatched handle"
+    check ((← altered.acceptReport early) = .unauthorized) "replayed under a changed roster"
   replaceDuringReportCheck registry sqlite database
   checkReports registry #[early]
   check ((← registry.acceptReport early) = .replayed early)
@@ -303,6 +390,8 @@ private def advance (sqlite database : String) : IO Unit := do
     "a permutation of the same successors changed the receipt"
   check ((← registry.acceptReport {repeatedEarly with ordinal := 1, name := ["left", "too late"]}) =
     .unauthorized) "a settled predecessor admitted fresh positive evidence"
+  fails (registry.submit parent.id "claim/left shard/1" (.claim left.id 0 rightChild.worker))
+    "a deferred worker acquired its sibling's scope"
   bindScope registry parent left leftChild
   check ((← registry.acceptReport {leftReport with name := ["right", "out of scope"]}) =
     .unauthorized) "an otherwise valid worker could attest a name outside its scope"
@@ -326,6 +415,8 @@ private def finish (sqlite database : String) : IO Unit := do
   check ((← registry.acceptReport rightReport) = .recorded rightReport) "the right successor lost its report"
   settleScope registry parent right rightChild "right"
 
+  let unqualified ← openSealing sqlite database journal (pin := none)
+  fails (unqualified.seal parent) "a legacy checker could seal a roster-bound parent"
   let withoutDiagnosticCoverage ← openSealing sqlite database journal (allowDiagnostic := false)
   check ((← withoutDiagnosticCoverage.seal parent) = .uncertified)
     "a producer exit marked successful hid a named diagnostic without a coverage witness"
@@ -337,6 +428,7 @@ private def finish (sqlite database : String) : IO Unit := do
   check (bound = parent ∧ certified.evidence = coverageEvidence ∧
     certified.children.size = children.size ∧ children.all certified.children.contains)
     "the successful seal did not retain its full root binding and replay citations"
+  let sealing := unqualified
   check ((← sealing.seal abandoned) = .sealed ⟨abandoned, .partialFailure⟩)
     "an abandoned obligation, even with empty scope, must seal only as partial failure"
   check ((← sealing.seal missingPositive) = .uncertified)
@@ -371,7 +463,19 @@ private def finish (sqlite database : String) : IO Unit := do
 
 private def recover (sqlite database : String) : IO Unit := do
   let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some fun _ _ =>
-    throw (IO.userError "historical report replays should not consult the producer verifier"))
+    throw (IO.userError "historical report replays should not consult the producer verifier")) (roster := some roster)
+  let checkpoint ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+  let history := checkpoint.history
+  check (history.size = 15 ∧ history.extract 0 2 = initialHistory ∧
+      history[2]? = some (.command "claim/root/2" (.claim parent.root.id 1 newChild.worker) (.assigned newChild)) ∧
+      history[3]? = some (.report repeatedEarly early) ∧
+      (history.extract 4 8).all (fun | .command _ _ .refused => true | _ => false) ∧
+      history[8]? = some (.command "settle/root" (.settle parent.root.id newChild "early,missing"
+        (certificate parent.root newChild) #[left, right]) .settled) ∧
+      history[10]? = some (.report leftReport leftReport) ∧ history[13]? = some (.report rightReport rightReport))
+    "lost a command, refusal, physical report or canonical citation at recovery"
+  check (checkpoint.frontier.entries.size = 3 ∧ checkpoint.frontier.entries.all (·.terminal.isSome) ∧
+    checkpoint.canonical.size = 3) "the joint checkpoint lost a settled obligation or report"
   checkReports registry #[early, leftReport, rightReport]
   check ((← registry.acceptReport early) = .replayed early)
     "a reopened controller lost the original worker's receipt"
@@ -380,10 +484,12 @@ private def recover (sqlite database : String) : IO Unit := do
   checkEarlyIntent (← openRealizations sqlite database) early
   let sealing ← Sealing.openStore ⟨sqlite⟩ ⟨database⟩ fun _ =>
     throw (IO.userError "a committed seal should replay without consulting the coverage verifier")
-  let healthy ← observe sealing parent
+  let qualified ← Sealing.openStore ⟨sqlite⟩ ⟨database⟩ (roster := some roster) fun _ =>
+    throw (IO.userError "a committed seal should replay without consulting the coverage verifier")
+  let healthy ← observe qualified parent
   let some recovered := healthy.receipt | throw (IO.userError "the successful seal did not survive restart")
-  check ((← sealing.seal parent) = .replayed recovered) "the successful seal did not replay exactly"
-  check ((← sealing.seal {parent with input := "different immutable inputs"}) = .conflict)
+  check ((← qualified.seal parent) = .replayed recovered) "the successful seal did not replay exactly"
+  check ((← qualified.seal {parent with input := "different immutable inputs"}) = .conflict)
     "the retained seal replayed under a different parent binding"
   check ((← sealing.seal abandoned) = .replayed ⟨abandoned, .partialFailure⟩)
     "a partial failure did not replay exactly"

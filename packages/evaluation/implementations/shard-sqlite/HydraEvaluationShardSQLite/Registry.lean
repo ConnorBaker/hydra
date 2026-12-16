@@ -20,7 +20,7 @@ certificate encodings. Coverage is an explicit observation of settlement.
 namespace Hydra.Controller.ShardAuthority.SQLite
 
 open Lean
-open Hydra.Sql.SQLite (query initializeStore)
+open Hydra.Sql.SQLite (query)
 open Hydra.Sql (encodeBlob)
 
 -- Keep the SQLite names used by current callers.
@@ -39,6 +39,10 @@ BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS hydra_shard_parents (
   parent BLOB PRIMARY KEY NOT NULL,
   description BLOB NOT NULL
+) STRICT;
+CREATE TABLE IF NOT EXISTS hydra_shard_rosters (
+  parent BLOB PRIMARY KEY NOT NULL REFERENCES hydra_shard_parents(parent),
+  binding BLOB NOT NULL
 ) STRICT;
 CREATE TABLE IF NOT EXISTS hydra_shard_partitions (
   parent BLOB PRIMARY KEY NOT NULL REFERENCES hydra_shard_parents(parent),
@@ -82,6 +86,17 @@ CREATE TABLE IF NOT EXISTS hydra_shard_report_receipts (
   FOREIGN KEY (parent, shard) REFERENCES hydra_shard_obligations(parent, shard),
   FOREIGN KEY (parent, name) REFERENCES hydra_shard_reports(parent, name)
 ) STRICT;
+CREATE TABLE IF NOT EXISTS hydra_shard_history (
+  sequence INTEGER PRIMARY KEY,
+  parent BLOB NOT NULL REFERENCES hydra_shard_rosters(parent),
+  operation BLOB,
+  report BLOB,
+  name BLOB,
+  CHECK ((operation IS NULL) = (report IS NOT NULL) AND (report IS NULL) = (name IS NULL)),
+  FOREIGN KEY (parent, operation) REFERENCES hydra_shard_receipts(parent, operation),
+  FOREIGN KEY (parent, name) REFERENCES hydra_shard_reports(parent, name)
+) STRICT;
+CREATE INDEX IF NOT EXISTS hydra_shard_history_parent ON hydra_shard_history(parent, sequence);
 CREATE TABLE IF NOT EXISTS hydra_shard_seals (
   parent BLOB PRIMARY KEY NOT NULL REFERENCES hydra_shard_parents(parent),
   receipt BLOB NOT NULL
@@ -106,27 +121,47 @@ private def stageScopes (table : String) (scopes : List Obligation) : String :=
   s!"CREATE TEMP TABLE {table} (shard BLOB NOT NULL, scope BLOB NOT NULL);" ++
     (if rows.isEmpty then "" else s!"INSERT INTO {table} (shard, scope) VALUES {rows};")
 
+-- The unconfigured mode is also a comparison. Check it inside every
+-- decision transaction, including writes by handles opened before setup.
+public def matchesRoster (parent : String) (roster : Option Ledger.Roster) : String :=
+  s!"(SELECT binding FROM hydra_shard_rosters WHERE parent = {blob parent}) IS {(roster.map blob).getD "NULL"}"
+
+-- Keep each qualified statement on its own input line. An aborted event
+-- insert must stop the shell before COMMIT, even for tiny transactions.
+private def write (executable database : System.FilePath) (roster : Option Ledger.Roster) (sql : String) :
+    IO String :=
+  if roster.isSome then Hydra.Sql.SQLite.queryLines executable database sql
+  else query executable database sql
+
 private def ensureInitial (executable database : System.FilePath) (parent : Parent)
-    (partition : Option (List Obligation)) : IO Registration := do
+    (partition : Option (List Obligation)) (roster : Option Ledger.Roster := none) : IO Registration := do
+  if let some pin := roster then
+    unless pin.parent == parent && partition.isNone do return .conflict
   let key := blob parent.id
   let description := blob parent
   let descriptor := (partition.map blob).getD "NULL"
+  let provision := roster.elim "" fun binding => s!"
+    INSERT INTO hydra_shard_rosters (parent, binding)
+    SELECT {key}, {blob binding} FROM new_parent WHERE created;
+    CREATE TEMP TABLE provisioned(ok INTEGER CHECK(ok = 1));
+    INSERT INTO provisioned SELECT changes() = created FROM new_parent;"
   let sql := s!"
     BEGIN IMMEDIATE;
     {stageScopes "initial_scopes" (partition.getD [parent.root])}
     INSERT INTO hydra_shard_parents (parent, description) VALUES ({key}, {description})
     ON CONFLICT (parent) DO NOTHING;
     CREATE TEMP TABLE new_parent AS SELECT changes() = 1 AS created;
+    {provision}
     INSERT INTO hydra_shard_partitions (parent, scopes)
     SELECT {key}, {descriptor} FROM new_parent WHERE created AND {descriptor} IS NOT NULL;
     INSERT INTO hydra_shard_obligations (parent, shard, scope)
     SELECT {key}, shard, scope FROM new_parent, initial_scopes WHERE created;
     SELECT CASE WHEN created THEN 'created'
-      WHEN p.description = {description} AND i.scopes IS {descriptor} THEN 'existing' ELSE 'conflict' END
+      WHEN p.description = {description} AND i.scopes IS {descriptor} AND {matchesRoster parent.id roster} THEN 'existing' ELSE 'conflict' END
     FROM hydra_shard_parents AS p CROSS JOIN new_parent
     LEFT JOIN hydra_shard_partitions AS i ON i.parent = p.parent WHERE p.parent = {key};
     COMMIT;"
-  match ← query executable database sql with
+  match ← write executable database roster sql with
   | "created" => return .created
   | "existing" => return .existing
   | "conflict" => return .conflict
@@ -152,17 +187,21 @@ public def snapshotSql (parent : String) : String :=
       WHERE o.parent = p.parent)))
     FROM hydra_shard_parents AS p WHERE p.parent = {key}"
 
-private def snapshot (executable database : System.FilePath) (parent : String) :
+private def snapshot (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
     IO (Option Snapshot) := do
-  let line ← query executable database (snapshotSql parent ++ ";")
+  let line ← query executable database s!"
+    WITH inventory(entry) AS ({snapshotSql parent})
+    SELECT CASE WHEN {matchesRoster parent roster} THEN entry ELSE 'mismatch' END FROM inventory;"
+  if line == "mismatch" then throw (IO.userError "different shard roster")
   if line.isEmpty then return none
   return some (← decode line)
 
 private def lookup (executable database : System.FilePath) (parent operation : String)
-    (command : Command) : IO String :=
+    (command : Command) (roster : Option Ledger.Roster) : IO String :=
   query executable database s!"
     SELECT CASE WHEN request = {blob command} THEN 'replayed:' || result ELSE 'conflict' END
-    FROM hydra_shard_receipts WHERE parent = {blob parent} AND operation = {blob operation};"
+    FROM hydra_shard_receipts WHERE parent = {blob parent} AND operation = {blob operation}
+      AND {matchesRoster parent roster};"
 
 private def commandId : Command → String
   | .claim id .. | .settle id .. | .abandon id .. => id
@@ -178,13 +217,13 @@ private def normalize : Command → Command
   | command => command
 
 private def validate (executable database : System.FilePath) (verify : CheckSettlement)
-    (parent : String) (command : Command) : IO Bool := do
+    (parent : String) (command : Command) (roster : Option Ledger.Roster) : IO Bool := do
   let .settle id assignment covered evidence successors := command | return true
   let input ← query executable database s!"
     SELECT json_array(json(CAST(p.description AS TEXT)), json(CAST(o.scope AS TEXT)))
     FROM hydra_shard_parents AS p
     INNER JOIN hydra_shard_obligations AS o ON o.parent = p.parent
-    WHERE p.parent = {blob parent} AND o.shard = {blob id}
+    WHERE p.parent = {blob parent} AND o.shard = {blob id} AND {matchesRoster parent roster}
       AND o.terminal IS NULL AND o.epoch = '{assignment.epoch}' AND o.worker = {blob assignment.worker}
       AND NOT EXISTS (SELECT 1 FROM hydra_shard_seals AS s WHERE s.parent = p.parent);"
   if input.isEmpty then return false
@@ -214,12 +253,10 @@ retryable. Settlement and report publication do not change these inputs. -/
 public abbrev CheckClaim := Parent → Obligation → Assignment → Array (Obligation × Assignment) → IO Bool
 
 private def claimCondition (executable database : System.FilePath) (checkClaim : Option CheckClaim)
-    (parent : String) (command : Command) : IO String := do
+    (parent : String) (command : Command) (roster : Option Ledger.Roster) : IO String := do
   let some check := checkClaim | return "1"
   let .claim id expected worker := command | return "1"
-  let line ← query executable database (snapshotSql parent ++ ";")
-  if line.isEmpty then return "0"
-  let view ← decode (α := Snapshot) line
+  let some view ← snapshot executable database roster parent | return "0"
   let some entry := view.entries.find? (·.obligation.id == id) | return "0"
   let assigned : Array (Obligation × Assignment) := view.entries.filterMap fun e =>
     e.worker.map fun name => (e.obligation, ⟨e.epoch, name⟩)
@@ -231,14 +268,26 @@ private def claimCondition (executable database : System.FilePath) (checkClaim :
   return s!"CAST((SELECT json_group_array(epoch ORDER BY shard)
     FROM hydra_shard_obligations WHERE parent = {blob parent} AND worker IS NOT NULL) AS BLOB) IS {blob epochs}"
 
+-- Check the event count before committing. A suppressed insert must not
+-- leave an assignment, receipt or citation outside the retained order.
+private def record (roster : Option Ledger.Roster) (columns values guard : String) : String :=
+  if roster.isNone then "" else s!"
+    CREATE TEMP TABLE published(ok INTEGER CHECK(ok = 1));
+    INSERT INTO hydra_shard_history (parent, {columns})
+    SELECT {values} FROM decision WHERE {guard};
+    INSERT INTO published SELECT changes() = ({guard}) FROM decision;"
+
 private def apply (executable database : System.FilePath) (verify : CheckSettlement)
     (checkClaim : Option CheckClaim)
-    (parent operation : String) (command : Command) : IO Result := do
+    (parent operation : String) (command : Command) (roster : Option Ledger.Roster) : IO Result := do
+  if let some pin := roster then
+    unless pin.parent.id == parent && pin.admits command do
+      throw (IO.userError "shard command outside the configured roster")
   let command := normalize command
-  let prior ← lookup executable database parent operation command
+  let prior ← lookup executable database parent operation command roster
   unless prior.isEmpty do return ← parseResult command prior
-  let valid ← validate executable database verify parent command
-  let eligible ← claimCondition executable database checkClaim parent command
+  let valid ← validate executable database verify parent command roster
+  let eligible ← claimCondition executable database checkClaim parent command roster
   let key := blob parent
   let op := blob operation
   let shard := blob (commandId command)
@@ -266,6 +315,7 @@ private def apply (executable database : System.FilePath) (verify : CheckSettlem
     CREATE TEMP TABLE decision AS
       SELECT r.operation IS NULL AS fresh, CASE
         WHEN p.parent IS NULL THEN 'unknown-parent'
+        WHEN NOT ({matchesRoster parent roster}) THEN 'unchecked'
         WHEN r.operation IS NOT NULL THEN CASE WHEN r.request = {request} THEN r.result ELSE 'conflict' END
         WHEN o.shard IS NULL OR o.terminal IS NOT NULL OR s.parent IS NOT NULL THEN 'refused'
         WHEN {guard} THEN CASE WHEN {eligible} THEN '{result}' ELSE 'unchecked' END
@@ -278,10 +328,11 @@ private def apply (executable database : System.FilePath) (verify : CheckSettlem
     INSERT INTO hydra_shard_receipts (parent, operation, request, result)
     SELECT {key}, {op}, {request}, result FROM decision WHERE fresh AND result NOT IN ('unknown-parent', 'unchecked');
     {effect}
+    {record roster "operation" (key ++ ", " ++ op) "fresh AND result NOT IN ('unknown-parent', 'unchecked')"}
     SELECT CASE WHEN result IN ('unknown-parent', 'conflict', 'unchecked') THEN result
       WHEN fresh THEN 'recorded:' || result ELSE 'replayed:' || result END FROM decision;
     COMMIT;"
-  let answer ← query executable database sql
+  let answer ← write executable database roster sql
   if answer == "unchecked" then
     throw (IO.userError "cannot confirm this claim against the current shard frontier")
   parseResult command answer
@@ -291,10 +342,12 @@ public def reportInventorySql (parent : String) : String :=
   s!"SELECT json_group_array(json(CAST(report AS TEXT)) ORDER BY name)
      FROM hydra_shard_reports WHERE parent = {blob parent}"
 
-private def reports (executable database : System.FilePath) (parent : String) :
+private def reports (executable database : System.FilePath) (roster : Option Ledger.Roster) (parent : String) :
     IO (Option (Array Report)) := do
   let line ← query executable database s!"
-    SELECT ({reportInventorySql parent}) FROM hydra_shard_parents WHERE parent = {blob parent};"
+    SELECT CASE WHEN {matchesRoster parent roster} THEN ({reportInventorySql parent}) ELSE 'mismatch' END
+      FROM hydra_shard_parents WHERE parent = {blob parent};"
+  if line == "mismatch" then throw (IO.userError "different shard roster")
   if line.isEmpty then return none
   return some (← decode line)
 
@@ -311,7 +364,8 @@ private def parseReportResult (line : String) : IO ReportResult := do
   | ("unauthorized", none) => return .unauthorized
   | _ => throw (IO.userError "invalid report result from SQLite shard authority")
 
-private def lookupReport (executable database : System.FilePath) (report : Report) :
+private def lookupReport (executable database : System.FilePath) (report : Report)
+    (roster : Option Ledger.Roster := none) :
     IO (Option ReportResult) := do
   let line ← query executable database s!"
     SELECT CASE WHEN r.report = {blob report}
@@ -319,18 +373,19 @@ private def lookupReport (executable database : System.FilePath) (report : Repor
     FROM hydra_shard_report_receipts AS r
     INNER JOIN hydra_shard_parents AS p ON p.parent = r.parent
     INNER JOIN hydra_shard_reports AS c ON c.parent = r.parent AND c.name = r.name
-    WHERE p.description = {blob report.parent} AND {receiptAt report};"
+    WHERE p.description = {blob report.parent} AND {receiptAt report} AND {matchesRoster report.parent.id roster};"
   if line.isEmpty then return none
   return some (← parseReportResult line)
 
 private def reportScope (executable database : System.FilePath)
-    (verify : Option CheckReport) (report : Report) : IO (Option String) := do
+    (verify : Option CheckReport) (report : Report) (roster : Option Ledger.Roster) : IO (Option String) := do
   let some verify := verify | return none
   let line ← query executable database s!"
     SELECT CAST(o.scope AS TEXT)
     FROM hydra_shard_obligations AS o
     JOIN hydra_shard_parents AS p ON p.parent = o.parent
     WHERE p.parent = {blob report.parent.id} AND p.description = {blob report.parent}
+      AND {matchesRoster report.parent.id roster}
       AND o.shard = {blob report.shard} AND o.terminal IS NULL
       AND o.epoch = '{report.assignment.epoch}' AND o.worker = {blob report.assignment.worker}
       AND NOT EXISTS (SELECT 1 FROM hydra_shard_seals AS s WHERE s.parent = p.parent);"
@@ -340,7 +395,7 @@ private def reportScope (executable database : System.FilePath)
   return none
 
 private def commitReport (executable database : System.FilePath) (report : Report)
-    (scope : Option String) : IO ReportResult := do
+    (scope : Option String) (roster : Option Ledger.Roster := none) : IO ReportResult := do
   let parent := blob report.parent.id
   let shard := blob report.shard
   let name := blob report.name
@@ -354,7 +409,7 @@ private def commitReport (executable database : System.FilePath) (report : Repor
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE decision AS
       SELECT CASE
-        WHEN p.description IS NOT {blob report.parent} THEN 'unauthorized'
+        WHEN p.description IS NOT {blob report.parent} OR NOT ({matchesRoster report.parent.id roster}) THEN 'unauthorized'
         WHEN r.ordinal IS NOT NULL THEN CASE WHEN r.report = {request} THEN 'replayed' ELSE 'conflict' END
         WHEN s.parent IS NULL AND o.terminal IS NULL
           AND o.epoch = {epoch} AND o.worker = {worker} AND ({checkedScope})
@@ -372,17 +427,18 @@ private def commitReport (executable database : System.FilePath) (report : Repor
     INSERT INTO hydra_shard_report_receipts (parent, shard, epoch, worker, ordinal, name, report)
     SELECT {parent}, {shard}, {epoch}, {worker}, {ordinal}, {name}, {request}
     FROM decision WHERE result = 'recorded';
+    {record roster "report, name" (parent ++ ", " ++ request ++ ", " ++ name) "result = 'recorded'"}
     SELECT json_array(d.result, CASE WHEN d.result IN ('recorded', 'replayed')
       THEN json(CAST(c.report AS TEXT)) ELSE NULL END)
     FROM decision AS d LEFT JOIN hydra_shard_reports AS c ON c.parent = {parent} AND c.name = {name};
     COMMIT;"
-  parseReportResult (← query executable database sql)
+  parseReportResult (← write executable database roster sql)
 
 private def acceptReport (executable database : System.FilePath)
-    (verify : Option CheckReport) (report : Report) : IO ReportResult := do
-  if let some prior ← lookupReport executable database report then return prior
-  let scope ← reportScope executable database verify report
-  commitReport executable database report scope
+    (verify : Option CheckReport) (report : Report) (roster : Option Ledger.Roster := none) : IO ReportResult := do
+  if let some prior ← lookupReport executable database report roster then return prior
+  let scope ← reportScope executable database verify report roster
+  commitReport executable database report scope roster
 
 /-- Open a local rollback-journal authority. Use a filesystem that honors
 SQLite's locking and durability contract, keep the original database across
@@ -391,18 +447,22 @@ Parent and operation identities use exact Lean JSON byte encodings. Successor
 lists are sorted before receipt comparison. Duplicate successor keys are refused.
 Install the policy's report verifier to admit new positives. The same
 immutable producer identity, input and normalization policy govern all
-admissions to a parent. -/
+admissions to a parent. For a new dynamic root, supply an exact roster
+and policy identifier. Only the same ordered binding may recover it. An
+existing root cannot acquire or drop a roster. Stop earlier writer and seal
+binaries before upgrading. This opener installs the additional tables before
+direct access to a retained database through a seal store. -/
 public def openRegistry (executable database : System.FilePath)
     (verify : CheckSettlement) (checkReport : Option CheckReport := none)
-    (checkClaim : Option CheckClaim := none) : IO Registry := do
-  let database ← initializeStore executable database schema
+    (checkClaim : Option CheckClaim := none) (roster : Option Ledger.Roster := none) : IO Registry := do
+  let database ← Hydra.Sql.SQLite.initializeStoreLines executable database schema
   return {
-    ensure := fun parent => ensureInitial executable database parent none
-    ensurePartition := ensurePartition executable database
-    submit := apply executable database verify checkClaim
-    snapshot := snapshot executable database
-    acceptReport := acceptReport executable database checkReport
-    reports := reports executable database
+    ensure := fun parent => ensureInitial executable database parent none roster
+    ensurePartition := if roster.isSome then fun _ _ => pure .conflict else ensurePartition executable database
+    submit := fun parent op cmd => apply executable database verify checkClaim parent op cmd roster
+    snapshot := snapshot executable database roster
+    acceptReport := fun report => acceptReport executable database checkReport report roster
+    reports := reports executable database roster
   }
 
 end Hydra.Controller.ShardAuthority.SQLite
