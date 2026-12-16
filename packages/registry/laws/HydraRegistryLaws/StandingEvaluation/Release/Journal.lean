@@ -1,5 +1,6 @@
 module
 
+public import HydraRegistry.StandingEvaluation
 public import HydraRegistryLaws.StandingEvaluation.Release
 public import HydraIngestion.Remote
 public import HydraEvaluationLaws.Remote.Replay
@@ -31,11 +32,8 @@ variable {S J R O : Type} (m : Manifest) (p : Preview S J)
 
 /-- Keep an empty position for a diagnostic, an unselected name or an
 output lacking a direct derivation and artifact. -/
-public def citation (row : R) : Option (Path × String × String × String) := do
-  let (name, some job) := inspect row | none
-  let output ← m.selection.lookup name
-  let (drv, artifact) ← direct job output
-  return (name, drv, output, artifact)
+public def citation (row : R) : Option (Path × String × String × String) :=
+  citeOutput m.selection inspect direct row
 
 /-- Check all selected occurrences, including diagnostics. Filtering is only
 for the independent inventory comparison. It never assigns ordinals. -/
@@ -54,7 +52,7 @@ public def project : Option Seal :=
       matchesInventory p.binding cursor.source (names m)
         (p.jobs.map fun (n, j) => (n, some j)) (inventory m inspect cursor.received.toList) then
     some ⟨p.cut, p.attempt, p.source, cursor.received.size,
-      cursor.received.toList.map (citation m inspect direct)⟩
+      orderedOutputs m.selection inspect direct cursor.received.toList⟩
   else none
 
 /-- A projected seal matches the manifest and independent preview, retaining

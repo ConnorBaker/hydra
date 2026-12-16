@@ -78,10 +78,12 @@ private def capture (sqlite database executable invocation binding : String) (ar
     .error (.evaluatorFailed _ cause) | .error (.sealFailed _ cause) => throw cause
   | _ => throw (IO.userError "the pinned Nixpkgs release slice did not complete and seal")
 
-/-- The caller fixes this inventory before capture, independently of the journal. -/
+/-- The caller freezes the preview before capture and separately retains
+the segmented names in SQLite ordinal order immediately after capture. -/
 private structure Offer where
   binding : String
   jobs : List Json
+  order : List (List String)
   deriving FromJson
 
 private def releaseRow (system : String) (raw : Json) (report : Iets.Report) :
@@ -95,6 +97,10 @@ private def releaseRow (system : String) (raw : Json) (report : Iets.Report) :
     job.outputs.all fun (name, path) =>
       !name.isEmpty && path.any (·.startsWith "/nix/store/")) "missing named derivation output"
   return (report.name, job)
+
+private def declared (job : Iets.Job) (output : String) : Option (String × String) := do
+  let some path ← job.outputs.toList.lookup output | none
+  return (job.drvPath, path)
 
 private def observe (raw : RawReader) (attempt : Journal.Attempt) (binding offer : String) :
     IO ((UInt64 × String) × Array (List String × Iets.Job)) := do
@@ -131,6 +137,15 @@ private def observe (raw : RawReader) (attempt : Journal.Attempt) (binding offer
     cursor.outcome == some .completed) "standing demand requires the bound completed observation"
   require (StandingEvaluation.matchesInventory expected.binding.toUTF8 tail.source
     selected.toList offered observed.toList) "release inventory mismatch"
+  -- The independent preview supplies the expected declarations. Only
+  -- the recorded history supplies the ordering, including after restart.
+  let projected := StandingEvaluation.orderedOutputs (selected.toList.map (·, "out"))
+    (fun (report, _) => (report.name, report.result.toOption)) declared cursor.received.toList
+  let claims ← expected.order.mapM fun name => do
+    let some job := offered.lookup name | throw (IO.userError "unknown cited release job")
+    let some (drv, path) := declared job "out" | throw (IO.userError "missing cited output")
+    pure (some (name, drv, "out", path))
+  require (projected == claims) "release citation mismatch"
   return ((cursor.attempt.invocation, input.source), observed)
 
 private def verify (raw : RawReader) (attempt : Journal.Attempt) (binding offer : String) : IO Unit := do
