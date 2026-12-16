@@ -1,4 +1,6 @@
 import HydraExecutionLaws.ReleaseValidator
+import HydraExecutionLaws.ReleaseValidator.Joint
+import HydraRegistryLaws.StandingEvaluation.Release
 
 open Hydra.Release.Validator
 
@@ -87,5 +89,64 @@ def isolate (o : Observations) (n : Path) (j : Job) : Observations :=
 #guard current { newer with selection := [(y, "out")] } (isolate after y app) == [first]
 #guard (current single before).isEmpty
 #guard (current newer after).isEmpty
+
+-- Each later receipt qualifies alone. The joint rule permits only the two
+-- earlier pairs, so filtering the output of the unconstrained ranking fails.
+def full : Observations :=
+  { observed with right.successes := receipt app 6 :: observed.right.successes }
+
+def approved : Joint.Check := fun _ receipts =>
+  match receipts with
+  | [(n, a), (m, b)] => n == x && m == y &&
+      [(1, 2), (3, 4)].contains (a.key.request, b.key.request)
+  | _ => false
+
+#guard ((validate expected full).filter fun (a, rs) => approved a rs).isEmpty
+#guard (Joint.validate expected full approved).map (fun (a, rs) => (a, rs.map (·.2.key.request))) ==
+  [(first, [1, 2]), (retry, [3, 4])]
+#guard (Joint.validate expected full (fun _ _ => true)).map Prod.fst == [later]
+#guard (Joint.validate expected {full with left := full.right, right := full.left} approved).map Prod.fst
+  == [first, retry]
+#guard (Joint.validate expected {full with left.successes :=
+  full.right.successes ++ full.left.successes} approved).map Prod.fst == [first, retry]
+#guard (Joint.validate expected {full with right.scope := "other"} approved).isEmpty
+#guard (Joint.validate {expected with selection := expected.selection.reverse} full approved).isEmpty
+#guard (Joint.validate single before approved).isEmpty
+#guard (Joint.validate newer after approved).isEmpty
+
+open Hydra.Controller.StandingEvaluation
+
+def outstanding (check : Joint.Check) :=
+  (Release.snapshot expected full check ["inputs", "inputs2", "unseen"]).outstanding
+    (fun key => everyRevision (fun _ => true) key)
+
+#guard outstanding approved == ["inputs2", "unseen"]
+#guard outstanding (fun _ _ => true) == ["unseen"]
+#guard outstanding (fun _ _ => false) == ["inputs", "inputs2", "unseen"]
+
+-- Coherent omissions cannot be detected without a separate authority.
+def omitted : Observations :=
+  { observed with destination.objects := [("library", []), ("application", [])] }
+#guard closed omitted
+#guard (Joint.validate single omitted approved).map Prod.fst == [first]
+
+open Hydra.AddressedClosure
+
+theorem missing_dependency :
+    ¬ usable (fun name => if name = "library" then {"runtime"} else ∅)
+      (fun address => if address ∈ ["library", "application"] then some address else none)
+      {"library", "application"} {"library"} := by
+  refine not_usable_of_unresolved_root_reference (root := "library") (address := "runtime")
+    (by simp) ?_ rfl
+  simp
+
+def moved := { app with ordinal := 9 }
+def renumbered : Observations :=
+  { rescan { scan first with reports := [(x, .ok lib), (y, .ok moved)] } with
+    registry.rows := [registration first src x lib 1, registration first src y moved 2]
+    right.successes := [receipt moved 2] }
+
+#guard (Joint.validate single renumbered approved).map Prod.fst == [first]
+#guard (Joint.validate single {renumbered with history := observed.history} approved).isEmpty
 
 end ReleaseCheck

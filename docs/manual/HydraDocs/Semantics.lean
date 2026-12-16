@@ -31,6 +31,7 @@ import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
 import HydraExecutionLaws.ReleasePolicy
 import HydraExecutionLaws.ReleaseValidator
+import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
@@ -58,6 +59,7 @@ import HydraPlacementLaws.Visits
 import HydraRegistryLaws.JobsetRunRegistry.HeldRevisits
 import HydraRegistryLaws.JobsetRunRegistry.Recovery
 import HydraRegistryLaws.JobsetRunRegistry.Revisits
+import HydraRegistryLaws.StandingEvaluation.Release
 import HydraPlacement.BudgetSelection
 import HydraMetering.Attribution
 import HydraPlacementLaws.Pause
@@ -935,14 +937,28 @@ The destination certificate lists immutable artifact identifiers and their direc
 A candidate passes exactly when the instantiated registered policy accepts some family. The receipts chosen in manifest order publish together. The validator returns every attempt tied at the greatest qualifying rank. In `lean-tests/ReleaseValidator.lean`, two singleton releases succeed at different epochs while their combined selection fails at both. The fixture also rejects crossed registry scopes, an incorrect output name, a stale epoch, a duplicated ordinal and the loss of both a job and its receipt.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation") (tags := "open-obligation")
+:::theorem "joint-release-validation" (parent := "standing-policies") (uses := "finite-release-validation, addressed-closure-view-agreement") (lean := "Hydra.Release.Validator.Joint.Check, Hydra.Release.Validator.Joint.Family, Hydra.Release.Validator.Joint.rows, Hydra.Release.Validator.Joint.constrained, Hydra.Release.Validator.Joint.family, Hydra.Release.Validator.Joint.unique, Hydra.Release.Validator.Joint.candidates, Hydra.Release.Validator.Joint.mem_candidates, Hydra.Release.Validator.Joint.observed, Hydra.Release.Validator.Joint.validate, Hydra.Release.Validator.Joint.mem_validate, Hydra.Release.Validator.Joint.validated, Hydra.Release.Validator.Joint.received")
+A caller can test a candidate attempt and its complete receipt list in manifest order. For a direct output, the attributed report fixes the job, the registry fixes the completion key and the policy fixes the interpretation. Resolution then fixes the terminal derivation and artifact. Every admissible family is therefore the one found by the search, even when the same receipt appears in both batches.
+
+Check the whole family before ranking. The search returns all ties at the greatest rank among jointly qualifying families. In `lean-tests/ReleaseValidator.lean` the latest attempt has every receipt but its pair of keys fails the joint rule. Filtering after ranking loses both acceptable earlier attempts.
+
+Every qualifying list, including one below the greatest rank, gives roots usable together at a receiving view if the receiver accepts the certificate, agrees on all declared references there and resolves those references identically. Deleting both an edge and its missing dependency can leave a locally closed certificate. The fixture shows why the receiver must establish agreement independently.
+:::
+
+:::theorem "standing-release-sources" (parent := "standing-policies") (uses := "joint-release-validation, standing-evaluation-snapshot-plan") (lean := "Hydra.Controller.StandingEvaluation.Release.results, Hydra.Controller.StandingEvaluation.Release.snapshot, Hydra.Controller.StandingEvaluation.Release.sources, Hydra.Controller.StandingEvaluation.Release.outstanding")
+To answer accepted standing requests, project the occurrence and effective inputs of every jointly qualifying scan before ranking. Each pair comes from one such result and every qualifying result contributes its pair. Applying the standing evaluator's permission check leaves exactly the requests that none of those results can discharge. A lower-ranked revision can still answer its own pinned request.
+
+The caller supplies the accepted requests from the same configured scope as the release policy. Providers must authenticate the producer history, registry and receiving view.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy, finite-release-validation, standing-release-sources") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
 :::proof "release-policy-correspondence"
 Connecting the finite validator to an installed release still requires independent authority for the manifest and current epoch, complete references and evidence that each direct output interpretation describes the actual derivation.
 
-The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion.
+The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion. In the finite fixture, consistently renumbering a report in the scan, registration, receipt and retained copy passes validation. Keeping the original history rejects the change.
 
 In the Nixpkgs release journal fixture, the driver pairs the effective inputs with the invocation, Iets executable and ordered arguments following the fixed `eval-jobs` subcommand. Before opening SQLite the verifier checks this command against the supplied binding. The reader checks the full binding on replay before projecting the original inputs for revision comparison.
 
