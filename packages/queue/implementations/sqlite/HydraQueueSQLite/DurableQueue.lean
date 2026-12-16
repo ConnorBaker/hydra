@@ -17,7 +17,7 @@ public import HydraPlanning.Planning.LocalityFile
 import HydraPlanning.Planning.RecordingFile
 import HydraAdmission.RemoteEvaluationWork.Descriptor
 import HydraCompletionApi.ResourceReservation.Json
-import HydraEvaluationSQLite.InputQuote
+import HydraEvaluationApi.InputQuote
 import HydraAdmission.SweepWake
 import HydraMetering.PhaseProfile
 import HydraWorkerRecoverySQLite.Recovery
