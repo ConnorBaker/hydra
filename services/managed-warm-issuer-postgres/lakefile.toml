@@ -1,0 +1,46 @@
+defaultTargets = [ "hydra-managed-warm-issuer-postgres" ]
+name           = "hydra-managed-warm-issuer-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-admission"
+path = "../../packages/admission/core"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../packages/completion/api"
+
+[[require]]
+name = "hydra-lib-delivery-postgres"
+path = "../../packages/store/implementations/delivery-postgres"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../packages/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-queue-nix"
+path = "../../packages/queue/implementations/nix"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../packages/queue/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../packages/worker/core"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-warm-issuer-postgres"
+root         = "HydraManagedWarmIssuerPostgresMain"

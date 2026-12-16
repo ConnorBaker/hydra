@@ -34,6 +34,8 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
 import HydraDeliveryLaws.NamedDelivery.Publication.Managed
 import HydraDelivery.NativePublication
+import HydraDeliveryPostgres.NamedDelivery.Managed
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraDeliveryPostgres.NativePublication
 import HydraDeliverySQLite.NativePublication
 import HydraNotifications.Notifications
@@ -440,7 +442,15 @@ For optional receiving observations, add `remote.namedPublication` beside `remot
 
 Only a historical run GET requests this observation. After collecting the worker result, the gateway rechecks attribution. It requires the worker receipt’s path, NAR hash and size on the bound order before contacting the receiver and checks the returned artifact again. A late reply, unavailable receiver, failed optional lookup or mismatched acknowledgement leaves the worker row unchanged. The deadline governs acceptance and the receiving call. Synchronous registration and file reads can still delay the response.
 
-The `managed-http` fixture uses simulated derivation and supervisor commands with a real two-path Nix closure. After gateway replacement, the fixture issues from the recovered grant, copies the closure between isolated stores and checks it after receiving garbage collection. A fresh gRPC observation confirms retention. Substituting another invocation with the same order or removing its acknowledgement prevents a call. Stopping the receiver removes publication while preserving the historical output. The fixture supplies the issuer and copy step separately from HTTP. Deployment must still bind the actual worker store and retained source to the original execution and establish that the transport reaches the protected receiver.
+In `managed-http`, the separate issuer and sender run outside HTTP. After gateway replacement a fresh gRPC observation confirms the original receiving reference. Substituting another invocation with the same order or removing its acknowledgement prevents a call. Stopping the receiver removes publication while preserving the historical output.
+:::
+
+:::theorem "managed-warm-assigned-issuer" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-publication, nix-positive-taskless-recovery, named-output-handover-calls") (lean := "Hydra.Controller.NamedDelivery.Postgres.Managed.original_read, Hydra.Controller.NamedDelivery.Postgres.Managed.retired_read, Hydra.Agent.NixExecutionBoundary.readProtected, Hydra.Agent.NixExecutionBoundary.success_of_readProtected, Hydra.Controller.NamedRetention.retainOriginal, Hydra.Controller.NamedDelivery.Postgres.Managed.issue")
+For one scheduled child at assignment zero, a successful original lookup supplies the protected trigger association, the recorded named result, a retired claim with quiescence evidence and the assigned worker instance. These are successive reads. The transcript reader checks the ledger and recovers the joined execution record without a launch action. A successful transcript read alone cannot establish the identity of the host.
+
+Run `hydra-managed-warm-issuer-postgres POLICY TRIGGER_ID ORDER` on the assigned worker. Protect the policy, order directory, original execution directory, local store and retention registry against replacement or copying. Supply `project`, `jobset`, `managedWarmQueue`, the supervisor configuration path in `worker`, the independently provisioned `workerInstance`, the local retention directory in `registry` and the receiving `receiver` and `directory` in `destination`. The scheduled histories use read-only connections. Fleet locking uses the guarded worker writer. These authorities must remain continuous through handover.
+
+The issuer checks the original root path, NAR hash and size against the captured source before releasing provisional protection. Replay requires the original winner, registration and retained source. In `managed-http`, an altered terminal NAR leaves the provisional root intact. An absent provisional root before first handover and an incomplete prior issuance both prevent export. After source garbage collection the ordinary sender copies the closure. The receiver retains it and loses its reply. After receiving garbage collection, retry recovers the same reference without a second copy. This exercises one real two-path closure with simulated build and supervisor commands. Deployment still has to bind the protected worker to its physical store and reach the authorized receiver.
 :::
 
 :::theorem "managed-warm-scheduled-visit" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-evaluator") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.reconciled, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.same_call, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.transfer, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Reconcile.sealed_prior")

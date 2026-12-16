@@ -130,25 +130,16 @@ private theorem decoded_success {encoded : String} {protect : Bool} {transcript 
 variable {config : Configuration} {resolve : String → IO NixSelection} {protect : Bool}
   {adapter : Adapter} {a b s t : Token} {h : DispatchHandle} {bundle : Bundle}
 
-/-- Positive read by the callback installed by openExecution. -/
-public theorem success_of_open {id : ExecutionIdentity} {recover}
-    (opened : openExecution config resolve protect a = .ok adapter b)
-    (installed : adapter.recoverResult = some recover)
-    (ok : recover id h s = .ok (some bundle) t) :
-    ∃ dir u origin w x selected payload,
-      Boundary.reopen config.directory u = .ok dir b ∧
+private theorem recovered_join {dir : Boundary} {id : ExecutionIdentity}
+    (ok : recoverJoined dir resolve protect id h s = .ok (some bundle) t) :
+    ∃ origin w x selected payload,
       id = dir.identity ⟨h.key, h.dispatch⟩ ∧
       dir.ledger s = .ok origin w ∧
       dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
       resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
       Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
         payload.derivation payload.report = .ok bundle := by
-  unfold openExecution at opened
-  obtain ⟨_, u, _, rest⟩ := Hydra.EST.bind_ok.mp opened
-  obtain ⟨dir, v, reopened, done⟩ := Hydra.EST.bind_ok.mp rest
-  cases done
-  cases installed
-  dsimp only at ok
+  unfold recoverJoined at ok
   split at ok
   case isFalse => cases ok
   rename_i same
@@ -173,8 +164,8 @@ public theorem success_of_open {id : ExecutionIdentity} {recover}
   obtain ⟨_, work, interpreted⟩ := (Request.checkTranscript_exact ..).mp check
   obtain ⟨origin, z, ledger, ignored⟩ := Hydra.EST.bind_ok.mp checked
   cases ignored
-  refine ⟨dir, u, origin, _, x, selected, ⟨transcript.derivation, transcript.report⟩,
-    reopened, same, ledger, ?_, resolved, supported, ?_⟩
+  refine ⟨origin, _, x, selected, ⟨transcript.derivation, transcript.report⟩,
+    same, ledger, ?_, resolved, supported, ?_⟩
   · rw [← decoded_success decoded] at found
     change transcript.work = Work.ofSelection selected at work
     cases transcript
@@ -186,6 +177,46 @@ public theorem success_of_open {id : ExecutionIdentity} {recover}
         selected.output transcript.derivation transcript.report with
     | error => simp [accepted, Except.toOption] at interpreted
     | ok => simpa [accepted, Except.toOption] using interpreted
+
+/-- Positive read by the callback installed by openExecution. -/
+public theorem success_of_open {id : ExecutionIdentity} {recover}
+    (opened : openExecution config resolve protect a = .ok adapter b)
+    (installed : adapter.recoverResult = some recover)
+    (ok : recover id h s = .ok (some bundle) t) :
+    ∃ dir u origin w x selected payload,
+      Boundary.reopen config.directory u = .ok dir b ∧
+      id = dir.identity ⟨h.key, h.dispatch⟩ ∧
+      dir.ledger s = .ok origin w ∧
+      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload protect)) x ∧
+      resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
+      Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+        payload.derivation payload.report = .ok bundle := by
+  unfold openExecution at opened
+  obtain ⟨_, u, _, rest⟩ := Hydra.EST.bind_ok.mp opened
+  obtain ⟨dir, v, reopened, done⟩ := Hydra.EST.bind_ok.mp rest
+  cases done
+  cases installed
+  obtain ⟨origin, w, x, selected, payload, trace⟩ := recovered_join ok
+  exact ⟨dir, u, origin, w, x, selected, payload, reopened, trace⟩
+
+/-- A protected result uses the same transcript check as the worker's
+recovery callback after requiring the original ledger on the directory. -/
+public theorem success_of_readProtected {directory expected} {id : ExecutionIdentity}
+    (ok : readProtected directory expected resolve id h s = .ok (some bundle) t) :
+    ∃ dir u v origin w x selected payload,
+      Boundary.reopen directory s = .ok dir u ∧
+      dir.requireLedger (some expected) u = .ok () v ∧
+      id = dir.identity ⟨h.key, h.dispatch⟩ ∧
+      dir.ledger v = .ok origin w ∧
+      dir.recoverResult ⟨h.key, h.dispatch⟩ w = .ok (some (successRecord selected payload true)) x ∧
+      resolve h.dispatch.descriptor x = .ok selected t ∧ supports selected = true ∧
+      Agent.interpretRealization selected.target selected.storeDir selected.job selected.output
+        payload.derivation payload.report = .ok bundle := by
+  unfold readProtected at ok
+  obtain ⟨dir, u, reopened, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, v, verified, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨origin, w, x, selected, payload, trace⟩ := recovered_join ok
+  exact ⟨dir, u, v, origin, w, x, selected, payload, reopened, verified, trace⟩
 
 variable {worker : Native} {launches : Recovery.Journal UInt64 UInt64 String}
     {journal : ManagedJournal UInt64 UInt64 String}

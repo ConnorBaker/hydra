@@ -433,6 +433,10 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
             "hydra-lib-worker-rpc", "hydra-lib-nix-execution",
         ),
+        "hydra-managed-warm-issuer-postgres": (
+            "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
+            "hydra-lib-worker-rpc", "HydraStore.DerivationFootprint",
+        ),
         "hydra-scheduler-postgres": (
             "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
@@ -880,7 +884,8 @@ def check(base):
         ),
         "registry-postgres": (
             module_path(graph, "HydraRegistryPostgres.RealizationRegistration"),
-            {"hydra-web-gateway", "hydra-scheduler-postgres", "hydra-evaluation-reconciler-postgres"},
+            {"hydra-web-gateway", "hydra-scheduler-postgres", "hydra-evaluation-reconciler-postgres",
+             "hydra-managed-warm-issuer-postgres"},
         ),
         "registry-grpc": (
             module_path(graph, "HydraRegistryRpc.JobsetRunRegistry.Grpc"),

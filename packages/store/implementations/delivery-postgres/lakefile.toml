@@ -12,6 +12,22 @@ path = "../../../completion/implementations/postgres"
 name = "hydra-lib-delivery"
 path = "../../delivery"
 
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../../elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../../nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-queue-postgres"
+path = "../../../queue/implementations/postgres"
+
 [[lean_lib]]
 globs = [ "HydraDeliveryPostgres.+" ]
 name  = "HydraDeliveryPostgres"
