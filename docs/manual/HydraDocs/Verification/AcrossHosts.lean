@@ -505,6 +505,9 @@ After the worker, authority listener, planner and cache stopped, restarted ingre
 For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTOC` to the Nix-provided protobuf compiler and run `bash packages/store/implementations/delivery-grpc/HydraDeliveryRpc/NamedDelivery/regenerate.sh` from the repository root. The script adapts the final namespace terminator to Lean.
 
 # Evaluation shards
+%%%
+tag := "check-shard-recovery"
+%%%
 
 `evaluation-shards` uses two guests, two pinned Iets chunks, native evaluator gRPC and one store-resident source. The fixture supplies the partition and snapshot.
 
@@ -519,7 +522,11 @@ For regeneration, build `protocGenLean4Grpc` from pinned `lean-grpc`. Set `PROTO
   * Compare segmented names, derivations, named outputs, systems and expected diagnostic. Jobs and diagnostics carry advisory Iets readings.
 * * Lean driver generates and reads profiles on both guests
   * Distinguish equal child attempt numbers across authorities. Explicit pure evaluation overrides ambient impurity. Changed claimed origin blocks Start before journal insertion. The peer still replays.
+* * Right producer reboots, then loses its journal
+  * Recover the exact sealed page with disk retained. After journal removal, the same call reports absence and the typed checkpoint still has an open obligation. A new right attempt agrees with the whole run and preserves the first citation.
 :::
+
+At `a9a0fdaf` all eight VM cases passed. The SQLite driver checked the exact five checkpoint entries before replacement and eight afterward, including the first citations and final frontier. It submits observations obtained from the evaluators to the typed authority. This checks the configured trace. The separate `ShardRestart.lean` check used the same packaged interpreter and SQLite. An attempt omitted from the roster was refused, and the checkpoint stayed empty.
 
 {bpref "distributed-evaluator-refinement"}[General correspondence] also requires scope and coverage evidence. Separate pinned probes found disagreements from changed relative argument files, ancestor errors in another partition and aggregate constituents across shards.
 
