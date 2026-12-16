@@ -110,6 +110,25 @@ public theorem interrupted {a : Token} {error : IO.Error}
   simp only [ne_eq, not_true_eq_false, ite_false]
   exact EST.bind_error.mpr (.inl (EST.bind_error.mpr (.inl lost)))
 
+/-- Even after an answered deposit, the confirming read can fail. The row
+returns that exact error at the read boundary without calling the sender
+acknowledgement. This includes a deposit that replied with replay. -/
+public theorem confirmation_error {a b : Token} {error : IO.Error} {status : WriteResult}
+    (pending : sender.lookup row.id s = .ok (some ⟨row.binding, none⟩) a)
+    (deposit : inbox.record row a = .ok status b)
+    (accepted : status = .recorded ∨ status = .replayed)
+    (lost : inbox.lookup row.id b = .error error t) :
+    attempt sender (receiver inbox) row s = .error error t := by
+  have delivered : (receiver inbox).deliver row a = .ok (some row) b :=
+    EST.bind_ok.mpr ⟨status, b, deposit, by rcases accepted with rfl | rfl <;> rfl⟩
+  have failed : (receiver inbox).verify row row b = .error error t := by
+    simp only [receiver, ne_eq, not_true_eq_false, ite_false]
+    exact EST.bind_error.mpr (.inl lost)
+  unfold attempt
+  refine EST.bind_error.mpr (.inr ⟨_, a, pending, ?_⟩)
+  simp only [ne_eq, not_true_eq_false, ite_false]
+  exact EST.bind_error.mpr (.inr ⟨_, b, delivered, EST.bind_error.mpr (.inl failed)⟩)
+
 /-- After a matching sender lookup, a deposit answered according to the
 recipient model can decline evidence exactly for a conflicting binding.
 The attempt then ends at that write, before verification. -/
@@ -225,5 +244,49 @@ public theorem recover
     RequestReply.response_trace ⟨rfl, current, read⟩⟩
   rw [read] at lookup
   exact ⟨a, b, c, .replayed, current, pending, record, .inr rfl, lookup, responded⟩
+
+/-- Two continuations of the same admission. Submitting the consumer receipt
+would record in one and replay in the other. Both give the caller the same
+accepted exchange and first sender acknowledgement. Each store here answers
+one attempt at its indicated cut. -/
+public theorem processing_independent :
+    let item : Occurrence Unit Unit Unit := ⟨(), (), ()⟩
+    let empty : State Unit Unit Unit Bool := fun _ => none
+    let admitted := (empty.record item).2
+    let processed := (admitted.acknowledge item true).2
+    (admitted.acknowledge item true).1 = .recorded ∧
+    (processed.acknowledge item true).1 = .replayed ∧
+    ∃ outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit),
+      ∀ cut ∈ [admitted, processed],
+        (RequestReply.caller item (Accepts (cut item.id))).MTr .ready
+          [.request item, .response item] (.accepted item) ∧
+        ∃ destination : Store Unit Unit Unit Bool, ∀ u : Token,
+          destination.record item u = .ok .replayed u ∧
+          destination.lookup item.id u = .ok (cut item.id) u ∧
+          attempt outbox (receiver destination) item u = .ok (.acknowledgement .recorded) u := by
+  intro item empty admitted processed
+  let pending : State Unit Unit Unit (Occurrence Unit Unit Unit) := fun _ => some ⟨item.binding, none⟩
+  let outbox : Store Unit Unit Unit (Occurrence Unit Unit Unit) :=
+    ⟨fun r => pure (pending.record r).1, fun r e => pure (pending.acknowledge r e).1,
+      fun id => pure (pending id), pure [item]⟩
+  refine ⟨rfl, rfl, outbox, ?_⟩
+  intro cut member
+  let destination : Store Unit Unit Unit Bool :=
+    ⟨fun r => pure (cut.record r).1, fun r e => pure (cut.acknowledge r e).1,
+      fun id => pure (cut id), pure (if cut item.id = some ⟨item.binding, none⟩ then [item] else [])⟩
+  have known : ∃ downstream, cut item.id = some ⟨item.binding, downstream⟩ := by
+    simp only [List.mem_cons, List.not_mem_nil, or_false] at member
+    rcases member with rfl | rfl
+    · exact ⟨none, rfl⟩
+    · exact ⟨some true, rfl⟩
+  obtain ⟨downstream, read⟩ := known
+  refine ⟨RequestReply.response_trace ⟨rfl, _, read⟩, destination, ?_⟩
+  intro u
+  have replay : destination.record item u = .ok .replayed u := by
+    simp only [destination, State.record, read, ite_true]
+    rfl
+  refine ⟨replay, rfl, attempt_iff.mpr ⟨u, u, u, _, downstream, rfl, replay, .inr rfl, ?_, rfl⟩⟩
+  rw [← read]
+  rfl
 
 end Hydra.Controller.Notifications.Inbox
