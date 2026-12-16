@@ -4,7 +4,9 @@
   leanPrograms,
   iets,
   journalLoss ? false,
+  sourceLoss ? false,
 }:
+assert !(sourceLoss && journalLoss);
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -110,11 +112,28 @@ let
     evaluator = lib.getExe leanPrograms.hydra-lean-evaluator;
     gatedIets = toString gatedIets;
   };
+  routed = ../examples/nixos-ha/routed;
   scenario =
-    if journalLoss then ../examples/nixos-ha/routed/journal_loss.py else ./routed-retained.py;
+    if journalLoss then
+      builtins.readFile (routed + "/journal_loss.py")
+    else
+      lib.concatStrings [
+        (lib.optionalString sourceLoss (builtins.readFile (routed + "/source_loss.py")))
+        (builtins.readFile (routed + "/retained_register.py"))
+        "\n\n"
+        (lib.optionalString sourceLoss "evaluator_id = cut_source()\n")
+        (builtins.readFile ./routed-retained.py)
+        (lib.optionalString sourceLoss "check_staging(evaluator_id)\n")
+      ];
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = if journalLoss then "hydra-routed-journal-loss" else "hydra-routed-retained";
+  name =
+    if journalLoss then
+      "hydra-routed-journal-loss"
+    else if sourceLoss then
+      "hydra-routed-source-loss"
+    else
+      "hydra-routed-retained";
   nodes = {
     routes = database;
     controller = {
@@ -122,7 +141,8 @@ in
         database
         (host 2304)
         ../nixos-modules/reconciler.nix
-      ];
+      ]
+      ++ lib.optional sourceLoss origin;
       services.hydra-reconciler = {
         enable = true;
         package = leanPrograms.hydra-web-gateway;
@@ -167,6 +187,6 @@ in
     tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ${builtins.readFile ./scheduled-cache.py}
     ${builtins.readFile ../examples/nixos-ha/routed/retained_setup.py}
-    ${builtins.readFile scenario}
+    ${scenario}
   '';
 }

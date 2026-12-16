@@ -139,6 +139,35 @@ the listener. Removing the indirect root must hide the output path while
 preserving the success and receipt. This variant does not promote a writer,
 move the receiver to another host or test an election.
 
+## Lose the evaluator’s derivation cache before staging
+
+Run the source-loss variant on x86-64 Linux with KVM.
+
+```sh
+nix build --no-link -L .#checks.x86_64-linux.nixos-ha-routed-source-loss
+```
+
+The [driver](source_loss.py) serves the controller’s staged derivation
+from a second signed HTTP cache. Before registration it compares every
+NAR hash, size and reference with the evaluator’s local closure. It checks
+the mirror signatures advertised for the derivation and input, then tests
+wrong-key refusal on the input-addressed builder. Stock Nix can trust
+content-addressed paths without a signature.
+
+The worker starts with the mirror as its only configured derivation cache.
+After registration and replay, stop the evaluator’s cache while leaving
+the evaluator service and journal in place. A separate stock Nix copy on
+the cold worker restricted to the lost cache must fail. The derivation,
+input and output must remain absent and neither pool may have a grant.
+
+Reconciliation must produce the same report and dispatch evidence checked
+by the retained variant, including a single joined launch, its native
+receipt and both released charges. After replay, compare the staged
+worker closure with the original while the evaluator’s cache stays down.
+The operator chooses and verifies the mirror in advance. This test covers
+a cache outage without automatic source selection or loss of the
+evaluator’s local store.
+
 ## Lose an open evaluator journal
 
 Run the four-guest journal-loss variant separately on x86-64 Linux with KVM.
