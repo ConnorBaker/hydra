@@ -613,6 +613,9 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     routed_headless = os.getenv("HYDRA_FIXTURE_ROUTED_HEADLESS_HOST")
     if routed_headless:
         assert browser and not headless and promotion
+    controller_loss = os.getenv("HYDRA_FIXTURE_CONTROLLER_LOSS")
+    if controller_loss:
+        assert routed_headless
     replacement_ip = os.getenv("HYDRA_FIXTURE_EXECUTION_IP")
     if replacement_ip:
         assert browser and not headless and not routed_headless
@@ -706,7 +709,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         other_output = profiles[1]["outputPath"]
         assert output != other_output
 
-    if replacement_ip:
+    if replacement_ip or controller_loss:
         # The gateway binds every authorized worker profile before first use.
         fresh = work / "fresh.nix"
         fresh_script = 'echo "built after replacement" > "$out"'
@@ -725,7 +728,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
     sources = [{"key": "source", "source": str(source), "evaluationArgs": evaluation_args}]
     if compete:
         sources.append({"key": "other", "source": str(other), "evaluationArgs": evaluation_args})
-    if replacement_ip:
+    if replacement_ip or controller_loss:
         sources.append({"key": "fresh", "source": str(fresh), "evaluationArgs": evaluation_args})
     evaluator_config = json_file(work / "evaluator.json", {
         "iets": producer, "sqlite": sqlite, "journal": str(work / "reports.sqlite"),
@@ -760,9 +763,10 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
         web["jobsets"].append(web["jobsets"][0] | {"name": "other", "source": str(other)})
         web["remote"]["profiles"].append({"project": PROJECT, "jobset": "other", "profile": "other"})
         web["remote"]["registry"]["executable"] = capacity.trace_client(work, bash, psql)
-    if replacement_ip:
+    if replacement_ip or controller_loss:
         web["jobsets"].append(web["jobsets"][0] | {"name": "fresh", "source": str(fresh)})
         web["remote"]["profiles"].append({"project": PROJECT, "jobset": "fresh", "profile": "fresh"})
+    if replacement_ip:
         web["remote"]["evaluator"]["host"] = os.getenv("HYDRA_FIXTURE_EVALUATOR_IP", replacement_ip)
         web["remote"]["realizationWorker"]["host"] = replacement_ip
     if evaluation_quota:
@@ -831,7 +835,7 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             return start(gateway, gateway_config, port, port, label)
 
         bind = "0.0.0.0" if (execution_host or replacement_ip) and not EVIDENCED else "127.0.0.1"
-        start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
+        evaluator_process = start(evaluator, evaluator_config, f"{bind}:{evaluator_port}", evaluator_port, "evaluator")
         managed_worker = start(worker, worker_config, f"{bind}:{worker_port}", worker_port, "worker")
         if EVIDENCED:
             evidence.check_inactive(worker_port)
@@ -953,6 +957,13 @@ def run(work, gateway, evaluator, worker, iets, psql, sqlite, nix, nix_store,
             if headless or compete:
                 original = query(winner)
                 assert original and len(original.splitlines()) == 1
+            if controller_loss:
+                from ControllerLoss import exercise
+
+                disconnected.close()
+                return exercise(routed, controller, locate_build, (first_port, second_port),
+                                (first, peer_gateway, evaluator_process, managed_worker),
+                                browser, form, profiles, held, pid, marker)
             if routed_headless:
                 routed.host_cut("crash-controller")
                 assert execution_snapshot(query) == held
