@@ -1,3 +1,4 @@
+import HydraNix.Nix.Path
 import HydraStore.MutablePublication
 import HydraStore.Retention
 
@@ -78,16 +79,56 @@ private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO U
   IO.FS.writeBinFile (directory / "reference") reference
   IO.FS.writeFile (directory / "root") path
 
+private def paths (xs : Array String) : Array String :=
+  (Std.TreeSet.ofList xs.toList).toArray
+
+-- Any reachable vertex has a simple path with fewer edges than rows.
+private def reachable (table : Table) (start : String) : Array String := Id.run do
+  let mut seen := #[start]
+  for _ in [:table.size] do
+    for address in seen do
+      if let some row := table[address]? then
+        seen := paths (seen ++ row.references)
+  return seen
+
+-- The dev root names both the first output and one of its leaves.
+-- The second edge is invisible to recursive queries, even at every root.
+private def compareQueries (registry : Registry) (dev middle : String) (receipt : Receipt) : IO Unit := do
+  let some top := receipt.table[dev]? | throw (IO.userError "no dev row")
+  let some nested := receipt.table[middle]? | throw (IO.userError "no intermediate row")
+  let some leaf := nested.references.find? (·.endsWith "-a") | throw (IO.userError "no shared leaf")
+  require (top.references == paths #[middle, leaf]) "expected a redundant direct reference"
+  let shortened := receipt.table.insert dev {top with references := #[middle]}
+  require (checkClosure shortened receipt.roots && !sameObservation shortened receipt.table)
+    "omitting a redundant edge must preserve internal closure but change direct references"
+  for (address, row) in receipt.table do
+    require (Nix.pathName? registry.storeDir address).isSome "unexpected registered path"
+    let direct ← registry.client.references address
+    let recursive ← registry.client.requisites address
+    require (paths direct == row.references) "direct references differ from path-info"
+    require (paths recursive == reachable receipt.table address &&
+      paths recursive == reachable shortened address) "recursive query disagrees with assembled closure"
+  let subpath := dev ++ "/nonexistent"
+  require (Nix.pathName? registry.storeDir subpath).isNone "a subpath passed as a store root"
+  let nestedQuery ← registry.client.requisites subpath
+  require (!nestedQuery.contains subpath && paths nestedQuery == reachable receipt.table dev)
+    "expected stock Nix to query the enclosing store object"
+  let .error (.userError "Nix publication metadata differs from the expected exact closure") ←
+    (capture registry.nix registry.client receipt.scope receipt.roots (some shortened)).toBaseIO
+    | throw (IO.userError "expected capture to reject a missing redundant edge")
+
 -- A second retained output depends on the first. Its recursive query sees
 -- the first root as a dependency, including both of its outgoing edges.
 private def joint (nix : System.FilePath) (directory : System.FilePath)
     (registry : Registry) (authority : ReleaseAuthority) (first : Retained) : IO Unit := do
   let path ← artifact nix directory
-    ("let root = (" ++ rootExpression ++ "); in builtins.toFile \"dev\" (toString root)")
+    ("let root = (" ++ rootExpression ++ r#"); a = builtins.toFile "a" "a";
+      in builtins.toFile "dev" "${root} ${a}""#)
   let second ← evidence nix directory path "second"
   let #[dependency] := first.observation.roots | throw (IO.userError "expected one retained root")
   let some row := second.table[dependency.path]? | throw (IO.userError "missing shared dependency")
   require (row.references.size == 2 && second.table.size == 4) "expected the nested reference graph"
+  compareQueries registry path dependency.path second
   let changed := second.table.insert dependency.path { row with references := row.references.pop }
   require (checkClosure changed second.roots) "the shortened graph should still be internally closed"
   let mismatch ← try
