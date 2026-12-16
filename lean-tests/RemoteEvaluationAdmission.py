@@ -446,14 +446,13 @@ from pathlib import Path
 sqlite = {sqlite!r}
 args = [sqlite, *sys.argv[1:]]
 databases = ({str(registrations)!r}, {str(ledger)!r})
-if args[-1] in databases:
-    batch = sys.stdin.buffer.read()
-    sql = batch
-elif args[-2] in databases:
-    batch = b""
-    sql = args[-1].encode()
-else:
+db = next((i for i, arg in enumerate(args) if arg in databases), None)
+if db is None:
     os.execv(sqlite, args)
+# Inspect all statements together but preserve separate arguments for SQLite -bail.
+commands = args[db + 1:]
+batch = b"" if commands else sys.stdin.buffer.read()
+sql = "\\n".join(commands).encode() if commands else batch
 lost = Path({str(work / "lost")!r})
 before = Path({str(work / "before-append")!r})
 after = Path({str(work / "after-append")!r})
