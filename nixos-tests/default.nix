@@ -536,6 +536,18 @@ in
     }
   );
 
+  postgres-named-child-scheduler = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      evidenced = true;
+      namedChild = true;
+      childScheduler = true;
+    }
+  );
+
   postgres-evidenced-worker-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {

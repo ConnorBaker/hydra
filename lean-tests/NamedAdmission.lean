@@ -745,6 +745,7 @@ private structure Tools where
   nixStore : String
   runner : String
   system : String
+  scheduler : Option String
 
 private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution.Policy where
   prepare h := do
@@ -756,7 +757,7 @@ private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution
 
 open NamedRealizationConsumer.Postgres.Execution in
 private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedTransport)
-    (handle : Hydra.Agent.Control.DispatchHandle) : IO Unit := do
+    (handle : Hydra.Agent.Control.DispatchHandle) (port : UInt16) : IO Unit := do
   let valid := policy tools
   let charged := do
     let view ← original j
@@ -766,6 +767,19 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
   rejectPage (visit j (policy {tools with system := "wrong-system"}) rpc)
   let .unrecorded ← j.pool.journal.read j.call.key handle.dispatch
     | throw (IO.userError "failed preparation still claimed a launch")
+  let issued ← tools.scheduler.mapM fun command => do
+    charged
+    discard <| IO.Process.run {cmd := command, args := #[toString port]}
+    let some journal := j.pool.journal.managed | throw (IO.userError "missing managed journal")
+    let some claim ← journal.read handle.key handle.dispatch
+      | throw (IO.userError "scheduler did not obtain the exact launch")
+    -- A tiny build may already be retired. A duplicate Start must never
+    -- consume a new permission in either phase.
+    charged
+    let .ok (.start reply) ← rpc.send j.target.token handle .start
+      | throw (IO.userError "missing repeated Start observation")
+    check (decide (reply ≠ .started)) "scheduler child launched twice"
+    return claim.identity
   let mut complete := false
   for _ in [:120] do
     charged
@@ -777,6 +791,9 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
   charged
   let result ← closed j valid
   check (decide (result.handle = handle)) "changed worker handle"
+  if let some first := issued then
+    check (decide (result.quiet.identity = first)) "wrong occurrence at retirement"
+    IO.println "Installed scheduler consumed the child permission and replay retained its occurrence"
   let some receipt := Hydra.Agent.NativeResult.read handle result.receipt
     | throw (IO.userError "wrong native receipt")
   check ((← IO.FS.readFile receipt.result.path) == "named-child-result")
@@ -1007,7 +1024,7 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
         withdrawal job rpc (fun h => do
           check (decide (h = handle)) "changed prepared work"
           if let some settings := slot.tools then (policy settings).prepare h)
-        if let some settings := slot.tools then return ← executeChild settings job rpc handle
+        if let some settings := slot.tools then return ← executeChild settings job rpc handle port
         -- Pending can still appear in the worker cache after cancellation.
         let stale ← IO.mkRef false
         rejectPage (bindSlot ⟨fun token h cmd => do
@@ -1056,7 +1073,8 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
       let offer ← enrolledCall source ledger c id profile exe
       let routes := #[Endpoint.bound endpoint]
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
-        (if slot.tools.isNone then #[NamedRealizationConsumer.Postgres.Round.role slot.target] else #[])
+        (if slot.tools.isNone || slot.tools.any (·.scheduler.isSome) then
+          #[NamedRealizationConsumer.Postgres.Round.role slot.target] else #[])
       let crossed := {offer with key.request := 3}
       let accessed ← IO.mkRef false
       let unavailable : Postgres.Transaction := fun _ _ => do
@@ -1129,7 +1147,9 @@ def main (args : List String) : IO Unit := do
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let tools ← match args.drop 12 with
     | [] => pure none
-    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system))
+    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none))
+    | ["execute", nix, nixStore, runner, scheduler] =>
+      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler)))
     | _ => throw (IO.userError "expected optional execute, nix, nix-store and systemd-run")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
