@@ -9,12 +9,20 @@ name = "hydra-lib-admission-rpc"
 path = "../../packages/admission/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-completion-sqlite"
+path = "../../packages/completion/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-directory-scheduler"
 path = "../../packages/directory/implementations/scheduler"
 
 [[require]]
 name = "hydra-lib-elasticity-scheduler"
 path = "../../packages/elasticity/implementations/scheduler"
+
+[[require]]
+name = "hydra-lib-elasticity-sqlite"
+path = "../../packages/elasticity/implementations/sqlite"
 
 [[require]]
 name = "hydra-lib-evaluation"

@@ -30,6 +30,47 @@ Allocate distinct claimant numbers to workers and unrelated evaluators. Check re
 
 The {ref "eks-worker-design"}[AWS design] considers adding and removing hosts. New pools require an image and queue before {ref "kubernetes-helm-deployment"}[chart installation]. For existing pools see {ref "warm-worker-inspection"}[inspection], {ref "worker-loss-deployment"}[worker loss] and {ref "replace-scaler-deployment"}[scaler replacement].
 
+# Scale a managed PostgreSQL fleet
+%%%
+tag := "postgres-managed-scaler-deployment"
+%%%
+
+Use the same Kubernetes Deployment and Pod identity checks with the {bpref "postgres-managed-scaler"}[managed PostgreSQL scaler]. The managed worker must report its Pod UID as the execution instance and use its provisioned execution boundary. The direct worker image below uses the SQLite named authority profile.
+
+Use an empty `history` on a fresh dedicated realization database. Supply the independently generated wire history and scope, each 32 bytes encoded as 64 lowercase hexadecimal digits. Run the installer as the database schema owner. It provisions the managed reservation pool, closed gates and executor directory, then prints the native history. Record that value in `history` for subsequent commands. If the reply was lost, repeat with `--resume`. This checks the retained pool binding and completes directory installation if needed. The installer acquires no scaler epoch.
+
+Install the destination registration history and held cursor using the same pool, limits and claimant roster as the managed scheduler. Set `reserveWhileCold: true` in the scheduler configuration for workers whose baseline is false. A cold registered offer can receive a hold. The independent scaler can use that hold to request the first replica. A scheduled pass can defer dispatch until the directory and gate observe the same live worker.
+
+Configure the writer through a libpq service file. The scheduler, worker and scaler must address one retained PostgreSQL writer history. The writer route can change after promotion with the history intact and the old writer excluded. Restart the scaler against the new writer to acquire a fresh epoch. Keep evaluation journals and their enrollment bindings with the original evaluators.
+
+:::table +header
+* * Scaler configuration
+  * Value
+* * `postgres`
+  * `service` and absolute `serviceFile` for the managed ledger.
+* * `history`, `wireHistory`, `scope`
+  * The managed pool UUID, worker protocol history and deployment scope. The Deployment's `hydra.io/history` annotation uses `wireHistory`.
+* * `pool`, `resourceLimits`
+  * Exact values used at provisioning.
+* * `kubernetes`, `workers`
+  * The same fields as the SQLite scaler, including each Deployment UID, claimant and baseline. Supply the complete provisioned roster.
+* * `intervalMs`, `graceMs`, `parallelism`, `pressure`
+  * Shared polling, idle and optional pressure settings.
+:::
+
+```
+nix run .#hydra-scheduler-postgres -- provision-warm-pool scaler.json
+# Set scaler.json's history to the native history printed above.
+nix run .#hydra-scheduler-postgres -- warm-pool scaler.json
+nix run .#hydra-scheduler-postgres -- warm-pool scaler.json --inspect
+nix run .#hydra-scheduler-postgres -- refresh-warm-worker scaler.json 19 SERVICE_IPV4 20070
+nix run .#hydra-scheduler-postgres -- schedule-managed-warm scheduler.json
+```
+
+To use {ref "highs-placement-deployment"}[HiGHS], run `nix run .#hydra-scheduler-highs -- 0.0.0.0:50080` on the trusted planner host. Set the managed scheduler's `remotePlanner` to `{"host":"192.0.2.5","port":50080,"timeoutMs":10000}`, replacing the address with the planner's numeric IPv4 address. Use one configured planner per scheduler. HiGHS proposes work from the snapshot. PostgreSQL still checks capacity when it grants a reservation.
+
+Run the scaler with exclusive ownership of the Deployments. Poll the directory refresh per claimant. Supply the same stable Service address as the managed scheduler. First enrollment requires a ready Pod that matches the admitted instance and a Service reply matching the configured history, scope and claimant. Later observations preserve the configured address, and withdrawal stays in effect. Availability can change between these reads. The managed worker confirms the instance again before launch. A fresh charge during contraction can wake a later Pod. It never authorizes the departing Pod to start.
+
 # Prepare the worker image
 
 * *Platform.* x86-64 Linux, private cluster, Bash, Nix with flakes, GNU tar, jq, Helm and kubectl.

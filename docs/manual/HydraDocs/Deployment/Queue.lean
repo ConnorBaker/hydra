@@ -138,6 +138,28 @@ Use two protected libpq services on fixed writable primaries. Supply absolute se
 * *Scope.* Match the original pool, limits and complete evaluation roster. An empty roster visits realizations only. Set `admissionBatch` from 1 through 256. Each pass recovers pending proposals independently of its fresh registration page. Keep both histories authenticated, unforked and stable through every effect. A copied history can carry the same identifiers.
 * *Results.* Read the {ref "scheduler-reports-deployment"}[admission events] on stdout. A policy deferral reports `deferred`. A recorded assignment reports `grantReceipt` with stage `submission` or `recovery`. Neither a zero exit code nor a receipt establishes execution. After an uncertain result, repeat the pass against the original histories. Preserve the journal even if the page has advanced.
 
+## Serving independently scheduled PostgreSQL jobsets
+%%%
+tag := "managed-jobset-portfolio"
+%%%
+
+One gateway can serve multiple installed managed jobsets. Provision each evaluator journal, source registry, evaluator ledger and managed realization destination independently, following the single-jobset profile in `deploy/helm/hydra/README.md`. Keep each existing transfer rule and claimant. The PostgreSQL services may use one server with separate databases. Preserve the original histories, isolated schema namespaces and protected identities through recovery.
+
+Put all jobset definitions under `jobsets`. In `remote.managedWarmQueues`, put one entry `{ "project": ..., "jobset": ..., "remote": ... }` for each exact project and jobset. Each inner `remote` is the existing single-jobset gateway configuration with its own `registry`, `profiles`, `evaluator` and `managedWarmQueue`. Put `namedPublication` inside that same entry when a receiver is configured. These commands combine two already provisioned gateway files in the Nix environment.
+
+```
+jq -s 'if any(.[]; (.jobsets | length) != 1) then error("expected one jobset per source file")
+       else {jobsets: map(.jobsets[0]),
+             remote: {managedWarmQueues: map({project: .jobsets[0].project,
+                                              jobset: .jobsets[0].name, remote})}}
+       end' ./alpha.json ./beta.json > ./gateway.json
+nix run .#hydra-web -- ./gateway.json
+```
+
+Run each existing `hydra-evaluation-reconciler-postgres` controller on its original dedicated evaluator history and each `hydra-scheduler-postgres schedule-managed-warm` on its original destination. A controller can use its configured `remotePlanner` for realization placement. An individual registration still names one configured evaluator and one realization worker. Alternatives across the full fleet require a separate placement policy.
+
+Triggers, history, and exact run reads follow the configured project and jobset. Two histories can both contain invocation `1` and the same trigger token. The operations view scopes evaluator names by project and jobset. It has no shared resource totals or global admission cursor. Reading the combined list or operations view requires every lane to supply its rows. All routes must pass the installed policy and history checks when the gateway starts.
+
 # Scheduling a browser trigger
 %%%
 tag := "named-queue-deployment"

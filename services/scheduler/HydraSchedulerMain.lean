@@ -6,7 +6,10 @@ import HydraDirectoryScheduler.ExecutorDirectory.Admission
 import HydraDirectoryScheduler.ExecutorDirectory.Command
 import HydraDirectoryScheduler.ExecutorDirectory.Kubernetes.Command
 import HydraQueueRpc.Planning.WorkerLocality
+import HydraCompletionSQLite.History
 import HydraElasticityScheduler.WarmPool.Command
+import HydraElasticitySQLite.WarmPool
+import HydraElasticitySQLite.WarmPool.Inspection
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraEvaluation.IetsInventoryProfile
 import HydraQueueSQLite.NamedRealizationConsumer
@@ -15,6 +18,33 @@ import HydraWorkerRpc.Grpc.Joint
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraTransport.Grpc
+
+namespace Hydra.Controller.WarmPool
+
+private def Config.storage (config : Config) : IO Storage := do
+  let some sqlite ← (match config.sqlite with
+    | some path => pure (some path)
+    | none => return (← IO.getEnv "HYDRA_SCHEDULER_SQLITE").map System.FilePath.mk)
+    | throw (IO.userError "configure sqlite or set HYDRA_SCHEDULER_SQLITE")
+  unless sqlite.isAbsolute && config.ledger.isAbsolute && !sqlite.toString.contains '\x00' &&
+      !config.ledger.toString.contains '\x00' do
+    throw (IO.userError "expected absolute sqlite and ledger paths")
+  let lineage := Completion.SQLiteHistory.atIdentity "hydra_resource_reserved" config.history sqlite config.ledger
+  let claimants := config.settings.workers.map (·.claimant)
+  return ⟨SQLite.openLedger sqlite config.ledger lineage config.scope claimants,
+    SQLite.inspect sqlite config.ledger lineage config.scope claimants⟩
+
+/-- Inspect the original SQLite configuration without acquiring an epoch. -/
+private def inspectFile (file : System.FilePath) : IO UInt32 := do
+  let config ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  inspectPrepared (← config.storage) config.settings config.history config.scope
+
+/-- Run the warm-pool controller against the retained SQLite history. -/
+private def runFile (file : System.FilePath) (once : Bool) : IO UInt32 := do
+  let config ← IO.ofExcept ((Lean.Json.parse (← IO.FS.readFile file)).bind parseConfig)
+  runPrepared (← config.storage) config.settings config.history config.scope once
+
+end Hydra.Controller.WarmPool
 
 open Hydra.Controller.DurableQueue (OpenRemotePlanner)
 open Hydra.Scheduler (Snapshot)

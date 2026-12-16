@@ -409,6 +409,7 @@
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
         })
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
+          kubernetes-warm-postgres-scaler = hydraJobs.nixosTests.kubernetes-warm-postgres-scaler.${system};
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
           nixos-ha-scoped-registry = import ./examples/nixos-ha/scoped.nix { hydra = self; };
@@ -579,7 +580,9 @@
           hydra-scheduler = pkgs.callPackage programs.hydra-scheduler.wrap { };
           hydra-scheduler-highs = pkgs.callPackage programs.hydra-scheduler-highs.wrap { };
           hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
-          hydra-evaluation-reconciler-postgres = pkgs.callPackage programs.hydra-evaluation-reconciler-postgres.wrap { };
+          hydra-evaluation-reconciler-postgres =
+            pkgs.callPackage programs.hydra-evaluation-reconciler-postgres.wrap
+              { };
           hydra-managed-warm-issuer-postgres =
             pkgs.callPackage programs.hydra-managed-warm-issuer-postgres.wrap
               { };

@@ -11,6 +11,7 @@ import HydraWebLocal.Command
 import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.Remote
+import HydraWeb.Jobsets.Scoped
 import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
@@ -223,6 +224,60 @@ def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config)
   openScheduledGateway jobs remote registry (queue reader registry.lookup c.evaluationPlacement)
     (publication.map (observer reader registry.lookup))
 
+/-- An independently installed evaluator and realization route for one
+jobset. The retained policies of each route are checked when opened. -/
+structure Member where
+  project : String
+  jobset : String
+  remote : RemoteConfig
+  config : Config
+  publication : Option HydraWebGateway.NamedPublication.Receiver
+
+def Member.read (json : Json) : IO Member := do
+  unless (← IO.ofExcept json.getObj?).toList.all (fun (key, _) =>
+      ["project", "jobset", "remote"].contains key) do
+    throw (IO.userError "unexpected managed jobset route field")
+  let value ← IO.ofExcept (json.getObjVal? "remote")
+  let fields ← IO.ofExcept value.getObj?
+  unless fields.toList.all (fun (key, _) => ["registry", "profiles", "evaluator", "managedWarmQueue",
+      "namedPublication", "reportReconstructionBytes"].contains key) do
+    throw (IO.userError "expected one exclusive managed PostgreSQL route per jobset")
+  let remote : RemoteConfig ← IO.ofExcept (fromJson? value)
+  let config : Config ← IO.ofExcept (value.getObjValAs? Config "managedWarmQueue")
+  let publication ← match fields.get? "namedPublication" with
+    | none | some .null => pure none
+    | some spec => some <$> HydraWebGateway.NamedPublication.openConfig spec
+  return ⟨← IO.ofExcept (json.getObjValAs? String "project"),
+    ← IO.ofExcept (json.getObjValAs? String "jobset"), remote, config, publication⟩
+
+private def distinct (ids : Array String) : Bool := Id.run do
+  let mut seen : Std.HashSet String := {}
+  for id in ids do
+    if seen.contains id then return false
+    seen := seen.insert id
+  return true
+
+/-- Each lane uses a separate protected producer, allocator and managed
+destination. A native ledger holds a single retained transfer policy. -/
+def openPortfolio (jobs : Array Jobset) (members : Array Member) : IO Hydra.Jobset.Service := do
+  validateJobsets jobs
+  unless !jobs.isEmpty && jobs.size == members.size &&
+      distinct (members.map (·.config.rule.authority)) &&
+      distinct (members.map (·.config.evaluator.ledgerHistory) ++ members.map (·.config.destination.ledgerHistory)) &&
+      distinct (members.map (·.config.evaluator.evaluationOrigin)) &&
+      distinct (members.map (·.config.destination.realizationOrigin)) &&
+      distinct (members.map (·.config.wireHistory)) do
+    throw (IO.userError "managed jobset routes require distinct protected histories and exact scope coverage")
+  let routes ← jobs.mapM fun job => do
+    let #[member] := members.filter fun member =>
+        member.project == job.project && member.jobset == job.name
+      | throw (IO.userError s!"expected one managed route for {job.project}/{job.name}")
+    return (job, member)
+  let lanes ← routes.mapM fun (job, member) => do
+    let service ← openService #[job] member.remote member.config member.publication
+    return ⟨job.project, job.name, service⟩
+  Scoped.compose lanes
+
 end HydraWebGateway.ManagedWarm
 
 private def usage := String.intercalate "\n" [
@@ -235,6 +290,7 @@ private def usage := String.intercalate "\n" [
   "Provision the ordinary fixed PostgreSQL source without sourceIdentity, then set it to the printed value.",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "For an installed PostgreSQL transfer, configure remote.managedWarmQueue with explicit read services.",
+  "For independent PostgreSQL jobsets, supply one protected route per jobset in remote.managedWarmQueues.",
   "For scheduled receiving observations, configure remote.namedPublication with remote.namedQueue or remote.managedWarmQueue.",
   "Reconciliation requires SQLite, fixed PostgreSQL or externally routed PostgreSQL, evaluator admission and a fixed reserved worker endpoint.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
@@ -242,20 +298,30 @@ private def usage := String.intercalate "\n" [
 private inductive Gateway where
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
       (config : HydraWebGateway.ManagedWarm.Config) (publication : Option HydraWebGateway.NamedPublication.Receiver)
+  | managedPortfolio (jobs : Array Jobsets.Jobset) (routes : Array HydraWebGateway.ManagedWarm.Member)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
 
 private def readConfig (config : Json) : IO Gateway := do
   let fields ← IO.ofExcept config.getObj?
-  if fields.contains "managedWarmQueue" then
-    throw (IO.userError "set managedWarmQueue inside remote")
+  if fields.contains "managedWarmQueue" || fields.contains "managedWarmQueues" then
+    throw (IO.userError "set managed warm configuration inside remote")
   if fields.contains "plannedRealization" then
     throw (IO.userError "set plannedRealization inside remote")
   if fields.contains "headlessReconciliation" then
     throw (IO.userError "set headlessReconciliation inside remote")
   if fields.contains "namedPublication" then
     throw (IO.userError "set namedPublication inside remote")
+  if let some remote := fields.get? "remote" then
+    let options ← IO.ofExcept remote.getObj?
+    if let some value := options.get? "managedWarmQueues" then
+      unless options.toList.all (fun (key, _) => key == "managedWarmQueues") &&
+          !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
+          !(fields.get? "localBuildLogs").any (· != .bool false) do
+        throw (IO.userError "managedWarmQueues requires exclusive scheduler control and per-jobset routes")
+      let routes ← (← IO.ofExcept value.getArr?).mapM HydraWebGateway.ManagedWarm.Member.read
+      return .managedPortfolio (← IO.ofExcept (config.getObjValAs? _ "jobsets")) routes
   let remote : Option Jobsets.RemoteConfig ← IO.ofExcept ((fields.get? "remote").mapM fromJson?)
   let publication ← match fields.get? "remote" with
     | none => pure none
@@ -299,6 +365,8 @@ private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool
   match gateway with
   | .managed jobs remote config publication =>
     serve (← HydraWebGateway.ManagedWarm.openService jobs remote config publication)
+  | .managedPortfolio jobs routes =>
+    serve (← HydraWebGateway.ManagedWarm.openPortfolio jobs routes)
   | .scheduled jobsets remote fallback none =>
     serve (← Jobsets.openScheduledService jobsets remote fallback)
   | .scheduled jobsets remote fallback (some publication) =>

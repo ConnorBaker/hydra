@@ -1,6 +1,6 @@
 module
 
-public import HydraElasticity.WarmPool
+public import HydraElasticity.WarmPool.Storage
 public import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.ResourceReserved.HeldPage
 public import HydraSqlPostgres.Transaction
@@ -51,6 +51,7 @@ private structure Fleet where
   scope : String
 
 private structure Binding extends Fleet where
+  poolMatch : String
   lock : String
 
 private def fleet (c : Config) : IO Fleet := do
@@ -65,22 +66,26 @@ private def fleet (c : Config) : IO Fleet := do
     scope := s!"decode('{c.scope}', 'hex')"
   }
 
+private def validHistory (history : String) : Bool :=
+  history.length == 32 && (Sql.decodeBlob history).isSome
+
+private def matchesPool (c : Config) (mode : Mode) :=
+  let w : HeldPage.Window :=
+    ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, mode⟩
+  s!"p.singleton AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')
+    AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}"
+
 -- As in grant and release, take the pool lock before the statement
 -- reading grants. A statement that waited for the lock can have an old snapshot.
 private def bind (c : Config) (mode : Mode := .ordinary) : IO Binding := do
-  unless c.history.length == 32 && (Sql.decodeBlob c.history).isSome do
-    throw (IO.userError "invalid PostgreSQL warm pool history")
-  let w : HeldPage.Window :=
-    ⟨c.history, c.pool, c.limits.qsort (fun a b => a.name < b.name), 0, 0, mode⟩
+  unless validHistory c.history do throw (IO.userError "invalid PostgreSQL warm pool history")
+  let poolMatch := s!"{matchesPool c mode} AND uuid_send(p.lineage) = decode('{c.history}', 'hex')"
   return {
     toFleet := ← fleet c
+    poolMatch
     lock := s!"
       DO $lock$ BEGIN
-        PERFORM 1 FROM hydra_resource_reserved.pool
-          WHERE singleton AND uuid_send(lineage) = decode('{c.history}', 'hex')
-            AND binding = decode('{Sql.encodeBlob w.binding}', 'hex')
-            AND (to_regclass('hydra_resource_reserved.launches') IS NOT NULL) = {if mode == .ordinary then "false" else "true"}
-          FOR UPDATE;
+        PERFORM 1 FROM hydra_resource_reserved.pool p WHERE {poolMatch} FOR UPDATE;
         IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed named pool'; END IF;
       END $lock$;"
   }
@@ -122,6 +127,25 @@ public def provision (tx : Transaction) (c : Config) : IO Unit := do
     SELECT 'installed'" false
   unless answer == "installed" do throw (IO.userError "unconfirmed warm pool installation")
 
+private def fleetMatch (b : Fleet) :=
+  s!"f.wire_history = {b.wireHistory}
+    AND f.scope = {b.scope} AND f.claimants = {b.roster}
+    AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)"
+
+-- Both observations check the same fleet and pool in one statement.
+private def joinedFleet :=
+  "hydra_resource_reserved.pool p
+    JOIN hydra_resource_reserved.warm_fleet f USING (singleton, lineage, binding)"
+
+private def recoverBound (tx : Transaction) (c : Config) (mode : Mode) : IO Config := do
+  unless c.history.isEmpty do throw (IO.userError "expected an unpinned history for recovery")
+  let b ← fleet c
+  let history ← tx s!"
+    SELECT encode(uuid_send(p.lineage), 'hex') FROM {joinedFleet}
+    WHERE {matchesPool c mode} AND {fleetMatch b}" true
+  unless validHistory history do throw (IO.userError "missing or changed provisioned PostgreSQL warm pool")
+  return {c with history}
+
 private def guardFleet (b : Binding) (epoch : Option Nat) :=
   let owner := epoch.elim "true" fun n => s!"f.epoch = {n}"
   s!"{b.lock}
@@ -134,9 +158,7 @@ private def guardFleet (b : Binding) (epoch : Option Nat) :=
       IF NOT EXISTS (
         SELECT 1 FROM hydra_resource_reserved.warm_fleet f
         JOIN hydra_resource_reserved.pool p USING (singleton, lineage, binding)
-        WHERE {owner} AND f.wire_history = {b.wireHistory}
-          AND f.scope = {b.scope} AND f.claimants = {b.roster}
-          AND f.claimants = ARRAY(SELECT claimant FROM hydra_resource_reserved.warm_workers ORDER BY claimant)
+        WHERE {owner} AND {fleetMatch b.toFleet}
       ) THEN RAISE EXCEPTION 'missing, changed or superseded warm fleet'; END IF;
     END $guard$;"
 
@@ -168,6 +190,34 @@ private def decode (value : String) : IO Demand := do
   let admitted ← decodeInstance uid
   return ⟨charge == "true", admitted, generation⟩
 
+private def grantCount := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
+
+private def demandColumns :=
+  s!"{held "w.claimant"}::text || ':' || {instanceBytes} || ':' || {grantCount}"
+
+-- This is one statement under READ COMMITTED. In particular the roster,
+-- epochs, grants and gates cannot be read across different snapshots.
+private def inspectBound (tx : Transaction) (c : Config) (b : Binding) :
+    IO (Array Observation) := do
+  let ordered := String.intercalate "," (c.claimants.toList.map toString)
+  let result ← tx s!"
+    SELECT w.claimant::text || ':' || f.epoch::text || ':' || {demandColumns}
+    FROM {joinedFleet},
+         unnest(ARRAY[{ordered}]::numeric[]) WITH ORDINALITY AS requested(claimant, position)
+    JOIN hydra_resource_reserved.warm_workers w USING (claimant)
+    WHERE {b.poolMatch} AND {fleetMatch b.toFleet}
+    ORDER BY requested.position" true
+  let invalid := IO.userError "missing or inconsistent warm worker in inspected PostgreSQL fleet"
+  let rows := result.splitOn "\n"
+  unless rows.length == c.claimants.size do throw invalid
+  let mut snapshot := #[]
+  for row in rows, claimant in c.claimants do
+    let who :: epochText :: columns := row.splitOn ":" | throw invalid
+    let some epoch := epochText.toNat? | throw invalid
+    unless who == toString claimant do throw invalid
+    snapshot := snapshot.push (claimant, epoch, ← decode (String.intercalate ":" columns))
+  return snapshot
+
 private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
     (activationGuard : UInt64 → Agent.WorkerInstance → String := fun _ _ => "") : IO (Nat × Ledger) := do
   let read := "SELECT epoch FROM hydra_resource_reserved.warm_fleet"
@@ -179,18 +229,17 @@ private def enrollWithEpoch (tx : Transaction) (c : Config) (b : Binding)
   let run := fun (who : UInt64) (sql : String) => do
     unless c.claimants.contains who do throw (IO.userError "worker outside configured fleet")
     tx (guardFleet b (some (prior + 1)) ++ sql) false
-  let generation := s!"(SELECT count(*) {assignments} AND g.claimant = w.claimant)"
   let charged := held "w.claimant"
   return (prior + 1, {
     observe := fun who => do
       decode (← run who s!"
-        SELECT {charged}::text || ':' || {instanceBytes} || ':' || {generation}
+        SELECT {demandColumns}
         FROM hydra_resource_reserved.warm_workers w WHERE w.claimant = {who}")
     closeIdle := fun who count => do
       let result ← run who s!"
         WITH closed AS (
           UPDATE hydra_resource_reserved.warm_workers w SET instance = NULL
-          WHERE w.claimant = {who} AND {generation} = {count} AND NOT {charged} RETURNING 1)
+          WHERE w.claimant = {who} AND {grantCount} = {count} AND NOT {charged} RETURNING 1)
         SELECT count(*) FROM closed"
       match result with
       | "1" => return true

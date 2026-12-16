@@ -54,6 +54,13 @@ Never upgrade or repair an existing namespace by provisioning. -/
 public def provision (tx : Transaction) (c : Config) : IO Config :=
   provisionWith tx c ""
 
+/-- Recover a lost provisioning receipt from one read-only snapshot.
+The caller supplies the original independently retained wire history,
+scope, pool limits and roster, with an empty native history field.
+This call does not install or repair a namespace. -/
+public def recoverProvisioned (tx : Transaction) (c : Config) : IO Config :=
+  recoverBound tx c .managedWarm
+
 -- Compare all retained foreign occurrences, including older instances
 -- behind the current gate. The enclosing activation takes the fleet lock.
 private def activationGuard (claimant : UInt64) (worker : WorkerInstance) : String :=
@@ -80,6 +87,17 @@ waits for exact closure of every foreign retained claim. Reasserting the
 current instance proceeds. The hold can remain until separate settlement. -/
 public def openLedger (tx : Transaction) (c : Config) : IO Ledger := do
   enroll tx c (← bind c .managedWarm) activationGuard
+
+/-- Inspect the retained managed fleet in configured order at one SQL snapshot.
+This read acquires neither a scaler epoch nor the pool's write lock. -/
+public def inspect (tx : Transaction) (c : Config) : IO (Array Observation) := do
+  inspectBound tx c (← bind c .managedWarm)
+
+/-- Use one pinned managed history for both reconciliation and inspection.
+The transaction provider must select the same protected writer lineage
+across all effects, including recovery after a lost reply. -/
+public def storage (tx : Transaction) (c : Config) : Storage :=
+  ⟨openLedger tx c, inspect tx c⟩
 
 private abbrev Contract := GrantRecovery.Dispatch UInt64 UInt64 String
 

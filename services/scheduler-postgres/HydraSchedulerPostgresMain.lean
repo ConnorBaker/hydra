@@ -3,10 +3,13 @@ import HydraAdmission.AdmissionReport
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
+import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
+import HydraElasticityKubernetes.WarmPool
 import HydraElasticityPostgres.Managed
 import HydraElasticityPostgres.Managed.Intake
+import HydraElasticityScheduler.WarmPool.Command
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
 import HydraPlacement.Snapshot
@@ -29,7 +32,7 @@ selects the owner and its services, never an individual job or grant. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
 open Hydra.Controller.NamedRealizationConsumer.Postgres
-open Lean (FromJson Json fromJson?)
+open Lean (FromJson Json fromJson? toJson)
 
 -- The ordinary issuer is independent of worker activation, dispatch and
 -- delivery. Installation and retention of each original offer are separate.
@@ -64,6 +67,109 @@ private def fixedWriter (service : Hydra.Sql.Postgres.Service) : Postgres.Transa
     END IF;
   END $writer$;
   " ++ sql) ro
+
+private structure ScaleFields where
+  postgres : Hydra.Sql.Postgres.ServiceTarget
+  history : String
+  wireHistory : String
+  scope : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  deriving FromJson
+
+private def scaleConfig (file : System.FilePath) : IO (ScaleFields × WarmPool.Settings) := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let allowed := ["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
+    "parallelism", "intervalMs", "graceMs", "kubernetes", "workers", "pressure"]
+  for (key, _) in ← IO.ofExcept json.getObj? do
+    unless allowed.contains key do throw (IO.userError s!"unsupported PostgreSQL warm pool field: {key}")
+  for (key, _) in ← IO.ofExcept (json.getObjVal? "postgres" >>= Json.getObj?) do
+    unless key == "service" || key == "serviceFile" do
+      throw (IO.userError s!"unsupported PostgreSQL service field: {key}")
+  let fields : ScaleFields ← IO.ofExcept (fromJson? json)
+  let settings ← IO.ofExcept (WarmPool.parseSettings json)
+  return (fields, settings)
+
+private def ScaleFields.fleet (fields : ScaleFields) (settings : WarmPool.Settings) :
+    WarmPool.Postgres.Config :=
+  ⟨fields.history, fields.wireHistory, fields.pool,
+    fields.resourceLimits, fields.scope, settings.workers.map (·.claimant)⟩
+
+private def provisionWarmPool (psql file : System.FilePath) (resume : Bool) : IO UInt32 := do
+  let (fields, settings) ← scaleConfig file
+  let intended := fields.fleet settings
+  let tx := fixedWriter (fields.postgres.connection psql)
+  let fleet ← if resume then do
+      let existing ← WarmPool.Postgres.Managed.recoverProvisioned tx { intended with history := "" }
+      unless intended.history.isEmpty || intended.history == existing.history do
+        throw (IO.userError "changed native history during warm pool bootstrap")
+      pure existing
+    else WarmPool.Postgres.Managed.provision tx intended
+  let identity : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  ExecutorDirectory.Postgres.provision tx identity
+  IO.println fleet.history
+  return 0
+
+private def scale (psql file : System.FilePath) (once inspect : Bool) : IO UInt32 := do
+  let (fields, settings) ← scaleConfig file
+  let fleet := fields.fleet settings
+  let storage := WarmPool.Postgres.Managed.storage (fixedWriter (fields.postgres.connection psql)) fleet
+  if inspect then return ← WarmPool.inspectPrepared storage settings fleet.wireHistory fleet.scope
+  WarmPool.runPrepared storage settings fleet.wireHistory fleet.scope once
+
+-- The role may first be enrolled only after the scaler admits the serving
+-- Pod. Subsequent refreshes preserve the enrollment and its trusted route.
+private def refreshWarmWorker (psql file : System.FilePath) (owner host servicePort : String) :
+    IO UInt32 := do
+  let some claimant := owner.toNat? | throw (IO.userError "expected a decimal claimant")
+  let some port := servicePort.toNat? | throw (IO.userError "expected a decimal service port")
+  unless claimant < UInt64.size && 0 < port && port < UInt16.size &&
+      (Hydra.Transport.Grpc.ipv4Address? host).isSome do
+    throw (IO.userError "expected a uint64 claimant and numeric IPv4 Service endpoint")
+  let (fields, settings) ← scaleConfig file
+  let fleet := fields.fleet settings
+  let claimant := claimant.toUInt64
+  let some target := settings.workers.find? (·.claimant == claimant)
+    | throw (IO.userError "worker outside the configured warm roster")
+  let tx := fixedWriter (fields.postgres.connection psql)
+  let admitted ← WarmPool.Postgres.Managed.admitted tx fleet claimant
+  let identity : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let directory ← ExecutorDirectory.Postgres.openWith tx identity
+  let role := ExecutorDirectory.Role.realization claimant
+  let address : ExecutorDirectory.Address := ⟨host, port⟩
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨host, port.toUInt16, 5000⟩
+  let checked := { directory with read := do
+      let snapshot ← directory.read
+      if let some entry := snapshot.lookup role then
+        unless entry.route == address do throw (IO.userError "changed worker Service endpoint")
+      return snapshot }
+  let initial ← checked.read
+  let result ← if initial.revision role == 0 then do
+      let provider ← WarmPool.Kubernetes.provider settings.kubernetes fleet.wireHistory fleet.scope target
+      match (← provider.observe claimant).serving with
+      | none => pure ExecutorDirectory.Kubernetes.Result.unavailable
+      | some worker => do
+        if admitted != some worker ||
+            !(← Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route claimant)) ||
+            (← WarmPool.Postgres.Managed.admitted tx fleet claimant) != some worker
+          then pure .unavailable
+        else if ← directory.update identity role 0 (.register worker address)
+          then pure (.ready worker address)
+        else pure .conflict
+    else ExecutorDirectory.Kubernetes.refresh settings.kubernetes identity target checked
+  let status (value : String) := Json.mkObj [("status", toJson value)]
+  let answer ← match result with
+    | .disabled => pure (status "disabled")
+    | .unavailable => pure (status "unavailable")
+    | .conflict => throw (IO.userError "executor directory changed during the observation")
+    | .ready worker route => do
+      if (← WarmPool.Postgres.Managed.admitted tx fleet claimant) != some worker then
+        pure (status "unavailable")
+      else
+        pure (Json.mkObj [("status", toJson "ready"), ("instance", toJson worker.text),
+          ("host", toJson route.host), ("port", toJson route.port)])
+  IO.println answer.compress
+  return 0
 
 private def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit := do
   let source := fixedWriter (c.registry.connection psql)
@@ -159,6 +265,7 @@ private structure AdmissionFields where
   admissionBatch : Nat
   controlledIntake : Option Bool := none
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
+  reserveWhileCold : Bool := false
   deriving FromJson
 
 private structure AdmissionConfig extends AdmissionFields where
@@ -196,13 +303,21 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
+  let role := ExecutorDirectory.Role.realization r.claimant
   -- The gate and directory are independent observations. The worker
   -- decides Start against the protected activation in its own transaction.
+  let live : IO Bool := do
+    let some actor ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
+      | return false
+    let snapshot ← directory.read
+    unless snapshot.identity == id do throw (IO.userError "changed executor directory identity")
+    let some entry := snapshot.lookup role | return false
+    return !entry.draining && entry.route == address && entry.worker == actor
   let available : IO (LiveAdmission.Routes UInt64 UInt64 String) := do
     let some actor ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
       | throw (IO.userError "managed warm gate is closed")
-    return (← directory.read).routes id fun role entry =>
-      decide (role = .realization r.claimant ∧ entry.route = address ∧ entry.worker = actor)
+    return (← directory.read).routes id fun candidate entry =>
+      decide (candidate = role ∧ entry.route = address ∧ entry.worker = actor)
   let owner : ManagedWarm.Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
     claimant := r.claimant, scope := fleet.scope
@@ -226,7 +341,17 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   let roster : DurableQueue.PostgresAdmission.Identity.Config :=
     ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[]⟩
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
-    worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
+    worker := config.worker, claimant := owner.claimant, supports := owner.supports
+    available := if config.reserveWhileCold then do
+      -- A reservation wakes the worker but confers no launch permission.
+      -- An unregistered role can wake up for the first time. A snapshot
+      -- of a withdrawal, drain or distinct Service withholds the offer.
+      let snapshot ← directory.read
+      let enabled := match snapshot.lookup role with
+        | none => snapshot.revision role == 0
+        | some entry => !entry.draining && entry.route == address
+      return fun call => enabled && ExecutorDirectory.Role.ofCall call == some role
+    else available
     attach guarded := do
       if config.controlledIntake.getD false then
         return ← WarmPool.Postgres.Managed.Intake.attach guarded fleet r.claimant
@@ -237,13 +362,15 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
         for event in events do
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
+  if config.reserveWhileCold && !(← live) then return
   -- A cold pass can find a grant made by a different scheduler. Recheck
   -- the original placement and current route before opening the client
   -- and again before each command. The standalone visitor has no registry.
   let port := target.port source tx roster config.admissionBatch
   ManagedWarm.runPage {owner with verify := fun row => do
     unless ← port.check row.call do
-      throw (IO.userError "unconfirmed managed warm placement or route")} c.realizationBatch
+      throw (IO.userError "unconfirmed managed warm placement or route")
+    if config.reserveWhileCold then owner.verify row} c.realizationBatch
 
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.
@@ -276,10 +403,17 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
     interrupt.stop
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once]"
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | provision-warm-pool CONFIG [--resume] | warm-pool CONFIG [--once | --inspect] | refresh-warm-worker CONFIG CLAIMANT HOST PORT"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
+  | [psql, _, _, "provision-warm-pool", file] => provisionWarmPool psql file false
+  | [psql, _, _, "provision-warm-pool", file, "--resume"] => provisionWarmPool psql file true
+  | [psql, _, _, "warm-pool", file] => scale psql file false false
+  | [psql, _, _, "warm-pool", file, "--once"] => scale psql file true false
+  | [psql, _, _, "warm-pool", file, "--inspect"] => scale psql file true true
+  | [psql, _, _, "refresh-warm-worker", file, claimant, host, port] =>
+    refreshWarmWorker psql file claimant host port
   | [psql, _, _, "reconcile", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     reconcile (← ReconcileConfig.read json) psql

@@ -1,0 +1,227 @@
+"""Scale a readiness Pod against the same managed PostgreSQL grant history."""
+
+timeout = timedelta(seconds=120)
+state = "/run/hydra-warm-scaler"
+config_file = state + "/config.json"
+name = "warm-builder"
+service = "scaler.service"
+successor = "scaler-successor.service"
+old_epoch = "scaler-old-epoch.service"
+kubectl = [tools["k3s"], "kubectl", "-n", "hydra"]
+pg = tools["pg"]
+runuser = [tools["runuser"], "-u", "postgres", "--"]
+psql = [*runuser, pg + "/psql", "-XqAtw", "-v", "ON_ERROR_STOP=1"]
+grace_ms = 4000
+
+
+def write(path, value):
+    kube1.succeed("umask 077 && " + shlex.join(["printf", "%s", json.dumps(value)]) + " > " + quote(path))
+
+
+def admin(node, statement, database="fleet"):
+    return node.succeed(shlex.join([*psql, "-d", database, "-c", statement]), timeout=timeout).strip()
+
+
+def get(*objects):
+    return json.loads(kube1.succeed(shlex.join([*kubectl, "get", *objects, "-o=json"]), timeout=timeout))
+
+
+def bootstrap(*args):
+    return kube1.succeed(shlex.join([*tools["bootstrap"], *args]), timeout=timeout).strip()
+
+
+def desired():
+    current = get("deployment/" + name)
+    assert current["metadata"]["uid"] == deployment
+    return current["spec"]["replicas"]
+
+
+def pods():
+    return get("pods", "-l", "hydra.io/worker=" + name)["items"]
+
+
+def fleet_row(node):
+    return json.loads(admin(node, """
+        SELECT json_build_object('history', encode(uuid_send(f.lineage), 'hex'),
+          'epoch', f.epoch, 'instance', convert_from(w.instance, 'UTF8'))
+          FROM hydra_resource_reserved.warm_fleet f, hydra_resource_reserved.warm_workers w
+         WHERE f.singleton AND w.claimant = 19
+    """))
+
+
+def assignment(node, key):
+    return json.loads(admin(node, f"""
+        SELECT json_build_object('request', g.request_id::text, 'generation', g.generation::text,
+          'operation', g.operation::text, 'claimant', g.claimant::text, 'assignment', g.assignment::text,
+          'descriptor', encode(g.descriptor, 'hex'), 'held', s.held, 'charges', s.charges,
+          'state', r.state, 'launch', l.state)
+          FROM hydra_resource_reserved.recoverable_grants g
+          JOIN hydra_resource_reserved.slot_grants s USING (request_id, generation, operation)
+          JOIN hydra_resource_reserved.recoverable_requests r USING (request_id, generation)
+          LEFT JOIN hydra_resource_reserved.launches l USING (request_id, generation, assignment)
+         WHERE g.request_id = {key} AND r.winning_operation = g.operation
+    """))
+
+
+def inspect():
+    return json.loads(kube1.succeed(shlex.join([*scaler, "--inspect"]), timeout=timeout))
+
+
+def invocation(unit):
+    return kube1.succeed(f"systemctl show {quote(unit)} -p InvocationID --value", timeout=timeout).strip()
+
+
+def action_count(unit, action):
+    logs = kube1.succeed(f"journalctl -u {quote(unit)} -o cat --no-pager", timeout=timeout)
+    return sum(f'"action":"{action}"' in line for line in logs.splitlines())
+
+
+def active(node):
+    current = pods()
+    if len(current) != 1 or current[0]["metadata"].get("deletionTimestamp"):
+        return False
+    conditions = current[0]["status"].get("conditions", [])
+    if not any(c["type"] == "Ready" and c["status"] == "True" for c in conditions):
+        return False
+    return desired() == 1 and fleet_row(node)["instance"] == current[0]["metadata"]["uid"]
+
+
+def cold(node):
+    return desired() == 0 and not pods() and fleet_row(node)["instance"] is None
+
+
+def start_scaler(unit):
+    kube1.succeed(shlex.join(["systemd-run", "--unit", unit, "--property=Type=exec", *scaler]), timeout=timeout)
+
+
+start_kubernetes()
+replica.start()
+with subtest("Provision one managed fleet and a synchronous standby without any build worker"):
+    kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
+    kube1.succeed(f"install -d -m 0700 {state}", timeout=timeout)
+    pins = {"history": "", "wireHistory": "c" * 64, "scope": "a" * 64, "pool": "warm",
+            "resourceLimits": [{"name": "cpu", "maximum": 1}]}
+    replica.succeed(shlex.join(["install", "-d", "-o", "postgres", "-g", "postgres", "-m", "0700",
+                                tools["dataDir"]]), timeout=timeout)
+    replica.succeed(shlex.join([
+        *runuser, pg + "/pg_basebackup", "--pgdata", tools["dataDir"], "--wal-method=stream",
+        "--checkpoint=fast", "--write-recovery-conf", "--no-password", "--dbname",
+        "host=kube1 user=fleet_replication application_name=scaler_standby connect_timeout=5",
+    ]), timeout=timeout)
+    replica.succeed("systemctl start postgresql.target", timeout=timeout)
+    replica.wait_for_unit("postgresql-setup.service", timeout=timeout)
+    assert admin(replica, "SELECT pg_is_in_recovery()") == "t"
+    cluster = admin(kube1, "SELECT system_identifier FROM pg_control_system()")
+    assert cluster.isdecimal() and admin(replica, "SELECT system_identifier FROM pg_control_system()") == cluster
+    admin(kube1, "ALTER SYSTEM SET synchronous_standby_names TO 'FIRST 1 (scaler_standby)'", "postgres")
+    assert admin(kube1, "SELECT pg_reload_conf()") == "t"
+    retry(lambda _: admin(kube1, "SELECT EXISTS (SELECT FROM pg_stat_replication WHERE "
+                          "application_name = 'scaler_standby' AND sync_state = 'sync' AND state = 'streaming')") == "t",
+          timeout=timeout)
+
+    labels = {"hydra.io/worker": name, "hydra.io/claimant": "19", "hydra.io/autoscale": "true"}
+    write(state + "/deployment.json", {
+        "apiVersion": "apps/v1", "kind": "Deployment",
+        "metadata": {"name": name, "namespace": "hydra", "labels": labels, "annotations": {
+            "hydra.io/history": pins["wireHistory"], "hydra.io/scope": pins["scope"],
+        }},
+        "spec": {"replicas": 0, "strategy": {"type": "Recreate"}, "selector": {"matchLabels": labels},
+                 "template": {"metadata": {"labels": labels}, "spec": {
+                     "automountServiceAccountToken": False,
+                     "containers": [{"name": "readiness", "image": tools["image"], "imagePullPolicy": "Never",
+                                     "readinessProbe": {"exec": {"command": ["/bin/true"]}, "periodSeconds": 1}}],
+                 }}},
+    })
+    kube1.succeed(shlex.join([*kubectl, "apply", "-f", state + "/deployment.json"]), timeout=timeout)
+    deployment = get("deployment/" + name)["metadata"]["uid"]
+    config = pins | {
+        "postgres": {"service": "fleet", "serviceFile": tools["profile"]},
+        "kubernetes": {"k3s": tools["k3s"], "kubeconfig": "/etc/rancher/k3s/k3s.yaml", "namespace": "hydra"},
+        "workers": [{"name": name, "uid": deployment, "claimant": "19", "baseline": False}],
+        "intervalMs": 500, "graceMs": grace_ms,
+    }
+    write(config_file, config)
+    provision = [tools["scheduler"], "provision-warm-pool", config_file]
+    pins["history"] = kube1.succeed(shlex.join(provision), timeout=timeout).strip()
+    assert re.fullmatch(r"[a-f0-9]{32}", pins["history"])
+    assert kube1.succeed(shlex.join([*provision, "--resume"]), timeout=timeout).strip() == pins["history"]
+    write(config_file, config | {"history": pins["history"]})
+    wrong_pin_file = state + "/wrong-fleet.json"
+    write(wrong_pin_file, config | {"wireHistory": "d" * 64})
+    kube1.fail(shlex.join([provision[0], "provision-warm-pool", wrong_pin_file, "--resume"]), timeout=timeout)
+    assert fleet_row(kube1) == {"history": pins["history"], "epoch": 0, "instance": None}
+    scaler = [tools["scheduler"], "warm-pool", config_file]
+    retry(lambda _: cold(kube1), timeout=timeout)
+    snapshot = inspect()
+    assert snapshot["epoch"] == 0 and snapshot["admitted"] is None and not snapshot["charged"]
+    assert fleet_row(kube1)["epoch"] == 0
+    start_scaler(service)
+    retry(lambda _: action_count(service, "cold") > 0, timeout=timeout)
+
+with subtest("A held grant activates exactly one Pod and prevents contraction beyond the idle grace"):
+    bootstrap("grant", pins["history"], "101")
+    retry(lambda _: active(kube1), timeout=timeout)
+    first = fleet_row(kube1)["instance"]
+    before = assignment(kube1, 101)
+    assert (before["request"], before["generation"], before["operation"], before["claimant"], before["assignment"]) == (
+        "101", "0", "7", "19", "0",
+    )
+    assert before["held"] and before["charges"] == [1] and before["state"] == "pending" and before["launch"] is None
+    deadline = monotonic() + grace_ms / 1000
+    retry(lambda _: monotonic() >= deadline and active(kube1), timeout=timeout)
+    assert assignment(kube1, 101) == before and inspect()["charged"]
+
+with subtest("Preserve the Pod and hold across a fenced PostgreSQL writer handoff"):
+    process = invocation(service)
+    fleet = fleet_row(kube1)
+    cutoff = admin(kube1, "SELECT pg_current_wal_flush_lsn()")
+    assert re.fullmatch(r"[0-9A-F]+/[0-9A-F]+", cutoff), cutoff
+    retry(lambda _: admin(replica, f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t", timeout=timeout)
+    assert assignment(replica, 101) == before and fleet_row(replica) == fleet
+
+    kube1.succeed("systemctl stop postgresql.target postgresql.service && "
+                   "systemctl mask --runtime postgresql.service", timeout=timeout)
+    kube1.fail(f"{pg}/pg_isready -q -h kube1 -t 2", timeout=timeout)
+    kube1.fail(shlex.join([*scaler, "--inspect"]), timeout=timeout)
+    assert desired() == 1 and pods()[0]["metadata"]["uid"] == first
+    running = action_count(service, "running")
+    assert admin(replica, "SELECT pg_is_in_recovery()") == "t"
+    assert admin(replica, "SELECT pg_promote(true, 20)") == "t"
+    assert admin(replica, "SELECT pg_is_in_recovery()") == "f"
+    assert admin(replica, "SELECT system_identifier FROM pg_control_system()") == cluster
+    assert kube1.succeed(shlex.join([*provision, "--resume"]), timeout=timeout).strip() == pins["history"]
+    retry(lambda _: action_count(service, "running") > running, timeout=timeout)
+    assert invocation(service) == process and fleet_row(replica) == fleet
+    assert inspect()["admitted"] == first and inspect()["charged"]
+    bootstrap("replay", pins["history"], "101")
+    assert assignment(replica, 101) == before and active(replica)
+    assert admin(replica, "SELECT count(*) FROM hydra_resource_reserved.recoverable_grants") == "1"
+
+with subtest("Fence an old scaler and scale down only after retiring and releasing the unused grant"):
+    kube1.succeed("systemctl stop " + service, timeout=timeout)
+    ready, signal = state + "/epoch-ready", state + "/check-epoch"
+    stale = shlex.join([*tools["bootstrap"], "stale-epoch", pins["history"], ready, signal])
+    kube1.succeed(f"systemd-run --unit {old_epoch} --property=Type=exec --remain-after-exit {stale}", timeout=timeout)
+    kube1.wait_until_succeeds("test -r " + quote(ready), timeout=timeout)
+    previous = fleet_row(replica)
+    start_scaler(successor)
+    retry(lambda _: action_count(successor, "running") > 0, timeout=timeout)
+    assert fleet_row(replica) == previous | {"epoch": previous["epoch"] + 1}
+    kube1.succeed("touch " + quote(signal), timeout=timeout)
+    kube1.wait_until_succeeds(f"journalctl -u {old_epoch} -o cat --no-pager | grep -Fx superseded", timeout=timeout)
+    assert assignment(replica, 101) == before and active(replica)
+    bootstrap("retire", pins["history"], "101")
+    retry(lambda _: cold(replica), timeout=timeout)
+    assert assignment(replica, 101) == before | {"held": False, "launch": "retired-unused"}
+
+with subtest("A second activation admits a fresh Pod UID and denies the extinct UID"):
+    bootstrap("grant", pins["history"], "102")
+    retry(lambda _: active(replica), timeout=timeout)
+    assert fleet_row(replica)["instance"] != first
+    unconsumed = assignment(replica, 102)
+    assert unconsumed["held"] and unconsumed["launch"] is None
+    bootstrap("reject-stale-pod", pins["history"], "102", first)
+    assert assignment(replica, 102) == unconsumed
+    bootstrap("retire", pins["history"], "102")
+    retry(lambda _: cold(replica), timeout=timeout)
+    assert assignment(replica, 102) == unconsumed | {"held": False, "launch": "retired-unused"}
