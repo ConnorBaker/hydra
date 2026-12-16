@@ -76,7 +76,8 @@ in {
 
 From the checkout root on Linux with the pinned flake inputs available,
 build the packaged profile, gateway and evaluator together. The check
-supplies PostgreSQL 17, SQLite and Python. It can reuse an existing Lean runtime build.
+supplies PostgreSQL 17, SQLite, Python, HAProxy and nginx. It can reuse
+an existing Lean runtime build.
 
 ```sh
 mkdir -p .lake/tmp
@@ -94,20 +95,32 @@ nix build --no-link --impure --expr '
 The [check](check.py) uses the [local PostgreSQL fixture](../../lean-tests/PostgresPromotion.py)
 to put a primary and its direct synchronous standby behind one private
 Unix socket alias. All gateway and controller instances use the same
-libpq service file throughout. The drill separates two responsibilities.
+libpq service file throughout. A single loopback HAProxy listener probes
+`GET /api/v1/jobsets` on two nginx virtual hosts. Both use the
+[frontend locations](ingress.nix) from the NixOS role and forward to
+distinct gateway ports. Both proxy layers disable retries. The check
+compares the nginx log of all POSTs with the expected upstream addresses
+and status codes. It exercises local HTTP routing without starting the
+NixOS units, deploying an ALB or connecting to RDS.
 
-1. **Provider fixture.** Pause replay, drop a trigger reply, observe the
-   committed invocation, then stop the gateway while controllers remain
-   offline. After all application sessions drain, record the old writer’s
+1. **Provider fixture.** Pause replay and submit through the stable
+   listener. Wait for nginx to record 202, close the client without
+   reading its reply and save the complete run row. Stop the gateway
+   with both controllers offline. Require HTTP 503 at the same address.
+   After all application sessions drain, record the old writer’s
    flushed WAL position and exact run row. Reject promotion while the old
    writer is live. Wait for positive shutdown under the sole supervisor.
    The standby has received the cut but has yet to replay it, and the run
    is absent. Reject promotion again. Resume replay and require the same
    cluster, pinned source timeline, applied position and exact row on the
    standby. Promote once, check write availability and switch the alias.
-2. **Hydra retry.** A replacement gateway retries the saved trigger
-   against the unchanged endpoint. Check the original run ID, the replay
-   flag and absence of evaluation grants before restarting reconciliation.
+2. **Hydra retry.** Require 503 again after promotion. Start the other
+   gateway, wait for its health check and retry the saved trigger through
+   the same listener. Require the original run ID and durable replay flag.
+   Changing `force` on the same token must return 409 with `trigger_conflict`.
+   Check the unchanged row and absence of evaluation grants before
+   restarting reconciliation. The log reports elapsed time from the
+   first gateway’s shutdown through the successful replay.
 
 This is a cooperative cut with exclusive fixture control. The old writer
 is reachable through the last observed commit and the supervisor never

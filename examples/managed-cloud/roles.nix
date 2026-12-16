@@ -112,8 +112,7 @@ let
               port = 8080;
             }
           ];
-          locations."/".return = "404";
-          locations."/api/v1/jobsets".proxyPass = "http://127.0.0.1:8089";
+          locations = import ./ingress.nix 8089;
         };
       };
     };
