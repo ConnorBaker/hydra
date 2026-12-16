@@ -7,6 +7,7 @@
   pressure ? false,
   directory ? false,
   writerLoss ? false,
+  queueReboot ? false,
   jobset ? null,
   transfer ? false,
   locality ? transfer,
@@ -16,6 +17,7 @@ assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
 assert !locality || transfer;
+assert !queueReboot || (jobset != null && !transfer && !writerLoss);
 assert !writerLoss || (jobset != null && !transfer);
 
 let
@@ -28,6 +30,8 @@ let
   name =
     if transfer then
       "hydra-kubernetes-warm-transfer"
+    else if queueReboot then
+      "hydra-kubernetes-warm-jobset-queue-reboot"
     else if writerLoss then
       "hydra-kubernetes-warm-jobset-writer-loss"
     else if browser then
@@ -373,6 +377,12 @@ in
     + (
       if browser then
         builtins.readFile ./kubernetes-warm-browser.py
+        + (
+          if queueReboot then
+            builtins.readFile ./kubernetes-warm-queue-reboot.py
+          else
+            "recover_queue = None\n"
+        )
         + builtins.readFile (
           if transfer then ./kubernetes-warm-transfer.py else ./kubernetes-warm-jobset.py
         )

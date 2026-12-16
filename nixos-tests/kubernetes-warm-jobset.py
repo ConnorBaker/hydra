@@ -103,6 +103,10 @@ with subtest("The same Pod retries the saved grant after the authority reopens t
     assert cold()
 
 
+if recover_queue is not None:
+    recover_queue(first, output)
+
+
 directory_recovery = None
 if lose_writer is not None:
     with subtest("Recover the enrolled routes after losing the directory writer while A is charged"):

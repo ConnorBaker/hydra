@@ -333,6 +333,16 @@ The first two jobsets share a source and offer both evaluators. Verify local HTT
 
 The full seven-step sequence passed in the three-guest VM at `568058ec`. The test trusts synchronous returns and uses configured alternatives and committed grants. It excludes pressure activation and cross-host derivation transfer. Equal paths cannot establish publication.
 
+To check the named queue after losing its host, run the separate three-guest variant with 10 GiB of guest memory and three 20 GiB disks.
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-queue-reboot.x86_64-linux
+```
+
+After step 1, crash `kube2` with A’s build claimed and the evaluation still open. The driver waits for the old VM to exit, then starts it on the same disk. Require a new boot ID and missing transient configuration. Check SQLite integrity and compare the complete registration and queue dumps before restarting Hydra. The two agents must retain their evaluator processes and journals. Identify A’s blocked builder by its output, host boot, PID and start tick.
+
+Restore only the configuration. Check the history and scope pins, restart both named authorities, match the original worker Pod and Service endpoint and restart the web process. Replay the first token, reconcile and retry realization. Require the same held grant, charge, claim and builder, then continue steps 2 through 7. This is controlled recovery with an outage. It leaves disk loss, automatic relocation and coordination between concurrent writers open.
+
 The four-guest variant passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
 
 ```
