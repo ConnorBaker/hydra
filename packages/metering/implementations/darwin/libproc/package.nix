@@ -8,6 +8,8 @@
 # a worker deployment, a Nix daemon inside the test or the rest of Hydra.
 runCommandCC "hydra-darwin-process-telemetry"
   {
+    allowSubstitutes = false;
+    preferLocalBuild = true;
     meta.platforms = lib.platforms.darwin;
   }
   ''
