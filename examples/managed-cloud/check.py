@@ -62,33 +62,36 @@ def serve(args, work, port=None, *, crash_on_exit=False):
 @contextmanager
 def ingress(work, locations):
     # The health checker stays up across both gateway lifetimes. Both nginx
-    # virtual hosts use the role's locations. Neither hop retries a POST.
+    # processes use the role's locations. Neither hop retries a POST.
     with ExitStack() as stack:
         probes = [stack.enter_context(socket.socket()) for _ in range(5)]
         for probe in probes:
             probe.bind(("127.0.0.1", 0))
         public, front_a, front_b, a, b = [s.getsockname()[1] for s in probes]
-    servers = ""
-    for front, gateway in ((front_a, a), (front_b, b)):
-        servers += f"""
-        server {{
-            listen 127.0.0.1:{front};
-            {locations.replace('@gateway@', str(gateway))}
-        }}
-        """
-    nginx = work / "nginx.conf"
-    nginx.write_text(f"""
-        daemon off;
-        master_process off;
-        pid nginx.pid;
-        events {{}}
-        http {{
-            log_format route '$request_method $status $upstream_addr';
-            access_log routes.log route;
-            proxy_next_upstream off;
-            {servers}
-        }}
-    """)
+
+    def front(port, gateway, *, crash=False):
+        directory = work / f"nginx-{port}"
+        directory.mkdir()
+        nginx = directory / "nginx.conf"
+        nginx.write_text(f"""
+            daemon off;
+            master_process off;
+            pid nginx.pid;
+            events {{}}
+            http {{
+                log_format route '$request_method $status $server_port $upstream_addr';
+                access_log {work}/routes.log route;
+                proxy_next_upstream off;
+                server {{
+                    listen 127.0.0.1:{port};
+                    add_header X-Test-Front {port} always;
+                    {locations.replace('@gateway@', str(gateway))}
+                }}
+            }}
+        """)
+        return serve(["nginx", "-p", directory, "-e", "stderr", "-c", nginx], directory,
+                     port, crash_on_exit=crash)
+
     proxy = work / "haproxy.conf"
     proxy.write_text(f"""
         listen private
@@ -105,18 +108,23 @@ def ingress(work, locations):
             server first 127.0.0.1:{front_a}
             server second 127.0.0.1:{front_b} backup
     """.strip() + "\n")
-    with serve(["nginx", "-p", work, "-e", "stderr", "-c", nginx], work, front_a), \
-            serve(["haproxy", "-db", "-f", proxy], work, public):
-        yield public, a, b
+    with ExitStack() as selected, front(front_b, b), serve(["haproxy", "-db", "-f", proxy], work, public):
+        selected.enter_context(front(front_a, a, crash=True))
+        yield public, a, b, front_a, front_b, selected.close
 
 
-def status(port, path="/api/v1/jobsets"):
+def probe(port, path="/api/v1/jobsets"):
     client = HTTPConnection("127.0.0.1", port, timeout=8)
     try:
         client.request("GET", path)
-        return client.getresponse().status
+        response = client.getresponse()
+        return response.status, response.getheader("X-Test-Front")
     finally:
         client.close()
+
+
+def status(port, path="/api/v1/jobsets"):
+    return probe(port, path)[0]
 
 
 def trigger(port, token, *, force=False, discard_after=None):
@@ -206,7 +214,10 @@ class WriterPair:
 
     def __init__(self, work, fixture):
         self.fixture = runpy.run_path(fixture)
-        self.spec = {"root": work, "pg": Path(shutil.which("pg_ctl")).parent}
+        pg_ctl = shutil.which("pg_ctl")
+        if pg_ctl is None:
+            raise FileNotFoundError("pg_ctl")
+        self.spec = {"root": work, "pg": Path(pg_ctl).parent}
         self.old, self.new = self.fixture["OLD"], self.fixture["NEW"]
         self.writer = work / "writer"
 
@@ -364,6 +375,67 @@ def interrupt_poller(binary, config, work, sql, wait_for, public, replay, row, t
     return recovered
 
 
+def lose_ingress(endpoints, wait_for, sql, posts, settled, previous, held):
+    """Crash only the active nginx process after the fourth commit."""
+    public, first, replacement, front_a, front_b, lose_front = endpoints
+    records = "SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r ORDER BY invocation"
+    identity = """SELECT system_identifier, pg_postmaster_start_time(), current_setting('data_directory')
+                  FROM pg_control_system()
+                  WHERE NOT pg_is_in_recovery() AND NOT current_setting('transaction_read_only')::bool"""
+    writer = sql(identity)
+    assert writer
+
+    # Both gateways must stay healthy. A generic 200 could still come from the backup.
+    assert status(first) == status(replacement) == 200
+    assert probe(front_a) == (200, str(front_a)) and probe(front_b) == (200, str(front_b))
+    wait_for("HAProxy serving the primary front", lambda: probe(public) == (200, str(front_a)))
+    before = posts()
+    trigger(public, "front-loss", discard_after=lambda: wait_for("discarded POST", lambda: posts() != before))
+    accepted = before + [f"POST 202 {front_a} 127.0.0.1:{first}"]
+    assert posts() == accepted
+    committed = sql(records)
+    row, = (r for r in map(json.loads, committed.splitlines())
+            if bytes.fromhex(r["trigger_id"][2:]) == b"front-loss")
+    fourth = str(row["invocation"])
+    assert fourth not in previous
+
+    start = time.monotonic()
+    lose_front()
+    try:
+        probe(front_a)
+    except ConnectionRefusedError:
+        pass
+    else:
+        raise AssertionError("the killed nginx still answered")
+
+    def using_backup():
+        try:
+            return probe(public) == (200, str(front_b))
+        except (ConnectionError, TimeoutError):
+            return False
+
+    wait_for("HAProxy serving the surviving front", using_backup)
+    replay = trigger(public, "front-loss")
+    assert replay["replayed"] and str(replay["runId"]) == fourth
+    elapsed = time.monotonic() - start
+    assert sql(records) == committed
+    assert settled(previous + [fourth]) == held
+    fresh = trigger(public, "after-front-loss")
+    fifth = str(fresh["runId"])
+    assert not fresh["replayed"] and fifth not in previous + [fourth]
+    assert settled(previous + [fourth, fifth]) == held
+    evaluated = time.monotonic() - start
+    added, = set(sql(records).splitlines()) - set(committed.splitlines())
+    new = json.loads(added)
+    assert str(new["invocation"]) == fifth and bytes.fromhex(new["trigger_id"][2:]) == b"after-front-loss"
+    assert posts() == accepted + [f"POST 202 {front_b} 127.0.0.1:{replacement}"] * 2
+    assert status(first) == status(replacement) == 200
+    assert probe(front_b) == probe(public) == (200, str(front_b))
+    assert sql(identity) == writer
+    print(f"Replayed run {fourth} through {public} {elapsed:.3f}s after losing nginx {front_a}. "
+          f"Fresh run {fifth} submitted through {front_b} and evaluated in {evaluated:.3f}s from loss.")
+
+
 def reconcile(binary, gateway, launches, work, pair, endpoints):
     config = work / "gateway.json"
     config.write_text(json.dumps(gateway))
@@ -377,7 +449,7 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
 
     runs = "SELECT invocation FROM hydra_jobset_run_registry.runs"
     record = "SELECT row_to_json(r) FROM hydra_jobset_run_registry.runs r"
-    public, first, replacement = endpoints
+    public, first, replacement, front_a, front_b, _ = endpoints
     wait_for = pair.fixture["wait_for"]
 
     def posts():
@@ -390,7 +462,7 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
         pair.pause_standby()
         # Hold the socket until nginx records completion, then close unread.
         trigger(public, "lost", discard_after=lambda: wait_for("original POST", posts))
-        assert posts() == [f"POST 202 127.0.0.1:{first}"]
+        assert posts() == [f"POST 202 {front_a} 127.0.0.1:{first}"]
         committed = sql(record)
         row = json.loads(committed)
         assert bytes.fromhex(row["trigger_id"][2:]) == b"lost"
@@ -418,6 +490,9 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
             time.sleep(0.15)
         assert sorted(sql(runs).splitlines()) == goal
         assert sql("SELECT count(*) FROM hydra_reserved_evaluation.slot_grants WHERE held") == "0"
+        succeeded = sql("SELECT request_id FROM hydra_reserved_evaluation.recoverable_requests "
+                        "WHERE state = 'succeeded'").splitlines()
+        assert sorted(succeeded) == goal
         reports = run("sqlite3", "-readonly", "-cmd", ".timeout 5000", work / "reports.sqlite",
                       "SELECT invocation FROM hydra_eval_reports").splitlines()
         assert sorted(reports) == goal, reports
@@ -464,9 +539,12 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
             assert settled([original, second, third]) == held
         assert settled([original, second, third]) == held
 
-        assert posts() == [f"POST 202 127.0.0.1:{first}"] + [
-            f"POST {code} 127.0.0.1:{replacement}" for code in (202, 409, 202, 202, 202)
+        assert posts() == [f"POST 202 {front_a} 127.0.0.1:{first}"] + [
+            f"POST {code} {front_b} 127.0.0.1:{replacement}" for code in (202, 409, 202, 202, 202)
         ], posts()
+
+        with serve([binary, config, str(first)], work, first), serve([binary, "--reconcile", config], work):
+            lose_ingress(endpoints, wait_for, sql, posts, settled, [original, second, third], held)
 
 
 if __name__ == "__main__":
@@ -492,4 +570,4 @@ if __name__ == "__main__":
                       Path(locations).read_text())
         finally:
             pair.stop()
-    print("Replayed a lost trigger after writer handoff, recovered three evaluations and preserved one grant.")
+    print("Replayed a lost trigger after writer handoff, checked five evaluations and preserved one grant.")

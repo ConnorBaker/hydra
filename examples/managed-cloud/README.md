@@ -145,7 +145,7 @@ The [check](check.py) uses the [local PostgreSQL fixture](../../lean-tests/Postg
 to put a primary and its direct synchronous standby behind one private
 Unix socket alias. All gateway and controller instances use the same
 libpq service file throughout. A single loopback HAProxy listener probes
-`GET /api/v1/jobsets` on two nginx virtual hosts. Both use the
+`GET /api/v1/jobsets` on two independent nginx processes. Both use the
 [frontend locations](ingress.nix) from the NixOS role and forward to
 distinct gateway ports. Both proxy layers disable retries. The check
 compares the nginx log of all POSTs with the expected upstream addresses
@@ -199,6 +199,15 @@ the replacement stops, the survivor handles a third submission. For each
 invocation the check requires one report, one released evaluation grant
 and one realization registration. It also counts producer invocations
 and checks the original build charge at each checkpoint.
+
+Finally, bring the first gateway back alongside its replacement on the
+same promoted writer. Discard a fourth trigger reply after nginx logs
+202. Kill only the selected nginx process and confirm that its port
+refuses connections. HAProxy must route the retry through the second
+nginx process. Compare every run row, then submit a fifth trigger through
+the same public address. Require successful evaluation and the original
+build charge. The check measures replay and fresh evaluation from the
+nginx crash. HAProxy, both gateways and the writer stay up for this cut.
 
 This local check uses no AWS services, message broker, real Iets
 evaluation or Nix build of the greeting. Killing the controller process
