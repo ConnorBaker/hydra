@@ -39,8 +39,9 @@ private structure Population where
 
 private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (IO Baseline.Pair) := do
   let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
-  for (key, _) in ← IO.ofExcept raw.getObj? do
-    unless ["worker", "unit", "intervalMs", "systemctl"].contains key do
+  let fields ← IO.ofExcept raw.getObj?
+  for (key, _) in fields do
+    unless ["worker", "unit", "intervalMs", "systemctl", "pin"].contains key do
       throw (IO.userError s!"unexpected population field {key}")
   let config : Population ← IO.ofExcept (fromJson? raw)
   unless config.intervalMs > 0 && config.intervalMs < UInt32.size do
@@ -51,6 +52,17 @@ private def openSampler (file : String) (allowMemoryOnly : Bool := false) : IO (
       !config.unit.any (fun c => ['\x00', '/', '*', '?', '['].contains c) do
     throw (IO.userError "configure a worker, one exact systemd unit and an absolute manager path")
   let interval := config.intervalMs.toUInt32
+  if fields.contains "pin" then
+    let value ← IO.ofExcept (raw.getObjVal? "pin")
+    for (key, _) in ← IO.ofExcept value.getObj? do
+      unless ["stat", "expected"].contains key do
+        throw (IO.userError s!"unexpected population pin field {key}")
+    let pin : SystemdBaseline.Pin ← IO.ofExcept (fromJson? value)
+    unless pin.stat.isAbsolute && !pin.stat.toString.contains '\x00' &&
+        pin.expected.worker == config.worker do
+      throw (IO.userError "configure an absolute stat and a matching worker for the pinned meter")
+    return pin.collect systemctl "/sys/fs/cgroup" config.unit config.worker
+      (Baseline.Producer.pause interval) allowMemoryOnly
   return do
     let some source ← Hydra.Usage.SystemdTelemetry.attach systemctl "/sys/fs/cgroup" config.unit
       | throw (IO.userError "dedicated systemd population is unavailable")

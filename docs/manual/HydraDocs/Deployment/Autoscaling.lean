@@ -465,6 +465,10 @@ For one-shot {ref "recording-forecast-deployment"}[placement forecasts], append 
 
 Pin the source worker name and meter independently. Start socket-activated services first. Set `clockId` from `/proc/sys/kernel/random/boot_id`. Read `systemctl show -p InvocationID -p ControlGroup -- nix-daemon.service` for nonzero `incarnation` and cgroup. Set `scope` fields `provider` to `linux-cgroup-v2`, `identity` to the cgroup without leading slash, `domain` to `resourceGroup` and `memoryBasis` to `charged`. Recheck after restart or reboot.
 
+To detect directory replacement with unchanged unit labels, add a {bpref "systemd-baseline-export"}[pin] to the collector configuration for `--baseline` or `--serve-baseline`. Set `pin.stat` to an absolute GNU `stat` executable and `pin.expected` to the independently provisioned meter above. Append `/@BOOT_ID:DEVICE:INODE` to its `scope.identity` using the same boot UUID as `clockId` and the decimal pair from `stat -L --format=%d:%i -- "/sys/fs/cgroup$ControlGroup"`. Use that exact expected meter in the forecast or pressure policy and relay.
+
+Each interval opens the counters anew and retains their handles across the wait. An unavailable epoch or changed pin fails collection even with memory fallback. Provision a new pin and update readers when the meter changes. An old pair can still satisfy the old policy until it expires.
+
 ## Delivering readings automatically
 %%%
 tag := "baseline-delivery"
