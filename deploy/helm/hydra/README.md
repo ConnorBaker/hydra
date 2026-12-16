@@ -466,6 +466,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-concurrent-gateways-cold-replay`](../../../nixos-tests/kubernetes-concurrent-gateways.py) | After losing the answering gateway and writer, discard the remaining gateway’s local state before the first retry. Recover the same trigger through the original ingress and check that the active build keeps its claim. | 16 GiB |
 | [`kubernetes-warm-pool`](../../../nixos-tests/kubernetes-warm-pool.nix) | Grant-driven scaling, reuse and Pod replacement | 8 GiB |
 | [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | Check PostgreSQL directory refresh and explicit re-enrollment after drain. Replace a busy Pod and verify that its claim stays charged while a peer completes fresh work. | 8 GiB |
+| [`kubernetes-warm-directory-stale-downscale`](../../../nixos-tests/kubernetes-warm-stale-downscale.py) | Delay a request to scale B to zero, replace the scaler and require a version conflict when the old request arrives during the next build. Check drain after settlement. | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | [`kubernetes-warm-jobset`](../../../nixos-tests/kubernetes-warm-jobset.py) | Two host evaluators instantiate the same derivation. Replace the standby before claim, then crash the scaler during its build. Check that the busy Pod survives idle grace and contracts after settlement. Submit a third jobset on the baseline worker. | 10 GiB |
 | [`kubernetes-warm-jobset-queue-reboot`](../../../nixos-tests/kubernetes-warm-queue-reboot.py) | Crash the sole queue host while A builds. Reboot with its disk intact, compare both SQLite histories, replay the held work and run the standby and fresh job checks. | 10 GiB |
@@ -481,6 +482,16 @@ In the warm writer-loss test CloudNativePG replicates the executor
 directory. The browser, registrations, named SQLite ledger and scaler
 stay on `kube2`. Both evaluator journals and both worker hosts survive
 the directory writer loss.
+
+The stale downscale variant retains the SQLite grant ledger and PostgreSQL
+directory on the server. A test wrapper saves the old scaler’s exact
+Kubernetes PATCH after the launch gate closes. After the next grant, a
+server dry run checks that the old request could still remove the Pod.
+The replacement scaler must change the Deployment version before it
+admits the same Pod again. The driver delivers the delayed request during
+the next build and checks that the server rejects it. This tests a delayed
+request before acceptance. A deletion already accepted by Kubernetes
+can still take effect later.
 
 The queue reboot test instead stops the entire `kube2` VM. The driver
 waits for it to exit before restarting it on the same disk. It restores

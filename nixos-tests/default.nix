@@ -394,6 +394,10 @@ in
 
   kubernetes-warm-pool.x86_64-linux = kubernetesWarm { };
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };
+  kubernetes-warm-directory-stale-downscale.x86_64-linux = kubernetesWarm {
+    directory = true;
+    staleDownscale = true;
+  };
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
   kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
   kubernetes-warm-jobset-queue-reboot.x86_64-linux = kubernetesWarm (

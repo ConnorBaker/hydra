@@ -150,11 +150,15 @@ with subtest("A drained worker with free capacity accepts fresh work only after 
     assert kube3.succeed(f"cat {gates}/started").splitlines() == ["burst"]
     drained = observe(1, 4, new_uid, draining=True)
 
-    # Reconcile the same intent against the same Pod, Service and launch gate.
+    # With the optional transport fault the old gate closes before we
+    # re-enroll. A successor must fence the outstanding request first.
+    delayed = DelayedDownscale(replacement) if DelayedDownscale is not None else None
     run_directory("register", drained, new_uid, services[1], str(port))
     registered = observe(1, 5, new_uid)
     once()
     expect(2, "pending|1|")
+    if delayed is not None:
+        delayed.reopen()
     launch(2)
     assert identity(1) == replacement
     expect(0, "pending|1|claimed")
@@ -186,10 +190,14 @@ with subtest("Drain a busy standby and contract only after its original launch s
     run_directory("drain", registered)
     refresh(1, {"status": "disabled"})
     retiring = observe(1, 6, new_uid, draining=True)
-    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-drain", *scaler]))
+    if delayed is None:
+        kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-drain", *scaler]))
     until(lambda: "running" in drain_actions())
     expect(2, "pending|1|claimed")
     assert identity(1) == replacement
+    if delayed is not None:
+        delayed.deliver()
+        observe(1, 6, new_uid, draining=True)
     finish(2)
     until(standby_absent)
     kube2.succeed("systemctl stop scaler-drain")
