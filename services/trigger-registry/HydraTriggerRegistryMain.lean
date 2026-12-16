@@ -68,20 +68,6 @@ private def openRegistry (config : Config) (bootstrap : Bool) : IO (JobsetRunReg
     return (registry, authority)
   | _, _, _ => throw (IO.userError "expected a SQLite database or one explicit PostgreSQL service")
 
-/-- Check the exact scope bytes before every operation, including a lookup
-of an as yet unregistered token. A foreign scope is never an empty history. -/
-private def restrictScopes (owners : JobsetRunRegistry.ScopeOwners)
-    (registry : JobsetRunRegistry.Grpc.ByteRegistry) : JobsetRunRegistry.Grpc.ByteRegistry :=
-  let check : ByteArray → IO Unit := fun scope => do
-    unless owners.scopes.contains scope do
-      throw (IO.userError "jobset scope belongs to another trigger registry")
-  { registry with
-    ensure := fun scope key submission candidate => check scope *> registry.ensure scope key submission candidate
-    lookup := fun scope key => check scope *> registry.lookup scope key
-    latest := fun scope => check scope *> registry.latest scope
-    inventory := fun scope => check scope *> registry.inventory scope
-    page := fun scope after limit => check scope *> registry.page scope after limit }
-
 private def serve (file bind : String) (bootstrap := false) : IO Unit := do
   let (host, number) ← if bind.startsWith "[" then do
       let [host, number] := (bind.drop 1).toString.splitOn "]:" | throw (IO.userError usage)
@@ -124,7 +110,7 @@ private def serve (file bind : String) (bootstrap := false) : IO Unit := do
       pure ({ config with admissionPolicy := some policy }, owners)
     | _, _ => pure (config, none)
   let (registry, authority) ← openRegistry config bootstrap
-  let registry := owners.elim registry (restrictScopes · registry)
+  let registry := owners.elim registry fun plan => JobsetRunRegistry.Grpc.restrictScopes plan.allows registry
   if bootstrap then return
   let listener := JobsetRunRegistry.Grpc.register (Grpc.Health.register Grpc.Server.empty)
     authority registry

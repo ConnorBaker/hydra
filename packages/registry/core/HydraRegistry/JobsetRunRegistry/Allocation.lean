@@ -150,22 +150,61 @@ public structure ScopeOwner where
   authority : String
   deriving FromJson, ToJson
 
-/-- Keep the complete canonical policy and the exact scope bytes selected
-for one listener together. No normalization of caller-supplied bytes. -/
+private def ScopeOwner.route (entry : ScopeOwner) : ByteArray × String :=
+  ((toJson (entry.project, entry.jobset)).compress.toUTF8, entry.authority)
+
+/-- Every listener selects a name from one canonical typed plan. Cache
+the exact route keys once at startup without introducing another policy. -/
 public structure ScopeOwners where
   private mk ::
-  manifest : Lean.Json
-  scopes : Array ByteArray
+  authority : String
+  plan : Array ScopeOwner
+  private routes : Array (ByteArray × String)
+  private exactRoutes : routes = plan.map ScopeOwner.route
 
-public def ScopeOwners.check (authority : String) (ranges : Array InvocationRange)
-    (json : Lean.Json) : Except String ScopeOwners := do
+/-- The complete protected map, independent of the selected registry name. -/
+public def ScopeOwners.manifest (owners : ScopeOwners) : Lean.Json := toJson owners.plan
+
+/-- Candidate keys for the startup probe. -/
+public def ScopeOwners.scopes (owners : ScopeOwners) : Array ByteArray :=
+  owners.routes.filterMap fun (scope, name) => if name == owners.authority then some scope else none
+
+/-- Select by exact encoded scope. Never normalize an incoming byte string. -/
+public def ScopeOwners.allows (owners : ScopeOwners) (scope : ByteArray) : Bool :=
+  (owners.routes.find? (·.1 == scope)).map Prod.snd == some owners.authority
+
+/-- Every allowed key is the encoding of a listed scope for this registry. -/
+public theorem ScopeOwners.bound {owners : ScopeOwners} {scope : ByteArray}
+    (allowed : owners.allows scope) :
+    ∃ entry ∈ owners.plan, (toJson (entry.project, entry.jobset)).compress.toUTF8 = scope ∧
+      entry.authority = owners.authority := by
+  unfold allows at allowed
+  rw [owners.exactRoutes] at allowed
+  have selected := eq_of_beq allowed
+  cases hit : (owners.plan.map ScopeOwner.route).find? (·.1 == scope) with
+  | none => rw [hit] at selected; contradiction
+  | some route =>
+    rw [hit] at selected
+    obtain ⟨entry, listed, rfl⟩ := Array.mem_map.mp (Array.mem_of_find?_eq_some hit)
+    have key := Array.find?_some hit
+    exact ⟨entry, listed, eq_of_beq key, Option.some.inj selected⟩
+
+/-- The selected name is single-valued even before assuming any property
+of the scope encoder. In particular this holds for every encoded jobset. -/
+public theorem ScopeOwners.unique {left right : ScopeOwners} {scope : ByteArray}
+    (common : left.plan = right.plan) (a : left.allows scope) (b : right.allows scope) :
+    left.authority = right.authority := by
+  unfold allows at a b
+  rw [left.exactRoutes, common, ← right.exactRoutes] at a
+  exact Option.some.inj ((eq_of_beq a).symm.trans (eq_of_beq b))
+
+private def checkedPlan (ranges : Array InvocationRange) (json : Lean.Json) : Except String (Array ScopeOwner) := do
   let owners : Array ScopeOwner ← (Lean.fromJson? json).mapError (s!"invalid scopeOwners: {·}")
   unless toJson owners == json && !owners.isEmpty do
     throw "expected a nonempty scopeOwners array of project, jobset and authority entries"
   let ordered := owners.qsort fun a b =>
     a.project < b.project || (a.project == b.project && a.jobset < b.jobset)
   let mut previous := none
-  let mut scopes := #[]
   for entry in ordered do
     unless !entry.project.trimAscii.isEmpty && !entry.jobset.trimAscii.isEmpty &&
         ranges.any (·.authority == entry.authority) do
@@ -173,9 +212,36 @@ public def ScopeOwners.check (authority : String) (ranges : Array InvocationRang
     let scope := (entry.project, entry.jobset)
     if previous == some scope then throw "duplicate jobset scope in scopeOwners"
     previous := some scope
-    if entry.authority == authority then scopes := scopes.push (toJson scope).compress.toUTF8
-  if scopes.isEmpty then throw "no scope assigned to this registry authority"
-  return ⟨toJson ordered, scopes⟩
+  return ordered
+
+public def ScopeOwners.check (authority : String) (ranges : Array InvocationRange)
+    (json : Lean.Json) : Except String ScopeOwners :=
+  match checkedPlan ranges json with
+  | .error message => .error message
+  | .ok plan =>
+    let owners : ScopeOwners := ⟨authority, plan, plan.map ScopeOwner.route, rfl⟩
+    if owners.scopes.isEmpty then .error "no scope assigned to this registry authority" else .ok owners
+
+/-- Checking a configured listener preserves its selected registry name. -/
+public theorem ScopeOwners.selected {authority ranges json owners}
+    (checked : ScopeOwners.check authority ranges json = .ok owners) : owners.authority = authority := by
+  unfold check at checked
+  split at checked
+  · contradiction
+  dsimp only at checked
+  split at checked
+  · contradiction
+  cases checked
+  rfl
+
+/-- Distinct configured names cannot both admit a given jobset under
+one protected plan. The listeners can receive differently ordered inputs. -/
+public theorem ScopeOwners.exclusive {a b ra rb ja jb left right}
+    (first : ScopeOwners.check a ra ja = .ok left) (second : ScopeOwners.check b rb jb = .ok right)
+    (common : left.plan = right.plan) (different : a ≠ b) (scope : String × String) :
+    ¬ (left.allows (toJson scope).compress.toUTF8 ∧ right.allows (toJson scope).compress.toUTF8) := by
+  rintro ⟨one, two⟩
+  exact different ((selected first).symm.trans ((unique common one two).trans (selected second)))
 
 /-- Add the same full plan to every owner's quota. The legacy encoding
 has no owner field. -/

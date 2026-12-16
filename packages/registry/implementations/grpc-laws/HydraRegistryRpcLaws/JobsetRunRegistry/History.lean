@@ -344,4 +344,113 @@ theorem policy {gateway listener : ByteArray}
   admitted_policy requested (history.admitted e selected)
 
 end History
+
+namespace Scoped
+
+variable {plan : ScopeOwners} {backend : ByteRegistry} {authority scope trigger bytes body : ByteArray}
+  {u v : Token}
+
+/-- On a local scope the installed guard preserves the entire action,
+including any failure after the provider was invoked. -/
+theorem delegated (allowed : plan.allows scope) (backend : ByteRegistry) :
+    let port := Grpc.restrictScopes plan.allows backend
+    port.ensure scope = backend.ensure scope ∧ port.lookup scope = backend.lookup scope ∧
+      port.latest scope = backend.latest scope ∧ port.inventory scope = backend.inventory scope ∧
+      port.page scope = backend.page scope ∧ port.pageCeiling = backend.pageCeiling := by
+  simp [Grpc.restrictScopes, Grpc.guardScope, allowed]
+
+/-- A foreign operation stops at the guard with the incoming IO state. -/
+def Refused (u : Token) (act : IO α) : Prop :=
+  act u = .error (IO.userError "jobset scope belongs to another trigger registry") u
+
+theorem refused (denied : plan.allows scope = false) (backend : ByteRegistry)
+    (key submission candidate : ByteArray) (after : UInt64) (limit : Nat) (u : Token) :
+    let port := Grpc.restrictScopes plan.allows backend
+    Refused u (port.ensure scope key submission candidate) ∧ Refused u (port.lookup scope key) ∧
+      Refused u (port.latest scope) ∧ Refused u (port.inventory scope) ∧
+      Refused u (port.page scope after limit) := by
+  simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false]
+  exact ⟨rfl, rfl, rfl, rfl, rfl⟩
+
+/-- Even a well-formed Register for this wire authority stops at a foreign
+scope. The same unavailable status can also follow a backend failure. -/
+theorem register_refused {submission candidate : ByteArray}
+    (valid : Grpc.Admitted authority bytes scope trigger submission candidate)
+    (denied : plan.allows scope = false) (backend : ByteRegistry) (u : Token) :
+    Grpc.registerHandler authority (Grpc.restrictScopes plan.allows backend) bytes u =
+      .ok (ByteArray.empty, .unavailable "trigger registry operation could not be confirmed") u := by
+  rw [Grpc.registerHandler_eq _ _ _ _ _ _ _ valid]
+  simp only [Grpc.restrictScopes, Grpc.guardScope, denied, Bool.false_eq_true, ite_false]
+  rfl
+
+private theorem guarded (act : IO α) {answer : α}
+    (returned : Grpc.guardScope plan.allows scope (fun _ => act) u = .ok answer v) :
+    plan.allows scope ∧ act u = .ok answer v := by
+  unfold Grpc.guardScope at returned
+  split at returned
+  · exact ⟨by assumption, returned⟩
+  · contradiction
+
+/-- A successful native Register handler must have delegated exactly this
+call. An unanswered history entry alone would not supply such evidence. -/
+theorem register {submission candidate : ByteArray}
+    (valid : Grpc.Admitted authority bytes scope trigger submission candidate)
+    (sent : Grpc.registerHandler authority (Grpc.restrictScopes plan.allows backend) bytes u =
+      .ok (body, .ok) v) :
+    plan.allows scope ∧ ∃ answer, backend.ensure scope trigger submission candidate u = .ok answer v ∧
+      Grpc.encodeRegistration authority scope trigger answer = .ok body := by
+  let port := Grpc.restrictScopes plan.allows backend
+  obtain ⟨answer, finish, ran, reply⟩ := invoked (i := ⟨port, bytes, u⟩) valid
+  change Grpc.registerHandler authority port bytes u = _ at sent
+  rw [reply] at sent
+  unfold EIO.toBaseIO at ran
+  cases action : port.ensure scope trigger submission candidate u with
+  | error e t =>
+    rw [action] at ran
+    cases ran
+    cases sent
+  | ok result t =>
+    rw [action] at ran
+    cases ran
+    simp only [Grpc.registrationResponse] at sent
+    split at sent <;> cases sent
+    obtain ⟨allowed, call⟩ := guarded (plan := plan) (scope := scope)
+      (backend.ensure scope trigger submission candidate) action
+    exact ⟨allowed, result, call, by assumption⟩
+
+theorem lookup (valid : Lookup.Admitted authority scope trigger)
+    (sent : Lookup.callback authority (Grpc.restrictScopes plan.allows backend)
+      #[Lookup.request authority scope trigger] u = .ok (body, .ok) v) :
+    plan.allows scope ∧ ∃ result, backend.lookup scope trigger u = .ok result v := by
+  obtain ⟨result, returned, _⟩ := Lookup.invoked valid sent
+  have step := guarded (plan := plan) (scope := scope) (backend.lookup scope trigger) returned
+  exact ⟨step.1, result, step.2⟩
+
+theorem latest (valid : Latest.Admitted authority scope)
+    (sent : Latest.callback authority (Grpc.restrictScopes plan.allows backend)
+      #[Latest.request authority scope] u = .ok (body, .ok) v) :
+    plan.allows scope ∧ ∃ result, backend.latest scope u = .ok result v := by
+  obtain ⟨result, returned, _⟩ := Latest.invoked valid sent
+  have step := guarded (plan := plan) (scope := scope) (backend.latest scope) returned
+  exact ⟨step.1, result, step.2⟩
+
+theorem inventory (valid : Inventory.Admitted authority scope)
+    (sent : Inventory.callback authority (Grpc.restrictScopes plan.allows backend)
+      #[Inventory.request authority scope] u = .ok (body, .ok) v) :
+    plan.allows scope ∧ ∃ result, backend.inventory scope u = .ok result v := by
+  obtain ⟨result, returned, _⟩ := Inventory.invoked valid sent
+  have step := guarded (plan := plan) (scope := scope) (backend.inventory scope) returned
+  exact ⟨step.1, result, step.2⟩
+
+theorem page {after : UInt64} {limit : Nat} (valid : Page.Admitted authority scope after limit)
+    (sent : Page.callback authority (Grpc.restrictScopes plan.allows backend)
+      #[Page.request authority scope after limit] u = .ok (body, .ok) v) :
+    plan.allows scope ∧ ∃ result, backend.page scope after (min limit Grpc.maxPageSize) u = .ok result v := by
+  obtain ⟨result, returned, _⟩ := Page.invoked valid sent
+  have step := guarded (plan := plan) (scope := scope)
+    (backend.page scope after (min limit Grpc.maxPageSize)) returned
+  exact ⟨step.1, result, step.2⟩
+
+end Scoped
+
 end Hydra.Controller.JobsetRunRegistry.GrpcObservation
