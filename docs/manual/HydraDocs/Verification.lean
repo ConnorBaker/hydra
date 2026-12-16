@@ -538,6 +538,12 @@ nix build -L --no-link .#checks.x86_64-linux.postgres-planned-reconciliation
 
 The one-host {bpref "postgres-child-settlement"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies. The {bpref "postgres-realization-command"}[scheduler variants] check the installed command’s first Start and the same occurrence at drain. The replay variant blocks release before it takes effect, then verifies recovery by a replacement scheduler with the worker offline.
 
+The interrupted variant passed at `7549ca41` in 39.73 seconds (39.95 including cleanup). Both charges survived the scheduler’s Start deadline. The original worker committed the delayed claim and became active before scheduler replacement. The check counted one matching claim insertion attempt through retirement and verified offline release of the named charge. The fixture was integrated at `8d215c7c`.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler-interrupted
+```
+
 ### Compare evaluators and transfer the results
 %%%
 tag := "check-comparison-commands"
