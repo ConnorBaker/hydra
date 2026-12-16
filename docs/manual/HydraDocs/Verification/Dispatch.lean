@@ -122,6 +122,23 @@ The configured worker uses native gRPC and SCRAM PostgreSQL. Despite conflicting
 
 Status-only, scoped evaluation and unreserved evidence use separate authorities. With a verified private Nix closure, reopening the {bpref "shared-evidenced-realization-lease"}[shared lease] between commit and release recovers the prepared reference and settles without another launch permission.
 
+## Lose the evaluator journal with a slot held
+%%%
+tag := "check-routed-journal-loss"
+%%%
+
+The four-guest NixOS check passed all six subtests at `5a2977f3` on x86-64 Linux. Run it from the repository root with KVM.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-journal-loss
+```
+
+The managed worker builds the first job and the controller retains its output and dependency. A second jobset leaves the reported job unselected. A wrapper holds the producer open after Iets emits the report. The test checks the committed report, absent terminal marker and occupied evaluation slot before cutting power to the evaluator guest.
+
+The guest keeps its disk and address. Placing SQLite and its sidecars on `/run` models complete journal loss on reboot. The test provisions an empty journal with a new identity. The controller still requires the original identity. Its HTTP listener replays both trigger receipts and registers a third trigger. All three evaluation views remain pending with `wrong evaluator authority`, including the previously sealed evaluation.
+
+The replacement journal contains no attempts or reports. Only the new registration changes the compared PostgreSQL histories. The original slot stays charged, the writer stays at epoch zero and the first output still matches the worker’s copy. The listener, reconciler, worker and both PostgreSQL services keep their original systemd invocation IDs. This check leaves authorization of a successor and eventual release of the outstanding charge open.
+
 ## Bind the grant to a worker and ledger
 
 :::table +header
