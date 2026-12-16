@@ -155,6 +155,14 @@ private def dispatch (source writer : Tx) (c : Config) {id : JournalAuthority.Id
     (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent) : IO JoinedRetry.Result :=
   Retry.run source writer c route IetsInventoryProfile.executionDecoder (·.quiescent false) i (approve old work)
 
+-- Keep the genuine joined occurrence but substitute an impossible command
+-- failure. A permissive retry instruction must not strand a cold reader.
+private def zeroExit : ExecutionDecoder := fun binding attempt source => do
+  let ⟨event, decoder⟩ ← IetsInventoryProfile.executionDecoder binding attempt source
+  return ⟨event, { decoder with terminal := fun a src n bytes => do
+    let observed ← decoder.terminal a src n bytes
+    return { observed with outcome := .commandFailed 0 "fixture failure" } }⟩
+
 private def checkRollback (source writer : Tx) (c : Config) {id : JournalAuthority.Id}
     (route : Protected Unit id) (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent)
     (next : GrantCall) (store : ResourceReservation.Store) (table : String) : IO Unit := do
@@ -444,6 +452,16 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
   let (target, next) ← successor i work
   let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
   if seed then
+    let attempted ← IO.mkRef false
+    let watching : Tx := fun sql ro => do
+      if sql.contains "DO $turnover$" then attempted.set true
+      writer sql ro
+    let invalid := Retry.run source watching c route zeroExit (·.quiescent false) i
+      (fun _ report => report.terminal.outcome == .commandFailed 0 "fixture failure")
+    let .error cause ← invalid.toBaseIO | throw (IO.userError "zero exit accepted as a recoverable command failure")
+    check (cause.toString == "invalid process exit code") s!"unexpected zero-exit refusal {cause}"
+    check (!(← attempted.get)) "invalid failure reached turnover"
+    held store old next
     let lost ← IO.mkRef false
     let dropReply : Tx := fun sql ro => do
       let answer ← writer sql ro

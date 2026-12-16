@@ -8,6 +8,9 @@ import HydraEvaluation.IetsJournal.Reader
 import HydraSql.Identifier
 import HydraRegistryPostgres.RealizationRegistration
 import HydraFoundation.EST
+import all HydraQueuePostgres.RegistrationAdmission.Identity
+import all HydraQueuePostgres.RegistrationAdmission.Enrollment
+import all HydraQueuePostgres.RegistrationPage.Cursor
 import all Init.System.IO
 import all Init.System.ST
 
@@ -121,9 +124,8 @@ private def origin (source writer : Tx) (c : Config) (intent : JoinedRetry.Inten
 
 /-- Encode the checked enrollment and its exact joined producer report for the
 atomic turnover write. The supplied observation must already be authenticated. -/
-public def cite (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
-    (item : PostgresAdmission.Expected) (evidence : Seal) : Except String ByteArray := do
-  let prior ← NamedCapacity.interpret intent.old.request.descriptor
+private def encodeCitation (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
+    (item : PostgresAdmission.Expected) (prior : Descriptor) (evidence : Seal) : Except String ByteArray := do
   unless evidence.call == intent.old && evidence.assignment == intent.assignment && evidence.descriptor == prior do
     throw "turnover evidence belongs to another evaluator grant"
   let .commandFailed .. := evidence.terminal.outcome | throw "turnover requires a command failure"
@@ -157,6 +159,26 @@ private def successor (intent : JoinedRetry.Intent) (prior : Descriptor) :
   | .error cause => .error cause
   | .ok call => .ok ⟨call, rfl⟩
 
+private instance : DecidableEq Seal := fun a b => by
+  cases a
+  cases b
+  rw [SealOf.mk.injEq]
+  infer_instance
+
+/-- Admit a citation for the proposed successor only if the cold reader
+reconstructs the entire inspected seal under the same enrollment. This checks
+representation, assuming independent authentication of the observation. -/
+public def cite (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
+    (item : PostgresAdmission.Expected) (evidence : Seal) (next : GrantCall) : Except String ByteArray := do
+  let prior ← NamedCapacity.interpret intent.old.request.descriptor
+  let raw ← encodeCitation source writer c intent item prior evidence
+  let proposed ← successor intent prior
+  let restored ← decodeCitation intent prior (origin source writer c intent item)
+    proposed.val proposed.property raw
+  unless restored.val.successor = next ∧ restored.val.failure.failure.val = evidence do
+    throw "turnover citation does not preserve the proposed retry"
+  return raw
+
 /-- Recover the exact joined predecessor and successor after checking the
 original enrollment and both grant receipts. The retained record belongs
 to the trusted history of the protected ledger. -/
@@ -173,7 +195,7 @@ public def recover (source writer : Tx) (c : Config) (intent : JoinedRetry.Inten
 private def transfer (source writer : Tx) (c : Config) (intent : JoinedRetry.Intent)
     (item : PostgresAdmission.Expected) (evidence : Seal) (next : GrantCall) : IO Bool := do
   unless (← predecessor source writer c intent) = item do return false
-  let citation ← IO.ofExcept (cite source writer c intent item evidence)
+  let citation ← IO.ofExcept (cite source writer c intent item evidence next)
   let work ← IO.ofExcept (NamedCapacity.interpret next.request.descriptor)
   let tx := transaction source writer c
   let snapshot ← tx inventory true
@@ -271,7 +293,7 @@ public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : 
       ResourceReservedPostgres.reopen tx c.pool c.limits c.pin.identity u = .ok store v ∧
       JoinedRetry.inspect decode store route quiescent intent authorize v = .ok (.proposed evidence next) w ∧
       predecessor source writer c intent w = .ok item x ∧
-      cite source writer c intent item evidence = .ok citation ∧
+      cite source writer c intent item evidence next = .ok citation ∧
       ResourceReservedPostgres.turnoverWhen tx c.pool c.limits c.pin.identity intent.old intent.assignment next guard citation y =
         .ok true t := by
   unfold run at ran
@@ -304,6 +326,80 @@ public theorem transferred {id : JournalAuthority.Id} {source writer : Tx} {c : 
       · exact ⟨rfl, item, store, evidence, next, u, v, w, x, y, unchanged snapshot, citation,
           accepted, reopened, inspected, currentEntry, cited, compared⟩
       · cases compared
+
+/-- A cold reader accepting the same enrollment and obtaining the cited bytes
+from the paired receipts returns the exact proposed successor and inspected
+seal. Protected receipt continuity and attribution of the observation to
+the real command remain external. -/
+public theorem cited_recovers {originalSource originalWriter source writer : Tx}
+    {c : Config} {intent item observed next raw} {s u t : Token}
+    (cited : cite originalSource originalWriter c intent item observed next = .ok raw)
+    (accepted : predecessor source writer c intent s = .ok item u)
+    (read :
+      let roster := PostgresAdmission.Identity.scope source writer c
+      let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
+      ResourceReservedPostgres.readTurnoverReceipt tx c.pool c.limits c.pin.identity
+        intent.old intent.assignment next u = .ok (some raw) t) :
+    ∃ evidence, recover source writer c intent s = .ok (some evidence) t ∧
+      evidence.successor = next ∧ evidence.failure.failure.val = observed := by
+  have same : origin originalSource originalWriter c intent item = origin source writer c intent item := rfl
+  unfold cite at cited
+  simp only [bind, Except.bind] at cited
+  split at cited
+  · cases cited
+  rename_i prior interpreted
+  split at cited
+  · cases cited
+  split at cited
+  · cases cited
+  rename_i proposed selected
+  split at cited
+  · cases cited
+  rename_i actual restored
+  rw [same] at restored
+  split at cited
+  case isFalse => cases cited
+  rename_i matchesProposal
+  cases cited
+  refine ⟨actual.val, ?_, matchesProposal⟩
+  unfold recover
+  refine EST.bind_ok.mpr ⟨item, u, accepted, ?_⟩
+  refine EST.bind_ok.mpr ⟨prior, u, PostgresCursor.ofExcept_ok.mpr ⟨interpreted, rfl⟩, ?_⟩
+  refine EST.bind_ok.mpr ⟨proposed, u, PostgresCursor.ofExcept_ok.mpr ⟨selected, rfl⟩, ?_⟩
+  rw [← matchesProposal.1, actual.property.1] at read
+  refine EST.bind_ok.mpr ⟨_, t, read, ?_⟩
+  exact EST.bind_ok.mpr ⟨actual, t, PostgresCursor.ofExcept_ok.mpr ⟨restored, rfl⟩, rfl⟩
+
+/-- A confirmed transfer uses the abstaining registration's exact proposal.
+Replacement connections recovering the same enrollment and protected receipt
+obtain this proposal's failure and successor without re-inspecting the journal. -/
+public theorem transferred_recovers {id : JournalAuthority.Id} {source writer : Tx} {c : Config}
+    {route : Protected ε id} {decode quiescent intent authorize assignment} {s t : Token}
+    (ran : run source writer c route decode quiescent intent authorize s = .ok (.transferred assignment) t) :
+    let roster := PostgresAdmission.Identity.scope source writer c
+    let tx := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer roster) roster
+    ∃ item scope request binding attempt u store v w observed next guard raw y,
+      PostgresAdmission.Identity.checkedEnrollment source writer c intent.old s = .ok (some item) u ∧
+      item.entry = .evaluation scope request binding attempt ∧
+      FailureRule.read binding = .ok (some .abstain) ∧ JoinedRetry.Eligibility.verify binding = .ok () ∧
+      JoinedRetry.inspect decode store route quiescent intent authorize v = .ok (.proposed observed next) w ∧
+      cite source writer c intent item observed next = .ok raw ∧
+      ResourceReservedPostgres.turnoverWhen tx c.pool c.limits c.pin.identity
+        intent.old intent.assignment next guard raw y = .ok true t ∧
+      ∀ source' writer' a b d,
+        let roster' := PostgresAdmission.Identity.scope source' writer' c
+        let tx' := PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer' roster') roster'
+        predecessor source' writer' c intent a = .ok item b →
+        ResourceReservedPostgres.readTurnoverReceipt tx' c.pool c.limits c.pin.identity
+          intent.old intent.assignment next b = .ok (some raw) d →
+        ∃ evidence, recover source' writer' c intent a = .ok (some evidence) d ∧
+          evidence.successor = next ∧ evidence.failure.failure.val = observed := by
+  obtain ⟨_, item, store, observed, next, _, v, w, _, y, guard, raw,
+    accepted, _, inspected, _, cited, won⟩ := transferred ran
+  obtain ⟨scope, request, binding, attempt, u, checked, entry, policy, eligible⟩ := retained_policy accepted
+  exact ⟨item, scope, request, binding, attempt, u, store, v, w, observed, next, guard, raw, y,
+    checked, entry, policy, eligible, inspected, cited, won,
+    fun _ _ _ _ _ current paired => cited_recovers cited current paired⟩
 
 /-- Every successful recovery reads the paired receipts and presents the
 protected citation as the same retry intent's typed evidence. -/
