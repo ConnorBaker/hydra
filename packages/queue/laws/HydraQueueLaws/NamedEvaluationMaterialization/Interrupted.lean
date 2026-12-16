@@ -43,14 +43,11 @@ public def Interrupted (registry : Writer) (limits : Array Limit) (rules : Array
     (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
       .ok (.error (.registrationIO n cause)) t
 
-/-- The confirmed parent calls form the ordered prefix before the interrupted
-selection. Local evidence rejection leaves the token unchanged. Otherwise
-the underlying registry threw while ensuring the exact parent intent. -/
-public theorem Interrupted.requests (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
+private theorem Interrupted.classified (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
     ∃ first, ∃ row : Journal.ReportAt (Iets.Report × String), ∃ later earlier, ∃ item : Pending, ∃ rest u,
       rows.toList = first ++ row :: later ∧ row.ordinal = n ∧ item.ordinal = n ∧
-      due limits rules grant work (prior.toList.map (·.report.1.name)) (first ++ [row]) =
-        earlier ++ item :: rest ∧
+      Classified limits rules grant work prior (first ++ [row]).toArray
+        (earlier ++ item :: rest) ∧
       Confirmed registry grant work.attempt s earlier u ∧
       ((∃ reason, item.evidence = .error reason ∧ cause = IO.userError reason ∧ u = t) ∨
         ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .error cause t) := by
@@ -64,9 +61,7 @@ public theorem Interrupted.requests (failed : Interrupted registry limits rules 
     simp only [List.foldlM_append, previous, List.foldlM_cons,
       List.foldlM_nil, Option.bind_eq_bind, Option.bind_some, last]
     rfl
-  have order := fold.exact
-  rw [List.toList_toArray] at order
-  refine ⟨first, row, later, _, item, rest, u, split, atRow, atItem, order.symm, positive rounds, ?_⟩
+  refine ⟨first, row, later, _, item, rest, u, split, atRow, atItem, fold, positive rounds, ?_⟩
   have eq : (work.attempt == work.attempt) = true := by
     change ((work.attempt.invocation == work.attempt.invocation) &&
       (work.attempt.number == work.attempt.number)) = true
@@ -80,6 +75,23 @@ public theorem Interrupted.requests (failed : Interrupted registry limits rules 
   | ok bytes =>
     rw [h] at lost
     exact Or.inr ⟨bytes, rfl, lost⟩
+
+/-- The confirmed parent calls form the ordered prefix before the interrupted
+selection. Local evidence rejection leaves the token unchanged. Otherwise
+the underlying registry threw while ensuring the exact parent intent. -/
+public theorem Interrupted.requests (failed : Interrupted registry limits rules grant work prior rows s t n cause) :
+    ∃ first, ∃ row : Journal.ReportAt (Iets.Report × String), ∃ later earlier, ∃ item : Pending, ∃ rest u,
+      rows.toList = first ++ row :: later ∧ row.ordinal = n ∧ item.ordinal = n ∧
+      due limits rules grant work (prior.toList.map (·.report.1.name)) (first ++ [row]) =
+        earlier ++ item :: rest ∧
+      Confirmed registry grant work.attempt s earlier u ∧
+      ((∃ reason, item.evidence = .error reason ∧ cause = IO.userError reason ∧ u = t) ∨
+        ∃ bytes, item.evidence = .ok bytes ∧ registry.ensure (rekey grant item bytes) u = .error cause t) := by
+  obtain ⟨first, row, later, earlier, item, rest, u, split, atRow, atItem, fold, calls, stop⟩ :=
+    failed.classified
+  have order := fold.exact
+  rw [List.toList_toArray] at order
+  exact ⟨first, row, later, earlier, item, rest, u, split, atRow, atItem, order.symm, calls, stop⟩
 
 private theorem confirmed_at {items earlier : List Pending} {item : Pending}
     (done : Confirmed registry grant work.attempt s items t)

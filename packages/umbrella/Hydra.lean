@@ -94,9 +94,11 @@ public import HydraDeliverySQLite.NamedDelivery.Worker
 public import HydraQueue.NamedEvaluationConsumer
 public import HydraQueueSQLite.NamedEvaluationConsumer
 public import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
+public import HydraQueueLaws.NamedEvaluationMaterialization.History
 public import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 public import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 public import HydraQueueLaws.NamedEvaluationMaterialization.Prior
+public import HydraQueueLaws.NamedEvaluationMaterialization.Readback
 public import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 public import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 public import HydraQueueSQLite.NamedRealizationConsumer
