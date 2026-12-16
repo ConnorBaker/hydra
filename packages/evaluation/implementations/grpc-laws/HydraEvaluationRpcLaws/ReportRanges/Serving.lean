@@ -1321,4 +1321,102 @@ theorem calls {tag : Option String} {result : BytesResult}
     exact ⟨rfl, _, xs, ys, first, second, source, report, _, _, readX, readY, zs, outcome,
       .inr ⟨by cases eq : first.initial <;> simp_all, last, readZ⟩, rfl, rfl⟩
 
+def Pull.route (p : Pull) : Route :=
+  ⟨p.endpoint, p.deadline, some p.id, p.attempt, p.ordinal, p.clientBudget⟩
+
+private def Witness (p : Pull) (kind : Journal.RecordField) (f : Fragment) (raw : Journal.RecordChunk) : Prop :=
+  (∃ a b, Decoded p.endpoint p.deadline p.id p.attempt p.ordinal kind f.chunk.offset p.clientBudget
+    a b f.echo raw) ∧ raw.size? = some f.chunk.size ∧ f.chunk.source = raw.snapshot ∧ f.chunk.bytes = raw.bytes
+
+private theorem Step.project {prior next : Session p.route.position} {size : Nat} {raw : Journal.RecordChunk}
+    (step : Step p.route kind prior next h k a b raw size) :
+    (∃ f, prior.accept f = some next ∧ f.chunk.offset = prior.bytes.size ∧ f.chunk.size = size ∧
+      Witness p kind f raw) ∧ k.identity.isSome ∧
+      k.initial = if h.identity.isNone then raw.terminal else h.initial := by
+  obtain ⟨payload, tag, read, decoded, advance, width, accepted⟩ := step
+  refine ⟨⟨_, accepted, rfl, rfl, ⟨_, _, payload, read, decoded⟩, width, rfl, rfl⟩, ?_⟩
+  dsimp only [RecordHeader.advance] at advance
+  split at advance
+  · contradiction
+  split at advance
+  · contradiction
+  cases advance
+  exact ⟨rfl, rfl⟩
+
+private theorem Component.extend {prior : Session p.route.position} {fs : List Fragment}
+    (run : Component p.route kind prior h a cs k bytes b)
+    (trace : Trace p.position fs prior) :
+    ∃ later initial raw state,
+      Trace p.position (later ++ initial :: fs) state ∧ state.bytes = bytes ∧
+      initial.chunk.offset = prior.bytes.size ∧ Witness p kind initial raw ∧
+      k.initial = (if h.identity.isNone then raw.terminal else h.initial) ∧
+      (∃ last, (later ++ [initial]).head? = some last ∧ state.bytes.size = last.chunk.size) ∧
+      ∀ f ∈ later, ∃ c, Witness p kind f c := by
+  induction run generalizing fs with
+  | done read full =>
+    obtain ⟨⟨f, accepted, offset, size, witness⟩, _, init⟩ := Step.project (p := p) read
+    exact ⟨[], f, _, _, .step trace accepted, rfl, offset, witness, init,
+      ⟨f, rfl, full.trans size.symm⟩, by simp⟩
+  | more read _ _ ih =>
+    obtain ⟨⟨f, accepted, offset, _, witness⟩, pinned, init⟩ := Step.project (p := p) read
+    obtain ⟨later, g, raw, state, traced, done, _, second, kept, last, rest⟩ :=
+      ih (.step trace accepted)
+    refine ⟨later ++ [g], f, _, state, by simpa using traced, done, offset, witness,
+      ?_, ?_, ?_⟩
+    · rw [kept, ← init]
+      obtain ⟨_, present⟩ := Option.isSome_iff_exists.mp pinned
+      simp [present]
+    · obtain ⟨last, head, size⟩ := last
+      exact ⟨last, by rw [List.head?_append, head]; rfl, size⟩
+    · intro x mem
+      rcases List.mem_append.mp mem with old | new
+      · exact rest x old
+      obtain rfl := List.mem_singleton.mp new
+      exact ⟨_, second⟩
+
+/-- Recover the component premise of the paired-reader proof from the native loop. -/
+theorem Component.finished (run : Component p.route kind (.start _) h a cs k bytes b) :
+    ∃ first, p.finished kind first bytes ∧
+      k.initial = if h.identity.isNone then first.terminal else h.initial := by
+  obtain ⟨later, initial, raw, state, trace, done, zero, first, kept, last, rest⟩ :=
+    run.extend .start
+  refine ⟨raw, ⟨later, initial, state, trace, done, zero, last, ?_⟩, kept⟩
+  intro f member
+  by_cases same : f = initial
+  · subst f
+    obtain ⟨⟨a, b, read⟩, width, snapshot, bytes⟩ := first
+    exact ⟨a, b, raw, read, fun _ => rfl, width, snapshot, bytes⟩
+  obtain ⟨c, ⟨a, b, read⟩, width, snapshot, bytes⟩ := rest f (by simpa [same] using member)
+  exact ⟨a, b, c, read, fun eq => (same eq).elim, width, snapshot, bytes⟩
+
+/-- Only pairing, codec and storage correspondence are needed after
+a successful native qualified read. An open first reply stays open. -/
+theorem Pull.reconstructed {refused : _root_.Grpc.Status} {tag : Option String}
+    {result : PageWire.BytesResult} {snapshot binding report outcome : ByteArray}
+    (ok : Returns (readRecord p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget refused)
+      a (.ok (tag, result)) b)
+    (matched : p.matched)
+    (sourceAt : p.stored .source snapshot binding)
+    (reportAt : p.stored .report snapshot report)
+    (outcomeAt : ∀ first, (∃ i j, Returns (p.reader p.attempt p.ordinal .source 0 maxChunkBytes p.serverBudget)
+      i (.chunk first) j) → first.terminal.isSome → p.stored .outcome snapshot outcome) :
+    ∃ first, (∃ i j, Returns (p.reader p.attempt p.ordinal .source 0 maxChunkBytes p.serverBudget)
+      i (.chunk first) j) ∧
+      result = .page ⟨p.attempt, binding, p.ordinal, #[⟨p.ordinal, report⟩],
+        first.terminal.map fun marker => ⟨marker.reportCount, outcome⟩⟩ := by
+  obtain ⟨_, _, trace, _⟩ := calls (r := p.route) ok
+  obtain ⟨_, _, first, _, _, _, _, _, source, rows, _, _, path, _, rfl⟩ := trace
+  obtain ⟨c, initial, kept⟩ := Component.finished (p := p) source
+  obtain ⟨_, next, _⟩ := Component.finished (p := p) rows
+  have receipt := (Pull.exact_component matched initial sourceAt).2.2.2.1
+  change first.initial = c.terminal at kept
+  rw [kept]
+  refine ⟨c, receipt, Pull.exact_page matched initial next sourceAt reportAt ?_⟩
+  intro marker present
+  rcases path with ⟨absent, _⟩ | ⟨_, _, read⟩
+  · rw [kept, present] at absent
+    contradiction
+  obtain ⟨o, done, _⟩ := Component.finished (p := p) read
+  exact ⟨o, done, outcomeAt c receipt (by simp [present])⟩
+
 end Hydra.Evaluator.Grpc.RecordRange
