@@ -153,7 +153,7 @@ pkgs.stdenv.mkDerivation (finalAttrs: {
         }
         ''
           export HOME="$TMPDIR"
-          python3 ${../../scripts/check-manual-layout.py} ${finalAttrs.finalPackage}
+          python3 ${../../scripts/check-manual-layout.py} ${finalAttrs.finalPackage} ${./HydraDocs/Protocols.lean}
           touch "$out"
         '';
   };
