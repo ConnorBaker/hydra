@@ -53,6 +53,20 @@ public inductive Observation (OperationId Claimant Descriptor : Type) where
   /-- Cooperative cancellation was observed between operations. -/
   | interrupted
 
+/-- A failed observation may follow a committed effect. Capacity refusals
+and policy deferrals are ordinary responses. -/
+public def Observation.unavailable : Observation OperationId Claimant Descriptor → Option IO.Error
+  | .pendingReadFailed cause | .candidateReadFailed cause | .authorizationFailed _ cause
+  | .recovered _ (.journalReadFailed cause) | .recovered _ (.lookedUp (.error cause) _)
+  | .recovered _ (.lookedUp _ (some (.error cause)))
+  | .submission _ (.preparationUncertain cause) | .submission _ (.submitted _ (some (.error cause))) =>
+    some cause
+  | .submission _ (.submitted attempt _) =>
+    match attempt.result with
+    | .error cause => some cause
+    | .ok _ => none
+  | _ => none
+
 private def submit (journal : Journal OperationId Claimant Descriptor)
     (authority : ReservedStore OperationId Claimant Descriptor Decision Read)
     (authorize : Authorize OperationId Claimant Descriptor) (call : Call OperationId Claimant Descriptor) :

@@ -5,6 +5,10 @@ name           = "hydra-scheduler-postgres"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-admission"
+path = "../../packages/admission/core"
+
+[[require]]
 name = "hydra-lib-completion-api"
 path = "../../packages/completion/api"
 
@@ -27,6 +31,10 @@ path = "../../packages/elasticity/implementations/postgres"
 [[require]]
 name = "hydra-lib-nix-execution"
 path = "../../packages/nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-placement"
+path = "../../packages/placement/engine"
 
 [[require]]
 name = "hydra-lib-queue"

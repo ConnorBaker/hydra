@@ -1,3 +1,4 @@
+import HydraAdmission.AdmissionLoop
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
@@ -6,15 +7,17 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
 import HydraNixExecution.LaunchScope
 import HydraNixExecution.NativeResult
+import HydraPlacement.Snapshot
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
+import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.WorkerDispatch.Grpc
 
-/-! Visit one page on preconfigured fixed authorities. Configuration
+/-! Visit existing holds or schedule one pass on preconfigured authorities. Configuration
 selects the owner and its services, never an individual job or grant. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
@@ -92,7 +95,16 @@ private structure WarmConfig where
   realizationBatch : Nat
   deriving FromJson
 
-private def visitWarm (c : WarmConfig) (psql nixStore : System.FilePath) : IO Unit := do
+private structure AdmissionConfig where
+  registry : Hydra.Sql.Postgres.ServiceTarget
+  evaluationOrigin : String
+  realizationOrigin : String
+  worker : String
+  admissionBatch : Nat
+  deriving FromJson
+
+private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
+    (admission : Option AdmissionConfig) : IO Unit := do
   unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
   -- Check the configured route here. The worker checks the derivation system at launch.
   let launch : Hydra.Agent.LaunchScope.Scope :=
@@ -108,32 +120,60 @@ private def visitWarm (c : WarmConfig) (psql nixStore : System.FilePath) : IO Un
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let address : ExecutorDirectory.Address := ⟨r.host, r.port⟩
+  -- The gate and directory are independent observations. The worker
+  -- decides Start against the protected activation in its own transaction.
+  let available : IO (LiveAdmission.Routes UInt64 UInt64 String) := do
+    let some actor ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
+      | throw (IO.userError "managed warm gate is closed")
+    return (← directory.read).routes id fun role entry =>
+      decide (role = .realization r.claimant ∧ entry.route = address ∧ entry.worker = actor)
   let owner : ManagedWarm.Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := managed.store
     claimant := r.claimant, scope := fleet.scope
     supports work := decide (Hydra.Agent.LaunchScope.acceptsRoute launch work)
-    -- Defer sends to draining routes. Only the worker can claim in the
-    -- protected transaction if activation changes after these observations.
     verify row := do
-      let some actor ← WarmPool.Postgres.Managed.admitted tx fleet r.claimant
-        | throw (IO.userError "managed warm gate is closed")
-      unless (← directory.read).routes id (fun role entry =>
-          decide (role = .realization r.claimant ∧ entry.route = address ∧ entry.worker = actor)) row.call do
+      unless (← available) row.call do
         throw (IO.userError "unconfirmed managed warm directory route")
     challenge := Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route r.claimant)
     transport := WorkerDispatch.ScopedTransport.viaGrpc (WorkerDispatch.ScopedTransport.endpointCall endpoint)
     accept handle bytes := (Hydra.Agent.NativeResult.read handle bytes .named).isSome
   }
-  let (active, completed) ← ManagedWarm.runOnce owner c.realizationBatch
-  IO.println s!"managed warm realization visits: {active} active, {completed} evidenced"
+  let some config := admission | do
+    let (active, completed) ← ManagedWarm.runOnce owner c.realizationBatch
+    IO.println s!"managed warm realization visits: {active} active, {completed} evidenced"
+    return
+  let some pin := managed.store.lineage | throw (IO.userError "missing managed warm history")
+  -- Refuse a missing or crossed held observer before admitting new work.
+  discard <| DurableQueue.HeldRound.Postgres.Cursor.openSource tx
+    ⟨ManagedWarm.role r.claimant, pin, fleet.pool, fleet.limits, .managedWarm⟩ c.realizationBatch
+  let source := (config.registry.connection psql).transaction
+  let roster : DurableQueue.PostgresAdmission.Identity.Config :=
+    ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[]⟩
+  let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
+    worker := config.worker, claimant := owner.claimant, supports := owner.supports, available
+    attach guarded := do
+      let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
+      return (pool.store, pool.capacity) }
+  let .stopped ← DurableQueue.PostgresAdmission.ManagedWarm.runOnce source tx roster target
+      config.admissionBatch "managed-warm" (fun snapshot => pure snapshot.plan) (fun events => do
+        for event in events do
+          if let some cause := event.unavailable then throw cause)
+    | throw (IO.userError "interrupted managed warm admission")
+  ManagedWarm.runPage owner c.realizationBatch
+  IO.println "managed warm admission and held visit finished"
 
-private def usage := "usage: hydra-scheduler-postgres (execute-realizations | visit-managed-warm) CONFIG --once"
+private def usage :=
+  "usage: hydra-scheduler-postgres (execute-realizations | visit-managed-warm | schedule-managed-warm) CONFIG --once"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
   | [psql, _, nixStore, "visit-managed-warm", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
-    visitWarm config psql nixStore
+    runWarm config psql nixStore none
+    return 0
+  | [psql, _, nixStore, "schedule-managed-warm", file, "--once"] => do
+    let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    runWarm (← IO.ofExcept (fromJson? json)) psql nixStore (some (← IO.ofExcept (fromJson? json)))
     return 0
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
