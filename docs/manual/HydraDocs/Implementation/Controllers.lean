@@ -923,7 +923,9 @@ Given the original encoded bytes, a read for the winning dispatch recovers the s
 
 A different valid trace for the same dispatch and evidence can also pass the decoder. Recovery therefore relies on the original worker observation, immutable storage and a continuous grant history. The deployment must establish that the ledger returns the winning dispatch in that history. These checks give no current store or retention guarantee.
 
-:::theorem "scheduled-retained-observation" (parent := "jobset-web-implementation") (uses := "scheduled-worker-result, named-observation-replay") (lean := "Hydra.Web.Jobsets.NamedResult.recorded, Hydra.Web.Jobsets.NamedResult.recorded_display, Hydra.Web.Jobsets.NamedResult.recorded_output_iff")
+:::theorem "scheduled-retained-observation" (parent := "jobset-web-implementation") (uses := "scheduled-worker-result, named-observation-replay") (lean := "Hydra.Web.Jobsets.NamedResult.recorded, Hydra.Web.Jobsets.NamedResult.recorded_display, Hydra.Web.Jobsets.NamedResult.recorded_output_iff, Hydra.Web.Jobsets.NamedPublication.result_source_iff")
+With retained observations enabled, the reader returned by `NamedQueue.openResults` checks the successful dispatch and assignment. A positive answer requires a configured route for that claimant and both admission checks within the page budget. A retained observation supplies the answer without contacting the worker. Only a clean miss permits a live probe. A lookup error or a mismatched recorded result cannot trigger that fallback.
+
 A recorded result supplies its path exactly when the report and grant checks agree. The build displays the original claimant and disclosed activity trace. A later worker cannot fill an absent trace or replace an empty one. Two runs can produce the same output path but report different steps.
 :::
 

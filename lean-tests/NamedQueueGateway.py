@@ -1,6 +1,6 @@
 """Trigger a real gated Iets run and realize its early report through the named queue."""
 
-from contextlib import ExitStack, closing, suppress
+from contextlib import ExitStack, closing, contextmanager, suppress
 from http.client import HTTPConnection
 import json
 import os
@@ -680,10 +680,14 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
                                       "job": selection["name"], "output": "out", "path": str(ack)}],
             }
             enabled = start(gateway, config, web, "with-receiver")
-            del config["remote"]["namedPublication"]
+            receiver_config = config["remote"].pop("namedPublication")
 
-            def historical():
-                return exchange(web, f"runs/{epoch}/1", None, 200)["run"]["builds"]
+            def historical(address=web):
+                page = exchange(address, f"runs/{epoch}/1", None, 200)
+                assert (page["project"], page["name"], page["epoch"]) == ("demo", "native", epoch)
+                run = page["run"]
+                assert run["id"] == 1 and run["source"] == str(source), run
+                return run["builds"]
 
             worker_only = request(web)["jobset"]["latest"]
             check_result(worker_only, True)
@@ -716,8 +720,6 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             assert calls.read_text() == "call\n"
             sidecar.write_bytes(saved_event)
             assert historical() == [enriched] and calls.read_text() == "call\ncall\n"
-            stop(receiver)
-            assert historical() == [row]
             stop(enabled)
 
         # The same successful assignment is still in the live worker cache.
@@ -738,14 +740,22 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         def saved():
             return request(web)["jobset"]["latest"]
         check_result(saved(), True, trace=True)
+        @contextmanager
+        def missing_observation():
+            with closing(sqlite3.connect(ledger)) as db:
+                with db:
+                    db.execute("CREATE TEMP TABLE archive AS SELECT * FROM hydra_resource_worker_observations")
+                    deleted = db.execute("DELETE FROM hydra_resource_worker_observations").rowcount
+                    assert deleted == 1
+                try:
+                    yield
+                finally:
+                    with db:
+                        db.execute("INSERT INTO hydra_resource_worker_observations SELECT * FROM archive")
+
         # Removing the row alone permits the live probe.
-        with closing(sqlite3.connect(ledger)) as db:
-            with db:
-                db.execute("CREATE TEMP TABLE archive AS SELECT * FROM hydra_resource_worker_observations")
-                db.execute("DELETE FROM hydra_resource_worker_observations")
+        with missing_observation():
             check_result(saved(), True, trace=True)
-            with db:
-                db.execute("INSERT INTO hydra_resource_worker_observations SELECT * FROM archive")
         # A malformed observation must not be patched up from a different
         # source, even while the original live worker can still answer.
         [(reply,)] = rows(ledger, "SELECT reply FROM hydra_resource_worker_observations")
@@ -764,6 +774,44 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         stop(agent)
         check_result(latest(), False)
         assert saved()["builds"] == original
+        if publication:
+            # The worker process and output are both gone. The same receiver
+            # still answers only pinned Observe calls, with synthetic evidence.
+            assert not output.exists() and agent.poll() is not None
+            assert historical() == original  # No receiver hook on this gateway.
+            history_port = common["allocate_port"]()
+
+            def offline(label, queue_config):
+                remote = config["remote"] | {"namedPublication": receiver_config, "namedQueue": queue_config}
+                reader = start(gateway, config | {"remote": remote}, history_port, label)
+                try:
+                    return historical(history_port)
+                finally:
+                    stop(reader)
+
+            archived = scheduled | {"readActivities": False}
+            count = calls.read_text()
+            assert count == "call\n" * 2
+
+            def absent(label, settings):
+                assert offline(label, settings) == [row | {
+                    "worker": None, "outputPath": None, "message": None,
+                }]
+                assert calls.read_text() == count
+
+            for label, denied in (
+                ("no-retained", archived | {"readRetainedObservations": False}),
+                ("no-route", archived | {"resultWorkers": []}),
+                ("wrong-route", archived | {"resultWorkers": [routes[0] | {"claimant": "18"}]}),
+            ):
+                absent(label, denied)
+            with missing_observation():
+                absent("missing-observation", archived)
+            assert offline("offline-publication", archived) == [enriched]
+            assert calls.read_text() == count + "call\n"
+            stop(receiver)
+            assert offline("lost-receiver", archived) == [row]
+            assert not output.exists() and agent.poll() is not None
         start(worker, worker_settings, builder, "worker-restarted")
         assert trigger(replacement) == replay
         final = latest()

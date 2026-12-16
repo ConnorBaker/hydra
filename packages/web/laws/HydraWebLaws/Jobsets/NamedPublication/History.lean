@@ -22,6 +22,156 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 
 variable {s t : World} {index : Nat}
 
+open private openResults from HydraWeb.Jobsets.NamedQueue
+
+private theorem caught_some {α : Type} {action : EarlyReturnT (Option α) IO (Option α)} {x : α} :
+    ((tryCatchThe IO.Error action fun _ => EarlyReturnT.return none) >>= fun e =>
+      EarlyReturn.runK e pure pure : IO (Option α)) s = .ok (some x) t ↔
+    ∃ v, action s = .ok v t ∧ EarlyReturn.runK v id id = some x := by
+  constructor
+  · intro ok
+    obtain ⟨r, u, h, out⟩ := Hydra.EST.bind_ok.mp ok
+    change EST.tryCatch action (fun _ => pure (.error none)) s = _ at h
+    unfold EST.tryCatch at h
+    cases e : action s with
+    | error => rw [e] at h; cases h; cases out
+    | ok v =>
+      rw [e] at h
+      cases h
+      cases r <;> cases out <;> exact ⟨_, rfl, rfl⟩
+  · rintro ⟨v, ran, found⟩
+    refine Hydra.EST.bind_ok.mpr ⟨v, t, ?_, ?_⟩
+    · change EST.tryCatch action (fun _ => pure (.error none)) s = _
+      unfold EST.tryCatch
+      rw [ran]
+    · cases v <;> cases found <;> rfl
+
+private abbrev Routes := Std.HashMap UInt64 Transport.Grpc.Endpoint
+
+private def endpoint (worker : NamedRealizationConsumer.Route) : Transport.Grpc.Endpoint :=
+  ⟨worker.host, worker.port.toUInt16, worker.timeoutMs.getD 5000⟩
+
+private theorem configured {workers : List NamedRealizationConsumer.Route}
+    {step : NamedRealizationConsumer.Route → Routes → IO (ForInStep Routes)}
+    {initial routes : Routes} {claimant : UInt64} {route : Transport.Grpc.Endpoint}
+    (ran : forIn workers initial step s = .ok routes t)
+    (inserted : ∀ w m i y j, step w m i = .ok y j →
+      y = .yield (m.insert w.claimant (endpoint w)))
+    (found : routes[claimant]? = some route) :
+    initial[claimant]? = some route ∨
+      ∃ w ∈ workers, w.claimant = claimant ∧ endpoint w = route := by
+  induction workers generalizing initial s with
+  | nil => rw [List.forIn_nil] at ran; cases ran; exact .inl found
+  | cons w rest ih =>
+    rw [List.forIn_cons] at ran
+    obtain ⟨y, u, next, tail⟩ := Hydra.EST.bind_ok.mp ran
+    cases inserted _ _ _ _ _ next
+    rcases ih tail with first | ⟨x, mem, same⟩
+    · rw [Std.HashMap.getElem?_insert] at first
+      split at first
+      · rename_i same
+        exact .inr ⟨w, .head _, eq_of_beq same, Option.some.inj first⟩
+      · exact .inl first
+    · exact .inr ⟨x, .tail _ mem, same⟩
+
+set_option maxHeartbeats 700000 in
+/-- With retained observations enabled, a positive worker result came
+from the authorized winner. Only a clean absence permits a live probe.
+A stored answer ends the worker read in the lookup's final world. -/
+theorem result_source_iff {sqlite database : System.FilePath} {store : ReservedStore}
+    {scope : String} {workers : Array NamedRealizationConsumer.Route} {activities : Bool}
+    {reader : Nat → NamedResult.Reader} {activityRoute} {i j : World}
+    (opened : openResults sqlite database store scope workers activities true i =
+      .ok (reader, activityRoute) j) :
+    ∃ (lineage : LedgerLineage) (routes : Std.HashMap UInt64 Transport.Grpc.Endpoint),
+      store.lineage = some lineage ∧
+      (∀ claimant route, routes[claimant]? = some route →
+        ∃ w ∈ workers, w.claimant = claimant ∧
+          (⟨w.host, w.port.toUInt16, w.timeoutMs.getD 5000⟩ : Transport.Grpc.Endpoint) = route) ∧
+      ∀ (started : Nat) (q : NamedResult.Query) (r : NamedResult.Result q) (s t : World),
+      reader started q s = .ok (some r) t ↔
+        ∃ first a dispatch b route second c,
+          (liftM IO.monoMsNow : IO Nat) s = .ok first a ∧
+          routes.isEmpty = false ∧ first < started + 1000 ∧
+          ResourceReservedSQLite.successfulDispatch sqlite database lineage scope q.key a =
+            .ok (some dispatch) b ∧
+          routes[dispatch.claimant]? = some route ∧ dispatch.assignment = q.assignment ∧
+          (liftM IO.monoMsNow : IO Nat) b = .ok second c ∧ second < started + 1000 ∧
+          let h : Agent.Control.DispatchHandle := ⟨q.key, dispatch⟩
+          let read := Agent.NamedObservation.readUsing
+            (Agent.Recovery.DirectObservation.read sqlite database lineage) scope h
+          (∃ ev rows, read c = .ok (some (ev, rows)) t ∧
+            NamedResult.recorded q h ev (if activities then rows else none) = some r) ∨
+          (∃ u deadline v, read c = .ok none u ∧
+            (liftM route.deadline : IO Nat) u = .ok deadline v ∧
+            NamedResult.probe q scope h (WorkerDispatch.ScopedTransport.viaGrpc
+              (fun service method body => route.callBefore (min (started + 1000) deadline)
+                service method body)) v = .ok (some r) t) := by
+  unfold openResults at opened
+  rcases found : store.lineage with _ | lineage
+  · simp only [found] at opened; cases opened
+  simp only [found] at opened
+  obtain ⟨routes, _, built, done⟩ := Hydra.EST.bind_ok.mp opened
+  cases done
+  refine ⟨lineage, routes, rfl, ?_, ?_⟩
+  · intro claimant route found
+    rw [← Array.forIn_toList] at built
+    have origin := configured built (by
+      intro w m i y j step
+      split at step <;> cases step
+      rfl) found
+    simpa [endpoint] using origin
+  intro started q r s t
+  dsimp only
+  refine caught_some.trans ?_
+  constructor
+  · rintro ⟨v, ok, result⟩
+    obtain ⟨first, a, time, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    · cases ok; cases result
+    rename_i early
+    simp only [Bool.or_eq_true, decide_eq_true_eq, not_or, Bool.not_eq_true, Nat.not_le] at early
+    obtain ⟨_ | dispatch, b, won, ok⟩ := Hydra.EST.bind_ok.mp ok
+    · cases ok; cases result
+    dsimp only at ok
+    rcases routed : routes[dispatch.claimant]? with _ | route
+    · simp only [routed] at ok; cases ok; cases result
+    simp only [routed] at ok
+    split at ok
+    case isFalse => cases ok; cases result
+    rename_i same
+    simp only [↓reduceIte] at ok
+    obtain ⟨second, c, tick, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    · cases ok; cases result
+    rename_i left
+    refine ⟨first, a, dispatch, b, route, second, c, time, early.1, early.2, won, routed,
+      eq_of_beq same, tick, Nat.lt_of_not_ge left, ?_⟩
+    obtain ⟨value, d, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    rcases value with _ | ⟨ev, rows⟩
+    · obtain ⟨deadline, v, atRoute, probed⟩ := Hydra.EST.bind_ok.mp ok
+      obtain ⟨output, _, live, done⟩ := Hydra.EST.bind_ok.mp probed
+      cases done
+      cases result
+      exact .inr ⟨d, deadline, v, read, atRoute, live⟩
+    · cases ok
+      exact .inl ⟨ev, rows, read, result⟩
+  · rintro ⟨first, a, dispatch, b, route, second, c, time, enabled, early, won, routed, same,
+      tick, left, source⟩
+    erw [Hydra.EST.bind_of_ok _ time]
+    simp only [enabled, Nat.not_le.mpr early, decide_false, Bool.or_false, Bool.false_eq_true, ↓reduceIte]
+    erw [Hydra.EST.bind_of_ok _ won]
+    simp only [routed, same, beq_self_eq_true, ↓reduceIte]
+    erw [Hydra.EST.bind_of_ok _ tick]
+    simp only [Nat.not_le.mpr left, ↓reduceIte]
+    rcases source with ⟨ev, rows, recorded, returned⟩ | ⟨u, deadline, v, miss, atRoute, live⟩
+    · erw [Hydra.EST.bind_of_ok _ recorded]
+      exact ⟨_, rfl, returned⟩
+    · erw [Hydra.EST.bind_of_ok _ miss]
+      dsimp only
+      erw [Hydra.EST.bind_of_ok _ atRoute, Hydra.EST.bind_of_ok _ live]
+      exact ⟨_, rfl, rfl⟩
+
 private theorem mappedAt {α β : Type} {xs : Array α} {ys : Array β} {f : Nat → α → BaseIO β}
     (done : xs.mapIdxM f s = ⟨ys, t⟩) :
     ys.size = xs.size ∧ ∀ (index : Nat) y, ys[index]? = some y →
