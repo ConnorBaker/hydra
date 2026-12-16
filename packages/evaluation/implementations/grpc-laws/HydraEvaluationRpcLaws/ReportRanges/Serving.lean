@@ -1070,11 +1070,17 @@ open private readRecord readComponent from HydraEvaluationRpc.Grpc.Client
 
 /-- All ranges of a record share these parameters, including the absolute deadline. -/
 structure Route where
+  /-- Evaluator serving this record. -/
   endpoint : Endpoint
+  /-- Absolute deadline shared across all ranges. -/
   deadline : Nat
+  /-- Requested authority, absent on the legacy route. -/
   authority : Option JournalAuthority.Id
+  /-- Invocation and attempt number of the retained journal. -/
   attempt : Journal.Attempt
+  /-- Report position shared by all components. -/
   ordinal : Nat
+  /-- Reader reconstruction allowance in bytes. -/
   budget : Nat
 
 def Route.position (r : Route) : ReportRanges.Request :=
@@ -1097,10 +1103,12 @@ def Step (r : Route) (field : Journal.RecordField) (prior next : Session r.posit
 inductive Component (r : Route) (field : Journal.RecordField) :
     Session r.position → RecordHeader → World → List Journal.RecordChunk →
     RecordHeader → ByteArray → World → Prop where
+  /-- Stop on the first complete prefix. -/
   | done {prior next h k a b c size}
       (read : Step r field prior next h k a b c size)
       (full : next.bytes.size = size) :
       Component r field prior h a [c] k next.bytes b
+  /-- Continue at the next byte using the updated header. -/
   | more {prior next h k a b c size cs final result t}
       (read : Step r field prior next h k a b c size)
       (incomplete : next.bytes.size ≠ size)
