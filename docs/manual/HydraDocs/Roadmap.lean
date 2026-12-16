@@ -339,6 +339,7 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
   * {bpref "resumed-cpu-endpoints"}[Proved collector handoff accounting] for a continuous meter history. Production recovery still needs continuity evidence and a durable cursor.
 * ☐ Validate Linux freeze and thaw with real workload and telemetry, holding capacity until the whole attempt is quiescent. Validate comparable scheduler inputs and missing-data behavior on real Darwin hardware, including delegated work and departed processes where the adapter claims coverage.
 * ☐ Verify the local launcher with separately built services on the supported platform profiles. Publish a reproducible Darwin result or state exactly which capabilities need a remote provider.
+  * The {ref "check-launcher-profiles"}[three launcher profiles] evaluated for both Linux targets and Apple Silicon Darwin using the packages at `1e930500`. The x86-64 Linux VM passed at `010b5278`. Current Linux runtime checks remain open. Darwin needs a Linux provider for managed supervision, cgroup measurements and freezer control.
 * ☐ Keep reusable mechanisms from Tribuchet independently buildable and replaceable. Compare transfer, execution, and reporting components through their interfaces, including acceptance and replay after interruption.
 
 ## Failure domains and deployment profiles

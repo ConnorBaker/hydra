@@ -1,4 +1,4 @@
-# Evaluate the checked-out flake on both ARM hosts without building either.
+# Evaluate all three launcher profiles on every supported host without building.
 let
   flake = builtins.getFlake ("git+file://" + toString ../.);
   inherit (flake.inputs.nixpkgs) lib;
@@ -6,7 +6,7 @@ let
     system:
     let
       pkgs = flake.inputs.nixpkgs.legacyPackages.${system};
-      linux = system == "aarch64-linux";
+      linux = pkgs.stdenv.hostPlatform.isLinux;
       p = flake.packages.${system};
       apps = flake.apps.${system};
       runtime = p.hydra-lean-runtime;
@@ -51,6 +51,31 @@ let
             "hydra-lib-managed-build"
           ] deps == [ ]
         );
+      # Unlike the general gateway, the direct wrapper has no app of its own.
+      directWeb = import ../subprojects/hydra/gateway.nix {
+        inherit pkgs;
+        hydra = p.hydra-gateway-server;
+        leanRuntime = runtime;
+        iets = flake.inputs.iets.packages.${system}.default;
+        direct = true;
+      };
+      webOnly =
+        name: web: gateway:
+        require name (
+          apps.${name}.program == lib.getExe p.${name}
+          && p.${name}.system == system
+          && contains "${lib.getExe gateway} \"$config\" \"$gateway_port\" &" web.text
+          && contains "${p.hydra-gateway-server}/bin/hydra-server " web.text
+          && contains (lib.escapeShellArgs [
+            (lib.getExe web)
+            ""
+            ""
+            ""
+            ""
+            ""
+          ]) p.${name}.text
+          && !(contains "HYDRA_SCHEDULER_SQLITE=" p.${name}.text)
+        );
       helper = programs.hydra-worker.libraries.hydra-lib-nix-execution.postPatch;
     in
     assert require "target system" (
@@ -61,6 +86,10 @@ let
     assert wrapper "EVALUATOR" "hydra-evaluator-worker" "hydra-lean-evaluator";
     assert wrapper "WORKER" "hydra-realization-worker" "hydra-worker";
     assert exposure "hydra-managed-build" && exposure "hydra-phase-collect";
+    assert require "host telemetry" (
+      (p ? hydra-cpu-arbitration) == linux
+      && (flake.checks.${system} ? hydra-darwin-process-telemetry) == pkgs.stdenv.hostPlatform.isDarwin
+    );
     assert require "collector" (
       (apps ? hydra-phase-collect) == linux && (p ? hydra-phase-collect) == linux
     );
@@ -70,8 +99,13 @@ let
       else
         !(contains "packagedBuildHelper" helper)
     );
+    assert webOnly "hydra-local-direct" directWeb programs.hydra-direct-gateway;
+    assert webOnly "hydra-local-web" p.hydra-web programs.hydra-web-gateway;
     assert require "local launcher" (
       apps.hydra.program == "${p.hydra-local}/bin/hydra"
+      && apps.default.program == apps.hydra.program
+      && contains "HYDRA_SCHEDULER_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3" p.hydra-local.text
+      && contains "exec ${lib.getExe programs.hydra-scheduler-highs} " p.hydra-scheduler-highs.text
       && apps.hydra-web.program == lib.getExe p.hydra-web
       && apps.hydra-scheduler-highs.program == lib.getExe p.hydra-scheduler-highs
       && contains (lib.escapeShellArgs [
@@ -94,6 +128,8 @@ let
     {
       production = runtime.production.drvPath;
       launcher = p.hydra-local.drvPath;
+      web = p.hydra-local-web.drvPath;
+      direct = p.hydra-local-direct.drvPath;
     };
 in
-lib.genAttrs [ "aarch64-darwin" "aarch64-linux" ] check
+lib.genAttrs [ "aarch64-darwin" "aarch64-linux" "x86_64-linux" ] check

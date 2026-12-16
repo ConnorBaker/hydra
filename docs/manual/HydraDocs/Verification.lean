@@ -397,6 +397,24 @@ At `d15ac28d`, `lean-laws`, `build-ingress`, `delivery-routes` and `lean-imports
 
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
+## Check local launcher profiles
+%%%
+tag := "check-launcher-profiles"
+%%%
+
+From a checkout with cached inputs, compare the launcher derivations without building them. Run the second command on each host to build its three profiles.
+
+```
+nix eval --offline --impure --json --file scripts/check-platforms.nix
+nix build --no-link .#hydra-local-direct .#hydra-local-web .#hydra-local
+```
+
+For the package definitions at `1e930500`, all three profiles evaluated on `x86_64-linux`, `aarch64-linux` and `aarch64-darwin`. The check compares expected executable paths in the wrappers and the supervisor’s positional arguments. Both small launchers package the Perl UI. `hydra-local-direct` selects the direct gateway. `hydra-local-web` selects the general gateway and can use separately deployed services. The full launcher adds the evaluator, worker, health probe, scheduler with reference planner and HiGHS planner. The deployment file selects which roles start. On x86-64 Linux, `lean-local-test.py` passed with the launcher’s pinned Python interpreter.
+
+At `010b5278`, `nix build --no-link .#checks.x86_64-linux.local-hydra` passed all seven {ref "check-browser-replay"}[launcher VM checks]. These included the direct greeting, standalone role commands, a managed build, replay after restart, an ordinary worker that retained its charge and process group cleanup. The service packages have since changed. Current package evaluation does not reproduce that runtime result. For Arm Linux and Apple Silicon Darwin only the package evaluation was checked.
+
+On Darwin, direct Iets and Nix, the UI, the scheduler and both planners are local package candidates. Bundling an ordinary worker without `managedNix` requires `allowUnsettledWorker`. A returned result alone leaves its hold charged. For managed evaluation or realization, use a remote Linux provider with systemd and the required execution authority. Linux cgroup accounting, freeze and thaw and the phase collector also require Linux. The separate `checks.aarch64-darwin.hydra-darwin-process-telemetry` check samples processes with libproc. It supplies no whole-attempt settlement evidence. See {ref "host-capability-deployment"}[host capabilities] before assigning reusable capacity.
+
 ## Choose an opt-in run
 
 The grouped Linux suite runs the HiGHS and producer-recovery comparisons and the external PostgreSQL route quota check. Use the commands below to rerun those checks or select additional ones. Budget for the host and image layers in addition to guest memory. A Nix cache hit reuses earlier observations.
