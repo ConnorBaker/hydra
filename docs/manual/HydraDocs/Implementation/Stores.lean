@@ -681,9 +681,29 @@ If a dependency row in the first recursive query adds or omits a direct referenc
 The private store fixture gives `dev` a dependency with two direct references. Dropping one edge from the expected dependency row leaves an internally closed table. The first live comparison rejects it. A joint read of the unmodified bindings accepts a different reference order and returns the requested attachments. Releasing the second binding prevents another successful joint read even while the first remains active.
 :::
 
+## What the Nix queries establish
+
+:::theorem "nix-store-query-closure" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure") (lean := "Hydra.Store.Nix.Query, Hydra.Store.Nix.references_iff, Hydra.Store.Nix.requisites_iff, Hydra.Store.Nix.Observation, Hydra.Store.Nix.Observation.references, Hydra.Store.Nix.Observation.requisites, Hydra.Store.Nix.Observation.no_omission, Hydra.Store.Nix.Observation.compare, Hydra.Store.Nix.disconnected_requisites")
+The adapter returns an array exactly when the chosen `nix-store` query succeeds with those nonempty output lines. The command uses the configured executable and selector and the requested path. A nonzero exit cannot certify an empty set.
+
+Fix one store view for the calls being compared. Assume that the lines from `--references` give all and only the direct references. For `--requisites`, assume that discovery starts at the root, expands every reported path and assigns each other path a predecessor discovered earlier. A natural number records the discovery rank. Cycles are allowed.
+
+Then the requisites are exactly the {bpref "reference-closure"}[reflexive transitive closure]. To reconstruct that set from direct queries it suffices to query each reported path in the same view. Answers elsewhere do not matter. Without the decreasing rank, an extra self-referencing path can satisfy both expansion and predecessor checks while remaining unreachable.
+:::
+
+:::theorem "nix-store-replay" (parent := "nix-store-backend") (uses := "managed-retained-read, named-receipt-active-retry, retained-selection-transfer, retained-closure-loss") (lean := "Hydra.Store.PublicationRefinement.Joint.Interprets, Hydra.Store.PublicationRefinement.Joint.VerifiedRead.closure, Hydra.Store.PublicationRefinement.Joint.VerifiedRead.replay, Hydra.Store.PublicationRefinement.Joint.named_replay, Hydra.Store.PublicationRefinement.Joint.wrong_store")
+A joint registry read cannot answer a request with a different destination, store directory or selector, even for identical metadata. Two successful named observations of one claim with the same reference at one registry decode the same handle and capture with that registry’s selector. Each supplies a verification trace. Neither needs a live worker.
+
+At each read, interpret the final recursive query’s registrations and direct references faithfully. Require the verified paths to remain acceptable in that same view. The two observations then reach identical artifacts. Equal roots and saved metadata already suffice for equality of the reachable sets across different handles. Keeping the second graph fixed, removing accepted objects preserves usability exactly when the loss misses the first reachable set. This models a loss of availability at the second view. It gives no protection between reads.
+:::
+
+The `delivery-routes` check compares direct and recursive queries for an unselected ancestor, the selected output and its dependency. The leaf has no references and one requisite. After transfer, the worker and receiver agree on the selected closure, but the worker selector fails a check of the receiving binding. The receiver reports the ancestor absent. Direct and file cache trials recheck the receiving closure after source collection and with the source offline. After receiving release and collection, both query forms fail for each collected path.
+
 ## Store assumptions still to establish
 
 :::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
+Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
+
 Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
 :::

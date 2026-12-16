@@ -42,6 +42,32 @@ claim = json.loads(run(lean, "-DwarningAsError=true", "--run", worker, nix, stor
 closure = claim["closure"]
 dep, = closure.keys() - {path}
 assert closure[path]["references"] == [dep]
+
+
+def query(selector, operation, address, **kwargs):
+    return run(store, "--store", selector, "--query", operation, "--", address, **kwargs)
+
+
+def check_queries(selector):
+    # A valid leaf with no references must still occur in its own requisites.
+    for address, row in closure.items():
+        assert set(query(selector, "--references", address).splitlines()) == set(row["references"])
+        expected = {dep} if address == dep else set(closure)
+        assert set(query(selector, "--requisites", address).splitlines()) == expected
+
+
+def check_missing(selector, address):
+    for operation in ("--references", "--requisites"):
+        query(selector, operation, address, failure=f"path '{address}' is not valid")
+
+
+check_queries(source)
+# An unselected ancestor distinguishes transitive discovery from adding
+# the root to just the first set of outgoing edges.
+outer = run(nix, "--store", source, "eval", "--eval-store", source, "--raw", "--expr",
+            f'let selected = ({expr}); in builtins.toFile "outer" "uses ${{selected}}"')
+assert query(source, "--references", outer) == path
+assert set(query(source, "--requisites", outer).splitlines()) == set(closure) | {outer}
 key = root / "test-key"
 key.write_text(run(nix, "key", "generate-secret", "--key-name", "routes-1"))
 public = run(nix, "key", "convert-secret-to-public", data=key.read_text())
@@ -103,8 +129,8 @@ def trial(label, directory, route, previous=None):
         return run(lean, "-DwarningAsError=true", "--run", receiver, nix, store, target,
                    pins, route, worker_store, mode, *args, data=json.dumps(evidence), **kwargs)
 
-    def check(action, **kwargs):
-        return run(lean, "-DwarningAsError=true", "--run", worker, nix, store, target,
+    def check(action, location=target, **kwargs):
+        return run(lean, "-DwarningAsError=true", "--run", worker, nix, store, location,
                    pins, action, reply["reference"], claim["reference"], data=json.dumps(claim), **kwargs)
 
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
@@ -268,6 +294,12 @@ def trial(label, directory, route, previous=None):
     assert issued["order"] == order and order["assignment"] == "2" and order["receipt"] == claim
     assert order == json.loads(next(pins.glob("*.delivery.json")).read_text())["order"]
     run(store, "--store", target, "--gc")
+    check_queries(target)
+    check_missing(target, outer)
+    # Same paths and NARs, different store. The receiving reference still
+    # names the original binding and cannot certify the worker store.
+    check_queries(source)
+    check("observe", location=source, failure="retention binding conflicts with the configured registry")
     fresh = json.loads(check("observe"))
     for observed in (reply, fresh):
         assert observed["roots"] == claim["roots"] and observed["closure"] == closure
@@ -359,6 +391,9 @@ def trial(label, directory, route, previous=None):
         run(store, "--store", source, "--gc")
         assert run(store, "--store", source, "--check-validity", "--print-invalid", path, dep) == path
         assert not (root / "worker" / path[1:]).exists()
+        check_missing(source, path)
+        assert query(source, "--references", dep) == ""
+        check_queries(target)
         other.rename(root / "detached-sibling")
         try:
             deliver("sibling", evidence=sibling, failure="uncaught exception: inactive sibling")
@@ -372,6 +407,7 @@ def trial(label, directory, route, previous=None):
         run(store, "--store", target, "--gc")
         deliver("current")
         resumed = json.loads(deliver("restart"))
+        check_queries(target)
         assert resumed["reference"] == fresh["reference"] and resumed["closure"] == closure
         assert resumed["roots"] == claim["roots"] and state.read_bytes() == saved
     check("release")
@@ -380,6 +416,8 @@ def trial(label, directory, route, previous=None):
     check("observe", failure="uncaught exception: destination retention is not active")
     run(store, "--store", target, "--gc")
     assert set(run(store, "--store", target, "--check-validity", "--print-invalid", path, dep).split()) == set(closure)
+    for address in closure:
+        check_missing(target, address)
     # Save the entire retired trial and recreate a cold store at the same configured paths.
     event.rename(root / (label + "-sender.publication"))
     (root / "pins.sender.lock").rename(root / (label + "-sender.lock"))

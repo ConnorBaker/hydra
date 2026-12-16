@@ -208,4 +208,120 @@ public theorem retained_read {pin : Retention.Retained}
   rw [← views]
   exact retained_closure pin (verified_rows same registered trusted)
 
+
+/-- The two external promises about one particular verification and final
+recursive read. The daemon reports each row's complete reference set and
+the verified paths remain acceptable at that final observation. -/
+public def Interprets (registry : Retention.Registry) (tag : String)
+    (pin : Retention.Retained) (t : World)
+    (view : DestinationObservation Artifact String) : Prop :=
+  ∀ u v stdout live,
+    Command registry.nix registry.client #["store", "verify", "--stdin"]
+      (some (String.intercalate "\n" (pin.observation.table.toList.map Prod.fst) ++ "\n")) stdout u v →
+    PublicationEvidence.Query registry.nix registry.client
+      ⟨registry.destination, tag, registry.storeDir⟩ pin.observation.roots live v t →
+    (∀ path row, live[path]? = some row →
+      view.resolve path = some (row.artifact path) ∧
+        view.references (row.artifact path) = {a | a ∈ row.references}) ∧
+    (∀ path ∈ pin.observation.table.toList.map Prod.fst, ∀ artifact,
+      view.resolve path = some artifact → artifact ∈ view.accepted)
+
+variable {pin : Retention.Retained} {view : DestinationObservation Artifact String}
+
+/-- Either a first read or a replay, including a replay after the worker
+disappeared, certifies the exact saved reachable set in the receiving view.
+The statement applies to a verification trace from any transfer provider. -/
+public theorem VerifiedRead.closure (read : VerifiedRead registry tag pin t)
+    (meaning : Interprets registry tag pin t view) :
+    let roots := {a | a ∈ pin.observation.roots}
+    referenceClosure view.resolved.refersTo roots =
+      referenceClosure (recordedView pin.original).resolved.refersTo roots ∧
+    referenceClosure (recordedView pin.original).resolved.refersTo roots ⊆ view.accepted := by
+  obtain ⟨u, v, stdout, live, verified, last, same, result⟩ := read
+  obtain ⟨rows, trusted⟩ := meaning u v stdout live verified last
+  rw [same]
+  exact result view rows trusted
+
+/-- The two reads need not coincide. Equal roots and metadata
+fix the reachable set even across different handles. Model loss by
+removing accepted objects at the later view with fixed references. -/
+public theorem VerifiedRead.replay {old : Retention.Retained}
+    {previous : DestinationObservation Artifact String} {earlier : String} {a : World}
+    (first : VerifiedRead registry earlier old a)
+    (history : Interprets registry earlier old a previous)
+    (again : VerifiedRead registry tag pin t)
+    (fresh : Interprets registry tag pin t view)
+    (roots : pin.observation.roots = old.observation.roots)
+    (binding : sameMetadata pin.original old.original = true)
+    (lost : Set Artifact) :
+    let selected := {x | x ∈ old.observation.roots}
+    referenceClosure view.resolved.refersTo selected =
+      referenceClosure previous.resolved.refersTo selected ∧
+    (usable view.resolved.refersTo (view.accepted \ lost) selected ↔
+      Disjoint (referenceClosure previous.resolved.refersTo selected) lost) := by
+  intro selected
+  obtain ⟨before, _⟩ := first.closure history
+  obtain ⟨after, accepted⟩ := again.closure fresh
+  have same : recordedView pin.original = recordedView old.original :=
+    recordedView_eq ((sameObservation_iff ..).mpr fun p => by rw [sameMetadata_lookup binding])
+  rw [roots, same] at after accepted
+  have equal := after.trans before.symm
+  refine ⟨equal, ?_⟩
+  rw [usable_iff, equal, Set.subset_sdiff, and_iff_right]
+  exact before.symm ▸ accepted
+
+
+/-- Recover the same decoded handle, the actual receiving selector and two
+verification traces from rechecking the same named claim. No assumption of
+equal bytes between arbitrary stores can produce these observations. -/
+public theorem named_replay {claim : NamedReceipt.Claim}
+    {old current : NamedReceipt.Confirmed claim} {reference : String} {a b : World}
+    (first : NamedReceipt.observe claim registry reference a = .ok old b)
+    (again : NamedReceipt.observe claim registry reference s = .ok current t) :
+    old.retained.handle = current.retained.handle ∧
+    old.retained.observation.selector = registry.client.store ∧
+    current.retained.observation.selector = registry.client.store ∧
+    ∃ earlier later u v,
+      VerifiedRead registry earlier old.retained u ∧
+      VerifiedRead registry later current.retained v ∧
+      ∀ (previous view : DestinationObservation Artifact String),
+        Interprets registry earlier old.retained u previous →
+        Interprets registry later current.retained v view →
+        referenceClosure view.resolved.refersTo {claim.root} =
+          referenceClosure previous.resolved.refersTo {claim.root} ∧
+        ∀ lost, usable view.resolved.refersTo (view.accepted \ lost) {claim.root} ↔
+          Disjoint (referenceClosure previous.resolved.refersTo {claim.root}) lost := by
+  obtain ⟨_, _, earlier, _, _, before, _⟩ := NamedReceipt.Handoff.observe_active first
+  obtain ⟨_, _, later, _, _, after, _⟩ := NamedReceipt.Handoff.observe_active again
+  obtain ⟨left, _, u, original⟩ := NamedReceipt.Handoff.active_capture before
+  obtain ⟨right, _, v, live⟩ := NamedReceipt.Handoff.active_capture after
+  have start := retained_read (pin := old.retained) original
+  have finish := retained_read (pin := current.retained) live
+  refine ⟨Except.ok.inj (left.symm.trans right), (capture_result original).2.1,
+    (capture_result live).2.1, earlier, later, u, v, start, finish, ?_⟩
+  intro previous view history fresh
+  have binding : sameMetadata current.retained.original old.retained.original = true := by
+    apply decide_eq_true
+    exact (of_decide_eq_true current.retained.exactMetadata).trans
+      ((of_decide_eq_true current.exactMetadata).symm.trans
+        ((of_decide_eq_true old.exactMetadata).trans (of_decide_eq_true old.retained.exactMetadata).symm))
+  have result := fun lost => start.replay history finish fresh
+    (current.roots.trans old.roots.symm) binding lost
+  simp only [old.roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] at result
+  exact ⟨(result ∅).1, fun lost => (result lost).2⟩
+
+/-- A joint read for a different configured store cannot answer this
+request, even if the entire table and every selected artifact match. -/
+public theorem wrong_store
+    {request : Capabilities.Request String String} {transcript : Realization.ChainObservation}
+    {origin : Receipt} {q : Query request transcript origin}
+    (observed : registry.observeSelectedWithAttachments handles tag s =
+      .ok (some (receiving, attachments)) t)
+    (different : registry.destination ≠ q.scope.destination ∨
+      registry.storeDir ≠ q.scope.storeDir ∨ registry.client.store ≠ q.selector) :
+    ¬ Delivered check q receiving := by
+  intro answered
+  obtain ⟨owner, _, dir, selector, _⟩ := selected_transfer observed answered
+  exact different.elim (· owner) fun mismatch => mismatch.elim (· dir) (· selector)
+
 end Hydra.Store.PublicationRefinement.Joint
