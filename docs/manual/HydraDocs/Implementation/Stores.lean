@@ -47,6 +47,7 @@ import HydraStoreLaws.PublicationRefinement
 import HydraStoreLaws.PublicationRefinement.Joint
 import HydraStoreLaws.PublicationRefinement.Joint.Projection
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
+import HydraStoreLaws.PublicationRefinement.Joint.Interval
 import HydraStoreLaws.PublicationTransfer
 import HydraNix.Realization
 import HydraStoreLaws.RealizationRefinement
@@ -723,11 +724,29 @@ At each read, interpret the final recursive query’s registrations and direct r
 
 The `delivery-routes` check compares direct and recursive queries for an unselected ancestor, the selected output and its dependency. The leaf has no references and one requisite. After transfer, the worker and receiver agree on the selected closure, but the worker selector fails a check of the receiving binding. The receiver reports the ancestor absent. Direct and file cache trials recheck the receiving closure after source collection and with the source offline. After receiving release and collection, both query forms fail for each collected path.
 
+:::definition "nix-store-protection" (parent := "nix-store-backend") (uses := "retained-selection-transfer, retained-routes") (lean := "Hydra.Store.PublicationRefinement.Joint.required, Hydra.Store.PublicationRefinement.Joint.Present, Hydra.Store.PublicationRefinement.Joint.Protected, Hydra.Store.PublicationRefinement.Joint.promise")
+Start at the final receiving observation of one joint registry capture. Promise its destination the exact selected closure through an inclusive last cut. Include every cut owed to the caller. Ignore unrelated rows of a closed metadata table.
+
+Before each transition require every selected root to be reachable from a currently protected root. An ancestor can cover several selected outputs. Allow protection to change hands. Require the store to preserve exact registrations and complete outgoing addresses for registered objects reachable from those active roots through that transition. This condition leaves acceptance under the caller’s policy separate.
+:::
+
+:::theorem "nix-store-interval" (parent := "nix-store-backend") (uses := "nix-store-protection, nix-store-replay, joint-capture-transfer") (lean := "Hydra.Store.PublicationRefinement.Joint.present_of_coherent, Hydra.Store.PublicationRefinement.Joint.Present.transfer, Hydra.Store.PublicationRefinement.Joint.Present.transfer_iff, Hydra.Store.PublicationRefinement.Joint.Present.next, Hydra.Store.PublicationRefinement.Joint.kept_iff, Hydra.Store.PublicationRefinement.Joint.selected_interval, Hydra.Store.PublicationRefinement.Joint.temporary_loss")
+A successful joint registry read identifies its destination, selector, verification input and final recursive query. Interpret all registrations, direct references and verification in one initial view. With {bpref "nix-store-protection"}[continuous protection], the selected graph remains registered at every cut. The exact promise holds iff no reachable artifact loses acceptance at any step. At each cut, acceptance of the entire reachable set is equivalent to transfer from the recorded graph, with every declared address resolved.
+
+The {bpref "joint-capture-transfer"}[selection check] still has to match this receipt to the intended output names. The registry lock does not cover later cuts.
+:::
+
+:::proof "nix-store-interval"
+Restrict the recorded certificate to reachable objects. Follow each declared address to its registered artifact. Coverage of a selected root extends along every such path, so the next view retains the registration and outgoing addresses of every required object. Induct over cuts and use initial acceptance. With identical endpoint views and all roots protected, withdrawing acceptance for one reachable object only at cut one defeats the promise through cut two.
+
+In `ManagedNixHandover.lean`, give a selected output and its input separate bindings. Observe both together, then temporarily substitute an empty registration database at the same selector in the private store. The paths and historical reference remain. The joint read cannot certify them. Restoring the database restores the same observation. Releasing only the input binding then prevents another joint read even though the output’s root keeps the input registered through collection. Releasing the final root permits collection of both.
+:::
+
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 
-Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout.
+Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.
 :::

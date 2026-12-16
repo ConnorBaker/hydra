@@ -238,6 +238,50 @@ def main (args : List String) : IO Unit := do
   let .retained live ← registry.observe pin.handle "after"
     | throw (IO.userError "the permanent root did not protect the handover")
   require (sameMetadata table live.observation.table) "the closure changed during handover"
+  -- Give the dependency its own single-root binding. Exercise one joint
+  -- capture with two roots whose closures overlap at that dependency.
+  let some dependency := resolve table child | throw (IO.userError "unregistered input")
+  let input ← capture nix client ⟨"local-fixture", "input", storeDir⟩ #[dependency]
+  let inputPin ← registry.ensure "input" input
+  let handles := #[pin.handle, inputPin.handle]
+  let joint := registry.observeSelectedWithAttachments handles "both"
+  let some (before, _) ← joint | throw (IO.userError "missing joint capture")
+  require (before.roots == #[artifact, dependency] && sameMetadata before.table table)
+    "joint read did not cover both roots and their shared input"
+
+  -- Only this fixture owns the private store. With all commands stopped,
+  -- substitute a fresh registration database at the same selector, leaving
+  -- paths, indirect links and Hydra bindings in place. Never collect here.
+  let state := root / "state"
+  let saved := root / "registered"
+  IO.FS.rename state saved
+  try
+    let absent ← IO.Process.output {
+      cmd := nix.toString, args := #["--store", store, "path-info", "--", child] }
+    require (absent.exitCode != 0 && absent.stderr.contains "not valid" && absent.stderr.contains child)
+      "the replacement registry unexpectedly recognized the dependency"
+    require (← System.FilePath.pathExists output) "the registered file itself disappeared"
+    require (← System.FilePath.pathExists child) "the input file itself disappeared"
+    require ((← registry.lookupReference pin.handle.key) == some pin.handle.reference)
+      "registration replacement affected the historical reference"
+    if let .ok (some _) ← joint.toBaseIO then
+      throw (IO.userError "joint capture certified the replacement registry")
+  finally
+    if ← state.pathExists then IO.FS.rename state (root / "unregistered")
+    IO.FS.rename saved state
+  let some (restored, _) ← joint | throw (IO.userError "joint capture failed after restoration")
+  require (before.selector == restored.selector && before.roots == restored.roots &&
+    sameMetadata before.table restored.table) "different observations after restoration"
+
+  -- Ending a claim invalidates its joint read even if an ancestor still
+  -- protects the same physical input through the next collection.
+  require (← authority.release inputPin.handle) "failed to retire input binding"
+  collect client
+  require (← System.FilePath.pathExists child) "ancestor did not retain its input"
+  require (← joint).isNone "released binding still served the joint selection"
+  let .retained parent ← registry.observe pin.handle "ancestor"
+    | throw (IO.userError "ancestor root lost its closure")
+  require (sameMetadata parent.observation.table table) "ancestor input changed"
   require (← authority.release pin.handle) "could not release the permanent root"
   collect client
   require (!(← System.FilePath.pathExists output) && !(← System.FilePath.pathExists child))
