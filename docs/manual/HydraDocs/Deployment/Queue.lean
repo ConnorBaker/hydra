@@ -111,6 +111,33 @@ Scheduled web evaluation requires positive demand. A realization can hold a gran
 * *Round.* With paging, the ledger retains the turn and per-source cursor. An indexed final key per source defers new appends to the next round. Wire truncation preserves the unsent tail for requests that fit individually. Older rows get another turn under advancing scans, append-only enrollment and a common writer protocol. Grants still require eligibility, capacity and authority progress.
 * *Restart.* Preserve scopes, ledger and one writable registration history. First use pins both registration role identities. Move them with the history. Use a fresh ledger for independent histories. Migrate requests and preparations predating the binding explicitly.
 
+# Admitting retained PostgreSQL work
+%%%
+tag := "postgres-ordinary-admission-deployment"
+%%%
+
+Run one local planning pass with `nix run .#hydra-scheduler-postgres -- reconcile ./issuer.json --once`. This command admits work on a provisioned ordinary named pool. It neither registers new work nor contacts a worker. Run `execute-realizations` separately with its own worker configuration for compatible held grants.
+
+Use two protected libpq services on fixed writable primaries. Supply absolute service file paths and set `target_session_attrs=read-write` in each service. Replace the three placeholders with the independently saved hexadecimal identifiers. The two distinct registration origins each encode 32 bytes. The ledger history encodes 16 bytes.
+
+```
+{
+  "registry": {"service":"registrations","serviceFile":"/etc/hydra/issuer.conf"},
+  "evaluationOrigin": "<evaluation-origin>",
+  "realizationOrigin": "<realization-origin>",
+  "evaluationScopes": [],
+  "ledger": {"service":"reservations","serviceFile":"/etc/hydra/issuer.conf"},
+  "ledgerHistory": "<ledger-history>",
+  "pool": "ordinary",
+  "resourceLimits": [{"name":"cpu","maximum":3}],
+  "admissionBatch": 16
+}
+```
+
+* *Installation.* Follow the {bpref "postgres-registration-source-identity"}[source and ledger binding] in `lean-tests/NamedReconcile.lean`. Initialize both empty registries and the ordinary pool. Use `PostgresAdmission.Identity.freshOrigin` and preserve the identifiers outside the services. Call `provisionSource`, `provisionLedger`, `provisionCaller` and `provisionEnrollment` in order. A trusted principal must `retain` each original registration, placement and worker before the issuer can prepare the corresponding call.
+* *Scope.* Match the original pool, limits and complete evaluation roster. An empty roster visits realizations only. Set `admissionBatch` from 1 through 256. Each pass recovers pending proposals independently of its fresh registration page. Keep both histories authenticated, unforked and stable through every effect. A copied history can carry the same identifiers.
+* *Results.* Read the {ref "scheduler-reports-deployment"}[admission events] on stdout. A policy deferral reports `deferred`. A recorded assignment reports `grantReceipt` with stage `submission` or `recovery`. Neither a zero exit code nor a receipt establishes execution. After an uncertain result, repeat the pass against the original histories. Preserve the journal even if the page has advanced.
+
 # Scheduling a browser trigger
 %%%
 tag := "named-queue-deployment"

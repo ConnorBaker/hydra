@@ -148,7 +148,7 @@ private def runPort (tx guarded : Tx) (s : Scope) (limit : Nat) (service : Regis
   s.binding.verify
   discard <| PostgresRegistration.Cursor.observe tx s
   let journal ← PostgresGrantProposalJournal.recoverWith guarded (journalName s)
-  let store ← ResourceReservedPostgres.openWith guarded s.pool s.limits
+  let store ← ResourceReservedPostgres.reopen guarded s.pool s.limits s.pin.identity
   RegistrationAdmission.runOnce service journal store id planner observe
 
 /-- Run one pass against the previously provisioned ordinary pool, caller
@@ -170,7 +170,7 @@ public theorem opened {tx : Tx} {s : Scope} {read limit expected id planner obse
     ∃ u saved v journal w store x, s.binding.verify a = .ok () u ∧
       PostgresRegistration.Cursor.observe tx s u = .ok saved v ∧
       PostgresGrantProposalJournal.recoverWith (ledger tx s) (journalName s) v = .ok journal w ∧
-      ResourceReservedPostgres.openWith (ledger tx s) s.pool s.limits w = .ok store x ∧
+      ResourceReservedPostgres.reopen (ledger tx s) s.pool s.limits s.pin.identity w = .ok store x ∧
       RegistrationAdmission.runOnce (port tx s read limit expected) journal store id planner observe x =
         .ok exit b := by
   unfold runOnce runPort at ok

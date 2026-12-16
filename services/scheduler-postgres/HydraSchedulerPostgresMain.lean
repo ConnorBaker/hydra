@@ -1,4 +1,5 @@
 import HydraAdmission.AdmissionLoop
+import HydraAdmission.AdmissionReport
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
@@ -13,6 +14,7 @@ import HydraPlacementRpcConfig.RemotePlanner
 import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
+import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
@@ -27,6 +29,55 @@ selects the owner and its services, never an individual job or grant. -/
 open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
 open Hydra.Controller.NamedRealizationConsumer.Postgres
 open Lean (FromJson Json fromJson?)
+
+-- The ordinary issuer is independent of worker activation, dispatch and
+-- delivery. Installation and retention of each original offer are separate.
+private structure ReconcileConfig where
+  registry : Hydra.Sql.Postgres.ServiceTarget
+  evaluationOrigin : String
+  realizationOrigin : String
+  evaluationScopes : Array String
+  ledger : Hydra.Sql.Postgres.ServiceTarget
+  ledgerHistory : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  admissionBatch : Nat
+  deriving FromJson
+
+private def ReconcileConfig.read (json : Json) : IO ReconcileConfig := do
+  let allowed := ["registry", "evaluationOrigin", "realizationOrigin", "evaluationScopes",
+    "ledger", "ledgerHistory", "pool", "resourceLimits", "admissionBatch"]
+  for (key, _) in (← IO.ofExcept json.getObj?).toList do
+    unless allowed.contains key do throw (IO.userError s!"unsupported reconcile field: {key}")
+  let c : ReconcileConfig ← IO.ofExcept (fromJson? json)
+  unless 0 < c.admissionBatch && c.admissionBatch ≤ 256 do
+    throw (IO.userError "expected admissionBatch in 1 through 256")
+  return c
+
+-- Observation transactions are READ ONLY even on the primary. Check the
+-- selected server in the same session, including for an empty source page.
+private def fixedWriter (service : Hydra.Sql.Postgres.Service) : Postgres.Transaction :=
+  fun sql ro => service.transaction ("DO $writer$ BEGIN
+    IF pg_is_in_recovery() OR current_setting('default_transaction_read_only') <> 'off' THEN
+      RAISE EXCEPTION 'expected a writable primary';
+    END IF;
+  END $writer$;
+  " ++ sql) ro
+
+private def reconcile (c : ReconcileConfig) (psql : System.FilePath) : IO Unit := do
+  let source := fixedWriter (c.registry.connection psql)
+  let writer := fixedWriter (c.ledger.connection psql)
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.resourceLimits c.ledgerHistory
+  let some pin := store.authority.lineage | throw (IO.userError "missing named history")
+  let roster : DurableQueue.PostgresAdmission.Identity.Config :=
+    ⟨pin, ⟨c.evaluationOrigin, c.realizationOrigin⟩, c.pool, c.resourceLimits, c.evaluationScopes⟩
+  let report ← AdmissionReport.Session.open c.ledgerHistory c.pool .inline
+  let .stopped ← DurableQueue.PostgresAdmission.Identity.runOnce source writer roster
+      c.admissionBatch "ordinary" (fun snapshot => pure snapshot.plan) (fun events => do
+        report.finish 0 events
+        for event in events do
+          if let some cause := event.unavailable then throw cause)
+    | throw (IO.userError "interrupted ordinary admission")
 
 private structure Config where
   registry : Hydra.Sql.Postgres.ServiceTarget
@@ -221,10 +272,14 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
     interrupt.stop
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once]"
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once]"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
+  | [psql, _, _, "reconcile", file, "--once"] => do
+    let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    reconcile (← ReconcileConfig.read json) psql
+    return 0
   | [psql, _, nixStore, "visit-managed-warm", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
     runWarm config psql nixStore none

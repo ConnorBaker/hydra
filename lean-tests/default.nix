@@ -13,6 +13,17 @@ let
   inherit (leanRuntime) programs;
   workspace = import ../packaging/lean/workspace.nix { inherit (pkgs) lib; };
   roots = map (target: target.root or target.name) workspace.programs;
+  # Lose only the reply to the committed ordinary grant. Keep libpq's
+  # configured service, transaction input and errors unchanged.
+  loseNamedGrant = pkgs.writeShellScript "lose-named-grant" ''
+    set -eu
+    sql=$(${pkgs.coreutils}/bin/cat)
+    if [[ "$sql" == *'DO $grant$'* ]]; then
+      ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql" >/dev/null
+      exit 75
+    fi
+    exec ${pkgs.postgresql_17}/bin/psql "$@" <<< "$sql"
+  '';
   openSourceProducer = pkgs.writeShellScript "open-source-producer" ''
     for ((i=0; i<10; i++)); do
       printf '{"attrPath":["x%d"],"fatal":false,"error":"fixture"}\n' "$i"
@@ -591,6 +602,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} seed managed-prefix "$pg_bin/psql" \
       managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    "$pg_bin/createdb" issuer_source
+    "$pg_bin/createdb" issuer_ledger
+    check_lean --run ${./NamedReconcile.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR"
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
@@ -643,6 +658,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} recover managed-prefix "$pg_bin/psql" \
       managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
+    check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR"
     check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \

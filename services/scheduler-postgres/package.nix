@@ -3,7 +3,7 @@
 let
   program = mkLeanProgram {
     src = ./.;
-    meta.description = "Visit one page of named PostgreSQL realization grants";
+    meta.description = "Admit named PostgreSQL work or visit realization grants";
   };
 in
 program
