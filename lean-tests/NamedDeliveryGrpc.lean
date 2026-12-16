@@ -2,7 +2,7 @@ import HydraWeb.Jobsets.NamedPublication
 import HydraDelivery.NamedDelivery.Publication.Subscriber
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct.Command
-import HydraDeliveryRpc.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Archive
 import HydraCompletionApi.ResourceReservation.Json
 
 /-! Exercise the controller, protobuf adapter and unary handler without a
@@ -231,6 +231,50 @@ private def direct : IO Unit := do
       (← Direct.observe released target entry good) == .observed ⟨path "pkg", "root-hash", 17⟩ do
     throw (IO.userError "direct publication did not require current matching evidence")
 
+private def archiveRead (path : System.FilePath) (q : Publication.Query) :
+    IO (Option Publication.Entry) := do
+  let req : Archive.Request := ⟨q.selection, q.receiver, ← IO.getRandomBytes 32⟩
+  let (bytes, status) ← Archive.handle 65536 (fun _ _ => some path) (Archive.encodeRequest req)
+  unless status.code == .ok do throw (IO.userError "archive unavailable")
+  let some result := Archive.decodeReply 65536 req bytes
+    | throw (IO.userError "invalid archive reply")
+  return result
+
+private def archiveChecks (one two : System.FilePath) (q wrong : Publication.Query) : IO Unit := do
+  let req : Archive.Request := ⟨q.selection, q.receiver, ← IO.getRandomBytes 32⟩
+  let bytes := Archive.encodeRequest req
+  let resolve := fun (_ : Issuance.Selection) (_ : String) => some one
+  let (reply, status) ← Archive.handle 65536 resolve bytes
+  let some (some entry) := Archive.decodeReply 65536 req reply
+    | throw (IO.userError "missing archive reply")
+  unless status.code == .ok && (Publication.bindEntry q entry).isSome &&
+      (Archive.decodeReply 65536 {req with challenge := ← IO.getRandomBytes 32} reply).isNone &&
+      (Archive.decodeReply 65536 {req with receiver := "other"} reply).isNone &&
+      (Archive.decodeReply (reply.size - 1) req reply).isNone &&
+      (Archive.decodeReply 65536 req (reply ++ reply)).isNone &&
+      (Archive.decodeRequest 65536 (bytes ++ bytes)).isNone &&
+      (Archive.decodeRequest 65536 (Archive.encodeRequest {req with challenge := .empty})).isNone do
+    throw (IO.userError "unbound archive payload")
+  let (crossed, denied) ← Archive.handle 65536 (fun _ _ => some two) bytes
+  let (foreign, refused) ← Archive.handle 65536 resolve (Archive.encodeRequest {req with receiver := "other"})
+  let (oversized, limited) ← Archive.handle bytes.size resolve bytes
+  unless denied.code == .unavailable && crossed.isEmpty && refused.code == .unavailable &&
+      foreign.isEmpty && limited.code == .resourceExhausted && oversized.isEmpty do
+    throw (IO.userError "archive leaked a crossed or oversized entry")
+  let some other ← Publication.loadAck two | throw (IO.userError "missing sibling")
+  unless (Archive.decodeReply 65536 req (Archive.encodeReply req (some other))).isNone do
+    throw (IO.userError "archive echo hid another occurrence")
+  let visits ← IO.mkRef 0
+  let read := Publication.reader (archiveRead one) fun r => do
+    unless r.action == .observe (received 'b') do throw (IO.userError "changed receiving reference")
+    visits.modify (· + 1)
+    if (← visits.get) == 1 then return ⟨r, .confirmed (report (received 'b') "still retained")⟩
+    return ⟨r, .refused⟩
+  let .conflict ← read wrong | throw (IO.userError "archive substituted another assignment")
+  let .observed _ ← read q | throw (IO.userError "missing fresh receiving observation")
+  let .refused ← read q | throw (IO.userError "archive replaced a current observation")
+  unless (← visits.get) == 2 do throw (IO.userError "unexpected receiving call count")
+
 open Hydra.Controller.SharedSubscribers Publication.Subscriber in
 private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun dir => do
   let sender : Command.Sender := ⟨"localhost", 7101, 65536, 1000, o.receiver, "/work", some "/push", none⟩
@@ -313,6 +357,7 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
   let badWinner := {winner with assignment := 3}
   let wrong := {first with query := {first.query with winner := Publication.handle badWinner}}
   let lost : Call := fun _ => throw (IO.userError "offline")
+  archiveChecks one two first.query wrong.query
   let trigger := {first.query.selection with trigger := "second"}
   for crossed in [second, wrong, {first with query := {first.query with selection := trigger}},
       {first with reference := received 'c'},
@@ -374,6 +419,7 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
   IO.FS.removeFile (b.toString ++ ".issuance")
   IO.FS.removeFile companion
   unless (← replay b) == report (received 'b') "live" do throw (IO.userError "missing index")
+  unless (← archiveRead one first.query).isNone do throw (IO.userError "missing publication supplied an archive entry")
   let .missing ← read first.query | throw (IO.userError "orphan ACK accepted")
   IO.FS.writeBinFile companion siblingEvent
   unless (← replay b) == report (received 'b') "live" do throw (IO.userError "crossed index")

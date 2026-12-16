@@ -735,6 +735,14 @@ Preserve one protected ACK history per occurrence and receiver. Keep the lock, b
 A successful lookup reads the event and the ACK under one shared lock. The event supplies the issued occurrence, registered launch and worker observation. The ACK supplies the report. Their orders compare equal and the event’s order checks that report. The lock is released before any receiving call. This observation of protected files relies on preservation of the first confirmation.
 :::
 
+:::theorem "named-publication-archive" (parent := "retained-publication-implementation") (uses := "named-publication-index-read") (lean := "Hydra.Controller.NamedDelivery.Archive.Request, Hydra.Controller.NamedDelivery.Archive.handle, Hydra.Controller.NamedDelivery.Archive.lookup, Hydra.Controller.NamedDelivery.Archive.decodeReply_exact, Hydra.Controller.NamedDelivery.Archive.handled")
+The read-only gRPC method `PublicationArchive.Lookup` asks for the original registration namespace, project, jobset, trigger, invocation, segmented job and output at one receiver. The caller supplies a fresh 32-byte challenge. A present reply must echo the request exactly and carry an entry for that selection and receiver.
+
+Pair the accepted reply with the handler that answered this request and assume faithful encoding at that reply. The handler obtained the entry from a {bpref "named-publication-index-read"}[locked read] at the operator’s chosen path. Protect the path mapping and both records against replacement. Authenticate the archive peer separately from the receiver. The challenge alone cannot establish either peer’s identity.
+
+`NamedDeliveryGrpc.lean` checks two distinct issuances with identical acknowledgement bytes. A crossed event or another assignment cannot confirm publication. After one successful observation the receiver refuses the next one. The historical entry alone cannot establish current retention.
+:::
+
 :::definition "named-publication-reader" (parent := "retained-publication-implementation") (uses := "named-publication-index-read, named-delivery-confirmation, scheduled-worker-result") (lean := "Hydra.Controller.NamedDelivery.Publication.Query, Hydra.Controller.NamedDelivery.Publication.Answer, Hydra.Controller.NamedDelivery.Publication.Reader, Hydra.Controller.NamedDelivery.Publication.Entry, Hydra.Controller.NamedDelivery.Publication.handle, Hydra.Controller.NamedDelivery.Publication.bindEntry, Hydra.Controller.NamedDelivery.Publication.observe, Hydra.Controller.NamedDelivery.Publication.reader, Hydra.Controller.NamedDelivery.Publication.fromFile")
 A caller can ask about one scheduled output at a chosen receiver. Supply the authenticated registration, attempt, segmented name, citation, evaluator evidence and full winning dispatch independently. The {bpref "scheduled-worker-result"}[scheduled worker view] still carries no receiving publication, even when it shows a worker path.
 

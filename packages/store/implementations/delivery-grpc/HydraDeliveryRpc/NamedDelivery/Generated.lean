@@ -104,6 +104,47 @@ def Reply.decode (b : ByteArray) : Except String Reply := do
     report := (Proto.Wire.fieldBytes? fields 3).getD ByteArray.empty
   }
 
+structure ArchiveRequest where
+  selection : ByteArray := ByteArray.empty
+  receiver : String := ""
+  challenge : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def ArchiveRequest.encode (m : ArchiveRequest) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.selection.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.selection
+    if !m.receiver.isEmpty then acc := Proto.Wire.encodeString acc 2 m.receiver
+    if !m.challenge.isEmpty then acc := Proto.Wire.encodeBytes acc 3 m.challenge
+    return acc
+
+def ArchiveRequest.decode (b : ByteArray) : Except String ArchiveRequest := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    selection := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
+    receiver := (Proto.Wire.fieldString? fields 2).getD ""
+    challenge := (Proto.Wire.fieldBytes? fields 3).getD ByteArray.empty
+  }
+
+structure ArchiveReply where
+  request : ByteArray := ByteArray.empty
+  event : ByteArray := ByteArray.empty
+  deriving Inhabited
+
+def ArchiveReply.encode (m : ArchiveReply) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.request.isEmpty then acc := Proto.Wire.encodeBytes acc 1 m.request
+    if !m.event.isEmpty then acc := Proto.Wire.encodeBytes acc 2 m.event
+    return acc
+
+def ArchiveReply.decode (b : ByteArray) : Except String ArchiveReply := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    request := (Proto.Wire.fieldBytes? fields 1).getD ByteArray.empty
+    event := (Proto.Wire.fieldBytes? fields 2).getD ByteArray.empty
+  }
+
 /-- Service `Receiver` client stub (typed). -/
 structure ReceiverStub where
   channel : Grpc.Channel
@@ -133,5 +174,35 @@ def registerReceiverReconcileWithContext (s : Grpc.Server)
     (h : Grpc.ServerCallContext → Request → IO (Reply × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.delivery.v1.Receiver" "Reconcile"
     Request.decode Reply.encode h
+
+/-- Service `PublicationArchive` client stub (typed). -/
+structure PublicationArchiveStub where
+  channel : Grpc.Channel
+
+namespace PublicationArchiveStub
+
+/-- Unary `Lookup`: `ArchiveRequest` → `ArchiveReply`. -/
+def Lookup (self : PublicationArchiveStub) (req : ArchiveRequest) : IO (Except String ArchiveReply) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.delivery.v1.PublicationArchive" "Lookup" (ArchiveRequest.encode req)
+  if res.status.code != .ok then return .error res.status.message
+  return ArchiveReply.decode res.message
+
+end PublicationArchiveStub
+
+/-- Register a typed unary handler for `PublicationArchive/Lookup`. -/
+def registerPublicationArchiveLookup (s : Grpc.Server)
+    (h : ArchiveRequest → IO (ArchiveReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.register s "hydra.delivery.v1.PublicationArchive" "Lookup" fun reqBytes => do
+    match ArchiveRequest.decode reqBytes with
+    | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
+    | .ok req =>
+      let (resp, st) ← h req
+      return (ArchiveReply.encode resp, st)
+
+/-- Register a typed unary handler with `ServerCallContext` for `PublicationArchive/Lookup`. -/
+def registerPublicationArchiveLookupWithContext (s : Grpc.Server)
+    (h : Grpc.ServerCallContext → ArchiveRequest → IO (ArchiveReply × Grpc.Status)) : Grpc.Server :=
+  Grpc.Server.registerTypedWithContext s "hydra.delivery.v1.PublicationArchive" "Lookup"
+    ArchiveRequest.decode ArchiveReply.encode h
 
 end hydra_delivery_v1

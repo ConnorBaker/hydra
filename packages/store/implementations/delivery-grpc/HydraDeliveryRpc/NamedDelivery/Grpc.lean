@@ -92,9 +92,10 @@ def handle (maxBytes : Nat) (call : Call) : _root_.Grpc.UnaryHandler := fun byte
   return (response, .ok)
 
 /-- Reject extra frames before the unary dispatcher can run the first action. -/
-def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
+def unaryHandler (service method : String) (maxBytes : Nat) (run : _root_.Grpc.UnaryHandler) :
+    H2.StreamHandler :=
   let server := Hydra.Transport.Grpc.registerUnary { _root_.Grpc.Server.empty with maxMsgSize := maxBytes }
-    service method (handle maxBytes call)
+    service method run
   let dispatch : H2.StreamHandler := server.handlerFor
   Hydra.Transport.Grpc.limitUnaryRequest maxBytes fun stream headers data ended sent => do
     if ended then
@@ -104,6 +105,9 @@ def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
         let status := _root_.Grpc.Status.invalidArgument "expected one uncompressed delivery request"
         return { headers := _root_.Grpc.Metadata.trailersOnly status }
     dispatch stream headers data ended sent
+
+def handler (maxBytes : Nat) (call : Call) : H2.StreamHandler :=
+  unaryHandler service method maxBytes (handle maxBytes call)
 
 private def checkLimit (maxBytes : Nat) : IO Unit := do
   unless 0 < maxBytes && maxBytes ≤ UInt32.size - 1 do
