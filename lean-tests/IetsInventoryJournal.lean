@@ -186,6 +186,8 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
   check ((missingBranch.cover jobs).isSome &&
       (missingBranch.cover (jobs ++ [["nested", "missing", "job"]])).isNone)
     "removing a branch must preserve positives but block a dependent omission"
+  let required : List JobRequirement := [⟨["good"], []⟩, ⟨["nested", "a"], []⟩]
+  check (missingBranch.requireJobs required).isSome "unrelated missing inventory hid two required jobs"
   let late := invocation partition request.chunk 19
   let fatal := ((namedError "[\"nested\",\"literal.dot\"]").replace "false" "true").toUTF8
   let rows := sample.push fatal
@@ -193,13 +195,15 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
   let late ← read store late rows
   let .error (.fatalDiagnostic ordinal) := late.project
     | throw (IO.userError "a late fatal diagnostic passed structural checks")
-  check (ordinal == sample.size && (late.cover jobs).isNone && late.reportTree.isNone)
+  check (ordinal == sample.size && (late.cover jobs).isNone && late.reportTree.isNone &&
+      (late.requireJobs required).isNone)
     "a late fatal diagnostic left the early request certified"
   let failed := invocation partition request.chunk 14
   record store failed sample (.error (.commandFailed 1 "failed producer"))
   let failed ← read store failed sample
   let .error (.unsuccessful _) := failed.project | throw (IO.userError "an unsuccessful run authorized omissions")
-  check ((failed.cover jobs).isNone && failed.reportTree.isNone) "a failed command still supplied finite coverage"
+  check ((failed.cover jobs).isNone && failed.reportTree.isNone && (failed.requireJobs required).isNone)
+    "a failed command still supplied finite coverage"
   let corrupted := invocation partition request.chunk 15
   let .error (.appendFailed 0 _) ← capture store corrupted (fun push => do
     try push "{\"kind\":\"foreign\",\"attrs\":[]}".toUTF8 catch _ => pure ()
@@ -215,18 +219,35 @@ private def treeChecks {partition : Geometry} (store : Journal.Store ByteArray B
     record store request rows
     read store request rows
   let name := ["nested", "literal.dot"]
+  -- Request the constituent independently of the named rows, which are
+  -- identical for the two aggregate expressions in IetsInventoryProbe.py.
+  let realMember : List JobRequirement := [⟨name, [["member"]]⟩]
+  let absentMember : List JobRequirement := [⟨name, [["missing"]]⟩]
   let member ← observe (location / "tree-member.jsonl")
   let missing ← observe (location / "tree-missing.jsonl")
   let original ← replayRows 40 member
   let some p := original.reportTree | throw (IO.userError "closed collector tree rejected")
-  let some q := (← replayRows 41 missing).reportTree
+  let unresolved ← replayRows 41 missing
+  let some q := unresolved.reportTree
     | throw (IO.userError "the named tree depends on unresolved constituents")
   let some (.ok job) := p.answer name | throw (IO.userError "lost the nested aggregate")
   let some (.ok other) := q.answer name | throw (IO.userError "lost the second aggregate")
   check (job == other && (p.answer ["nested", "literal", "dot"]).isNone &&
     (q.answer ["missing"]).isNone) "aggregate metadata changed a named result"
+  check ((original.requireJobs realMember).isSome &&
+      (unresolved.cover (requiredPaths absentMember)).isSome &&
+      (unresolved.requireJobs absentMember).isNone)
+    "a witnessed absence satisfied a required aggregate member"
+  check ((unresolved.requireJobs [⟨name, []⟩]).isSome && (unresolved.requireJobs realMember).isSome)
+    "the collector unexpectedly recovered the source's aggregate relation"
+  check ((original.requireJobs [⟨name, [["member"], ["broken"]]⟩]).isNone &&
+      (original.requireJobs [⟨["nested", "literal", "dot"], [["member"]]⟩]).isNone)
+    "a diagnostic member or different segmented target satisfied the request"
   let remove := fun path => original.rows.filterMap fun row =>
     if row.event.path == path then none else some row.raw
+  let unobserved ← replayRows 46 (remove ["member"])
+  check (unobserved.project.isOk && (unobserved.requireJobs [⟨name, []⟩]).isSome &&
+      (unobserved.requireJobs realMember).isNone) "the aggregate alone supplied an unobserved member"
   for (path, id) in [([], 42), (["nested"], 43), (name, 44)] do
     let incomplete ← replayRows id (remove path)
     check (incomplete.reportTree.isNone && (incomplete.cover [["member"]]).isSome)
