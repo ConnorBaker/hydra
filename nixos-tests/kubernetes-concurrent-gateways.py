@@ -4,7 +4,8 @@
 # starts. The competing gateways run together once all four nodes are ready.
 start_kubernetes()
 timeout = timedelta(seconds=180)
-lose_writer = settings["loss"] == "gateways-writer"
+cold_replay = settings["loss"] == "gateways-cold-replay"
+lose_writer = settings["loss"] == "gateways-writer" or cold_replay
 
 
 def envoy(machine, *args):
@@ -463,6 +464,56 @@ if lose_writer:
         assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
 
 
+def restart_frontend(expected_history):
+    # Keep the deployment template and both routes fixed. Witness the loss
+    # of each local state directory rather than inferring it from readiness.
+    deployment = f"deployment/hydra-web-{survivor}"
+    warm = pods[survivor]
+    sentinel = "/run/hydra/warm-pod"
+    for target in lanes:
+        web.kubectl("exec", warm["metadata"]["name"], "-c", "web-" + target["name"], "--", settings["bash"],
+                    "-eu", "-c", f"echo warm > {sentinel} && test -s {sentinel}")
+    web.kubectl("scale", deployment, "--replicas=0")
+    web.kubectl("wait", "--for=delete", "pod/" + warm["metadata"]["name"], "--timeout=120s")
+    postgres_eventually(lambda: all_routes_ready(set()), "neither route has a ready application pod")
+    assert routes() == original_routes
+    assert history_tables() == expected_history
+    assert descendant() == original_descendant
+    web.kubectl("scale", deployment, "--replicas=1")
+    web.wait_for_frontend(survivor)
+    cold = web.pod(survivor)
+    uid, containers = gateway_identity(cold)
+    assert cold["status"]["podIP"] not in {pod["status"]["podIP"] for pod in pods.values()}
+    assert uid not in uids.values() and cold["spec"]["nodeName"] == warm["spec"]["nodeName"]
+    previous = {item[0] for pod in pods.values() for item in gateway_identity(pod)[1].values()}
+    assert all(cid not in previous for cid, _ in containers.values())
+    for target in lanes:
+        web.kubectl("exec", cold["metadata"]["name"], "-c", "web-" + target["name"], "--", settings["bash"],
+                    "-eu", "-c", f"test -d /run/hydra && test ! -e {sentinel}")
+    postgres_eventually(lambda: all_routes_ready({uid}), "only the newly started gateway on both routes")
+    pods[survivor] = cold
+    uids[survivor] = uid
+    check_survivor()
+    try:
+        browser.wait_ready()
+    except Exception:
+        print("Cold ingress failed", controller_snapshot(), flush=True)
+        for target in lanes:
+            print(target["name"], ready_uids(target), trace(survivor, target)[-1024:], flush=True)
+        raise
+    assert history_tables() == expected_history
+    assert claim() == held
+
+
+if cold_replay:
+    with subtest("Replace the remaining gateway before the first token replay on the promoted writer"):
+        restart_frontend([[row] for row in original_rows])
+        assert single_history(lane, receipt, intent) == original_rows
+        assert check_evaluator_journal(kube4, seeded["profiles"]) == attempt
+        untouched = trace(survivor)
+        assert body not in untouched and " 303 " not in untouched and "x-hydra-probe: replay" not in untouched.lower()
+
+
 def replay_receipt(trigger, expected, client=browser):
     # The redirect alone is indistinguishable from acceptance of a new run.
     # Follow it with the same cookie jar and check the replayed run ID.
@@ -615,44 +666,7 @@ def check_artifact(target=lane):
 
 
 def cold_restart():
-    # Keep the deployment template and both routes fixed. Witness the loss
-    # of each local state directory rather than inferring it from readiness.
-    deployment = f"deployment/hydra-web-{survivor}"
-    warm = pods[survivor]
-    sentinel = "/run/hydra/warm-pod"
-    for target in lanes:
-        web.kubectl("exec", warm["metadata"]["name"], "-c", "web-" + target["name"], "--", settings["bash"],
-                    "-eu", "-c", f"echo warm > {sentinel} && test -s {sentinel}")
-    web.kubectl("scale", deployment, "--replicas=0")
-    web.kubectl("wait", "--for=delete", "pod/" + warm["metadata"]["name"], "--timeout=120s")
-    postgres_eventually(lambda: all_routes_ready(set()), "neither route has a ready application pod")
-    assert routes() == original_routes
-    assert history_tables() == [runs, bindings_by_run, *charged]
-    assert descendant() == original_descendant
-    web.kubectl("scale", deployment, "--replicas=1")
-    web.wait_for_frontend(survivor)
-    cold = web.pod(survivor)
-    uid, containers = gateway_identity(cold)
-    assert cold["status"]["podIP"] not in {pod["status"]["podIP"] for pod in pods.values()}
-    assert uid not in uids.values() and cold["spec"]["nodeName"] == warm["spec"]["nodeName"]
-    previous = {item[0] for pod in pods.values() for item in gateway_identity(pod)[1].values()}
-    assert all(cid not in previous for cid, _ in containers.values())
-    for target in lanes:
-        web.kubectl("exec", cold["metadata"]["name"], "-c", "web-" + target["name"], "--", settings["bash"],
-                    "-eu", "-c", f"test -d /run/hydra && test ! -e {sentinel}")
-    postgres_eventually(lambda: all_routes_ready({uid}), "only the newly started gateway on both routes")
-    pods[survivor] = cold
-    uids[survivor] = uid
-    check_survivor()
-    try:
-        browser.wait_ready()
-    except Exception:
-        print("Cold ingress failed", controller_snapshot(), flush=True)
-        for target in lanes:
-            print(target["name"], ready_uids(target), trace(survivor, target)[-1024:], flush=True)
-        raise
-    assert history_tables() == [runs, bindings_by_run, *charged]
-    assert claim() == held
+    restart_frontend([runs, bindings_by_run, *charged])
     check_citations(sealed=False)
     for trigger, expected in [(token, receipt), (fresh, second)]:
         replay_receipt(trigger, expected)
