@@ -201,12 +201,13 @@ end Probe
 
 private def otherScope := "different scope"
 private def pool := "routed-fixture"
-private def slots : UInt64 := 3
+private def slots : UInt64 := 4
 private def managedKey : Key := ⟨30, 0⟩
 private def grant : Hydra.Agent.ExecutionAuthority.Handle UInt64 UInt64 String :=
   ⟨managedKey, ⟨3, 9, 0, "selected output"⟩⟩
 -- Repeat the first grant's operation, worker and work in the adjacent generation.
 private def adjacent : Key := ⟨managedKey.request, managedKey.generation + 1⟩
+private def resolved : Key := ⟨managedKey.request, managedKey.generation + 2⟩
 private def original : GrantRecovery.Request UInt64 String :=
   ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩
 private def nextGrant : GrantRecovery.Dispatch UInt64 UInt64 String :=
@@ -280,6 +281,20 @@ private def replaceGrant (store : ReservedStore) : IO Unit := do
   let .grant (.recorded (.granted 1)) ← store.grant adjacent nextGrant.operation replacement
     | throw (IO.userError "could not replace the unanswered grant")
 
+-- Lose the decision reply after the base backup. The allocation remains held across promotion.
+private def loseResolution (store : ReservedStore) : IO Unit := do
+  store.reserve resolved
+  let .grant (.recorded (.granted 0)) ← store.grant resolved grant.dispatch.operation original
+    | throw (IO.userError "could not grant the generation for resolution replay")
+  assertThat ((← store.dispatch resolved) = some grant.dispatch)
+    "pending dispatch did not identify the held assignment"
+  let lost : IO Unit := do
+    let .committed ← store.resolve resolved grant.dispatch.claimant grant.dispatch.assignment .succeeded
+      | throw (IO.userError "old writer did not resolve the held generation")
+    throw (IO.userError "lost reserved resolution reply")
+  let .error (.userError "lost reserved resolution reply") ← lost.toBaseIO
+    | throw (IO.userError "did not lose the reserved resolution reply")
+
 private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   let execute := target.transaction
   let triggers ← PostgresJobsetRunRegistry.openWith execute
@@ -294,6 +309,23 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   assertThat ((← store.lookupGrantReceipt grant.key grant.dispatch.operation
     ⟨grant.dispatch.claimant, none, grant.dispatch.descriptor⟩) = some (.recorded (.granted 0)))
     "successor did not retain the original grant receipt"
+  -- Both clients route to the successor. Neither answer depends on delivery order.
+  let (retry, _) ← SQLiteRoute.openPool target pool slots
+  let resolve := retry.resolve resolved grant.dispatch.claimant grant.dispatch.assignment
+  let replayTask ← IO.asTask (resolve .succeeded)
+  let current ← store.dispatch resolved
+  assertThat (current.isNone ∧ (← IO.ofExcept replayTask.get) = .alreadyCommitted)
+    "a terminal retry or dispatch disagreed with the protected decision"
+  assertThat ((← resolve .failed) = .conflict)
+    "a different decision replayed the terminal result"
+  assertThat ((← retry.resolve resolved 10 grant.dispatch.assignment .succeeded) = .stale)
+    "a different claimant replayed the terminal result"
+  assertThat ((← retry.resolve resolved grant.dispatch.claimant 1 .succeeded) = .stale)
+    "a different assignment replayed the terminal result"
+  let some (.recorded (.granted 0)) ← store.lookupGrantReceipt resolved grant.dispatch.operation original
+    | throw (IO.userError "successor lost the resolved generation's grant")
+  let .grant (.recorded (.granted 0)) ← store.grant resolved grant.dispatch.operation original
+    | throw (IO.userError "the resolved generation's grant did not replay at full capacity")
   let encoded := (toJson (LaunchLedger.postgresRouted target pool slots)).compress
   let detached : LaunchLedger ← IO.ofExcept (Json.parse encoded >>= fromJson?)
   let some claim ← detached.readClaim grant
@@ -315,8 +347,8 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   assertThat ((← store.authority grant.key) = .terminal grant.dispatch.assignment .succeeded)
     "fresh routing did not observe the new terminal decision"
   let held ← store.held
-  assertThat (held.size = 3 ∧ held.contains (grant.key, 0) ∧ held.contains (adjacent, 0) ∧
-    held.contains (adjacent, 1)) "successor did not retain all three allocations"
+  assertThat (held.size = 4 ∧ held.contains (resolved, 0) ∧ held.contains (grant.key, 0) ∧
+    held.contains (adjacent, 0) ∧ held.contains (adjacent, 1)) "successor did not retain all four allocations"
   let other : Key := ⟨31, 0⟩
   store.reserve other
   assertThat ((← store.grant other 1 ⟨9, none, "different output"⟩) = .reservationRefused)
@@ -348,7 +380,8 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   let .grant (.recorded (.granted 1)) ← store.grant adjacent nextGrant.operation replacement
     | throw (IO.userError "release erased winning receipt")
   let remaining ← store.held
-  assertThat (remaining.size = 2 ∧ remaining.contains (grant.key, 0) ∧ remaining.contains (adjacent, 0))
+  assertThat (remaining.size = 3 ∧ remaining.contains (resolved, 0) ∧
+    remaining.contains (grant.key, 0) ∧ remaining.contains (adjacent, 0))
     "settling the winner changed an unrelated hold"
   assertThat ((← store.authority adjacent) = .pending (some 1) ∧ (← store.dispatch adjacent).isNone)
     "a predecessor hold authorized the unheld winner"
@@ -429,6 +462,7 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   let (store, _) ← RecoveryPostgres.openWith cached pool slots
   assertThat ((← store.read grant.key) = .pending) "expected pending on the old route before fencing"
   replaceGrant store
+  loseResolution store
   -- Withdraw the route after the candidate covers the answer, before delivery.
   let withdraw : IO Unit := do
     IO.FS.writeFile (root / "routed-ready") ""
@@ -454,6 +488,8 @@ private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
   requireEpochFence (store.lookupGrantReceipt adjacent losingOperation original)
   requireEpochFence (store.grant adjacent losingOperation original)
   requireEpochFence (store.dispatch adjacent)
+  requireEpochFence (store.dispatch resolved)
+  requireEpochFence (store.resolve resolved grant.dispatch.claimant grant.dispatch.assignment .succeeded)
   requireEpochFence store.held
   requireEpochFence (RecoveryPostgres.readClaimWith cached pool slots grant.key grant.dispatch)
 
