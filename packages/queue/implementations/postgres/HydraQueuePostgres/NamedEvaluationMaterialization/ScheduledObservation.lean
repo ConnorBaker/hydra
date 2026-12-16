@@ -107,13 +107,13 @@ private def Reader.children (r : Reader) (trigger : Scheduled.Trigger) :=
     (PostgresRealizationRegistration.inRange read firstRealization lastRealization) trigger.run.attempt
 
 private def Reader.checkpoint (r : Reader) (g : Grant) : IO Snapshot := do
-  let sql ← IO.ofExcept (statement r.link.policy g 0 1)
+  let sql ← IO.ofExcept (latestStatement r.link.policy g)
   IO.ofExcept (parse (← r.tx sql true))
 
 private def child (r : Reader) (g : Grant) (snapshot : Snapshot) (item : SelectedIntent)
     (key : Key) : IO Call := do
   let work ← IO.ofExcept g.work
-  let page ← IO.ofExcept (ManagedWarm.firstPage work snapshot)
+  let page ← IO.ofExcept (ManagedWarm.lastPage work snapshot)
   let expected ← IO.ofExcept (ManagedWarm.classify r.link r.render g page)
   unless expected = item do throw (IO.userError "changed scheduled child attribution")
   let offer ← Early.validateOffer r.destination.config r.rule item
@@ -165,7 +165,7 @@ public theorem granted {r trigger s g t} (ok : evaluation r trigger s = .ok (som
   exact ⟨rfl, rfl, _, _, _, _, proposed, seen, same.1, same.2.1, recovered⟩
 
 /-- Ordered reads and classification underlying one displayed selection.
-The raw first report determines the entire intent, including parent metadata,
+The last retained report determines the entire intent, including parent metadata,
 and the destination confirms this exact call and selection by key. -/
 public def Associated (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
     (item : SelectedIntent) (call : Call) (s t : Token) : Prop :=
@@ -173,7 +173,7 @@ public def Associated (r : Reader) (trigger : Scheduled.Trigger) (g : Grant)
     Granted r trigger g s u ∧ r.link.target.binding.verify u = .ok () v ∧
     r.children trigger v = .ok rows w ∧ rows.toList = [(item, call.key)] ∧
     r.checkpoint g w = .ok snapshot x ∧ g.work = .ok work ∧
-    ManagedWarm.firstPage work snapshot = .ok page ∧
+    ManagedWarm.lastPage work snapshot = .ok page ∧
     ManagedWarm.classify r.link r.render g page = .ok item ∧
     Early.validateOffer r.destination.config r.rule item x = .ok offer y ∧
     call = ManagedWarm.proposal call.key offer ∧

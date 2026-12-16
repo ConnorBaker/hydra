@@ -37,7 +37,7 @@ public structure Link where
   destination : Ledger
   /-- Wire history, reservation scope and claimant for eventual Start. -/
   route : Hydra.Agent.NamedAuthority.Route
-  /-- First name, output and single charged placement. -/
+  /-- Selected name, output and single charged placement. -/
   rule : Rule
 
 private def Link.tx (l : Link) :=
@@ -70,13 +70,13 @@ public def install (l : Link) : IO Unit := do
   (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
   provision l.tx l.policy
 
-/-- Extend the ordinary citation and raw first line with both immutable
+/-- Extend the ordinary citation and raw selected line with both immutable
 rosters, the Start audience and the original parent request and generation.
 The ordinary citation already includes the operation and assignment, and
 its firstEvaluation field contains the claimant and charged descriptor. -/
 public def classify (l : Link) (render : Render) (g : Grant) (page : Page) :
     Except String SelectedIntent := do
-  let item ← Early.classify g l.rule render page
+  let item ← Early.classifyAt page.start g l.rule render page
   let some text := String.fromUTF8? item.evidence | throw "invalid warm citation"
   let citation ← Lean.Json.parse text
   let parent := toJson (Hydra.Sql.encodeBlob l.policy.policy, g.call.key.request, g.call.key.generation)
@@ -106,21 +106,21 @@ private def check (l : Link) (child : Call) (original : PostgresAdmission.Expect
       l.target.limits original.entry original.id original.worker child do
     throw (IO.userError "changed managed registration")
 
-private def firstPage (work : Descriptor) (snapshot : Snapshot) : Except String Page := do
-  let [(0, bytes)] := snapshot.rows | throw "missing original report"
-  unless snapshot.position.next > 0 do throw "unconfirmed report"
+private def lastPage (work : Descriptor) (snapshot : Snapshot) : Except String Page := do
+  let [(ordinal, bytes)] := snapshot.rows | throw "missing original report"
+  unless snapshot.position.next == ordinal + 1 do throw "unconfirmed report"
   let row ← IetsJournal.decodeReport bytes
-  return ⟨work.attempt, work.source, 0, #[⟨0, row⟩], snapshot.position.terminal⟩
+  return ⟨work.attempt, work.source, ordinal, #[⟨ordinal, row⟩], snapshot.position.terminal⟩
 
 /-- Recover by child key without polling the producer, registering another
 child or inserting a missing enrollment. Reconstruct the proposal from the
-sole original raw row on the grant-bound checkpoint. -/
+last retained raw row on the grant-bound checkpoint. -/
 public def recover (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) (key : Key) : IO (SelectedIntent × Call) := do
   let work ← prepare l g route
-  let sql ← IO.ofExcept (statement l.policy g 0 1)
+  let sql ← IO.ofExcept (latestStatement l.policy g)
   let snapshot ← IO.ofExcept (parse (← l.tx sql true))
-  let page ← IO.ofExcept (firstPage work snapshot)
+  let page ← IO.ofExcept (lastPage work snapshot)
   let item ← IO.ofExcept (classify l render g page)
   let offer ← Early.validateOffer l.destination.config l.rule item
   let child := proposal key offer
@@ -136,8 +136,8 @@ public def Confirmed (l : Link) (render : Render) (g : Grant) {id : JournalAutho
   let read := PostgresAdmission.Identity.read l.destination.source l.destination.config
   ∃ work a sql reply snapshot page offer u v w x,
     prepare l g route s = .ok work a ∧
-    statement l.policy g 0 1 = .ok sql ∧ l.tx sql true a = .ok reply u ∧
-    parse reply = .ok snapshot ∧ firstPage work snapshot = .ok page ∧
+    latestStatement l.policy g = .ok sql ∧ l.tx sql true a = .ok reply u ∧
+    parse reply = .ok snapshot ∧ lastPage work snapshot = .ok page ∧
     classify l render g page = .ok item ∧ Early.validateOffer l.destination.config l.rule item u = .ok offer v ∧
     child = proposal child.key offer ∧
     PostgresAdmission.Enrollment.recover (writer l) l.target child v = .ok (some (expected item offer)) w ∧
@@ -186,33 +186,126 @@ public theorem recovered {l : Link} {render g} {id : JournalAuthority.Id} {route
   exact ⟨rfl, fresh, work, _, _, _, _, _, _, _, _, _, _, ready, formed, ran, parsed, page, selected,
     checked, rfl, saved, found, _, _, offers, exactOffer, _, _, observed, permitted, authorized⟩
 
-/-- Check checkpoint and destination observations for the previously
-classified first row. This check alone does not register a child. -/
-public def needsAppend (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool :=
-  Early.needsAppendFor .managedWarm l.tx l.policy l.destination.source l.destination.config g item page
+private def inventory (l : Link) (work : Descriptor) :=
+  let d := l.destination
+  PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read d.source d.config)
+    work.attempt
 
-/-- Transfer a first positive report. A fresh sealed transfer requires
+/-- Recheck the first occurrence by raw bytes and ordinal, including a
+second point read independent of the name index. -/
+private def prior (l : Link) (g : Grant) (work : Descriptor) (p : Position) (name : List String) :
+    IO (Option (Journal.ReportAt (Iets.Report × String))) := do
+  let sql ← IO.ofExcept (priorStatement l.policy g name)
+  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+  unless snapshot.position = p do throw (IO.userError "changed report frontier")
+  if snapshot.rows.isEmpty then return none
+  let [(ordinal, bytes)] := snapshot.rows | throw (IO.userError "ambiguous prior report")
+  let event ← IO.ofExcept (IetsJournal.decodeReport bytes)
+  unless ordinal < p.next && event.1.name == name do throw (IO.userError "crossed report index")
+  let row := Journal.ReportAt.mk ordinal event
+  let page : Page := ⟨work.attempt, work.source, ordinal, #[row], none⟩
+  unless (← readback l.tx l.policy g ⟨⟨ordinal, none⟩, page⟩) = some p do
+    throw (IO.userError "changed prior report")
+  return some row
+
+/-- Preserve the first accepted job or diagnostic for this name.
+An unrelated conflicting report still blocks advancement. -/
+private def compatible (g : Grant) (work : Descriptor)
+    (first : Option (Journal.ReportAt (Iets.Report × String)))
+    (row : Journal.ReportAt (Iets.Report × String)) : Except String Unit := do
+  let mut table : Ingestion.ReportTable GrantCall ByteArray String Iets.Job Iets.Diagnostic
+      IetsJournal.TerminalOutcome := .initial ⟨g.call, work.source, work.authority⟩
+  for event in first.toList ++ [row] do
+    let .ok (next, _) := ReportMaterialization.Core.selectRow ReportMaterialization.observeJob
+      work.attempt table ⟨event.ordinal, event.report.1.name, event.report.1.result⟩
+      | throw "conflicting managed evaluation report"
+    table := next
+
+/-- The last retained selection is replayed in place. An unselected
+prefix continues at its exclusive frontier. -/
+public def resume (l : Link) (work : Descriptor) (snapshot : Snapshot) : Except String Nat := do
+  if snapshot.position.next == 0 then
+    unless snapshot.rows.isEmpty do throw "unexpected initial report"
+    return 0
+  let page ← lastPage work snapshot
+  let [row] := page.reports.toList | throw "missing frontier report"
+  return if row.report.1.name == l.rule.name then row.ordinal else snapshot.position.next
+
+/-- Confirm one unrelated row without granting permission to pass a
+previously selected child, including after a lost registration reply. -/
+private def advance (l : Link) (g : Grant) (work : Descriptor) (before : Position)
+    (page : Page) : IO Unit := do
+  let [row] := page.reports.toList | throw (IO.userError "expected one report")
+  unless row.report.1.name != l.rule.name && page.start == before.next &&
+      (← inventory l work).isEmpty do throw (IO.userError "cannot skip a managed selection")
+  let first ← prior l g work before row.report.1.name
+  IO.ofExcept (compatible g work first row)
+  append l.tx l.policy g ⟨before, page⟩
+  unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
+    throw (IO.userError "unconfirmed managed prefix")
+
+private def nextPage (l : Link) (work : Descriptor) (g : Grant) {id : JournalAuthority.Id}
+    (route : Protected ε id) : IO (Option Page) := do
+  let sql ← IO.ofExcept (latestStatement l.policy g)
+  let snapshot ← IO.ofExcept (parse (← l.tx sql true))
+  let start ← IO.ofExcept (resume l work snapshot)
+  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader)
+    work.attempt work.source start snapshot.position.terminal 1
+    | throw (IO.userError "failed managed report lookup")
+  if page.reports.isEmpty && page.terminal.isNone && start == snapshot.position.next then return none
+  let some row := page.reports[0]? | throw (IO.userError "missing selected report")
+  if row.report.1.name != l.rule.name then
+    advance l g work snapshot.position page
+    return none
+  -- A partial view of a sealed stream cannot justify a new selection.
+  -- An existing registration can recover without scanning its suffix.
+  if page.terminal.any (·.reportCount > 1) && start == snapshot.position.next && (← inventory l work).isEmpty then return none
+  return some page
+
+/-- Compare the selected row with the retained frontier and exact
+destination intent. A later ordinal never uses a fresh sealed shortcut. -/
+public def needsAppend (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool := do
+  if page.start == 0 then
+    return ← Early.needsAppendFor .managedWarm l.tx l.policy l.destination.source l.destination.config g item page
+  let work ← IO.ofExcept g.work
+  let p ← position l.tx l.policy g
+  unless p.terminal.isNone || decide (p.terminal = page.terminal) do
+    throw (IO.userError "changed producer marker")
+  let first ← prior l g work p l.rule.name
+  let rows ← inventory l work
+  if p.next == page.start then
+    unless first.isNone && ((rows.isEmpty && page.terminal.isNone) ||
+        rows.any (fun pair => decide (pair.1 = item))) do
+      throw (IO.userError "unconfirmed managed selection")
+    return true
+  let some original := first | throw (IO.userError "missing retained selection")
+  unless p.next == page.start + 1 && original.ordinal == page.start &&
+      rows.any (fun pair => decide (pair.1 = item)) do
+    throw (IO.userError "changed managed selection")
+  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
+    throw (IO.userError "different retained selection")
+  return false
+
+/-- Transfer the selected positive report. A fresh sealed transfer requires
 the entire completed singleton journal and empty checkpoint and destination
 observations. Retry uncertain registration on the same destination. -/
 public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) := do
   let work ← prepare l g route
-  let .ok page ← Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 0 none 1
-    | throw (IO.userError "failed managed first report lookup")
-  if page.reports.isEmpty && page.terminal.isNone then return none
+  let some page ← nextPage l work g route | return none
   let item ← IO.ofExcept (classify l render g page)
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
   let needed ← needsAppend l g item page
   let key ← Early.confirm d.source d.config item
-  if needed then append l.tx l.policy g ⟨⟨0, none⟩, page⟩
-  unless (← readback l.tx l.policy g ⟨⟨0, none⟩, {page with terminal := none}⟩).isSome do
+  if needed then append l.tx l.policy g ⟨⟨page.start, none⟩, page⟩
+  unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
     throw (IO.userError "unconfirmed managed first report")
   let child := proposal key offer
   PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child (expected item offer)
   return some (item, child)
 
-/-- Require a first report, including when replaying a retained transfer. -/
+/-- Require the selected report, including when replaying a retained transfer. -/
 public def deliver (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (SelectedIntent × Call) := do
   let some result ← deliverIfReady l render g route
