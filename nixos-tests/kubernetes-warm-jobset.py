@@ -60,14 +60,14 @@ with subtest("A single named authority outage leaves the first grant held and un
     check_routes()
     authority_port = tools["authorityPort"]
     authority_file = "/run/authority-0.json"
-    saved = kube2.succeed("cat " + authority_file)
+    saved = queue_host.succeed("cat " + authority_file)
     assert all(json.loads(saved)[key] == value for key, value in pins.items())
     before = snapshot()
-    kube2.succeed("systemctl stop authority-0.service")
-    kube2.wait_for_closed_port(authority_port, timeout=timeout)
-    kube2.wait_for_open_port(port, addr=services[0], timeout=timeout)
+    queue_host.succeed("systemctl stop authority-0.service")
+    queue_host.wait_for_closed_port(authority_port, timeout=timeout)
+    queue_host.wait_for_open_port(port, addr=services[0], timeout=timeout)
     command = shlex.join([tools["scheduler"], "execute-realizations", queue_file, "--once"])
-    code, error = kube2.execute(command + " 2>&1", timeout=timeout)
+    code, error = queue_host.execute(command + " 2>&1", timeout=timeout)
     anchor = f"{2**63}:0:{placements[0][0]['operation']}"
     failure = f"hydra-scheduler: held realization {anchor}: unconfirmed realization worker command"
     assert code != 0 and failure in error.splitlines(), error
@@ -81,17 +81,17 @@ with subtest("A single named authority outage leaves the first grant held and un
 
 
 with subtest("The same Pod retries the saved grant after the authority reopens the same SQLite ledger"):
-    assert kube2.succeed("cat " + authority_file) == saved
-    kube2.succeed(shlex.join(["systemd-run", "--unit=authority-0-recovered", tools["authority"],
+    assert queue_host.succeed("cat " + authority_file) == saved
+    queue_host.succeed(shlex.join(["systemd-run", "--unit=authority-0-recovered", tools["authority"],
                               "--serve-named-authority", authority_file, f"0.0.0.0:{authority_port}"]))
-    kube2.wait_for_open_port(authority_port, timeout=timeout)
-    assert json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
+    queue_host.wait_for_open_port(authority_port, timeout=timeout)
+    assert json.loads(queue_host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
     assert snapshot() == before
     check_routes()
     launch(0)
     check_routes()
     assert primary.succeed(f"cat {gates}/started") == "job\n"
-    pending = json.loads(kube2.succeed(curl("first", "-H", "Accept: application/json")))["latest"]
+    pending = json.loads(queue_host.succeed(curl("first", "-H", "Accept: application/json")))["latest"]
     assert pending["id"] == 1 and pending["evaluation"]["status"] == "pending"
     early, = pending["builds"]
     assert early["derivationPath"] == drv and early["selection"] == selection
@@ -124,11 +124,11 @@ with subtest("A remains occupied while the second evaluation supplies the same d
     expect(0, "pending|1|claimed")
     assert cold() and identity(0) == baseline
     assert missing(primary, drv, output) == missing(standby, drv, output) == {output}
-    assert missing(kube2, drv, output) == {drv, output}
+    assert missing(queue_host, drv, output) == {drv, output}
 
 
 def unit_identity(name="warm-consumer"):
-    props = kube2.succeed(f"systemctl show {name}.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
+    props = queue_host.succeed(f"systemctl show {name}.service -p ActiveState -p MainPID -p InvocationID -p NRestarts")
     unit = dict(line.split("=", 1) for line in props.splitlines())
     assert unit["ActiveState"] == "active" and unit["NRestarts"] == "0", unit
     assert int(unit["MainPID"]) > 0 and unit["InvocationID"], unit
@@ -147,15 +147,15 @@ def standby_endpoints():
 with subtest("The continuous consumer retries the same grant through B's cold Service"):
     # Hold the scaler back until the continuous consumer revisits this exact assignment.
     assert not standby_endpoints()
-    assert json.loads(kube2.succeed("cat " + queue_file))["realizationWorkers"] == routes
-    kube2.succeed(shlex.join(["systemd-run", "--unit=warm-consumer", "--service-type=exec",
+    assert json.loads(queue_host.succeed("cat " + queue_file))["realizationWorkers"] == routes
+    queue_host.succeed(shlex.join(["systemd-run", "--unit=warm-consumer", "--service-type=exec",
                              tools["scheduler"], "execute-realizations", queue_file]))
     consumer = unit_identity()
     anchor = f"{2**63 + 1}:0:{placements[1][1]['operation']}"
     failure = f"hydra-scheduler: held realization {anchor}: unconfirmed realization worker command"
 
     def retried():
-        events = kube2.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + consumer[1])
+        events = queue_host.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + consumer[1])
         return events.splitlines().count(failure) >= 2
 
     until(retried)
@@ -180,17 +180,17 @@ def check_unclaimed():
 with subtest("Replace the admitted standby before it can claim the second browser grant"):
     # Pause only the driver. A worker needs its authority even at startup.
     # Leave any in-flight SQLite subprocess free to finish its transaction.
-    kube2.succeed(f"kill -STOP {consumer[0]}")
-    kube2.wait_until_succeeds(f"grep -Eq '^State:[[:space:]]+T' /proc/{consumer[0]}/status", timeout=timeout)
-    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler", *scaler]))
+    queue_host.succeed(f"kill -STOP {consumer[0]}")
+    queue_host.wait_until_succeeds(f"grep -Eq '^State:[[:space:]]+T' /proc/{consumer[0]}/status", timeout=timeout)
+    queue_host.succeed(shlex.join(["systemd-run", "--unit=scaler", *scaler]))
     until(lambda: ready(1))
     original = identity(1)
     until(lambda: standby_endpoints() == [original[0]])
-    kube2.succeed("systemctl stop scaler")
+    queue_host.succeed("systemctl stop scaler")
     check_unclaimed()
     (old,) = pods(1)
     assert old["metadata"]["uid"] == original[0]
-    kube2.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
+    queue_host.succeed(shlex.join(["k3s", "kubectl", "-n", "hydra", "delete", "pod",
                               old["metadata"]["name"], "--timeout=90s"]), timeout=timeout)
     until(lambda: ready_pod(1) is not None)
     elastic = pod_identity(1)
@@ -201,7 +201,7 @@ with subtest("Replace the admitted standby before it can claim the second browse
 
 
 with subtest("A Ready replacement cannot start the held grant until the scaler admits its UID"):
-    kube2.wait_for_open_port(port, addr=services[1], timeout=timeout)
+    queue_host.wait_for_open_port(port, addr=services[1], timeout=timeout)
     # Require an application refusal. The consumer's transport diagnostics
     # alone cannot distinguish a closed gate from an unavailable authority.
     held = {
@@ -212,7 +212,7 @@ with subtest("A Ready replacement cannot start the held grant until the scaler a
     }
     for operation, expected_result in (("BIND", "BOUND"), ("START", "UNAVAILABLE")):
         request = {"dispatch": held, "operation": operation, "reservationScope": pins["scope"]}
-        reply = json.loads(kube2.succeed(shlex.join([
+        reply = json.loads(queue_host.succeed(shlex.join([
             tools["grpcurl"], "-plaintext", "-connect-timeout", "5", "-max-time", "30",
             "-import-path", tools["authorityProto"], "-proto", "authority.proto",
             "-d", json.dumps(request), f"{services[1]}:{port}", "hydra.worker.v1.RealizationWorker/Control",
@@ -221,16 +221,16 @@ with subtest("A Ready replacement cannot start the held grant until the scaler a
     assert admitted_uid(1) == original[0].encode() and standby_endpoints() == [elastic[0]]
     check_unclaimed()
 
-    kube2.succeed(f"kill -CONT {consumer[0]}")
+    queue_host.succeed(f"kill -CONT {consumer[0]}")
     rejected = f"hydra-scheduler: held realization {anchor}: realization unavailable or without an accepted decision"
 
     def revisited():
-        events = kube2.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + consumer[1])
+        events = queue_host.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + consumer[1])
         return rejected in events.splitlines()
 
     until(revisited)
     check_unclaimed()
-    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-replacement", *scaler]))
+    queue_host.succeed(shlex.join(["systemd-run", "--unit=scaler-replacement", *scaler]))
     until(lambda: ready(1))
     assert identity(1) == elastic and standby_endpoints() == [elastic[0]]
     standby.wait_until_succeeds(f"grep -Fx job {gates}/started", timeout=timeout)
@@ -275,7 +275,7 @@ def fleet_epoch():
 
 
 def standby_actions(invocation):
-    events = kube2.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + invocation)
+    events = queue_host.succeed("journalctl -b --no-pager -o cat _SYSTEMD_INVOCATION_ID=" + invocation)
     rows = [json.loads(line) for line in events.splitlines() if line.startswith("{")]
     return [row["action"] for row in rows if row["name"] == names[1] and row["claimant"] == claimants[1]]
 
@@ -284,17 +284,17 @@ with subtest("A new scaler keeps the same claimed standby running beyond idle gr
     previous_epoch = fleet_epoch()
     previous = unit_identity("scaler-replacement")
     charged = snapshot()
-    kube2.succeed(f"kill -KILL {previous[0]}")
-    kube2.wait_until_succeeds("systemctl is-failed --quiet scaler-replacement", timeout=timeout)
+    queue_host.succeed(f"kill -KILL {previous[0]}")
+    queue_host.wait_until_succeeds("systemctl is-failed --quiet scaler-replacement", timeout=timeout)
     assert fleet_epoch() == previous_epoch and snapshot() == charged
-    kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-recovered", "--service-type=exec", *scaler]))
+    queue_host.succeed(shlex.join(["systemd-run", "--unit=scaler-recovered", "--service-type=exec", *scaler]))
     recovered = unit_identity("scaler-recovered")
     assert recovered[1] != previous[1]
     until(lambda: "running" in standby_actions(recovered[1]))
     assert fleet_epoch() == previous_epoch + 1
     # Require a successful reconciliation after a full grace interval.
     # Neither the scaler PID nor an old log message implies continued demand.
-    kube2.succeed(f"sleep {grace}", timeout=timeout)
+    queue_host.succeed(f"sleep {grace}", timeout=timeout)
     turns = len(standby_actions(recovered[1]))
     until(lambda: "running" in standby_actions(recovered[1])[turns:])
     assert set(standby_actions(recovered[1])) == {"running"}
@@ -307,13 +307,13 @@ with subtest("A new scaler keeps the same claimed standby running beyond idle gr
 
 
 with subtest("The same consumer settles B before the new scaler contracts it"):
-    before_release = float(kube2.succeed("cat /proc/uptime").split()[0])
+    before_release = float(queue_host.succeed("cat /proc/uptime").split()[0])
     finish(1)
     assert unit_identity() == consumer
-    kube2.succeed("systemctl stop warm-consumer.service")
+    queue_host.succeed("systemctl stop warm-consumer.service")
     result(1, drv, output)
     assert identity(0) == baseline and identity(1) == elastic
-    assert missing(kube2, drv, output) == {drv, output}
+    assert missing(queue_host, drv, output) == {drv, output}
     assert sql("SELECT count(*),sum(slot_held) FROM hydra_resource_reserved_grants") == "4|0"
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "2"
 

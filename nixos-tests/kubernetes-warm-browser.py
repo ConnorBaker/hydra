@@ -35,7 +35,7 @@ def curl(name, *args):
 def submit(name, token=None):
     url = f"{origin}/jobset/demo/{name}"
     if token is None:
-        page = kube2.succeed(curl(name, "-H", "Accept: text/html"))
+        page = queue_host.succeed(curl(name, "-H", "Accept: text/html"))
         form = re.search(r'<form method="post"\s+action="([^"]+)">(.*?)</form>', page, re.S)
         assert form is not None and form[1] == url
         field = re.search(r'<input type="hidden" name="triggerId"\s+value="([0-9a-f-]{36})"', form[2])
@@ -43,7 +43,7 @@ def submit(name, token=None):
         token = field[1]
     post = curl(name, "-H", "Accept: text/html", "-H", f"Origin: {origin}", "--referer", url,
                 "--data-urlencode", f"triggerId={token}", "-o", "/dev/null", "-w", "%{http_code} %{redirect_url}")
-    assert kube2.succeed(post).strip() == f"303 {url}"
+    assert queue_host.succeed(post).strip() == f"303 {url}"
     row = sql("SELECT CAST(scope AS TEXT),CAST(trigger AS TEXT) FROM hydra_jobset_runs "
               f"WHERE invocation={jobs.index(name)+1}", registrations)
     assert row == f'["demo","{name}"]|{token}', row
@@ -94,9 +94,9 @@ def connect(*, published=None):
         } for i, profile in enumerate(profiles)]},
         "realizationWorkers": routes,
     })
-    kube2.succeed("systemctl start scheduled-web")
-    kube2.wait_until_succeeds(curl("first", "-H", "Accept: application/json"), timeout=timeout)
-    assert json.loads(kube2.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
+    queue_host.succeed("systemctl start scheduled-web")
+    queue_host.wait_until_succeeds(curl("first", "-H", "Accept: application/json"), timeout=timeout)
+    assert json.loads(queue_host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file]))) == pins
     assert sql("SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin", registrations) == pins["scope"]
     return offers, choices
 
@@ -177,7 +177,7 @@ def result(index, drv, output, available=True):
     worker = expected_worker(index)
 
     def observed():
-        run = json.loads(kube2.succeed(curl(jobs[index], "-H", "Accept: application/json")))["latest"]
+        run = json.loads(queue_host.succeed(curl(jobs[index], "-H", "Accept: application/json")))["latest"]
         assert run["id"] == index + 1, run
         if run["status"] == "pending":  # First sealed read starts asynchronous report accounting.
             return False
@@ -191,7 +191,7 @@ def result(index, drv, output, available=True):
             return False
         assert build["worker"] == ("claimant " + claimants[worker] if available else None), build
         assert build["outputPath"] == (output if available else None), build
-        html = kube2.succeed(curl(jobs[index], "-H", "Accept: text/html"))
+        html = queue_host.succeed(curl(jobs[index], "-H", "Accept: text/html"))
         assert f"Run {index+1}</h3>" in html and output in html
         if available:
             return "claimant " + claimants[worker] in html
@@ -213,7 +213,7 @@ def snapshot():
 
 def replay(first, second, before_release, third=None):
     until(cold)
-    assert float(kube2.succeed("cat /proc/uptime").split()[0]) - before_release >= grace - 0.1
+    assert float(queue_host.succeed("cat /proc/uptime").split()[0]) - before_release >= grace - 0.1
     before = snapshot()
     submit("first", first)
     submit("second", second)
