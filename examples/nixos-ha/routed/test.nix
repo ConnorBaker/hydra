@@ -8,6 +8,7 @@
   retained ? false,
   journalLoss ? false,
   sourceLoss ? false,
+  retainedWorkerLoss ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -18,10 +19,18 @@ let
     iets = hydra.inputs.iets.packages.${system}.default;
   };
 in
-if retained || journalLoss || sourceLoss then
-  assert !(retained && journalLoss) && !(sourceLoss && (retained || journalLoss));
+if retained || journalLoss || sourceLoss || retainedWorkerLoss then
+  assert
+    hydra.inputs.nixpkgs.lib.count (x: x) [
+      retained
+      journalLoss
+      sourceLoss
+      retainedWorkerLoss
+    ] == 1;
   assert !headless && !managedRoute && !redundantBrowser && !replaceExecution && roleLoss == null;
-  import ../../../nixos-tests/routed-retained.nix (common // { inherit journalLoss sourceLoss; })
+  import ../../../nixos-tests/routed-retained.nix (
+    common // { inherit journalLoss sourceLoss retainedWorkerLoss; }
+  )
 else
   import ../../../nixos-tests/postgres-native-worker-gateway.nix (
     common
