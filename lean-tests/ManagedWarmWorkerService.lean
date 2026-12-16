@@ -282,6 +282,18 @@ private def polling (psql service profile directory scheduler : System.FilePath)
         (← readResult decode reader item call 0).isNone) "unstarted worker reported success"
       withWorker (startArgs service file directory actor) do
         ready
+        -- Only the configured logical worker differs. The same live actor
+        -- and held dispatch must remain available to the original placement.
+        let changed := directory / "other-worker.json"
+        let fields ← IO.ofExcept (Json.parse (← IO.FS.readFile second))
+        IO.FS.writeFile changed (fields.setObjVal! "worker" (toJson "other-worker")).compress
+        withPoller scheduler changed do
+          await (do return (← revision db "held") ≥ before + 2) "changed worker did not revisit the hold"
+        let retained ← revision db "held"
+        require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
+          (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] &&
+          (← pool.journal.read handle.key handle.dispatch) == .unrecorded && !(← entered.pathExists))
+          "a different registered worker consumed the original hold"
         withPoller scheduler second do
           await entered.pathExists "replacement scheduler did not launch the original grant"
           require ((← pool.store.held) == #[(handle.key, handle.dispatch.assignment)]) "wrong active hold"
@@ -289,7 +301,7 @@ private def polling (psql service profile directory scheduler : System.FilePath)
           await (do return (← pool.store.held).isEmpty) "continuous scheduler did not settle"
           let .terminal (.succeeded bytes) ← pool.store.read handle.key
             | throw (IO.userError "missing managed result")
-          require ((NativeResult.read handle bytes .named).isSome && (← revision db "held") > before &&
+          require ((NativeResult.read handle bytes .named).isSome && (← revision db "held") > retained &&
             ((← IO.FS.readFile entered).splitOn "\n").length == 2) "wrong receipt, cursor or launch count"
     let .unknown ← idle.store.authority unused.key | throw (IO.userError "crossed ledger reservation")
     require ((← idle.store.held).isEmpty && (← Managed.admitted blocked.transaction closed 19).isNone)
