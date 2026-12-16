@@ -546,8 +546,30 @@ private def checkBegin : IO Unit := do
         "cleanup requires a matching Begin, even on failure"
     | _ => throw (IO.userError "unexpected upload outcome")
 
+-- Exercise the last two reservations with no intervening table edits.
+-- Repeated entropy must not conceal a changed generation.
+private def checkGeneration : IO Unit := do
+  let suffix := ByteArray.mk (Array.replicate 24 0xab)
+  let previous := UInt64.ofNat (UInt64.size - 2)
+  let last := UInt64.ofNat (UInt64.size - 1)
+  let left := Hydra.Hex.encode (Hydra.Scheduler.Grpc.Upload.Server.handleBytes previous suffix)
+  let right := Hydra.Hex.encode (Hydra.Scheduler.Grpc.Upload.Server.handleBytes last suffix)
+  expect (left != right && Hydra.Scheduler.Grpc.Upload.Client.tokenShape left &&
+    Hydra.Scheduler.Grpc.Upload.Client.tokenShape right) "generation lost under repeated entropy"
+  let table : Hydra.Scheduler.Grpc.Upload.Registration :=
+    ⟨← Std.Mutex.new {}, ← Std.Mutex.new (some previous)⟩
+  for startBytes in ["feffffffffffffff", "ffffffffffffffff"] do
+    let .ok token ← Hydra.Scheduler.Grpc.Upload.Server.draw table
+      | throw (IO.userError "refused an available upload generation")
+    expect (token.startsWith startBytes && Hydra.Scheduler.Grpc.Upload.Client.tokenShape token)
+      "unexpected last upload generations"
+  for _ in [0:2] do
+    let .error exhausted ← Hydra.Scheduler.Grpc.Upload.Server.draw table
+      | throw (IO.userError "upload generation wrapped")
+    expect (exhausted.code == .resourceExhausted) "wrong rollover refusal"
+
 -- The table API accepts a token as an argument. The registered Begin
--- draws it internally. Force reuse only at the table boundary.
+-- issues it internally. Force reuse only at the table boundary.
 open Hydra.Scheduler.Grpc.Upload in
 private def checkReallocatedRelease : IO Unit := do
   let token := String.ofList (List.replicate 64 'b')
@@ -756,6 +778,20 @@ private def check (lost : IO.Ref (Option ByteArray)) (other address : SocketAddr
   discard <| call peer "Release" (UploadId.encode ⟨secondOwner.upload_id⟩) UploadAck.decode
   refused rpc "Read" (close "0").encode .notFound
   refused rpc "Finish" (close "8").encode .notFound
+
+  -- One refused Begin above consumed generation one. The original
+  -- Release must not reach the same header admitted at generation two.
+  let reopened ← call rpc "Begin" begin.encode UploadAck.decode
+  expect (token.startsWith "0000000000000000" && reopened.upload_id.startsWith "0200000000000000" &&
+    Hydra.Scheduler.Grpc.Upload.Client.tokenShape reopened.upload_id) "registration reused a generation"
+  refused rpc "Release" cleanup .notFound
+  refused rpc "Read" (close "0").encode .notFound
+  refused rpc "Finish" (close "8").encode .notFound
+  let fresh := {chunk 0 1 with upload_id := reopened.upload_id}
+  let advanced ← call rpc "Append" fresh.encode UploadAck.decode
+  expect (advanced.upload_id == reopened.upload_id && advanced.position == "1")
+    "delayed cleanup reached the new upload"
+  discard <| call rpc "Release" (UploadId.encode ⟨reopened.upload_id⟩) UploadAck.decode
 
   let deadline := (← IO.monoMsNow) + 20000
   let plan ← match ← Hydra.Scheduler.Grpc.Upload.planBefore "127.0.0.1" address deadline snapshot with
@@ -1212,6 +1248,7 @@ def main : IO Unit := do
   checkResults
   checkLifetime
   checkReallocatedRelease
+  checkGeneration
   checkLargePlan
   checkReconnect
   checkRetryRoute false

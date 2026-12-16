@@ -221,6 +221,26 @@ theorem Removed.release_missing
       (afterRefusal host.table host.policy attempt) := by
   exact release_absent (removed.absent_after_sweep later) fits decoded
 
+/-- A delayed Release does not target a later upload at this registration.
+The ordinary idle sweep can still expire it.
+Account for the original and all intervening successful Begins by
+distinct reservation events, independently of their table edit order. -/
+theorem Removed.release_reserved {raw : ByteArray} {start stop : World}
+    {cursor issued} {kept draws : List ByteArray}
+    (removed : Removed host token snapshot rows a b next)
+    (original : issue host.table start = .ok (.ok raw) stop)
+    (encoded : token = Hydra.Hex.encode raw)
+    (later : Log host.policy token next draws events (beforeEdit host.table attempt))
+    (serial : Reservations cursor issued)
+    (subset : kept.Sublist issued) (commits : kept.Perm (raw :: draws))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) :=
+  removed.release_missing
+    (later.reserved ⟨encoded, _, _, _, original⟩ serial subset commits) fits decoded
+
 /-- A replacement registration also refuses Release if its own history
 from empty has no committed Begin for this token. The original listener's
 history imposes no condition on this separate table. -/
@@ -249,7 +269,7 @@ theorem release_current {row : Lifetime.Entry}
       reply.encode .ok attempt stop ∧
       (Edit.release token).Applied host.table host.policy reply attempt stop now erased ∧
       erased[token]? = none := by
-  let ref := Std.Mutex.ref host.table
+  let ref := Std.Mutex.ref host.table.toMutex
   let time := IO.monoMsNow (host.table.mutex.lock attempt).state
   let prior := (ref.get : BaseIO _) time.state
   let erased := (afterSweep host.table host.policy attempt).erase token

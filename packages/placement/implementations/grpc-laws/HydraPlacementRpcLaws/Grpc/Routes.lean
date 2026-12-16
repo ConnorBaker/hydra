@@ -154,10 +154,10 @@ theorem finish_route {policy : Upload.Policy} {u v : World}
       .ok server v)
     (ran : Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ input wire header, ∃ rows : Array ByteArray, ∃ table : Std.Mutex Upload.Lifetime.Entries,
+    ∃ input wire header, ∃ rows : Array ByteArray, ∃ table : Upload.Registration,
       let state : State := State.mk policy table planner
-      (liftM (m := BaseIO) (Std.Mutex.new (∅ : Upload.Lifetime.Entries)) :
-        IO (Std.Mutex Upload.Lifetime.Entries)) u = .ok table v ∧
+      (liftM (m := BaseIO) Upload.Registration.new :
+        IO Upload.Registration) u = .ok table v ∧
       messages = #[input] ∧
       (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire ∧
       payload = (Upload.Server.ack wire.upload_id header 0 rows.size).encode ∧
