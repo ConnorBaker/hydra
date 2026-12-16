@@ -298,9 +298,9 @@ def interrupt_poller(binary, config, work, sql, wait_for, public, replay, row, t
     def journal():
         entry, = json.loads(run("sqlite3", "-readonly", "-json", "-cmd", ".timeout 5000",
                                 work / "reports.sqlite", """
-            SELECT invocation, number, ordinal, hex(source) AS source, hex(report) AS report,
-                   CAST(outcome AS TEXT) AS outcome
-            FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number)
+            SELECT invocation, number, ordinal, next_ordinal, hex(source) AS source, hex(report) AS report,
+                   CAST(outcome AS TEXT) AS outcome, (SELECT count(*) FROM hydra_eval_prelaunch) AS prelaunch
+            FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)
         """))
         return entry
 
@@ -331,7 +331,7 @@ def interrupt_poller(binary, config, work, sql, wait_for, public, replay, row, t
             profile=producer["profile"], operation=producer["operation"], profileBinding=source.decode())
         opened = journal()
         assert int(opened["invocation"]) == invocation and int(opened["number"]) == int(opened["ordinal"]) == 0
-        assert opened["outcome"] is None
+        assert opened["next_ordinal"] == "1" and opened["outcome"] is None and opened["prelaunch"] == 0
         assert bytes.fromhex(opened["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
         job = json.loads(bytes.fromhex(opened["report"]))
         assert job["attrPath"] == json.loads(blob(intent["name"])) == ["greeting"]
