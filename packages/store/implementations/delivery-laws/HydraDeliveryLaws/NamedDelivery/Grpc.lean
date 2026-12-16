@@ -17,7 +17,9 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {limit : Nat} {call : Call} {input output : ByteArray} {q : Request}
   {s t : World} {report : Lean.Json}
 
-private theorem handled
+/-- A decoded confirmation at the paired handler identifies the exact
+callback and its encoded reply, retaining the codec’s JSON comparison. -/
+theorem handled
     (decoded : decodeRequest limit input = some q)
     (ok : handle limit call input s = .ok (output, .ok) t)
     (accepted : decodeReply limit q output = some ⟨q, .confirmed report⟩) :

@@ -114,4 +114,87 @@ theorem checked_sender {Fact : Type*}
     observed, verified, ?_⟩
   exact fun view coherent => singleton result view coherent allowed facts classify _ _
 
+open Protocol.NamedDelivery (Routed)
+
+/-- Fresh and resumed deliveries select a terminal call under the ACK lock.
+Publication additionally requires the protected event actually loaded by
+this command, the original worker read and the paired receiving handler. -/
+theorem delivered_sender {Fact : Type*}
+    (allowed : Demand Fact (Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (classify : Artifact → Option String)
+    (done : Command.runSender file orderFile state false configured stage s = .ok report t) :
+    ∃ a b cfg o x y route event first expected u v w,
+      Command.sender a b x = .ok (cfg, o) y ∧ LoadedIssuance b event ∧
+      (∀ saved, event = some saved → Companion state saved) ∧
+      deliver o expected (configured cfg) (stage cfg) u = .ok report v ∧
+      Confirmation o state route expected first report u v w ∧
+      ∃ action nonce k, let req : Request := ⟨o, nonce, action⟩
+        (∃ phase, Routed expected phase action) ∧
+        configured cfg req k = .ok ⟨req, .confirmed report⟩ v ∧
+        (event ≠ none → ∃ e : Publication.Entry,
+          event = some ⟨e.issued, some e.winner, e.registration?⟩ ∧ first = e.first ∧
+          e.registration?.isSome = true ∧
+          ∀ (q : Publication.Query) (reference : String),
+          Publication.Subscriber.Issued q e → q.workerPath = some e.winner.path →
+          Publication.bindEntry q e = some (o, reference) →
+          Publication.Subscriber.DispatchRead q e.winner.path ∧
+          o.checkReport report = .ok reference ∧
+          ((expected = none ∧ report = e.first) ∨ expected = some reference) ∧
+          ∀ {registry : Store.Retention.Registry} {transfer : Transfer}
+              {peer : Call} {l m r z : World},
+            Receiver.openCallWith o registry transfer l = .ok peer m →
+            Grpc.decodeRequest cfg.maxBytes (Grpc.encodeRequest req) = some req →
+            Grpc.handle cfg.maxBytes peer (Grpc.encodeRequest req) r =
+              .ok (Grpc.encodeReply ⟨req, .confirmed report⟩, .ok) z →
+            ∃ actual held claim, peer req r = .ok ⟨req, .confirmed actual⟩ z ∧
+              (report == actual) = true ∧ decode e.winner.retained e.issued.request.source = .ok held ∧
+              o.check = .ok claim ∧ claim.root = held.root ∧ claim.root.path = e.winner.path ∧
+              registry.directory.toString = e.issued.request.directory ∧
+              registry.destination = claim.destination ∧
+              ∃ (result : Confirmed claim) (h : World), encode result.retained = .ok actual ∧
+                (∀ p : String, held.table[p]? = result.retained.observation.table[p]?) ∧
+                VerifiedRead registry (Handoff.answer result).tag result.retained h ∧
+                ∀ view, Interprets registry (Handoff.answer result).tag result.retained h view →
+                  ((fun _ => claim.root) ∈ JobPublication.directResults allowed classify
+                      q.citation.derivation [] {q.selection.output} view facts ↔
+                    ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output =
+                      some claim.root)) := by
+  obtain ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w,
+    loaded, input, index, sent, ack⟩ := Issue.sent done
+  obtain ⟨action, nonce, echo, k, called, phase⟩ := confirmed_call sent
+  obtain ⟨same, _, decoded⟩ := Grpc.client_received called
+  change echo = _ at same
+  subst echo
+  refine ⟨a, b, cfg, o, x, y, route, event, first, expected, u, v, w,
+    loaded, input, index, sent, ack, action, nonce, k, phase, called, ?_⟩
+  intro indexed
+  obtain ⟨e, selected, recorded, registered⟩ := input.entry indexed first
+  refine ⟨e, selected, recorded.symm, registered, ?_⟩
+  intro q reference issued picked bound
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, assembled, _, stored⟩ := Publication.bindEntry_iff.mp bound
+  rw [recorded] at stored
+  obtain ⟨_, ref, _, _, _, _, checked, pinned, _⟩ := delivered_report assembled sent
+  have history := ack.reference stored
+  refine ⟨issued.dispatch bound picked, ?_, ?_, ?_⟩
+  · rcases history with ⟨_, rfl⟩ | known
+    · exact stored
+    · rwa [← pinned reference known] at checked
+  · exact history.imp (fun h => ⟨h.1, h.2.symm.trans recorded.symm⟩) id
+  intro registry transfer peer l m r z opened request paired
+  obtain ⟨echo, actual, call, _, equal⟩ := Grpc.handled request paired decoded
+  obtain ⟨rfl, _, _, claim, valid, dest, dir, result, encoding, _, _, _, h, captured⟩ :=
+    Receiver.openCallWith_confirmed opened call
+  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, _, _, _, ok,
+    read, _, _, path, root, rows⟩ := attributed assembled
+  have eq := Except.ok.inj (valid.symm.trans ok)
+  subst original
+  rw [← result.roots] at captured
+  refine ⟨actual, held, claim, call, equal, read, valid, root.symm, path, by rw [dir, routeEq],
+    dest, result, h, encoding, fun p => (rows p).symm.trans (result.metadata_eq p),
+    retained_read captured, ?_⟩
+  intro view meaning
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, sameRows⟩ := capture_calls captured
+  obtain ⟨registered, trusted⟩ := meaning _ _ _ _ verify last
+  exact singleton result view (verified_rows sameRows registered trusted) allowed facts classify _ _
+
 end Hydra.Controller.NamedDelivery
