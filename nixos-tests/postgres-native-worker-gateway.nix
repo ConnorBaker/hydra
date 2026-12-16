@@ -8,6 +8,7 @@
   namedChild ? false,
   childScheduler ? false,
   childReplay ? false,
+  interruptStart ? false,
   headless ? false,
   planned ? false,
   beforeDetachedRead ? false,
@@ -37,6 +38,7 @@ assert !planned || headless;
 assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
 assert !childScheduler || namedChild;
 assert !childReplay || childScheduler;
+assert !interruptStart || childReplay;
 assert !namedChild || (evidenced && !routed && !headless && !planned);
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
@@ -110,6 +112,8 @@ let
       "hydra-postgres-external-evidenced-worker-gateway"
     else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
+    else if interruptStart then
+      "hydra-postgres-named-child-scheduler-interrupted"
     else if childReplay then
       "hydra-postgres-named-child-scheduler-replay"
     else if childScheduler then
@@ -293,12 +297,17 @@ let
     exit 1
   '';
   scheduler = pkgs.callPackage leanPrograms.hydra-scheduler-postgres.wrap { };
+  childMode =
+    if interruptStart then
+      "interrupted"
+    else if childReplay then
+      "replay"
+    else
+      "dispatch";
   dispatchChild = pkgs.writeShellScript "dispatch-child" ''
     set -euo pipefail
     exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedRound.lean} \
-      ${
-        if childReplay then "replay" else "dispatch"
-      } ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
+      ${childMode} ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
   '';
   childRun = pkgs.writeShellScript "named-child" ''
     set -euo pipefail
@@ -321,7 +330,7 @@ let
       "$1" ${postgres}/bin/psql named_source named_other ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${state}/producer ${lib.getExe leanPrograms.hydra-lean-evaluator} ${childProducer} \
       ${childService} ${lib.getExe leanPrograms.hydra-worker} ${pkgs.coreutils}/bin/false ${system} \
-      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run${lib.optionalString childScheduler " ${dispatchChild}"}${lib.optionalString childReplay " replay ${lib.getExe scheduler}"}
+      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run${lib.optionalString childScheduler " ${dispatchChild}"}${lib.optionalString childReplay " ${childMode} ${lib.getExe scheduler}"}
   '';
   childScript = ''
     from datetime import timedelta
@@ -343,6 +352,10 @@ let
           assert "Named child realized, drained and settled after both lost source replies" in result, result
         ''
     }
+    ${lib.optionalString interruptStart ''
+      assert "Original worker activated the delayed claim before scheduler replacement" in result, result
+      assert "Only one matching claim insertion was attempted through retirement" in result, result
+    ''}
     ${lib.optionalString childScheduler ''
       assert "Installed scheduler consumed the child permission and replay retained its occurrence" in result, result
     ''}

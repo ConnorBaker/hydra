@@ -747,6 +747,7 @@ private structure Tools where
   system : String
   scheduler : Option String
   replay : Option (String × String)
+  delayed : Option Postgres.Transaction
 
 private def policy (tools : Tools) : NamedRealizationConsumer.Postgres.Execution.Policy where
   prepare h := do
@@ -857,6 +858,55 @@ private def replayChild (j : Job) (valid : Policy) (runner config : String)
     "worker evidence changed after offline replay"
   return replay
 
+-- Count actual INSERT attempts, including retries that would lose to
+-- ON CONFLICT. Keep the worker transaction open through the client
+-- deadline. The sequences are visible outside that transaction.
+open NamedRealizationConsumer.Postgres.Execution in
+private def delayedClaim (tx : Postgres.Transaction) (j : Job)
+    (handle : Hydra.Agent.Control.DispatchHandle) (send : IO String) : IO String := do
+  let k := handle.key
+  let d := handle.dispatch
+  discard <| tx s!"
+    CREATE SEQUENCE public.claim_attempt;
+    CREATE SEQUENCE public.allow_claim;
+    CREATE FUNCTION public.await_client_exit() RETURNS trigger LANGUAGE plpgsql AS $f$
+    DECLARE until_time timestamptz := clock_timestamp() + interval '60 seconds';
+    BEGIN
+      IF nextval('public.claim_attempt') <> 1 THEN RAISE EXCEPTION 'second launch attempt'; END IF;
+      IF NOT EXISTS (SELECT FROM hydra_reserved_evidenced.recoverable_grants
+        WHERE request_id = NEW.request_id AND generation = NEW.generation
+          AND assignment = NEW.assignment AND operation = {d.operation} AND claimant = {d.claimant}
+          AND descriptor = decode('{Hydra.Sql.encodeBlob d.descriptor.toUTF8}', 'hex'))
+        THEN RAISE EXCEPTION 'crossed managed grant'; END IF;
+      PERFORM pg_advisory_xact_lock(2177, 81);
+      WHILE NOT (SELECT is_called FROM public.allow_claim) LOOP
+        IF clock_timestamp() > until_time THEN RAISE EXCEPTION 'claim gate timeout'; END IF;
+        PERFORM pg_sleep(0.05);
+      END LOOP;
+      RETURN NEW;
+    END $f$;
+    CREATE TRIGGER await_client_exit BEFORE INSERT ON hydra_reserved_evidenced.launches
+      FOR EACH ROW WHEN (NEW.request_id = {k.request} AND NEW.generation = {k.generation}
+        AND NEW.assignment = {d.assignment} AND NEW.state = 'claimed')
+      EXECUTE FUNCTION public.await_client_exit()" false
+  let progress ← try
+    let result ← send
+    -- Inspect committed state only. An Observe RPC here would wait on
+    -- the same worker that is still processing Start.
+    let origin ← original j
+    let store := j.pool.pool.store
+    check (origin.entry == .pending (some 0) && origin.charged == some true &&
+      (← store.authority k) == .pending (some 0) && (← store.held).contains (k, 0) &&
+      decide ((← store.dispatch k) = some d) &&
+      decide ((← j.pool.journal.read k d) = .unrecorded)) "unknown Start changed committed grants"
+    pure result
+  finally
+    discard <| tx "SELECT nextval('public.allow_claim')" false
+  for _ in [:200] do
+    if let .claimed ← j.pool.journal.read k d then return progress
+    IO.sleep 50
+  throw (IO.userError "original worker did not commit the delayed claim")
+
 open NamedRealizationConsumer.Postgres.Execution in
 private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedTransport)
     (handle : Hydra.Agent.Control.DispatchHandle) (port : UInt16) (stop : IO Unit) : IO Unit := do
@@ -873,7 +923,10 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
   let issued ← tools.scheduler.mapM fun command => do
     charged
     try
-      let progress ← IO.Process.run {cmd := command, args := #[toString port]}
+      let send := IO.Process.run {cmd := command, args := #[toString port]}
+      let progress ← match tools.delayed with
+        | none => send
+        | some tx => delayedClaim tx j handle send
       if tools.replay.isSome then IO.eprintln progress
     catch error =>
       inspectDispatch j rpc handle
@@ -881,6 +934,13 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
     let some journal := j.pool.journal.managed | throw (IO.userError "missing managed journal")
     let some claim ← journal.read handle.key handle.dispatch
       | throw (IO.userError "scheduler did not obtain the exact launch")
+    if tools.delayed.isSome then
+      -- Before the first replacement process runs, observe the same
+      -- worker after the permission handoff, not just its SQL insert.
+      let .ok (.observation (some snapshot)) ← rpc.send j.target.token handle .observe
+        | throw (IO.userError "missing late Start observation")
+      check (snapshot.phase == .active) "delayed claim did not reach the worker action"
+      IO.println "Original worker activated the delayed claim before scheduler replacement"
     -- A tiny build may already be retired. A duplicate Start must never
     -- consume a new permission in either phase.
     charged
@@ -917,6 +977,10 @@ private def executeChild (tools : Tools) (j : Job) (rpc : WorkerDispatch.ScopedT
     "wrong actual Nix output"
   check (Hydra.Agent.NativeResult.read {handle with dispatch.operation := 82} result.receipt).isNone
     "receipt accepted another operation"
+  if let some tx := tools.delayed then
+    check ((← tx "SELECT last_value FROM public.claim_attempt WHERE is_called" true) == "1")
+      "replayed permission acquisition after late Start"
+    IO.println "Only one matching claim insertion was attempted through retirement"
   if tools.replay.isSome then
     IO.println "Installed scheduler recovered the charged success and released it offline"
     return
@@ -1323,18 +1387,20 @@ end Delivery
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
+  let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
   let tools ← match args.drop 12 with
     | [] => pure none
-    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none none))
+    | ["execute", nix, nixStore, runner] => pure (some (Delivery.Tools.mk nix nixStore runner system none none none))
     | ["execute", nix, nixStore, runner, scheduler] =>
-      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler) none))
-    | ["execute", nix, nixStore, runner, scheduler, "replay", consumer] =>
+      pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler) none none))
+    | ["execute", nix, nixStore, runner, scheduler, mode@"replay", consumer]
+    | ["execute", nix, nixStore, runner, scheduler, mode@"interrupted", consumer] =>
       pure (some (Delivery.Tools.mk nix nixStore runner system (some scheduler)
-        (some (consumer, (System.FilePath.mk directory / "consumer.json").toString))))
+        (some (consumer, (System.FilePath.mk directory / "consumer.json").toString))
+        (if mode == "interrupted" then some (client "named_child") else none)))
     | _ => throw (IO.userError "expected optional execute, nix, nix-store and systemd-run")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
-  let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
   let execute := Postgres.transactionOn {cmd := psql}
   let pinned ← fixedIdentity execute (client other) (client original) seed
   let frame ← source (client original) seed false

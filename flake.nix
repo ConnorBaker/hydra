@@ -348,6 +348,8 @@
           postgres-named-child-scheduler = hydraJobs.nixosTests.postgres-named-child-scheduler.${system};
           postgres-named-child-scheduler-replay =
             hydraJobs.nixosTests.postgres-named-child-scheduler-replay.${system};
+          postgres-named-child-scheduler-interrupted =
+            hydraJobs.nixosTests.postgres-named-child-scheduler-interrupted.${system};
           postgres-evidenced-worker-gateway =
             hydraJobs.nixosTests.postgres-evidenced-worker-gateway.${system};
           postgres-external-evidenced-worker-gateway =
