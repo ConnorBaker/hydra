@@ -16,7 +16,7 @@ namespace Hydra.Evaluator.Grpc.Fallback
 
 open ReportRanges (World Returns)
 open PageWire
-open private readPageWith readChunk callRead readRanges readOrThrow
+open private readPageWith readChunk callRead readRanges readRecord readOrThrow
   PageWire.validateLimit PageWire.encodeRequest from HydraEvaluationRpc.Grpc.Client
 open private JournalAuthority.Reader.mk JournalAuthority.Box.get_wrap from HydraEvaluationApi.JournalAuthority
 
@@ -66,7 +66,12 @@ private theorem recovered (valid : PageWire.validateLimit limit = .ok ())
     (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
     (trace : Exhausted endpoint deadline authority attempt start limit t u)
     (pull : Returns (readRanges endpoint deadline attempt start authority reconstructionBytes)
-      u (.ok (echo, result)) v) :
+      u (.ok (echo, result)) v ∨
+      ∃ (w : World) (status : _root_.Grpc.Status),
+        Returns (readRanges endpoint deadline attempt start authority reconstructionBytes)
+          u (.error (0, .status status)) w ∧ status.code == .resourceExhausted ∧
+        Returns (readRecord endpoint deadline attempt start authority reconstructionBytes status)
+          w (.ok (echo, result)) v) :
     Returns (readPageWith endpoint attempt start limit authority reconstructionBytes) s (.ok (echo, result)) v := by
   unfold Returns readPageWith
   rw [valid]
@@ -80,7 +85,12 @@ private theorem recovered (valid : PageWire.validateLimit limit = .ok ())
   · rintro a ⟨status, eq, read⟩
     refine EST.bind_ok.mpr ⟨_, _, read, ?_⟩
     simp only [eq, ↓reduceIte, lt_self_iff_false]
-    exact ioBind pull rfl
+    rcases pull with reports | ⟨w, status, refused, code, records⟩
+    · exact ioBind reports rfl
+    refine ioBind refused ?_
+    unfold Returns
+    simp only [code, beq_self_eq_true, Bool.true_and, ↓reduceIte]
+    exact ioBind records rfl
 
 /-- The range client runs on the original route, deadline and byte budget. -/
 def UsesClient (endpoint : Endpoint) (deadline : Nat) (authority : Option JournalAuthority.Id)
@@ -105,6 +115,38 @@ def selected (endpoint : Endpoint) (authority : Option JournalAuthority.Id)
 
 variable {read : Nat → IO (Except ReadError ReportRanges.Fragment)}
 
+private theorem selected_ok
+    (ok : Returns (readPageWith endpoint attempt start limit authority reconstructionBytes)
+      s (.ok (authority.map (·.val), result)) v) :
+    (selected endpoint authority reconstructionBytes).readPage attempt start limit s = .ok result v := by
+  cases authority with
+  | none =>
+    change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v
+    unfold readOrThrow
+    refine EST.bind_ok.mpr ⟨.ok result, v, ?_, rfl⟩
+    unfold readPage
+    exact EST.bind_ok.mpr ⟨_, _, ok, rfl⟩
+  | some id =>
+    dsimp only [selected, readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
+      JournalAuthority.Reader.mk]
+    rw [JournalAuthority.Box.get_wrap]
+    have checked : ∃ receipt, JournalAuthority.Wire.checked id id.val result = .ok receipt := by
+      simp [JournalAuthority.Wire.checked]
+      exact ⟨_, rfl⟩
+    obtain ⟨receipt, eq⟩ := checked
+    have accepted : readPageAtAuthority endpoint id attempt start limit reconstructionBytes s =
+        .ok (.ok receipt) v := by
+      unfold readPageAtAuthority
+      refine EST.bind_ok.mpr ⟨_, _, ok, ?_⟩
+      dsimp only [Option.map]
+      rw [eq]
+      rfl
+    have returned : readOrThrow (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s =
+        .ok receipt v := by
+      unfold readOrThrow
+      exact EST.bind_ok.mpr ⟨_, _, accepted, rfl⟩
+    exact EST.bind_ok.mpr ⟨_, _, returned, by rw [(JournalAuthority.Wire.checked_value eq).2]; rfl⟩
+
 /-- The actual page reader returns the reconstructed result. For a
 qualified route, acceptance of the echo follows from the pull itself. -/
 theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
@@ -126,35 +168,30 @@ theorem linked (valid : 0 < limit ∧ limit ≤ maxPageReports)
   have ok := recovered (reconstructionBytes := reconstructionBytes) validLimit budget trace
     (echo := (request authority attempt start).authority)
     (v := v) (result := result)
-    (ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
-      (fun msg => (0, ReadError.invalidReply msg)) pull)
-  cases authority with
-  | none =>
-    change readOrThrow (readPage endpoint attempt start limit reconstructionBytes) s = .ok result v
-    unfold readOrThrow
-    refine EST.bind_ok.mpr ⟨.ok result, v, ?_, rfl⟩
-    unfold readPage
-    exact EST.bind_ok.mpr ⟨_, _, ok, rfl⟩
-  | some id =>
-    dsimp only [selected, readerAtAuthority, JournalAuthority.Wire.ofChecked, JournalAuthority.Reader.reader,
-      JournalAuthority.Reader.mk]
-    rw [JournalAuthority.Box.get_wrap]
-    have checked : ∃ receipt, JournalAuthority.Wire.checked id id.val result = .ok receipt := by
-      simp [JournalAuthority.Wire.checked]
-      exact ⟨_, rfl⟩
-    obtain ⟨receipt, eq⟩ := checked
-    have accepted : readPageAtAuthority endpoint id attempt start limit reconstructionBytes s =
-        .ok (.ok receipt) v := by
-      unfold readPageAtAuthority
-      refine EST.bind_ok.mpr ⟨_, _, ok, ?_⟩
-      dsimp only [request, Option.map]
-      rw [eq]
-      rfl
-    have returned : readOrThrow (readPageAtAuthority endpoint id attempt start limit reconstructionBytes) s =
-        .ok receipt v := by
-      unfold readOrThrow
-      exact EST.bind_ok.mpr ⟨_, _, accepted, rfl⟩
-    exact EST.bind_ok.mpr ⟨_, _, returned, by rw [(JournalAuthority.Wire.checked_value eq).2]; rfl⟩
+    (.inl (ReportRanges.pull_mapError (fun offset (e : ReadError) => (offset, e))
+      (fun msg => (0, ReadError.invalidReply msg)) pull))
+  exact selected_ok (result := result) (authority := authority) ok
+
+/-- A refusal at report byte zero selects the component reader on the
+same call. Its checked echo and result reach the original page reader. -/
+theorem record_linked {id : JournalAuthority.Id} {w : World} {status : _root_.Grpc.Status}
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (budget : Returns (liftM endpoint.deadline : IO Nat) s deadline t)
+    (trace : Exhausted endpoint deadline (some id) attempt start limit t u)
+    (refused : Returns (readRanges endpoint deadline attempt start (some id) reconstructionBytes)
+      u (.error (0, .status status)) w)
+    (code : status.code == .resourceExhausted)
+    (records : Returns (readRecord endpoint deadline attempt start (some id) reconstructionBytes status)
+      w (.ok (some id.val, result)) v) :
+    (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
+      .ok result v := by
+  have validLimit : PageWire.validateLimit limit = .ok () := by
+    unfold PageWire.validateLimit
+    simp [valid.1, valid.2]
+    rfl
+  have ok := recovered (result := result) (echo := some id.val) (reconstructionBytes := reconstructionBytes)
+    validLimit budget trace (.inr ⟨w, status, refused, code, records⟩)
+  exact selected_ok (authority := some id) ok
 
 open ReportRanges.History
 open Remote.PageHistory (Snapshot Applied)
