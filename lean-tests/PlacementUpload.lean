@@ -879,7 +879,8 @@ private def checkLargeUpload (address : SocketAddressV4) (calls : IO.Ref Nat) : 
 private def withServer (expected : Snapshot)
     (exercise : SocketAddressV4 → IO.Ref Nat → IO Unit)
     (decorate : Grpc.Server → Grpc.Server := id) (cut : Option (IO.Ref Bool) := none)
-    (active : Nat := 1)
+    (active : Nat := 1) (standalone := false)
+    (observe : UInt32 → IO Unit := fun _ => pure ())
     (solve : Nat → Snapshot → IO (Except Grpc.Status Snapshot.Plan) :=
       fun _ => Hydra.Scheduler.Grpc.firstFitPlanner) : IO Unit := do
   let calls ← IO.mkRef (0 : Nat)
@@ -887,9 +888,17 @@ private def withServer (expected : Snapshot)
       expect (decide (snapshot = expected)) "the planner received a different logical snapshot"
       let index ← calls.modifyGet fun n => (n, n + 1)
       solve index snapshot
-  let server ← Hydra.Scheduler.Grpc.Upload.register (Hydra.Scheduler.Grpc.nativeServer planner .default)
-    { active, retainedBytes := 1024 * 1024 } .default planner
-  let handler := Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default
+  let base := Hydra.Scheduler.Grpc.nativeServer planner .default
+  let next : H2.StreamHandler ← if standalone then
+      pure (Hydra.Transport.Grpc.limitUnaryRequest Hydra.Scheduler.Envelope.Limits.default.requestWireBytes
+        (decorate base).handlerFor)
+    else do
+      let server ← Hydra.Scheduler.Grpc.Upload.register base
+        { active, retainedBytes := 1024 * 1024 } .default planner
+      pure (Hydra.Scheduler.Grpc.Upload.handler (decorate server) .default)
+  let handler : H2.StreamHandler := fun stream headers body ended sent => do
+    if ended then observe stream
+    next stream headers body ended sent
   let listener ← TCP.Socket.Server.mk
   try
     listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -906,12 +915,14 @@ private def withServer (expected : Snapshot)
   finally
     listener.close
 
--- The two invocations submit the same bytes on separate owned connections.
+-- Submit identical bytes on separate connections and on two streams of one channel.
 -- Preserve both handler results before substituting a stale reply.
 open Hydra.Scheduler.Grpc in
 private def checkRepeatedPlan : IO Unit := do
   let s : Snapshot := ⟨"same", #[⟨"cpu", 1, 0⟩], #[⟨"job", .realization, #[⟨"slot", "A", #[1]⟩]⟩]⟩
-  for replay in [false, true] do
+  let both := [false, true]
+  for (reuse, standalone, replay) in both.product (both.product both) do
+    let streams ← IO.mkRef (#[] : Array UInt32)
     let replies ← IO.mkRef (#[] : Array ByteArray)
     let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
       if method.method != "Plan" then return method
@@ -926,11 +937,32 @@ private def checkRepeatedPlan : IO Unit := do
           return (first, status)
         return (payload, status) }
     withServer s (decorate := fun server => { server with methods := server.methods.map wrap })
+        (standalone := standalone) (observe := fun stream => streams.modify (·.push stream))
         (solve := fun index input =>
           if index == 0 then firstFitPlanner input else pure (.ok ⟨input.id, #[]⟩)) fun address calls => do
-      let submit := planRemote "127.0.0.1" address 10000 s
-      let .ok first ← submit | throw (IO.userError "first Plan failed")
-      let .ok second ← submit | throw (IO.userError "second Plan failed")
+      let twice (submit : IO (Except PlanError Snapshot.Plan)) := do
+        let .ok first ← submit | throw (IO.userError "first Plan failed")
+        let .ok second ← submit | throw (IO.userError "second Plan failed")
+        return (first, second)
+      let (first, second) ← if reuse then do
+          let socket ← TCP.Socket.Client.mk
+          try
+            (socket.connect (.v4 address)).block
+            let connection ← (H2.Client.connectTransportAsync (H2.tcpTransportAsync socket)).block
+            let expected ← IO.mkRef (#[] : Array UInt32)
+            let answers ← twice do
+              let stream := (← connection.state.get).nextClientStreamId
+              expected.modify (·.push stream)
+              planOn ⟨connection, "127.0.0.1"⟩ s
+            expect ((← expected.get) == #[1, 3] && (← streams.get) == (← expected.get))
+              "reused Plan did not reach the expected streams"
+            pure answers
+          finally
+            socket.close
+        else do
+          let answers ← twice (planRemote "127.0.0.1" address 10000 s)
+          expect ((← streams.get) == #[1, 1]) "fresh connections should each use stream one"
+          pure answers
       let #[a, b] ← replies.get | throw (IO.userError "expected two Plan replies")
       let expected ← IO.ofExcept s.plan
       let empty : Snapshot.Plan := ⟨s.id, #[]⟩

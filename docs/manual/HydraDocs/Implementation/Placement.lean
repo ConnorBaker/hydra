@@ -74,6 +74,7 @@ import HydraPlacement.CommonDimensions
 import HydraPlacementRpcConfig.Envelope
 import HydraForecast.ForecastGuard
 import HydraPlacementRpc.Grpc
+import HydraPlacementRpcLaws.Grpc.Channel
 import HydraPlacementRpcLaws.Grpc.Routes
 import HydraPlacementRpcLaws.Grpc.Status
 import HydraPlacementRpcLaws.Grpc.Unary
@@ -446,6 +447,16 @@ Pair every successful call with the handler on that request and the same reply b
 :::
 
 *Counterexample.* In `lean-tests/PlacementUpload.lean`, A is occupied so first fit chooses B. Free A and reuse the snapshot ID. The client accepts the earlier B reply although first fit now chooses A. {bpref "grpc-placement-session-refinement"}[Invocation pairing and codec fidelity] remain open.
+
+:::theorem "placement-channel-reply" (parent := "planner-rpc-implementation") (uses := "unary-reused-connection, unary-placement-client, paired-unary-placement, native-placement-routes") (lean := "Hydra.Scheduler.Grpc.Channel.Connection, Hydra.Scheduler.Grpc.Channel.expected, Hydra.Scheduler.Grpc.Channel.checked, Hydra.Scheduler.Grpc.Channel.Key, Hydra.Scheduler.Grpc.Channel.Visit, Hydra.Scheduler.Grpc.Channel.Receipt, Hydra.Scheduler.Grpc.Channel.Log, Hydra.Scheduler.Grpc.Channel.Log.selected, Hydra.Scheduler.Grpc.Channel.Log.Paired, Hydra.Scheduler.Grpc.Channel.Log.stale, Hydra.Scheduler.Grpc.Channel.Log.previous, Hydra.Scheduler.Grpc.Channel.Log.delivered")
+A successful `planOn` call fits the channel’s request limit and passed its GOAWAY check. The connection state read at that check supplies the expected stream number. Combine it with the independently observed listener registration and connection. A receipt from another key cannot match this call, even for identical bytes. In particular, an advance of two without wrap excludes the preceding stream on this connection.
+
+Match the submitted request and observed reply to that key’s successful Plan handler on the registered listener, with or without uploads. Assuming faithful codecs, the handler received exactly one message and its planner produced the accepted answer for the full submitted snapshot. This yields the projected service exchange.
+:::
+
+In `PlacementUpload.lean`, two identical requests reach streams 1 and 3 on one connection or stream 1 on each of two connections. The planner selects one offer and then none. Substituting the first payload after the second handler returns still passes client validation. The observed planner results distinguish the two invocations.
+
+The pinned client reads the stream counter again during allocation and advances it before sending. Serialize calls, exclude stream reuse and supply evidence that this odd 31-bit number actually carried the request and reply on the identified connection. The counter alone cannot confirm transmission or authenticate the handler.
 
 :::theorem "paired-placement-refusal" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, native-placement-routes, unary-request-cardinality") (lean := "Hydra.Scheduler.Grpc.Unary.status_refusal, Hydra.Scheduler.Grpc.Unary.configured_failure, Hydra.Scheduler.Grpc.Unary.request_collision")
 Pair the client status with one native Plan invocation on its exact singleton input and assume faithful decoding. Refusal then identifies a request rejected for size before planning or a planner outcome followed by its server checks. The latter covers planner error, an error carrying OK, invalid advice, and oversized valid advice.
