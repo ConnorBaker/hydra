@@ -135,6 +135,112 @@ public def Stopped (wire : String) (begin : IO BeginResult) (s t : Token) : Prop
     let reply := (acknowledging begin (request.acknowledge wire)).toBaseIO observer.state
     (cleanup observer.val reply.state).state = t
 
+private theorem seal_trace {Event Outcome : Type}
+    {store : Store ByteArray ByteArray ByteArray} {src n} {outcome : Outcome}
+    {run : (Event → IO Unit) → IO Outcome} {encode : Event → ByteArray}
+    {marker : Outcome → Option ByteArray}
+    (ok : (Capture.runStream store attempt src run encode marker s).val =
+      .ok (.sealed n outcome)) :
+    ∃ bytes a b receipt, marker outcome = some bytes ∧
+      store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧
+      (receipt = .sealed ∨ receipt = .replayed) := by
+  have base {α β} (f : BaseIO α) (g : α → BaseIO β) (q : Token) :
+      (f >>= g) q = g (f q).val (f q).state := rfl
+  have ret {α} (a : α) (q : Token) : (pure a : BaseIO α) q = ⟨a, q⟩ := rfl
+  unfold Capture.runStream at ok
+  simp only [base] at ok
+  generalize (store.begin attempt src).toBaseIO s = answer at ok
+  rcases answer with ⟨(_ | (_ | _ | _)), u⟩ <;> simp only [base, ret] at ok <;> try cases ok
+  generalize (run _).toBaseIO _ = evaluated at ok
+  generalize (ST.Ref.get (_ : IO.Ref (Option Capture.Error)) : BaseIO (Option Capture.Error)) _ = failed at ok
+  rcases failed with ⟨(_ | _), v⟩ <;> simp only [base, ret] at ok <;> try cases ok
+  rcases evaluated with ⟨(_ | value), _⟩ <;> simp only [base, ret] at ok <;> try cases ok
+  cases marked : marker value with
+  | none => rw [marked] at ok; cases ok
+  | some bytes =>
+    simp only [marked, base, EIO.toBaseIO] at ok
+    generalize (ST.Ref.get (IO.mkRef 0 u).val : BaseIO Nat) v = counted at ok
+    cases response : store.seal attempt ⟨counted.val, bytes⟩ counted.state with
+    | error => rw [response] at ok; cases ok
+    | ok receipt b =>
+      rw [response] at ok
+      cases receipt <;> cases ok
+      · exact ⟨bytes, _, b, _, marked, response, .inl rfl⟩
+      · exact ⟨bytes, _, b, _, marked, response, .inr rfl⟩
+
+/-- The capture result hides the optional unit. Keep both possibilities
+when identifying the acknowledged bytes at the protected store. -/
+public def Acknowledged (store : Store ByteArray ByteArray ByteArray)
+    (attempt : Attempt) (src : ByteArray) (n : Nat) (outcome : Except Iets.RunError Unit) : Prop :=
+  ∃ marker bytes a b receipt, IetsJournal.observeTerminal outcome = some marker ∧
+    (bytes = marker ∨ ∃ unit, IetsJournal.encodeJoined attempt src unit marker = some bytes) ∧
+    store.seal attempt ⟨n, bytes⟩ a = .ok receipt b ∧
+    (receipt = .sealed ∨ receipt = .replayed)
+
+private theorem capture_seal {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
+    {src args telemetry provider prepare n outcome}
+    (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare) :
+      IO Profiles.CaptureResult) s = .ok (.ok (.sealed n outcome)) t) :
+    Acknowledged store attempt src n outcome := by
+  change BaseIO.toEIO (capture cfg store attempt src exe args telemetry provider prepare) s = _ at run
+  unfold BaseIO.toEIO at run
+  split at run
+  rename_i eq
+  cases run
+  have ok := congrArg ST.Out.val eq
+  have base {α β} (f : BaseIO α) (g : α → BaseIO β) (q : Token) :
+      (f >>= g) q = g (f q).val (f q).state := rfl
+  unfold capture Capture.run at ok
+  simp only [base] at ok
+  generalize h : Capture.runStream store attempt src _ _ _ _ = answer at ok
+  generalize (ST.Ref.get (_ : IO.Ref Observer) : BaseIO Observer) _ = task at ok
+  rcases answer with ⟨(_ | (_ | ⟨_, value, unit⟩ | _)), _⟩ <;>
+    rcases task with ⟨(_ | _), _⟩ <;> cases ok
+  all_goals
+    obtain ⟨bytes, a, b, receipt, marked, ack, accepted⟩ := seal_trace (congrArg ST.Out.val h)
+    dsimp only at marked
+    cases logical : IetsJournal.observeTerminal outcome with
+    | none => rw [logical] at marked; cases marked
+    | some marker =>
+      rw [logical] at marked
+      refine ⟨marker, bytes, a, b, receipt, logical, ?_, ack, accepted⟩
+      cases unit with
+      | none => cases marked; exact .inl rfl
+      | some name => exact .inr ⟨name, marked⟩
+
+private theorem acknowledged_at {j : Store ByteArray ByteArray ByteArray} {key : String}
+    {publication : Option DerivationPublication.Config} {cap : Option Nat} {src n outcome}
+    {wrapped : Store ByteArray ByteArray ByteArray}
+    (same : wrapped.seal = (SQLiteJournal.withAdmission c.sqlite c.database (some id) cap
+      (publication.elim j fun p => DerivationPublication.onAppend p key j)).seal)
+    (accepted : Acknowledged wrapped attempt src n outcome) :
+    Acknowledged j attempt src n outcome := by
+  obtain ⟨marker, bytes, a, b, receipt, observed, encoded, sealed, good⟩ := accepted
+  have preserve : (publication.elim j fun p => DerivationPublication.onAppend p key j).seal =
+      j.seal := by
+    cases publication with
+    | none => rfl
+    | some p =>
+      change (DerivationPublication.onAppend p key j).seal = _
+      unfold DerivationPublication.onAppend
+      split <;> rfl
+  rw [same] at sealed
+  cases cap with
+  | none =>
+    simp only [SQLiteJournal.withAdmission, preserve] at sealed
+    exact ⟨marker, bytes, a, b, receipt, observed, encoded, sealed, good⟩
+  | some limit =>
+    simp only [SQLiteJournal.withAdmission, preserve] at sealed
+    obtain ⟨result, x, _, sealed⟩ := Hydra.EST.bind_ok.mp sealed
+    split at sealed
+    · cases sealed
+      simp at good
+    obtain ⟨size, y, _, sealed⟩ := Hydra.EST.bind_ok.mp sealed
+    unfold SQLiteJournal.admit at sealed
+    split at sealed
+    · exact ⟨marker, bytes, y, b, receipt, observed, encoded, sealed, good⟩
+    · cases sealed
+
 private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
     {src args telemetry provider prepare}
     (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare) :
@@ -195,11 +301,7 @@ private theorem same_begin (j : Store ByteArray ByteArray ByteArray)
     unfold DerivationPublication.onAppend
     split <;> rfl
 
-/-- The protected owner consumes the supplied file and uses the selected
-database for this attempt and the full attributed binding. On replay,
-conflict or error the IO state is exactly the one after handling the begin
-and closing out the observer, even if acknowledgement failed. -/
-public theorem Authority.admission
+private theorem owner
     (fileRead : c.Supplied id file wire attempt profile exe op s)
     (done : execute file s = .ok (got, result) t) :
     got = attempt ∧ ∃ w x handle y,
@@ -207,7 +309,9 @@ public theorem Authority.admission
       SQLiteJournal.openProtected c.sqlite c.database id x = .ok handle y ∧
       let begin := handle.store.begin attempt (Profiles.journalBinding (profile.binding exe) (some op))
       let decision := (begin.toBaseIO (IO.mkRef (none : Option (Task (Except IO.Error Unit))) y).state).val
-      Permits decision result ∧ (decision ≠ .ok .created → Stopped wire begin y t) := by
+      Permits decision result ∧ (decision ≠ .ok .created → Stopped wire begin y t) ∧
+      ∀ n outcome, result = .ok (.sealed n outcome) →
+        Acknowledged handle.store attempt (Profiles.journalBinding (profile.binding exe) (some op)) n outcome := by
   obtain ⟨u, nonce, publication, telemetry, staging, cap, read, decoded⟩ := fileRead
   unfold execute at done
   erw [EST.bind_of_ok _ read] at done
@@ -233,9 +337,48 @@ public theorem Authority.admission
   have h := captured run
   simp only [operation_roundtrip, same_begin] at h
   erw [acknowledge_val] at h
-  refine ⟨rfl, w, x, handle, y, removed, opened, h.1, ?_⟩
-  intro notCreated
-  exact ⟨_, decoded, h.2 notCreated⟩
+  refine ⟨rfl, w, x, handle, y, removed, opened, h.1, fun missed => ⟨_, decoded, h.2 missed⟩, ?_⟩
+  rintro n outcome rfl
+  have ack := capture_seal run
+  simp only [operation_roundtrip] at ack
+  exact acknowledged_at (c := c) (id := id) (publication := publication) (key := profile.key)
+    (cap := cap) rfl ack
+
+/-- The protected owner consumes the supplied file and uses the selected
+database for this attempt and the full attributed binding. On replay,
+conflict or error the IO state is exactly the one after handling the begin
+and closing out the observer, even if acknowledgement failed. -/
+public theorem Authority.admission
+    (fileRead : c.Supplied id file wire attempt profile exe op s)
+    (done : execute file s = .ok (got, result) t) :
+    got = attempt ∧ ∃ w x handle y,
+      IO.FS.removeFile ⟨file⟩ w = .ok () x ∧
+      SQLiteJournal.openProtected c.sqlite c.database id x = .ok handle y ∧
+      let begin := handle.store.begin attempt (Profiles.journalBinding (profile.binding exe) (some op))
+      let decision := (begin.toBaseIO (IO.mkRef (none : Option (Task (Except IO.Error Unit))) y).state).val
+      Permits decision result ∧ (decision ≠ .ok .created → Stopped wire begin y t) := by
+  obtain ⟨key, w, x, h, y, removed, opened, permits, stopped, _⟩ := owner fileRead done
+  exact ⟨key, w, x, h, y, removed, opened, permits, stopped⟩
+
+/-- A returned seal requires creation and an accepted terminal write on
+the very same protected handle. An existing seal can answer the write.
+The caller must establish journal continuity between the two transactions. -/
+public theorem Authority.seal_acknowledged {n outcome}
+    (fileRead : c.Supplied id file wire attempt profile exe op s)
+    (done : execute file s = .ok (got, .ok (.sealed n outcome)) t) :
+    got = attempt ∧ ∃ x handle y z,
+      SQLiteJournal.openProtected c.sqlite c.database id x = .ok handle y ∧
+      handle.store.begin attempt (Profiles.journalBinding (profile.binding exe) (some op))
+        (IO.mkRef (none : Option (Task (Except IO.Error Unit))) y).state = .ok .created z ∧
+      Acknowledged handle.store attempt (Profiles.journalBinding (profile.binding exe) (some op)) n outcome := by
+  obtain ⟨eq, _, x, h, y, _, opened, allowed, _, accepted⟩ := owner fileRead done
+  refine ⟨eq, x, h, y, ?_⟩
+  unfold EIO.toBaseIO at allowed
+  split at allowed
+  · rename_i decision z begin
+    cases decision <;> simp [Permits] at allowed
+    exact ⟨z, opened, begin, accepted _ _ rfl⟩
+  · simp [Permits] at allowed
 
 /-- A sealed capture needs a fresh protected begin. It does not by itself
 establish a successful launch, a manager join or a charge release. -/
@@ -246,14 +389,8 @@ public theorem Authority.sealed {n outcome}
       SQLiteJournal.openProtected c.sqlite c.database id x = .ok handle y ∧
       handle.store.begin attempt (Profiles.journalBinding (profile.binding exe) (some op))
         (IO.mkRef (none : Option (Task (Except IO.Error Unit))) y).state = .ok .created z := by
-  obtain ⟨eq, _, x, h, y, _, opened, allowed, _⟩ := Authority.admission fileRead done
-  refine ⟨eq, x, h, y, ?_⟩
-  unfold EIO.toBaseIO at allowed
-  split at allowed
-  · rename_i decision z begin
-    cases decision <;> simp [Permits] at allowed
-    exact ⟨z, opened, begin⟩
-  · simp [Permits] at allowed
+  obtain ⟨eq, x, h, y, z, opened, begin, _⟩ := Authority.seal_acknowledged fileRead done
+  exact ⟨eq, x, h, y, z, opened, begin⟩
 
 /-- Physical premise for the protected SQLite writer. Project the committed
 begin and prelaunch requests at this attempt, in transaction order, to
@@ -268,6 +405,19 @@ public def Authority.ReplyAt (c : Authority) (id : JournalAuthority.Id)
   ∃ z, JournalAuthority.SQLite.transaction c.sqlite c.database (some id)
     (SQLiteJournal.beginSql attempt src) (write := true) (readOnly := false)
     (IO.mkRef (none : Observer) y).state = .ok receipt z
+
+private theorem protected_begin {x y : Token} {h : SQLiteJournal.Protected id}
+    (opened : SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y) :
+    h.store.begin = SQLiteJournal.beginAttempt c.sqlite c.database (some id) := by
+  unfold SQLiteJournal.openProtected at opened
+  obtain ⟨journal, _, gotJournal, wrapped⟩ := Hydra.EST.bind_ok.mp opened
+  cases wrapped
+  unfold SQLiteJournal.Protected.store
+  rw [JournalAuthority.Box.get_wrap]
+  unfold SQLiteJournal.openAt at gotJournal
+  obtain ⟨_, _, _, ret⟩ := Hydra.EST.bind_ok.mp gotJournal
+  cases ret
+  rfl
 
 /-- Extract the actual protected begin after file consumption. If SQLite
 answers from any nonempty prefix, the owner stops at acknowledgement and
@@ -286,16 +436,6 @@ public theorem Authority.after_binding
   obtain ⟨key, w, x, h, y, removed, opened, permitted, stop⟩ := Authority.admission fileRead done
   refine ⟨key, w, x, h, y, removed, opened, ?_⟩
   intro src first rest reply
-  have exactBegin : h.store.begin = SQLiteJournal.beginAttempt c.sqlite c.database (some id) := by
-    unfold SQLiteJournal.openProtected at opened
-    obtain ⟨journal, _, gotJournal, wrapped⟩ := Hydra.EST.bind_ok.mp opened
-    cases wrapped
-    unfold SQLiteJournal.Protected.store
-    rw [JournalAuthority.Box.get_wrap]
-    unfold SQLiteJournal.openAt at gotJournal
-    obtain ⟨_, _, _, ret⟩ := Hydra.EST.bind_ok.mp gotJournal
-    cases ret
-    rfl
   change Permits (((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val) result at permitted
   suffices decision : ((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val =
       .ok (if first == src then .replayed else .conflict) by
@@ -306,7 +446,7 @@ public theorem Authority.after_binding
       rw [decision]
       split <;> simp
   obtain ⟨z, receipt⟩ := reply
-  rw [exactBegin]
+  rw [protected_begin opened]
   unfold SQLiteJournal.beginAttempt EIO.toBaseIO
   erw [EST.bind_of_ok _ receipt]
   by_cases same : first == src <;> simp only [same, ↓reduceIte] <;> rfl
@@ -346,6 +486,57 @@ public theorem Authority.two_owners
       cases j with
       | zero => exact (distinct rfl).elim
       | succ j => exact .inr (b original (rest.take j) second)
+
+/-- With both begin transactions in one protected order, the sealed owner
+must occupy the first position. A different valid operation on the same
+attempt conflicts even if it arrived first at the service. -/
+public theorem Authority.sealed_competitor {n outcome} {other : Profiles.Profile} {token : ByteArray}
+    {file' wire' exe' : String} {got' : Attempt}
+    (left : c.Supplied id file wire attempt profile exe op s)
+    (right : c.Supplied id file' wire' attempt other exe' token u)
+    (valid : Profiles.validOperation op) (valid' : Profiles.validOperation token)
+    (changed : op ≠ token)
+    (done : execute file s = .ok (got, .ok (.sealed n outcome)) t)
+    (done' : execute file' u = .ok (got', result) v) :
+    got = attempt ∧ got' = attempt ∧ ∃ x h y x' h' y',
+      SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y ∧
+      SQLiteJournal.openProtected c.sqlite c.database id x' = .ok h' y' ∧
+      let src := Profiles.journalBinding (profile.binding exe) (some op)
+      let alternate := Profiles.journalBinding (other.binding exe') (some token)
+      Acknowledged h.store attempt src n outcome ∧
+      ∀ (log : List ByteArray) (i j : Nat), i ≠ j →
+        log[i]? = some src → log[j]? = some alternate →
+        c.ReplyAt id attempt src y (log.take i) →
+        c.ReplyAt id attempt alternate y' (log.take j) →
+        i = 0 ∧ result = .error .beginConflict ∧ Stopped wire' (h'.store.begin attempt alternate) y' v := by
+  obtain ⟨key, x, h, y, z, opened, created, ack⟩ := Authority.seal_acknowledged left done
+  obtain ⟨key', _, x', h', y', _, opened', later⟩ := Authority.after_binding right done'
+  refine ⟨key, key', x, h, y, x', h', y', opened, opened', ?_⟩
+  intro src alternate
+  refine ⟨ack, ?_⟩
+  intro log i j distinct atI atJ first second
+  cases log with
+  | nil => simp at atI
+  | cons head rest =>
+    cases i with
+    | succ i =>
+      obtain ⟨_, reply⟩ := first
+      rw [protected_begin opened] at created
+      unfold SQLiteJournal.beginAttempt at created
+      erw [Hydra.EST.bind_of_ok _ reply] at created
+      simp only [List.take_succ_cons] at created
+      by_cases same : head == src <;> simp only [same, ↓reduceIte] at created <;> cases created
+    | zero =>
+      cases j with
+      | zero => exact (distinct rfl).elim
+      | succ j =>
+        have same : head = src := Option.some.inj atI
+        subst head
+        obtain ⟨answer, stopped⟩ := later src (rest.take j) second
+        refine ⟨rfl, ?_, stopped⟩
+        rw [answer, ite_eq_right]
+        intro equal
+        exact changed (Profiles.journalBinding_attributed_eq valid valid' (eq_of_beq equal)).2
 
 end Owner
 
