@@ -148,6 +148,90 @@ public theorem eventual_coverage {Row : Type*} (remaining confirmed : Nat → Li
     | succ n ih => simpa [List.range_succ, List.flatMap_append, List.append_assoc, ← step n] using ih
   exact ⟨last, by simpa [drained] using history last⟩
 
+/-- Original rows in global order of winning comparisons before slot `n`.
+Idle slots and losses have no winner. Count committed comparisons even
+when their replies were lost. -/
+public def winsBefore (win : Nat → Option Row) (n : Nat) : List Row :=
+  (List.range n).flatMap fun i => (win i).toList
+
+private theorem win_at_rank {win : Nat → Option Row} {n k : Nat} {row : Row}
+    (atRank : (winsBefore win n)[k]? = some row) :
+    ∃ i < n, (winsBefore win i).length = k ∧ win i = some row := by
+  induction n with
+  | zero => simp [winsBefore] at atRank
+  | succ n ih =>
+    have step : winsBefore win (n + 1) = winsBefore win n ++ (win n).toList := by
+      simp [winsBefore, List.range_succ]
+    rw [step] at atRank
+    by_cases earlier : k < (winsBefore win n).length
+    · rw [List.getElem?_append_left earlier] at atRank
+      obtain ⟨i, lt, found⟩ := ih atRank
+      exact ⟨i, by omega, found⟩
+    rw [List.getElem?_append_right (by omega)] at atRank
+    cases h : win n with
+    | none => simp [h] at atRank
+    | some x =>
+      simp only [h, Option.toList_some, List.getElem?_singleton] at atRank
+      split at atRank
+      · exact ⟨n, by omega, by omega, h.trans atRank⟩
+      · contradiction
+
+/-- One traversal of an immutable registration cut. Slots order all
+comparisons on this cursor, with idle slots after completion. A winner
+attests a visit to the least remaining row even when the visit failed.
+If each nonempty remainder eventually sees another win, the winners
+recover the original suffix. The attempt at zero-based rank `k` has
+exactly `k` prior wins, with no bound on losses or elapsed time. -/
+public theorem attempted_at_cut (key : Row → Key) (cut : Key) (retained : List Row)
+    (newer : Nat → List Row) (cursor : Nat → Key) (win : Nat → Option Row)
+    (attempted : Nat → Row → Prop)
+    (ordered : retained.Pairwise (fun a b => key a < key b))
+    (below : ∀ row ∈ retained, key row ≤ cut)
+    (above : ∀ n, ∀ row ∈ newer n, cut < key row)
+    (visit : ∀ n row, win n = some row → attempted n row ∧ key row ≤ cut ∧
+      row ∈ page key (cursor n) 1 (retained ++ newer n))
+    (step : ∀ n, cursor (n + 1) = advance key (cursor n) (win n).toList)
+    (eventual : ∀ n, pending key (cursor n) retained ≠ [] → ∃ i ≥ n, win i ≠ none) :
+    ∃ n, winsBefore win n = pending key (cursor 0) retained ∧
+      ∀ k row, (pending key (cursor 0) retained)[k]? = some row →
+        ∃ i < n, (winsBefore win i).length = k ∧ win i = some row ∧ attempted i row := by
+  have prefixAt (n : Nat) : (win n).toList <+: pending key (cursor n) retained := by
+    cases won : win n with
+    | none => simp
+    | some row =>
+      obtain ⟨_, bound, member⟩ := visit n row won
+      have exactPage : page key (cursor n) 1 (retained ++ newer n) = [row] := by
+        unfold page at member ⊢
+        rw [List.take_one] at member ⊢
+        cases h : (pending key (cursor n) (retained ++ newer n)).head? <;>
+          simp [h] at member ⊢
+        exact member.symm
+      have atCut := page_at_cut key (cursor n) cut 1 retained (newer n) below (above n)
+      rw [exactPage] at atCut
+      simp [bound] at atCut
+      change [row] <+: pending key (cursor n) retained
+      rw [atCut]
+      exact List.take_prefix 1 (pending key (cursor n) retained)
+  have splitAt (n : Nat) : pending key (cursor n) retained =
+      (win n).toList ++ pending key (cursor (n + 1)) retained := by
+    rw [step]
+    exact confirmed_prefix key _ _ _ ordered (prefixAt n)
+  obtain ⟨n, covered⟩ := eventual_coverage _ _ splitAt (by simpa using eventual)
+  refine ⟨n, covered, ?_⟩
+  intro k row listed
+  rw [← covered] at listed
+  obtain ⟨i, lt, rank, hit⟩ := win_at_rank (win := win) (n := n) listed
+  exact ⟨i, lt, rank, hit, (visit i row hit).1⟩
+
+/-- Both endpoints and the width can be valid while an earlier invocation
+is omitted. A point lookup of the later row cannot repair this gap. -/
+public theorem skipped_least :
+    let history := [7, 42]
+    let observed := [42]
+    observed.length = 1 ∧ (∀ k ∈ observed, k ∈ history ∧ 0 < k ∧ k ≤ 42) ∧
+      observed ≠ page id 0 1 history ∧ pending id (advance id 0 observed) history = [] := by
+  decide
+
 /-- Advancing to the end of an offered page loses two still-unconfirmed
 registrations from the current traversal when the first submission declines. -/
 public theorem advance_after_refusal_skips :
