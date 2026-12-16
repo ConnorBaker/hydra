@@ -43,8 +43,14 @@ private def settle (admin tx : Postgres.Transaction) : IO Unit := do
     "failed settlement without schema creation privileges"
 
 def main (args : List String) : IO Unit := do
-  let [phase, runner, psql, nix, nixStore, dir] := args
-    | throw (IO.userError "expected phase and scheduler tools")
+  let (phase, runner, psql, tools, dir, target, system) ← match args with
+    | ["dispatch", runner, psql, dir, port, system] => do
+      let some port := port.toNat? | throw (IO.userError "expected worker port")
+      pure ("dispatch", runner, psql, #[], dir, port, system)
+    | [phase, runner, psql, nix, nixStore, dir] => do
+      check (phase == "seed" || phase == "recover") "unknown round phase"
+      pure (phase, runner, psql, #[psql, nix, nixStore], dir, 1, "x86_64-linux")
+    | _ => throw (IO.userError "expected phase and scheduler tools")
   let base := System.FilePath.mk dir
   let file := base / "consumer.json"
   let services := base / "consumer.conf"
@@ -56,11 +62,15 @@ def main (args : List String) : IO Unit := do
     "SELECT value FROM public.fixture_pins" true | throw (IO.userError "missing issuer pins")
   let [history, token] := (← IO.FS.readFile (base / "worker-scope")).splitOn ":"
     | throw (IO.userError "missing activation")
-  if phase == "seed" then
+  if phase != "recover" then
     let some host ← IO.getEnv "PGHOST" | throw (IO.userError "missing socket")
-    let some port ← IO.getEnv "PGPORT" | throw (IO.userError "missing port")
+    let port := (← IO.getEnv "PGPORT").getD "5432"
+    let user ← if phase == "seed" then pure "held_visitor" else do
+      let some user ← IO.getEnv "PGUSER" | throw (IO.userError "missing worker role")
+      pure user
     IO.FS.writeFile services (String.join (["named_source", "named_other", "named_child", "named_round"].map
-      fun name => s!"[{name}]\nhost={host}\nport={port}\nuser=held_visitor\ndbname={name}\n"))
+      fun name => s!"[{name}]\nhost={host}\nport={port}\nuser={user}\ndbname={name}\n"))
+  if phase == "seed" then
     discard <| empty "CREATE ROLE held_visitor LOGIN" false
     restricted ledger "hydra_resource_reserved, hydra_grant_proposals"
     restricted (admin "named_other") "hydra_jobset_run_registry, hydra_realization_registration"
@@ -73,14 +83,13 @@ def main (args : List String) : IO Unit := do
     ("workerLedger", toJson (service "named_child")), ("workerHistory", toJson history),
     ("workerPool", toJson "child"), ("workerSlots", toJson (1 : Nat)),
     ("worker", toJson "builder"), ("token", toJson token),
-    ("route", Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson (1 : Nat)),
+    ("route", Json.mkObj [("host", toJson "127.0.0.1"), ("port", toJson target),
       ("claimant", toJson (19 : UInt64))]),
-    ("profile", toJson "ci"), ("systems", toJson #["x86_64-linux"]),
+    ("profile", toJson "ci"), ("systems", toJson #[system]),
     ("realizationBatch", toJson (1 : Nat))]
   let run := fun cfg => do
     IO.FS.writeFile file (Json.compress cfg)
-    IO.Process.output {cmd := runner, args := #[psql, nix, nixStore,
-      "execute-realizations", file.toString, "--once"]}
+    IO.Process.output {cmd := runner, args := tools ++ #["execute-realizations", file.toString, "--once"]}
   let revision := ledger "SELECT sum(revision) FROM hydra_resource_reserved.held_cursor" true
   let before ← revision
   if phase == "seed" then
@@ -96,10 +105,14 @@ def main (args : List String) : IO Unit := do
       "misrouted opening moved a marker or created an authority"
     settle empty ((service "named_round").connection psql).transaction
   else
-    -- NamedAdmission cancels the slot after caching pending. Both this
-    -- child and an unrelated lower row remain charged on the issuer.
-    for error in ["named realization requires an exact launch descriptor",
-        "managed grant unavailable or unsuccessful"] do
-      let answer ← run config
-      check (answer.exitCode != 0 && answer.stderr.contains error) answer.stderr
-    check ((← revision).toNat? == before.toNat?.map (· + 2)) "refused visits lost cursor progress"
+    let other ← run config
+    check (other.exitCode != 0 &&
+      other.stderr.contains "named realization requires an exact launch descriptor") other.stderr
+    let answer ← run config
+    if phase == "dispatch" then
+      check (answer.exitCode == 0) answer.stderr
+    else
+      -- The native fixture cancels the slot after caching pending.
+      check (answer.exitCode != 0 &&
+        answer.stderr.contains "managed grant unavailable or unsuccessful") answer.stderr
+    check ((← revision).toNat? == before.toNat?.map (· + 2)) "visits lost cursor progress"

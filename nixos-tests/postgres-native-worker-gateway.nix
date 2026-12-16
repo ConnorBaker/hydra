@@ -6,6 +6,7 @@
   routed ? false,
   evidenced ? false,
   namedChild ? false,
+  childScheduler ? false,
   headless ? false,
   planned ? false,
   beforeDetachedRead ? false,
@@ -33,6 +34,7 @@ assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
 assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
+assert !childScheduler || namedChild;
 assert !namedChild || (evidenced && !routed && !headless && !planned);
 assert !beforeDetachedRead || routed;
 assert !externalRoute || (routed && !beforeDetachedRead);
@@ -106,6 +108,8 @@ let
       "hydra-postgres-external-evidenced-worker-gateway"
     else if evidenced && routed then
       "hydra-postgres-routed-evidenced-worker-gateway"
+    else if childScheduler then
+      "hydra-postgres-named-child-scheduler"
     else if namedChild then
       "hydra-postgres-named-child"
     else if evidenced then
@@ -284,6 +288,12 @@ let
     done
     exit 1
   '';
+  scheduler = pkgs.callPackage leanPrograms.hydra-scheduler-postgres.wrap { };
+  dispatchChild = pkgs.writeShellScript "dispatch-child" ''
+    set -euo pipefail
+    exec ${lib.getExe leanPrograms.hydra-lean} -DwarningAsError=true --run ${../lean-tests/NamedRound.lean} \
+      dispatch ${lib.getExe scheduler} ${postgres}/bin/psql ${state}/producer "$1" ${system}
+  '';
   childRun = pkgs.writeShellScript "named-child" ''
     set -euo pipefail
     if [[ "$1" == seed ]]; then
@@ -305,7 +315,7 @@ let
       "$1" ${postgres}/bin/psql named_source named_other ${pkgs.sqlite.bin}/bin/sqlite3 \
       ${state}/producer ${lib.getExe leanPrograms.hydra-lean-evaluator} ${childProducer} \
       ${childService} ${lib.getExe leanPrograms.hydra-worker} ${pkgs.coreutils}/bin/false ${system} \
-      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run
+      execute ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store ${pkgs.systemd}/bin/systemd-run${lib.optionalString childScheduler " ${dispatchChild}"}
   '';
   childScript = ''
     from datetime import timedelta
@@ -318,6 +328,9 @@ let
     machine.wait_for_unit("postgresql.service")
     result = machine.succeed("${childRun} recover", timeout=timedelta(seconds=300))
     assert "Named child realized, drained and settled after both lost source replies" in result, result
+    ${lib.optionalString childScheduler ''
+      assert "Installed scheduler consumed the child permission and replay retained its occurrence" in result, result
+    ''}
   '';
   provisionDatabase = {
     ensureDatabases = [ database ];

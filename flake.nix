@@ -345,6 +345,7 @@
           postgres-planned-evidenced-worker-gateway =
             hydraJobs.nixosTests.postgres-planned-evidenced-worker-gateway.${system};
           postgres-named-child = hydraJobs.nixosTests.postgres-named-child.${system};
+          postgres-named-child-scheduler = hydraJobs.nixosTests.postgres-named-child-scheduler.${system};
           postgres-evidenced-worker-gateway =
             hydraJobs.nixosTests.postgres-evidenced-worker-gateway.${system};
           postgres-external-evidenced-worker-gateway =
