@@ -1,4 +1,4 @@
-import HydraQueuePostgres.RegistrationAdmission
+import HydraQueuePostgres.RegistrationAdmission.Enrollment
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -304,6 +304,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
 
 -- The alternate registry database also hosts this test's separate named
 -- ledger. Its unrelated selection reproduces the same grant offer.
+open PostgresAdmission.Enrollment in
 private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (first : Call) : IO Unit := do
   let store ← ResourceReservedPostgres.openWith ledger "paged" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing named ledger")
@@ -313,10 +314,12 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard⟩
   let intent : RealizationHandoff.SelectedIntent :=
     ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩
-  let expected (call : Call) : Option PostgresAdmission.Expected :=
-    if call = first then some ⟨.realization intent, "build", "worker"⟩ else none
+  let original : PostgresAdmission.Expected := ⟨.realization intent, "build", "worker"⟩
+  let other : PostgresAdmission.Expected :=
+    ⟨.realization {intent with origin.name := ["foreign"]}, "build", "worker"⟩
+  let foreignRead := fun sql => ledger sql true
   let plan := fun (snapshot : Hydra.Scheduler.Snapshot) => pure snapshot.plan
-  let attempt := fun writer read => PostgresAdmission.runOnce writer s read 1 expected
+  let attempt := fun writer read => PostgresAdmission.Enrollment.runOnce writer s read 1
     "named-pass" plan (fun _ => pure ())
   let raw := fun sql => source sql true
   let run := fun writer read => do
@@ -325,7 +328,37 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
     PostgresRegistration.Cursor.provision ledger s
     rejectPage (attempt ledger raw)
     PostgresAdmission.provision ledger s
-  let journal ← PostgresGrantProposalJournal.recoverWith (PostgresAdmission.ledger ledger s)
+    let stale ← PostgresGrantProposalJournal.recoverWith (PostgresAdmission.ledger ledger s)
+      (PostgresAdmission.journalName s)
+    rejectPage (attempt ledger raw)
+    PostgresAdmission.Enrollment.provision ledger s
+    rejectPage stale.pending
+    check (← recover ledger s first).isNone "unexpected retained enrollment"
+    rejectPage (retain ledger s foreignRead first original)
+    rejectPage (retain ledger s raw first {original with worker := "changed"})
+    check (← recover ledger s first).isNone "wrong registration was retained"
+    let lost : Postgres.Transaction := fun sql ro => do
+      let reply ← ledger sql ro
+      if sql.contains ".proposal_enrollment (scope," then
+        throw (IO.userError "lost enrollment reply")
+      return reply
+    rejectPage (retain lost s raw first original)
+  check (decide ((← recover ledger s first) = some original)) "lost original enrollment"
+  retain ledger s raw first original
+  for broken in ["", "ff", Hydra.Sql.encodeBlob "{}".toUTF8] do
+    let damaged : Postgres.Transaction := fun sql ro => do
+      let answer ← ledger sql ro
+      if sql.contains "SELECT encode(evidence,'hex')" then return broken
+      return answer
+    rejectPage (recover damaged s first)
+  check (← (PostgresAdmission.port ledger s foreignRead 1 (fun _ => some other)).check first)
+    "alternative source did not reproduce original grant"
+  rejectPage (retain ledger s foreignRead first other)
+  rejectPage (recover ledger s {first with request.claimant := 2})
+  rejectPage (recover ledger s {first with request.descriptor := "changed"})
+  rejectPage (PostgresAdmission.runOnce ledger s foreignRead 1 (fun _ => some other)
+    "named-pass" plan (fun _ => pure ()))
+  let journal ← PostgresGrantProposalJournal.recoverWith (PostgresAdmission.Enrollment.ledger ledger s)
     (PostgresAdmission.journalName s)
   let producerAttempt : Hydra.Evaluator.Journal.Attempt := ⟨1, 0⟩
   let work ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create producerAttempt "local" "jobs"
@@ -334,6 +367,10 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   let evaluation : Call := ⟨⟨1, 0⟩, 3, ⟨4, none, descriptor⟩⟩
   let entry := PostgresEnrollment.Entry.evaluation "project".toUTF8 "original revision".toUTF8
     (producer "local") producerAttempt
+  let evalItem : PostgresAdmission.Expected := ⟨entry, "eval", "eval"⟩
+  check (decide ((PostgresAdmission.Enrollment.decode s evaluation
+    (PostgresAdmission.Enrollment.encode s evaluation evalItem)).toOption = some evalItem))
+    "evaluation evidence codec changed the original run"
   let serves := fun (scope : PostgresRegistration.Cursor.Scope) =>
     (PostgresAdmission.port ledger scope raw 1 (fun _ => some ⟨entry, "eval", "eval"⟩)).check evaluation
   check (!(← serves s) && (← serves {s with scopes := #["project"]})) "resumed a jobset outside the roster"
@@ -367,6 +404,9 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
     return
   pending
   resumed
+  run ledger foreignRead
+  check (← receipt).isNone "replaced original enrollment after restart"
+  pending
   -- Replace the ledger authorization after both checks but just before
   -- sending the grant. The statement itself must refuse the replacement.
   let changed ← IO.mkRef false
@@ -421,6 +461,24 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   run ledger raw
   check ((← journal.pending).isEmpty && (← store.capacity).map (·.held) == #[1, 1])
     "retry failed to settle exactly one recorded grant"
+  let evidence := s!"{pin.domain}.proposal_enrollment"
+  for sql in [s!"UPDATE {evidence} SET evidence = decode('ff','hex')",
+      s!"DELETE FROM {evidence}", s!"TRUNCATE {evidence}"] do
+    rejectPage (ledger sql false)
+  -- A pre-existing preparation from outside this scheduler cannot
+  -- acquire fresh evidence from the current page.
+  let second ← call false
+  let next : PostgresAdmission.Expected :=
+    ⟨.realization ⟨⟨⟨1, 0⟩, ["test"], "out"⟩, 1, (enrollment 2 false).compress.toUTF8⟩,
+      "test", "worker"⟩
+  check (← (PostgresAdmission.port ledger s raw 1 (fun _ => some next)).check second)
+    "second grant did not match original source"
+  discard <| journal.prepare second
+  rejectPage (retain ledger s raw second next)
+  check (← recover ledger s second).isNone "reseeded missing evidence for a prepared call"
+  run ledger raw
+  check ((← store.authority.lookupGrantReceipt second.key second.operation second.request).isNone &&
+      decide ((← journal.pending) = #[second])) "issued an unenrolled pending call"
   discard <| ledger "UPDATE hydra_grant_proposals.scopes SET name = decode('ff','hex')" false
   rejectPage journal.pending
   rejectPage (attempt ledger raw)
