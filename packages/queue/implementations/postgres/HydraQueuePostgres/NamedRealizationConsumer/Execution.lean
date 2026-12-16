@@ -176,6 +176,52 @@ private def advance (j : Job) (policy : Policy) (client : WorkerDispatch.Client)
   | .ok (.unbound binding) => throw (IO.userError s!"managed Bind failed ({repr binding})")
   | .error e => throw (IO.userError (unavailable e))
 
+/-- Interpret the worker reply against the exact hold read *after* Retire.
+A missing hold permits the independent checks in `closed` even when worker
+recovery released it concurrently. A positive wait is distinct from a lost
+reply or refusal. -/
+public def retirement (held : Bool) (reply : Except WorkerDispatch.Error WorkerDispatch.Retirement) :
+    Except String Bool :=
+  if !held then .ok true else
+  match reply with
+  | .ok (.unconfirmed (some _)) | .ok (.settlement .busy) => .ok false
+  | .ok (.unconfirmed none) | .ok (.settlement .unknown) =>
+    .error "worker retirement unconfirmed"
+  | .ok (.settlement (.settled _)) => .error "worker reported settlement with a retained slot"
+  | .ok (.unbound _) => .error "worker refused retirement binding"
+  | .error e => .error (unavailable e)
+
+/-- No command result by itself is sufficient to begin checking closure. -/
+public theorem retirement_ready {held reply} :
+    retirement held reply = .ok true ↔ held = false := by
+  cases held
+  · exact iff_of_true rfl rfl
+  · simp only [retirement, Bool.not_true, Bool.false_eq_true, ↓reduceIte]
+    split <;> simp
+
+/-- Waiting for a held slot requires an observed phase or a busy reply. -/
+public theorem retirement_wait {held reply} (wait : retirement held reply = .ok false) :
+    held = true ∧ ((∃ phase, reply = .ok (.unconfirmed (some phase))) ∨
+      reply = .ok (.settlement .busy)) := by
+  unfold retirement at wait
+  split at wait
+  · cases wait
+  · refine ⟨by simpa using ‹¬(!held) = true›, ?_⟩
+    split at wait <;> first | contradiction | exact .inl ⟨_, rfl⟩ | exact .inr rfl
+
+/-- Recheck the pinned slot independently of any success, refusal or lost reply. -/
+public def afterRetire {dst : Call} (i : Input dst)
+    (reply : Except WorkerDispatch.Error WorkerDispatch.Retirement) : IO Bool := do
+  IO.ofExcept (retirement (← i.held 0) reply)
+
+/-- Even a positive worker reply cannot override a retained charge. -/
+public theorem afterRetire_ready {dst : Call} {i : Input dst} {reply a b}
+    (ok : afterRetire i reply a = .ok true b) : i.held 0 a = .ok false b := by
+  unfold afterRetire at ok
+  obtain ⟨held, _, seen, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨ready, rfl⟩ := PostgresCursor.ofExcept_ok.mp ok
+  rwa [retirement_ready.mp ready] at seen
+
 /-- Drive only the worker. A positive answer permits checking for
 settlement independently of a concurrent worker-side reconciliation. -/
 public def drive (j : Job) (policy : Policy) (transport : WorkerDispatch.ScopedTransport) :
@@ -192,8 +238,9 @@ public def drive (j : Job) (policy : Policy) (transport : WorkerDispatch.ScopedT
     if ← i.held 0 then
       discard <| completed policy i grant.handle
       check j.source j.writer j.config j.target j.call j.item
-      discard <| client.retire grant
-      return false
+      let released ← afterRetire i (← client.retire grant)
+      unless released do IO.eprintln s!"worker retirement pending for request {dst.key.request}"
+      return released
     return true
   | _ => throw (IO.userError "managed grant unavailable or unsuccessful")
 
