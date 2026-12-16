@@ -80,6 +80,7 @@ import HydraStore.Retention
 import HydraStore.VerifiedTransfer
 import HydraTransport.Grpc
 import HydraWebLocal.Http
+import HydraWebLaws.Http.AttemptLogs
 import HydraWebLaws.Http.Endpoint
 import HydraWebLaws.Http.Historical
 import HydraWebLaws.Http.Observation
@@ -556,7 +557,15 @@ An accepted lookup has the requested binding, scope, key and derivation. This ch
 
 For a direct local or daemon store without a worker pool, use `hydra-direct-gateway --init-attempt-logs SQLITE DATABASE > ARCHIVE.json` once with absolute paths in a private deployment. Protect the binary, configuration and database directory. Builder output may contain secrets. Start `hydra-direct-gateway --record-attempt-logs ARCHIVE.json CONFIG`. Save the project, jobset name, epoch, numeric run ID, segmented selection and step (zero-based ordinal and exact derivation subject) as the fields `project`, `name`, `epoch`, `id`, `selection` and `step` of `STEP.json`. Run `hydra-direct-gateway --attempt-bindings ARCHIVE.json STEP.json` and save one returned object as `BINDING.json`. Then `hydra-direct-gateway --read-attempt-log ARCHIVE.json BINDING.json` returns that observation or `null` for a miss.
 
-SQLite commits the binding and bytes together under the configured history. Discovery and lookup check that history in the same snapshot as their results. An empty list or a missing stream is a valid answer only from the configured history. If its identity is missing or changed, both reads fail and the enabled v2 lookup returns HTTP 500. Reads still work after the process-local run history disappears. Retention requires the original protected database. A copy inherits its identity. This CLI adds no HTTP access or automatic pruning.
+SQLite commits the binding and bytes together under the configured history. Discovery and lookup check that history in the same snapshot as their results. An empty list or a missing stream is a valid answer only from the configured history. If its identity is missing or changed, both reads fail and the enabled v2 operation returns HTTP 500. Reads still work after the process-local run history disappears. Retention requires the original protected database. A copy inherits its identity. `--record-attempt-logs` records without mounting the HTTP reader. Use `--serve-attempt-logs ARCHIVE.json CONFIG` to mount it explicitly on the loopback listener.
+:::
+
+:::theorem "jobset-attempt-discovery" (parent := "jobset-web-implementation") (uses := "jobset-log-scope, direct-attempt-logs, jobset-gateway-endpoint") (lean := "Hydra.Jobset.AttemptLogs.Discovery.StepKey, Hydra.Jobset.AttemptLogs.Discovery.Result, Hydra.Jobset.AttemptLogs.Discovery.exactKey, Hydra.Web.Http.Attempt.Bindings.routed, Hydra.Web.Http.Attempt.Bindings.found, Hydra.Web.Http.Attempt.Bindings.exchange")
+The installed opt-in reader accepts `GET /api/v2/jobsets/{project}/{name}/attempt-logs/{epoch}/{id}/{selection}/{step}`. The last two segments are percent-encoded JSON. Supply the retained epoch and canonical decimal run number, the segmented build selection and a step with its original zero-based ordinal and nonblank subject.
+
+The reply carries the exact key and an ordered list of stream bindings in `attemptBindings`. Each binding belongs to that step and agrees with its subject. It identifies one authority, attempt and stream. The projected caller consumes one reply at the original typed key. An empty list means the reader supplied no bindings. An unmounted reader returns 501. An invalid key returns 400. A failing reader, duplicate stream or reply for another step returns 500. Discovery returns metadata only. Use an explicit binding with `POST /api/v2/jobsets/attempt-logs` to observe its bytes.
+
+The Perl gateway client checks both the reply key and each binding before exposing the list. The archive can retain a binding after the stream is pruned. Neither discovery nor its correlated session establishes freshness, completeness or that the bytes remain available. A native fixture checks the exact URL and reply against two same-step attempts, a large run ID and crossed keys. The SQLite fixture checks pinned archive lookup separately.
 :::
 
 :::theorem "jobset-log-exchange" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution, jobset-log-scope") (lean := "Hydra.Jobset.BuildLog, Hydra.Jobset.Service.logsEnabled, Hydra.Jobset.Service.log, Hydra.Protocol.JobsetGateway.logMatches, Hydra.Web.Http.Observation.log_exchange_iff, Hydra.Web.Http.Observation.log_support_visible")

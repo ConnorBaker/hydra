@@ -322,6 +322,27 @@ def request (reader : Option Reader) (req : Request Body.Stream) : ContextAsync 
     return ← errorResponse .unsupportedMediaType "expected an application/json body"
   respond reader (← req.body.readAll (α := ByteArray))
 
+/-- Use precisely the historical run and explicit step from the path. -/
+def stepKey? (project name epoch id selection step : String) : Option Discovery.StepKey := do
+  let key ← Historical.logKey? project name epoch id selection (some step)
+  if h : key.step.any (fun item => !item.subject.trimAscii.isEmpty) then some ⟨key, h⟩ else none
+
+def bindingsReply {key : Discovery.StepKey} : Discovery.Result key → Status × Json
+  | .unsupported => reply .unsupported
+  | .unavailable => reply .unavailable
+  | .found rows => (.ok, Json.mkObj [("attemptBindings", Json.mkObj [
+    ("key", toJson key.val), ("bindings", .arr (rows.val.map bindingJson))])])
+
+def respondBindings (reader : Option Reader) (key : Discovery.StepKey) : ContextAsync (Response Body.Full) := do
+  let (status, payload) := bindingsReply (← EAsync.lift (Discovery.observe reader key))
+  jsonResponse status payload
+
+def bindingsRequest (reader : Option Reader) (project name epoch id selection step : String) :
+    ContextAsync (Response Body.Full) :=
+  match stepKey? project name epoch id selection step with
+  | none => errorResponse .badRequest "invalid attempt step" (code := some "invalid_attempt_step")
+  | some key => respondBindings reader key
+
 end Attempt
 
 private def route (service : Jobset.Service) (request : Request Body.Stream)
@@ -337,6 +358,10 @@ private def route (service : Jobset.Service) (request : Request Body.Stream)
   | #["api", "v2", "jobsets", "attempt-logs"], .post => Attempt.request attempts request
   | #["api", "v2", "jobsets", "attempt-logs"], _ =>
     errorResponse .methodNotAllowed "expected GET or POST" (some "GET, POST")
+  | #["api", "v2", "jobsets", p, n, "attempt-logs", epoch, id, selection, step], .get =>
+    Attempt.bindingsRequest attempts p n epoch id selection step
+  | #["api", "v2", "jobsets", _, _, "attempt-logs", _, _, _, _], _ =>
+    errorResponse .methodNotAllowed "expected GET" (some "GET")
   | #["api", "v1", "catalog", "page", width, "first"], .get =>
     catalog service width none
   | #["api", "v1", "catalog", "page", width, before, scope], .get =>
