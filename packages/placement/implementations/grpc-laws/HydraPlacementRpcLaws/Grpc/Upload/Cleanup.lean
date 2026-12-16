@@ -167,6 +167,48 @@ theorem Removed.read_missing {offset : String}
   simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
   exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
 
+open private findHandler in _root_.Grpc.Server.handlerFor
+open private Std.Mutex.ref in Std.Mutex.atomically
+
+private theorem release_route (host : Listener) :
+    let state := State.mk host.policy host.table host.planner
+    findHandler host.server "/hydra.scheduler.v1.SnapshotUpload/Release" =
+      some (.clientStream (oneRequest (handleMethod host.limits #[text] UploadId.decode
+        (fun request _ => release state request) UploadAck.encode))) := by
+  obtain ⟨_, _, registered, allocated⟩ := host.installed
+  generalize host.server = server at registered ⊢
+  unfold register at registered
+  dsimp only at registered
+  split at registered
+  · obtain ⟨_, _, created, rest⟩ := EST.bind_ok.mp registered
+    rw [allocated] at created
+    cases created
+    cases rest
+    rfl
+  · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
+    cases thrown
+
+private theorem release_absent
+    (gone : (afterSweep host.table host.policy attempt)[token]? = none)
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  let state := State.mk host.policy host.table host.planner
+  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
+  have rejected : (release state ⟨token⟩).run attempt =
+      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
+    apply refused (op := .release token)
+    intro now
+    simp [Edit.run, entry, gone, bind, Except.bind]
+    rfl
+  refine ⟨_, release_route host, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+
 /-- Release cannot replay the earlier acknowledgement. Its only table
 effect is the idle sweep, which may remove other handles. -/
 theorem Removed.release_missing
@@ -177,31 +219,92 @@ theorem Removed.release_missing
     Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
       ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
       (afterRefusal host.table host.policy attempt) := by
-  obtain ⟨_, _, registered, allocated⟩ := host.installed
+  exact release_absent (removed.absent_after_sweep later) fits decoded
+
+/-- A replacement registration also refuses Release if its own history
+from empty has no committed Begin for this token. The original listener's
+history imposes no condition on this separate table. -/
+theorem release_unallocated
+    (history : History host.policy token ∅ events (beforeEdit host.table attempt))
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩) :
+    Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input] ByteArray.empty
+      ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
+      (afterRefusal host.table host.policy attempt) := by
+  apply release_absent _ fits decoded
+  simp [afterSweep, Lifetime.lookup_sweep, (history.absent (by simp)).1]
+
+/-- Release addresses the current entry at the selected listener, even
+when the request was originally made for an earlier allocation. A
+receiving or finished entry that survived the sweep is erased. -/
+theorem release_current {row : Lifetime.Entry}
+    (found : (afterSweep host.table host.policy attempt)[token]? = some row)
+    (ready : Lifetime.release row = .ok ())
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩)
+    (room : (ack token row.header 0 0).encode.size ≤ host.limits.replyBytes) :
+    let reply := ack token row.header 0 0
+    let erased := (afterSweep host.table host.policy attempt).erase token
+    ∃ stop now, Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input]
+      reply.encode .ok attempt stop ∧
+      (Edit.release token).Applied host.table host.policy reply attempt stop now erased ∧
+      erased[token]? = none := by
+  let ref := Std.Mutex.ref host.table
+  let time := IO.monoMsNow (host.table.mutex.lock attempt).state
+  let prior := (ref.get : BaseIO _) time.state
+  let erased := (afterSweep host.table host.policy attempt).erase token
+  let stop := (host.table.mutex.unlock ((ref.set erased : BaseIO Unit) prior.state).state).state
+  let reply := ack token row.header 0 0
+  let op := Edit.release token
+  have success : op.run host.policy time.val (afterSweep host.table host.policy attempt) =
+      .ok (reply, erased) := by
+    simp [op, Edit.run, entry, found, ready, pure, Except.pure, bind, Except.bind, reply, erased]
+  let result := op.commit host.policy time.val prior.val
+  have saved : result = (.ok reply, erased) := by
+    unfold result Edit.commit
+    dsimp only
+    rw [show op.run host.policy time.val (Lifetime.sweep prior.val time.val host.policy.idleMs) =
+      .ok (reply, erased) from success]
   let state := State.mk host.policy host.table host.planner
-  let missing : _root_.Grpc.Status := ⟨.notFound, "unknown or expired placement upload", none⟩
-  have rejected : (release state ⟨token⟩).run attempt =
-      .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
-    apply refused (op := .release token)
-    intro now
-    simp [Edit.run, entry, removed.absent_after_sweep later, bind, Except.bind]
-    rfl
-  generalize host.server = server at registered ⊢
-  unfold register at registered
-  dsimp only at registered
-  split at registered
-  · obtain ⟨_, _, created, rest⟩ := EST.bind_ok.mp registered
-    rw [allocated] at created
-    cases created
-    cases rest
-    refine ⟨oneRequest (handleMethod host.limits #[text] UploadId.decode
-      (fun request _ => release state request) UploadAck.encode), rfl, ?_⟩
-    rw [Hydra.Transport.Grpc.oneRequest_singleton]
-    unfold handleMethod
-    simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
-    exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
-  · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
-    cases thrown
+  have answer : (release state ⟨token⟩).run attempt = .ok (.ok reply) stop := by
+    change EST.Out.ok result.1
+      (host.table.mutex.unlock ((ref.set result.2 : BaseIO Unit) prior.state).state).state = _
+    rw [saved]
+  refine ⟨stop, time.val, ⟨_, release_route host, ?_⟩, ⟨rfl, saved, rfl⟩, by simp⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  refine EST.bind_ok.mpr ⟨_, _, answer, ?_⟩
+  simp only [reply, ite_eq_right (Nat.not_lt.mpr room)]
+  rfl
+
+open private allocated_at from HydraPlacementRpcLaws.Grpc.Upload.Input
+
+/-- A committed Begin reusing the handle and snapshot after removal can
+make a delayed Release erase the new receiving entry with the old reply.
+This assumes the repeated handle, without asserting a repeated draw. -/
+theorem Removed.release_reallocated {opened charge : Nat} {started : UploadAck}
+    (removed : Removed host token snapshot rows a b next)
+    (fresh : (Edit.begin token (common snapshot) charge).commit host.policy opened next =
+      (.ok started, beforeEdit host.table attempt))
+    (live : (IO.monoMsNow (host.table.mutex.lock attempt).state).val - opened <
+      host.policy.idleMs)
+    (fits : input.size ≤ host.limits.requestBytes)
+    (decoded : (checkFields input #[text] *> UploadId.decode input) = .ok ⟨token⟩)
+    (room : (ack token (common snapshot) 0 0).encode.size ≤ host.limits.replyBytes) :
+    let reply := ack token (common snapshot) 0 0
+    let swept := afterSweep host.table host.policy attempt
+    (∃ now, (Edit.release token).Applied host.table host.policy reply a b now next) ∧
+    swept[token]? = some ⟨common snapshot, opened, .receiving charge 0 #[]⟩ ∧
+    ∃ stop now, Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Release" #[input]
+      reply.encode .ok attempt stop ∧
+      (Edit.release token).Applied host.table host.policy reply attempt stop now (swept.erase token) := by
+  obtain ⟨now, _, _, original, _⟩ := removed
+  have present : (afterSweep host.table host.policy attempt)[token]? =
+      some ⟨common snapshot, opened, .receiving charge 0 #[]⟩ := by
+    simp [afterSweep, Lifetime.lookup_sweep, allocated_at fresh, Lifetime.retain, live]
+  obtain ⟨stop, time, ran, applied, _⟩ := release_current present rfl fits decoded room
+  exact ⟨⟨now, original⟩, present, stop, time, ran, applied⟩
 
 end Server
 
