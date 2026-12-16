@@ -45,6 +45,7 @@ private def settle (admin tx : Postgres.Transaction) : IO Unit := do
 def main (args : List String) : IO Unit := do
   let (phase, runner, psql, tools, dir, target, system) ← match args with
     | [mode@"dispatch", runner, psql, dir, port, system]
+    | [mode@"interrupted", runner, psql, dir, port, system]
     | [mode@"replay", runner, psql, dir, port, system] => do
       let some port := port.toNat? | throw (IO.userError "expected worker port")
       pure (mode, runner, psql, #[], dir, port, system)
@@ -109,8 +110,30 @@ def main (args : List String) : IO Unit := do
     let other ← run config
     check (other.exitCode != 0 &&
       other.stderr.contains "named realization requires an exact launch descriptor") other.stderr
-    let answer ← run config
-    if phase == "dispatch" || phase == "replay" then
+    let answer ← if phase == "interrupted" then do
+      -- Observe the exact backend in the launch trigger on both sides
+      -- of the installed scheduler process exit.
+      let owner := do
+        let answer ← admin "named_child" "SELECT pid FROM pg_locks, public.claim_attempt
+          WHERE is_called AND last_value = 1 AND locktype = 'advisory' AND granted
+            AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
+            AND classid = 2177 AND objid = 81 AND objsubid = 2" true
+        return answer.toNat?
+      let caller ← IO.asTask (run config) (prio := .dedicated)
+      while (← owner).isNone && !(← IO.hasFinished caller) do IO.sleep 50
+      let during ← owner
+      let waiting := !(← IO.hasFinished caller)
+      let result ← IO.ofExcept (← IO.wait caller)
+      check (waiting && during.isSome && (← owner) == during)
+        "missing in-flight claim at scheduler deadline"
+      IO.println s!"Managed claim backend {during} remained in flight through scheduler exit"
+      pure result
+    else run config
+    if phase == "interrupted" then
+      check (answer.exitCode != 0 && answer.stderr.contains "managed Start unobserved" &&
+        answer.stderr.contains "gRPC deadline expired") s!"missing Start deadline ({answer.stderr})"
+      IO.println answer.stderr
+    else if phase == "dispatch" || phase == "replay" then
       check (answer.exitCode == 0) answer.stderr
       if phase == "replay" then
         -- The original slot was pending at entry. A quick build can

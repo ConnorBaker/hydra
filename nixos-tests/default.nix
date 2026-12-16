@@ -568,6 +568,20 @@ in
     }
   );
 
+  postgres-named-child-scheduler-interrupted = forEachSystem (
+    system:
+    import ./postgres-native-worker-gateway.nix {
+      inherit system nixpkgs;
+      leanPrograms = leanProgramsFor system;
+      iets = ietsFor system;
+      evidenced = true;
+      namedChild = true;
+      childScheduler = true;
+      childReplay = true;
+      interruptStart = true;
+    }
+  );
+
   postgres-evidenced-worker-gateway = forEachSystem (
     system:
     import ./postgres-native-worker-gateway.nix {
