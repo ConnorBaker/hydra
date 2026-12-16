@@ -161,4 +161,86 @@ public theorem sampled_launch {Launch : Type} {provider : PhaseTelemetry.Provide
   rw [← execution]
   exact PhaseTelemetry.Provider.attached (checked_binding accepted).2.2.2 physical
 
+open Hydra.Usage.PhaseAccounting
+
+variable {Launch : Type} [DecidableEq Launch] {meter : Usage.SystemdTelemetry.Attachment}
+    {epoch : String} {admitted : Launch}
+    {histories : List (PhaseTelemetry.Target → Option Reading → Option Launch)}
+
+/-- Audit a returned sample against an independent historical meter and
+possible producer histories. Query each history for the marker with `none`
+and each full endpoint with `some`. Missing provenance rejects the audit.
+A missing metric inside an attributed reading remains unavailable. -/
+public def auditAttachment (seg : Segment) (rows : List Reading) (meter : Usage.SystemdTelemetry.Attachment)
+    (epoch : String) (admitted : Launch)
+    (histories : List (PhaseTelemetry.Target → Option Reading → Option Launch)) : Bool :=
+  decide (meter.unit = commandUnit seg.target.execution.id ∧
+    meter.invocation = seg.target.incarnation ∧ meter.scope = seg.target.scope ∧
+    meter.epoch = some epoch) &&
+    !histories.isEmpty && histories.all fun origin =>
+      decide (origin seg.target none = some admitted) &&
+        rows.all fun r => decide (origin seg.target (some r) = some admitted)
+
+/-- For a successful report lookup, agreement on just the retained prefix
+is necessary and sufficient at the pinned unit and meter. Alternatives
+can disagree elsewhere. The provider must justify coverage. -/
+public theorem auditAttachment_iff
+    (ok : c.reportSample handle ordinal report seg files snap s = .ok (some (record, rows)) t) :
+    auditAttachment seg rows meter epoch admitted histories = true ↔
+      meter.unit = commandUnit c.nonce ∧ meter.invocation = seg.target.incarnation ∧
+      some meter.scope = record.profile.scope ∧ meter.epoch = some epoch ∧
+      histories ≠ [] ∧ ∀ origin ∈ histories,
+        origin seg.target none = some admitted ∧
+        ∀ r ∈ rows, origin seg.target (some r) = some admitted := by
+  obtain ⟨execution, _, _, _, _, _, _, _, _, _, _, _, verified⟩ := sampled ok
+  obtain ⟨⟨_, _, accepted⟩, _⟩ := Segment.verified verified
+  have scope := (PhaseTelemetry.Target.identity (checked_binding accepted).2.2.2).2.2.2.2.2.1
+  simp only [auditAttachment, execution, scope, Bool.and_eq_true, decide_eq_true_eq,
+    Bool.not_eq_true', List.isEmpty_eq_false_iff, List.all_eq_true, Option.some.injEq, and_assoc]
+
+/-- If the alternatives cover each actual observation, the admitted
+launch produced every retained reading of this journal execution. Even a
+successful audit cannot turn a broken counter sequence into a CPU charge. -/
+public theorem audited_sample
+    (ok : c.reportSample handle ordinal report seg files snap s = .ok (some (record, rows)) t)
+    (passed : auditAttachment seg rows meter epoch admitted histories)
+    {actual : PhaseTelemetry.Target → Option Reading → Option Launch}
+    (covered : ∀ query ∈ none :: rows.map some, ∃ origin ∈ histories,
+      actual seg.target query = origin seg.target query) :
+    seg.target.execution = ⟨id.val, c.attempt, c.nonce⟩ ∧
+    actual seg.target none = some admitted ∧
+    (∀ r ∈ rows, actual seg.target (some r) = some admitted) ∧
+    (¬ rows.IsChain Advances → cpuTotal record.profile.points.toList = none) := by
+  obtain ⟨_, _, _, _, _, agree⟩ := (auditAttachment_iff ok).mp passed
+  obtain ⟨execution, _, _, _, _, _, _, _, _, _, _, _, verified⟩ := sampled ok
+  obtain ⟨marker, mem, start⟩ := covered none List.mem_cons_self
+  refine ⟨execution, start.trans (agree marker mem).1, ?_, ?_⟩
+  · intro r hr
+    obtain ⟨origin, listed, same⟩ := covered (some r) (List.mem_cons_of_mem _ (List.mem_map_of_mem hr))
+    exact same.trans ((agree origin listed).2 r hr)
+  · obtain ⟨_, first, tail, _, rfl, _, chain, _⟩ := Segment.verified verified
+    exact chain.cpu_gap
+
+/-- Even at identical unit, invocation, epoch and counter values, dropping
+a possible replacement can turn rejection into acceptance. The two histories
+agree on the admitted marker and disagree on every retained reading. -/
+public theorem omitted_replacement
+    (ok : c.reportSample handle ordinal report seg files snap s = .ok (some (record, rows)) t)
+    (unit : meter.unit = commandUnit c.nonce) (invocation : meter.invocation = seg.target.incarnation)
+    (scope : some meter.scope = record.profile.scope) (pinned : meter.epoch = some epoch) :
+    let original := fun (_ : PhaseTelemetry.Target) (_ : Option Reading) => some false
+    let replaced := fun (_ : PhaseTelemetry.Target) (row : Option Reading) => some row.isSome
+    auditAttachment seg rows meter epoch false [original] = true ∧
+      auditAttachment seg rows meter epoch false [original, replaced] = false := by
+  intro original replaced
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, verified⟩ := sampled ok
+  obtain ⟨_, first, tail, _, rfl, _⟩ := Segment.verified verified
+  constructor
+  · exact (auditAttachment_iff ok).mpr ⟨unit, invocation, scope, pinned, by simp, by simp [original]⟩
+  · apply Bool.eq_false_iff.mpr
+    intro accepted
+    obtain ⟨_, _, _, _, _, agree⟩ := (auditAttachment_iff ok).mp accepted
+    have different := (agree replaced (by simp)).2 first List.mem_cons_self
+    simp [replaced] at different
+
 end Hydra.Evaluator.ManagedIets.ExitClaim
