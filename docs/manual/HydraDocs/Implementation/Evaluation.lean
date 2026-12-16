@@ -1399,9 +1399,11 @@ The evaluator reconciler offers three explicit operator commands. Run them with 
 
 The deployment file pins the registry, ordinary ledger, scope, protected evaluator and local join directory. The request names its action, exact original grant, successor identities and expected joined failure. Fresh joined evidence requires the archive from that evaluator’s capture directory. Historical turnover reads the retained pair and checks the same failure across restarts. Unused cancellation uses the protected journal fence.
 
+All three commands accept an optional top-level `reportReconstructionBytes` in the deployment file (default 16 MiB). A protected seal check can read the first report as well as the terminal. Size the reader for both and retry a short read with the same request. Covering every admitted record remains a {bpref "grpc-evaluation-large-record-transport"}[transport obligation].
+
 Provision the dedicated ledger and enrollment before issuing a command. A legacy held observer disqualifies the ledger. This deployment relies on exclusive trusted writer roles and a cohosted archive reader. The scheduled transfer and roster commands retain their existing deployment configuration and entry points.
 
-The CLI fixture drives a real protected gRPC evaluator and managed capture under a controlled manager. A changed pin, missing archive or legacy held observer refuses before transfer. Offline replay recovers the saved pair. It also exercises both cancellation cases. An unused fence prevents Start, and a started successor retains its charge until the exact joined archive is restored.
+The CLI fixture drives a real protected gRPC evaluator and managed capture under a controlled manager. A changed pin, missing archive or legacy held observer refuses before transfer. Offline replay recovers the saved pair. For a failed predecessor with a first report over 4 MiB, a budget one byte short preserves the original charge and archive and leaves the successor journal empty. The exact budget transfers the charge without rerunning the producer. The fixture exercises both cancellation cases. An unused fence prevents Start, and a started successor retains its charge until the exact joined archive is restored.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
