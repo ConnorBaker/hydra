@@ -123,21 +123,25 @@ in
         "ledger": quota | {"database": database, "durableLaunches": True},
         "managedNix": {"directory": boundary}, "profiles": [profile],
     })
-    gateway = {
-        "tools": {"store": "local"},
-        "jobsets": [{
-            "project": "local", "name": "fixture", "source": "${jobs}", "evaluationArgs": args,
-            "selections": [{"name": ["ci", "job"], "output": "out"}],
-        }],
-        "remote": {
-            "evaluator": {"authority": "local-fixture", "host": loopback, "port": 50060},
-            "profiles": [{"project": "local", "jobset": "fixture", "profile": "local-evaluation"}],
-            "registry": {"backend": "sqlite", "database": database},
-            "reservations": quota,
-            "realizationWorker": {"name": "local-worker", "host": loopback, "port": 50070,
-                                  "profiles": [profile]},
-        },
-    }
+
+    def gateway_config(source, database, profile):
+        return {
+            "tools": {"store": "local"},
+            "jobsets": [{
+                "project": "local", "name": "fixture", "source": source, "evaluationArgs": args,
+                "selections": [{"name": ["ci", "job"], "output": "out"}],
+            }],
+            "remote": {
+                "evaluator": {"authority": "local-fixture", "host": loopback, "port": 50060},
+                "profiles": [{"project": "local", "jobset": "fixture", "profile": "local-evaluation"}],
+                "registry": {"backend": "sqlite", "database": database},
+                "reservations": quota,
+                "realizationWorker": {"name": "local-worker", "host": loopback, "port": 50070,
+                                      "profiles": [profile]},
+            },
+        }
+
+    gateway = gateway_config("${jobs}", database, profile)
     write_config("gateway", gateway)
 
     health_probe = "${pkgs.lib.getExe pkgs.grpc-health-probe}"
@@ -282,10 +286,7 @@ in
         write_config("evaluator", {
             "journal": journal, "profiles": [evaluation | {"source": source}],
         })
-        gateway["jobsets"][0]["source"] = source
-        gateway["remote"]["registry"]["database"] = database
-        gateway["remote"]["realizationWorker"]["profiles"] = [ordinary]
-        write_config("gateway", gateway)
+        write_config("gateway", gateway_config(source, database, ordinary))
         return ordinary, database, journal
 
     with subtest("the web-only launcher uses independently supervised services"):
