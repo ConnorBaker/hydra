@@ -5,6 +5,7 @@ args = ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon
 profile = dict(key="source", source=tools["jobs"], evaluationArgs=args)
 settings = dict(iets=tools["gatedIets"], sqlite=tools["sqlite"], journal=journal, profiles=[profile])
 endpoint = address("evaluator")
+probe = f"timeout 5 bash -c 'exec 3<>/dev/tcp/{endpoint}/20060'"
 
 
 def provision():
@@ -15,6 +16,7 @@ def provision():
     save(evaluator, "evaluator", settings | dict(prelaunchAuthority=identity))
     evaluator.succeed("systemctl start evaluator")
     evaluator.wait_for_open_port(20060, timeout=deadline)
+    controller.succeed(probe)
     return identity
 
 
@@ -118,6 +120,9 @@ with subtest("Hold the only evaluator slot after an Iets report and before the t
     assert job["drvPath"] == drv and job["outputs"]["out"] == output
     assert call("held")["evaluation"]["status"] == "pending"
     before = histories()
+    bound, = before["routes"]
+    assert bytes.fromhex(bound["scope"][2:]).decode() == scope and bound["pending_operation"] is None
+    assert json.loads(bytes.fromhex(bound["current_route"][2:])) == {"writer": "writer", "epoch": 0}
     assert {r["request_id"]: r["held"] for r in before["evaluation.slot_grants"]} == {
         completed["runId"]: False, invocation: True,
     }
@@ -130,8 +135,9 @@ with subtest("Hold the only evaluator slot after an Iets report and before the t
     boot, _ = active(evaluator, "evaluator")
 
 with subtest("Power loss destroys the journal on tmpfs while the registered work survives"):
+    controller.succeed(probe)
     evaluator.crash()
-    controller.fail(f"timeout 5 bash -c 'exec 3<>/dev/tcp/{endpoint}/20060'")
+    controller.fail(probe)
     assert survivors() == unchanged and histories() == before
     evaluator.start()
     evaluator.wait_for_unit("multi-user.target", timeout=deadline)
