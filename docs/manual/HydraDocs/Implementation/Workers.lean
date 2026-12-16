@@ -94,6 +94,7 @@ import HydraQueueLaws.NamedEvaluationConsumer.Service
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraAdmission.LiveAdmission
 import HydraQueue.NamedRealizationConsumer
+import HydraQueue.NamedRealizationConsumer.Route
 import HydraQueueSQLite.NamedRealizationConsumer
 import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 import HydraQueueLaws.NamedRealizationConsumer.Replay
@@ -481,6 +482,17 @@ For pending work, retain the exact worker input and recover its original grant r
 Trace the endpoint checks before the bounded page and after the joined visits. Use the {bpref "postgres-held-round"}[held round] for the revision comparison. Split an individual successful visit on the original decision and the retained comparison. A failed visit can still advance the marker. Unavailable endpoint verification after the joins prevents that advance.
 
 The native `NamedAdmission.lean` fixture restarts PostgreSQL, loses the committed cursor reply on an unrelated grant for the same claimant and rejects its stale predecessor. The next child obtains a slot. Withdrawing the registration reader after failed preparation keeps that marker unchanged. Reopening and wrapping recover the same dispatch. A cancelled slot refuses a further visit and leaves the origin charged. The one-host guest exercises execution and settlement directly. This library round leaves service selection and cross-writer recovery open.
+:::
+
+:::definition "postgres-realization-command" (parent := "queue-admission-implementation") (uses := "postgres-held-realization") (lean := "Hydra.Controller.NamedRealizationConsumer.Route.valid, Hydra.Completion.ResourceReservedPostgres.reopen, Hydra.Completion.Postgres.Evidence.reopenManagedPool")
+Run `nix run .#hydra-scheduler-postgres -- execute-realizations CONFIG --once` for one page on a provisioned fixed route. The standard scheduler retains its SQLite configuration. The PostgreSQL command reopens both ledgers without creating schemas. Keep the original pins in a protected JSON file independent of the three libpq services.
+
+* Give `registry`, `ledger` and `workerLedger` each a `service` and an absolute `serviceFile`. Pin the registration pair with `evaluationOrigin` and `realizationOrigin`, and provide the original array of `evaluationScopes`.
+* Supply `ledgerHistory`, `pool` and `resourceLimits` for the ordinary named issuer. Each limit has a `name` and numeric `maximum`. Set `realizationBatch` between 1 and 1024.
+* Supply `workerHistory`, `workerPool`, numeric `workerSlots`, `worker` and the activated `token`. Each history is 32 lowercase hex digits. Each origin and token is 64 lowercase hex digits. Give `route` the original named `claimant` as a decimal string, an IPv4 `host` or `localhost`, numeric `port` and optional positive `timeoutMs` (default 5000). Keep this endpoint authenticated and dedicated to the pinned worker. The managed slot uses claimant zero.
+* Supply the launch `profile` and an array of eligible `systems`. Stage the derivation in the local Nix store at both roles before use. The controller checks the selected derivation and output before requesting execution. Each role needs the same interpretation of `local` and `/nix/store` for the work.
+
+The {bpref "postgres-held-realization"}[round] recovers each grant and its enrolled selection. Repeat visits for pending work. A successful process exit can mean an empty page. A refusal can leave a committed cursor advance. `NamedRound.lean` checks an empty turn and crossed configuration, then recovers two refusals after PostgreSQL restart with a login lacking schema creation privileges. The worker endpoint is unused in these cases. Deployment still requires authenticated services, stable histories and whole-occurrence quiescence. Automatic failover remains open.
 :::
 
 :::theorem "sqlite-registration-rotation" (parent := "queue-admission-implementation") (uses := "bounded-registration-pages") (lean := "Hydra.Controller.DurableQueue.PagePosition, Hydra.Controller.DurableQueue.freshCut, Hydra.Controller.DurableQueue.registrationBounds, Hydra.Controller.DurableQueue.PagePosition.openAt, Hydra.Controller.DurableQueue.PagePosition.advance, Hydra.Controller.DurableQueue.RegistrationService.submit, Hydra.Controller.DurableQueue.RegistrationService.last, Hydra.Controller.DurableQueue.RegistrationService.submit_eq, Hydra.Controller.DurableQueue.RegistrationService.Frame, Hydra.Controller.DurableQueue.RegistrationService.Frame.cuts, Hydra.Controller.DurableQueue.RegistrationService.Frame.bounds, Hydra.Controller.DurableQueue.RegistrationService.Frame.marker, Hydra.Controller.DurableQueue.RegistrationService.Frame.attempts, Hydra.Controller.DurableQueue.RegistrationService.Wins, Hydra.Controller.DurableQueue.RegistrationService.Wins.callback, Hydra.Controller.DurableQueue.RegistrationService.Wins.rotation, Hydra.Controller.DurableQueue.RegistrationService.Wins.next, Hydra.Controller.DurableQueue.RegistrationService.restart_reset")
