@@ -338,8 +338,9 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     attempts = query(reports, "SELECT count(*) FROM hydra_eval_attempts")
     assert machine.succeed(attempts).strip() == "0"
     before_launch()
-    grant = query(registry, "SELECT request_id, generation, hex(operation), hex(assignment), hex(descriptor) "
-                  "FROM hydra_scoped_reserved_evaluation_grants WHERE slot_held=1")
+    grants = ("SELECT request_id, generation, operation, claimant, quote(expected), assignment, hex(descriptor) "
+              "FROM hydra_scoped_reserved_evaluation_grants")
+    grant = query(registry, grants + " WHERE slot_held=1")
     held = machine.succeed(grant).splitlines()
     assert len(held) == 1
     replace_evaluator("whole-cgroup-evaluator", "submitted-evaluator")
@@ -379,6 +380,12 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     wrapper = int(machine.succeed(f"cat {state}/launcher"))
     machine.wait_until_succeeds(f"test $(wc -l < {meter}) -ge 3", timeout=timeout)
     marker, group = producer(capture_unit, wrapper, child)
+    unit = f"hydra-iets-{marker['nonce']}.service"
+    helper = service_process(unit)
+    assert helper > 0
+    machine.wait_until_succeeds(f"test -s {state}/descendant", timeout=timeout)
+    descendant = int(machine.succeed(f"cat {state}/descendant"))
+    assert machine.succeed(f"cat /proc/{descendant}/cgroup").strip() == "0::" + group
     replace_evaluator("observed-begin-evaluator", "observed-report-evaluator")
     retried = trigger("gated")
     assert retried["replayed"] and retried["runId"] == original["runId"], retried
@@ -442,16 +449,51 @@ with subtest("Stream actual Iets and wait for its detached process before releas
     assert not machine.succeed(outcome(reports, 2)).strip()
     machine.succeed(f"printf '\"release\"\n' > {finish_gate}", timeout=timeout)
     machine.wait_until_succeeds(f"test ! -e /proc/{child}", timeout=timeout)
+    with subtest("Keep the same charge across restart with only a background descendant left"):
+        cgroup = f"/sys/fs/cgroup{group}"
+        machine.wait_until_succeeds(
+            f'test ! -e /proc/{helper} && test "$(cat {cgroup}/cgroup.procs)" = {descendant}',
+            timeout=timeout,
+        )
+        receipt = json.loads(machine.succeed(f"cat {managed}/{command}.exit.json"))
+        assert receipt["reports"] == 1 and receipt["exitCode"] != 0, receipt
+        assert receipt["command"]["nonce"] == command, receipt
+        for field in ("invocation", "attempt"):
+            assert receipt["command"][field] == marker[field], receipt
+        replace_evaluator("observed-report-evaluator", "observed-descendant-evaluator")
+        retry = trigger("gated")
+        assert retry["replayed"] and retry["runId"] == original["runId"], retry
+        assert service_process(capture_unit) == owner
+        assert machine.succeed(f"systemctl show --property=InvocationID --value {unit}").strip() == marker["invocationId"]
+        assert machine.succeed(f"cat {cgroup}/cgroup.procs").splitlines() == [str(descendant)]
+        streams = [f"/proc/{descendant}/fd/{fd}" for fd in range(3)]
+        assert machine.succeed(shlex.join(["readlink", *streams])).splitlines() == ["/dev/null"] * 3
+        assert machine.succeed(attempts).strip() == "1"
+        assert not machine.succeed(outcome(reports, 1)).strip()
+        assert machine.succeed(grant).splitlines() == held
+        machine.wait_until_succeeds(f"{waiting} | grep -F 'Waiting for an evaluator slot'", timeout=timeout)
+        machine.succeed(f"touch {state}/allow-exit")
+        machine.wait_until_succeeds(
+            f"test ! -e /proc/{descendant} && "
+            f"(test ! -e {cgroup} || grep -qx 'populated 0' {cgroup}/cgroup.events)",
+            timeout=timeout,
+        )
+        assert int(machine.succeed(f"cat {state}/leaving")) == descendant
+
     for invocation, result in [(1, "commandFailed"), (2, "completed")]:
         terminal = outcome(reports, invocation)
         machine.wait_until_succeeds(f"{terminal} | grep -F {result}", timeout=timeout)
         sealed = json.loads(machine.succeed(terminal))
         assert sealed["managedIets"] == 1 and sealed["invocation"] == str(invocation), sealed
+        if invocation == 1:
+            assert sealed["unit"] == unit and sealed["attempt"] == marker["attempt"], sealed
+            assert sealed["source"] == receipt["command"]["source"], sealed
         source = query(reports, f"SELECT hex(source) FROM hydra_eval_attempts WHERE invocation='{invocation}'")
         assert bytes(sealed["source"]).hex().upper() == machine.succeed(source).strip()
     machine.wait_until_succeeds(f"{holds(registry)} | grep -x 0", timeout=timeout)
     assert machine.succeed(f"cat {state}/producer-launches").splitlines() == [str(child)]
-    replace_evaluator("observed-report-evaluator", "observed-join-evaluator")
+    assert held[0] in machine.succeed(query(registry, grants + " WHERE slot_held=0")).splitlines()
+    replace_evaluator("observed-descendant-evaluator", "observed-join-evaluator")
     replayed = trigger("gated")
     assert replayed["replayed"] and replayed["runId"] == original["runId"], replayed
     assert recording(command) == raw

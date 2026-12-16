@@ -49,6 +49,23 @@ let
       second = report "hydra-managed-evaluation-report-second";
     }
   '';
+  # A separate session, with no report or manager pipe to hold open.
+  descendant = pkgs.writeText "managed-iets-descendant.py" ''
+    import os
+    import time
+    from pathlib import Path
+
+    root = Path("${state}")
+    pid = str(os.getpid())
+    (root / "descendant").write_text(pid)
+    for _ in range(6000):
+        if (root / "allow-exit").exists():
+            (root / "leaving").write_text(pid)
+            break
+        time.sleep(0.05)
+    else:
+        raise SystemExit("no descendant release")
+  '';
   launcher = pkgs.writeTextFile {
     name = "stream-gated-pinned-iets";
     executable = true;
@@ -60,6 +77,8 @@ let
       args = ["${pkgs.lib.getExe iets}", *sys.argv[1:]]
       if args[-1] != "${gatedSource}":
           os.execv(args[0], args)
+      subprocess.Popen([sys.executable, "${descendant}"], stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
       worker = subprocess.Popen(args, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                 stderr=subprocess.DEVNULL, start_new_session=True)
       with Path("${state}/producer-launches").open("a") as launches:
