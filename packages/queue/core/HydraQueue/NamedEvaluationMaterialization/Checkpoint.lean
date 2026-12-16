@@ -3,7 +3,6 @@ module
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
 public import HydraEvaluationApi.ExecutionEvidence
 public import HydraNixReportApi.Report
-import HydraNixReportApi.Partition
 
 /-! One materialization checkpoint records a consecutive producer range.
 Reading it back can confirm the range without identifying the writer or
@@ -61,30 +60,36 @@ public def Position.valid (p : Position) : Bool :=
 as a producer attempt. Only an original successful comparison is eligible. -/
 public def Grant.work (g : Grant) : Except String Descriptor := do
   let work ← NamedCapacity.interpret g.call.request.descriptor
-  unless (← IetsInventoryProfile.boundAuthority work.profileBinding).isNone do throw "expected ordinary Iets reports"
+  unless work.reportKind = .ordinary do throw "expected ordinary Iets reports"
   unless g.call.request.expected.isNone && g.assignment == 0 && work.authority == g.authority do
     throw "expected the original named evaluator grant"
   return work
 
-/-- The selected work carries the original comparison and journal label.
-The authority must independently establish the grant in its own ledger. -/
-public theorem Grant.original {g : Grant} {w : Descriptor} (ok : g.work = .ok w) :
-    NamedCapacity.interpret g.call.request.descriptor = .ok w ∧ g.call.request.expected = none ∧
-    g.assignment = 0 ∧ w.authority = g.authority := by
+private theorem Grant.checked {g : Grant} {w : Descriptor} (ok : g.work = .ok w) :
+    w.reportKind = .ordinary ∧ NamedCapacity.interpret g.call.request.descriptor = .ok w ∧
+    g.call.request.expected = none ∧ g.assignment = 0 ∧ w.authority = g.authority := by
   unfold work at ok
   cases parsed : NamedCapacity.interpret g.call.request.descriptor with
   | error => rw [parsed] at ok; cases ok
   | ok work =>
     rw [parsed] at ok
     simp only [Bind.bind, Except.bind] at ok
-    cases mode : IetsInventoryProfile.boundAuthority work.profileBinding with
-    | error => rw [mode] at ok; cases ok
-    | ok mode' =>
-      rw [mode] at ok
-      dsimp only at ok
-      split at ok <;> try cases ok
-      split at ok <;> cases ok
-      simp_all
+    split at ok <;> try cases ok
+    split at ok <;> cases ok
+    simp_all
+
+/-- The selected work carries the original comparison and journal label.
+The authority must independently establish the grant in its own ledger. -/
+public theorem Grant.original {g : Grant} {w : Descriptor} (ok : g.work = .ok w) :
+    NamedCapacity.interpret g.call.request.descriptor = .ok w ∧ g.call.request.expected = none ∧
+    g.assignment = 0 ∧ w.authority = g.authority :=
+  (Grant.checked ok).2
+
+/-- The original profile bytes inside the charged grant select ordinary reports. -/
+public theorem Grant.ordinary {g : Grant} {w : Descriptor} (ok : g.work = .ok w) :
+    Descriptor.classifyReports w.profileBinding = .ok .ordinary := by
+  obtain ⟨kind, accepted, _⟩ := Grant.checked ok
+  rw [NamedCapacity.interpreted_reports accepted, kind]
 
 /-- A visit may add a marker alone, but cannot replace a marker, skip a
 report or change its attribution. The provider checks the report codec. -/

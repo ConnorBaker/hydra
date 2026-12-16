@@ -11,6 +11,19 @@ namespace Hydra.Evaluator.Profiles
 
 open Lean Journal
 
+/-- Which reports the retained profile permits a consumer to read. -/
+public inductive ReportKind where
+  /-- Ordinary reports can be placed on any otherwise eligible journal. -/
+  | ordinary
+  /-- A partition fixes its journal before placement. -/
+  | partitioned (authority : String)
+  deriving DecidableEq, Repr
+
+/-- The journal constraint imposed by the report format. -/
+public def ReportKind.authority? : ReportKind → Option String
+  | .ordinary => none
+  | .partitioned authority => some authority
+
 /-- The inputs to a single evaluation profile, supplied at service construction. -/
 public structure Profile where
   key : String
