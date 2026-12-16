@@ -609,8 +609,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     "$pg_bin/createdb" issuer_source
     "$pg_bin/createdb" issuer_ledger
+    "$pg_bin/createdb" issuer_worker
     check_lean --run ${./NamedReconcile.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR"
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
+      ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
@@ -664,7 +666,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     check_lean --run ${./NamedReconcile.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
-      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR"
+      "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR" \
+      ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
     check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \

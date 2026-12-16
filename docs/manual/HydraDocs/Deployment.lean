@@ -3,6 +3,7 @@ import HydraStoreLaws.MutablePublication
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Window
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch.Progress
+import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraExecutionLaws.DatabaseFailover
@@ -534,10 +535,22 @@ After any global step bound, ask the {bpref "maximal-held-service"}[watch] for a
 With a batch of one, restarting at the bottom of each ordered snapshot `[1, 2, n+3]` always serves row 1. Retaining its cursor serves row 2 next. Even with a retained cursor, readiness that recurs only on other rows can miss every visit.
 :::
 
-:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, named-start-grant-interval") (tags := "open-obligation")
+:::theorem "postgres-pending-bind" (parent := "deployment-refinement") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.Execution.pending_bind")
+Consider one PostgreSQL execution visit. Project the retained named call, open its pinned input, recover its grant and observe slot zero pending. Require successful checks of the exact grant before and after successful preparation, in that order.
+
+The receipt grants slot zero. Bind uses the configured activation, original key and operation, scalar claimant and assignment zero, and the inner descriptor decoded from the original charge binding. If the scoped transport returns an error, this visit fails at the state returned by Bind. The worker may already have accepted it.
+:::
+
+:::proof "postgres-pending-bind"
+Recover the receipt and project the handle, then follow the visit through preparation. The failed Bind ends this advance before Observe or Start. The enclosing round may still update its cursor.
+
+In `NamedReconcile.lean`, discard the committed grant reply, restart PostgreSQL and reconcile before the first worker send. A single-row scan stops after reserving the worker slot. The next scan loses a successful Bind reply. Another scan reaches a fresh listener, binds the same handle, observes pending work and receives a refusal for Start sent with a different activation. Both holds and the original charge remain, with no launch recorded. This finite check assumes protected histories and a local test route. It leaves scan fairness, authenticated delivery and physical execution open.
+:::
+
+:::theorem "recoverable-dispatch-refinement" (parent := "deployment-refinement") (uses := "recoverable-dispatch, replay-unacknowledged-delivery, authority-and-capacity, named-held-retirement, named-dispatch-retry, recurring-named-start, postgres-pending-bind, named-start-grant-interval") (tags := "open-obligation")
 *Open obligation.* Interpret each successful claim as one authoritative transition incurring a dispatch obligation. Recover it from durable state even before first send. Preserve authorized scope, promised reservation and effect through retries, including success before acknowledgement. Establish eventual dispatch under explicit authority availability, worker readiness and fair retry assumptions.
 
-For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Justify the {bpref "recurring-named-start"}[ordered scan and service assumptions] across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
+For the {bpref "named-dispatch-retry"}[named route], show the SQL transaction commits the grant, slot and full charge vector together. Extend the {bpref "postgres-pending-bind"}[first Bind case] to repeated visits. Justify the {bpref "recurring-named-start"}[ordered scan and service assumptions] across replacement. Pair each command with its authenticated receiver and guard the activation through the effect. A route can change after the last client check. Establish the {bpref "named-start-grant-interval"}[charge interval], one durable permission history and physical adoption or quiescence after reply loss.
 :::
 
 ### Fence stale publication attempts

@@ -5,6 +5,8 @@ import all HydraQueuePostgres.NamedRealizationConsumer
 import all HydraCompletionPostgres.Evidence.Activation
 import all HydraQueue.NamedRealizationConsumer
 import HydraFoundation.EST
+import all HydraWorker.WorkerDispatch
+import all Init.Control.Except
 import all Init.System.IO
 import all Init.System.ST
 
@@ -424,5 +426,87 @@ public theorem started {grant tr reply} (ok : Started j grant tr reply a b) :
     cases checkedUnit
     erw [checked] at ok
     exact ⟨u, rfl, ok⟩
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+private theorem failedStep {x : ExceptT WorkerDispatch.Error IO α}
+    {f : α → ExceptT WorkerDispatch.Error IO β} {why} {s t : World}
+    (failed : x.run s = .ok (.error why) t) :
+    (x >>= f).run s = .ok (.error why) t := by
+  change EST.bind x.run (ExceptT.bindCont f) s = _
+  unfold EST.bind
+  rw [failed]
+  rfl
+
+-- The transport can change its world before losing the reply. Follow its
+-- returned token, including when permission may already have been consumed.
+private theorem failedBind {client : WorkerDispatch.Client} {grant : WorkerDispatch.Grant}
+    {accept : Control.Evidence → IO Bool} {why : Control.Failure} {s t : World}
+    (lost : (client.send grant.handle .bind).toIO s = .ok (.error why) t) :
+    client.advance grant accept s = .ok (.error (.command .bind why)) t := by
+  unfold WorkerDispatch.Client.advance
+  apply failedStep
+  unfold WorkerDispatch.Client.bind
+  apply failedStep
+  change EST.bind (client.send grant.handle .bind).toIO
+    (fun r => pure (r.mapError (WorkerDispatch.Error.command .bind))) s = _
+  unfold EST.bind
+  rw [lost]
+  rfl
+
+/-- Reconstruct the exact first Bind from a pending destination after a
+controller restart. Preparation separates two authorization checks. If
+the scoped transport fails at Bind, this visit ends at its returned state.
+This says nothing about the effect at the receiver or a later page advance. -/
+public theorem pending_bind {dst : Call} {i : Input dst} {grant : WorkerDispatch.Grant}
+    {u v w x y z : World} (tr : WorkerDispatch.ScopedTransport)
+    (choice : project j.target j.call = .ok dst)
+    (opened : j.openInput dst a = .ok i u)
+    (saved : recover j dst i u = .ok grant v)
+    (pending : i.authority v = .ok (.pending (some 0)) w)
+    (before : recheck j.source j.writer j.config j.target j.pool j.call j.item grant w = .ok () x)
+    (prepared : policy.prepare grant.handle x = .ok () y)
+    (after : recheck j.source j.writer j.config j.target j.pool j.call j.item grant y = .ok () z) :
+    i.receipt u = .ok (some (.recorded (.granted 0))) v ∧
+    ∃ inner work, LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor = .ok (inner, work) ∧
+      grant.handle = ⟨j.call.key, ⟨j.call.operation, 0, 0, inner⟩⟩ ∧
+      ∀ why t, (tr.send j.target.token grant.handle .bind).toIO z = .ok (.error why) t →
+        ∃ cause, visit j policy tr a = .error cause t := by
+  obtain ⟨receipt, handle⟩ := recovered saved
+  obtain ⟨_, _, _, _, inner, work, parsed, same, _⟩ := projected choice
+  refine ⟨receipt, inner, work, parsed, ?_, ?_⟩
+  · rw [handle, same]
+  intro why t lost
+  have sent : ((worker j grant tr).send grant.handle .bind).toIO z = .ok (.error why) t := lost
+  have stopped : advance j policy (worker j grant tr) grant w =
+      .error (IO.userError (unavailable (.command .bind why))) t := by
+    unfold advance
+    rw [parsed]
+    apply EST.bind_error.mpr
+    refine .inr ⟨(inner, work), w, rfl, ?_⟩
+    apply EST.bind_error.mpr
+    refine .inr ⟨(), x, before, ?_⟩
+    apply EST.bind_error.mpr
+    refine .inr ⟨(), y, prepared, ?_⟩
+    apply EST.bind_error.mpr
+    refine .inr ⟨(), z, after, ?_⟩
+    apply EST.bind_error.mpr
+    exact .inr ⟨_, t, failedBind sent, rfl⟩
+  refine ⟨IO.userError (unavailable (.command .bind why)), ?_⟩
+  unfold visit
+  apply EST.bind_error.mpr
+  refine .inl ?_
+  unfold drive
+  rw [choice]
+  apply EST.bind_error.mpr
+  refine .inr ⟨dst, a, rfl, ?_⟩
+  apply EST.bind_error.mpr
+  refine .inr ⟨i, u, opened, ?_⟩
+  apply EST.bind_error.mpr
+  refine .inr ⟨grant, v, saved, ?_⟩
+  apply EST.bind_error.mpr
+  refine .inr ⟨_, w, pending, ?_⟩
+  apply EST.bind_error.mpr
+  exact .inl stopped
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.Execution
