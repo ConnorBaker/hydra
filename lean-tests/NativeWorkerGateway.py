@@ -550,7 +550,7 @@ def worker_cut_timeout(work, journal, database, proxy, processes, output):
 
 
 def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, system, directory,
-                    retained=False, managed=None, planning=None):
+                    retained=False, managed=None, planning=None, joint=False):
     work = Path(directory).resolve(strict=True)
     store_root = work / "store"
     store = f"local?store={store_root}&state={work / 'nix-state'}&log={work / 'nix-log'}"
@@ -605,10 +605,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         drv = run_tool(Path(nix).with_name("nix-instantiate"), "--store", store, source)
         return drv, Path(run_tool(nix_store, "--store", store, "--query", "--outputs", drv))
 
-    siblings = retained and not managed and not planning
+    siblings = retained and not managed and not planning and not joint
 
     def record_grant(role):
-        if not siblings:
+        if not siblings and not (joint and role == "producer"):
             return ""
         # The fixture issues one trigger at a time. At each process boundary
         # sample the sole held, pending grant before it can produce an answer.
@@ -632,10 +632,34 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
     gate = work / "seal"
     invocations = work / "producers"
-    if retained:
+    if retained and not joint:
         os.mkfifo(gate)
     if managed:
         producer, source, systemd_run, web_server = managed
+    elif joint:
+        # Report one job with two unknown paths. Only dev refers to the extra input.
+        expression = work / "joint.nix"
+        expression.write_text(f"""
+          derivation {{
+            name = "hydra-joint";
+            system = {json.dumps(system)};
+            builder = {json.dumps(bash)};
+            outputs = [ "out" "dev" ];
+            dependency = builtins.toFile "joint-input" "headers";
+            args = [ "-c" ''printf program > "$out"; printf '%s' "$dependency" > "$dev"'' ];
+          }}
+        """)
+        drv = run_tool(Path(nix).with_name("nix-instantiate"), "--store", store, expression)
+        outputs = {name: run_tool(nix_store, "--store", store, "-q", "--binding", name, drv)
+                   for name in ("out", "dev")}
+        source = work / "joint-report.jsonl"
+        source.write_text(json.dumps({"attrPath": ["job"], "drvPath": drv, "outputs": dict.fromkeys(outputs)}) + "\n")
+        producer = work / "joint-producer"
+        producer.write_text(
+            f"#!{bash}\n{record_grant('producer')}IFS= read -r line < {shlex.quote(str(source))}\n"
+            f'printf "%s\\n" "$line" >> {shlex.quote(str(invocations))}\nprintf "%s\\n" "$line"\n'
+        )
+        producer.chmod(0o700)
     else:
         first = derive("hydra-fresh-first", with_dependency=retained)
         second = derive("hydra-fresh-second")
@@ -745,7 +769,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
     def select(drv):
         source.write_text(json.dumps({"attrPath": ["job"], "drvPath": drv, "outputs": {"out": None}}) + "\n")
 
-    if not managed:
+    if not managed and not joint:
         select(first[0])
     launch_log = work / "builds"
     wrapped_nix = work / "worker-nix"
@@ -807,7 +831,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                str(binding["assignment"]), 1), rows
             assert row[4] in ("claimed", "retired-claimed"), rows
 
-    def verify_receipt(receipt, work_item):
+    def verify_receipt(receipt, work_item, name="out"):
         drv, output = work_item
         binding, result = receipt["binding"], receipt["result"]
         descriptor = binding["descriptor"]
@@ -816,7 +840,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         expected = json.loads(descriptor[len(prefix):])
         assert expected["outputPath"] == (str(output) if managed else None)
         assert expected["derivationPath"] == result["derivationPath"] == drv
-        assert expected["outputName"] == result["outputName"] == "out"
+        assert expected["outputName"] == result["outputName"] == name
         assert result["targetStore"] == store and result["storeDir"] == str(store_root)
         assert result["path"] == str(output) and result["narSize"] > 0
         metadata, = json.loads(run_tool(nix, "--store", store, "path-info", "--json", "--json-format", "1",
@@ -825,6 +849,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
     def publication_origin(token, run_id, receipt, *, sealed=True):
         # Follow the scoped trigger, never the output path, to its retained result.
+        name = receipt["result"]["outputName"]
         with closing(sqlite3.connect(database)) as db:
             db.execute("BEGIN")
             (binding, request_id, ordinal, evidence), = db.execute(
@@ -832,7 +857,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "JOIN hydra_realization_intents i ON i.invocation = CAST(r.invocation AS TEXT) "
                 "WHERE r.scope = ? AND r.trigger = ? AND r.submission = ? AND r.invocation = ? "
                 "AND i.attempt_number = '0' AND i.job_name = ? AND i.selection = ?",
-                (b'["demo","native"]', token.encode(), b'false', run_id, b'["job"]', b'out'))
+                (b'["demo","native"]', token.encode(), b'false', run_id, b'["job"]', name.encode()))
             # The registration allocator biases UInt64 into SQLite's signed range.
             key = str(request_id + 2**63)
             (operation, claimant, assignment, descriptor, native, reference), = db.execute(
@@ -844,7 +869,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 "AND r.state = 'succeeded' AND r.success_reference = p.native_result", (key,))
         registered = json.loads(binding)
         assert registered["source"] == str(source)
-        assert registered["selections"] == [{"name": ["job"], "output": "out"}]
+        assert registered["selections"] == gateway_config["jobsets"][0]["selections"]
         producer = registered["producer"]
         assert producer["authority"] == "fixture-evaluator" and ordinal == "0"
         with closing(sqlite3.connect(evaluator_config["journal"])) as journal:
@@ -860,8 +885,9 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         if managed:
             # Iets includes system and scheduling metadata beyond the scripted report.
             report = {field: report[field] for field in ("attrPath", "drvPath", "outputs")}
-        assert report == {"attrPath": ["job"], "drvPath": drv, "outputs": {"out": expected}}
-        assert json.loads(evidence) == {"derivationPath": drv, "outputs": [["out", expected]]}
+        reported = dict.fromkeys(outputs) if joint else {"out": expected}
+        assert report == {"attrPath": ["job"], "drvPath": drv, "outputs": reported}
+        assert json.loads(evidence) == {"derivationPath": drv, "outputs": [[k, reported[k]] for k in sorted(reported)]}
         assert json.loads(native) == receipt and receipt["binding"] == {
             "request": key, "generation": "0", "operation": operation, "claimant": claimant,
             "assignment": int(assignment), "descriptor": descriptor.decode(),
@@ -873,6 +899,124 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
         assert manifest["identity"] == handle["identity"] and manifest["rootPaths"] == [receipt["result"]["path"]]
         return producer["historyEpoch"], identity, reference
 
+    def stored_receipt(receipt):
+        with closing(sqlite3.connect(database)) as db:
+            (raw,), = db.execute(
+                "SELECT native_result FROM hydra_native_publications WHERE request_id = ? AND generation = '0'",
+                (receipt["binding"]["request"],))
+        assert json.loads(raw) == receipt
+        return raw
+
+    def replace_receipt(receipt, expected, replacement):
+        with closing(sqlite3.connect(database)) as db, db:
+            for table, column in [("hydra_reserved_evidenced_requests", "success_reference"),
+                                  ("hydra_native_publications", "native_result")]:
+                changed = db.execute(
+                    f"UPDATE {table} SET {column} = ? WHERE request_id = ? AND generation = '0' AND {column} = ?",
+                    (replacement, receipt["binding"]["request"], expected))
+                assert changed.rowcount == 1
+
+    def check_joint(port, publishing):
+        trigger = request(port, "joint", timeout=20)
+        assert trigger["durable"] and not trigger["replayed"], trigger
+        run_id = trigger["runId"]
+
+        def published():
+            with closing(sqlite3.connect(database)) as db:
+                return db.execute(
+                    "SELECT count(*) FROM hydra_native_publications "
+                    "WHERE EXISTS (SELECT 1 FROM hydra_scoped_reserved_evaluation_grants WHERE slot_held = 0)"
+                ).fetchone() == (2,)
+
+        wait_for(published, "both output publications and evaluator release")
+        stop(publishing)
+        port, _ = start_gateway("gateway-joint-reader")
+        completed = receipts()
+        check_charges(*completed)
+        by_name = {r["result"]["outputName"]: r for r in completed}
+        assert len(completed) == 2 and by_name.keys() == outputs.keys()
+        origins = {}
+        for name, receipt in by_name.items():
+            verify_receipt(receipt, (drv, outputs[name]), name)
+            origins[name] = publication_origin("joint", run_id, receipt)
+        check_launches([("joint", run_id, None)])
+        epoch, identity, reference = origins["dev"]
+        assert origins["out"][:2] == (epoch, identity) and origins["out"][2] != reference
+        receiver = gateway_config["remote"]["realizationWorker"]["publication"]["store"]
+        received = destination_root / "nix" / "store"
+        assert (received / Path(outputs["out"]).name).read_text() == "program"
+        dependency = (received / Path(outputs["dev"]).name).read_text()
+        headers = received / Path(dependency).name
+        assert headers.read_text() == "headers"
+        selections = gateway_config["jobsets"][0]["selections"]
+        assert launch_log.read_text().splitlines() == ["build", "build"]
+
+        def history(live, *, crossed=False):
+            detail = request(port, path=f"/runs/{epoch}/{run_id}", timeout=20)
+            assert detail["epoch"] == epoch and detail["run"]["id"] == run_id, detail
+            run = detail["run"]
+            assert run["status"] == "succeeded" and run["evaluation"]["status"] == "succeeded", run
+            assert [b["selection"] for b in run["builds"]] == selections, run
+            for build in run["builds"]:
+                name = build["selection"]["output"]
+                assert build["status"] == "succeeded" and build["derivationPath"] == drv, build
+                assert build["reportedPath"] is None and build["outputPath"] == (outputs[name] if live else None), build
+                assert build["publication"]["destination"] == "verified-receiver", build
+                assert build["publication"]["retained"] is live, build
+                assert build["worker"] == (None if crossed and name == "dev" else "native"), build
+                if not live and name == "out":
+                    assert build["publication"]["message"] == "selected outputs unavailable together", build
+            return run["builds"]
+
+        offset = trace.stat().st_size
+        visible = history(True)
+        # A pair of independent singleton observations cannot establish this read.
+        commands = [json.loads(line) for line in trace.read_bytes()[offset:].splitlines()]
+        prefix = ["--extra-experimental-features", "nix-command", "--store", receiver]
+        capture = prefix + ["path-info", "--recursive", "--json", "--json-format", "2", "--"]
+        capture += [outputs[selection["output"]] for selection in selections]
+        assert any(a == b == capture and verify == prefix + ["store", "verify", "--stdin"]
+                   for a, verify, b in zip(commands, commands[1:], commands[2:])), commands
+
+        # Individual rechecks still succeed when only the joint path-info fails.
+        reject_joint.touch()
+        try:
+            history(False)
+        finally:
+            reject_joint.unlink()
+
+        root = roots / (json.loads(reference)["key"] + ".root-0")
+        sibling = roots / (json.loads(origins["out"][2])["key"] + ".root-0")
+        saved = headers.rename(work / "saved-input")
+        try:
+            history(False)
+            assert root.is_symlink() and sibling.is_symlink() and not headers.exists()
+        finally:
+            saved.rename(headers)
+        assert history(True) == visible
+
+        # Cross only dev's dispatch. Keep its result bytes and both roots intact.
+        dev = by_name["dev"]
+        original = stored_receipt(dev)
+        crossed = json.dumps(dev | {"binding": by_name["out"]["binding"]},
+                             sort_keys=True, separators=(",", ":")).encode()
+        replace_receipt(dev, original, crossed)
+        try:
+            history(False, crossed=True)
+        finally:
+            replace_receipt(dev, crossed, original)
+        assert history(True) == visible
+
+        # Losing the indirect root can also remove its entry from Nix's GC inventory.
+        root.unlink()
+        history(False)
+        assert not root.is_symlink() and sibling.is_symlink()
+        assert receipts() == completed
+        check_launches([("joint", run_id, None)])
+        check_charges(*completed)
+        assert launch_log.read_text().splitlines() == ["build", "build"]
+        print("One job's two publications required a shared receiver read and both original dispatches")
+
     def check_launches(runs):
         def samples(role):
             entries = (work / f"{role}-grants").read_bytes().splitlines()
@@ -883,9 +1027,10 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 grants.append(grant)
             return grants
 
-        assert samples("worker") == [receipt["binding"] for _, _, receipt in runs]
-        assert (work / "installables").read_text().splitlines() == [
-            receipt["result"]["derivationPath"] + "^out" for _, _, receipt in runs]
+        if not joint:
+            assert samples("worker") == [receipt["binding"] for _, _, receipt in runs]
+            assert (work / "installables").read_text().splitlines() == [
+                receipt["result"]["derivationPath"] + "^out" for _, _, receipt in runs]
         reports = []
         with closing(sqlite3.connect(database)) as db, closing(sqlite3.connect(evaluator_config["journal"])) as journal:
             for (token, run_id, _), launch in zip(runs, samples("producer")):
@@ -973,7 +1118,24 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                                       "dynamicScope": scope},
             },
         }
-        if siblings:
+        if joint:
+            trace = work / "receiver-commands"
+            reject_joint = work / "reject-joint"
+            traced = work / "gateway-nix"
+            traced.write_text(f"""#!{sys.executable}
+import json, os, sys
+with open({str(trace)!r}, "a") as log:
+    print(json.dumps(sys.argv[1:]), file=log)
+if os.path.exists({str(reject_joint)!r}) and "path-info" in sys.argv and set({list(outputs.values())!r}) <= set(sys.argv):
+    sys.exit(1)
+os.execv({nix!r}, [{nix!r}, *sys.argv[1:]])
+""")
+            traced.chmod(0o700)
+            gateway_config["tools"]["nix"] = str(traced)
+            gateway_config["jobsets"][0]["selections"] = [
+                {"name": ["job"], "output": name} for name in reversed(outputs)]
+            gateway_config["remote"]["realizationWorker"]["port"] = worker_port
+        if siblings or joint:
             gateway_config["remote"]["evaluationAdmission"] = {"pool": "evaluation", "slots": 1}
         if managed:
             gateway_config["jobsets"][0]["evaluationArgs"] = args
@@ -1031,6 +1193,9 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
 
         running_evaluator = start(evaluator, evaluator_config, f"127.0.0.1:{evaluator_port}", "evaluator", evaluator_port)
         running_worker = start(worker, worker_config, f"127.0.0.1:{worker_port}", "worker", worker_port)
+        if joint:
+            check_joint(*start_gateway("gateway-joint"))
+            return
         gateway_label = "gateway-before-cut"
         gateway_port, first_gateway = start_gateway(gateway_label)
         if retained:
@@ -1345,25 +1510,8 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
             # Keep the third request's root live and its two SQL receipt copies
             # equal. A receipt for the same output under the first grant must
             # still fail the worker's exact dispatch check.
-            def stored_receipt(receipt):
-                with closing(sqlite3.connect(database)) as db:
-                    (raw,), = db.execute(
-                        "SELECT native_result FROM hydra_native_publications WHERE request_id = ? AND generation = '0'",
-                        (receipt["binding"]["request"],))
-                assert json.loads(raw) == receipt
-                return raw
-
-            def replace_third_receipt(expected, replacement):
-                with closing(sqlite3.connect(database)) as db, db:
-                    for table, column in [("hydra_reserved_evidenced_requests", "success_reference"),
-                                          ("hydra_native_publications", "native_result")]:
-                        changed = db.execute(
-                            f"UPDATE {table} SET {column} = ? WHERE request_id = ? AND generation = '0' AND {column} = ?",
-                            (replacement, third_receipt["binding"]["request"], expected))
-                        assert changed.rowcount == 1
-
             third_bytes, first_bytes = stored_receipt(third_receipt), stored_receipt(first_receipt)
-            replace_third_receipt(third_bytes, first_bytes)
+            replace_receipt(third_receipt, third_bytes, first_bytes)
             try:
                 crossed = request(cold_port, path=f"/runs/{origins[2][0]}/{repeated['runId']}", timeout=20)
                 assert crossed["epoch"] == origins[2][0] and crossed["run"]["id"] == repeated["runId"], crossed
@@ -1371,7 +1519,7 @@ def dynamic_fixture(gateway, evaluator, worker, sqlite, nix, nix_store, bash, sy
                 assert hidden == historical | {"worker": None}, crossed
                 assert (roots / (json.loads(live_reference)["key"] + ".root-0")).is_symlink()
             finally:
-                replace_third_receipt(first_bytes, third_bytes)
+                replace_receipt(third_receipt, first_bytes, third_bytes)
 
             assert request(cold_port, "third", timeout=20) == repeated | {"replayed": True}
             for (token, run_id, receipt), (epoch, _, ref) in zip(runs, origins):
@@ -1416,5 +1564,8 @@ if __name__ == "__main__":
         dynamic_fixture(*sys.argv[4:], retained=True, planning=sys.argv[2:4])
     elif sys.argv[1] == "--published":
         dynamic_fixture(*sys.argv[2:], retained=True)
+        directory = Path(sys.argv[-1]) / "joint"
+        directory.mkdir()
+        dynamic_fixture(*sys.argv[2:-1], directory, retained=True, joint=True)
     else:
         fixture(*sys.argv[1:])
