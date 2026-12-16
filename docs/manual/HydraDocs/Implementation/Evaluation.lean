@@ -12,6 +12,7 @@ import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Apply
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
+import HydraQueueLaws.NamedEvaluationMaterialization.ReceiptOrigin
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
 import HydraQueueLaws.NamedEvaluationMaterialization.Prior
 import HydraQueueLaws.NamedEvaluationMaterialization.Progress
@@ -1396,6 +1397,12 @@ Pair both passes with the actual calls. Establish the producer history and the f
 :::
 
 In the native scheduler fixture, the registry committed despite reply loss. A repeated registration returned its key before a cursor write failed to start. The frontier stayed at one. A two-row retry rejected a conflicting tail. With the original tail restored, the scheduler received the same key and retained the original citation while advancing to three and recording a seal. Losing a later checkpoint reply left the durable frontier at four. A hidden commit needs a separate storage observation.
+
+:::theorem "named-report-receipt-origin" (parent := "evaluation-admission-implementation") (uses := "named-report-append-retry, runtime-page-delivery") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.ReceiptOrigin, Hydra.Controller.NamedEvaluationMaterialization.Visit.Registered.origins, Hydra.Controller.NamedEvaluationMaterialization.Visit.ReceiptOrigin.at_poll")
+Before checkpoint append, take an indexed intent and key from the successful registration calls. The same index in the selected requests gives the exact parent intent. Its evidence came from the first answer for that name according to the restored names and page prefix, and that answer reported a job. The selected output was configured and declared, even when its path was unknown. The receipt keeps the original report ordinal.
+
+Pair the actual poll with the authenticated producer stream. For each name on the page, the restored names must agree with membership in the protected prefix. The raw record then sits at the cited absolute ordinal and is the first report for its name. No append response or terminal marker is required. A reader can return different records with valid framing and consecutive ordinals. The producer and stream attribution require independent evidence.
+:::
 
 ### Recovering named reports after competing appends
 
