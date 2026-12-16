@@ -4,6 +4,7 @@ import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
 import HydraExecutionLaws.DatabaseFailover
+import HydraExecutionLaws.DatabaseFailover.Restart
 import HydraExecutionLaws.JobPublication.Fencing
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
@@ -264,7 +265,23 @@ The {bpref "postgres-transaction-gate"}[cooperative gate] drains admitted transa
 Protection and fencing force the earlier snapshot to be a prefix. Account for the remaining entries from the corresponding replay state. Place each included operation’s serialization point inside its call. The first group’s starts precede or coincide with a boundary no later than the second group’s serialization points. Concatenating these orders respects disjoint calls while permitting delayed answers. Apply terminal stability through the remaining operations and compare the retry with the resulting generation. The {ref "check-promotion"}[handoff checks] distinguish an exposed decision from a pending sibling.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, terminal-read-handoff, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close, cooperative-completion-handoff") (tags := "open-obligation")
+:::theorem "completion-writer-restart" (parent := "deployment-refinement") (uses := "cooperative-completion-handoff, fenced-route-refinement") (lean := "Hydra.Persistence.Failover.Writer, Hydra.Persistence.Failover.Transaction, Hydra.Persistence.Failover.audit, Hydra.Persistence.Failover.Image, Hydra.Persistence.Failover.Image.check, Hydra.Persistence.Failover.Image.checked, Hydra.Persistence.Failover.Transfer, Hydra.Persistence.Failover.Transfer.check, Hydra.Persistence.Failover.Transfer.writers, Hydra.Persistence.Failover.Transfer.same_position, Hydra.Persistence.Failover.Transfer.history, Hydra.Persistence.Failover.Transfer.read_after_restart")
+Consider a cooperative transfer of one completion scope with distinct physical writer incarnations. Start with empty rows. Include the full applied history through close, including unanswered commits. Copy that table exactly before the replacement serves. After more transactions, reopen the replacement at an independently retained position.
+
+The audit checks each transaction against its writer pin, touched generation before and after the call, result and delivered answer if any. It compares every generation in the closed, activated and reopened tables with the corresponding replay. Equal activation and restart positions require equal decoded tables. A read can leave the position unchanged.
+
+Supply complete invocation cuts on both sides with disjoint starts. Include each effect once. The old starts and serialization points precede or equal the handoff boundary. The replacement points follow or equal it. With the old epoch draining at the full applied history, the checks yield one legal real-time history. The protected successor checkpoint survives every later admission in this handoff model. The old epoch remains fenced. An audited read at restart repeats any exposed terminal decision, including one exposed only by a read.
+:::
+
+:::proof "completion-writer-restart"
+Compare all called keys and all present rows. Other generations stay unknown by induction. Reconstruct the decoded transactions from each checked step. Protect the draining writer’s full log, close admission, publish the exact copy at the verified successor epoch and protect its extended history. Apply the {bpref "cooperative-completion-handoff"}[history and retry laws].
+
+In `CompletionRestart.lean`, the resolver loses its answer. One read exposes success and another old answer arrives after a successor read. The successor confirms an identical retry and rejects a conflicting outcome. A new generation can still commit after reopening. A sibling using the same endpoint, scope, epoch and rows fails the physical pin check. A stale pending read fails even with the right pin. Changing the table at an unchanged position fails too.
+
+The audit does not check call timing or completeness. Providers supply the actual transaction points, untouched-row stability, authenticated physical observations and persistent pins. They enforce exclusion at each effect and protection before delivery. Retain the invocation history separately from WAL positions. Replacing the evidence and its reference together can hide a rollback. This full-copy case excludes forced activation from a partial prefix.
+:::
+
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, terminal-read-handoff, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close, cooperative-completion-handoff, completion-writer-restart") (tags := "open-obligation")
 *Open obligation.* For covered failures, preserve a legal real-time history of reserve, resolve and authoritative read by generation. Exclude replaced writers. Preserve decisions exposed by reads even after lost resolution replies. Success followed by pending for one generation violates the history. Retrying interrupted resolution may commit a pending decision, confirm a match or report conflict.
 
 The {bpref "cooperative-completion-handoff"}[controlled transfer] assumes the provider binds each decoded snapshot to the selected physical writer. Establish that binding, coverage and durable exclusion across restarts for every deployment claiming these failures.
