@@ -344,7 +344,8 @@ private def standby (file : System.FilePath) (phase : String) : IO Unit := do
   let direct ← Recovery.openDirectNamedSQLite sqlite db pin route.scope (some 20)
   let service := NamedAuthority.serve route inspect ledger direct
   let old ← IO.ofExcept (WorkerInstance.parse "pod-builder-b-active-3")
-  let next ← IO.ofExcept (WorkerInstance.parse "pod-builder-b-active-5")
+  let next ← IO.ofExcept (WorkerInstance.parse
+    (if phase == "rebound" || phase == "replay" then "rebound" else "pod-builder-b-active-5"))
   let key : Key := ⟨2, 0⟩
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"standby", #[⟨"cpu", 1⟩]⟩)
   let request : GrantRecovery.Request UInt64 String := ⟨20, none, descriptor⟩
@@ -367,9 +368,15 @@ private def standby (file : System.FilePath) (phase : String) : IO Unit := do
   let #[⟨"cpu", 2, 2⟩] ← store.capacity | throw (IO.userError "standby changed capacity")
   let .claim .refused ← deliver service (claimRequest route h old 32)
     | throw (IO.userError "old Pod consumed permission")
+  if phase == "replay" then
+    let .permission .claimed ← service route (.permission h)
+      | throw (IO.userError "lost permission after stale comparison")
+    let .claim .alreadyClaimed ← deliver service (claimRequest route h next 36)
+      | throw (IO.userError "reopened consumed permission")
+    return
   let .permission .unrecorded ← service route (.permission h)
     | throw (IO.userError "premature standby claim")
-  if phase == "active" then
+  if phase == "active" || phase == "rebound" then
     let bytes ← IO.FS.readBinFile delayed
     require (bytes == claimRequest route h old 31) "delayed handle or route changed"
     let .claim .refused ← deliver service bytes | throw (IO.userError "delayed claim acquired")

@@ -264,6 +264,39 @@ public theorem Closing.result (turn : Closing ledger provider grace clock worker
   erw [Hydra.EST.bind_of_ok _ closed]
   rfl
 
+/-- On a single provider object, every conditional write using a version
+from the earlier interval has a mismatched precondition throughout the
+later interval. The gap can include calls from several writers. -/
+@[expose] public def Separated (version : Nat → String) (first later : Nat) : Prop :=
+  ∀ read ≤ first, ∀ commit ≥ later, version read ≠ version commit
+
+/-- Excluding reuse after a change is exactly what makes every observed
+version change fence all earlier writes. No ordering of the tokens
+themselves, acknowledgment delivery or common ledger is needed. -/
+public theorem separated_iff (versions : Nat → String) :
+    (∀ first later, first ≤ later → versions first ≠ versions later →
+      Separated versions first later) ↔ NoABA versions := by
+  constructor
+  · intro allChanges i j k ij jk equal
+    by_contra changed
+    exact allChanges i j ij (Ne.symm changed) i le_rfl k jk equal
+  · intro unique first later ordered changed earlier lo commit hi same
+    exact changed ((unique earlier first commit lo (ordered.trans hi) same).trans
+      (unique earlier later commit (lo.trans ordered) hi same).symm)
+
+/-- Use the old turn's actual version even if its response never arrives.
+A later version fence makes that request stale at every subsequent
+comparison, regardless of further changes in gate ownership. -/
+public theorem Closing.fenced {first later : Nat}
+    (turn : Closing ledger provider grace clock worker since s w d view)
+    (inspected : version read = view.version) (old : read ≤ first)
+    (apart : Separated version first later) :
+    reconcile ledger provider grace clock worker since s =
+      (provider.set worker.claimant view.version false >>= fun _ =>
+        pure (none, Action.scaledDown) : IO _) w ∧
+    ∀ commit ≥ later, view.version ≠ version commit :=
+  ⟨turn.result, inspected ▸ apart read old⟩
+
 /-- Attribute this request to the provider read, successful close and
 version comparison in one history. No delivery of the final answer is
 needed for the exclusion interval. -/

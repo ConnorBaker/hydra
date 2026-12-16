@@ -37,8 +37,9 @@ public def Refresh (config : Config) (target : Target) (version revision : Strin
 
 /-- From the cached read to the saved acknowledgment for this turn.
 The activation marker stays fixed and the Deployment version changes. -/
-public def Reissued (config : Config) (history scope : String) (target : Target)
-    (version : String) (a b s t : Token) : Prop :=
+public def ReissuedAt (config : Config) (history scope : String) (target : Target)
+    (version : String) (a b s t : Token) (toVersion : String) : Prop :=
+  toVersion ≠ version ∧
   ∃ (last : IO.Ref (Option Observation)) (pending : IO.Ref (Option (String × Observation)))
       (before ack : Observation), ∃ bytes revision reply r u x y,
     (do IO.mkRef none : IO (IO.Ref (Option Observation))) a = .ok last r ∧
@@ -50,12 +51,30 @@ public def Reissued (config : Config) (history scope : String) (target : Target)
                 else Hydra.Hex.encode bytes) ∧
     Refresh config target version revision reply x y ∧
     inspect config history scope target reply (some revision) = .ok ack ∧
-    ack.view.version ≠ version ∧ ack.view.desired = true ∧
+    ack.view.version = toVersion ∧ ack.view.desired = true ∧
     ack.activation = before.activation ∧ ack.generation ≥ before.generation ∧
     (do pending.set (some (revision, ack)) : IO Unit) y = .ok () t
 
+/-- A hot reissue together with its returned Deployment version. -/
+public def Reissued (config : Config) (history scope : String) (target : Target)
+    (version : String) (a b s t : Token) : Prop :=
+  ∃ next, ReissuedAt config history scope target version a b s t next
+
 variable {config : Config} {target : Target} {history scope : String}
   {p : Provider} {a b s t : Token}
+
+/-- The acknowledgment itself suffices to exclude older conditional
+writes on this same Deployment. Pair both observed versions with their
+cuts in one non-reusing history, before any subsequent readiness check. -/
+public theorem ReissuedAt.separated {fromVersion toVersion : String} {version : Nat → String}
+    {first later : Nat}
+    (issued : ReissuedAt config history scope target fromVersion a b s t toVersion)
+    (before : version first = fromVersion) (ack : version later = toVersion)
+    (ordered : first ≤ later) (unique : History.NoABA version) :
+    Contraction.Separated version first later := by
+  have changed := issued.1
+  exact (Contraction.separated_iff version).mpr unique first later ordered
+    fun same => changed (ack.symm.trans (same.symm.trans before))
 
 /-- A hot write must consume the cached version. -/
 public theorem refresh {claimant : UInt64} {version : String}
@@ -100,9 +119,9 @@ public theorem refresh {claimant : UInt64} {version : String}
         split at r6
         · rename_i valid
           simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at valid
-          exact ⟨same.1, last, pending, before, ack, bytes, revision, reply, _, _, _, _, allocated,
+          exact ⟨same.1, _, valid.1.1.1, last, pending, before, ack, bytes, revision, reply, _, _, _, _, allocated,
             saved, pop, same.2, desired, nonce, revEq.symm, ⟨exe, args, configured, output, ran, zero, parsed⟩,
-            decoded, valid.1.1.1, valid.1.1.2, valid.1.2, valid.2, r6⟩
+            decoded, rfl, valid.1.1.2, valid.1.2, valid.2, r6⟩
         · contradiction
       · contradiction
   · rw [ite_eq_right valid] at rest; contradiction

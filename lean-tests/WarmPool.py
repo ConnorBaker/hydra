@@ -126,8 +126,58 @@ def pressure(directory, scheduler, charged, lean, source):
         data.pop("pressure")
         reactivate(directory, scheduler, data, 3)
         lost_contraction(directory, scheduler, data)
+        pending_zero(directory, scheduler, data, lean, source)
         charged_standby(directory, scheduler, data, lean, source)
         reactivate(directory, scheduler, data, 5)
+
+
+def pending_zero(directory, scheduler, data, lean, source):
+    # Alternate ordering of the exact lost PATCH. The gate was closed
+    # before the provider received it. The new grant arrives in that gap.
+    branch = directory / "pending"
+    ledger = branch / "ledger.sqlite"
+    state = branch / "builder-b.json"
+    provider = data["kubernetes"] | {"kubectl": str(branch / "kubectl"), "kubeconfig": str(branch / "cluster")}
+    config = branch / "config.json"
+    config.write_text(json.dumps(data | {"ledger": str(ledger), "kubernetes": provider, "workers": [data["workers"][1]]}))
+    assert not data["workers"][1]["baseline"] and "pressure" not in data
+
+    def claim(phase):
+        subprocess.run([lean, "-DwarningAsError=true", "--run", source, "standby", config, phase],
+                       check=True, timeout=60)
+
+    def epoch():
+        with closing(sqlite3.connect(ledger)) as db:
+            return db.execute("SELECT epoch FROM hydra_resource_worker_scaler WHERE claimant='20'").fetchone()[0]
+
+    patch = json.loads((branch / "zero").read_text())
+    assert patch["spec"] == {"replicas": 0}
+    claim("queue")
+    before = json.loads(state.read_text())
+    assert before["spec"]["replicas"] == 1 and before["metadata"]["labels"][ACTIVATION] == "active-3"
+    # On a copy the delayed comparison still succeeds, even with a grant.
+    control = json.loads(state.read_text())
+    assert commit_patch(control, patch) and control["spec"]["replicas"] == 0
+    owner = epoch()
+    single(branch, scheduler, True, "fence-lost", "GSP", None, None, standby=True)
+    assert epoch() == owner + 1
+    lost = json.loads(state.read_text())
+    assert lost["spec"] == before["spec"] and lost["metadata"]["uid"] == before["metadata"]["uid"]
+    assert not commit_patch(lost, patch)
+    claim("closed")
+    single(branch, scheduler, True, "fence-zero", "GSPGS", "activated", b"rebound", standby=True)
+    assert epoch() == owner + 2
+    after = json.loads(state.read_text())
+    assert before["spec"] == after["spec"]
+    assert before["metadata"]["uid"] == after["metadata"]["uid"]
+    assert len({d["metadata"]["resourceVersion"] for d in (before, lost, after)}) == 3
+    claim("rebound")
+    with closing(sqlite3.connect(ledger)) as db:
+        check_inventory(db, True, standby=True, claimed=True)
+        assert not commit_patch(after, patch)
+        assert after == json.loads(state.read_text())
+        check_inventory(db, True, standby=True, claimed=True)
+    claim("replay")
 
 
 def charged_standby(directory, scheduler, data, lean, source):
@@ -433,6 +483,10 @@ def list_pods(directory, resource, flags, mode, trace, previous):
         labels[ACTIVATION] = f"active-{generation - 3}"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
     uid = f"pod-{identity}"
+    if mode in ("fence-zero", "fence-lost"):
+        assert name == "builder-b" and labels[ACTIVATION] == "active-3"
+        # Replacement under the existing template, independently of scaling.
+        uid = "rebound" if after else "interim"
     if mode.startswith("restart-"):
         assert name == "builder-b" and not growing
         uid = "replacement" if after or mode == "restart-stable" else "interim"
@@ -537,6 +591,22 @@ def kubectl(args):
     return respond(directory, action, target, flags, mode, trace)
 
 
+def commit_patch(deployment, body):
+    # Model the provider's comparison at the effect, independently of
+    # SQLite ownership, command submission and response delivery.
+    meta, spec = deployment["metadata"], deployment["spec"]
+    if any(meta[k] != body["metadata"][k] for k in ("uid", "resourceVersion")):
+        return False
+    meta["resourceVersion"] = str(int(meta["resourceVersion"]) + 1)
+    meta["labels"].update(body["metadata"]["labels"])
+    if "template" in body["spec"]:
+        spec["template"]["metadata"]["labels"].update(body["spec"]["template"]["metadata"]["labels"])
+    if spec["replicas"] != body["spec"]["replicas"]:
+        spec["replicas"] = body["spec"]["replicas"]
+        meta["generation"] += 1
+    return True
+
+
 def respond(directory, action, target, flags, mode, trace):
     previous = trace.read_text()
     if action == "get" and target in ("pods", "pods,replicasets"):
@@ -576,20 +646,23 @@ def respond(directory, action, target, flags, mode, trace):
             assert previous.endswith("GL") and nonce == f"active-{meta['generation']}"
             expected["metadata"]["labels"][ACTIVATION] = nonce
             expected["spec"]["template"] = {"metadata": {"labels": {ACTIVATION: nonce}}}
-            meta["labels"][ACTIVATION] = nonce
-            spec["template"]["metadata"]["labels"][ACTIVATION] = nonce
         elif ACTIVATION in meta["labels"]:
             assert nonce.startswith("active-") and nonce != meta["labels"][ACTIVATION]
         assert body == expected, body
         version = meta["resourceVersion"]
-        meta["resourceVersion"] = str(int(version) + 1)
-        meta["labels"][revision] = nonce
-        if spec["replicas"] != replicas:
-            spec["replicas"] = replicas
-            meta["generation"] += 1
+        if mode == "lost-down" and contract:
+            branch = directory / "pending"
+            branch.mkdir()
+            shutil.copy(state, branch / state.name)
+            shutil.copy(directory / "kubectl", branch / "kubectl")
+            (branch / "zero").write_text(flags[2])
+            with closing(sqlite3.connect(directory / "ledger.sqlite")) as original, \
+                    closing(sqlite3.connect(branch / "ledger.sqlite")) as copy:
+                original.backup(copy)
+        assert commit_patch(deployment, body)
         state.write_text(json.dumps(deployment))
         trace.write_text(previous + "P")
-        if mode in ("lost", "restart-lost") or (mode == "lost-down" and contract):
+        if mode in ("lost", "restart-lost", "fence-lost") or (mode == "lost-down" and contract):
             sys.exit(3)
         if mode == "unchanged":
             meta["resourceVersion"] = version
