@@ -6,6 +6,7 @@ import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueue.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationMaterialization
+import HydraQueuePostgres.NamedEvaluationMaterialization
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
@@ -1282,6 +1283,16 @@ The proof requires no evidence that the interrupted call committed. A competitor
 :::
 
 ### Advancing the named report checkpoint
+
+:::theorem "postgres-named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "postgres-named-capacity-ledger, named-report-range, named-report-visit") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Grant, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Grant.original, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Position, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Range, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Range.valid, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Range.markerOnly, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Range.matchesAt, Hydra.Controller.NamedEvaluationMaterialization.Checkpoint.Range.retained, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Scope, Hydra.Controller.NamedEvaluationMaterialization.Postgres.provision, Hydra.Controller.NamedEvaluationMaterialization.Postgres.canonical, Hydra.Controller.NamedEvaluationMaterialization.Postgres.update, Hydra.Controller.NamedEvaluationMaterialization.Postgres.append, Hydra.Controller.NamedEvaluationMaterialization.Postgres.appended, Hydra.Controller.NamedEvaluationMaterialization.Postgres.statement, Hydra.Controller.NamedEvaluationMaterialization.Postgres.position, Hydra.Controller.NamedEvaluationMaterialization.Postgres.readback, Hydra.Controller.NamedEvaluationMaterialization.Postgres.readback_iff, Hydra.Controller.NamedEvaluationMaterialization.Postgres.interrupted")
+An original grant identifies the selected journal and producer work independently of the parent request key. The checkpoint checks the producer attempt, source, parsed reports and original lines at consecutive ordinals. It accepts up to 256 reports. A page with no reports can only add a first marker whose count equals the frontier. A marker on a nonempty page can precede the last report.
+
+Provision the report tables once on the named PostgreSQL ledger with a fixed selection policy. The read and update statements check that policy, the ledger identity, the pool binding including mode and the exact original grant, even after release. A successful append requires an acknowledgement of the transaction comparing the predecessor and writing the rows and frontier. A transaction error stays an error. A separate positive readback requires a returned snapshot matching every attempted ordinal and byte, even when a competitor advanced the frontier. The observation grants no authority to start, release or overwrite work.
+
+In `NamedCheckpoint.lean`, an aborted update leaves an empty cursor. A lost acknowledgement after commit leaves the first report. After immediate restart two writers compete for the same successor. An independently writable copy retains the same ledger identity, frontier and first report but differs in the second line under the same name. Readback distinguishes the second lines.
+
+This adapter uses one transaction per action on a protected writer. It requires faithful SQL results and cooperative writers. The caller must establish producer authenticity and obtain realization receipts before appending. The installed scheduler still uses SQLite. PostgreSQL enrollment, prior answers and integration of the report sweep with one registry history remain open.
+:::
 
 :::definition "named-report-checkpoint" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, selection-from-open-prefix, iets-report-materialization, report-registration-lost-reply, named-sqlite-replay") (lean := "Hydra.Controller.NamedEvaluationMaterialization.openSweep, Hydra.Controller.NamedEvaluationMaterialization.SQLite.openJournal, Hydra.Controller.NamedEvaluationMaterialization.SQLite.Journal.readRound, Hydra.Controller.DurableQueue.SQLiteCursor.openReportSweep, Hydra.Evaluator.Remote.pollFresh, Hydra.Controller.ReportMaterialization.Core.registerRows")
 The optional sweep scans unfinished initial grants even after release. The {bpref "finite-report-sweep"}[bound on visits] assumes a finite set of possible keys per round and counts successful advances. Each round fixes the highest request ID among initial evaluation grants. Saving that bound with the last visited grant prevents higher IDs from extending the round across restarts. An empty suffix starts a new round, including late grants behind the cursor.

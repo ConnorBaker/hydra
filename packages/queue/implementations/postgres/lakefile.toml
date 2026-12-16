@@ -1,0 +1,29 @@
+defaultTargets = [ "HydraQueuePostgres" ]
+name           = "hydra-lib-queue-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-completion-postgres"
+path = "../../../completion/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-evaluation"
+path = "../../../evaluation/runtime"
+
+[[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
+name = "hydra-lib-queue"
+path = "../../core"
+
+[[require]]
+name = "hydra-lib-sql"
+path = "../../../sql/core"
+
+[[lean_lib]]
+globs = [ "HydraQueuePostgres.+" ]
+name  = "HydraQueuePostgres"

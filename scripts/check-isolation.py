@@ -358,10 +358,16 @@ def check_component_imports(graph, roots, libraries):
         "Hydra": ("hydra-lib-queue-rpc",),
         "hydra-lib-queue": (
             "hydra-lib-queue-nix", "hydra-lib-nix-execution", "hydra-lib-nix",
-            "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
+            "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc",
+            "hydra-lib-worker-rpc", *registry_adapters,
         ),
         "hydra-lib-queue-nix": (
-            "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc", *registry_adapters,
+            "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite", "hydra-lib-queue-rpc",
+            "hydra-lib-worker-rpc", *registry_adapters,
+        ),
+        "hydra-lib-queue-postgres": (
+            "hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc",
+            "hydra-lib-sql-sqlite", "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite",
         ),
         "hydra-lib-queue-sqlite": (
             "hydra-lib-transport", "hydra-lib-queue-rpc", "hydra-lib-worker-rpc",
@@ -370,7 +376,8 @@ def check_component_imports(graph, roots, libraries):
         "HydraQueue.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "HydraQueueLaws.BuildIngress": ("hydra-lib-transport", "hydra-lib-queue-rpc", *sql),
         "hydra-lib-queue-rpc": (
-            "hydra-lib-queue-nix", "hydra-lib-queue-sqlite", "hydra-lib-queue-laws", *sql,
+            "hydra-lib-queue-nix", "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite",
+            "hydra-lib-queue-laws", *sql,
             "hydra-lib-nix", "hydra-lib-nix-execution", "hydra-lib-nix-report-api",
         ),
         "HydraQueueRpc.BuildIngress*": ("HydraQueueRpc.Planning.WorkerLocality", "hydra-lib-worker-rpc"),
