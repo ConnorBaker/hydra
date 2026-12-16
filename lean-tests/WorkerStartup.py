@@ -152,8 +152,9 @@ reject(dict(direct, launchScopes=[scope]), "expected IPv4 HOST:PORT")
 for change in (dict(targetStore="local"), dict(originStore=cache, targetStore=cache),
                dict(originStore=daemon + "&foo=1", targetStore=daemon + "&foo=1")):
     reject(dict(warm, launchScopes=[scope | change]), "requires one local or daemon store", instance=uid)
-reject(dict(direct, launchScopes=[dict(scope, derivationCache=cache + "?trusted=true")]),
-       "without store options")
+for invalid in (cache + "?trusted=true", cache + " path", cache + "\x00", "http:///cache",
+                "http://host:65536", "file://relative"):
+    reject(dict(direct, launchScopes=[dict(scope, derivationCache=invalid)]), "without store options")
 reject(dict(nix=sqlite, nixStore=sqlite, ledger={"pool": "other", "durableLaunches": True}, launchScopes=[scope]),
        "requires managed Nix execution or namedAuthority")
 print("Direct cache settings require a provisioned named route and one receiving store.")
@@ -193,8 +194,7 @@ reject(dict(footprint, launchScopes=[]), "footprintScope requires a valid identi
 
 other = dict(scope, key="other")
 reject(dict(footprint, launchScopes=[scope, other]), listen, instance=uid)
-for routes in ([dict(scope, derivationCache=cache + " path")], [dict(scope, derivationCache=cache + "\x00")],
-               [dict(scope, derivationCache=None)], [dict(scope, storeDir="/other")],
+for routes in ([dict(scope, derivationCache=None)], [dict(scope, storeDir="/other")],
                [scope, dict(other, derivationCache=None)],
                [scope, dict(other, originStore="daemon", targetStore="daemon")],
                [scope, dict(local, key="other")]):

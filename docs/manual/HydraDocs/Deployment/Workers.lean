@@ -129,7 +129,9 @@ Omitting `retentionDirectory` leaves the build unprotected. `managedNix` rejects
 
 The worker hard-links `ledger.json` on first binding. For SQLite it records namespace and history. Detached executors can only verify it. Keep it with `boundary.json`, decisions and quiescence records. Existing `.decision` or `.quiescence` files without a binding prevent adoption. Drain and reconcile under the original deployment, fence old executors, retain old records and initialize a fresh boundary.
 
-For on-demand staging add `"derivationCache":"https://cache.example.org"` to the launch scope. Accept `https://`, `http://` or `file://` without query or fragment. Keep both selectors `local` and `storeDir` at `/nix/store`. Trust the signer in worker Nix. Use the {ref "producer-cache-deployment"}[evaluator publisher] or a signed `nix copy --derivation` of the complete closure.
+For on-demand staging add `"derivationCache":"https://cache.example.org"` to the launch scope. Use an HTTP(S) URL with a host or an absolute file URL such as `file:///srv/cache`. Keep both selectors `local` and `storeDir` at `/nix/store`. Trust the signer in worker Nix. Use the {ref "producer-cache-deployment"}[evaluator publisher] or a signed `nix copy --derivation` of the complete closure.
+
+Worker staging, footprint reads and named receipt cache settings share the same URL check. Use lowercase schemes and a port from 1 to 65535 if specified. Omit queries and fragments. Percent-encode spaces and non-ASCII text. Paths and HTTP user information must decode to UTF-8 without ASCII control characters. Protect credentials separately because Nix diagnostics can include the URL.
 
 For managed HTTP and HTTPS transfers, give the worker a private writable temporary directory with room for the uncompressed derivation closure per concurrent check. Nix copies the whole closure into a fresh file cache there, including paths the worker already has. Hydra verifies that copy, checks the source advertisement again and stages locally from the temporary cache. Missing remote archives still block preparation on a warm worker. Ordinary exits remove the temporary cache. A killed process can leave files behind.
 
@@ -317,7 +319,7 @@ nix run .#hydra-realization-worker -- --issue-direct ./worker.json /var/lib/hydr
 
 ## Fetch inputs before claiming a launch
 
-Add `"derivationCache":"https://cache.example.org/ci/"` for the {ref "producer-cache-deployment"}[evaluator cache] to the launch scope only. Direct `namedAuthority` accepts HTTP, HTTPS or file URLs without query or fragment. Omit for prepositioned inputs. Match both selectors across selection and placement using `local`, `local?root=/absolute/path`, `daemon` or `daemon?real=/absolute/path`. Match logical store directories. Configure client and receiving store trust.
+Add `"derivationCache":"https://cache.example.org/ci/"` for the {ref "producer-cache-deployment"}[evaluator cache] to the launch scope only. Direct `namedAuthority` accepts the same cache URLs as managed staging. Omit for prepositioned inputs. Match both selectors across selection and placement using `local`, `local?root=/absolute/path`, `daemon` or `daemon?real=/absolute/path`. Match logical store directories. Configure client and receiving store trust.
 
 While assigned, the worker can fetch inputs before claiming. It {bpref "nix-advertised-staging-trace"}[checks advertised metadata], verifies the entire receiving closure including reused paths, and checks output and system. Ensure the cache serves the intended closure and preserve inputs through execution.
 
