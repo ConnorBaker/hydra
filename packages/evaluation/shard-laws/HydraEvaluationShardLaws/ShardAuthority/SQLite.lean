@@ -190,32 +190,113 @@ public theorem static_history {parent : Parent} {scopes : Array Obligation} {vie
     · cases ok
 
 private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
-    (unique : distinctKeys {} log = true)
+    {base : ReportRefinement.Frontier} (empty : ∀ id, base.records id = none)
+    (unique : ∀ prior op cmd reply suffix,
+      log = prior ++ Ledger.Committed.command op cmd reply :: suffix →
+      ∀ earlier answer, Ledger.Committed.command op earlier answer ∉ prior)
     (commands : ∀ prior op cmd reply suffix,
       log = prior ++ Ledger.Committed.command op cmd reply :: suffix →
       reply ≠ .refused →
-        ((restore c prior).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+        ((restoreFrom c base prior).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
     (order : log = before ++ after) (id : String) (a : Ledger.Assignment)
     (held : (before.foldl updateAssignment {})[id]? = some a) :
-    (restore c before).1.authorized id ⟨a.epoch, a.worker⟩ := by
+    (restoreFrom c base before).1.authorized id ⟨a.epoch, a.worker⟩ := by
   induction before using List.reverseRecOn generalizing after with
   | nil => simp at held
   | append_singleton prior row ih =>
     simp only [List.append_assoc, List.singleton_append] at order
     specialize ih order
     simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at held
-    rw [snoc]
+    rw [snoc_from]
     cases row with
     | report => exact ih held
     | command op cmd reply =>
-      refine command_authority (command_unused ?_) (commands _ _ _ _ _ order) ?_
-      · rw [order] at unique
-        exact fun _ _ mem => (distinct_before unique).2 _ mem rfl
-      · cases cmd <;> cases reply <;> first
+      refine command_authority (command_unused_from empty (unique _ _ _ _ _ order))
+        (commands _ _ _ _ _ order) ?_
+      cases cmd <;> cases reply <;> first
         | exact ih held
         | simp only [updateAssignment, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase,
             beq_iff_eq] at held
           split at held <;> simp_all
+
+/-- The retained initial peers and the request present the same starting
+frontier even if the caller enumerated the peers in a different order. -/
+public theorem static_frontier {view : Checkpoint} {parent : Parent} {scopes : Array Obligation}
+    (heard : readStaticCheckpoint exe db parent scopes s = .ok view t) :
+    (scopes.toList.map Ledger.Obligation.id).Nodup ∧
+      peerFrontier view.frontier.peers = peerFrontier scopes := by
+  have peers := (static_history heard).2.1
+  cases normalized : initialPartition scopes with
+  | none => unfold readStaticCheckpoint at heard; rw [normalized] at heard; cases heard
+  | some canonical =>
+    obtain ⟨perm, unique, _⟩ := initialPartition_exact normalized
+    have distinct := (perm.map _).nodup_iff.mp unique
+    exact ⟨distinct, peer_permutation distinct peers⟩
+
+/-- A fixed SQLite partition starts with its own peers. The successful
+read supplies fresh receipt addresses and the assignment at submission.
+Worker permission for successful claims, settlement policy, authenticated
+input, name membership and agreement with the first answer remain explicit. -/
+public theorem static_checked {view : Checkpoint} {c : Delegation.Config}
+    {scopes : Array Obligation}
+    (heard : readStaticCheckpoint exe db c.parent scopes s = .ok view t)
+    (owner : List String → String)
+    (routes : ∀ peer ∈ scopes, ∀ name ∈ c.policy.denote peer.scope, owner name = peer.id)
+    (commands : ∀ before op cmd reply after,
+      view.history.toList = before ++ Ledger.Committed.command op cmd reply :: after →
+      reply ≠ .refused → Delegation.Allowed c (action cmd) ∧ ScopeCheck c cmd ∧
+        ((restoreFrom c (peerFrontier scopes) before).1.perform c.policy op (action cmd)).1 =
+          .recorded (result reply))
+    (reports : ∀ before submitted first after,
+      view.history.toList = before ++ Ledger.Committed.report submitted first :: after →
+      c.boundInput (ReportRefinement.cite submitted) ∧
+      (∃ ob, (restoreFrom c (peerFrontier scopes) before).1.frontier submitted.shard = some ob ∧
+        submitted.name ∈ c.policy.denote ob.scope) ∧
+      match (restoreFrom c (peerFrontier scopes) before).2.canonical (ReportRefinement.cite submitted).logicalKey with
+      | none => submitted = first
+      | some known => known = ReportRefinement.cite first ∧ known.fact = submitted.fact) :
+    CheckedFrom c (peerFrontier scopes) view.history.toList := by
+  have distinct := (static_frontier heard).1
+  obtain ⟨_, _, fresh, published⟩ := static_history heard
+  refine ⟨peer_valid distinct owner routes, ?_⟩
+  intro before row after order
+  cases row with
+  | command op cmd reply =>
+    exact ⟨command_unused_from (fun _ => rfl) (fresh _ _ _ _ _ order), commands _ _ _ _ _ order⟩
+  | report submitted first =>
+    obtain ⟨same, _, held, unused⟩ := published _ _ _ _ order
+    have current := authorized_before (c := c) (base := peerFrontier scopes) (fun _ => rfl) fresh
+      (fun _ _ _ _ _ eq positive => (commands _ _ _ _ _ eq positive).2.2) order _ _ held
+    have empty := report_unused_from (c := c) (base := peerFrontier scopes) (log := before)
+      (r := submitted) unused
+    obtain ⟨input, scope, canonical⟩ := reports _ _ _ _ order
+    exact ⟨empty, report_effect empty current same input scope canonical⟩
+
+/-- Connect two actual reads across a protected handoff. The caller can
+reorder the static peers. The served order must extend the protected prefix,
+and the same interpretation must justify its checked effects. -/
+public theorem static_recovery {earlier later : Checkpoint} {c : Delegation.Config}
+    {before after : Array Obligation}
+    {initial final : Hydra.AuthorityPromotion.State Ledger.Committed} {epoch : Nat}
+    {otherExe otherDb : System.FilePath}
+    (original : readStaticCheckpoint exe db c.parent before s = .ok earlier t)
+    (covered : earlier.history.toList <+: initial.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step initial final)
+    (returned : readStaticCheckpoint otherExe otherDb c.parent after u = .ok later v)
+    (same : before.toList.Perm after.toList)
+    (served : final.CanServe epoch later.history.toList)
+    (checked : CheckedFrom c (peerFrontier after) later.history.toList) :
+    earlier.history.toList <+: later.history.toList ∧
+    Delegation.Progress c (restoreFrom c (peerFrontier earlier.frontier.peers) earlier.history.toList)
+      (restoreFrom c (peerFrontier later.frontier.peers) later.history.toList) ∧
+    (restoreFrom c (peerFrontier after) later.history.toList).1.accounted c.policy.denote =
+      (children after).names c.policy.denote ∧
+    (restoreFrom c (peerFrontier after) later.history.toList).2.Valid := by
+  obtain ⟨distinct, peers⟩ := static_frontier returned
+  rw [(static_frontier original).2, peers, peer_permutation distinct same]
+  have kept := covered.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
+  obtain ⟨progress, accounted, valid⟩ := checked.recovery kept
+  exact ⟨kept, progress, accounted.trans (peer_accounted _ _), valid⟩
 
 /-- A returned checkpoint supplies operation and physical receipt freshness
 at every prefix of its decoded order. Given successful command comparisons,
@@ -253,7 +334,8 @@ public theorem read_checked {view : Checkpoint} {c : Delegation.Config}
     exact fresh _ mem rfl
   | report submitted first =>
     rw [order] at guard
-    have current := authorized_before (c := c) allKeys
+    have current := authorized_before (c := c) (base := (Delegation.initial c).1) (fun _ => rfl)
+      (fun _ _ _ _ _ eq _ _ mem => by rw [eq] at allKeys; exact (distinct_before allKeys).2 _ mem rfl)
       (fun _ _ _ _ _ eq positive => (commands _ _ _ _ _ eq positive).2) order _ _ (fenced_before guard)
     obtain ⟨input, scope, canonical⟩ := reports _ _ _ _ order
     simp only [eligible, Bool.and_eq_true_iff, decide_eq_true_eq] at allowed
