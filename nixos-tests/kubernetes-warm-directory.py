@@ -232,6 +232,9 @@ with subtest("Only the latest drained revision can enroll the cold route for the
     once()
     check_deferred()
 
+    if terminating is not None:
+        terminating.prepare()
+        until(standby_absent)
     generation = get("deployment/" + names[1])["metadata"]["generation"]
     run_directory("register", retiring, *registration)
     refresh(1, {"status": "unavailable"})
@@ -283,7 +286,10 @@ with subtest("Refreshing a lost worker after claim preserves the original charge
     assert identity(1) == returned
     check_lost()
     # Keep B's FIFO closed. Losing the Pod cannot prove its daemon stopped.
-    successor_uid, _ = replace_standby(returned[0], 9)
+    if terminating is None:
+        successor_uid, _ = replace_standby(returned[0], 9)
+    else:
+        successor_uid = terminating.replace(returned)
     check_lost()
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-successor", *scaler]))
     until(lambda: ready(1))
@@ -317,3 +323,5 @@ with subtest("A completes fresh work while B's replacement refuses the old bindi
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "5"
     assert identity(0) == baseline and identity(1) == successor
     check_lost()
+    if terminating is not None:
+        terminating.check_claim()
