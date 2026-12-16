@@ -2,6 +2,7 @@ module
 
 public import HydraQueueLaws.NamedRealizationConsumer.SQLiteProjection
 public import HydraQueueSQLite.NamedRealizationConsumer
+import all HydraQueue.NamedRealizationConsumer.Route
 import all HydraQueueSQLite.NamedRealizationConsumer
 import all Init.System.IO
 import all Init.System.ST
@@ -27,7 +28,7 @@ private theorem selected (routes : List Route) (start : Std.HashMap UInt64 α)
     unfold addClient at ok
     split at ok
     · rename_i valid
-      simp only [Bool.and_eq_true, decide_eq_true_eq] at valid
+      simp only [Route.valid, Bool.and_eq_true, decide_eq_true_eq] at valid
       have absent : hd.claimant ∉ start := by simpa using valid.2
       obtain ⟨kept, later⟩ := ih (start.insert hd.claimant (connect hd)) ok
       constructor
