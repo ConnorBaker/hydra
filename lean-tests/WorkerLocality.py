@@ -202,6 +202,50 @@ os.execv({nix!r}, [{nix!r}, *args])
         finally:
             withheld.rename(source)
 
+    # The managed warm supervisor receives an advertised closure in its
+    # execution store. Force a new advertisement observation on each call.
+    with ExitStack() as stack:
+        server = open_cache(stack)
+        receiver = work / "advertised"
+        target = f"local?root={receiver}"
+        url = f"http://127.0.0.1:{server.server_port}"
+        command = [lean, "-DwarningAsError=true", "--run", probe, "--stage-advertised",
+                   nix, nix_store, system, url, target, drv, output]
+        root_info = Path(drv).name[:32] + ".narinfo"
+
+        def prepare(label, success):
+            env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1",
+                       XDG_CACHE_HOME=str(work / f"advertised-cache-{label}"))
+            before = len(completed_requests(server))
+            result = subprocess.run(command, env=env, timeout=30, capture_output=True, check=False)
+            assert (result.returncode == 0) == success, result
+            rows = completed_requests(server)[before:]
+            if label != "absent":
+                assert all(r["status"] == 200 for r in rows), rows
+                assert any(r["url"] == root_info and r["method"] == "GET" for r in rows), rows
+            return rows
+
+        assert not inventory(nix, target)
+        assert sorted(archive_bodies(prepare("cold", True))) == sorted(archives.values())
+        assert inventory(nix, target) == inputs
+        assert not archive_bodies(prepare("warm", True))
+        tool(nix_store, "--store", target, "--verify-path", "--", *inputs)
+        root_index = cache / root_info
+        hidden = work / "hidden.narinfo"
+        root_index.rename(hidden)
+        try:
+            rows = prepare("absent", False)
+            assert any(r["url"] == root_info and r["status"] == 404 for r in rows), rows
+            assert not archive_bodies(rows)
+        finally:
+            hidden.rename(root_index)
+        damaged = receiver / payload.removeprefix("/")
+        damaged.chmod(0o644)
+        damaged.write_bytes(b"Same job\n")
+        damaged.chmod(0o444)
+        assert inventory(nix, target) == inputs
+        assert not archive_bodies(prepare("corrupt", False))
+
     def monitored(root, label, target, retry):
         # The worker runs the ordinary Nix command. Preserve inventories on
         # both sides of each successful copy, even when losing its status.

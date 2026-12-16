@@ -36,6 +36,7 @@ private structure Config where
   port : Nat
   directory : System.FilePath
   launchScopes : Array LocalScope
+  advertisedDerivationCaches : Json
   deriving FromJson
 
 private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config :=
@@ -44,10 +45,18 @@ private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config
 private def Config.read (path : System.FilePath) : IO Config := do
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let allowed := ["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
-    "claimants", "claimant", "host", "port", "directory", "launchScopes"]
+    "claimants", "claimant", "host", "port", "directory", "launchScopes", "advertisedDerivationCaches"]
   for (key, _) in ← IO.ofExcept json.getObj? do
     unless allowed.contains key do throw (IO.userError s!"unexpected managed warm worker field {key}")
-  IO.ofExcept (Lean.fromJson? json)
+  for scope in ← IO.ofExcept (json.getObjValAs? (Array Json) "launchScopes") do
+    for (key, _) in ← IO.ofExcept scope.getObj? do
+      unless key == "key" || key == "systems" do
+        throw (IO.userError s!"unexpected managed warm launch scope field {key}")
+  -- Older supervisors reject this top-level field. Omission keeps the
+  -- prepositioned input policy, while an explicit null is invalid.
+  let configured := if (json.getObjVal? "advertisedDerivationCaches").isOk then json
+    else json.setObjVal! "advertisedDerivationCaches" (.mkObj [])
+  IO.ofExcept (Lean.fromJson? configured)
 
 private def Config.scopes (config : Config) (nixStore : System.FilePath) :
     IO (Std.HashMap String ProvisionedScope) := do
@@ -60,6 +69,17 @@ private def Config.scopes (config : Config) (nixStore : System.FilePath) :
         !profile.systems.isEmpty && profile.systems.all (!·.trimAscii.isEmpty) do
       throw (IO.userError s!"invalid or duplicate managed warm worker scope {repr profile.key}")
     scopes := scopes.insert profile.key ⟨⟨profile.key, localStore, localStore, "/nix/store", profile.systems⟩, .none⟩
+  for (key, url) in ← IO.ofExcept config.advertisedDerivationCaches.getObj? do
+    let some scope := scopes[key]?
+      | throw (IO.userError s!"no managed warm launch scope for advertised cache {repr key}")
+    let selector ← IO.ofExcept url.getStr?
+    unless binaryCacheSelector selector &&
+        (!selector.startsWith "file://" || selector.startsWith "file:///") &&
+        !selector.toList.any (fun c => c == '\x00' || c.isWhitespace) do
+      throw (IO.userError s!"invalid advertised derivation cache for {repr key}")
+    -- Only the transfer is direct. Preparation and managed execution
+    -- share the fixed local store, so no second input transfer is needed.
+    scopes := scopes.insert key {scope with cache := .direct ⟨nixStore, selector⟩}
   return scopes
 
 private structure Tools where

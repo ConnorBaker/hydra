@@ -164,11 +164,12 @@ private def crossedBind (port pin key generation operation claimant assignment d
   let .error .scopeRejected ← transport.send pin handle .bind
     | throw (IO.userError "expected a worker refusal for the crossed claimant")
 
--- Exercise the managed preflight without obtaining a launch permission.
-private def stage (nix nixStore system cache target drv output : String) : IO Unit := do
+-- Exercise both input transfer policies without consuming a launch permission.
+private def stage (policy : Hydra.Store.Nix.Client → LaunchCache)
+    (nix nixStore system cache target drv output : String) : IO Unit := do
   let localStore : Hydra.Store.Nix.Client := ⟨nixStore, target⟩
   let route : ProvisionedScope :=
-    ⟨⟨"builder", localStore, localStore, "/nix/store", #[system]⟩, .managed ⟨nixStore, cache⟩⟩
+    ⟨⟨"builder", localStore, localStore, "/nix/store", #[system]⟩, policy ⟨nixStore, cache⟩⟩
   let work ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
     ⟨"builder", drv, "out", some output, some "/nix/store", some target, some target⟩)
   let charged ← IO.ofExcept (Hydra.Completion.ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 1⟩]⟩)
@@ -305,7 +306,9 @@ def main (args : List String) : IO Unit := do
   if let ["--winner", port, name, who, grants] := args then
     return ← winner port name who grants
   if let ["--stage", nix, store, system, cache, target, drv, output] := args then
-    return ← stage nix store system cache target drv output
+    return ← stage .managed nix store system cache target drv output
+  if let ["--stage-advertised", nix, store, system, cache, target, drv, output] := args then
+    return ← stage .direct nix store system cache target drv output
   if let ["--crossed-bind", port, pin, key, generation, op, claimant, assignment, work] := args then
     return ← crossedBind port pin key generation op claimant assignment work
   if let ["--live", port, origin, target, first, second] := args then

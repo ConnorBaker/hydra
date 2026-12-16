@@ -153,6 +153,64 @@ section
 open Hydra.Agent Hydra.Completion Lean
 open Hydra.Agent.LaunchScope.Preparation
 
+-- The managed action shares the checked local store. A fresh permission
+-- must still consult the advertisement when all inputs are already present.
+private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpoint)
+    (job : Iets.Job) (output system : String) : IO Unit := do
+  let db := root / "managed.sqlite"
+  let store := (← ResourceReservedSQLite.openStore sqlite db "managed" #[⟨"cpu", 1⟩]).authority
+  let some lineage := store.lineage | throw (IO.userError "missing managed lineage")
+  ReservationScope.openNamedSQLite sqlite db
+  let journal ← Recovery.openNamedSQLite sqlite db (some lineage)
+  let key : Key := ⟨21, 4⟩
+  let selector := some warm.client.store
+  let work ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"builder", job.drvPath, "out", some output, some "/nix/store", selector, selector⟩)
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 1⟩]⟩)
+  store.reserve key
+  let .grant (.recorded (.granted 0)) ← store.grant key 9 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing managed grant")
+  let some dispatch ← store.dispatch key | throw (IO.userError "missing managed dispatch")
+  let handle : Control.DispatchHandle := ⟨key, dispatch⟩
+  let hits ← IO.mkRef (0 : Nat)
+  let boundary : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Realization.Bundle := {
+    scope := "managed-replica"
+    occurrence := fun h => s!"{h.key.request}-{h.key.generation}-{h.dispatch.assignment}"
+    execute := fun _ assigned => do
+      hits.modify (· + 1)
+      require (assigned == handle) "changed managed handle"
+      realize nix warm.client "/nix/store" job "out"
+    quiesce := fun _ _ => pure none }
+  let worker ← ExecutionAuthority.openManagedWorker store journal boundary
+  let profile : ProvisionedScope :=
+    ⟨⟨"builder", warm.client, warm.client, "/nix/store", #[system]⟩, .direct cache.client⟩
+  let worker ← checkLaunches worker nix (Std.HashMap.emptyWithCapacity.insert "builder" profile)
+    (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d)
+  let .bound ← worker.bind handle | throw (IO.userError "managed bind")
+  let some drv := (System.FilePath.mk job.drvPath).fileName | throw (IO.userError "missing basename")
+  let info := root / "binary-cache" / ((drv.take 32).toString ++ ".narinfo")
+  let hidden := root / "hidden.narinfo"
+  IO.FS.rename info hidden
+  let .error _ ← (worker.start handle).toBaseIO | throw (IO.userError "started without advertisement")
+  let .unrecorded ← journal.read key dispatch | throw (IO.userError "early managed claim")
+  require ((← hits.get) == 0 && (← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
+    (← valid warm job.drvPath) && !(← valid warm output)) "lost charge or started despite absent advertisement"
+  IO.FS.rename hidden info
+  let .started ← worker.start handle | throw (IO.userError "managed retry failed")
+  IO.FS.rename info hidden
+  let .existing ← worker.start handle | throw (IO.userError "duplicate Start repeated preparation")
+  IO.FS.rename hidden info
+  let .claimed ← journal.read key dispatch | throw (IO.userError "missing managed launch")
+  let deadline := (← IO.monoMsNow) + 30000
+  repeat
+    if let some ⟨_, some result⟩ ← worker.observe handle then
+      let bundle ← IO.ofExcept result
+      require ((← hits.get) == 1 && bundle.outputs == #[("out", output)] &&
+        (← store.held) == #[(key, 0)]) "managed retry changed output, action count or hold"
+      break
+    require ((← IO.monoMsNow) < deadline) "managed action did not finish"
+    IO.sleep 50
+
 private def transport (server : _root_.Grpc.Server) : WorkerDispatch.ScopedTransport :=
   WorkerDispatch.ScopedTransport.viaGrpc fun service method bytes => do
     let some ⟨_, _, .clientStream call⟩ := server.methods.find? fun m => m.service == service && m.method == method
@@ -415,6 +473,7 @@ def main (args : List String) : IO Unit := do
     require rejected "fresh staging accepted a corrupt source or receiver"
 
   let cache ← advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
+  managedStart nix sqlite root cache (configured "reuse") citation.job outputPath system
   replaceWorker nix sqlite root cache (configured "cold") citation.job outputPath system
 
   requireAbsent worker (outputPath :: inputs)
