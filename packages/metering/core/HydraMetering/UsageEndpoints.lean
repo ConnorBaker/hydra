@@ -106,26 +106,35 @@ private instance (cut : CpuCut Key) (src : Source) (bounds : Span) (spans : Key 
   unfold Covers Span.Valid SameMeter Span.Before
   infer_instance
 
+private theorem interval_partition {I : Type} (s : Finset I) (a b : I → Nat) (l u : Nat)
+    (inside : ∀ i ∈ s, l ≤ a i ∧ b i ≤ u)
+    (ordered : ∀ i ∈ s, ∀ j ∈ s, i ≠ j → b i ≤ a j ∨ b j ≤ a i)
+    (total : (∑ i ∈ s, (b i - a i)) = u - l) :
+    Partitions s (fun i => Finset.Ico (a i) (b i)) (Finset.Ico l u) := by
+  have sep : (↑s : Set I).PairwiseDisjoint (fun i => Finset.Ico (a i) (b i)) := by
+    intro i hi j hj ne
+    apply Finset.disjoint_left.mpr
+    intro n x y
+    have before := ordered i hi j hj ne
+    simp only [Finset.mem_Ico] at x y
+    omega
+  refine ⟨Finset.eq_of_subset_of_card_le (Finset.biUnion_subset.mpr ?_) ?_, sep⟩
+  · intro i hi n hn
+    obtain ⟨lower, upper⟩ := inside i hi
+    exact Finset.mem_Ico.mpr ⟨lower.trans (Finset.mem_Ico.mp hn).1,
+      lt_of_lt_of_le (Finset.mem_Ico.mp hn).2 upper⟩
+  · rw [Finset.card_biUnion sep]
+    simpa only [Nat.card_Ico] using total.ge
+
 omit [DecidableEq Key] in
 /-- The ordered segments account for every CPU ordinal exactly once. -/
 public theorem Covers.partition {cut : CpuCut Key} {src : Source} {bounds : Span}
     {spans : Key → Span} (ok : h.Covers cut src bounds spans) :
     Partitions (h.live cut) (fun k => (spans k).units) bounds.units := by
   obtain ⟨_, checked, ordered, total⟩ := ok
-  have sep : (↑(h.live cut) : Set Key).PairwiseDisjoint (fun k => (spans k).units) := by
-    intro i hi j hj ne
-    apply Finset.disjoint_left.mpr
-    intro a x y
-    have before := ordered i hi j hj ne
-    simp only [Span.units, Finset.mem_Ico, Span.Before] at x y before
-    omega
-  refine ⟨Finset.eq_of_subset_of_card_le (Finset.biUnion_subset.mpr ?_) ?_, sep⟩
-  · intro k hk a ha
-    obtain ⟨_, lower, upper, _⟩ := checked k hk
-    exact Finset.mem_Ico.mpr ⟨lower.trans (Finset.mem_Ico.mp ha).1,
-      lt_of_lt_of_le (Finset.mem_Ico.mp ha).2 upper⟩
-  · rw [Finset.card_biUnion sep]
-    simpa only [Span.units, Nat.card_Ico] using total.ge
+  exact interval_partition _ (fun k => (spans k).lo) (fun k => (spans k).hi) _ _
+    (fun k hk => ⟨(checked k hk).2.1, (checked k hk).2.2.1⟩)
+    (fun i hi j hj ne => (ordered i hi j hj ne).imp And.right And.right) total
 
 variable [DecidableEq Owner]
 
@@ -251,4 +260,174 @@ public theorem statement_owner
   obtain ⟨_, _, owner, _, _, lo, hi, _⟩ := assigned k hk
   simp only [charge, (checked k (keys.symm ▸ hk)).1, Option.getD_some, owner, Span.hi, Span.lo, lo, hi]
 
+/-- Inputs for one statement replay, including its independent authorization. -/
+public structure Replay (Key Owner Epoch : Type) where
+  /-- Revision-indexed retained measurements. -/
+  history : CpuHistory Key Owner
+  /-- Protected billing statement. -/
+  statement : Statement Key Owner Epoch
+  /-- Restart cursor. -/
+  start : CpuCut Key
+  /-- Subsequent committed deliveries. -/
+  steps : List (CpuCut Key)
+  /-- Observed execution and meter. -/
+  source : Source
+  /-- Observed outer span. -/
+  bounds : Span
+  /-- Readings for each charge. -/
+  spans : Key → Span
+  /-- Independently retained physical epoch evidence. -/
+  epoch : Nat → Option Key → Option Epoch
+
+/-- Run the existing authorization and counter checks. -/
+public def Replay.run (r : Replay Key Owner Epoch) :=
+  r.history.auditStatement r.statement r.start r.steps r.source r.bounds r.spans r.epoch
+
+/-- Half-open elapsed microseconds, including idle time. -/
+public def Span.times (s : Span) := Finset.Ico s.first.clockUsec s.last.clockUsec
+
+/-- The entire epoch must be explained in both coordinates. -/
+public def Span.CoveredBy {I : Type} (outer : Span) (s : Finset I) (part : I → Span) : Prop :=
+  (∀ i ∈ s, outer.lo ≤ (part i).lo ∧ (part i).hi ≤ outer.hi ∧
+    outer.first.clockUsec ≤ (part i).first.clockUsec ∧
+    (part i).last.clockUsec ≤ outer.last.clockUsec) ∧
+  (∀ i ∈ s, ∀ j ∈ s, i ≠ j → (part i).Before (part j) ∨ (part j).Before (part i)) ∧
+  (∑ i ∈ s, ((part i).hi - (part i).lo)) = outer.hi - outer.lo ∧
+  (∑ i ∈ s, ((part i).last.clockUsec - (part i).first.clockUsec)) =
+    outer.last.clockUsec - outer.first.clockUsec
+
+/-- No omissions or repetitions, including intervals with zero CPU. -/
+public theorem Span.CoveredBy.partitions {I : Type} {outer : Span} {s : Finset I}
+    {part : I → Span} (ok : outer.CoveredBy s part) :
+    Partitions s (fun i => (part i).units) outer.units ∧
+    Partitions s (fun i => (part i).times) outer.times := by
+  obtain ⟨inside, ordered, cpu, time⟩ := ok
+  exact ⟨interval_partition _ (fun i => (part i).lo) (fun i => (part i).hi) _ _
+      (fun i hi => ⟨(inside i hi).1, (inside i hi).2.1⟩)
+      (fun i hi j hj ne => (ordered i hi j hj ne).imp And.right And.right) cpu,
+    interval_partition _ (fun i => (part i).first.clockUsec) (fun i => (part i).last.clockUsec) _ _
+      (fun i hi => (inside i hi).2.2)
+      (fun i hi j hj ne => (ordered i hi j hj ne).imp And.left And.left) time⟩
+
+/-- A protected set of statements and a separate roster of physical counter
+epochs. Distinct epochs require affirmative pairwise disjointness evidence. -/
+public structure Settlement (I Key Owner Epoch : Type) where
+  /-- All expected statement identities. -/
+  ids : Finset I
+  /-- Inputs retained under each identity. -/
+  row : I → Replay Key Owner Epoch
+  /-- All expected meter epochs. -/
+  epochs : Finset Epoch
+  /-- Independent opening and closing readings per epoch. -/
+  window : Epoch → Span
+  /-- Evidence that the two measured populations share no physical CPU units. -/
+  separate : Epoch → Epoch → Option Bool
+
+namespace Settlement
+
+variable {I : Type} [DecidableEq I] (b : Settlement I Key Owner Epoch)
+
+/-- Check individual statements, complete elapsed coverage within each
+statement and both partitions across statements in each meter epoch. -/
+public def Accepts : Prop :=
+  b.ids.image (fun i => (b.row i).statement.epoch) = b.epochs ∧
+  (∀ i ∈ b.ids, (b.row i).run.isSome ∧ (b.row i).source.clock = .elapsed ∧
+    (b.window (b.row i).statement.epoch).Valid (b.row i).source ∧
+    (∑ k ∈ (b.row i).statement.keys, (((b.row i).spans k).last.clockUsec -
+      ((b.row i).spans k).first.clockUsec)) =
+      (b.row i).bounds.last.clockUsec - (b.row i).bounds.first.clockUsec) ∧
+  ∀ e ∈ b.epochs, (∀ d ∈ b.epochs, e ≠ d → b.separate e d = some true) ∧
+    (b.window e).CoveredBy (b.ids.filter fun i => (b.row i).statement.epoch = e)
+      (fun i => (b.row i).bounds)
+
+private instance : Decidable b.Accepts := by
+  unfold Accepts Span.Valid Span.CoveredBy Span.Before
+  infer_instance
+
+/-- Combine the actual replayed bills only after every input passes. -/
+public def combine : Option (Owner → Nat) :=
+  if b.Accepts then
+    some fun o => ∑ i ∈ b.ids, (((b.row i).run.map fun state => state.2 o).getD 0)
+  else none
+
+variable {paid : Owner → Nat}
+
+/-- Success requires every statement and both independent roster checks. -/
+public theorem accepted (ok : b.combine = some paid) : b.Accepts := by
+  unfold combine at ok
+  split at ok
+  · assumption
+  · contradiction
+
+/-- The elapsed and CPU partitions hold down to individual live charges. -/
+public theorem segments (ok : b.combine = some paid) (i : I) (hi : i ∈ b.ids) :
+    (b.row i).bounds.CoveredBy (b.row i).statement.keys (b.row i).spans := by
+  obtain ⟨ran, _, _, time⟩ := (b.accepted ok).2.1 i hi
+  obtain ⟨state, eq⟩ := Option.isSome_iff_exists.mp ran
+  obtain ⟨audit, _, _, keys, _⟩ :=
+    ((b.row i).history.auditStatement_iff (b.row i).statement).mp eq
+  obtain ⟨_, _, checked, ordered, total⟩ := (b.row i).history.audit_iff.mp audit
+  rw [keys] at checked ordered total
+  refine ⟨?_, ordered, total, time⟩
+  intro k hk
+  obtain ⟨_, lo, upper, _, _, start, stop, _⟩ := checked k hk
+  exact ⟨lo, upper, start, stop⟩
+
+/-- The complete owner roster pays exactly the sum of the independently
+declared epoch increases. No allocation by ordinal is needed for this total. -/
+public theorem total (ok : b.combine = some paid) (owners : Finset Owner)
+    (listed : ∀ i ∈ b.ids, ∀ k ∈ (b.row i).statement.keys, (b.row i).statement.owner k ∈ owners) :
+    (∑ o ∈ owners, paid o) = ∑ e ∈ b.epochs, ((b.window e).hi - (b.window e).lo) := by
+  obtain ⟨roster, valid, coverage⟩ := b.accepted ok
+  have member : ∀ i ∈ b.ids, (b.row i).statement.epoch ∈ b.epochs := fun i hi =>
+    roster ▸ Finset.mem_image_of_mem _ hi
+  unfold combine at ok
+  split at ok
+  case isFalse => contradiction
+  cases Option.some.inj ok
+  dsimp only
+  rw [Finset.sum_comm, ← Finset.sum_fiberwise_of_maps_to member]
+  refine Finset.sum_congr rfl fun e he => ?_
+  rw [← (coverage e he).2.2.2.1]
+  refine Finset.sum_congr rfl fun i hi => ?_
+  have here := (Finset.mem_filter.mp hi).1
+  obtain ⟨state, eq⟩ := Option.isSome_iff_exists.mp (valid i here).1
+  obtain ⟨audit, _, _, keys, _, _, _, auth⟩ :=
+    ((b.row i).history.auditStatement_iff (b.row i).statement).mp eq
+  simp only [eq, Option.map_some, Option.getD_some]
+  apply (b.row i).history.audit_total audit
+  intro k hk
+  rw [keys] at hk
+  rw [(auth k hk).2.2.1]
+  exact listed i here k hk
+
+/-- A fixed entitlement per physical CPU ordinal determines the combined
+bill, independent of cuts, statement boundaries and replay order. -/
+public theorem owner (ok : b.combine = some paid) (entitled : Epoch → Nat → Owner)
+    (assigned : ∀ i ∈ b.ids, ∀ k ∈ (b.row i).statement.keys, ∀ a ∈ ((b.row i).spans k).units,
+      entitled (b.row i).statement.epoch a = (b.row i).statement.owner k) (o : Owner) :
+    paid o = ∑ e ∈ b.epochs, ((b.window e).units.filter fun a => entitled e a = o).card := by
+  obtain ⟨roster, valid, coverage⟩ := b.accepted ok
+  have listed : ∀ i ∈ b.ids, (b.row i).statement.epoch ∈ b.epochs := fun i hi =>
+    roster ▸ Finset.mem_image_of_mem _ hi
+  unfold combine at ok
+  split at ok
+  case isFalse => contradiction
+  cases Option.some.inj ok
+  dsimp only
+  rw [← Finset.sum_fiberwise_of_maps_to listed]
+  refine Finset.sum_congr rfl fun e he => ?_
+  rw [Finset.card_filter, ← (partitions_iff ..).mp (coverage e he).2.partitions.1]
+  refine Finset.sum_congr rfl fun i hi => ?_
+  obtain ⟨member, rfl⟩ := Finset.mem_filter.mp hi
+  obtain ⟨state, eq⟩ := Option.isSome_iff_exists.mp (valid i member).1
+  obtain ⟨audit, _, _, keys, _, _, _, auth⟩ :=
+    ((b.row i).history.auditStatement_iff (b.row i).statement).mp eq
+  rw [eq, ← Finset.card_filter]
+  apply (b.row i).history.audit_owner audit
+  intro k hk a ha
+  rw [keys] at hk
+  exact (assigned i member k hk a ha).trans (auth k hk).2.2.1.symm
+
+end Settlement
 end Hydra.UsageWindow.CpuHistory

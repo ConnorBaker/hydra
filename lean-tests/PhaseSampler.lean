@@ -150,6 +150,54 @@ private def checkCommitted (source : Source) (a b : Recording)
   expect (authorized history start [prior, correction, prior] whole spans evidence == some (9, 11) &&
     authorized history cut [] whole spans evidence == some (9, 11))
     "the protected statement must survive stale replay and restart"
+  let original : CpuHistory.Replay Nat Bool Nat :=
+    ⟨history, bill, start, [prior, correction, prior], source, whole, spans, evidence⟩
+  let retry := { source with execution.occurrence := "retry" }
+  let again := { original with
+    source := retry
+    statement.source := retry
+    history.source := fun _ => retry
+    history.profile := fun v k => (history.profile v k).map fun p =>
+      { p with execution := retry.execution } }
+  let bundle : CpuHistory.Settlement Bool Nat Bool Nat := {
+    ids := {false, true}, epochs := {13}, window := fun _ => whole
+    row := fun i => if i then again else original
+    separate := fun _ _ => none }
+  let pay := fun (batch : CpuHistory.Settlement Bool Nat Bool Nat) =>
+    batch.combine.map fun f => (f false, f true)
+  let due := fun (r : CpuHistory.Replay Nat Bool Nat) =>
+    r.run.map fun (_, f) => f false + f true
+  expect (due original == some 20 && due again == some 20 && (pay bundle).isNone)
+    "another execution charged the same physical interval twice"
+  let independent := { again with
+    statement.epoch := 14, epoch := fun _ _ => some 14 }
+  let pair := { bundle with
+    epochs := {13, 14},
+    row := fun i => if i then independent else original }
+  expect ((pay pair).isNone && (pay { pair with separate := fun _ _ => some false }).isNone &&
+    pay { pair with separate := fun _ _ => some true } == some (18, 22))
+    "equal counters require independent evidence for disjoint measured populations"
+  let single := fun key window => { original with
+    start := ⟨2, ⟨7, {key}⟩⟩, steps := [], bounds := window
+    statement.keys := {key}, statement.bounds := window }
+  let split := { bundle with row := fun i => if i then single second right else single first left }
+  expect (pay split == some (9, 11) && pay { bundle with ids := {false} } == pay split &&
+    (pay { split with ids := {true} }).isNone)
+    "only a complete subdivision may reproduce the original bill"
+  let late := { right with
+    first.clockUsec := right.first.clockUsec + 7,
+    last.clockUsec := right.last.clockUsec + 7 }
+  let extended : CpuHistory.Span := ⟨left.first, late.last⟩
+  let sparse := { original with
+    bounds := extended, statement.bounds := extended
+    spans := fun k => if k == first then left else late
+    statement.spans := fun k => if k == first then left else late }
+  expect (due sparse == some 20 &&
+    (pay { bundle with ids := {false}, window := fun _ => extended, row := fun _ => sparse }).isNone &&
+    (pay { split with
+      window := fun _ => extended
+      row := fun i => if i then single second late else single first left }).isNone)
+    "elapsed gaps within or between statements passed the combined audit"
   let swapped := { history with owner := fun _ k => k == second }
   expect (audit swapped cut [] whole spans == some (11, 9) &&
     (authorized swapped cut [] whole spans evidence).isNone)
