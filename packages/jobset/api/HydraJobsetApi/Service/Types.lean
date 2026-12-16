@@ -522,32 +522,44 @@ public structure BuildLog where
 /-- An opaque physical attempt and its log stream in one provider namespace.
 Neither the step ordinal nor the derivation path identifies this stream. -/
 public structure LogAttempt where
+  /-- Provider namespace for the attempt and stream identifiers. -/
   authority : String
+  /-- Physical execution within that namespace. -/
   attempt : String
+  /-- Log stream retained for this execution. -/
   stream : String
   deriving DecidableEq, Repr
 
 /-- Evidence retained independently of the returned log bytes. -/
 public structure LogBinding where
+  /-- The invocation, selected output and optional activity. -/
   key : LogKey
+  /-- Derivation resolved for this occurrence. -/
   derivationPath : String
+  /-- The independently registered stream for this occurrence. -/
   identity : LogAttempt
   deriving DecidableEq, Repr
 
 /-- An exact read with no retained evidence remains unresolved. -/
 public inductive LogRequest where
+  /-- Read the current log for the resolved derivation. -/
   | derivation
+  /-- Require an exact stream even if its binding is unavailable. -/
   | attempt (retained : Option LogBinding)
 
 /-- Which work the log text describes. Neither scope asserts a build result. -/
 public inductive LogScope where
+  /-- This text may describe another execution of the derivation. -/
   | derivation
+  /-- The provider attributes the text to this execution and stream. -/
   | attempt (identity : LogAttempt)
   deriving DecidableEq, Repr
 
 /-- Preserve the existing log payload while exposing its attribution. -/
 public structure LogObservation where
+  /-- The original log response and lookup key. -/
   log : BuildLog
+  /-- How narrowly the provider attributes the returned text. -/
   logScope : LogScope
   deriving Repr
 
