@@ -306,9 +306,13 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
   let original ← IO.FS.readBinFile companion
   let siblingEvent ← IO.FS.readBinFile (two.toString ++ ".publication")
   let ack ← IO.FS.readBinFile one
+  -- The standalone check reads neither occurrence record.
+  IO.FS.removeFile (b.toString ++ ".issuance")
   IO.FS.removeFile companion
+  unless (← replay b) == report (received 'b') "live" do throw (IO.userError "missing index")
   let .missing ← read first.query | throw (IO.userError "orphan ACK accepted")
   IO.FS.writeBinFile companion siblingEvent
+  unless (← replay b) == report (received 'b') "live" do throw (IO.userError "crossed index")
   let .conflict ← read first.query | throw (IO.userError "identical ACK hid crossed issuance")
   IO.FS.writeBinFile companion original
   let .observed root ← read first.query | throw (IO.userError "restored read failed")

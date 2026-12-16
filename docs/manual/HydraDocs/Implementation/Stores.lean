@@ -13,6 +13,7 @@ import HydraDeliverySQLite.NamedDelivery.Direct
 import HydraDelivery.NamedDelivery.Core
 import HydraDeliveryRpc.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedDelivery.Grpc
+import HydraDeliveryLaws.NamedDelivery.Sender
 import HydraDelivery.NamedDelivery.Issuance
 import HydraDelivery.NamedDelivery.Issue
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
@@ -634,6 +635,14 @@ Suppose the SQLite worker reader returned the winner used to assemble an order. 
 Pair that request and its reply bytes with the {bpref "named-delivery-unary-observation"}[handler] opened for the same order at the designated receiver. Assume it decoded the same typed request at the same limit. The receiving read used exactly the pinned handle reference. Its root and every closure entry agree with the worker’s decoded observation at issuance. The two reads need not overlap.
 
 In `NamedDeliveryGrpc.lean`, another assignment with the same worker receipt succeeds with its own ACK. Restart with the first ACK rejects that assignment before calling the peer. A synthetic peer can still echo the new challenge with the saved report without reading a store. Deployment must protect the issuance and ACK history, identify the listener and pair the calls. The four-guest `nixos-ha-routed-retained` check at `13c6ead0` exercises native PostgreSQL publication and signed cache reads. It does not establish this named exchange.
+:::
+
+:::theorem "named-sender-publication" (parent := "retained-publication-implementation") (uses := "named-delivery-restart-reads, named-publication-read, named-publication-at-capture, artifact-publication") (lean := "Hydra.Controller.NamedDelivery.configured, Hydra.Controller.NamedDelivery.checked_sender")
+Consider one successful `--check-named-delivery` call through `runSender` with the worker’s configured gRPC client. Independently supply the {bpref "named-publication-read"}[matching issuance] for the loaded order and the successful worker read behind it. The client asks to observe the saved reference. If the protected ACK contains that issuance’s first report, this reference is the one bound to the issuance.
+
+Pair that request and reply with the {bpref "named-delivery-restart-reads"}[provisioned receiving handler]. The verified read at the issued directory and checked destination identifies the winning output path. In a coherent view of that capture, the singleton answer is a direct publication exactly when an allowed realization supplies that root for the cited derivation and selected output. This gives no later availability or joint view across requests.
+
+In `NamedDeliveryGrpc.lean`, two occurrences export identical orders. With the second order’s issuance file removed, the standalone check still succeeds against the first ACK when its publication record is missing or belongs to the second occurrence. The indexed reader reports missing or conflict respectively. Protect the association of files to occurrences and authenticate the peer independently.
 :::
 
 :::theorem "named-delivery-source-handoff" (parent := "retained-publication-implementation") (uses := "named-delivery-restart, issued-delivery-report, named-recheck-source-release, managed-retained-read, retention-release-selector") (lean := "Hydra.Controller.NamedDelivery.Issue.restart_release")
