@@ -109,19 +109,31 @@ def restart(spec):
 
 
 def inventory(spec, writer):
-    return pg.query(spec, writer, """
-        SELECT string_agg(datname, ',' ORDER BY datname)
+    return json.loads(pg.query(spec, writer, """
+        SELECT json_agg(datname ORDER BY datname COLLATE "C")
           FROM pg_database WHERE NOT datistemplate
-    """)
+    """))
+
+
+def switch_key(spec):
+    # One physical handoff owns all these databases. The supervisor
+    # retains this binding independently of subsequent callback input.
+    return request_key({
+        "databases": spec["databases"],
+        "source": spec["system_id"],
+        "timeline": spec["source_timeline"],
+        "candidate": spec["candidate"],
+        "request": spec["request"],
+    })
 
 
 def observe(spec, writer):
     # The fixture controls all writers while collecting the two observations.
     names = inventory(spec, writer)
-    assert names == "postgres,sibling"
+    assert names == spec["databases"] == ["postgres", "sibling"]
     observed = {"inventory": names, "events": pg.sql(spec, writer,
         "SELECT string_agg(event, ',' ORDER BY event) FROM events", pg.ROLE).stdout.strip()}
-    for name in names.split(","):
+    for name in names:
         args = pg.psql_args(spec, writer, pg.ROLE)
         args[args.index("--dbname=postgres")] = "--dbname=" + name
         observed[name] = pg.pg(spec, "psql", *args, "--command", """
@@ -138,7 +150,9 @@ def observe(spec, writer):
 
 def candidate_replay(spec):
     _, saved = retained_acknowledgement(spec, request_key(spec["request"]))
-    if inventory(spec, pg.NEW) != json.loads(saved)["inventory"]:
+    if spec["candidate"] != pg.NEW or inventory(spec, pg.NEW) != spec["databases"]:
+        return None
+    if spec["databases"] != json.loads(saved)["inventory"]:
         return None
     raw = pg.query(spec, pg.NEW, """
        SELECT system_identifier::text || '|' || pg_is_in_recovery()::text || '|' ||
@@ -158,11 +172,17 @@ def candidate_replay(spec):
 def activate(spec, key, required):
     with closing(database(spec, "supervisor")) as database_, database_:
         database_.execute("BEGIN IMMEDIATE")
+        frozen, = database_.execute("SELECT binding FROM control").fetchone()
+        if frozen != switch_key(spec) or key != request_key(spec["request"]):
+            raise ValueError("activation differs from the retained writer inventory or candidate")
         assert database_.execute("SELECT held_by, excluded, activations FROM control").fetchone() == (key, 1, 0)
         assert stopped(spec)
+        cutoff, saved = retained_acknowledgement(spec, key)
+        if required < cutoff:
+            raise ValueError("activation below the retained cutoff")
         observed = candidate_replay(spec)
         assert observed is not None and observed >= required
-        assert observe(spec, pg.NEW) == retained_acknowledgement(spec, key)[1]
+        assert observe(spec, pg.NEW) == saved
         assert pg.query(spec, pg.NEW, "SELECT pg_promote(true, 10)") == "t"
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "f"
         timeline = pg.query(spec, pg.NEW, "SELECT left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)")
@@ -224,15 +244,19 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             "expected": {"writer": "primary", "epoch": 0}, "candidate": {"writer": "replica", "epoch": 1},
             "watermark": {"lineage": spec["lineage"], "offset": spec["baseline"]},
         }
+        spec["databases"] = inventory(spec, pg.OLD)
+        spec["candidate"] = pg.NEW
         spec_path = work / "fixture.json"
         spec_path.write_text(json.dumps(spec))
         old_pid = int((work / pg.OLD / "postmaster.pid").read_text().splitlines()[0])
         with closing(database(spec, "supervisor")) as database_, database_:
             database_.execute("""
                 CREATE TABLE control (enabled INTEGER NOT NULL, held_by TEXT, pid INTEGER NOT NULL,
-                     system_id TEXT NOT NULL, excluded INTEGER NOT NULL, activations INTEGER NOT NULL) STRICT
+                     system_id TEXT NOT NULL, excluded INTEGER NOT NULL, activations INTEGER NOT NULL,
+                     binding TEXT NOT NULL) STRICT
             """)
-            database_.execute("INSERT INTO control VALUES (0, NULL, ?, ?, 0, 0)", (old_pid, spec["system_id"]))
+            database_.execute("INSERT INTO control VALUES (0, NULL, ?, ?, 0, 0, ?)",
+                              (old_pid, spec["system_id"], switch_key(spec)))
         with closing(database(spec, "acknowledgements")) as database_, database_:
             database_.execute("""
                 CREATE TABLE admission (closed_by TEXT, watermark INTEGER NOT NULL, snapshot TEXT NOT NULL) STRICT
@@ -310,6 +334,29 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         drive("wrong-lineage", wrong_lineage)
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
         print("candidate applied the data, but a mismatched pinned source timeline was refused", flush=True)
+        # Change the plan after the real candidate has applied the cut.
+        # Neither a jointly shortened declaration nor a changed physical
+        # target may authorize promotion, even with a valid replay offset.
+        applied = candidate_replay(spec)
+        assert applied is not None and applied >= pg.lsn(cutoff)
+        for change in ({"databases": ["postgres"]}, {"candidate": "other-replica"}):
+            try:
+                activate({**spec, **change}, request_key(spec["request"]), applied)
+            except ValueError as error:
+                assert "retained writer inventory or candidate" in str(error)
+            else:
+                raise AssertionError("changed switch reached physical activation")
+            assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
+            with closing(database(spec, "supervisor")) as database_:
+                assert database_.execute("SELECT activations FROM control").fetchone() == (0,)
+        try:
+            activate(spec, request_key(spec["request"]), spec["baseline"])
+        except ValueError as error:
+            assert "below the retained cutoff" in str(error)
+        else:
+            raise AssertionError("weak cutoff authorized promotion")
+        assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
+        print("retained switch rejected omitted sibling, changed candidate and weak cutoff", flush=True)
         drive("publish-lost")
         drive("recover")
         receipt = json.loads((work / "first-receipt.json").read_text())

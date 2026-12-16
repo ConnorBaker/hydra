@@ -1,3 +1,4 @@
+import HydraExecutionLaws.Promotion.SharedWriter
 import HydraExecutionLaws.Promotion.PartitionFence
 
 open Hydra.Completion.Promotion
@@ -13,7 +14,39 @@ private inductive Call
   | close | exclude | replay | activate | install
   deriving DecidableEq, Repr
 
+private def shared : IO Unit := do
+  let sibling := { request with scope := "sibling" }
+  let plan : SharedWriter.Plan :=
+    ⟨"switch", request.expected.writer, request.candidate.writer, [request, sibling]⟩
+  let prepare (q : Request) (role : Role := .standby) := do
+    let some ready := Ready.check q ⟨q, position 12⟩ ⟨q, role, position 13⟩
+      | throw (IO.userError "invalid shared-writer replay fixture")
+    pure ready
+  let first ← prepare request
+  let second ← prepare sibling
+  let calls ← IO.mkRef ([] : List SharedWriter.Plan)
+  let promote := fun (p : SharedWriter.Plan) => calls.modify (p :: ·)
+  let refuse (held observed : SharedWriter.Plan) (evidence : List Ready) := do
+    require (← SharedWriter.activate held observed evidence promote).isNone
+      "changed physical switch was authorized"
+  let omitted := { plan with routes := [request] }
+  let reordered := { plan with routes := [sibling, request] }
+  let changed := { plan with target := "other" }
+  require (([omitted, reordered, changed].foldl SharedWriter.Plan.update plan) = reordered)
+    "manager did not preserve the original switch"
+  refuse plan omitted [first]
+  refuse plan changed [first, second]
+  refuse plan plan [first, ← prepare sibling .writer]
+  let mixed := { sibling with candidate := ⟨"other", 1⟩ }
+  let divergent := { plan with routes := [request, mixed] }
+  refuse divergent divergent [first, ← prepare mixed]
+  require ((← calls.get) = []) "refusal invoked physical promotion"
+  require (← SharedWriter.activate plan reordered [second, first] promote).isSome
+    "reordered inventory lost the complete preparation"
+  require ((← calls.get) = [plan]) "physical activation did not receive the retained pair"
+
 def main : IO Unit := do
+  shared
   let before : Acknowledgements := ⟨request.scope, request.expected, request.watermark, none⟩
   let (allowed, authorized) := before.authorize request.scope request.expected (position 12)
   require allowed "the late acknowledged prefix was not protected"

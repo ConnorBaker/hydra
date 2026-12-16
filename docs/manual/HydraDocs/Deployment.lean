@@ -200,10 +200,20 @@ The closing epoch’s verified applied cut defines the fence. Checked installati
 Freeze the writer’s scope inventory. Require exactly one matching request, fence and applied candidate observation per scope. If each cut denotes a closed scope and applied prefix, each satisfies the promotion precondition. An omitted scope can retain a valid route with a protected prefix missing on the candidate.
 :::
 
-:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut") (tags := "open-obligation")
+:::theorem "shared-writer-activation" (parent := "authority-promotion") (uses := "shared-writer-promotion-cut") (lean := "Hydra.Completion.Promotion.SharedWriter.Plan.frozen, Hydra.Completion.Promotion.SharedWriter.changed_plan, Hydra.Completion.Promotion.SharedWriter.activate_checked, Hydra.Completion.Promotion.SharedWriter.authorized, Hydra.Completion.Promotion.SharedWriter.activation_covers, Hydra.Completion.Promotion.SharedWriter.protected_read")
+Retain a transfer identity, distinct source and target, and the complete route requests. Every prefix of mediated updates preserves this plan up to reordering. A changed plan cannot invoke promotion, even when its evidence omits the same scope. A successful check invokes the retained switch once per call. Each route has a matching standby observation for that pair and can promote its own covered journal.
+
+For each route, assume its fence denotes closure at the expected epoch and protected cut. Interpret applied positions as prefixes on the verified lineage. From closure onward, the old epoch cannot commit or authorize new replies. With writer confirmation for that preparation, the route can publish independently and serve the applied snapshot. Every later authorized snapshot extends the protected read, even if delivery was delayed.
+:::
+
+:::proof "shared-writer-activation"
+Induct over proposed changes. Compare the observed plan with the retained one and match each request to its unique preparation. Use the closed cut and applied prefix for that preparation. Follow the route from read authorization through closure, then use its verified activation to construct publication. Exclusion and prefix preservation hold on every continuation from closure.
+:::
+
+:::theorem "shared-writer-deployment-refinement" (parent := "deployment-refinement") (uses := "shared-writer-promotion-cut, shared-writer-activation") (tags := "open-obligation")
 *Open obligation.* Bind the retained inventory to one physical promotion and candidate. Freeze membership through activation, exclude old commits and new reply authorizations throughout, and verify coverage against that successor. Independent routes can publish separately after the switch. Protect cross-scope observations at their own scope.
 
-The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
+The supervisor must bind names to the exact physical incarnations, mediate all membership edits through activation, serialize retries and deduplicate the physical effect across crashes. If promotion succeeds before the supervisor records it, retrying a fresh standby check cannot recover writer confirmation. Verify that each route uses confirmation from that same switch. The {ref "partition-fence-fixture"}[two-database test] checks a static inventory on one pair. With an extensible gate, the manager can admit a new scope on a live writer after closing the first scope. The gate manager must also participate in the membership freeze.
 :::
 
 :::theorem "partition-promotion-cut" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.Promotion.PartitionFence.Acknowledgements.close_freezes, Hydra.Completion.Promotion.PartitionFence.Acknowledgements.cut_covers_authorized, Hydra.Completion.Promotion.PartitionFence.Sources.fence, Hydra.Completion.Promotion.PartitionFence.missing_exclusion, Hydra.Completion.Promotion.PartitionFence.verified_promotion_covers_authorized")

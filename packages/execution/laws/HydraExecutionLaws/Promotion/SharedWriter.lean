@@ -99,4 +99,160 @@ public theorem scope_fence_does_not_cover_shared_writer :
     ⟨⟨AuthorityHandoff.Admission.noConfusion, rfl⟩, rfl, List.prefix_rfl, List.prefix_rfl⟩,
     fun allowed => lost allowed.2⟩
 
+/-- The supervisor pins one physical operation, its endpoints and the
+entire list of independent routes before accepting replay evidence. -/
+public structure Plan where
+  transfer : String
+  source : String
+  target : String
+  routes : List Request
+  deriving DecidableEq, Repr
+
+/-- Changes by the membership manager during a switch can reorder the
+listing, but must preserve the binding and every exact route request. -/
+@[expose] public def Plan.Same (a b : Plan) : Prop :=
+  a.transfer = b.transfer ∧ a.source = b.source ∧ a.target = b.target ∧ a.routes.Perm b.routes
+
+public instance (a b : Plan) : Decidable (a.Same b) :=
+  inferInstanceAs (Decidable (a.transfer = b.transfer ∧ a.source = b.source ∧
+    a.target = b.target ∧ a.routes.Perm b.routes))
+
+/-- The same comparison guards membership updates and the physical effect.
+The deployment must mediate every change, including administrator changes. -/
+public def Plan.update (held proposed : Plan) : Plan :=
+  if held.Same proposed then proposed else held
+
+/-- Any sequence of mediated changes preserves the whole inventory,
+including intermediate states before activation. -/
+public theorem Plan.frozen (held : Plan) (changes : List Plan) :
+    held.Same (changes.foldl Plan.update held) := by
+  induction changes generalizing held with
+  | nil => exact ⟨rfl, rfl, rfl, List.Perm.refl _⟩
+  | cons next rest ih =>
+    simp only [List.foldl_cons, update]
+    split
+    · next same =>
+      obtain ⟨id, source, target, routes⟩ := ih next
+      exact ⟨same.1.trans id, same.2.1.trans source, same.2.2.1.trans target,
+        same.2.2.2.trans routes⟩
+    · exact ih held
+
+/-- A fresh promotion must target one standby. Writer-role observations
+can be useful for recovery, but cannot justify another physical effect. -/
+@[expose] public def Plan.matches (plan : Plan) (e : Ready) : Bool :=
+  e.request.expected.writer == plan.source && e.request.candidate.writer == plan.target &&
+    decide (e.replayed.role = .standby)
+
+/-- Recheck the retained inventory and the physical endpoints under the
+supervisor's activation lock. Compare evidence with the retained requests,
+even if a caller shortened both its proposed inventory and evidence. -/
+public def authorize (retained observed : Plan) (evidence : List Ready) :
+    Option (Prepared retained.routes) :=
+  if retained.Same observed ∧ !retained.transfer.isEmpty ∧
+      retained.source ≠ retained.target ∧ evidence.all retained.matches then
+    check retained.routes evidence
+  else none
+
+/-- The manager calls one activation on the retained physical pair. Route
+publication and subsequent admission remain separate per-scope effects. -/
+public def activate (retained observed : Plan) (evidence : List Ready)
+    (promote : Plan → IO α) : IO (Option α) :=
+  match authorize retained observed evidence with
+  | none => pure none
+  | some _ => some <$> promote retained
+
+variable {retained observed : Plan} {evidence : List Ready}
+  {prepared : Prepared retained.routes}
+
+/-- An omitted scope, changed request, transfer or endpoint cannot call
+the physical promotion effect, regardless of the accompanying evidence. -/
+public theorem changed_plan (changed : ¬ retained.Same observed)
+    (evidence : List Ready) (promote : Plan → IO α) :
+    activate retained observed evidence promote = pure none := by
+  simp [activate, authorize, changed]
+
+/-- One successful call invokes the retained switch. The supervisor must
+serialize and deduplicate physical effects across repeated calls. -/
+public theorem activate_checked (ok : authorize retained observed evidence = some prepared)
+    (promote : Plan → IO α) :
+    activate retained observed evidence promote = (some <$> promote retained) := by
+  simp [activate, ok]
+
+/-- An accepted switch pins all the observations to one pair, alongside
+the per-scope epoch, request, fence and watermark checks in `Prepared`. -/
+public theorem authorized (ok : authorize retained observed evidence = some prepared) :
+    retained.Same observed ∧ prepared.evidence = evidence ∧
+    ∀ e ∈ prepared.evidence, e.request.expected.writer = retained.source ∧
+      e.request.candidate.writer = retained.target ∧ e.replayed.role = .standby := by
+  unfold authorize check at ok
+  split at ok
+  · rename_i valid
+    split at ok
+    · cases ok
+      exact ⟨valid.1, rfl, fun e he => by
+        have h := List.all_eq_true.mp valid.2.2.2 e he
+        simpa [Plan.matches, and_assoc] using h⟩
+    · contradiction
+  · contradiction
+
+/-- At one physical handoff, every affected route has an exact
+pre-activation witness from that candidate and its own covered journal. -/
+public theorem activation_covers (ok : authorize retained observed evidence = some prepared)
+    (closed : Request → AuthorityHandoff.State Entry)
+    (journal : Request → Position → List Entry)
+    (fenced : ∀ e ∈ evidence, (closed e.request).admission = .fenced)
+    (old : ∀ e ∈ evidence, (closed e.request).authority.writer.epoch = e.request.expected.epoch)
+    (cut : ∀ e ∈ evidence, (closed e.request).authority.protectedLog =
+      journal e.request e.fence.watermark)
+    (applied : ∀ e ∈ evidence, e.replayed.applied.Covers e.fence.watermark →
+      journal e.request e.fence.watermark <+: journal e.request e.replayed.applied) :
+    ∀ q ∈ observed.routes, ∃ e ∈ evidence, e.request = q ∧
+      q.expected.writer = retained.source ∧ q.candidate.writer = retained.target ∧
+      e.replayed.role = .standby ∧ (closed q).admission = .fenced ∧
+      (closed q).authority.CanPromote ⟨q.candidate.epoch, journal q e.replayed.applied⟩ := by
+  obtain ⟨same, rfl, bound⟩ := authorized ok
+  intro q member
+  obtain ⟨e, present, rfl, excluded, eligible⟩ :=
+    prepared.permits_all closed journal fenced old cut applied q (same.2.2.2.mem_iff.mpr member)
+  obtain ⟨source, target, standby⟩ := bound e present
+  exact ⟨e, present, rfl, source, target, standby, excluded, eligible⟩
+
+/-- Publish an individual route after receiving writer confirmation
+for its exact preparation in the shared activation. Every later admitted
+snapshot covers the protected read. The old epoch cannot append or
+authorize even a read on a cached route. -/
+public theorem protected_read (ok : authorize retained observed evidence = some prepared)
+    (p : VerifiedPromotion) (member : p.ready ∈ evidence)
+    {before closed : AuthorityHandoff.State Entry} {snapshot : List Entry}
+    (read : before.CanAuthorize p.ready.request.expected.epoch snapshot)
+    (drain : Relation.ReflTransGen AuthorityHandoff.State.Step
+      (before.authorize _ _ read) closed)
+    (fenced : closed.admission = .fenced)
+    (epoch : closed.authority.writer.epoch = p.ready.request.expected.epoch)
+    (journal : Position → List Entry)
+    (cut : closed.authority.protectedLog = journal p.ready.fence.watermark)
+    (covers : ∀ {applied required}, applied.Covers required → journal required <+: journal applied) :
+    p.ready.request ∈ observed.routes ∧ p.ready.request.candidate.writer = retained.target ∧
+    ∃ next, closed.Step next ∧ next.route = some p.ready.request.candidate.epoch ∧
+      next.CanAuthorize p.ready.request.candidate.epoch (journal p.activated.applied) ∧
+      ∀ later, Relation.ReflTransGen AuthorityHandoff.State.Step closed later →
+        ¬ later.CanUse p.ready.request.expected.epoch ∧
+        ∀ epoch current, later.CanAuthorize epoch current → snapshot <+: current := by
+  obtain ⟨same, rfl, bound⟩ := authorized ok
+  have present := prepared.permutation.mem_iff.mp (List.mem_map_of_mem member)
+  obtain ⟨next, publish, route, _, applied⟩ := p.denotesPublish closed journal fenced epoch cut covers
+  refine ⟨same.2.2.2.mem_iff.mp present, (bound _ member).2.1,
+    next, publish, route, ?_, ?_⟩
+  · rw [← applied]
+    unfold AuthorityHandoff.State.route at route
+    split at route
+    · next openRoute =>
+      have current := (Option.some.inj route).symm
+      exact ⟨⟨by simp [openRoute], current⟩, current, next.authority.covers, List.prefix_rfl⟩
+    · contradiction
+  · intro later path
+    have excluded := AuthorityHandoff.State.cached_route_fenced fenced path
+    rw [epoch] at excluded
+    exact ⟨excluded, fun _ _ => AuthorityHandoff.State.authorized_reply_survives read (drain.trans path)⟩
+
 end Hydra.Completion.Promotion.SharedWriter
