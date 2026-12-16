@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import Grpc.Health
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -418,6 +419,8 @@ private def overlappingCaches (sqlite database : System.FilePath) (managed : Boo
   if managed then IO.println "Stale managed workers recovered one confirmed settlement without relaunching"
   else IO.println "Overlapping worker caches reported active and pending under one consumed grant"
 
+open private Hydra.Agent.Grpc.encodeRequest from HydraWorkerRpc.Grpc
+
 -- Seed a checked historical receipt without relying on a live Nix store.
 -- Withhold a decoded historical reply above the transport. A second
 -- worker with an empty cache must read the receipt on a new connection.
@@ -428,6 +431,7 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
   ReservationScope.prepareSQLite sqlite database .evidenced pin
   discard <| SQLiteHistory.query sqlite database
     "INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, randomblob(32));"
+  let launches ← Recovery.openEvidenceSQLite sqlite database (some pin)
   let authority : Hydra.Agent.Grpc.RouteAuthority :=
     ⟨ReservationScope.observeSQLite sqlite database .evidenced, proposal.request.claimant⟩
   let (_, some scope) ← authority.read | throw (IO.userError "missing evidenced activation")
@@ -447,13 +451,58 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
   let bytes := (Json.mkObj [("version", toJson 1), ("binding", binding),
     ("result", toJson result)]).compress.toUTF8
   let some receipt := NativeResult.read h bytes | throw (IO.userError "invalid fixture receipt")
-  let .committed ← store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
-    | throw (IO.userError "missing first commit")
+  -- Only the controller changes. Drop a checked Start reply, then recover
+  -- the original proposal and use a new connection to the same live cache.
+  let runs ← IO.mkRef (0 : Nat)
+  let live ← openWorker store (fun handle => do
+    require (handle == h) "launched a different dispatch"
+    runs.modify (· + 1)
+    testBundle) (fun _ => pure false) (some launches)
+  let reads ← IO.mkRef (#[] : Array (Key × Evidenced.Observation ByteArray))
+  let installed := Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+    live (fun key => do
+      let value ← store.read key
+      reads.modify (·.push (key, value))
+      return value) "/unused" (· == descriptor) (some authority)
+  withServer installed fun port => do
+    withChannel port fun channel => do
+      let client := Client.viaGrpc channel.call scope
+      let .error (.command .start (.unobserved _)) ←
+          (cutAfter client .start (· == .start .started)).advance grant (fun _ => pure false)
+        | throw (IO.userError "lost Start reply was not exposed")
+    let replacement ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
+    let .granted retry ← recover replacement job | throw (IO.userError "lost the winning receipt")
+    require (retry.handle == h) "replacement selected another dispatch"
+    let .refused _ ← recover replacement { job with request.descriptor := "other" }
+      | throw (IO.userError "changed work recovered the original grant")
+    withChannel port fun channel => do
+      let client := Client.viaGrpc channel.call scope
+      waitingReport client retry
+      -- Seed a terminal success at this cut, independently of the process cache.
+      let .committed ← store.resolve h.key h.dispatch.claimant h.dispatch.assignment (.succeeded receipt.encode)
+        | throw (IO.userError "missing first commit")
+    withChannel port fun channel => do
+      let sent ← IO.mkRef (#[] : Array ByteArray)
+      let client := Client.viaGrpc (fun service method body => do
+        sent.modify (·.push body)
+        channel.call service method body) scope
+      let .granted recovered ← recover replacement job
+        | throw (IO.userError "terminal success erased its original grant")
+      let .ok (.observed (some ⟨.active, some (.ok output)⟩) none (some (.decided .alreadyCommitted))) ←
+          client.advance recovered (fun e => pure (e == evidence))
+        | throw (IO.userError "missing positive replacement observation")
+      let commands : Array Hydra.Agent.Control.Command := #[.bind, .observe, .complete evidence]
+      let encoded := commands.map fun cmd => Hydra.Agent.Grpc.encodeRequest ⟨h, cmd⟩ scope
+      require (recovered.handle == h && output == evidence && (← sent.get) == encoded &&
+        (← runs.get) == 1 && (← reads.get) == #[(h.key, .terminal (.succeeded bytes))] &&
+        (← replacement.held) == #[(h.key, h.dispatch.assignment)])
+        "replay changed the launch, report, receipt or hold"
   let seen ← IO.mkRef (#[] : Array (Key × Evidenced.Observation ByteArray))
   let expected : Key × Evidenced.Observation ByteArray := (h.key, .terminal (.succeeded bytes))
   for lost in [true, false] do
     let reopened ← ReservedSQLite.openEvidenceStore sqlite database "replay" 1
-    let worker ← openWorker reopened (fun _ => throw (IO.userError "unexpected launch")) (fun _ => pure false)
+    let worker ← openWorker reopened (fun _ => throw (IO.userError "unexpected launch"))
+      (fun _ => pure false) (some launches)
     let server := Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
       worker (fun key => do
         let value ← reopened.read key
@@ -464,6 +513,8 @@ private def replayCompletion (sqlite database : System.FilePath) : IO Unit := do
       let client := Client.viaGrpc channel.call scope
       let .ok (.observation none) ← client.send h .observe
         | throw (IO.userError "test needs an empty cache")
+      let .ok (.unbound .unavailable) ← client.advance grant (fun _ => pure true)
+        | throw (IO.userError "cold cache reproduced a live advance")
       let cmd : Hydra.Agent.Control.Command := .complete evidence
       if lost then
         let observed ← IO.mkRef (none : Option Reply)
