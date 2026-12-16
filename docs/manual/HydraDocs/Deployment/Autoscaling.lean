@@ -69,7 +69,9 @@ nix run .#hydra-scheduler-postgres -- schedule-managed-warm scheduler.json
 
 To use {ref "highs-placement-deployment"}[HiGHS], run `nix run .#hydra-scheduler-highs -- 0.0.0.0:50080` on the trusted planner host. Set the managed scheduler's `remotePlanner` to `{"host":"192.0.2.5","port":50080,"timeoutMs":10000}`, replacing the address with the planner's numeric IPv4 address. Use one configured planner per scheduler. HiGHS proposes work from the snapshot. PostgreSQL still checks capacity when it grants a reservation.
 
-Run the scaler with exclusive ownership of the Deployments. Poll the directory refresh per claimant. Supply the same stable Service address as the managed scheduler. First enrollment requires a ready Pod that matches the admitted instance and a Service reply matching the configured history, scope and claimant. Later observations preserve the configured address, and withdrawal stays in effect. Availability can change between these reads. The managed worker confirms the instance again before launch. A fresh charge during contraction can wake a later Pod. It never authorizes the departing Pod to start.
+Run the scaler with exclusive ownership of the Deployments. Poll the directory refresh per claimant. Supply the same stable Service address as the managed scheduler. Both first enrollment and replacement require a ready Pod that matches the admitted instance and a Service reply matching the configured history, scope and claimant. The configured Service address is retained, and withdrawal stays in effect. Availability can change between these reads. The managed worker confirms the instance again before launch. A fresh charge during contraction can wake a later Pod. It never authorizes the departing Pod to start.
+
+An assignment claimed by a lost worker remains charged. The original occurrence must establish quiescence through its protected execution boundary and commit retirement before the scaler can admit a different Pod UID. Directory refresh cannot retire an occurrence.
 
 # Prepare the worker image
 

@@ -3,7 +3,6 @@ import HydraAdmission.AdmissionReport
 import HydraCompletionApi.ResourceReservation.Json
 import HydraCompletionPostgres.Evidence
 import HydraCompletionPostgres.ResourceReserved
-import HydraDirectoryKubernetes.ExecutorDirectory
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityKubernetes.WarmPool
@@ -138,36 +137,32 @@ private def refreshWarmWorker (psql file : System.FilePath) (owner host serviceP
   let role := ExecutorDirectory.Role.realization claimant
   let address : ExecutorDirectory.Address := ⟨host, port⟩
   let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨host, port.toUInt16, 5000⟩
-  let checked := { directory with read := do
-      let snapshot ← directory.read
-      if let some entry := snapshot.lookup role then
-        unless entry.route == address do throw (IO.userError "changed worker Service endpoint")
-      return snapshot }
-  let initial ← checked.read
-  let result ← if initial.revision role == 0 then do
-      let provider ← WarmPool.Kubernetes.provider settings.kubernetes fleet.wireHistory fleet.scope target
-      match (← provider.observe claimant).serving with
-      | none => pure ExecutorDirectory.Kubernetes.Result.unavailable
-      | some worker => do
-        if admitted != some worker ||
-            !(← Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route claimant)) ||
-            (← WarmPool.Postgres.Managed.admitted tx fleet claimant) != some worker
-          then pure .unavailable
-        else if ← directory.update identity role 0 (.register worker address)
-          then pure (.ready worker address)
-        else pure .conflict
-    else ExecutorDirectory.Kubernetes.refresh settings.kubernetes identity target checked
+  let initial ← directory.read
+  let previous := initial.lookup role
+  let revision := initial.revision role
+  if let some entry := previous then
+    unless entry.route == address do throw (IO.userError "changed worker Service endpoint")
   let status (value : String) := Json.mkObj [("status", toJson value)]
-  let answer ← match result with
-    | .disabled => pure (status "disabled")
-    | .unavailable => pure (status "unavailable")
-    | .conflict => throw (IO.userError "executor directory changed during the observation")
-    | .ready worker route => do
-      if (← WarmPool.Postgres.Managed.admitted tx fleet claimant) != some worker then
-        pure (status "unavailable")
-      else
-        pure (Json.mkObj [("status", toJson "ready"), ("instance", toJson worker.text),
-          ("host", toJson route.host), ("port", toJson route.port)])
+  let observe : IO Json := do
+    if previous.any (·.draining) || (previous.isNone && revision != 0) then
+      return status "disabled"
+    let provider ← WarmPool.Kubernetes.provider settings.kubernetes fleet.wireHistory fleet.scope target
+    let some worker := (← provider.observe claimant).serving | return status "unavailable"
+    unless admitted == some worker do return status "unavailable"
+    unless ← Hydra.Agent.Grpc.RouteCheck.client endpoint (fleet.route claimant) do
+      return status "unavailable"
+    unless (← WarmPool.Postgres.Managed.admitted tx fleet claimant) == some worker do
+      return status "unavailable"
+    let confirmed ← if previous.map (·.worker) == some worker then do
+        let latest ← directory.read
+        pure (latest.identity == identity && latest.revision role == revision)
+      else directory.update identity role revision (.register worker address)
+    unless confirmed do throw (IO.userError "executor directory changed during the observation")
+    unless (← WarmPool.Postgres.Managed.admitted tx fleet claimant) == some worker do
+      return status "unavailable"
+    return Json.mkObj [("status", toJson "ready"), ("instance", toJson worker.text),
+      ("host", toJson address.host), ("port", toJson address.port)]
+  let answer ← observe
   IO.println answer.compress
   return 0
 

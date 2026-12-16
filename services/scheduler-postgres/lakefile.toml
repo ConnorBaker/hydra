@@ -17,10 +17,6 @@ name = "hydra-lib-completion-postgres"
 path = "../../packages/completion/implementations/postgres"
 
 [[require]]
-name = "hydra-lib-directory-kubernetes"
-path = "../../packages/directory/implementations/kubernetes"
-
-[[require]]
 name = "hydra-lib-directory-named"
 path = "../../packages/directory/named"
 
