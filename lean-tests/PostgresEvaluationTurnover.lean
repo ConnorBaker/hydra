@@ -637,8 +637,10 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
   let journal ← SQLiteJournal.openProtected sqlite database id
   let runner ← script dir bash chmod "manager" cliManager
   let launches := dir / "launches"
+  let row := r#"{"attrPath":["first"],"drvPath":"/nix/store/first.drv","outputs":{"out":null}}"#
+  let pad := dir / "range"
   let executable ← script dir bash chmod "evaluator-command"
-    s!"printf 'launch\n' >> '{launches}'\necho 'fixture command failed' >&2; exit 7"
+    s!"printf 'launch\n' >> '{launches}'\nif test -f '{pad}'; then printf '%s%4194304s\\n' '{row}' ''; fi\necho 'fixture command failed' >&2; exit 7"
   let worker : ManagedIets.Configuration := ⟨dir, runner, evaluator⟩
   worker.validate
   let prepare := fun label producer => do
@@ -648,7 +650,7 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
     let complete := data.setObjVal! "journalSource" (toJson ((profile.binding executable.toString).data.map UInt8.toNat))
     let registered := (raw.setObjVal! "producer" complete).compress.toUTF8
     let (old, work) ← openOriginal source writer c sqlite dir id label producer true (some registered) false
-    let .ok (.sealed 0 (.error _)) ← ManagedIets.capture worker journal.store work.attempt work.source
+    let .ok (.sealed count (.error _)) ← ManagedIets.capture worker journal.store work.attempt work.source
       executable.toString #["input"] (identity := some id)
       | throw (IO.userError "fixture helper did not record the initial failure")
     let .page observed ← journal.store.reader.readPage work.attempt 0 1
@@ -657,7 +659,7 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
     let decoded ← IO.ofExcept (IetsJournal.decodeObservedTerminal work.attempt work.source terminal.outcome)
     let .commandFailed code diagnostic := decoded.outcome | throw (IO.userError "missing failed command")
     let some joined := decoded.joined | throw (IO.userError "missing manager join")
-    let archive : ManagedIets.JoinReceipt.Claim := ⟨id, work.attempt, work.source, .iets, joined.unit, 0, code⟩
+    let archive : ManagedIets.JoinReceipt.Claim := ⟨id, work.attempt, work.source, .iets, joined.unit, count, code⟩
     check (← archive.confirmed dir) "missing actual managed archive"
 
     let i := { intent old with nextOperation := UInt64.ofNat (producer.toNat + 30), nextToken := token (producer + 1) }
@@ -668,8 +670,11 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
       ("nextOperation", toJson i.nextOperation), ("nextToken", toJson (i.nextToken.data.map UInt8.toNat)),
       ("unit", toJson joined.unit), ("reportCount", toJson terminal.reportCount), ("exitCode", toJson code.toNat),
       ("stderr", toJson diagnostic)]
-    return (old, next, target, archive, instruction)
-  let (old, next, _, archive, instruction) ← prepare "operator retry" 91
+    let size := match observed.reports with
+      | #[⟨0, report⟩] => report.size
+      | _ => 0
+    return (old, next, target, archive, instruction, size)
+  let (old, next, _, archive, instruction, _) ← prepare "operator retry" 91
   let receiptFile ← IO.ofExcept (archive.path dir)
   let some host ← IO.getEnv "PGHOST" | throw (IO.userError "missing fixture PGHOST")
   let port := (← IO.getEnv "PGPORT").getD "5432"
@@ -717,6 +722,10 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
       IO.sleep 25
     let run := command "--retry-evaluation" "retry"
     deny (command "--cancel-retry-successor" "visit" (fun json => json)) "invalid evaluator retry instruction"
+    deny (run (·.setObjVal! "reportReconstructionBytes" (toJson 1))) "unrecognized evaluator retry field"
+    IO.FS.writeFile config (body.setObjVal! "reportReconstructionBytes" (toJson (-1 : Int))).compress
+    try deny (run (fun json => json)) "reportReconstructionBytes"
+    finally IO.FS.writeFile config body.compress
     deny (run (·.setObjVal! "ledgerHistory" (.str "wrong history"))) "deployment pin"
     IO.FS.writeFile config (body.setObjVal! "scope" (.str "crossed scope")).compress
     try deny (run (fun json => json)) "bound scheduler roster"
@@ -751,9 +760,29 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
     deny (command "--visit-retry-successor" "visit" (fun json => json)) "evaluator successor visit refused"
     check ((← store.authority.authority old.key) == .terminal 1 .cancelled &&
       !(← store.authority.held).contains (old.key, 1)) "CLI cancellation left the wrong held stamp"
-    let (_, live, target, originalArchive, liveInstruction) ← prepare "live successor" 94
+    -- A seal probe reads the first report too. Change only the deployment
+    -- budget between attempts to transfer the same failed occurrence.
+    IO.FS.writeFile pad "ready"
+    let (prior, live, target, originalArchive, liveInstruction, size) ← prepare "live successor" 94
+    IO.FS.removeFile pad
+    check (size > 4 * 1024 * 1024 && size ≤ 16 * 1024 * 1024) "expected a report requiring range reads"
+    let budget := fun (n : Nat) => IO.FS.writeFile config
+      (body.setObjVal! "reportReconstructionBytes" (toJson n)).compress
     let withRequest := commandFor liveInstruction
-    accept (withRequest "--retry-evaluation" "retry" (fun json => json)) "transferred 1"
+    let retry := withRequest "--retry-evaluation" "retry" (fun json => json)
+    budget (size - 1)
+    deny retry "complete bounded byte range"
+    held store prior live
+    let .unknown ← journal.store.reader.readPage target.attempt 0 1
+      | throw (IO.userError "short read occupied the successor attempt")
+    check ((← vectorAt writer prior) == "t:{2,0,NULL}" && (← originalArchive.confirmed dir))
+      "short read lost predecessor charges or joined failure"
+    budget size
+    accept retry "transferred 1"
+    check ((← vectorAt writer live) == "t:{2,0,NULL}" && (← originalArchive.confirmed dir) &&
+      (← IO.FS.readFile launches) == "launch\nlaunch\n") "range retry changed evidence or reran the producer"
+    IO.println s!"Retry refused {size - 1} bytes and transferred at {size}"
+    IO.FS.writeFile config body.compress
     let visit := withRequest "--visit-retry-successor" "visit" (fun json => json)
     accept visit "visited"
     let deadline := (← IO.monoMsNow) + 10000
@@ -768,7 +797,8 @@ private def checkCli (source writer : Tx) (sqlite dir : System.FilePath) (psql r
         check ((← IO.monoMsNow) < deadline) "successor visit did not reach native Start"
         IO.sleep 25
     let joined ← observe
-    let liveArchive := { originalArchive with attempt := target.attempt, source := target.source, unit := joined.unit }
+    let liveArchive := { originalArchive with
+      reportCount := 0, attempt := target.attempt, source := target.source, unit := joined.unit }
     let liveFile ← IO.ofExcept (liveArchive.path dir)
     check (← liveArchive.confirmed dir) "successor capture did not archive the actual manager join"
     let saved ← IO.FS.readFile liveFile

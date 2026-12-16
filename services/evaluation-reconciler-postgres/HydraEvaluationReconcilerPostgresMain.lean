@@ -13,6 +13,20 @@ import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorker.ReservationScope.Core
 
+private structure Route where
+  host : String
+  port : Nat
+  deadlineMs : Option Nat
+  reportReconstructionBytes : Option Nat
+  deriving Lean.FromJson
+
+private def Route.endpoint (r : Route) : IO (Hydra.Evaluator.Grpc.Endpoint × Nat) := do
+  let deadline := r.deadlineMs.getD 10000
+  unless (Hydra.Transport.Grpc.ipv4Address? r.host).isSome && 0 < r.port && r.port < UInt16.size &&
+      0 < deadline do throw (IO.userError "invalid evaluator route")
+  return (⟨r.host, r.port.toUInt16, deadline⟩,
+    r.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
+
 /-! Explicit operator commands on one dedicated evaluator retry history.
 Use the retained command and the protected producer's local archive. -/
 
@@ -32,14 +46,11 @@ private def Action.field : Action → String
   | .visit => "visit"
   | .cancel => "cancel"
 
-private structure Config where
+private structure Config extends Route where
   evaluator : ScheduledConfig.History
   scope : String
   authority : String
   claimant : UInt64
-  host : String
-  port : Nat
-  deadlineMs : Option Nat := none
   joinDirectory : System.FilePath
   deriving FromJson
 
@@ -69,21 +80,13 @@ private def readObject (file : System.FilePath) (fields : List String) : IO Json
   return json
 
 private def readConfig (file : System.FilePath) : IO Config :=
-  readObject file ["evaluator", "scope", "authority", "claimant", "host", "port", "deadlineMs", "joinDirectory"] >>=
-    fun json => IO.ofExcept (fromJson? json)
+  readObject file ["evaluator", "scope", "authority", "claimant", "host", "port", "deadlineMs",
+    "reportReconstructionBytes", "joinDirectory"] >>= fun json => IO.ofExcept (fromJson? json)
 
 private def readInstruction (file : System.FilePath) : IO Instruction :=
   readObject file ["action", "ledgerHistory", "request", "generation", "operation", "claimant",
     "descriptor", "assignment", "nextAttempt", "nextOperation", "nextToken", "unit", "reportCount", "exitCode", "stderr"] >>=
     fun json => IO.ofExcept (fromJson? json)
-
-private def Config.route (config : Config) : IO Hydra.Evaluator.Grpc.Endpoint := do
-  let deadline := config.deadlineMs.getD 10000
-  unless (Hydra.Transport.Grpc.ipv4Address? config.host).isSome && 0 < config.port &&
-      config.port < UInt16.size && 0 < deadline && !config.scope.trimAscii.isEmpty &&
-      config.joinDirectory.isAbsolute do
-    throw (IO.userError "invalid dedicated evaluator route, scope or join directory")
-  return ⟨config.host, config.port.toUInt16, deadline⟩
 
 private def Instruction.intent (command : Instruction) (config : Config) (action : Action) :
     Except String JoinedRetry.Intent := do
@@ -143,7 +146,10 @@ def run (psql : System.FilePath) (file request : System.FilePath) (action : Acti
   let instruction ← readInstruction request
   let intent ← IO.ofExcept (instruction.intent config action)
   let id ← IO.ofExcept (JournalAuthority.parse config.authority)
-  let route := Protected.grpc id config.claimant (← config.route)
+  unless !config.scope.trimAscii.isEmpty && config.joinDirectory.isAbsolute do
+    throw (IO.userError "invalid dedicated evaluator scope or join directory")
+  let (address, budget) ← config.toRoute.endpoint
+  let route := Protected.grpc id config.claimant address budget
   let routes := #[Endpoint.bound route]
   let read := (config.evaluator.registry.connection psql).transaction
   let writer := Retry.dedicated (config.evaluator.ledger.connection psql).transaction
@@ -187,21 +193,6 @@ private structure Config where
   trustDirectSuccess : Option Bool
   deriving FromJson
 
-private structure Route where
-  host : String
-  port : Nat
-  deadlineMs : Option Nat
-  reportReconstructionBytes : Option Nat
-  deriving FromJson
-
-private def endpoint (json : Json) : IO (Hydra.Evaluator.Grpc.Endpoint × Nat) := do
-  let r : Route ← IO.ofExcept (fromJson? json)
-  let deadline := r.deadlineMs.getD 10000
-  unless (Transport.Grpc.ipv4Address? r.host).isSome && 0 < r.port && r.port < UInt16.size &&
-      0 < deadline do throw (IO.userError "invalid scheduled evaluator or route")
-  return (⟨r.host, r.port.toUInt16, deadline⟩,
-    r.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
-
 private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
     (scopes : Array String) (mode : Completion.ResourceReservedPostgres.Mode) :
     IO ManagedWarm.Ledger := do
@@ -227,7 +218,9 @@ private def reconcile (args : List String) : IO Unit := do
     | _ => throw (IO.userError usage)
   let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
   let cfg : Config ← IO.ofExcept (fromJson? json)
-  let visit? ← command.mapM fun action => do return (action, ← endpoint json)
+  let visit? ← command.mapM fun action => do
+    let route : Route ← IO.ofExcept (fromJson? json)
+    return (action, ← route.endpoint)
   let c := cfg.managedWarmQueue
   unless !cfg.project.isEmpty && !cfg.jobset.isEmpty &&
       Agent.ReservationScope.valid c.scope &&
