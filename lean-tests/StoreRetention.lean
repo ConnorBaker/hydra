@@ -238,7 +238,70 @@ private def publication (directory : System.FilePath) (registry : Registry)
   require (lower.epoch == 3 && lower.observation == some first)
     "expected the unprotected control to accept its stale writer after rollback"
 
-private def recover (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
+-- The mock serves real metadata from a private snapshot. On the final
+-- query, remove a dependency after selecting the reply and record the
+-- still-visible head. Only the mock loses the registration.
+open Hydra.Store.MutablePublication Hydra.Fencing in
+private def missingAtRename (bash directory : System.FilePath) (registry : Registry)
+    (live : Retained) : IO Unit := do
+  let some root := live.observation.roots[0]? | throw (IO.userError "missing root")
+  let some top := live.original[root.path]? | throw (IO.userError "missing root metadata")
+  let some leaf := top.references[0]? | throw (IO.userError "expected a direct dependency")
+  let some name := (System.FilePath.mk leaf).fileName | throw (IO.userError "missing leaf name")
+  let reply ← info registry.nix directory root.path
+  require (reply.exitCode == 0) reply.stderr
+  let doc ← IO.ofExcept (Lean.Json.parse reply.stdout)
+  let rows ← IO.ofExcept ((doc.getObjVal? "info").bind Lean.Json.getObj?)
+  let partialDoc := doc.setObjVal! "info" (.obj (rows.erase name))
+  let tool := directory / "mock-nix"
+  IO.FS.writeFile (directory / "current") doc.compress
+  IO.FS.writeFile (directory / "missing") partialDoc.compress
+  IO.FS.writeFile tool <| s!"#!{bash}\n" ++ r#"set -eu
+cd "${0%/*}"
+printf '%s\n' "$5" >> calls
+case "$5" in
+  path-info)
+    answer=$(<current)
+    if [[ -e armed && -e verified ]]; then
+      printf '%s' "$(<missing)" > current
+      printf '%s' "$(<pins/.publication-drop-control)" > previous
+      mv armed dropped
+    fi
+    printf '%s' "$answer"
+    ;;
+  store)
+    [[ $6 == verify && $7 == --stdin ]]
+    cat > verified
+    ;;
+  *) exit 2 ;;
+esac
+"#
+  IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
+  let (mock, _) ← openLocal tool registry.client registry.directory registry.destination registry.storeDir
+  let check := capture tool registry.client (scope "mock") #[root] (some live.original)
+  discard check
+  IO.FS.removeFile (directory / "verified")
+  IO.FS.writeFile (directory / "calls") ""
+  let id ← create mock "drop-control" 3
+  let previous ← IO.FS.readFile (file mock id.name)
+  let next := releaseOf 1 live
+  IO.FS.writeFile (directory / "armed") ""
+  publish mock id ⟨id, 3, none, next⟩ live
+  require ((← IO.FS.readFile (directory / "calls")) == "path-info\nstore\npath-info\n" &&
+    (← IO.FS.readFile (directory / "previous")) == previous)
+    "mock loss must precede replacement at the last metadata query"
+  let head ← read mock id
+  require (head.epoch == 3 && head.observation == some next)
+    "the admitted update did not install its exact release"
+  let now ← IO.ofExcept (readMetadata registry.storeDir (← IO.FS.readFile (directory / "current")))
+  require (resolve now root.path == some root && sameObservation now (live.original.erase leaf) &&
+      (resolve now leaf).isNone && !(checkClosure now #[root]))
+    "the root should still refer to a missing dependency"
+  rejects check "fresh capture accepted a missing direct dependency"
+  IO.FS.writeFile (directory / "current") doc.compress
+  discard check
+
+private def recover (nix nixStore bash : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
   let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
@@ -254,6 +317,7 @@ private def recover (nix nixStore : System.FilePath) (directory : System.FilePat
   require (sameMetadata got.original again.observation.table) "retry rewrote the original representation"
   rejects (registry.ensure operation original (some "changed")) "retry changed the attachment"
   require (again.handle.reference == reference) "retry changed the durable reference"
+  missingAtRename bash directory registry got
   publication directory registry authority got
   joint nix directory registry authority got
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
@@ -379,8 +443,8 @@ private def replace (nix nixStore : System.FilePath) (directory : System.FilePat
   handoffs nix nixStore directory registry current
 
 def main (args : List String) : IO Unit := do
-  let [mode, nix, nixStore, directory] := args |
-    throw (IO.userError "expected PHASE NIX NIX-STORE PRIVATE-DIRECTORY")
+  let [mode, nix, nixStore, directory, bash] := args |
+    throw (IO.userError "expected PHASE NIX NIX-STORE PRIVATE-DIRECTORY BASH")
   let directory := System.FilePath.mk directory
   require (directory.isAbsolute && directory.toString.toList.all fun c =>
     c.isAlphanum || "/_.-".contains c) "expected a simple absolute private store directory"
@@ -388,7 +452,7 @@ def main (args : List String) : IO Unit := do
   let nixStore := System.FilePath.mk nixStore
   match mode with
   | "prepare" => prepare nix directory
-  | "recover" => recover nix nixStore directory
+  | "recover" => recover nix nixStore bash directory
   | "release" => release nix nixStore directory
   | "replace" => replace nix nixStore directory
   | _ => throw (IO.userError "expected prepare, recover, release, or replace")
