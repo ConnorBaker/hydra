@@ -454,6 +454,13 @@
             replaceExecution = true;
             roleLoss = "builder";
           };
+          nixos-ha-routed-builder-reboot = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            redundantBrowser = true;
+            replaceExecution = true;
+            roleLoss = "builder";
+            builderReboot = true;
+          };
           nixos-ha-routed-evaluator = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;
             redundantBrowser = true;

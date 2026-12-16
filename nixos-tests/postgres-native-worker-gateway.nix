@@ -18,6 +18,7 @@
   managedRoute ? false,
   replaceExecution ? false,
   roleLoss ? null,
+  builderReboot ? false,
 }:
 
 assert
@@ -29,6 +30,7 @@ assert
       "builder"
     ]
   );
+assert !builderReboot || roleLoss == "builder";
 assert !replaceExecution || redundantBrowser;
 assert !managedRoute || (browserServer != null && !headless && !redundantBrowser);
 assert !redundantBrowser || browserServer != null;
@@ -94,7 +96,9 @@ let
   executionIP = "192.168.1.201";
   evaluatorIP = if split then "192.168.1.202" else executionIP;
   name =
-    if split then
+    if builderReboot then
+      "hydra-nixos-ha-routed-builder-reboot"
+    else if split then
       "hydra-nixos-ha-routed-${roleLoss}"
     else if replaceExecution then
       "hydra-nixos-ha-routed-execution"
@@ -174,7 +178,7 @@ let
       '';
     };
   };
-  state = "/run/${name}";
+  state = if builderReboot then "/var/lib/${name}" else "/run/${name}";
   database = "hydra_gateway_fixture";
   replicator = "hydra_gateway_replication";
   service =
@@ -459,6 +463,7 @@ runTest {
       networking.firewall.interfaces.eth1.allowedTCPPorts = [ 20060 ];
     };
     spare = {
+      virtualisation.writableStoreUseTmpfs = lib.mkIf builderReboot false;
       imports = [ (executionNode (if roleLoss == "builder" then 2304 else 1536)) ];
       networking.firewall.interfaces.eth1.allowedTCPPorts = [
         (if roleLoss == "builder" then 20070 else 20060)
@@ -787,6 +792,7 @@ runTest {
             execution_ip = "${executionIP}"
             evaluator_ip = "${evaluatorIP}"
             role_loss = "${if split then roleLoss else ""}"
+            builder_reboot = ${if builderReboot then "True" else "False"}
             evaluator_guest = ${if split then "producer" else "execution"}
             spare_guest = ${if split then "spare" else "execution"}
             sqlite = "${pkgs.sqlite.bin}/bin/sqlite3"

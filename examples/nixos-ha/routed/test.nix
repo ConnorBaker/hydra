@@ -3,6 +3,7 @@
   redundantBrowser ? false,
   replaceExecution ? false,
   roleLoss ? null,
+  builderReboot ? false,
   headless ? false,
   managedRoute ? false,
   retained ? false,
@@ -27,7 +28,13 @@ if retained || journalLoss || sourceLoss || retainedWorkerLoss then
       sourceLoss
       retainedWorkerLoss
     ] == 1;
-  assert !headless && !managedRoute && !redundantBrowser && !replaceExecution && roleLoss == null;
+  assert
+    !builderReboot
+    && !headless
+    && !managedRoute
+    && !redundantBrowser
+    && !replaceExecution
+    && roleLoss == null;
   import ../../../nixos-tests/routed-retained.nix (
     common // { inherit journalLoss sourceLoss retainedWorkerLoss; }
   )
@@ -39,6 +46,7 @@ else
         redundantBrowser
         replaceExecution
         roleLoss
+        builderReboot
         headless
         managedRoute
         ;
