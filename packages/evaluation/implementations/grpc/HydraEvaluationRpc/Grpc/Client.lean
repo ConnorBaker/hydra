@@ -608,58 +608,70 @@ def recordPage (attempt : Attempt) (start : Nat) (initial : Option Journal.Recor
   let terminal : Option (Journal.Terminal ByteArray) := initial.map fun marker => ⟨marker.reportCount, outcome⟩
   .page ⟨attempt, source, start, #[⟨start, report⟩], terminal⟩
 
+/-- Metadata shared across the three component cursors. The marker
+at byte zero determines the page. A seal first seen later still binds
+all subsequent ranges. -/
+structure RecordHeader where
+  identity : Option (Nat × Nat × ByteArray) := none
+  initial : Option Journal.RecordSeal := none
+  observed : Option Journal.RecordSeal := none
+
+def RecordHeader.advance (h : RecordHeader) (c : Journal.RecordChunk) : Except ReadError RecordHeader :=
+  let pair := (c.sourceSize, c.reportSize, c.snapshot)
+  if h.identity.isSome && h.identity != some pair then
+    .error (.invalidReply "record identity changed")
+  else if h.observed.isSome && h.observed != c.terminal then
+    .error (.invalidReply "record seal disappeared or changed")
+  else
+    .ok ⟨some pair, if h.identity.isNone then c.terminal else h.initial, c.terminal⟩
+
+private def readComponent (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
+    (authority : Option JournalAuthority.Id) (budget : Nat) (refused : _root_.Grpc.Status)
+    (field : Journal.RecordField) (header : RecordHeader) : IO (Except ReadError (RecordHeader × ByteArray)) := do
+  let position : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
+  let mut session := ReportRanges.Session.start position
+  let mut header := header
+  for _ in [:rangeFuel budget] do
+    let offset := session.bytes.size
+    let request := RecordChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
+      toString start, component field, toString offset, maxChunkBytes.toUInt32⟩
+    match ← callRead endpoint deadline .record authority request with
+    | .error (.status rpc) =>
+      return .error (.status (if header.identity.isNone && rpc.code == .unimplemented then refused else rpc))
+    | .error failure => return .error failure
+    | .ok (echo, bytes) =>
+      match decodeRecordChunk attempt start field offset budget bytes with
+      | .error message => return .error (.invalidReply message)
+      | .ok c =>
+        match header.advance c with
+        | .error failure => return .error failure
+        | .ok updated => header := updated
+        let some size := c.size? | return .error (.invalidReply "missing outcome")
+        let some next := session.accept ⟨echo, ⟨c.attempt, c.ordinal, offset, size,
+            c.snapshot, none, c.bytes⟩⟩
+          | return .error (.invalidReply "inconsistent record component")
+        session := next
+        if next.bytes.size == size then return .ok (header, next.bytes)
+  return .error (.invalidReply "record range budget exhausted")
+
 /-- Read each component at its own byte cursor, with one position and
 snapshot across all three. A later seal must remain consistent, but only
 a seal at source offset zero contributes an outcome to this page. -/
 private def readRecord (endpoint : Endpoint) (deadline : Nat) (attempt : Attempt) (start : Nat)
     (authority : Option JournalAuthority.Id) (budget : Nat) (refused : _root_.Grpc.Status) :
     IO (Except ReadError (Option String × BytesResult)) := do
-  let position : ReportRanges.Request := ⟨authority.map (·.val), attempt, start, maxChunkBytes⟩
-  let mut identity : Option (Nat × Nat × ByteArray) := none
-  let mut initial : Option Journal.RecordSeal := none
-  let mut observed : Option Journal.RecordSeal := none
-  let mut source := ByteArray.empty
-  let mut report := ByteArray.empty
-  let mut outcome := ByteArray.empty
-  for field in [Journal.RecordField.source, .report, .outcome] do
-    if field == .outcome && initial.isNone then break
-    let mut session := ReportRanges.Session.start position
-    let mut complete := false
-    for _ in [:rangeFuel budget] do
-      let offset := session.bytes.size
-      let request := RecordChunkRequest.encode ⟨toString attempt.invocation, toString attempt.number,
-        toString start, component field, toString offset, maxChunkBytes.toUInt32⟩
-      match ← callRead endpoint deadline .record authority request with
-      | .error (.status rpc) =>
-        return .error (.status (if identity.isNone && rpc.code == .unimplemented then refused else rpc))
+  let read := readComponent endpoint deadline attempt start authority budget refused
+  match ← read .source {} with
+  | .error failure => return .error failure
+  | .ok (first, source) =>
+    match ← read .report first with
+    | .error failure => return .error failure
+    | .ok (second, report) =>
+      let page := fun outcome => (authority.map (·.val), recordPage attempt start first.initial source report outcome)
+      if first.initial.isNone then return .ok (page .empty)
+      match ← read .outcome second with
       | .error failure => return .error failure
-      | .ok (echo, bytes) =>
-        match decodeRecordChunk attempt start field offset budget bytes with
-        | .error message => return .error (.invalidReply message)
-        | .ok c =>
-          let pair := (c.sourceSize, c.reportSize, c.snapshot)
-          if let some pinned := identity then
-            unless pinned == pair do return .error (.invalidReply "record identity changed")
-          else
-            identity := some pair
-            initial := c.terminal
-          if observed.isSome && observed != c.terminal then
-            return .error (.invalidReply "record seal disappeared or changed")
-          observed := c.terminal
-          let some size := c.size? | return .error (.invalidReply "missing outcome")
-          let some next := session.accept ⟨echo, ⟨c.attempt, c.ordinal, offset, size,
-              c.snapshot, none, c.bytes⟩⟩
-            | return .error (.invalidReply "inconsistent record component")
-          session := next
-          if next.bytes.size == size then
-            complete := true
-            break
-    unless complete do return .error (.invalidReply "record range budget exhausted")
-    match field with
-    | .source => source := session.bytes
-    | .report => report := session.bytes
-    | .outcome => outcome := session.bytes
-  return .ok (position.authority, recordPage attempt start initial source report outcome)
+      | .ok (_, outcome) => return .ok (page outcome)
 
 /-- Read one page over a native Lean channel. The journal source is returned
 for binding checks by the caller. A server can return a smaller contiguous
