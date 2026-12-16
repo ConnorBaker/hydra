@@ -269,11 +269,104 @@ theorem Acknowledged.at_capture {journal target result current registry tag s b 
   obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
   exact present_of_coherent (verified_rows same rows trusted)
 
-/-- Native results select direct outputs. Interpret each acknowledged
-capture at its own final query. Either use that view or carry its protected
-registrations to the common destination view. Then joint publication
-requires a single allowed interpretation explaining all results and
-acceptance of every object in their captured closures. -/
+/-- Carry the recorded roots to one receiving view through zero or more
+changes of protection. The caller identifies these views with actual
+observations. This relation alone does not date them or promise acceptance
+between them. -/
+def ProtectedUntil (receipt : PublicationEvidence.Receipt) : View → View → Prop :=
+  Relation.ReflTransGen fun before after =>
+    ∃ active, Protected {a | a ∈ receipt.roots} active before after
+
+/-- Each handoff preserves the registered closure, including its direct references. -/
+theorem ProtectedUntil.present {receipt first last}
+    (steps : ProtectedUntil receipt first last) (initial : Present receipt first) :
+    Present receipt last := by
+  induction steps with
+  | refl => exact initial
+  | tail _ step ih =>
+    obtain ⟨_, protectedStep⟩ := step
+    exact ih.next protectedStep
+
+/-- A prior acknowledgement cannot supply protection to a later observation
+missing even one dependency. Another root can still be live there. -/
+theorem Acknowledged.dropped {journal target result current registry tag s b t evidence}
+    (ack : Acknowledged journal target result current registry tag s b t evidence)
+    {first last : View} (meaning : Interprets registry tag current.retained b first)
+    {object : Artifact} (needed : object ∈ required current.retained.observation)
+    (gone : last.resolve object.path = none) :
+    ¬ ProtectedUntil current.retained.observation first last := by
+  intro steps
+  have found := (steps.present (ack.at_capture meaning).1 object needed).1
+  rw [gone] at found
+  cases found
+
+/-- Equal endpoint observations admit the empty path. Removing one required
+registration at an intervening cut rules out a protected path through that
+cut even when policy accepts every object there. -/
+theorem Acknowledged.temporary_loss {journal target result current registry tag s b t evidence}
+    (ack : Acknowledged journal target result current registry tag s b t evidence)
+    {first : View} (meaning : Interprets registry tag current.retained b first)
+    {object : Artifact} (needed : object ∈ required current.retained.observation) :
+    let gap := {first with
+      resolve := fun p => if p = object.path then none else first.resolve p
+      accepted := Set.univ }
+    let receipt := current.retained.observation
+    ProtectedUntil receipt first first ∧
+      ¬ (ProtectedUntil receipt first gap ∧ ProtectedUntil receipt gap first) := by
+  intro gap receipt
+  exact ⟨Relation.ReflTransGen.refl, fun path =>
+    ack.dropped meaning needed (last := gap) (by simp [gap]) path.1⟩
+
+/-- Interpret each acknowledged capture at its own final query. Each
+output can reach the common receiving view in a different number of
+steps, with different active GC roots at each step. Joint publication
+at that view requires one allowed interpretation for all results and
+acceptance there of every object in their captured closures. -/
+theorem acknowledged_shared_cut_iff {Fact : Type*} {evidence : LinkEvidence}
+    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (drv : String) (names : Set String)
+    (result : names → Completed) (target : Destination)
+    (current : ∀ i, Current target (result i)) (view : View)
+    (selection : ∀ i, (result i).receipt.result.derivationPath = drv ∧
+      (result i).receipt.result.outputName = i.val)
+    (reads : ∀ i, ∃ journal registry tag s b t first,
+      Acknowledged journal target (result i) (current i) registry tag s b t evidence ∧
+      Interprets registry tag (current i).retained b first ∧
+      ProtectedUntil (current i).retained.observation first view) :
+    (fun i => (result i).receipt.result.artifact) ∈
+      directResults allowed (fun _ => none) drv [] names view facts ↔
+    (∃ interpretation ∈ allowed facts, ∀ i,
+      interpretation.output (result i).receipt.result.derivationPath
+        (result i).receipt.result.outputName = some (result i).receipt.result.artifact) ∧
+    ∀ i, required (current i).retained.observation ⊆ view.accepted := by
+  let answer := fun i => (result i).receipt.result.artifact
+  change (answer ∈ Hydra.Realization.admissibleResults allowed (fun _ => none) drv [] names facts ∧
+    AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer)) ↔ _
+  rw [Hydra.Realization.mem_admissibleResults_iff, usable_range_iff]
+  apply and_congr
+  · simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq,
+      exists_eq_left', fun i => (selection i).1, fun i => (selection i).2, answer]
+  · apply forall_congr'
+    intro i
+    obtain ⟨_, _, _, _, _, _, _, ack, interpreted, protectedView⟩ := reads i
+    have present := protectedView.present (ack.at_capture interpreted).1
+    have roots : {a | a ∈ (current i).retained.observation.roots} = ({answer i} : Set Artifact) := by
+      ext a
+      simp [(current i).exactRoot, answer]
+    rw [← roots]
+    constructor
+    · intro usable
+      have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
+        _ _ _ _ view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
+      have closure : referenceClosure view.resolved.refersTo
+          {a | a ∈ (current i).retained.observation.roots} = required (current i).retained.observation :=
+        present.transfer.exact.2.1
+      rw [Availability.usable_iff, closure] at resolved
+      exact resolved
+    · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
+
+/-- Each capture already describes the common receiving view or reaches it
+in one protected step. -/
 theorem acknowledged_publication_iff {Fact : Type*} {evidence : LinkEvidence}
     (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
     (facts : Set Fact) (drv : String) (names : Set String)
@@ -292,35 +385,14 @@ theorem acknowledged_publication_iff {Fact : Type*} {evidence : LinkEvidence}
       interpretation.output (result i).receipt.result.derivationPath
         (result i).receipt.result.outputName = some (result i).receipt.result.artifact) ∧
     ∀ i, required (current i).retained.observation ⊆ view.accepted := by
-  let answer := fun i => (result i).receipt.result.artifact
-  change (answer ∈ Hydra.Realization.admissibleResults allowed (fun _ => none) drv [] names facts ∧
-    AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer)) ↔ _
-  rw [Hydra.Realization.mem_admissibleResults_iff, usable_range_iff]
-  apply and_congr
-  · simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq,
-      exists_eq_left', fun i => (selection i).1, fun i => (selection i).2, answer]
-  · apply forall_congr'
-    intro i
-    obtain ⟨_, _, _, _, _, _, _, ack, interpreted, protectedView⟩ := reads i
-    have start := (ack.at_capture interpreted).1
-    have present : Present (current i).retained.observation view := by
-      rcases protectedView with rfl | ⟨_, covered⟩
-      · exact start
-      · exact start.next covered
-    have roots : {a | a ∈ (current i).retained.observation.roots} = ({answer i} : Set Artifact) := by
-      ext a
-      simp [(current i).exactRoot, answer]
-    rw [← roots]
-    constructor
-    · intro usable
-      have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
-        _ _ _ _ view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
-      have closure : referenceClosure view.resolved.refersTo
-          {a | a ∈ (current i).retained.observation.roots} = required (current i).retained.observation :=
-        present.transfer.exact.2.1
-      rw [Availability.usable_iff, closure] at resolved
-      exact resolved
-    · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
+  apply acknowledged_shared_cut_iff (evidence := evidence) allowed facts drv names result target
+    current view selection
+  intro i
+  obtain ⟨_, _, _, _, _, _, _, ack, meaning, carry⟩ := reads i
+  refine ⟨_, _, _, _, _, _, _, ack, meaning, ?_⟩
+  rcases carry with rfl | step
+  · exact Relation.ReflTransGen.refl
+  · exact Relation.ReflTransGen.single step
 
 open private publishCompleted Pool.completed from HydraWeb.Jobsets.NativeWorker
 open private completed selected from HydraWebLaws.Jobsets.NativeAttribution.Display

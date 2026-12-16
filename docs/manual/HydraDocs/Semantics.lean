@@ -692,6 +692,12 @@ Fix a dynamic native pool with an evidence store and publication configured. A s
 On terminal success the worker step reads a completed result for the selected call and gets a positive `publish` reply for that result. When the exact launch descriptor round trips, the receipt names the requested derivation and output. Supply the protected insertion history for replay and interpret the verified receiving capture. At that capture the singleton answer belongs to direct results iff an allowed realization supplies that artifact. A replay can refer to an earlier capture. Combining outputs still requires a common view.
 :::
 
+:::theorem "native-shared-publication" (parent := "availability") (uses := "native-acknowledged-publication, nix-store-protection") (lean := "Hydra.Web.Jobsets.NativeAttribution.ProtectedUntil, Hydra.Web.Jobsets.NativeAttribution.ProtectedUntil.present, Hydra.Web.Jobsets.NativeAttribution.acknowledged_shared_cut_iff, Hydra.Web.Jobsets.NativeAttribution.Acknowledged.dropped, Hydra.Web.Jobsets.NativeAttribution.Acknowledged.temporary_loss")
+Match each acknowledged native result to its requested derivation and output. Interpret each capture at its own final query. Supply a common receiving observation and a finite path of {bpref "nix-store-protection"}[protected steps] to it from each capture. Active roots can change between steps. At the common observation the answer is a direct publication iff one allowed realization supplies all outputs and the receiver accepts every object in their captured closures.
+
+The caller must establish when the observations occurred and which steps cover the actual transitions. Two historical reads alone cannot do so. Equal endpoint views admit an empty path, yet losing one required registration between them rules out a protected path through that intermediate view even if the receiver accepts every artifact there.
+:::
+
 :::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture, native-acknowledged-publication, native-singleton-publication") (tags := "open-obligation")
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
