@@ -131,6 +131,7 @@ start_kubernetes()
 replica.start()
 with subtest("Provision one managed fleet, a route-only Service and a synchronous standby"):
     kube1.wait_for_unit("postgresql-setup.service", timeout=timeout)
+    replica.wait_until_succeeds(f"{pg}/pg_isready -q -h kube1 -t 2", timeout=timeout)
     kube1.succeed(f"install -d -m 0700 {state}", timeout=timeout)
     pins = {"history": "", "wireHistory": "c" * 64, "scope": "a" * 64, "pool": "warm",
             "resourceLimits": [{"name": "cpu", "maximum": 1}]}
