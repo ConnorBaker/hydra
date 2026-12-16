@@ -146,4 +146,41 @@ theorem prepared {result : ObservedRealization (selection run intent e)}
     · constructor <;> rintro ⟨_, done⟩ <;> cases done
     · exact iff_of_true ⟨_, rfl⟩ ⟨_, rfl⟩
 
+open private SharedResult.recovery_iff from HydraWebLaws.Jobsets.SharedResult
+open private Publication.Destination.retention from HydraWeb.Jobsets.Publication
+
+include localRoute reserved direct decoded live in
+/-- A positive revisit requires the original claim and an acknowledged decision
+with a release reply. Pending work needs a recovered proposal without production.
+A terminal read reuses the original determination under writer continuity. -/
+theorem confirmed
+    (held : (ReservedPublication.pool pub).acquire key (sharedWork store intent e).encode w =
+      .ok .alreadyAccounted x) :
+    RemoteService.build service run intent key s = .ok true t ↔
+      let pool := ReservedPublication.pool pub
+      let dest := ReservedPublication.destination pub
+      let work := sharedWork store intent e
+      ∃ dispatch a b c decision changed,
+        SharedResult.Claimed pool key work dispatch x a ∧
+        ((pool.read key a = .ok .pending b ∧
+          PublicationDispatch.propose (Publication.Destination.retention dest) key dispatch work
+            (pure none) b = .ok (some decision) c) ∨
+         (pool.read key a = .ok (.terminal decision) b ∧ b = c ∧ decision ≠ .cancelled)) ∧
+        SharedResult.Settled pool key dispatch decision changed c t := by
+  rw [revisit localRoute reserved direct decoded live held]
+  unfold Publication.Destination.recover
+  rw [SharedResult.recovery_iff]
+  constructor
+  · rintro ⟨d, a, c, decision, changed, claimed, inspect, settled⟩
+    obtain ⟨status, b, read, done⟩ := Hydra.EST.bind_ok.mp inspect
+    refine ⟨d, a, b, c, decision, changed, claimed, ?_, settled⟩
+    rcases status with _ | _ | ⟨(_|_|_)⟩ <;> try cases done
+    all_goals first | exact .inl ⟨read, done⟩ | exact .inr ⟨read, rfl, by simp⟩
+  · rintro ⟨d, a, b, c, decision, changed, claimed, h, settled⟩
+    refine ⟨d, a, c, decision, changed, claimed, Hydra.EST.bind_ok.mpr ?_, settled⟩
+    rcases h with ⟨read, proposed⟩ | ⟨read, rfl, valid⟩
+    · exact ⟨_, b, read, proposed⟩
+    · refine ⟨_, b, read, ?_⟩
+      cases decision <;> first | rfl | contradiction
+
 end Hydra.Web.Jobsets.ReservedPublicationRecovery
