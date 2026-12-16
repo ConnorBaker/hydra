@@ -1,3 +1,6 @@
+import HydraQueuePostgres.NamedRealizationConsumer
+import HydraWorkerRecoveryPostgres.Evidence
+import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Early
@@ -20,7 +23,7 @@ import HydraRegistryPostgres.RealizationRegistration
 
 /- A fixed PostgreSQL writer holds the caller journal and reservation pool.
 Two separate registration histories deliberately allocate the same keys.
-A protected evaluator reports one job before sealing. The fixture never activates a realization worker. -/
+A protected evaluator reports one job before sealing. An independent managed worker binds its child without launching. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
@@ -733,7 +736,126 @@ private def publish (source ledger : Postgres.Transaction) (c : Config) (id : Jo
   discard <| verifyOpen
   return (item, call)
 
-def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
+private structure Slot where
+  target : NamedRealizationConsumer.Postgres.Target
+  pool : Postgres.Evidence.ManagedPool
+  config : System.FilePath
+  worker : String
+
+private def slot (source writer : Postgres.Transaction) (c : Config) (seed : Bool)
+    (directory : System.FilePath) (psql service worker disabled system : String) : IO Slot := do
+  let pool ← Hydra.Agent.RecoveryPostgres.openEvidenceService ⟨psql, service, "child"⟩ "child" 1
+  let some pin := pool.pool.store.lineage | throw (IO.userError "missing managed lineage")
+  let config := directory / "worker.json"
+  let boundary := directory / "boundary"
+  let file := directory / "worker-scope"
+  if seed then
+    IO.FS.createDirAll directory
+    let token := Hydra.Sql.encodeBlob (← IO.getRandomBytes 32)
+    IO.FS.writeFile file s!"{pin.identity}:{token}"
+    discard <| IO.Process.run {cmd := worker, args := #["--init-managed-nix", boundary.toString]}
+    let account := Json.mkObj [("backend", toJson "postgres"), ("executable", toJson psql),
+      ("postgres", Json.mkObj [("service", toJson "child"), ("serviceFile", toJson service)]),
+      ("durableLaunches", toJson true), ("evidencedResults", toJson true),
+      ("pool", toJson "child"), ("slots", toJson 1)]
+    let managed := Json.mkObj [("directory", toJson boundary), ("systemdRun", toJson disabled)]
+    let policy := Json.mkObj [("key", toJson "ci"), ("originStore", toJson "local"),
+      ("targetStore", toJson "local"), ("storeDir", toJson "/nix/store"), ("systems", toJson #[system])]
+    IO.FS.writeFile config (Json.mkObj [("ledger", account), ("managedNix", managed),
+      ("nix", toJson disabled), ("nixStore", toJson disabled), ("launchScopes", toJson #[policy])]).compress
+  let [history, token] := (← IO.FS.readFile file).splitOn ":" | throw (IO.userError "missing route")
+  check (pin.identity == history) "changed destination ledger"
+  let t : NamedRealizationConsumer.Postgres.Target := ⟨history, token, "builder", 19⟩
+  let activate := NamedRealizationConsumer.Postgres.installWorker source writer c
+  if seed then
+    rejectPage (activate t pool)
+    NamedRealizationConsumer.Postgres.installOrigin source writer c t
+    rejectPage (NamedRealizationConsumer.Postgres.installOrigin source writer c t)
+    rejectPage (activate {t with claimant := 20} pool)
+    rejectPage pool.readActivation
+    activate t pool
+  rejectPage (activate t pool)
+  check ((← pool.readActivation) == token) "missing original worker activation"
+  return ⟨t, pool, config, worker⟩
+
+private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
+    (child : RealizationHandoff.SelectedIntent × Call) : IO Unit := do
+  let (intent, call) := child
+  let original : PostgresAdmission.Expected := ⟨.realization intent, "early", "builder"⟩
+  let t := slot.target
+  let reserve := fun src => NamedRealizationConsumer.Postgres.reserve src writer c
+  rejectPage (reserve writer t slot.pool call original)
+  rejectPage (reserve source t slot.pool call {original with entry := .realization {intent with ordinal := 1}})
+  rejectPage (reserve source t slot.pool {call with operation := 82} original)
+  rejectPage (reserve source {t with token := String.ofList (List.replicate 64 'f')} slot.pool call original)
+  rejectPage (reserve source {t with worker := "other"} slot.pool call original)
+  let store := slot.pool.pool.store
+  check ((← store.held).isEmpty) "invalid route reserved a slot"
+  discard <| reserve source t slot.pool call original
+  let handle := (← reserve source t slot.pool call original).handle
+  let (inner, _) ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
+  check (decide (handle.key = call.key ∧ handle.dispatch = ⟨81, 0, 0, inner⟩))
+    "translated the wrong work or grant"
+  let conflict := t.activation (scope source writer c)
+  let dst ← IO.ofExcept (NamedRealizationConsumer.Postgres.project t call)
+  rejectPage (conflict.retain slot.pool dst "other".toUTF8)
+  let retained := NamedRealizationConsumer.Postgres.input (scope source writer c) call original
+  rejectPage (conflict.retain slot.pool {dst with operation := 82} retained)
+  for pass in [:2] do
+    let socket ← TCP.Socket.Server.mk
+    let port ← try
+      socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+      pure (← socket.getSockName).port
+    finally socket.close
+    let rpc := WorkerDispatch.ScopedTransport.viaGrpc
+      (WorkerDispatch.ScopedTransport.endpointCall ⟨"127.0.0.1", port, 2500⟩)
+    let bindSlot := fun client =>
+      NamedRealizationConsumer.Postgres.bindWorker source writer c t slot.pool client call original
+    let server ← IO.Process.spawn {cmd := slot.worker, args := #[slot.config.toString, s!"127.0.0.1:{port}"]}
+    try
+      for _ in [:100] do
+        if (← server.tryWait).isSome then throw (IO.userError "worker stopped")
+        if let .ok _ ← rpc.send t.token handle .observe then break
+        IO.sleep 40
+      let .error .scopeRejected ← rpc.send "" handle .bind | throw (IO.userError "unscoped bind")
+      let .error .scopeRejected ← rpc.send t.token {handle with dispatch.claimant := 19} .bind
+        | throw (IO.userError "named claimant accepted by scalar pool")
+      if pass == 0 then
+        let lost ← IO.mkRef false
+        rejectPage (bindSlot ⟨fun token h cmd => do
+          let answer ← rpc.send token h cmd
+          if let .ok (.binding .bound) := answer then
+            lost.set true
+            return .error (.unobserved (IO.userError "lost binding"))
+          return answer⟩)
+        check (← lost.get) "no worker binding to lose"
+      else
+        let snap ← bindSlot rpc
+        check (snap.phase == .pending && snap.localReply.isNone) "unexpected execution"
+      let origin ← ResourceReservedPostgres.openWith writer c.pool c.limits
+      check (decide ((← store.dispatch handle.key) = some handle.dispatch) &&
+        (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
+        "missing destination slot or original hold"
+      let .unrecorded ← slot.pool.journal.read handle.key handle.dispatch
+        | throw (IO.userError "unexpected launch claim")
+      if pass == 1 then
+        -- Pending can still appear in the worker cache after cancellation.
+        let stale ← IO.mkRef false
+        rejectPage (bindSlot ⟨fun token h cmd => do
+          if let .observe := cmd then
+            let .ok .committed ← (store.resolve h.key 0 0 .cancelled).toBaseIO
+              | return .error .launchRejected
+          let answer ← rpc.send token h cmd
+          if let .ok (.observation (some snap)) := answer then stale.set (snap.phase == .pending)
+          return answer⟩)
+        check ((← stale.get) && (← store.dispatch handle.key).isNone &&
+          (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
+          "stale worker observation or cancellation lost the protected holds"
+    finally
+      if (← server.tryWait).isNone then server.kill
+      discard server.wait
+
+def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit :=
   serve seed sqlite directory evaluator exe fun id address => do
     let profile := profile directory
@@ -813,6 +935,7 @@ def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
       | throw (IO.userError "missing successful completion of original evaluation")
     let replay ← NamedEvaluationMaterialization.Postgres.Early.deliver source ledger c (rule id)
       (NamedPlacement.encodeOffer c.limits) grant endpoint
+    bindSlot source ledger c slot child
     check (decide (replay = child)) "replay after evaluator release changed child"
     attempted.set false
     visit source refuse wait
@@ -821,7 +944,8 @@ def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
 end Delivery
 
 def main (args : List String) : IO Unit := do
-  let [phase, psql, original, other, sqlite, directory, evaluator, exe] := args | throw (IO.userError "expected phase, psql, two sources, sqlite, directory, evaluator and producer")
+  let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args
+    | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
@@ -839,7 +963,8 @@ def main (args : List String) : IO Unit := do
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
-  Delivery.exercise (client other) (client original) pinned seed sqlite directory evaluator exe
+  let slot ← Delivery.slot (client other) (client original) pinned seed directory psql service worker disabled system
+  Delivery.exercise slot (client other) (client original) pinned seed sqlite directory evaluator exe
   fixedTurn (client other) (client original) seed pinned first
   pointReads (client original) (client other) first
   pages (client original) seed first second
