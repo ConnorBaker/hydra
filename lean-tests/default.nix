@@ -37,7 +37,7 @@ let
       printf '%s\n' '{"attrPath":["prior"],"fatal":false,"error":"duplicate"}'
     done
     ${earlyReportProducer} "$@" || exit $?
-    printf '%s\n' '{"attrPath":["trailing"],"fatal":false,"error":"later"}'
+    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/conflicting.drv","outputs":{"out":null}}'
   '';
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi

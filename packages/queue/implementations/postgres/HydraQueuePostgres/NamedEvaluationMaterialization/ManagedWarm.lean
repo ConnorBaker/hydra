@@ -257,38 +257,42 @@ private def nextPage (l : Link) (work : Descriptor) (g : Grant) {id : JournalAut
   if row.report.1.name != l.rule.name then
     advance l g work snapshot.position page
     return none
-  -- A partial view of a sealed stream cannot justify a new selection.
-  -- An existing registration can recover without scanning its suffix.
-  if page.terminal.any (·.reportCount > 1) && start == snapshot.position.next && (← inventory l work).isEmpty then return none
   return some page
 
-/-- Compare the selected row with the retained frontier and exact
-destination intent. A later ordinal never uses a fresh sealed shortcut. -/
-public def needsAppend (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool := do
-  if page.start == 0 then
-    return ← Early.needsAppendFor .managedWarm l.tx l.policy l.destination.source l.destination.config g item page
+/-- Keep ordinal-zero recovery independent of the later name index. -/
+private def earlier (l : Link) (g : Grant) (work : Descriptor) (p : Position) :=
+  if p.next == 0 then pure none else prior l g work p l.rule.name
+
+/-- Use the exact checkpoint predecessor for a new selection. A completed
+producer may have emitted more reports. Only the prefix through this
+positive answer is needed for build admission. Replay always requires
+the original destination registration, even after a lost reply. -/
+public def appendFrom (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) :
+    IO (Option Position) := do
   let work ← IO.ofExcept g.work
   let p ← position l.tx l.policy g
-  unless p.terminal.isNone || decide (p.terminal = page.terminal) do
-    throw (IO.userError "changed producer marker")
-  let first ← prior l g work p l.rule.name
-  let rows ← inventory l work
+  unless (p.terminal.isNone || decide (p.terminal = page.terminal)) &&
+      page.terminal.all (fun m => page.start < m.reportCount) do
+    throw (IO.userError "invalid producer marker")
   if p.next == page.start then
-    unless first.isNone && ((rows.isEmpty && page.terminal.isNone) ||
-        rows.any (fun pair => decide (pair.1 = item))) do
+    unless (← earlier l g work p).isNone do throw (IO.userError "earlier selected name")
+    let rows ← inventory l work
+    unless rows.any (fun pair => decide (pair.1 = item)) ||
+        (rows.isEmpty && page.terminal.all (fun m => decide (m.outcome = .completed))) do
       throw (IO.userError "unconfirmed managed selection")
-    return true
-  let some original := first | throw (IO.userError "missing retained selection")
-  unless p.next == page.start + 1 && original.ordinal == page.start &&
-      rows.any (fun pair => decide (pair.1 = item)) do
-    throw (IO.userError "changed managed selection")
+    return some p
+  unless (← inventory l work).any (fun pair => decide (pair.1 = item)) do
+    throw (IO.userError "missing managed registration")
+  unless p.next == page.start + 1 do throw (IO.userError "changed managed selection")
+  if page.start != 0 then
+    let some original ← prior l g work p l.rule.name | throw (IO.userError "missing retained selection")
+    unless original.ordinal == page.start do throw (IO.userError "changed selected ordinal")
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩) = some p do
     throw (IO.userError "different retained selection")
-  return false
+  return none
 
-/-- Transfer the selected positive report. A fresh sealed transfer requires
-the entire completed singleton journal and empty checkpoint and destination
-observations. Retry uncertain registration on the same destination. -/
+/-- Transfer the selected positive report. Retry uncertain registration
+on the same destination and keep the citation independent of the seal. -/
 public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) := do
   let work ← prepare l g route
@@ -296,9 +300,9 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
   let item ← IO.ofExcept (classify l render g page)
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
-  let needed ← needsAppend l g item page
+  let before ← appendFrom l g item page
   let key ← Early.confirm d.source d.config item
-  if needed then append l.tx l.policy g ⟨⟨page.start, none⟩, page⟩
+  if let some p := before then append l.tx l.policy g ⟨p, page⟩
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
     throw (IO.userError "unconfirmed managed first report")
   let child := proposal key offer

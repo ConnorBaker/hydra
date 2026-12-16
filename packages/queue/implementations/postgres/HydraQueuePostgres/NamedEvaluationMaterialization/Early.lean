@@ -122,10 +122,9 @@ public def confirm (source : Tx) (c : Config) (item : SelectedIntent) : IO Key :
     throw (IO.userError "unexpected child key")
   return key
 
-/-- A managed visit may discover the first answer after the producer
-has completed. Only a whole singleton history can be checked in one
-first-page read. The caller has already classified the exact report. -/
-public def needsAppendFor (destination : ResourceReservedPostgres.Mode) (tx : Tx) (state : Scope) (source : Tx) (c : Config)
+/-- Ordinary delivery requires an existing registration after seal or
+prior progress, even before the replay. -/
+public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : Config)
     (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool := do
   let p ← position tx state g
   let row : Range := ⟨⟨0, none⟩, {page with terminal := none}⟩
@@ -136,18 +135,9 @@ public def needsAppendFor (destination : ResourceReservedPostgres.Mode) (tx : Tx
   if page.terminal.isSome || p.next != 0 then
     let prior ← PostgresRealizationRegistration.byAttemptUsing (PostgresAdmission.Identity.read source c)
       item.origin.attempt
-    let fresh := decide (destination = .managedWarm ∧ p = ⟨0, none⟩ ∧ prior = #[] ∧
-      page.terminal = some ⟨1, .completed⟩ ∧ page.start = 0 ∧
-      page.reports.toList.map (·.ordinal) = [0])
-    unless prior.any (fun pair => decide (pair.1 = item)) || fresh do
+    unless prior.any (fun pair => decide (pair.1 = item)) do
       throw (IO.userError "missing original early registration")
   return p.next == 0
-
-/-- Ordinary delivery requires an existing registration after seal or
-prior progress, even before the replay. -/
-public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : Config)
-    (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool :=
-  needsAppendFor .ordinary tx state source c g item page
 
 /-- Check the checkpoint and child on the ordinary ledger and source. -/
 public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
