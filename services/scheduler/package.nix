@@ -13,9 +13,11 @@ program
       lib,
       writeShellScriptBin,
       sqlite,
+      gzip,
     }:
 
     writeShellScriptBin "hydra-scheduler" ''
+      export PATH="${lib.makeBinPath [ gzip ]}''${PATH:+:$PATH}"
       export HYDRA_SCHEDULER_SQLITE=${sqlite.bin}/bin/sqlite3
       exec ${lib.getExe program} "$@"
     '';
