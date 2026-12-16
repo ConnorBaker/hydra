@@ -7,6 +7,7 @@ import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
 import HydraCompletionPostgres.ResourceReserved
+import HydraCompletionPostgres.ResourceReserved.Decision
 import HydraCompletionPostgres.ResourceReserved.HeldPage.Pagination
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Reserved.Retirement
@@ -267,7 +268,15 @@ The PostgreSQL reader observes one page of physically held grants. The same stat
 
 The reader orders request IDs numerically and breaks ties by generation and operation as decimal text, matching SQLite. The next page starts strictly after the last returned tuple. If both SQL projections give the requested prefixes of the same ordered inventory, concatenating the first two pages gives its combined prefix. Independent statement snapshots can change between pages. SQL projection, protected writer continuity and progress across changing holds remain provider obligations.
 
-`lean-tests/HeldPage.lean` compares both providers across a PostgreSQL restart. It includes maximum unsigned IDs, supersession, settlement at the cursor, crossed history and range, and malformed charges and assignment text. These observations supply no launch permission. PostgreSQL decision reads, named worker activation and queue startup remain separate work.
+`lean-tests/HeldPage.lean` compares both providers across a PostgreSQL restart. It includes maximum unsigned IDs, supersession, settlement at the cursor, crossed history and range, and malformed charges and assignment text. These observations supply no launch permission. Named worker activation and queue startup remain separate work.
+:::
+
+:::theorem "postgres-named-grant-decision" (parent := "sql-backend") (uses := "postgres-held-page, read-only-grant-receipt") (lean := "Hydra.Completion.ResourceReservedPostgres.Decision.Call, Hydra.Completion.ResourceReservedPostgres.Decision.Grant, Hydra.Completion.ResourceReservedPostgres.Decision.View, Hydra.Completion.ResourceReservedPostgres.Decision.consistent, Hydra.Completion.ResourceReservedPostgres.Decision.read, Hydra.Completion.ResourceReservedPostgres.Decision.read_consistent, Hydra.Completion.ResourceReservedPostgres.Decision.granted")
+One PostgreSQL statement reads a generation’s current authority, the winning grant and the receipt for a supplied comparison under the original ledger lineage, pool and limits. A successful read with a granted receipt identifies either the exact winning call with its own hold or a strictly earlier assignment. The earlier grant can remain charged after the winner settles. A rejected comparison, conflicting request, different claimant or unrecorded operation supplies no hold observation for the requested call.
+
+`lean-tests/NamedDecision.lean` compares these answers with the reservation store across restart. It settles the winner between statement return and decoding, then checks the next read. The first response retains the snapshot taken before settlement.
+
+This read conveys no permission to launch, release or publish. SQL projection and the protected writer remain provider obligations. A gateway must separately bind the registration histories to this ledger and check that the caller’s offer came from the original enrollment. Reading several decisions independently supplies no common page snapshot.
 :::
 
 # Evidence-bearing completion

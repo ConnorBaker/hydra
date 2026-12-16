@@ -409,6 +409,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" resource_large
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} seed "$pg_bin/psql" resource_large resource_peer
     "$pg_bin/createdb" held_page
+    "$pg_bin/createdb" named_decision
+    PGDATABASE=named_decision check_lean --run ${./NamedDecision.lean} seed "$pg_bin/psql"
     PGDATABASE=held_page check_lean --run ${./HeldPage.lean} seed "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
     echo "Checking named admission recovery with separate registration histories"
@@ -457,6 +459,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} recover "$pg_bin/psql"
+    PGDATABASE=named_decision check_lean --run ${./NamedDecision.lean} recover "$pg_bin/psql"
     PGDATABASE=held_page check_lean --run ${./HeldPage.lean} recover "$pg_bin/psql" \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/held-page.sqlite"
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"

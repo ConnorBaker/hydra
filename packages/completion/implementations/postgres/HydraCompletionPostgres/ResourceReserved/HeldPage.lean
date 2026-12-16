@@ -107,14 +107,20 @@ private def decodeRow (json : Json) : Except String Row := do
 private def columns (qualifier : String) :=
   s!"{qualifier}.request_id, {qualifier}.generation::text COLLATE \"C\", {qualifier}.operation::text COLLATE \"C\""
 
+-- Successful comparison projection shared by held inventory and point reads.
+-- JSON drops PostgreSQL array bounds, so validate the index origin first.
+private def grantRow (g slot : String) :=
+  s!"json_build_array({g}.request_id::text, {g}.generation::text, {g}.operation::text,
+    {g}.claimant::text, {g}.expected, encode({g}.descriptor, 'hex'), {g}.assignment::text,
+    CASE WHEN cardinality({slot}.charges) = 0 OR
+      (array_ndims({slot}.charges) = 1 AND array_lower({slot}.charges, 1) = 1)
+      THEN {slot}.charges END)"
+
 private def statement (w : Window) (after : Option Position) (limit : Nat) :=
   let lower := after.elim "" fun p =>
     s!"AND ({columns "s"}) > ({p.key.request}, '{p.key.generation}', '{p.operation}')"
   s!"SELECT json_build_array(encode(uuid_send(p.lineage), 'hex'), encode(p.binding, 'hex'),
-      COALESCE((SELECT json_agg(json_build_array(g.request_id::text, g.generation::text,
-          g.operation::text, g.claimant::text, g.expected, encode(g.descriptor, 'hex'),
-          g.assignment::text, CASE WHEN cardinality(g.charges) = 0 OR
-            (array_ndims(g.charges) = 1 AND array_lower(g.charges, 1) = 1) THEN g.charges END) ORDER BY {columns "g"})
+      COALESCE((SELECT json_agg({grantRow "g" "g"} ORDER BY {columns "g"})
         FROM (SELECT r.*, s.charges FROM {table}.slot_grants s
           JOIN {table}.recoverable_grants r USING (request_id, generation, operation)
           WHERE s.held AND s.request_id BETWEEN {w.minimum} AND {w.maximum} {lower}
