@@ -29,7 +29,7 @@ private def json (bytes : ByteArray) : IO Json := do
   IO.ofExcept (Json.parse text)
 
 private def pins (sqlite registrations ledger : System.FilePath) (history scope : String)
-    (limits : Array Limit) : IO LedgerLineage := do
+    (limits : Array Limit) : IO (LedgerLineage × RegistrationSource) := do
   let source ← Sql.readOnlySQLite sqlite registrations DurableQueue.Pins.source
   let pool ← Sql.readOnlySQLite sqlite ledger
     "SELECT lower(hex(name)) FROM hydra_resource_reserved_scope WHERE singleton = 1;"
@@ -41,7 +41,8 @@ private def pins (sqlite registrations ledger : System.FilePath) (history scope 
     | throw (IO.userError "inconsistent queue, limits or registration history")
   unless identity.history == history && identity.scope == scope && source.endsWith (":" ++ scope) do
     throw (IO.userError "expected a registration source pinned to this named queue")
-  return SQLiteHistory.atIdentity identity.domain history sqlite ledger
+  let guardSql := DurableQueue.Pins.sourceGuard (DurableQueue.Pins.sourceMatches source)
+  return (SQLiteHistory.atIdentity identity.domain history sqlite ledger, ⟨registrations, guardSql⟩)
 
 private def evaluator (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
     (limits : Array Limit) (attempt : Journal.Attempt) (binding : ByteArray) :
@@ -109,7 +110,7 @@ Wait for that first answer, without requiring an evaluator seal. -/
 public def read (sqlite registrations ledger : System.FilePath) (history scope : String)
     (limits : Array Limit) (project jobset trigger : String) (invocation : UInt64)
     (job : List String) (output : String) : IO Selection := do
-  let lineage ← pins sqlite registrations ledger history scope limits
+  let (lineage, source) ← pins sqlite registrations ledger history scope limits
   let some run ← SQLiteJobsetRunRegistry.lookupExisting sqlite registrations
       (toJson (project, jobset)).compress.toUTF8 trigger.toUTF8
     | throw (IO.userError "unknown jobset trigger")
@@ -127,7 +128,7 @@ public def read (sqlite registrations ledger : System.FilePath) (history scope :
   unless work.attempt == run.attempt && mode.isNone do
     throw (IO.userError "expected the registered attempt and ordinary evaluator reports")
   let rules := rulesFor (← policy sqlite ledger lineage limits) work
-  checkSelections sqlite registrations grant rules
+  checkSelections sqlite source grant rules
   let value ← positive sqlite ledger lineage grant job intent.ordinal
   let #[(_, path)] := value.outputs.filter (·.1 == output)
     | throw (IO.userError "expected one entry for the selected output")
