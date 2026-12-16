@@ -955,6 +955,18 @@ With both losses allowed, newest-first write lists at the owners and one direct 
 This model serializes whole attempts. Ownership changes, overlapping calls in the routed implementation, deployed storage faults and progress require separate evidence.
 :::
 
+:::theorem "basic-restart-substitution" (parent := "backend-correctness") (uses := "routed-completion-substitution, basic-sql-callbacks, sql-completion-refinement") (lean := "Hydra.BackendSubstitution.CompletionContext.interrupt, Hydra.BackendSubstitution.CompletionContext.retryAfterRestart, Hydra.BackendSubstitution.CompletionContext.Restart, Hydra.BackendSubstitution.CompletionContext.Restart.observed, Hydra.BackendSubstitution.CompletionContext.Restart.paired")
+Start with the same pending generation and proposals on SQLite and PostgreSQL. Each provider independently retains its authoritative history through reopen. Interpret consecutive calls at that generation with no competing effects. The caller sees the same I/O error whether interrupted before sending a proposal or after its first commit.
+
+Read before retrying. A hidden commit gives a terminal read and an agreeing replay. An unsent proposal leaves a pending read and a fresh commit. A different proposal conflicts in both cases and the last read returns the original decision. The four answers agree across providers exactly when both interruptions fall on the same side of commitment.
+:::
+
+:::proof "basic-restart-substitution"
+Reduce each engine’s transaction order to the sequential step. Only the terminal first read requires allowing an unanswered effect in the resolution and read prefix.
+
+The two opens for each provider in `lean-tests/RecoverableResolution.lean` connect the {bpref "basic-sql-callbacks"}[installed queries] to the retry law given faithful transaction answers. The fixture reopens SQLite and restarts the same PostgreSQL writer. A third generation shows why the ordering premise matters. After an unsent proposal a peer commits the identical decision. The cold observations then match the hidden commit even though a different call won.
+:::
+
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
 At one authoritative cut, scope each entry or first-receipt query by generation. Two snapshots have identical finite query languages exactly when their available queries and answers agree. Scoped equality preserves every connected read client’s finite traces. A first receipt fixes exact replay and classification of changed claimants or parameters. An absent record differs from an unavailable query.
 
@@ -995,6 +1007,6 @@ A finite history may interleave grants on those generations with releases of ind
 This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::

@@ -2,6 +2,7 @@ import HydraCompletionPostgres.Store
 import HydraCompletionSQLite.History
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Store
+import HydraExecutionLaws.CompletionContext
 import HydraRegistryLaws.DecisionRecovery.Guarded
 
 open Hydra.Completion
@@ -252,12 +253,111 @@ private def interrupted (store : RecoverableStore) (basic : Store)
     | throw (IO.userError "lost historical grant")
   let some ⟨3, 7, 1, "build"⟩ ← store.dispatch k | throw (IO.userError "replay changed winner")
 
+open Hydra.BackendSubstitution.CompletionContext (interrupt retryAfterRestart Restart)
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+-- The transaction evidence is supplied by the provider. No Store answers
+-- are assumed here. Preserve the initialized file on each SQLite open.
+private def answers (engine : Hydra.Persistence.Sql.Engine) (initial : History)
+    (k : Key) (d other : Outcome) (applied : Bool) (s u v : World)
+    (firstQuery readQuery : IO String) (resolveQuery : Outcome → IO String) : Prop :=
+  let act := Hydra.Persistence.Sql.basic engine
+  let first := act initial (.resolve k d)
+  let retained := if applied then first.2 else initial
+  let again := act retained (.resolve k d)
+  let changed := act again.2 (.resolve k other)
+  (applied = true → ∃ t result, first.1 = .resolved result ∧
+    firstQuery s = .ok (Sql.resolutionToken result) t) ∧
+  ∃ a b c r next,
+    readQuery u = .ok (Sql.observationToken (retained.read k)) a ∧
+    again.1 = .resolved r ∧ resolveQuery d a = .ok (Sql.resolutionToken r) b ∧
+    changed.1 = .resolved next ∧ resolveQuery other b = .ok (Sql.resolutionToken next) c ∧
+    readQuery c = .ok (Sql.observationToken (changed.2.read k)) v
+
+private theorem decodeRestart {engine : Hydra.Persistence.Sql.Engine} {initial : History}
+    {k : Key} {d other : Outcome} {applied : Bool} {s u v : World}
+    {firstQuery readQuery : IO String} {resolveQuery : Outcome → IO String}
+    {original reopened : Store}
+    (first : original.resolve k d = (firstQuery >>= Sql.parseResolveResult))
+    (read : reopened.read k = (readQuery >>= Sql.parseObservation))
+    (resolve : ∀ outcome, reopened.resolve k outcome = (resolveQuery outcome >>= Sql.parseResolveResult))
+    (tokens : answers engine initial k d other applied s u v firstQuery readQuery resolveQuery) :
+    Restart engine original reopened initial k d other applied s u v := by
+  obtain ⟨before, a, b, c, r, next, seen, one, repeated, two, changed, final⟩ := tokens
+  refine ⟨?_, a, b, c, r, next, Sql.read_token read seen, one, Sql.resolve_token (resolve d) repeated,
+    two, Sql.resolve_token (resolve other) changed, Sql.read_token read final⟩
+  intro committed
+  obtain ⟨t, result, eq, transaction⟩ := before committed
+  exact ⟨t, result, eq, Sql.resolve_token first transaction⟩
+
+-- Check the complete path from each pair of real opens to Restart.paired.
+example {exe file : System.FilePath} {a b c e s u v : World} {original reopened : Store}
+    {initial : History} {k : Key} {d other : Outcome} {applied : Bool}
+    (opened : SQLite.openStore exe file a = .ok original b)
+    (again : SQLite.openStore exe file c = .ok reopened e)
+    (tokens : ∀ old path,
+      Hydra.Sql.SQLite.initializeStoreLines exe file SQLite.basicSchema a = .ok old b →
+      Hydra.Sql.SQLite.initializeStoreLines exe file SQLite.basicSchema c = .ok path e →
+      answers .sqlite initial k d other applied s u v
+        (Hydra.Sql.SQLite.queryLines exe old (SQLite.basicResolution k d))
+        (Hydra.Sql.SQLite.query exe path (SQLite.readStatement k))
+        (fun o => Hydra.Sql.SQLite.queryLines exe path (SQLite.basicResolution k o))) :
+    Restart .sqlite original reopened initial k d other applied s u v := by
+  obtain ⟨old, init, _, first⟩ := SQLite.basic_queries opened
+  obtain ⟨path, restored, read, resolve⟩ := SQLite.basic_queries again
+  exact decodeRestart (first k d) (read k) (resolve k) (tokens old path init restored)
+
+example {exe : System.FilePath} {a b c e s u v : World} {original reopened : Store}
+    {initial : History} {k : Key} {d other : Outcome} {applied : Bool}
+    (opened : Postgres.openStore exe a = .ok original b)
+    (again : Postgres.openStore exe c = .ok reopened e)
+    (tokens :
+      let query := fun sql => Hydra.Sql.Postgres.commandTransaction { cmd := exe.toString } sql false
+      answers .postgres initial k d other applied s u v
+        (query (Postgres.basicResolution k d)) (query (Postgres.readStatement k))
+        (fun o => query (Postgres.basicResolution k o))) :
+    Restart .postgres original reopened initial k d other applied s u v := by
+  obtain ⟨read, resolve⟩ := Postgres.basic_queries again
+  exact decodeRestart ((Postgres.basic_queries opened).2 k d) (read k) (resolve k) tokens
+
+private def generation (n : UInt64) : Key := ⟨8124, n⟩
+
+private def seedBasic (store peer : Store) : IO Unit := do
+  for n in [1, 2, 3] do
+    let k := generation n
+    let .unknown ← store.read k | throw (IO.userError "basic generation already in use")
+    store.reserve k
+    let .pending ← peer.read k | throw (IO.userError "reservation not visible")
+    let .error (.userError "unavailable resolution") ←
+        (interrupt store k .succeeded (n == 1) (IO.userError "unavailable resolution")).toBaseIO
+      | throw (IO.userError "did not lose the resolution reply")
+  -- An identical decision from a peer can conceal the absence of a first
+  -- effect. The cold answer alone cannot identify the committing call.
+  let .committed ← peer.resolve (generation 3) .succeeded
+    | throw (IO.userError "peer did not commit on the untouched generation")
+
+private def compareBasic (sqlite postgres : Store) : IO Unit := do
+  for n in [1, 2, 3] do
+    let k := generation n
+    let first ← retryAfterRestart sqlite k .succeeded .failed
+    let second ← retryAfterRestart postgres k .succeeded .failed
+    unless first == second do throw (IO.userError "backend changed the restart observations")
+    let before := if n == 2 then Observation.pending else .terminal .succeeded
+    let receipt := if n == 2 then ResolveResult.committed else .alreadyCommitted
+    unless first == (before, receipt, .conflict, .terminal .succeeded) do
+      throw (IO.userError s!"unexpected completion history for generation {n}")
+  for store in [sqlite, postgres] do
+    let .unknown ← store.read (generation 4) | throw (IO.userError "unexpected collateral write")
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, exe, db] := args | throw (IO.userError "expected phase psql sqlite file")
   let sqlite := SQLite.openRecoverableStore exe db
   let postgres := Postgres.openRecoverableStore psql
   match phase with
   | "seed" =>
+    seedBasic (← SQLite.openStore exe db) (← SQLite.openStore exe db)
+    seedBasic (← Postgres.openStore psql) (← Postgres.openStore psql)
     let localStore ← sqlite
     earlyFork exe db
     interrupted localStore (← SQLite.openStore exe db)
@@ -275,6 +375,7 @@ def main (args : List String) : IO Unit := do
     runReplacement remote (← postgres)
     race remote (← postgres)
   | "recover" =>
+    compareBasic (← SQLite.openStore exe db) (← Postgres.openStore psql)
     recover (← sqlite) (db ++ ".sqlite-winner")
     recover (← postgres) (db ++ ".postgres-winner")
   | _ => throw (IO.userError "expected seed or recover")

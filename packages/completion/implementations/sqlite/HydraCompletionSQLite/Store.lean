@@ -17,18 +17,45 @@ namespace Hydra.Completion.SQLite
 open SQLiteHistory
 open Hydra.Sql.SQLite (queryLines initializeStoreLines)
 
-/-- Open the completion table in a local SQLite file, creating it if needed.
-The adapter uses the DELETE rollback journal and EXTRA synchronization for
-commits on storage that honors SQLite's filesystem durability assumptions.
-It stores key components as decimal text to cover the full unsigned range. -/
-public def openStore (executable database : System.FilePath) : IO Store := do
-  let database ← initializeStoreLines executable database "
+/-- Bootstrap statement for the basic table. -/
+public def basicSchema : String := "
     CREATE TABLE IF NOT EXISTS hydra_completion (
       request_id TEXT NOT NULL,
       generation TEXT NOT NULL,
       state TEXT NOT NULL CHECK (state IN ('pending', 'succeeded', 'failed', 'cancelled')),
       PRIMARY KEY (request_id, generation)
     );"
+
+/-- Exact scalar read issued against the basic table. -/
+public def readStatement (key : Key) : String := s!"
+    SELECT COALESCE((SELECT state FROM hydra_completion WHERE {keyCondition key}), 'unknown');"
+
+/-- Serialized update and classification. The line-oriented client
+checks its completion marker after the batch commits. -/
+public def basicResolution (key : Key) (outcome : Outcome) : String :=
+  let condition := keyCondition key
+  let outcome := Sql.outcomeName outcome
+  s!"
+        BEGIN IMMEDIATE;
+        CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
+        INSERT INTO resolving SELECT 1 FROM hydra_completion
+          WHERE {condition} AND state = 'pending';
+        UPDATE hydra_completion SET state = '{outcome}'
+          WHERE {condition} AND state = 'pending';
+        UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
+          SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
+        SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
+          SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
+            FROM hydra_completion WHERE {condition}
+        ), 'unknown') END;
+        COMMIT;"
+
+/-- Open the completion table in a local SQLite file, creating it if needed.
+The adapter uses the DELETE rollback journal and EXTRA synchronization for
+commits on storage that honors SQLite's filesystem durability assumptions.
+It stores key components as decimal text to cover the full unsigned range. -/
+public def openStore (executable database : System.FilePath) : IO Store := do
+  let database ← initializeStoreLines executable database basicSchema
   return {
     reserve := fun key => do
       discard <| queryLines executable database s!"
@@ -43,25 +70,27 @@ public def openStore (executable database : System.FilePath) : IO Store := do
           SELECT 1 FROM hydra_completion WHERE {keyCondition key} AND state = 'pending');
         COMMIT;"
     resolve := fun key outcome => do
-      let condition := keyCondition key
-      let outcome := Sql.outcomeName outcome
-      let line ← queryLines executable database s!"
-        BEGIN IMMEDIATE;
-        CREATE TEMP TABLE resolving (ok INTEGER NOT NULL CHECK (ok = 1));
-        INSERT INTO resolving SELECT 1 FROM hydra_completion
-          WHERE {condition} AND state = 'pending';
-        UPDATE hydra_completion SET state = '{outcome}'
-          WHERE {condition} AND state = 'pending';
-        UPDATE OR ROLLBACK resolving SET ok = changes() = 1 AND EXISTS (
-          SELECT 1 FROM hydra_completion WHERE {condition} AND state = '{outcome}');
-        SELECT CASE WHEN EXISTS (SELECT 1 FROM resolving) THEN 'committed' ELSE COALESCE((
-          SELECT CASE state WHEN '{outcome}' THEN 'already-committed' ELSE 'conflict' END
-            FROM hydra_completion WHERE {condition}
-        ), 'unknown') END;
-        COMMIT;"
+      let line ← queryLines executable database (basicResolution key outcome)
       Sql.parseResolveResult line
     read := readFrom executable database "hydra_completion"
   }
+
+/-- The installed callbacks share the path returned by initialization.
+Each decodes only a successful client answer. -/
+public theorem basic_queries {exe db : System.FilePath} {store : Store}
+    {s t : ST.Internal.Void IO.RealWorld} (opened : openStore exe db s = .ok store t) :
+    ∃ path, initializeStoreLines exe db basicSchema s = .ok path t ∧
+      (∀ k, store.read k = (query exe path (readStatement k) >>= Sql.parseObservation)) ∧
+      ∀ k d, store.resolve k d =
+        (queryLines exe path (basicResolution k d) >>= Sql.parseResolveResult) := by
+  unfold openStore at opened
+  change EST.bind _ _ s = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · rename_i path _ init
+    cases opened
+    exact ⟨path, init, fun _ => rfl, fun _ _ => rfl⟩
+  · contradiction
 
 private def guardedTable := "hydra_authorized_requests"
 
