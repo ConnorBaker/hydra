@@ -276,18 +276,19 @@ in
         assert query(database, "SELECT count(*) FROM hydra_worker_executions") == "1"
         stop_bundle()
 
-    def configure_ordinary(source, prefix):
-        ordinary = cold_profile(source)
+    def configure_services(source, prefix, **worker_options):
+        artifact = cold_profile(source)
         database = f"{state}/{prefix}-control.sqlite"
         journal = f"{state}/{prefix}-evaluator.sqlite"
         write_config("worker", {
-            "ledger": quota | {"database": database, "durableLaunches": True}, "profiles": [ordinary],
+            **worker_options,
+            "ledger": quota | {"database": database, "durableLaunches": True}, "profiles": [artifact],
         })
         write_config("evaluator", {
             "journal": journal, "profiles": [evaluation | {"source": source}],
         })
-        write_config("gateway", gateway_config(source, database, ordinary))
-        return ordinary, database, journal
+        write_config("gateway", gateway_config(source, database, artifact))
+        return artifact, database, journal
 
     with subtest("the web-only launcher uses independently supervised services"):
         for role in ("evaluator", "worker", "scheduler"):
@@ -298,7 +299,11 @@ in
         message = machine.fail(f"${webBin} {state}/unsupported.json 2>&1")
         assert "To use highs planner, set highsPlanner = true in lib.mkLocalHydra" in message, message
 
-        web_profile, web_database, web_journal = configure_ordinary("${webJobs}", "web")
+        web_boundary = f"{state}/web-execution"
+        machine.succeed(f"${workerBin} --init-managed-nix {web_boundary}")
+        web_profile, web_database, web_journal = configure_services(
+            "${webJobs}", "web", managedNix={"directory": web_boundary},
+        )
         write_config("web", {"stateDirectory": "web", "gateway": "gateway.json"})
         for role, binary, number in [
             ("evaluator", "${evaluatorBin}", 50060), ("worker", "${workerBin}", 50070),
@@ -333,7 +338,7 @@ in
         check_stopped("web-evaluator", ports=())
 
     with subtest("the ordinary worker reports a result and retains its hold"):
-        ordinary, database, journal = configure_ordinary("${ordinaryJobs}", "ordinary")
+        ordinary, database, journal = configure_services("${ordinaryJobs}", "ordinary")
         refused = machine.fail(f"${hydra} {state}/deployment.json 2>&1")
         assert "requires allowUnsettledWorker=true" in refused, refused
         write_config("deployment", deployment | {"allowUnsettledWorker": True})
