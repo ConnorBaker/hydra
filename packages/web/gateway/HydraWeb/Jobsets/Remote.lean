@@ -1418,7 +1418,7 @@ observations. No direct completion store, evaluator Start or reconciliation
 driver is opened. Supply one evaluator and its complete profile roster. -/
 def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
     (registry : JobsetRunRegistry.Registry ByteArray ByteArray ByteArray ByteArray)
-    (scheduled : NamedQueue.Gateway) : IO Hydra.Jobset.Service := do
+    (scheduled : NamedQueue.Gateway) (publication : Option NamedPublication.Observer := none) : IO Hydra.Jobset.Service := do
   validateJobsets jobsets
   let some route := remote.evaluator | throw (IO.userError "missing scheduled evaluator")
   unless !route.authority.trimAscii.isEmpty && (Std.Net.IPv4Addr.ofString route.host).isSome &&
@@ -1441,24 +1441,28 @@ def openScheduledGateway (jobsets : Array Jobset) (remote : RemoteConfig)
   let list := listRegistrations durable jobsets
   let recovery ← Recovery.create
   let accounts ← Std.Mutex.new ({} : Std.HashMap Scope AccountingCache)
-  let readRun : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
+  let readRun (observer : Option NamedPublication.Observer) : (r : DurableReceipt) → IO (DurableService.Displayed r) := fun r => do
     let some (grant, rows, result) ← RemoteEvaluator.inspect #[route] scheduled.evaluation r remote.reconstructionBytes
       | return displayRun r ⟨.pending, some "Awaiting an evaluator grant"⟩ #[] (.pending none) none
     let (evaluation, marker) := classifyEvaluation result
     let started ← IO.monoMsNow
-    let pending ← rows.mapM fun (intent, key) => scheduledBuild scheduled none started intent key (some (r, grant))
+    let pending ← rows.mapM fun (intent, key) => scheduledBuild scheduled observer started intent key (some (r, grant))
     let accounting ← match marker with
       | some (terminal, session) => readAccounting accounts recovery r (some grant) session terminal rows
       | none => pure (.pending none)
     let deadline := (← IO.monoMsNow) + 1000
-    return displayRun r evaluation (← pending.mapM (·.finish deadline)) accounting none
-  let gateway := durable.gateway list (durable.readDetail jobsets readRun) (fun _ => pure false)
+    let builds ← pending.mapM (·.finish deadline)
+    let shown ← match observer with
+      | none => pure builds
+      | some o => NamedPublication.enrich o.deadlineMs pending builds
+    return displayRun r evaluation shown accounting none
+  let gateway := durable.gateway list (durable.readDetail jobsets (readRun none)) (fun _ => pure false)
   return { gateway with
     steps := do return (← list).map Summary.registrationSteps
     history := durable.history jobsets
     historyPage := durable.historyPage jobsets
     jobPage := durable.jobPage jobsets
-    run := durable.readHistory jobsets readRun
+    run := durable.readHistory jobsets (readRun publication)
     operations := do return {
       mode := .scheduled, topology := some ⟨.scheduled, .scheduled, .scheduled⟩
       machines := remote.evaluationMachines jobsets, jobsets := ← list, resources := ← scheduled.resources } }

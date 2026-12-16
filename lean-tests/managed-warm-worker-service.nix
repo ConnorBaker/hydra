@@ -43,11 +43,13 @@ let
   nix = pkgs.writeShellScript "managed-warm-fixture-nix" ''
     set -eu
     fixture="$HYDRA_WARM_WORKER_FIXTURE"
+    output=/nix/store/00000000000000000000000000000000-expected
+    if test -f "$fixture/selected"; then IFS= read -r output < "$fixture/selected"; fi
     printf '%s\n' "$*" >> "$fixture/commands"
     for argument in "$@"; do
       case "$argument" in
         derivation)
-          printf '%s\n' '{"version":4,"derivations":{"11111111111111111111111111111111-selected.drv":{"version":4,"system":"fixture-system","outputs":{"out":{"path":"00000000000000000000000000000000-expected"}},"inputs":{"drvs":{},"srcs":[]}}}}'
+          printf '{"version":4,"derivations":{"11111111111111111111111111111111-selected.drv":{"version":4,"system":"fixture-system","outputs":{"out":{"path":"%s"}},"inputs":{"drvs":{},"srcs":[]}}}}\n' "''${output##*/}"
           exit ;;
         build)
           while [ "$#" -gt 1 ] && [ "$1" != --out-link ]; do shift; done
@@ -55,9 +57,9 @@ let
           printf '%s\n' "$*" >> "$fixture/entered"
           for ((attempt = 0; attempt < 500; ++attempt)); do
             if [ -e "$fixture/finish-build" ]; then
-              ${pkgs.coreutils}/bin/ln -s /nix/store/00000000000000000000000000000000-expected "$2"
+              ${pkgs.coreutils}/bin/ln -s "$output" "$2"
               printf '%s\n' "$2" > "$fixture/output-link"
-              printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]'
+              printf '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"%s"}}]\n' "$output"
               exit
             fi
             ${pkgs.coreutils}/bin/sleep 0.02
@@ -65,6 +67,7 @@ let
           exit 32 ;;
         path-info)
           test -f "$fixture/output-link" || exit 33
+          if test -f "$fixture/selected"; then exec ${pkgs.coreutils}/bin/cat "$fixture/info"; fi
           printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-warm-fixture","narSize":54,"references":[]}}}'
           exit ;;
         store)
@@ -77,10 +80,14 @@ let
   '';
   nixStore = pkgs.writeShellScript "managed-warm-fixture-nix-store" ''
     set -eu
-    test "$*" = '--store local --query --roots -- /nix/store/00000000000000000000000000000000-expected' || exit 36
+    output=/nix/store/00000000000000000000000000000000-expected
+    if test -f "$HYDRA_WARM_WORKER_FIXTURE/selected"; then
+      IFS= read -r output < "$HYDRA_WARM_WORKER_FIXTURE/selected"
+    fi
+    test "$*" = "--store local --query --roots -- $output" || exit 36
     IFS= read -r output_link < "$HYDRA_WARM_WORKER_FIXTURE/output-link"
-    test "$(${pkgs.coreutils}/bin/readlink "$output_link")" = /nix/store/00000000000000000000000000000000-expected || exit 37
-    printf '%s -> /nix/store/00000000000000000000000000000000-expected\n' "$output_link"
+    test "$(${pkgs.coreutils}/bin/readlink "$output_link")" = "$output" || exit 37
+    printf '%s -> %s\n' "$output_link" "$output"
   '';
   fixtureNix = pkgs.runCommand "hydra-warm-fixture-nix-tools" { } ''
     mkdir -p "$out/bin"
@@ -156,11 +163,26 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     printf '[%s_ro]\nhost=%s\nport=%s\nuser=web_reader\ndbname=%s\n' \
       "$name" "$PGHOST" "$PGPORT" "$name" >> "$TMPDIR/web.conf"
   done
+  # Use an isolated, stock two-path closure for the managed HTTP receipt.
+  export NIX_CONF_DIR="$TMPDIR/conf" NIX_USER_CONF_FILES= XDG_CACHE_HOME="$TMPDIR/cache"
+  export NIX_REMOTE="local?root=$TMPDIR/default"
+  export NIX_CONFIG='experimental-features = nix-command
+  plugin-files =
+  build-users-group =
+  substituters ='
+  mkdir -p "$NIX_CONF_DIR" "$TMPDIR/http"
+  sourceStore="local?root=$TMPDIR/http/source-store"
+  nix=${pkgs.nix}/bin/nix
+  selected=$("$nix" --store "$sourceStore" eval --eval-store "$sourceStore" --raw \
+    --expr 'let dep = builtins.toFile "managed-input" "shared"; in builtins.toFile "managed-output" ("input " + dep)')
+  printf '%s\n' "$selected" > "$TMPDIR/http/selected"
+  "$nix" --store "$sourceStore" path-info --recursive --json --json-format 2 "$selected" > "$TMPDIR/http/info"
   PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 150s \
     ${lean} -DwarningAsError=true --run ${./NamedAdmission.lean} managed-http \
       "$pg/psql" "$TMPDIR/web.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/http" \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
       ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
-      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker} ${pkgs.lib.getExe reconciler}
+      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker} ${pkgs.lib.getExe reconciler} \
+      "$nix" ${pkgs.nix}/bin/nix-store ${lean} ${./NamedAdmission.lean}
   touch "$out"
 ''

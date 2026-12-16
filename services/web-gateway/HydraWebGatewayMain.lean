@@ -15,6 +15,7 @@ import HydraPlacementRpc.Grpc
 import HydraNotificationsSQLite.SQLite
 import HydraNotificationsPostgres.Postgres
 import HydraDelivery.NamedDelivery.Acknowledgement
+import HydraDelivery.NamedDelivery.Publication.Managed
 import HydraDeliveryRpc.NamedDelivery.Grpc
 
 open Lean Hydra.Web Std.Async
@@ -49,7 +50,7 @@ private structure Config where
 structure Receiver where
   name : String
   deadlineMs : Nat
-  reader : Nat → Publication.Reader
+  reader : (Order → Bool) → Nat → Publication.Reader
 
 /-- Bind the gateway to one provisioned receiver and a fixed map of
 protected acknowledgement paths. The reader independently validates the
@@ -69,8 +70,10 @@ def openConfig (json : Json) : IO Receiver := do
     if paths.contains ack.key then
       throw (IO.userError "duplicate named publication selection")
     paths := paths.insert ack.key (System.FilePath.mk ack.path)
-  let reader := indexedReader paths config.deadlineMs fun remaining =>
-    Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes
+  let reader := fun (permits : Order → Bool) =>
+    indexedReader paths config.deadlineMs fun remaining request => do
+      unless permits request.order do throw (IO.userError "wrong named publication artifact")
+      Grpc.client ⟨config.host, config.port.toUInt16, remaining⟩ config.maxBytes request
   return ⟨config.receiver, config.deadlineMs, reader⟩
 
 end HydraWebGateway.NamedPublication
@@ -87,18 +90,23 @@ abbrev Config := ScheduledConfig.Config
 
 private abbrev Lookup := ByteArray → ByteArray → IO (Option (JobsetRunRegistry.Run ByteArray ByteArray))
 
-private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
-    (receipt : DurableReceipt) :
-    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
+private def registration (lookup : Lookup) (receipt : DurableReceipt) : IO (Scheduled.Trigger × Json) := do
   let scope := (toJson receipt.scope).compress
   let token := receipt.triggerId.toUTF8
   let some run ← lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
   let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
-  let binding : LaunchBinding ← IO.ofExcept (Json.parse text >>= fromJson?)
+  let raw ← IO.ofExcept (Json.parse text)
+  let binding : LaunchBinding ← IO.ofExcept (fromJson? raw)
   unless run.attempt == receipt.attempt && run.request == receipt.request &&
       binding == receipt.binding && binding.producer.historyEpoch.isSome do
     throw (IO.userError "changed scheduled registration")
-  let some (g, child) ← ScheduledObservation.inspect reader ⟨scope, token, run⟩ | return none
+  return (⟨scope, token, run⟩, raw)
+
+private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
+    (receipt : DurableReceipt) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
+  let (trigger, _) ← registration lookup receipt
+  let some (g, child) ← ScheduledObservation.inspect reader trigger | return none
   let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
   let some (intent, call) := child | return some (grant, #[])
   let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority
@@ -134,7 +142,42 @@ private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
         reader.results item call q.assignment | return none
     return NamedResult.recorded q (ManagedObservation.dispatch call q.assignment) receipt.result.evidence none
 
-def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) : IO Hydra.Jobset.Service := do
+private def observe (reader : ScheduledObservation.Reader) (lookup : Lookup)
+    (receiver : HydraWebGateway.NamedPublication.Receiver) (run : DurableReceipt)
+    (grant : NamedQueue.EvaluationGrant) (intent : RealizationHandoff.SelectedIntent)
+    (q : NamedResult.Query) (result : NamedResult.Result q) (deadline : Nat) :
+    IO (Option Hydra.Jobset.Publication) := do
+  let (trigger, raw) ← registration lookup run
+  let some (g, some (item, call)) ← ScheduledObservation.inspect reader trigger | return none
+  let expected : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  unless grant == expected && result.recorded && call.key == q.key &&
+      result.handle == ManagedObservation.dispatch call q.assignment do return none
+  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport run grant.authority
+    grant.operation grant.assignment item)
+  unless drv == q.derivationPath && outputs == q.outputs &&
+      intent = {item with evidence := WorkEvidence.encode drv outputs} do return none
+  let some original ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+      reader.results item call q.assignment | return none
+  unless original.result.evidence == result.evidence do return none
+  let query ← IO.ofExcept (NamedDelivery.Publication.Managed.query reader.evaluator.config.origin.evaluation
+    run.scope.1 run.scope.2 run.triggerId receiver.name reader.route raw item original)
+  let remaining := deadline - (← IO.monoMsNow)
+  if remaining == 0 then return none
+  let artifact := original.result.artifact
+  let .observed root ← receiver.reader (NamedDelivery.Publication.Managed.permits artifact) remaining query
+    | return none
+  unless root == artifact do return none
+  return some ⟨receiver.name, true, none⟩
+
+private def observer (reader : ScheduledObservation.Reader) (lookup : Lookup)
+    (receiver : HydraWebGateway.NamedPublication.Receiver) : Hydra.Web.Jobsets.NamedPublication.Observer where
+  deadlineMs := receiver.deadlineMs
+  read run grant intent q result deadline := do
+    let action := observe reader lookup receiver run grant intent q result deadline
+    return (← action.toBaseIO).toOption.join
+
+def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config)
+    (publication : Option HydraWebGateway.NamedPublication.Receiver) : IO Hydra.Jobset.Service := do
   let .postgres (some psql) (some writable) none := remote.registry
     | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
   let #[job] := jobs | throw (IO.userError "expected one managed jobset")
@@ -158,6 +201,7 @@ def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) : IO 
   let source : Transaction := fun sql ro => if ro then e.source sql else writer.transaction sql false
   let registry ← Scheduled.registry ⟨source, fun sql _ => e.ledger sql, e.config⟩
   openScheduledGateway jobs remote registry (queue reader registry.lookup c.evaluationPlacement)
+    (publication.map (observer reader registry.lookup))
 
 end HydraWebGateway.ManagedWarm
 
@@ -170,13 +214,13 @@ private def usage := String.intercalate "\n" [
   "Provision the ordinary fixed PostgreSQL source without sourceIdentity, then set it to the printed value.",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
   "For an installed PostgreSQL transfer, configure remote.managedWarmQueue with explicit read services.",
-  "For scheduled receiving observations, configure remote.namedPublication with remote.namedQueue.",
+  "For scheduled receiving observations, configure remote.namedPublication with remote.namedQueue or remote.managedWarmQueue.",
   "Reconciliation requires SQLite, fixed PostgreSQL or externally routed PostgreSQL, evaluator admission and a fixed reserved worker endpoint.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
 
 private inductive Gateway where
   | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
-      (config : HydraWebGateway.ManagedWarm.Config)
+      (config : HydraWebGateway.ManagedWarm.Config) (publication : Option HydraWebGateway.NamedPublication.Receiver)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
@@ -199,8 +243,8 @@ private def readConfig (config : Json) : IO Gateway := do
       match options.get? "namedPublication" with
       | none | some .null => pure none
       | some receiver => do
-        unless remote.any (fun route => route.namedQueue.isSome) do
-          throw (IO.userError "remote.namedPublication requires remote.namedQueue")
+        unless options.contains "managedWarmQueue" || remote.any (fun route => route.namedQueue.isSome) do
+          throw (IO.userError "remote.namedPublication requires remote.namedQueue or remote.managedWarmQueue")
         some <$> HydraWebGateway.NamedPublication.openConfig receiver
   let tools ← Command.readTools config
   if let some route := remote then
@@ -208,9 +252,9 @@ private def readConfig (config : Json) : IO Gateway := do
       throw (IO.userError "localBuildLogs requires a local gateway without remote")
     if let .ok value := (config.getObjVal? "remote" >>= (·.getObjVal? "managedWarmQueue")) then
       unless !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
-          route.namedQueue.isNone && publication.isNone do
+          route.namedQueue.isNone do
         throw (IO.userError "managedWarmQueue requires exclusive scheduler control")
-      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route (← IO.ofExcept (fromJson? value))
+      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route (← IO.ofExcept (fromJson? value)) publication
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")
@@ -232,15 +276,15 @@ private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) 
 
 private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool) : IO Bool := do
   match gateway with
-  | .managed jobs remote config =>
-    serve (← HydraWebGateway.ManagedWarm.openService jobs remote config)
+  | .managed jobs remote config publication =>
+    serve (← HydraWebGateway.ManagedWarm.openService jobs remote config publication)
   | .scheduled jobsets remote fallback none =>
     serve (← Jobsets.openScheduledService jobsets remote fallback)
   | .scheduled jobsets remote fallback (some publication) =>
     serve (← Jobsets.openScheduledServiceWithPublication jobsets remote fallback {
       receiver := publication.name
       deadlineMs := publication.deadlineMs
-      reader := publication.reader })
+      reader := publication.reader (fun _ => true) })
   | .direct config none =>
     let planner ← config.realizationPlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
     Jobsets.withLocalService config serve planner

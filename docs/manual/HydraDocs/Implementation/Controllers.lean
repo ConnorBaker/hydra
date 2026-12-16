@@ -32,6 +32,7 @@ import HydraRegistryRpcLaws.JobsetRunRegistry.Latest
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryRpcLaws.JobsetRunRegistry.Lookup
 import HydraRegistryRpcLaws.JobsetRunRegistry.Page
+import HydraDeliveryLaws.NamedDelivery.Publication.Managed
 import HydraDelivery.NativePublication
 import HydraDeliveryPostgres.NativePublication
 import HydraDeliverySQLite.NativePublication
@@ -429,6 +430,16 @@ Before enrollment the command checks the installed transfer policy and compares 
 Repeat the command under external supervision while the evaluator runs. A successful visit prints `pending` while awaiting a grant or first report and `transferred` when the destination confirms the proposal. Either answer leaves physical release to the held-grant visit. Arrange an observation while the first report is open. A first observation after seal requires an existing matching registration. Retry an uncertain response with the same token and histories. Trigger discovery and fair visits remain the supervisor’s responsibility.
 
 Managed command success and failure require a join before release. By default a successful direct command remains charged. Set `trustDirectSuccess` to true only when success establishes quiescence for every direct producer on the dedicated roster, including other triggers visited in the same round. The `managed-http` fixture holds back the first report, checks the charge, then lets a fresh controller transfer it before seal. After seal it checks both direct policies and recovers the identical child proposal.
+:::
+
+:::theorem "managed-warm-scheduled-publication" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-gateway, named-publication-read") (lean := "Hydra.Controller.NamedDelivery.Publication.Managed.query, Hydra.Controller.NamedDelivery.Publication.Managed.permits, Hydra.Controller.NamedDelivery.Publication.Managed.permits_iff, Hydra.Controller.NamedDelivery.Publication.Managed.received")
+Supply the authenticated trigger, enrolled selection and successful receipt for one managed output. Assume the reader finds the protected issuance, binds it to the order and uses the receiver opened for that order. If its observation returns the terminal artifact, the issuance preserves this invocation, selected output, full dispatch including assignment, launch JSON, ordinal and citation bytes. The receiving registry verifies the first confirmed reference and the whole table recorded by the worker. This covers one output at that observation.
+
+For optional receiving observations, add `remote.namedPublication` beside `remote.managedWarmQueue`. Configure the authorized `receiver`, `host`, `port`, `deadlineMs`, `maxBytes` and an `acknowledgements` array. Each entry selects an absolute protected sender file in `path` by `project`, `jobset`, decimal string `invocation`, segmented `job` and `output`. The issuer and gateway use the same opaque registration identifier `/managed/<evaluation origin>` from the pinned evaluator authority. It supplies no filesystem location. The order uses the worker wire history and scope. Preserve the first issuance and confirmation under the sender lock and authenticate the peer independently.
+
+Only a historical run GET requests this observation. After collecting the worker result, the gateway rechecks attribution. It requires the worker receipt’s path, NAR hash and size on the bound order before contacting the receiver and checks the returned artifact again. A late reply, unavailable receiver, failed optional lookup or mismatched acknowledgement leaves the worker row unchanged. The deadline governs acceptance and the receiving call. Synchronous registration and file reads can still delay the response.
+
+The `managed-http` fixture uses simulated derivation and supervisor commands with a real two-path Nix closure. After gateway replacement, the fixture issues from the recovered grant, copies the closure between isolated stores and checks it after receiving garbage collection. A fresh gRPC observation confirms retention. Substituting another invocation with the same order or removing its acknowledgement prevents a call. Stopping the receiver removes publication while preserving the historical output. The fixture supplies the issuer and copy step separately from HTTP. Deployment must still bind the actual worker store and retained source to the original execution and establish that the transport reaches the protected receiver.
 :::
 
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")
