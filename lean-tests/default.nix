@@ -449,7 +449,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" named_admission
     "$pg_bin/createdb" named_source
     "$pg_bin/createdb" named_other
-    PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other
+    PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.coreutils}/bin/true
     "$pg_bin/createdb" named_checkpoint
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} seed "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
@@ -491,7 +492,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
-    PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other
+    PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.coreutils}/bin/true
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
     PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \
