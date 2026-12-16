@@ -4,6 +4,7 @@ public import HydraAdmission.LiveAdmission
 public import HydraQueueSQLite.DurableQueue.Config
 public import HydraQueue.DurableQueue.PinnedRoutes
 public import HydraQueue.DurableQueue.RequestRange
+public import HydraQueue.DurableQueue.RegistrationPage
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueueSQLite.DurableQueue.Capacity
@@ -41,7 +42,7 @@ namespace Hydra.Controller.DurableQueue
 
 open Hydra.Scheduler (ForecastGuard Snapshot)
 open Hydra.GrantProposal (Call)
-open Lean (FromJson Json ToJson fromJson? toJson)
+open Lean (FromJson Json fromJson? toJson)
 
 private abbrev Placement := LiveAdmission.Placement UInt64 UInt64 String
 private abbrev Inventory := LiveAdmission.Inventory UInt64 UInt64 String
@@ -189,72 +190,6 @@ private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHa
 
 private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
   inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
-
-private abbrev Work := LiveAdmission.Work UInt64 UInt64 String
-
-/-- Persisted registration scan over sorted scopes and one realization source. -/
-public structure PagePosition where
-  /-- Index of the next source, including sources with no rows. -/
-  nextSource : Nat
-  /-- Last considered request per source. Zero begins a scan. -/
-  after : Array UInt64
-  /-- Legacy cursors retain every anchor but have no cuts yet. Zero means
-  that a source has not started a round or had no rows at its last turn. -/
-  through : Option (Array UInt64)
-  deriving FromJson, ToJson
-
-/-- Read a new upper key only for an uninitialized or completed round. -/
-public def freshCut (previous retained : UInt64) : Bool :=
-  retained == 0 || previous == retained
-
-/-- Exclusive lower key and inclusive upper key. A legacy anchor
-finishes any remaining suffix before wrapping. -/
-public def registrationBounds (previous retained latest : UInt64) : UInt64 × UInt64 :=
-  let cut := if freshCut previous retained then latest else retained
-  (if previous == retained || previous == cut then 0 else previous, cut)
-
-/-- Keep other sources' cuts when opening a page at the selected source. -/
-public def PagePosition.openAt (p : PagePosition) (cuts : Array UInt64) (cut : UInt64) :
-    PagePosition :=
-  { p with through := some (cuts.set! p.nextSource cut) }
-
-/-- Marker submitted for comparison after considering a page. -/
-public def PagePosition.advance (p : PagePosition) (last : UInt64) : PagePosition :=
-  { p with nextSource := (p.nextSource + 1) % p.after.size
-           after := p.after.set! p.nextSource last }
-
-private structure RegistrationSource where
-  latest : IO (Option UInt64)
-  readPage : (after through : UInt64) → IO (Array Work)
-
-private structure RegistrationPage where
-  cursor : WindowCursor
-  position : PagePosition
-  work : Array Work
-
-private def registrationPage (observe : IO WindowCursor)
-    (sources : Array RegistrationSource) : IO RegistrationPage := do
-  let cursor ← observe
-  let position ← match cursor.after with
-    | none => pure (⟨0, Array.replicate sources.size 0, none⟩ : PagePosition)
-    | some encoded => IO.ofExcept (Json.parse encoded >>= fromJson?)
-  let cuts := position.through.getD (Array.replicate sources.size 0)
-  let i := position.nextSource
-  unless position.after.size == sources.size && cuts.size == sources.size && i < sources.size do
-    throw (IO.userError "invalid retained registration scan position")
-  let some source := sources[i]? | throw (IO.userError "missing registration source")
-  let previous := position.after[i]!
-  -- Anchor the round once, then let only consideration advance the cursor.
-  -- On upgrade, finish any suffix above the old anchor before wrapping.
-  let retained := cuts[i]!
-  let latest ← if freshCut previous retained then
-      pure ((← source.latest).getD 0)
-    else pure 0
-  let (after, cut) := registrationBounds previous retained latest
-  if previous > cut then throw (IO.userError "registration history behind retained cursor")
-  let work ← if cut == 0 then pure #[] else source.readPage after cut
-  if work.isEmpty && after < cut then throw (IO.userError "missing retained registration suffix")
-  return ⟨cursor, position.openAt cuts cut, work⟩
 
 private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote : Bool)
     (reportedEnd : Option String) : IO Unit := do
@@ -463,22 +398,13 @@ public def run (config : Config) (once : Bool)
         return fun call => allowed call && active call)
   let paged ← config.registrationPageSize.mapM fun limit => do
     let cursor ← SQLiteCursor.openRegistrationPages sqlite config.ledger config.evaluationScopes
-    let sources : Array RegistrationSource :=
-      (config.evaluationScopes.qsort (· < ·)).map fun scope => {
-        latest := SQLiteJobsetRunRegistry.latestInvocation sqlite config.registrations scope.toUTF8
-        readPage := fun after through => do
-          let rows ← evaluator.page scope.toUTF8 after limit
-          (rows.takeWhile (·.2.attempt.invocation ≤ through)).mapM fun (_, run) => do
-            return ⟨⟨run.attempt.invocation, run.attempt.number⟩, .evaluation,
-              ← placements mode run.binding (some run.attempt)⟩ }
-    let realizationSource : RegistrationSource := {
-      latest := SQLiteRealizationRegistration.lastRequest sqlite config.registrations
-      readPage := fun after through => do
-        let rows ← SQLiteRealizationRegistration.page sqlite config.registrations
-          (if after == 0 then none else some after) limit
-        (rows.takeWhile (·.2.request ≤ through)).mapM fun (intent, key) => do
-          return ⟨key, .realization, ← realizationPlacements mode intent⟩ }
-    pure (registrationPage cursor (sources.push realizationSource))
+    let reader : RegistrationReader := {
+      latestInvocation := SQLiteJobsetRunRegistry.latestInvocation sqlite config.registrations
+      evaluationPage := fun scope after _ limit => evaluator.page scope after limit
+      lastRequest := SQLiteRealizationRegistration.lastRequest sqlite config.registrations
+      realizationPage := fun after _ limit => SQLiteRealizationRegistration.page sqlite
+        config.registrations (if after == 0 then none else some after) limit }
+    pure (registrationPage cursor (reader.sources mode config.evaluationScopes limit))
   let page ← IO.mkRef (none : Option RegistrationPage)
   let pageAdvanced ← IO.mkRef false
   let reportedEnd ← IO.mkRef (none : Option String)

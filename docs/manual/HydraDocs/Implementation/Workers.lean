@@ -74,6 +74,8 @@ import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
 import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraQueuePostgres.Enrollment
+import HydraQueuePostgres.RegistrationPage
+import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraQueuePostgres.HeldRound
 import HydraQueuePostgres.HeldRound.Cursor
@@ -355,6 +357,16 @@ With `registrationPageSize`, each fresh SQLite sweep visits one source. Each eva
 The wire planner considers a key-ordered prefix including reported oversize rows. Resume at the unsent suffix. Pending proposals use exact enrollment and scope lookups. Page size limits neither bytes nor recovery.
 
 Append-only sources, fixed scopes, preserved cuts and committed nonempty prefixes finish each round despite appends. Deferred rows recur. {bpref "jobset-recovery-no-skip"}[Fixed cuts] cover consideration. Grants require eligibility, capacity and authority progress.
+:::
+
+:::theorem "postgres-registration-page" (parent := "queue-admission-implementation") (uses := "bounded-registration-pages, registration-binding-at-submission") (lean := "Hydra.Controller.PostgresJobsetRunRegistry.latestInvocationUsing, Hydra.Controller.PostgresJobsetRunRegistry.pageThroughUsing, Hydra.Controller.PostgresRealizationRegistration.inRange, Hydra.Controller.PostgresRealizationRegistration.pageThroughUsing, Hydra.Controller.DurableQueue.RegistrationReader, Hydra.Controller.DurableQueue.RegistrationReader.sources, Hydra.Controller.DurableQueue.RegistrationSource, Hydra.Controller.DurableQueue.RegistrationSource.turn, Hydra.Controller.DurableQueue.RegistrationSource.fresh, Hydra.Controller.DurableQueue.RegistrationSource.retained, Hydra.Controller.DurableQueue.RegistrationPage, Hydra.Controller.DurableQueue.registrationPage, Hydra.Controller.DurableQueue.boundedRegistrations, Hydra.Controller.DurableQueue.boundedRegistrations_exact, Hydra.Controller.DurableQueue.PostgresRegistration.reader, Hydra.Controller.DurableQueue.PostgresRegistration.page, Hydra.Controller.DurableQueue.PostgresRegistration.checked")
+SQLite and PostgreSQL share the scheduler’s source order, round bounds and enrollment projection. A fresh turn reads a high-water mark. An unfinished turn reads the retained suffix without refreshing its cut. The common bounds check requires a strictly ordered reply within the role’s request range, limited to the configured page size of 1 through 256. It keeps exactly the returned rows above the anchor and through the inclusive cut.
+
+The PostgreSQL statements restrict the page to both bounds before decoding. The evaluation queries require a dedicated invocation namespace and the requested scope. The realization queries check the allocator interval even on an empty source. A successful named page returns the shared turn’s work after the registration source and ledger authorization checks.
+
+In `NamedAdmission.lean`, interleaved scopes give sparse invocation pages. Bounded rows agree with point lookups. Corrupting the next selection leaves the earlier cut readable and fails the extended read. The fixture supplies positions and synthetic binding observations on fixed connections before and after restart.
+
+Require faithful snapshots of protected append-only histories and an immutable roster. The caller must guard each query in its own transaction and supply the same histories to the binding checks. This page neither persists a PostgreSQL registration cursor nor authorizes admission. Deployment still needs that cursor and the binding between the ledger, source pair and roster.
 :::
 
 :::theorem "sqlite-registration-rotation" (parent := "queue-admission-implementation") (uses := "bounded-registration-pages") (lean := "Hydra.Controller.DurableQueue.PagePosition, Hydra.Controller.DurableQueue.freshCut, Hydra.Controller.DurableQueue.registrationBounds, Hydra.Controller.DurableQueue.PagePosition.openAt, Hydra.Controller.DurableQueue.PagePosition.advance, Hydra.Controller.DurableQueue.RegistrationService.submit, Hydra.Controller.DurableQueue.RegistrationService.last, Hydra.Controller.DurableQueue.RegistrationService.submit_eq, Hydra.Controller.DurableQueue.RegistrationService.Frame, Hydra.Controller.DurableQueue.RegistrationService.Frame.cuts, Hydra.Controller.DurableQueue.RegistrationService.Frame.bounds, Hydra.Controller.DurableQueue.RegistrationService.Frame.marker, Hydra.Controller.DurableQueue.RegistrationService.Frame.attempts, Hydra.Controller.DurableQueue.RegistrationService.Wins, Hydra.Controller.DurableQueue.RegistrationService.Wins.callback, Hydra.Controller.DurableQueue.RegistrationService.Wins.rotation, Hydra.Controller.DurableQueue.RegistrationService.Wins.next, Hydra.Controller.DurableQueue.RegistrationService.restart_reset")

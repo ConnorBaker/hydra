@@ -4,6 +4,7 @@ import HydraQueue.DurableQueue.Capacity.Observation
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraQueue.DurableQueue.RequestRange
 import HydraQueuePostgres.Enrollment
+import HydraQueuePostgres.RegistrationPage
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 
@@ -119,6 +120,94 @@ private def pointReads (original other : Postgres.Transaction) (first : Call) : 
     !(← accepts entry "eval" "eval" { evaluation with key.generation := 1 }))
     "changed producer or generation"
 
+private def rejectPage (action : IO α) : IO Unit := do
+  let .error _ ← action.toBaseIO | throw (IO.userError "invalid registration page accepted")
+
+-- The caller supplies the history checks. The cursor here is a fixture
+-- input, independent of any deployed PostgreSQL cursor persistence.
+private def pages (tx : Postgres.Transaction) (seed : Bool) (first second : Call) : IO Unit := do
+  let invalid : RegistrationSource := ⟨pure (some 0), fun _ _ => pure #[]⟩
+  rejectPage (invalid.turn 0 0)
+  for rows in [#[1, 2], #[2, 2], #[3, 2], #[2, 3, 4], #[firstRealization]] do
+    check ((boundedRegistrations id 1 lastEvaluation 1 3 2 rows).toOption.isNone) "invalid page bounds"
+  let origin : RegistrationOrigin := ⟨"runs", "selections"⟩
+  let auth : RegistrationAuthorization := ⟨origin, some "route"⟩
+  let guard : RegistrationBinding := ⟨auth, true, pure ⟨origin, auth.activation⟩, pure auth⟩
+  let runs ← PostgresJobsetRunRegistry.openWith tx
+  let add (scope : String) := do
+    let .accepted _ ← runs.ensure scope.toUTF8 "next".toUTF8 "request".toUTF8 (producer "local")
+      | throw (IO.userError "expected a fresh registration")
+  if seed then
+    add "side"
+    add "project"
+  let calls ← IO.mkRef 0
+  let read := fun sql => do
+    calls.modify (· + 1)
+    tx sql true
+  let reader := PostgresRegistration.reader read
+  let scopes := #["side", "project", "empty"]
+  let visit (binding : RegistrationBinding) (p : PagePosition) := do
+    calls.set 0
+    PostgresRegistration.page read binding limits scopes 16 (pure {
+      after := some (toJson p).compress
+      advance := fun _ => throw (IO.userError "unexpected cursor comparison") })
+  let initial : PagePosition := ⟨0, #[0, 0, 0, 0], none⟩
+  let empty ← visit guard initial
+  check (empty.work.isEmpty && (← calls.get) == 1) "missing empty turn"
+  let project ← visit guard (empty.position.advance 0)
+  check (project.work.map (·.key.request) == #[1, 3] && (← calls.get) == 2 &&
+    project.position.through == some #[0, 3, 0, 0]) "mixed evaluation scopes"
+  for row in project.work do
+    let .evaluation := row.kind | throw (IO.userError "changed evaluation kind")
+    let attempt : Hydra.Evaluator.Journal.Attempt := ⟨row.key.request, 0⟩
+    let work ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create attempt "local" "jobs"
+      "config".toUTF8 ⟨tokenBytes⟩)
+    let descriptor ← IO.ofExcept (Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+    let expected : Call := ⟨⟨row.key.request, 0⟩, 3, ⟨4, none, descriptor⟩⟩
+    check (row.key == expected.key && PostgresEnrollment.matchesOffer row.placements "eval" "eval" expected)
+      "wrong evaluation attempt or offer"
+  let side ← visit guard (project.position.advance 1)
+  check (side.work.map (·.key.request) == #[2]) "lost neighboring source"
+  let selected ← visit guard (side.position.advance 2)
+  check (enrolled ⟨"selected", selected.work⟩ first && enrolled ⟨"selected", selected.work⟩ second)
+    "lost selected realization offers"
+  for row in selected.work do
+    let .realization := row.kind | throw (IO.userError "changed realization kind")
+  let partialTurn := selected.position.advance firstRealization
+  let suffix ← visit guard (partialTurn.advance 0)
+  check (suffix.work.map (·.key.request) == #[3] && (← calls.get) == 1)
+    "failed to resume bounded evaluation suffix"
+  let remaining ← visit guard ((suffix.position.advance 3).advance 2)
+  check (remaining.work.map (·.key) == #[second.key] && (← calls.get) == 1)
+    "failed to resume bounded realization suffix"
+  let legacy ← visit guard ⟨1, #[0, 1, 0, 0], none⟩
+  check (legacy.work.map (·.key.request) == #[3] && (← calls.get) == 2) "lost legacy suffix"
+  rejectPage (visit guard ⟨1, #[0, 4, 0, 0], none⟩)
+  rejectPage (visit guard ⟨1, #[0, 3, 0, 0], some #[0, 4, 0, 0]⟩)
+  rejectPage (visit {guard with authorize := pure {auth with activation := none}} initial)
+  rejectPage (visit {guard with observe := pure ⟨origin, none⟩} (partialTurn.advance 0))
+  let #[(trigger, run)] ← reader.evaluationPage "project".toUTF8 0 1 16
+    | throw (IO.userError "ignored invocation cut")
+  let some point ← runs.lookup "project".toUTF8 trigger | throw (IO.userError "missing trigger")
+  check (point.attempt == run.attempt && point.request == run.request && point.binding == run.binding &&
+    run.attempt.invocation == 1) "page disagrees with trigger lookup"
+  let #[(intent, key)] ← reader.realizationPage 0 firstRealization 16
+    | throw (IO.userError "ignored realization cut")
+  let atKey ← PostgresRealizationRegistration.byKeyUsing read key
+  check (key == first.key && decide (atKey = some intent)) "page disagrees with selection lookup"
+  if !seed then
+    -- Later malformed evidence must stay outside the retained SQL cut.
+    let raw ← tx s!"SELECT encode(name, 'hex') FROM hydra_realization_registration.bindings
+      WHERE request_id = {firstRealization + 1}" true
+    let some bytes := Hydra.Sql.decodeBlob raw | throw (IO.userError "invalid saved selection")
+    discard <| tx s!"UPDATE hydra_realization_registration.bindings SET name = decode('ff','hex')
+      WHERE request_id = {firstRealization + 1}" false
+    let early ← visit guard ⟨3, #[0, 0, 0, 0], some #[0, 0, 0, firstRealization]⟩
+    check (early.work.map (·.key) == #[first.key]) "late corruption affected an earlier page"
+    rejectPage (visit guard ⟨3, #[0, 0, 0, 0], none⟩)
+    discard <| tx s!"UPDATE hydra_realization_registration.bindings SET name = decode('{Hydra.Sql.encodeBlob bytes}', 'hex')
+      WHERE request_id = {firstRealization + 1}" false
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
   let seed := phase == "seed"
@@ -127,11 +216,18 @@ def main (args : List String) : IO Unit := do
   let frame ← source (client original) seed false
   let changed ← source (client other) seed true
   let execute := Postgres.transactionOn {cmd := psql}
+  -- This independent, empty allocator could issue zero, which is reserved
+  -- for the initial scheduler position. Even its high-water read must fail.
+  discard <| PostgresRealizationRegistration.openWith execute 0 99
+  let low := PostgresRegistration.reader (execute · true)
+  rejectPage low.lastRequest
+  rejectPage (low.realizationPage 0 firstRealization 1)
   let store ← ResourceReservedPostgres.openWith execute "pool" limits
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
   pointReads (client original) (client other) first
+  pages (client original) seed first second
   -- Another trigger history can reproduce the first offer and key even
   -- for a different job. Only the second offer changed its demand.
   check (enrolled changed first && !enrolled changed second) "unexpected enrollment match"

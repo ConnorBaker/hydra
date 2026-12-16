@@ -151,6 +151,23 @@ public def pageUsing (read : String → IO String) (after : Option UInt64) (limi
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
     (← read (selections ++ cursor ++ s!" ORDER BY request_id LIMIT {min limit 256};"))
 
+/-- Require the configured allocation interval even for an empty source.
+The caller must check the original history in this transaction. -/
+public def inRange (read : String → IO String) (first last : UInt64) (sql : String) : IO String :=
+  read s!"DO $range$ BEGIN
+    PERFORM FROM hydra_realization_registration.allocator
+      WHERE singleton AND first_request = {first} AND last_request = {last};
+    IF NOT FOUND THEN RAISE EXCEPTION 'changed realization request range'; END IF;
+  END $range$; {sql}"
+
+/-- Read the exact bounded suffix for a queue whose zero key is reserved
+for the initial anchor. Later evidence is outside this query. -/
+public def pageThroughUsing (read : String → IO String) (after through : UInt64) (limit : Nat) :
+    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) := do
+  RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
+    (← read (selections ++ s!" WHERE request_id > {after} AND request_id <= {through}
+      ORDER BY request_id LIMIT {min limit 256};"))
+
 /-- Open a durable registry through the configured PostgreSQL transaction port. The
 inclusive request interval is exclusively owned by this registry in the
 associated completion authority and stays fixed when the registry reopens.
