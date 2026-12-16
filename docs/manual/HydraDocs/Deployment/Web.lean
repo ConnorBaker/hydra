@@ -512,7 +512,7 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
 * * `hydra.registry.v1.JobsetRunRegistry`
   * `remote.triggerRegistry.listeners` connects to colocated `hydra-trigger-registry` processes sharing SQLite. {bpref "native-trigger-registry"}[`Register`, `Lookup`, `Latest`, `Page` and `Inventory`]. Admission reads SQLite directly. Standalone listeners can also serve a PostgreSQL registry.
 * * `hydra.adhoc.v1.BuildIngress`
-  * {ref "local-build-ingress-deployment"}[`hydra-build-ingress`] accepts configured local builds and observes their retained registration, decision, and grant from a named queue.
+  * {ref "local-build-ingress-deployment"}[`hydra-build-ingress`] accepts approved builds and observes their retained registration, decision, and grant from a named queue.
 * * `hydra.evaluator.v1.JobsetEvaluation`
   * Queue `evaluators` target `hydra-evaluator-worker`. `execute-evaluations` calls {bpref "grpc-evaluation-start"}[`Start`] or, for protected journals, `StartAtAuthority` and {bpref "prelaunch-grpc"}[`Prelaunch`].
 * * `hydra.evaluator.v1.ReportPages`
@@ -525,6 +525,8 @@ Use the {bpref "grpc-method-lookup"}[full method path], for example `/hydra.work
   * Set `enableRouteCheck` to `true` on the named worker’s control listener. `hydra-realization-worker --check-route FILE` calls {bpref "worker-route-response"}[`Check`]. Each retry needs a fresh challenge. A {bpref "worker-route-check-exchange"}[paired success] checks history, claimant and active scope at that read. It grants no launch permission.
 * * `hydra.authority.v1.NamedAuthority`
   * Direct worker `namedAuthority` targets `hydra-realization-worker --serve-named-authority` beside the ledger. {bpref "named-authority-receipt"}[`Invoke`] supports `VERIFY`, `PERMISSION`, `CURRENT`, {bpref "named-authority-served-claim"}[`CLAIM`], `RETIRE`, `RESOLVE` and `RELEASE`. Warm pools use `CLAIM_AT` to identify the worker instance.
+* * `hydra.authority.v1.ManagedAuthority`
+  * The {ref "remote-managed-headless"}[managed worker and detached executor] use {bpref "managed-authority-receipt"}[`Invoke`] for managed claims, inventory, retirement evidence and publication checks. The same authority serves common `NamedAuthority` operations with direct claims disabled.
 * * `hydra.footprint.v1.WorkerFootprint`
   * Configure a named claimant and dynamic launch scopes for one target. Match `footprintScope` pins for {bpref "worker-footprint-observation"}[`Observe`]. `perStore` also supports {bpref "worker-footprint-group"}[`ObserveGroup`].
 * * `hydra.delivery.v1.Receiver`

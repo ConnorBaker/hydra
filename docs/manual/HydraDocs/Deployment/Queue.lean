@@ -363,7 +363,7 @@ Repeat the second command to advance bounded pages through Start and settlement.
 tag := "local-build-ingress-deployment"
 %%%
 
-Run `nix run .#hydra-build-ingress -- ./ingress.json 127.0.0.1:50115` with the named queue and a trusted local client. The service accepts pre-provisioned local derivations. Set `authority`, `history`, and `scope` for the named queue. Embed the scheduler configuration as `queue` and set `targets` to the approved builds, origin stores, and placements. Each approved build includes its input manifest digest. Preserve the registry, ledger, and scope across restarts.
+Run `nix run .#hydra-build-ingress -- ./ingress.json 127.0.0.1:50115` with the named queue and a trusted local client. The service accepts operator-approved derivations. The worker can stage signed inputs from a configured cache. Set `authority`, `history`, and `scope` for the named queue. Embed the scheduler configuration as `queue` and set `targets` to the approved builds, origin stores, and placements. Each approved build includes its input manifest digest. Preserve the registry, ledger, and scope across restarts.
 
 :::table +header
 * * Call
@@ -376,4 +376,4 @@ Run `nix run .#hydra-build-ingress -- ./ingress.json 127.0.0.1:50115` with the n
 
 Compare validated fields including optional presence. Equivalent protobuf encodings can differ. Rejection and exhaustion both leave an unused token unbound. A timeout calls for exact retry or observation at the same authority. Each reported charge concerns the checked assignment.
 
-The {ref "external-realization-ingress"}[broader contract] includes staging and delivery. The current service rejects a supplied destination and leaves artifact retention to a separate verified store workflow.
+The {ref "external-realization-ingress"}[broader contract] includes staging and delivery. The service rejects a supplied destination. The operator can configure {ref "remote-managed-headless"}[managed remote execution and delivery] for an approved output with a known path. Check receiving evidence separately.

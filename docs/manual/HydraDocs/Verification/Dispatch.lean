@@ -137,7 +137,7 @@ Status-only, scoped evaluation and unreserved evidence use separate authorities.
 
 Simulated replacement assumes truthful identity and starts no builder. Authentication, remote result recovery and migration correctness remain separate obligations.
 
-`WorkerStartup.py` rejects remote authority with a ledger or managed execution, malformed routes or identities, misplaced trust and contradictory configuration. Ordinary direct configuration reaches an intentionally invalid listen address. Offline Helm rendering and startup checks leave environment injection and SQL permissions to gate and K3s tests.
+`WorkerStartup.py` rejects remote authority with a local ledger, malformed routes or identities, misplaced trust and contradictory configuration. Managed remote execution rejects missing retention, direct trust and warm pool mode. Ordinary direct configuration reaches an intentionally invalid listen address. Offline Helm rendering and startup checks leave environment injection and SQL permissions to gate and K3s tests.
 
 :::table +header
 * * Chart input

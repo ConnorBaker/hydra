@@ -102,7 +102,7 @@ Scopes can coexist with profiles. Preserve physical store bindings across replac
 
 *SQLite continuity.* Each reservation namespace gets a random identity on lineage table creation. An empty table blocks reopening. An independently initialized database fails the {bpref "worker-ledger-continuity"}[open handle’s identity check] even with identical grants. Copies retain identity. Preserve the whole database and exclude writable copies and stale writers.
 
-Use pinned SQLite everywhere, including detached executors. Before substitution run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
+Use pinned SQLite wherever a process opens the database, including detached executors with local SQLite access. Before substitution run `python3 lean-tests/SQLiteTransactions.py /absolute/path/to/sqlite3` in the pinned development environment. Require rollback of prior writes in a failing batch passed by argument and on one stdin line. An error exit alone is insufficient. The runtime omits this probe.
 
 ## Configure managed builds and staging
 
@@ -241,7 +241,7 @@ Match plan scope and writer names. Services select named instances with applicat
 
 Choose the {bpref "web-routed-worker-realization"}[status-only route] with fixed profiles, or the {bpref "web-routed-postgres-evidence"}[evidenced route] with `dynamicScope`, `ledger.evidencedResults`, and local managed Nix. Both use one evaluator per run. Use a separate fresh evidenced pool and preserve the activation, destination policy and execution directory through promotion. The routed evidence fixture promotes the active PostgreSQL writer during a charged build and checks the same result and receiving-store retention afterwards.
 
-# Running a direct worker on another host
+# Running a named worker on another host
 %%%
 tag := "named-authority-deployment"
 %%%
@@ -287,7 +287,33 @@ Run `nix run .#hydra-realization-worker -- ./worker.json 192.0.2.2:50070`. Route
 The worker’s `namedAuthority.timeoutMs` defaults to 10000 ms per call. The scheduler’s `realizationWorkers[].timeoutMs` and the gateway’s `resultWorkers[].timeoutMs` each default to 5000 ms. All {bpref "scheduled-worker-result"}[worker result lookups] for one detail request share a one-second budget. A lost claim reply can leave an unstarted build charged. Timeout gives no permission to relaunch.
 
 * `namedAuthority.trustDirectSuccess` defaults to false. Success can leave capacity charged indefinitely. Enable only if success covers the {ref "queue-settlement-deployment"}[whole attempt], including descendants and delegated builds.
-* Omit `ledger` and `managedNix`. Supervision and {ref "named-retention-deployment"}[managed retention] require local configuration. Drain and fence before changing modes. Direct authority cannot adopt active managed work.
+* For direct execution omit `ledger` and `managedNix`. Drain and fence before changing modes. Direct authority cannot adopt active managed work.
+
+## Publish a headless build from a managed remote worker
+%%%
+tag := "remote-managed-headless"
+%%%
+
+Use a trusted CI client with `services/build-ingress/build_ingress.proto` on the controller’s loopback listener. Run `nix run .#hydra-build-ingress -- /var/lib/hydra/ingress.json 127.0.0.1:50115`. Approve a fixed derivation, input manifest digest, store directory, single output, known expected path, source, policy and exact placements. The client omits `destination`. It needs no Nix plugin. See `examples/headless/README.md` for the registration and issuance files.
+
+1. *Controller.* Add these top-level fields to the authority configuration above and start the same authority command. Keep registration and ledger files here. This listener serves both common checks and {bpref "managed-authority-receipt"}[`ManagedAuthority.Invoke`]. Restrict it to the trusted executor and detached helper.
+
+```
+"managedIngress": "/var/lib/hydra/ingress.json",
+"destination": {"receiver":"release","directory":"/var/lib/hydra/received"}
+```
+
+2. *Executor.* Keep `namedAuthority`, omit `ledger`, `trustDirectSuccess` and `warmPool`. Configure both stores as `local`, use `/nix/store` and point `derivationCache` at a signed input cache. Initialize the managed boundary as above and include `managedNix.directory` and `managedNix.retentionDirectory`. Start the same worker command. Preserve all execution and retention files across replacement.
+3. *Client and scheduler.* Save the scoped token and build before `Submit`. Retry the exact submission after reply loss or recover the key through `Observe`. Run `reconcile` and `execute-realizations`. Check the echoed build, key and successful grant separately from slot release. A lost launch claim may still hold capacity.
+4. *Executor operator.* After success and quiescence, use {ref "named-retention-deployment"}[retention] with the remote worker configuration. Put the controller’s exact destination object alone in `destination.json`. Save the original grant, token, approved build, authority, receiving fields and source reference in `issue.json`. Use a fresh absolute order path. Retry the same files after interruption.
+
+```
+d=/var/lib/hydra/send-1
+nix run .#hydra-realization-worker -- --issue-direct ./worker.json /var/lib/hydra/retention \
+  ./destination.json "$d/issue.json" "$d/retained.json" "$d/order.json"
+```
+
+5. *Receiver and sender.* Provision the exported order on both hosts. Start the {ref "named-receipt-deployment"}[receiver], then run `--deliver-named` on the executor with the same order and acknowledgement path on retry. Allow the publisher to reach the cache and any signed upload URLs. Check the full receiving closure with `--check-named-delivery`. These are operator actions. Ingress reports the queue decision only.
 
 ## Fetch inputs before claiming a launch
 
@@ -326,7 +352,7 @@ Page rows can reflect different reads. For a multi-output release require a {bpr
 tag := "named-retention-deployment"
 %%%
 
-Require managed `named-sqlite` success, retirement and quiescence. Run {bpref "named-worker-retention"}[local retention] under the worker account with its original `managedNix`, durable launches, absolute `ledger.database`, boundary, store and trust settings. All callers and retries share one absolute registry per boundary. Match `managedNix.retentionDirectory` when protected.
+Require managed `named-sqlite` success, retirement and quiescence. For {ref "remote-managed-headless"}[remote execution] use the configured authority in place of local database access. For a colocated worker run {bpref "named-worker-retention"}[local retention] under the worker account with its original `managedNix`, durable launches, absolute `ledger.database`, boundary, store and trust settings. All callers and retries share one absolute registry per boundary. Match `managedNix.retentionDirectory` when protected.
 
 `grant.json` requires exactly six strings. Supply winning `request`, `generation`, `operation` and `assignment` in decimal. For `history` and `scope` read `lower(hex(identity))` at `singleton = 1` in the trusted ledger’s `hydra_resource_reserved_lineage` and `hydra_resource_worker_scope` respectively.
 

@@ -28,6 +28,7 @@ import HydraNixExecution.LaunchScope.Preparation
 import HydraWorker.NamedAuthority
 import HydraWorker.NamedAuthority.Completion
 import HydraWorkerRpc.NamedAuthority.Grpc
+import HydraWorkerRpc.NamedAuthority.Managed
 import HydraNixExecution.NamedAuthority
 import HydraWorker.NamedAuthority.Worker
 import HydraNixExecution.NativeResult
@@ -527,6 +528,18 @@ A bound claim uses operation 8 (`CLAIM_AT`) with instance field 8. Legacy operat
 
 The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects receipts with a changed token or a crossed descriptor for claim, resolve and release. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
 
+:::theorem "managed-authority-receipt" (parent := "queue-admission-implementation") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Managed.Command.accepts, Hydra.Agent.NamedAuthority.Managed.decodeRequest_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_answered")
+For one accepted `ManagedAuthority.Invoke`, the canonical reply echoes the request, including the route and 32-byte challenge, and answers that operation. The projected authority call has that request and the single accepted response. Crossing a retirement with an approval fails even for the same grant. The SQLite inventory adapter checks that each bounded page advances in persisted cursor order. Lexical ordering of those coordinates carries no scheduling priority.
+
+The caller must generate fresh challenges and authenticate the route. Decoding cannot establish execution of the request, an honest authority or progress after a disconnect.
+:::
+
+:::definition "managed-authority-execution" (parent := "queue-admission-implementation") (uses := "managed-authority-receipt, named-authority-receipt, managed-nix-claim-entry") (lean := "Hydra.Agent.NamedAuthority.Managed.openWorker, Hydra.Agent.NamedAuthority.Managed.serve, Hydra.Agent.NamedAuthority.Managed.read, Hydra.Agent.NamedAuthority.Managed.winner, Hydra.Agent.ExecutionAuthority.openManagedWorkerAt")
+One protected listener per claimant serves `NamedAuthority.Invoke` for route checks, permission reads, current dispatch, retirement, resolution and release. It rejects direct launch claims. The managed exchange binds the claim to a physical occurrence, reads the execution identity, records quiescence, scans held work, retires eligible claims and reads winning evidence. Only a fresh acquisition authorizes handoff. A lost acquisition reply can leave a charged, unstarted attempt. Neither a lookup nor another claim supplies fresh permission.
+
+After a used permission, release requires recorded quiescence for the retired dispatch. A worker replacement needs the same ledger history, authority scope and physical boundary. Protect these histories and exclude writable copies. The {bpref "worker-execution-refinement"}[physical execution correspondence] remains open.
+:::
+
 :::theorem "named-direct-completion" (parent := "queue-admission-implementation") (uses := "named-direct-authority, worker-guarded-completion") (lean := "Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt, Hydra.Agent.ExecutionAuthority.Worker.UsesExecutionAt.withLaunchCheck, Hydra.Agent.NamedAuthority.Route.execution, Hydra.Agent.NamedAuthority.openWorker_uses_execution, Hydra.Agent.NamedAuthority.openNix_uses_execution, Hydra.Agent.NamedAuthority.complete_resolve")
 Direct workers install per-dispatch guards preserved by launch checks. A returned guard receipt comes from a typed call with the original operation, descriptor, key, claimant, assignment and decision. IO errors give no conclusion. Attribution and effect depend on transport and ledger.
 :::
@@ -987,7 +1000,9 @@ Place a positive retirement read and a delayed handoff in one protected history.
 Admission needs a hard link to publish its decision. The delayed attempt reaches refusal or error before entering the action. Another binding is covered when it resolves to a protected target. Earlier and delegated work still require drain evidence.
 :::
 
-:::theorem "managed-nix-claim-entry" (parent := "worker-control-implementation") (uses := "managed-nix-service-report, managed-nix-decision-fence") (lean := "Hydra.Agent.NixExecutionBoundary.ClaimRead, Hydra.Agent.NixExecutionBoundary.ClaimRead.sqlite, Hydra.Agent.NixExecutionBoundary.ClaimedJoin, Hydra.Agent.NixExecutionBoundary.ClaimedJoin.entry, Hydra.Agent.NixExecutionBoundary.completed_admission")
+:::theorem "managed-nix-claim-entry" (parent := "worker-control-implementation") (uses := "managed-nix-service-report, managed-nix-decision-fence") (lean := "Hydra.Agent.NixExecutionBoundary.ClaimRead, Hydra.Agent.NixExecutionBoundary.ClaimRead.sqlite, Hydra.Agent.NixExecutionBoundary.ClaimRead.remote, Hydra.Agent.NixExecutionBoundary.completed_admission_with_reader, Hydra.Agent.NixExecutionBoundary.ClaimedJoin, Hydra.Agent.NixExecutionBoundary.ClaimedJoin.entry, Hydra.Agent.NixExecutionBoundary.completed_admission")
+For the remote named adapter a completed invocation requires protection, matching history and claimant, and an observation of the exact dispatch from the supplied reader at the configured route. This implication assumes no specific network implementation.
+
 A detached `execute` returning `completed` checked the decoded ledger origin and observed the claimed identity for the same dispatch. Its local admission won an exclusive link. The executor wrote the manager’s reported result beside that decision for the work in the handoff. A prior retirement for this dispatch rules out such entry if the retirement and admission share the protected decision history.
 
 A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.

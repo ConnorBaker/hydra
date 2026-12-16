@@ -90,17 +90,45 @@ managed worker and retained output can use the separate Lean
 [`NamedDelivery.Direct` API](../../packages/store/delivery/HydraDelivery/NamedDelivery/Direct.lean).
 The foreground example above does not provision this worker or a receiver.
 
-A worker using `namedAuthority` can fetch a signed derivation into its own
-cold store and run the selected build. With `trustDirectSuccess`, a synchronous
-return can settle the grant. The [Niks3 fixture](../../nixos-tests/scheduled-headless.py)
-checks that replay after shutdown still reports success and that borrowing
-another build's receipt cannot issue an order for that grant. Only the separate
-managed case delivers to a receiver.
+The [Niks3 fixture](../../nixos-tests/scheduled-headless.py) exercises
+a trusted Python gRPC caller, an approved remote managed build and a
+separate receiving store. The foreground control uses `trustDirectSuccess`
+and cannot supply the managed claim required for publication.
 
-Remote managed delivery still needs a way to authenticate the winning
-assignment against the executor's joined result and quiescence record,
-hand its provisional root to retention, and verify the original registration
-at issuance without sharing SQLite files.
+#### Run the managed executor on another host
+
+Keep the scheduler, its SQLite histories, the registration listener and
+the launch authority on the controller. Start from the
+[named authority configuration](../../docs/manual/HydraDocs/Deployment/Workers.lean#L244).
+Add two fields to the top level of `authority.json`.
+
+```json
+{
+  "managedIngress": "/var/lib/hydra/ingress.json",
+  "destination": {"receiver":"release","directory":"/var/lib/hydra/received"}
+}
+```
+
+Run `hydra-realization-worker --serve-named-authority` as shown in the
+manual. Protect the cleartext gRPC channel and restrict this endpoint
+to the configured claimant, including its detached executor. Both hosts
+must agree on the ledger history, scope and claimant. Maintain one
+writable reservation history and one physical execution boundary.
+
+On the Linux executor keep `namedAuthority` and the approved launch scope.
+Set both store selectors to `local` and `storeDir` to `/nix/store`. Use
+`derivationCache` for the signed input cache. Initialize the managed
+execution directory once. Configure `managedNix.directory` and
+`managedNix.retentionDirectory` as absolute, protected, persistent paths.
+Omit `ledger`, `trustDirectSuccess` and `warmPool`. Save just the destination
+object as `destination.json` on this host.
+
+After submission, run scheduler `reconcile` and `execute-realizations`.
+A lost Submit reply permits exact retry. Losing a launch claim reply can
+leave a charged attempt without a start. A consumed permission never
+licenses a second launch.
+
+#### Use the Lean API
 
 1. Use the result of `acceptExpectation` from the trusted ingress. The
    `CheckedExpectation` record is publicly constructible. Do not trust
@@ -120,13 +148,15 @@ at issuance without sharing SQLite files.
 
 #### Issue an order on the original worker
 
-Use the managed `named-sqlite` worker with local access to the ingress
-registration database and the same absolute ledger path. Keep the original
+For colocated execution, use a managed `named-sqlite` worker with access
+to the ingress registration database and the same absolute ledger path.
+For remote execution, the authority checks those files over the original
+protected route. Keep the original
 build and placements approved in the operator's `ingress.json`. A changed
 placement or removed approval blocks issuance, including retry. Protect
 these files and the worker, registration and receiver histories together.
 
-After success, follow the [worker retention instructions](../../docs/manual/HydraDocs/Deployment/Workers.lean#L331)
+After success, follow the [worker retention instructions](../../docs/manual/HydraDocs/Deployment/Workers.lean#L355)
 to save `grant.json`, `retained.json` and the independently pinned source
 reference in `worker.reference`. The grant has six strings, `history`,
 `scope`, `request`, `generation`, `operation` and `assignment`. Save the
@@ -156,8 +186,14 @@ nix run .#hydra-realization-worker -- --issue-direct ./worker.json /var/lib/hydr
   ./ingress.json "$d/issue.json" "$d/retained.json" "$d/order.json"
 ```
 
+The command above is for the colocated worker. On a remote executor use
+the same files and substitute `./destination.json` for `./ingress.json`.
+Both the executor and controller check the destination independently.
+The worker authenticates the retired grant against the local joined
+transcript and verifies the complete retained closure.
+
 Keep `order.json.direct` on the worker. Provision the exported order
-independently on both hosts and follow [receiver startup and delivery](../../docs/manual/HydraDocs/Deployment/Workers.lean#L501)
+independently on both hosts and follow [receiver startup and delivery](../../docs/manual/HydraDocs/Deployment/Workers.lean#L527)
 for `--deliver-named` and `--check-named-delivery`. Issuance alone does
 not publish the artifact.
 

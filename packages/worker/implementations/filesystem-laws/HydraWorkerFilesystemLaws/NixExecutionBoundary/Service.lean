@@ -201,19 +201,22 @@ public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String)
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress c = .ok () t
 
+public def noReader : RemoteReader := fun _ _ _ _ _ _ _ =>
+  throw (IO.userError "missing managed launch authority client")
+
 /-- An observation by the configured detached executor. A retained claim
 can already carry quiescence. It need not confer permission to start. -/
 public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
-    (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : Token) : Prop :=
-  ∃ remote rooted, ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s =
+    (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : Token)
+    (remote : RemoteReader := noReader) (rooted : Bool := false) : Prop :=
+  ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s =
     .ok (.observed (some claim)) t
 
 /-- SQLite uses the existing pinned lookup even for a delayed handoff. -/
-public theorem ClaimRead.sqlite {executable database binding origin claim s t}
-    (read : ClaimRead (.sqlite executable database) binding origin claim s t) :
+public theorem ClaimRead.sqlite {executable database binding origin claim s t remote rooted}
+    (read : ClaimRead (.sqlite executable database) binding origin claim s t remote rooted) :
     ∃ u, (LaunchLedger.sqlite executable database).readClaim
       ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
-  obtain ⟨remote, rooted, read⟩ := read
   change (LaunchLedger.sqlite executable database).observeClaim ⟨binding.key, binding.dispatch⟩ origin s =
     .ok (.observed (some claim)) t at read
   unfold LaunchLedger.observeClaim at read
@@ -222,17 +225,38 @@ public theorem ClaimRead.sqlite {executable database binding origin claim s t}
   cases done
   exact ⟨u, got⟩
 
+/-- A remote observation checks the exact history, claimant and protection
+mode and calls the supplied reader with this dispatch and configured route. -/
+public theorem ClaimRead.remote {history scope claimant host port timeoutMs binding origin claim s t remote rooted}
+    (read : ClaimRead (.remoteNamed history scope claimant host port timeoutMs) binding origin claim
+      s t remote rooted) :
+    origin = some ("hydra_resource_reserved", history) ∧ binding.dispatch.claimant = claimant ∧
+      rooted = true ∧ ∃ u, remote history scope claimant host port timeoutMs
+        ⟨binding.key, binding.dispatch⟩ u = .ok (some claim) t := by
+  unfold ClaimRead LaunchLedger.observeWithReader at read
+  dsimp only at read
+  split at read
+  case isFalse =>
+    obtain ⟨_, _, impossible, _⟩ := Hydra.EST.bind_ok.mp read
+    cases impossible
+  rename_i pinned
+  obtain ⟨_, _, got, done⟩ := Hydra.EST.bind_ok.mp read
+  cases done
+  simp only [Bool.and_eq_true, beq_iff_eq] at pinned
+  exact ⟨pinned.1.1, pinned.1.2, pinned.2, _, got⟩
+
 /-- The same decoded handoff, ledger pin, claim observation and local
 decision used for a completed execution. The terminal write targets the
 join file for the very decision reached from the claim read. -/
 public def ClaimedJoin (request : String) (config : Configuration) (dir : Boundary)
-    (binding : Binding) (report : String) (rooted : Bool) (b t : Token) : Prop :=
+    (binding : Binding) (report : String) (rooted : Bool) (b t : Token)
+    (remote : RemoteReader := noReader) : Prop :=
   ∃ json handoff origin claim path c e g k w derivation,
     Json.parse request = .ok json ∧ handed json handoff ∧
     handoff.configuration = config ∧ handoff.scope = dir.name ∧
     handoff.origin = origin ∧ binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
     dir.requireLedger origin b = .ok () c ∧
-    ClaimRead config.launches binding origin claim e g ∧ claim.identity = dir.identity binding ∧
+    ClaimRead config.launches binding origin claim e g remote rooted ∧ claim.identity = dir.identity binding ∧
     DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
     let transcript : Transcript := ⟨handoff.work, derivation, report⟩
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
@@ -241,10 +265,10 @@ public def ClaimedJoin (request : String) (config : Configuration) (dir : Bounda
 /-- Extract the observation and the exclusive publication at its continuation.
 A prior retirement for this dispatch cannot fence this successful entry.
 The caller must justify the order and continuity of the decision history. -/
-public theorem ClaimedJoin.entry {request config dir binding report rooted b t}
-    (joined : ClaimedJoin request config dir binding report rooted b t) :
+public theorem ClaimedJoin.entry {request config dir binding report rooted b t remote}
+    (joined : ClaimedJoin request config dir binding report rooted b t remote) :
     ∃ origin claim path c e g k, dir.requireLedger origin b = .ok () c ∧
-      ClaimRead config.launches binding origin claim e g ∧ claim.identity = dir.identity binding ∧
+      ClaimRead config.launches binding origin claim e g remote rooted ∧ claim.identity = dir.identity binding ∧
       DecisionTarget dir binding g path k ∧ Linked dir binding path k ∧
       ∀ earlier q occupied i j, Observed earlier ⟨binding.key, binding.dispatch⟩ q →
         ¬ DecisionFence earlier ⟨binding.key, binding.dispatch⟩ q dir binding g occupied i j := by
@@ -264,7 +288,7 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧
-      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t ∧
+      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t remote ∧
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
@@ -277,12 +301,14 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
     case isFalse => cases ok
     obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases forwarded
+    let protectedInput := some h.nixStore
     let selected := h.handoff
     have raw : handed json h.handoff := .inr ⟨h, (decoded read).1, rfl⟩
   case' isFalse =>
     obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
     obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases forwarded
+    let protectedInput : Option System.FilePath := none
     let selected := h
     have raw : handed json h := .inl (decoded read).1
   all_goals
@@ -331,7 +357,14 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
       cases capture with
       | error => cases action
       | ok captured =>
-        obtain ⟨link, _, _, action⟩ := Hydra.EST.bind_ok.mp action
+        obtain ⟨link, _, linkRead, action⟩ := Hydra.EST.bind_ok.mp action
+        have linkMode : link.isSome = protectedInput.isSome := by
+          first
+          | obtain ⟨_, _, _, endLink⟩ := Hydra.EST.bind_ok.mp linkRead
+            cases endLink
+            rfl
+          | cases linkRead
+            rfl
         obtain ⟨observed, _, joined, action⟩ := Hydra.EST.bind_ok.mp action
         split at action
         case isTrue => cases action
@@ -360,7 +393,7 @@ public theorem completed_admission_with_reader {request report : String} {s t : 
         exact ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _, boundary,
           reopened, eq_of_beq sameScope,
           ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (decoded parsed).1, raw,
-            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, ⟨remote, _, observedClaim⟩, matched,
+            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, by rw [linkMode]; exact observedClaim, matched,
             decisionRead, linked_of_decide admitted, written⟩, reply, good, returned⟩
 
 /-- Without a remote reader the same admission check still applies. -/
@@ -374,7 +407,7 @@ public theorem completed_admission {request report : String} {s t : Token}
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
   unfold execute at ok
-  exact completed_admission_with_reader ok
+  exact completed_admission_with_reader (remote := noReader) ok
 
 /-- A completed detached execution received this exact report from a
 successful manager command for the unit derived from the request and
