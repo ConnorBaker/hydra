@@ -261,14 +261,14 @@ structure RegisterExchange (authority : ByteArray) (cmd : Input) (i : Invocation
 variable {i : Invocation} {endpoint : IO Grpc.Endpoint}
   {resolve : Hydra.Transport.Grpc.AddressResolver} {s t : Token}
 
-/-- For every registration outcome, the native client returns the
-registration prescribed at the handler's linearization point. The two
-world tokens here belong to the client, independently of listener IO. -/
-theorem RegisterExchange.client {cmd : Input} {state}
-    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
-    (adapter : Corresponds i.registry i.start state cmd) :
-    (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
-      cmd.call.submission cmd.candidate s = .ok (Service.perform state cmd).1 t := by
+private theorem RegisterExchange.receipt {cmd : Input}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t) :
+    ∃ reply finish body,
+      i.registry.ensure cmd.call.address.1 cmd.call.address.2 cmd.call.submission cmd.candidate i.start =
+        .ok reply finish ∧
+      Grpc.RegisterBody authority endpoint resolve cmd.call.address.1 cmd.call.address.2
+        cmd.call.submission cmd.candidate body s t ∧
+      Grpc.DecodesRegistration authority cmd.call.address.1 cmd.call.address.2 body reply := by
   obtain ⟨body, finish, sent, received, codec⟩ := exchange.transferred
   obtain ⟨answer, last, port, response⟩ := invoked (i := i) exchange.admitted
   unfold EIO.toBaseIO at port
@@ -286,14 +286,53 @@ theorem RegisterExchange.client {cmd : Input} {state}
     simp only [registrationResponse] at sent
     split at sent <;> cases sent
     rename_i encoded
-    have decoded := codec reply result encoded
-    rw [← adapter reply _ result] at decoded
-    generalize h : (Service.perform state cmd).1 = answer at decoded ⊢
-    apply Grpc.client_registration received decoded
-    simp [Service.perform, Authority.perform] at h
-    split at h
-    · split at h <;> subst answer <;> simp_all
-    · cases fresh : state.allocate state.history cmd.call <;> simp [fresh] at h <;> subst answer <;> simp
+    exact ⟨reply, _, _, rfl, received, codec reply result encoded⟩
+
+/-- With a paired transfer and codec agreement, a confirmed client receipt
+is the exact answer of the listener's port, even before identifying a
+serial cut for the backend. -/
+theorem RegisterExchange.provider {cmd : Input} {answer : Receipt}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
+    (got : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate s = .ok answer t) :
+    ∃ finish, i.registry.ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate i.start = .ok answer finish := by
+  obtain ⟨reply, finish, _, port, received, decoded⟩ := exchange.receipt
+  rw [Grpc.registration_of_client received decoded got]
+  exact ⟨finish, port⟩
+
+/-- A replay cannot supply the original append witness, even if the client
+offered exactly the original candidate. Nor can the same invocation be
+attributed to a different command. -/
+theorem RegisterExchange.replay_not_issued {cmd : Input} {run : Run ByteArray ByteArray}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
+    (got : (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate s = .ok (.replayed run) t)
+    (other : Input) (attempt : Hydra.Evaluator.Journal.Attempt) :
+    ¬Issued authority [i] other attempt := by
+  obtain ⟨finish, port⟩ := exchange.provider got
+  rintro ⟨j, mem, admitted, valid⟩
+  obtain rfl := List.mem_singleton.mp mem
+  obtain ⟨scope, trigger, submission, candidate⟩ := exchange.admitted.unique admitted
+  rw [scope, trigger, submission, candidate] at port
+  cases valid _ finish port
+
+/-- For every registration outcome, the native client returns the
+registration prescribed at the handler's linearization point. The two
+world tokens here belong to the client, independently of listener IO. -/
+theorem RegisterExchange.client {cmd : Input} {state}
+    (exchange : RegisterExchange authority cmd i endpoint resolve s t)
+    (adapter : Corresponds i.registry i.start state cmd) :
+    (Grpc.client authority endpoint resolve).ensure cmd.call.address.1 cmd.call.address.2
+      cmd.call.submission cmd.candidate s = .ok (Service.perform state cmd).1 t := by
+  obtain ⟨reply, _, _, result, received, decoded⟩ := exchange.receipt
+  rw [← adapter reply _ result] at decoded
+  generalize h : (Service.perform state cmd).1 = answer at decoded ⊢
+  apply Grpc.client_registration received decoded
+  simp [Service.perform, Authority.perform] at h
+  split at h
+  · split at h <;> subst answer <;> simp_all
+  · cases fresh : state.allocate state.history cmd.call <;> simp [fresh] at h <;> subst answer <;> simp
 
 open Hydra.Protocol.JobsetRegistration.AllocationHistory
 

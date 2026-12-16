@@ -40,16 +40,34 @@ private def registryFor (backend : String) (executable locator : System.FilePath
     let target : Hydra.Sql.Postgres.ServiceTarget := ⟨serviceName, locator⟩
     PostgresJobsetRunRegistry.openWith (target.connection executable).transaction
 
+private def service := "hydra.registry.v1.JobsetRunRegistry"
+
+private def envelope (scope : ByteArray) : ByteArray :=
+  Proto.Wire.encodeBytes (Proto.Wire.encodeBytes ByteArray.empty 1 authority.toUTF8) 2 scope
+
 private def serveCut (backend : String) (executable locator marker : System.FilePath) (port : UInt16) : IO Unit := do
   let registry ← registryFor backend executable locator
-  let cut := { registry with ensure := fun scope offered request candidate => do
-    let outcome ← registry.ensure scope offered request candidate
-    if offered == cutTrigger then
-      if outcome matches .accepted _ then
-        IO.FS.writeFile marker "committed before reply"
-        IO.sleep 60000
-    return outcome }
-  let listener := JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 cut
+  let listener := JobsetRunRegistry.Grpc.register Grpc.Server.empty authority.toUTF8 registry
+  -- Interrupt only after the installed callback has produced the response,
+  -- before handing it back to the transport. Publish the entire body atomically.
+  let request := Proto.Wire.encodeBytes (Proto.Wire.encodeBytes
+    (Proto.Wire.encodeBytes (envelope scope) 3 cutTrigger) 4 submission) 5 binding
+  let methods := listener.methods.map fun entry =>
+    match entry.handler with
+    | .clientStream callback =>
+      if entry.service == service && entry.method == "Register" then
+        { entry with handler := .clientStream fun frames => do
+          let response ← callback frames
+          if frames == #[request] then
+            require (response.2.code == .ok) "registration did not return a successful status before the cut"
+            let temp := marker.addExtension "tmp"
+            IO.FS.writeBinFile temp response.1
+            IO.FS.rename temp marker
+            IO.sleep 60000
+          return response }
+      else entry
+    | _ => entry
+  let listener := { listener with methods }
   JobsetRunRegistry.Grpc.serveH2c listener { host := "127.0.0.1", port }
 
 private def localhost (port : UInt16) : SocketAddress :=
@@ -72,11 +90,6 @@ private def openAt (port : UInt16) (timeoutMs := 5000) : RPC :=
 private def stop {stdio : IO.Process.StdioConfig} (child : IO.Process.Child stdio) : IO Unit := do
   if (← child.tryWait).isNone then child.kill
   discard child.wait
-
-private def service := "hydra.registry.v1.JobsetRunRegistry"
-
-private def envelope (scope : ByteArray) : ByteArray :=
-  Proto.Wire.encodeBytes (Proto.Wire.encodeBytes ByteArray.empty 1 authority.toUTF8) 2 scope
 
 private def rejectExtraRequest (port : UInt16) : IO Unit := do
   let connect : SocketAddressV4 := ⟨IPv4Addr.ofParts 127 0 0 1, port⟩
@@ -253,6 +266,13 @@ private def exercise (backend : String) (tool locator executable interpreter fix
         (inventory.any fun (k, r) => k == trigger && sameRun r initial) &&
         (inventory.any fun (k, r) => k == key && sameRun r durable))
         "replica reads disagreed during the reply gap"
+      let expected ← IO.ofExcept (JobsetRunRegistry.Grpc.encodeRegistration
+        authority.toUTF8 scope cutTrigger (.accepted durable))
+      let replay ← IO.ofExcept (JobsetRunRegistry.Grpc.encodeRegistration
+        authority.toUTF8 scope cutTrigger (.replayed durable))
+      let interrupted ← IO.FS.readBinFile marker
+      require (interrupted == expected && interrupted != replay)
+        "interrupted Register body did not distinguish fresh acceptance from replay of the same run"
       stop faulted
       require ((← IO.wait unconfirmed) matches .error _) "lost reply supplied a registration result"
       -- The caller retries explicitly. A refused TCP connection can now
