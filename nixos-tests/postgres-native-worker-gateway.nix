@@ -10,6 +10,7 @@
   childReplay ? false,
   interruptStart ? false,
   headless ? false,
+  controllerLoss ? false,
   planned ? false,
   beforeDetachedRead ? false,
   externalRoute ? false,
@@ -37,6 +38,7 @@ assert !redundantBrowser || browserServer != null;
 assert browserServer == null || (externalRoute && !evidenced);
 assert !evidenced || (!beforeDetachedRead && (!headless || planned));
 assert !planned || headless;
+assert !controllerLoss || (headless && routed);
 assert !headless || !routed || (browserServer != null && !planned && !redundantBrowser);
 assert !childScheduler || namedChild;
 assert !childReplay || childScheduler;
@@ -104,6 +106,8 @@ let
       "hydra-nixos-ha-routed-execution"
     else if managedRoute then
       "hydra-nixos-ha-route-authority"
+    else if controllerLoss then
+      "hydra-nixos-ha-routed-controller-loss"
     else if routedController then
       "hydra-nixos-ha-routed-headless"
     else if redundantBrowser then
@@ -240,14 +244,25 @@ let
         };
       in
       "${files}/PostgresNativeWorkerGateway.py";
+  afterControllerCut =
+    writerLoss:
+    if controllerLoss then
+      ''
+        finish_controller_loss("${state}")
+      ''
+    else
+      writerLoss;
   browserFiles =
-    if replaceExecution then
+    if replaceExecution || controllerLoss then
       lib.fileset.toSource {
         root = ../examples/nixos-ha/routed;
-        fileset = lib.fileset.unions [
-          ../examples/nixos-ha/routed/RoutedBrowser.py
-          ../examples/nixos-ha/routed/Replacement.py
-        ];
+        fileset = lib.fileset.unions (
+          [
+            ../examples/nixos-ha/routed/RoutedBrowser.py
+            ../examples/nixos-ha/routed/Replacement.py
+          ]
+          ++ lib.optional controllerLoss ../examples/nixos-ha/routed/ControllerLoss.py
+        );
       }
     else
       pkgs.writeTextDir "RoutedBrowser.py" (
@@ -594,6 +609,7 @@ runTest {
           ${lib.optionalString managedRoute ''
             "HYDRA_FIXTURE_ROUTE_GRANTS=${pkgs.writeText "route-reader.sql" (routeRoles nodes).readerGrants}",
           ''}
+          ${lib.optionalString controllerLoss ''"HYDRA_FIXTURE_CONTROLLER_LOSS=1",''}
           ${lib.optionalString routedController ''"HYDRA_FIXTURE_ROUTED_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString peerController ''"HYDRA_FIXTURE_HEADLESS_HOST=${nodes.machine.networking.primaryIPAddress}",''}
           ${lib.optionalString (planned && evidenced) ''"HYDRA_FIXTURE_HEADLESS_HOST=127.0.0.1",''}
@@ -675,9 +691,14 @@ runTest {
                 reconciler.succeed(f"systemctl is-active {remote_unit}")
             finally:
                 print(reconciler.succeed(f"journalctl --no-pager -u {remote_unit}"))
+            ${lib.optionalString controllerLoss (
+              builtins.readFile ../examples/nixos-ha/routed/controller_loss.py
+            )}
             reconciler.crash()
             machine.succeed("touch ${state}/crash-controller-done")
           ''}
+        ''
+        + afterControllerCut ''
           def route_sql(statement):
               return sql(statement, "${if managedRoute then "hydra_route" else database}")
 

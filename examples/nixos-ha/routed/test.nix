@@ -5,6 +5,7 @@
   roleLoss ? null,
   builderReboot ? false,
   headless ? false,
+  controllerLoss ? false,
   managedRoute ? false,
   retained ? false,
   journalLoss ? false,
@@ -31,6 +32,7 @@ if retained || journalLoss || sourceLoss || retainedWorkerLoss then
   assert
     !builderReboot
     && !headless
+    && !controllerLoss
     && !managedRoute
     && !redundantBrowser
     && !replaceExecution
@@ -48,6 +50,7 @@ else
         roleLoss
         builderReboot
         headless
+        controllerLoss
         managedRoute
         ;
       browserServer = hydra.packages.${system}.hydra-gateway-server;
