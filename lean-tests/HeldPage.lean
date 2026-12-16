@@ -1,3 +1,4 @@
+import HydraQueuePostgres.HeldRound.Cursor
 import HydraCompletionPostgres.ResourceReserved.HeldPage
 import HydraCompletionSQLite.ResourceReserved
 import HydraQueuePostgres.HeldRound
@@ -26,6 +27,82 @@ example (a _b : LedgerLineage) (_g : HeldRound.Grant (.evaluation 2 #[]) a) : Tr
   fail_if_success have _ : HeldRound.Grant (.evaluation 2 #[]) _b := _g
   trivial
 
+open HeldRound.Postgres
+
+private def heldScope (pin : LedgerLineage) : Cursor.Scope :=
+  ⟨.realization 2 20 #[9, 11], pin, "test", limits⟩
+
+private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db : String)
+    (newer old : Call) : IO Unit := do
+  let s := heldScope pin
+  let other := {s with role := .realization 2 20 #[17]}
+  let empty := {s with role := .evaluation 1 #[("eval", "9")]}
+  let file := db ++ ".held"
+  if phase == "seed" then
+    reject (Cursor.openSource tx s 1)
+    reject (Cursor.provision tx pin "wrong" limits #[s.role])
+    Cursor.provision tx pin "test" limits #[s.role, other.role, empty.role]
+    IO.FS.writeFile (file ++ ".pin") pin.identity
+  else
+    unless (← IO.FS.readFile (file ++ ".pin")) == pin.identity do
+      throw (IO.userError "changed held ledger after restart")
+  reject (Cursor.provision tx pin "test" limits #[s.role])
+  reject (Cursor.openSource tx {s with pool := "different"} 1)
+  reject (Cursor.openSource tx {s with role := .realization 2 19 #[9, 11]} 1)
+  reject (Cursor.openSource tx {s with role := .realization 2 20 #[9]} 1)
+  let idle ← Cursor.openSource tx empty 1
+  HeldRound.run idle (fun _ => throw (IO.userError "invented held work")) (pure ()) true
+  unless (← idle.observe).after.isNone do throw (IO.userError "invented empty cursor")
+  let source ← Cursor.openSource tx s 1
+  let before ← source.observe
+  let (#[first], some a) ← source.read none | throw (IO.userError "missing held anchor")
+  unless decide (first.call = newer) && first.assignment == 1 do throw (IO.userError "wrong first grant")
+  let alternate ← Cursor.openSource tx other 1
+  reject (alternate.read (some a))
+  reject ((← alternate.observe).advance a)
+  reject (before.advance (a ++ "0"))
+  let lost : Postgres.Transaction := fun sql ro => do
+    let result ← tx sql ro
+    if !ro then throw (IO.userError "lost comparison reply")
+    return result
+  if phase == "seed" then
+    unless before.after.isNone do throw (IO.userError "unexpected initial marker")
+    let writer ← Cursor.openSource lost s 1
+    reject ((← writer.observe).advance a)
+    if ← before.advance a then throw (IO.userError "did not fence lost reply")
+    IO.FS.writeFile file a
+  else
+    unless before.after == some (← IO.FS.readFile file) do throw (IO.userError "lost held cursor")
+  let reopened ← Cursor.openSource tx {s with role := .realization 2 20 #[11, 9], limits := limits.reverse} 1
+  let atA ← reopened.observe
+  unless atA.after == some a do throw (IO.userError "roster order changed cursor")
+  let (#[second], some b) ← reopened.read atA.after | throw (IO.userError "missing held suffix")
+  unless decide (second.call = old) && second.assignment == 0 do throw (IO.userError "wrong held suffix")
+  if phase == "seed" then
+    -- A suppressed write at the original revision is no evidence of a competitor.
+    discard <| tx s!"CREATE FUNCTION {pin.domain}.suppress_cursor() RETURNS trigger LANGUAGE plpgsql
+        AS $fn$ BEGIN RETURN NULL; END $fn$;
+      CREATE TRIGGER suppress_cursor BEFORE UPDATE ON {pin.domain}.held_cursor
+        FOR EACH ROW EXECUTE FUNCTION {pin.domain}.suppress_cursor()" false
+    reject (atA.advance b)
+    discard <| tx s!"DROP TRIGGER suppress_cursor ON {pin.domain}.held_cursor;
+      DROP FUNCTION {pin.domain}.suppress_cursor()" false
+    let left ← IO.asTask (prio := .dedicated) (atA.advance b)
+    let right ← IO.asTask (prio := .dedicated) (atA.advance b)
+    let l ← IO.wait left
+    let r ← IO.wait right
+    unless (l.toOption, r.toOption) == (some true, some false) ||
+        (l.toOption, r.toOption) == (some false, some true) do
+      throw (IO.userError "expected one revision winner")
+    -- Advance through the remaining rows and wrap to the original marker.
+    for _ in [:2] do HeldRound.run source (fun _ => pure ()) (pure ()) true
+    let last ← Cursor.openSource lost s 1
+    reject (HeldRound.run last (fun _ => pure ()) (pure ()) true)
+    unless (← source.observe).after == some a do throw (IO.userError "did not wrap")
+    if ← atA.advance b then throw (IO.userError "stale comparison won after wrap")
+  let saved ← IO.ofExcept (Cursor.snapshot s (← tx (← IO.ofExcept (Cursor.statement s)) true))
+  unless saved == (5, some a) do throw (IO.userError "wrong saved revision or marker")
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, db] := args | throw (IO.userError "expected phase, psql, sqlite and database")
   let tx := Postgres.transactionOn {cmd := psql}
@@ -47,6 +124,7 @@ def main (args : List String) : IO Unit := do
       let .committed ← authority.resolve newer.key newer.request.claimant 1 .succeeded
         | throw (IO.userError "missing terminal result")
   else unless phase == "recover" do throw (IO.userError "invalid phase")
+  rounds tx pin phase db newer old
   let compare := fun expected => do
     let (rows, _) ← page 0 top none 16
     let localRows ← ResourceReservedSQLite.heldPage sqlite db top none 16 0 localPool.authority.lineage
@@ -106,6 +184,7 @@ def main (args : List String) : IO Unit := do
   let crossed := {pin with identity := (if pin.identity.startsWith "0" then "1" else "0") ++
     (pin.identity.drop 1).toString}
   reject (ResourceReservedPostgres.HeldPage.read tx crossed "test" limits 3 9 none 1)
+  reject (Cursor.openSource tx (heldScope crossed) 1)
   if phase == "recover" then
     -- PostgreSQL compares the expected assignment as exact text on replay.
     let setExpected := fun (text : String) => discard <| tx
@@ -126,9 +205,25 @@ def main (args : List String) : IO Unit := do
         throw (IO.userError "wrong held grant after restart")
       visited.set true) localPin.verify true
     unless ← visited.get do throw (IO.userError "lost held successor page")
+    -- A later higher request waits for wrap, even after the saved row settles.
+    let late : Call := {next with key := ⟨11, 0⟩}
+    submit pg.authority late 0
+    let resumed ← Cursor.openSource tx (heldScope pin) 16
+    let atMarker ← resumed.observe
+    let (rows, some endMarker) ← resumed.read atMarker.after | throw (IO.userError "lost upper bound")
+    unless decide (rows.toList.map (·.call) = [old, other, next]) do
+      throw (IO.userError "early wrap or crossed upper bound")
+    let (fresh, _) ← resumed.read (some endMarker)
+    unless decide (fresh.toList.map (·.call) = [old, other, next, late]) do
+      throw (IO.userError "missing fresh upper bound")
     -- JSON alone would discard the array lower bound.
     for changed in ["'{1,0}'", "'[0:1]={1,NULL}'"] do
       discard <| tx s!"UPDATE {pin.domain}.slot_grants SET charges = {changed}::bigint[]
         WHERE request_id = 2 AND generation = 10 AND operation = 2" false
       reject (page 2 10 none 1)
       reject (projected none 1)
+      reject (resumed.read atMarker.after)
+    discard <| tx s!"DELETE FROM {pin.domain}.held_cursor" false
+    reject (atMarker.advance endMarker)
+    reject (Cursor.openSource tx (heldScope pin) 1)
+    reject (Cursor.provision tx pin "test" limits #[(heldScope pin).role])
