@@ -132,6 +132,16 @@ Keep one writer per evaluator journal. The chart requests one evaluator replica 
 
 Set `namedAuthority.warmPool` on each worker and `warmPool` on each authority listener. The chart requires explicit `workers[].config.namedAuthority.trustDirectSuccess`. The walkthrough overrides the example with `false`. Enable only if success covers all charged descendants and delegated builds. Select a {ref "headless-admission-deployment"}[CI entry point] separately.
 
+### Run two Helm gateways with one fixed managed host
+
+The [fixed-host profile](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/examples/managed-warm-helm/README.md) in the repository’s `examples/managed-warm-helm` directory uses `backend.yaml` for the external builder Service and `gateways.yaml` for two gateway Pods behind one Service. Provision managed Iets separately. One Linux host runs the systemd worker. The operator sets its desired state to `running` or `stopped`. This profile does not scale worker Pods.
+
+Fence other writers and give `hydra-managed-warm-setup-postgres` three distinct fresh databases on one CloudNativePG writer for trigger registration, evaluator grants and managed work. The transactions commit separately. After uncertain or partial setup, keep all three histories offline for inspection. On success, protect the returned pins and use [render.jq](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/examples/managed-warm-helm/render.jq) with the original setup and site settings to produce the gateway, reconciler, scheduler, host controller and worker configurations.
+
+Preserve the execution directory, actuator journal and lock across controller replacement. On withdrawal, the {bpref "managed-warm-host-turn"}[host controller] suspends new grants and continues visiting charged work. Only an idle turn may withdraw the route and stop the worker.
+
+At `c9629be5c`, `check.sh` passed on PostgreSQL 17 and 18 with the interpreted installer. It checks refusal of database aliases and reuse after partial setup, and rejection of crossed pins by the renderer. The packaged installer and the [lifecycle extension](https://github.com/ConnorBaker/hydra/blob/c9629be5cc90dcd63428a6fb7b5d8ced2215758b/nixos-tests/kubernetes-managed-warm-lifecycle.py) to the {ref "check-helm-managed-gateways"}[six-guest gateway test] await verification.
+
 ## Verify the deployed behavior
 
 K3s checks use separate values. `nixos-tests/kubernetes-hydra.nix` covers {ref "kubernetes-failure-checks"}[browser failover]. `nixos-tests/kubernetes-warm-pool.nix` covers {ref "warm-worker-checks"}[scaling], {ref "warm-jobset-checks"}[jobsets], {ref "warm-pressure-checks"}[pressure] and {ref "warm-transfer-checks"}[transfers]. See {ref "replicated-controllers-deployment"}[failure assumptions].
