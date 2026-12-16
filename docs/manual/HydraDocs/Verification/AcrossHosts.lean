@@ -481,6 +481,8 @@ Stop both channel processes and the import daemon. After shutting down the contr
 
 This VM passed at `fd4f936f` in 392.32 seconds on x86-64 Linux. The four selected output paths, NAR identities and references agreed across the two receivers. The `delivery-channel` and `delivery-routes` checks passed at the same revision. Continuous availability across authority loss remains a separate obligation.
 
+At `ef30db152` the `scheduled-jobset-comparison-delivery` test passed on x86-64 Linux in 600.76 seconds (Nix store path hash `63a2rfs5v14x6m4yq0wam99701i3i0p3`). From 597.57 to 599.57 seconds the `nix-eval-jobs` receiver exercised the packaged {bpref "named-family-command"}[family command] after sender shutdown. It refused a different key, an acknowledgment paired with another job’s issuance and a selection mixing both jobs. The approved policy retained only the sibling job’s selected `dev` output. After the driver unlinked the original member root and ran garbage collection, the family root alone protected that output. The old member check failed. A fresh worker process reported `existing` and returned the same family reference, root and closure with a new observation tag.
+
 ## Which headless request published the selected output?
 
 At `9ad10f01` the Niks3 comparison passed the {ref "remote-managed-headless"}[managed remote case] and the separate foreground refusal below. The CI client used Python gRPC and the public ingress schema without a Nix plugin. The controller held the only queue files. A separate executor staged the signed derivation and input. The selected `dev`, unselected `out`, input and derivation were initially absent there and at the receiver. Output substitution was disabled.
