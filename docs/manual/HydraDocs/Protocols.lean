@@ -27,6 +27,7 @@ import HydraEvaluationLaws.Protocol.AsyncEvaluationStart
 import HydraSessions.AuthorityCall
 import HydraSessions.AuthorityCall.Projection
 import HydraSessions.AuthorityCall.Unary
+import HydraExecutionLaws.CausalAdmission.Discovery
 import HydraExecutionLaws.Protocol.CompletionRecovery
 import HydraExecutionLaws.Protocol.CompletionRecovery.Persistence
 import HydraExecutionLaws.Protocol.CompletionSession
@@ -485,12 +486,16 @@ Position 1, the marker and a replay of position 1 establish presence for that jo
 
 ## Discovery session refinement
 
-:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy") (tags := "open-obligation")
-*Open obligation.* Bind reports, terminal observations and recovered state to one producer invocation and its evidence. Preserve permissible discovery and dispatch through reordering, cuts and retries. Each dispatch must cite membership and satisfy policy when decided. Contending controllers must consume or transfer shared capacity and assignment authority at that decision.
+:::theorem "discovery-session-refinement" (parent := "protocols") (uses := "early-job-admission, accepted-report-prefix, causal-policy") (lean := "Hydra.CausalAdmission.Discovery.Producer, Hydra.CausalAdmission.Discovery.Contact, Hydra.CausalAdmission.Discovery.accepted, Hydra.CausalAdmission.Discovery.step, Hydra.CausalAdmission.Discovery.run, Hydra.CausalAdmission.Discovery.resume, Hydra.CausalAdmission.Discovery.receive, Hydra.CausalAdmission.Discovery.suffix, Hydra.CausalAdmission.Discovery.replay, Hydra.CausalAdmission.Discovery.terminal, Hydra.CausalAdmission.Discovery.dispatch_iff, Hydra.CausalAdmission.Discovery.dispatch, Hydra.CausalAdmission.Discovery.revoked, Hydra.CausalAdmission.Discovery.no_second_dispatch, Hydra.CausalAdmission.Discovery.Example.early_dispatch")
+Follow one protected evaluator journal from an empty inbox. Assume compatible positions, independent evidence for the terminal result and coverage, and a common order of policy changes and first assignments at one authority. Only pages matching the invocation, source and journal contribute reports or a marker. The receiver needs the marker and every declared position to seal. A cut preserves the inbox and shared authority. Reordering and retry with the same delivered events preserve final discovery. Earlier decisions can differ.
+
+Every first dispatch identifies a delivered positive report, its source and a selected output. At the decision the worker must still be permitted, compatible and able to use the inputs. The same transaction installs the assignment and charges shared capacity within its limits. Across these contacts, which include no release, even a rival controller with a fresh operation cannot dispatch the generation a second time.
 :::
 
-:::proof "discovery-session-refinement" (uses := "report-delivery-refinement, report-inbox-exact-retention")
-*Proof plan.* Interpret transport events as deliveries under stable invocation and position identities. For replay from the beginning, {bpref "report-inbox-exact-retention"}[exact retention] reduces final discovery agreement to compatible events with the same membership. Validate the marker and coverage, recover the actual checkpoint for suffix replay and apply receiver refinement. Connect offers to admission. Progress also needs delivery, eligible workers and fair scheduling.
+:::proof "discovery-session-refinement" (uses := "report-delivery-refinement, report-inbox-exact-retention, causal-admission-safety")
+Flatten the accepted pages of each prefix. {bpref "report-inbox-exact-retention"}[Exact retention] identifies the delivered ordinal behind each positive lookup. Apply {bpref "report-delivery-refinement"}[receiver refinement] from the actual checkpoint for a suffix. At a grant, replace the followed invocation’s report map with this projection and apply {bpref "causal-admission-safety"}[first admission] to the current ledger. Each successful attempt adds a hold. Policy changes preserve holds and may revoke eligibility.
+
+In the checked example another invocation with the same inputs cannot authorize the job. Position one from the right invocation suffices after a cut, even before position zero arrives. Adapters must establish page authenticity, journal and checkpoint continuity across replacement, current policy and shared transactions. Worker execution and scheduling progress need separate evidence.
 :::
 
 {ref "admission-interface"}[Admission] may precede staging. Execution needs each input when consumed, through prior staging, realization on demand or remote reads. A closure requirement needs evidence in the worker’s reading context. Policy may accept a cached result.
