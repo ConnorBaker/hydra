@@ -429,6 +429,8 @@ In the pinned Lean shell, regenerate the graph after changing imports, source pa
 
 With flake inputs cached, run `python3 scripts/check-isolation.py` in the same shell. It compares package paths after edits to temporary copies of tracked files. Build the affected component and run its fixtures to check linking and execution.
 
+At `582701e4`, the Linux isolation check passed for 29 Lean executables and their consumers across 69 variants. The standalone scheduler reads a retained quote through the evaluation interface. The managed warm worker executable uses launch preparation, while footprint measurement stays with the evaluator and regular worker that expose it. The managed warm wrapper passes the regular worker’s executable path for detached execution. The check tracks that package dependency separately from the managed executable’s imports.
+
 At `c0e8a9a0`, the import check validated 116 library roots and 712 direct local requirements. The Linux isolation check covered 26 executables and their consumers across 66 variants. All nine API leaves and nine core leaves excluded implementation packages from their transitive imports. Six sampled Nix outputs matched the exact filtered source sets and bytes.
 
 For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` and the Lean imports agreed. Closure sizes count uncompressed NAR bytes. The {ref "interface-client-check"}[combined interface client] ran with 28 local modules and refused imports of the worker entry point, gRPC delivery and SQLite notifications.
