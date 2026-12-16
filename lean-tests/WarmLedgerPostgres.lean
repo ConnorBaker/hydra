@@ -1,5 +1,6 @@
 import HydraSql.Batch
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Worker
 import HydraElasticityPostgres.WarmPool
 import HydraCompletionApi.ResourceReservation.Json
 import HydraWorkerFilesystem.ExecutionBoundary
@@ -444,13 +445,90 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   reject (pool.store.reserve ⟨43, 0⟩) "live handle accepted incomplete fleet"
   reject (Managed.provision tx (config "")) "repaired incomplete fleet"
 
+def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit := do
+  let c ← Managed.provision tx (config "")
+  let supervisorPool ← Managed.reopenScoped tx c 19
+  let controller ← Managed.reopen tx c 19
+  let scaler ← Managed.openLedger tx c
+  let physical ← Boundary.openNew directory
+  let workerInstance ← IO.ofExcept (WorkerInstance.parse "supervisor")
+  let other ← IO.ofExcept (WorkerInstance.parse "other-instance")
+  let d ← assignment
+  let handle : Hydra.Agent.Control.DispatchHandle := ⟨⟨101, 0⟩, d⟩
+  let peer : Hydra.Agent.Control.DispatchHandle := ⟨⟨102, 0⟩, {d with claimant := 20}⟩
+  let evidence := "joined fixture output".toUTF8
+  let entered ← IO.Promise.new (α := Bool)
+  let resume ← IO.Promise.new (α := Unit)
+  let scope := physical.managed fun actual => do
+    entered.resolve (actual == handle)
+    IO.wait resume.result!
+    return evidence
+  let supervisor ← supervisorPool.openWorker workerInstance scope
+  check (supervisor.worker.ledgerIdentity == some c.wireHistory) "worker lost its wire history"
+  let .some native := controller.store.lineage | throw (IO.userError "missing native history")
+  check (native.identity != c.wireHistory) "conflated native and wire histories"
+  physical.requireLedger (some (native.domain, c.wireHistory))
+  for granted in #[handle, peer] do
+    controller.store.reserve granted.key
+    let .grant (.recorded (.granted 0)) ← controller.store.grant granted.key d.operation
+      ⟨granted.dispatch.claimant, none, d.descriptor⟩ | throw (IO.userError "missing held grant")
+  reject (supervisor.worker.bind peer) "bound another claimant"
+  check ((← supervisor.worker.bind handle) == .bound) "exact worker bind refused"
+  scaler.reopen 19 other
+  check ((← supervisor.worker.start handle) == .unavailable) "obsolete actor started work"
+  check ((← controller.journal.read handle.key d) == .unrecorded) "refused Start consumed permission"
+  scaler.reopen 19 workerInstance
+  try
+    check ((← supervisor.worker.start handle) == .started) "admitted actor did not start"
+    check (← IO.wait entered.result!) "worker handed off a different dispatch"
+    check ((← supervisor.worker.start handle) == .existing) "repeat Start did not observe the original task"
+    check ((← controller.readInstance handle.key d (scope.identity handle)) == some workerInstance)
+      "admission did not retain the executing instance"
+    if assigned : handle.dispatch.claimant = (c.route 19).claimant then
+      check (← (supervisorPool.admission.readLaunchable workerInstance ⟨handle, assigned⟩
+        (scope.identity handle)).map Option.isSome) "the opened admission port could not read the claim"
+    else throw (IO.userError "fixture dispatch did not match the opened claimant")
+    check ((← supervisor.read handle.key) == .pending) "entry prematurely resolved the request"
+    reject (scaler.reopen 19 other) "replaced the active executing instance"
+  finally
+    resume.resolve ()
+  let mut committed := false
+  for _ in [:200] do
+    match ← supervisor.worker.complete handle (fun report => pure (report.toOption.map .succeeded)) with
+    | .proposed (.succeeded returned) (.ok .committed) =>
+      check (returned == evidence) "completion changed the joined result"
+      committed := true
+      break
+    | .noReply => IO.sleep 10
+    | _ => throw (IO.userError "unexpected managed supervisor completion")
+  check committed "managed supervisor did not observe the completed action"
+  check ((← supervisor.read handle.key) == .terminal (.succeeded evidence))
+    "worker and readback did not share completion history"
+  transactionGuard (controller.store.release handle.key d.assignment)
+  check ((← supervisor.worker.confirmQuiescence handle) == some .quiescent) "join could not retire exact claim"
+  let .settled true ← supervisor.worker.settle handle | throw (IO.userError "exact charge remained held")
+  scaler.reopen 19 other
+  scaler.reopen 20 other
+  let peerPool ← Managed.reopenScoped tx c 20
+  let peerIdentity := scope.identity peer
+  check ((← peerPool.admission.claim other ⟨peer, rfl⟩ peerIdentity) == .acquired)
+    "missing mixed-boundary negative control"
+  let .error problem ← (supervisor.worker.reconcileManagedPage none 1).toBaseIO
+    | throw (IO.userError "mixed boundary page did not fail closed")
+  check (problem.toString.contains "execution boundary shared by multiple claimants")
+    "unexpected mixed boundary error"
+  check ((← controller.journal.read peer.key peer.dispatch) == .claimed &&
+    (← controller.store.held).contains (peer.key, peer.dispatch.assignment))
+    "mixed boundary visit affected another claimant"
+
 end WarmTest
 
 def main : List String → IO Unit
   | ["managed-seed", psql, path, peer] => WarmTest.managedSeed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["managed-recover", psql, path] => WarmTest.managedRecover (transactionOn {cmd := psql}) path
+  | ["managed-supervisor", psql, dir] => WarmTest.managedSupervisor (transactionOn {cmd := psql}) dir
   | ["seed", psql, path, peer] => WarmTest.seed (transactionOn {cmd := psql})
       (transactionOn {cmd := psql, args := #["-d", peer]}) path
   | ["recover", psql, path] => WarmTest.recover (transactionOn {cmd := psql}) path
-  | _ => throw (IO.userError "expected seed|recover PSQL HISTORY_FILE [PEER]")
+  | _ => throw (IO.userError "expected seed|recover PSQL HISTORY_FILE [PEER] or managed-supervisor PSQL DIRECTORY")

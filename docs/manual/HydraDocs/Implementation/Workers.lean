@@ -134,6 +134,7 @@ import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
 import HydraElasticityPostgres.WarmPool
 import HydraElasticityPostgres.Managed
+import HydraElasticityPostgres.Managed.Worker
 import HydraWorkerRecovery.Recovery.Admission
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
@@ -1637,7 +1638,13 @@ The worker-facing port joins the route, admitted instance and original dispatch 
 
 In `WarmLedgerPostgres.lean` on PostgreSQL 17.12 and 18.7, replacement committed ahead of a blocked old claim, which came back refused. In reverse order the original claim committed and lost its reply. The waiting rebind failed, same-instance activation succeeded, and the old claim stayed charged. Restart retained the original instance and occurrence even behind a simulated older gate change. The worker filesystem gate supplied exact prevention and subsequently rejected the delayed action. A second case refused rebind during an active local action and rejected closure evidence for another occurrence under the same instance. The joined record permitted rebind before release. The entry fixture checks crossed route, instance, generation, assignment, descriptor and occurrence. It observes a fresh claim and preserves the historical instance after cancellation. A read blocked behind the retirement transaction sees no launchable occurrence after commit. The ordinary fixture still reopens an occupied claimant.
 
-Trust the schema and deny workers direct database access. Authenticate the worker, route and globally unique execution occurrence. The supervisor must validate irrevocable closure and whole-attempt drain for the original instance before recording evidence. The SQL comparisons and trigger require correspondence with the receipt rules. Physical entry still needs independent arbitration against replacement and drain. No deployed controller, promotion or worker transport uses this mode here.
+Trust the schema and give database access to the authority or trusted supervisor. Authenticate the worker, route and globally unique execution occurrence. The supervisor must validate irrevocable closure and whole-attempt drain for the original instance before recording evidence. The SQL comparisons and trigger require correspondence with the receipt rules. Physical entry still needs independent arbitration against replacement and drain.
+:::
+
+:::definition "postgres-warm-supervisor" (parent := "warm-pool-implementation") (uses := "postgres-warm-managed-launch, managed-admission-rpc, managed-warm-detached-entry") (lean := "Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool, Hydra.Controller.WarmPool.Postgres.Managed.reopenScoped, Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool.admission, Hydra.Controller.WarmPool.Postgres.Managed.Supervisor, Hydra.Controller.WarmPool.Postgres.Managed.ScopedPool.openWorker, Hydra.Agent.ExecutionAuthority.openManagedWorkerAt")
+One opened PostgreSQL pool supplies the indexed admission port, managed worker and completion read. The worker and journal carry the wire history and recheck the native history through the same provider. Start calls the admission port with the supervisor's instance and exact occurrence. Reads can recover the original claim. Retirement and settlement use the original dispatch and protected closure evidence.
+
+Give each claimant one protected execution boundary and exclude an obsolete supervisor from maintenance. A mixed-claimant page fails before retirement. `WarmLedgerPostgres.lean` checks refused Start for an obsolete instance, a fresh Start and its replay, completion readback, and release after the file-backed join. It also checks that a mixed page leaves the foreign claim held. The fixture supplies the action. Serving active workers, running their detached Nix process through this attachment, and writer failover remain separate deployment work.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
