@@ -182,6 +182,12 @@ observed branch. A trusted, same-invocation Iets worker supplies this premise. -
 public def Frame.Represents {geometry : Geometry} (frame : Frame geometry) (actualChildren : Set String) : Prop :=
   ∀ child, frame.coversChild child = true → (child ∈ frame.children ↔ child ∈ actualChildren)
 
+/-- A single worker owns every child, including at the configured split depth. -/
+public theorem Frame.Represents.mem_iff {geometry : Geometry} {frame : Frame geometry}
+    {actual : Set String} (faithful : frame.Represents actual) (one : geometry.count = 1)
+    (child : String) : child ∈ frame.children ↔ child ∈ actual :=
+  faithful child (by simp [Frame.coversChild, one])
+
 /-- Structural coverage entails a genuinely missing segment under the
 enumerated branch. In particular a job below the queried path would
 contradict its required first edge at this branch. -/

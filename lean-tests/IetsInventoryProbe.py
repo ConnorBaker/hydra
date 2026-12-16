@@ -110,6 +110,35 @@ def capture(executable, scratch, collector=False):
         if collector:
             check_collector(executable, env, arguments, scratch, chunks, chunk, read_frames(result.stdout))
 
+    if collector:
+        # An aggregate may refer to a real sibling or to a missing constituent.
+        # The inventory mode never asks Iets to resolve that relation.
+        observations = []
+        for target in ["member", "missing"]:
+            tree = """{
+              member = d;
+              broken = throw "diagnostic leaf";
+              nested."literal.dot" = d // { _hydraAggregate = true; constituents = [ "%s" ]; };
+            }""" % target
+            command = [executable, "eval-jobs", "--workers", "1", *flags,
+                       "--force-recurse", "--chunks", "1", "--chunk", "0", "--chunk-depth", "2",
+                       "--expr", declaration + tree, "--emit-branch-inventory"]
+            run = subprocess.run(command, env=env, capture_output=True, timeout=30, check=True)
+            (scratch / f"tree-{target}.jsonl").write_bytes(run.stdout)
+            observations.append(ordinary_rows(read_frames(run.stdout)))
+        assert observations[0] == observations[1], "constituents changed named reports"
+        refused = subprocess.run([*command, "--constituents"], env=env, capture_output=True, timeout=30)
+        assert refused.returncode != 0 and b"--emit-branch-inventory requires" in refused.stderr
+
+        # The slice can look complete at every observed node while omitting a peer.
+        partial = [executable, "eval-jobs", "--workers", "1", *flags,
+                   "--force-recurse", "--chunks", "2", "--chunk", "0", "--chunk-depth", "1",
+                   "--expr", declaration + "{ a = d; b = d; }", "--emit-branch-inventory"]
+        run = subprocess.run(partial, env=env, capture_output=True, timeout=30, check=True)
+        frames = read_frames(run.stdout)
+        assert len(frames) == 2 and frames[0]["attrs"] == frames[1]["attrPath"]
+        (scratch / "tree-slice.jsonl").write_bytes(run.stdout)
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)

@@ -447,4 +447,96 @@ public theorem Sealed.cover_iff_eqOn (projected : sealed.project = .ok projectio
       exact inventory target requested omission (same ▸ Projection.omission_cited hit)
   · exact cover_of_eqOn projected
 
+private def Projection.indexed (p : Projection geometry) (path : List String) : Bool :=
+  match p.byPath[path]? with
+  | some found => found.val.event.path == path
+  | none => false
+
+/-- Check closure of the whole named report tree in one unpartitioned
+journal. Every enumerated child needs its own observation. A skipped node
+leaves the tree open. Diagnostics are reports, never branch inventories. -/
+public def Sealed.reportTree (sealed : Sealed geometry) : Option (Projection geometry) := do
+  let .ok p := sealed.project | none
+  if (geometry.count == 1 && p.indexed [] && p.replay.rows.all fun row =>
+    match row.event with
+    | .report _ => true
+    | .inventory frame => frame.children.all fun child => p.indexed (frame.request.path ++ [child])) then
+    some p else none
+
+/-- The returned projection agrees on every segmented name with the
+traversal's report tree. Require faithful cited leaves, faithful branch
+inventories and a tree whose reports are leaves reached through actual
+edges. No assumption says that every expected report was emitted.
+This describes reports, including diagnostics, not aggregate membership. -/
+public theorem Sealed.reportTree_sound (checked : sealed.reportTree = some projection)
+    (actual : List String → Option (Except Iets.Diagnostic Iets.Job))
+    (children : List String → Set String)
+    (report : ∀ row observed, sealed.Cites row → row.event = .report observed →
+      actual observed.name = some observed.result)
+    (inventory : ∀ row frame, sealed.Cites row → row.event = .inventory frame →
+      actual frame.request.path = none ∧ frame.Represents (children frame.request.path))
+    (leaf : ∀ path result, actual path = some result → ∀ child suffix,
+      actual (path ++ child :: suffix) = none)
+    (edge : ∀ path child suffix result, actual (path ++ child :: suffix) = some result →
+      child ∈ children path) :
+    sealed.project = .ok projection ∧ projection.answer = actual := by
+  unfold reportTree at checked
+  cases projected : sealed.project with
+  | error => simp [projected] at checked
+  | ok p =>
+    simp [projected] at checked
+    obtain ⟨⟨⟨one, root⟩, closed⟩, rfl⟩ := checked
+    have same := project_replay projected
+    refine ⟨rfl, ?_⟩
+    have step : ∀ path, p.indexed path = true →
+        p.answer path = actual path ∧
+        ∀ child suffix result, actual (path ++ child :: suffix) = some result →
+          p.indexed (path ++ [child]) = true := by
+      intro path indexed
+      unfold Projection.indexed at indexed
+      cases hit : p.byPath[path]? with
+      | none => simp [hit] at indexed
+      | some entry =>
+        simp [hit] at indexed
+        have cited : sealed.Cites entry.val := same ▸ Sealed.cites_of_mem entry.property
+        cases event : entry.val.event with
+        | report observed =>
+          have answer := report _ _ cited event
+          simp [event, Event.path] at indexed
+          subst path
+          refine ⟨by simp [Projection.answer, Projection.reportAt, hit, event, answer], ?_⟩
+          intro child suffix result expected
+          rw [leaf _ _ answer] at expected
+          contradiction
+        | inventory frame =>
+          obtain ⟨branch, faithful⟩ := inventory _ _ cited event
+          simp [event, Event.path] at indexed
+          subst path
+          refine ⟨by simp [Projection.answer, Projection.reportAt, hit, event, branch], ?_⟩
+          intro child suffix result expected
+          have present := (faithful.mem_iff one child).mpr (edge _ _ _ _ expected)
+          obtain ⟨i, hi, atRow⟩ := Array.mem_iff_getElem.mp entry.property
+          have all := closed i hi
+          rw [atRow, event] at all
+          exact (Array.all_eq_true_iff_forall_mem.mp all) child present
+    have emitted : ∀ path suffix result, p.indexed path = true →
+        actual (path ++ suffix) = some result → p.answer (path ++ suffix) = some result := by
+      intro path suffix result indexed expected
+      induction suffix generalizing path with
+      | nil => simpa [(step path indexed).1] using expected
+      | cons child suffix ih =>
+        have next := (step path indexed).2 child suffix result expected
+        rw [List.append_cons] at expected ⊢
+        exact ih _ next expected
+    funext name
+    cases result : actual name with
+    | some value => simpa using emitted [] name value root (by simpa using result)
+    | none =>
+      cases found : p.answer name with
+      | none => rfl
+      | some value =>
+        obtain ⟨row, hit, event⟩ := Projection.answer_row found
+        have contradiction := report _ _ (same ▸ Projection.report_cited hit) event
+        simp [result] at contradiction
+
 end Hydra.Evaluator.IetsInventoryJournal
