@@ -791,6 +791,8 @@ The caller must generate fresh challenges and authenticate the route. Decoding c
 
 `ManagedAdmissionGrpc.lean` connects the registered gRPC listener to the protected PostgreSQL writer. A closed gate and an obsolete instance receive refusal. A crossed route and a legacy command cannot invoke the port. Dropping the reply after a committed claim leaves the hold and original instance in the writer. A later invocation rejects the old reply. Exact retry observes the consumed permission. Retirement removes the launchable observation and keeps its historical binding.
 
+Run `nix run .#hydra-managed-admission-postgres -- CONFIG` to serve this port for one configured claimant. The JSON file supplies `postgres` (`service` and absolute `serviceFile`), native `history`, `wireHistory`, `scope`, `pool`, `resourceLimits`, the provisioned `claimants` roster, the chosen `claimant`, numeric `host` and `port`. Supply claimant IDs as decimal strings. Startup checks the existing managed pool and binds the listener to its wire history, scope and claimant.
+
 Pair deployment responses with their invocations and authenticate the instance and route. The port supports admission and readback. Completion and physical entry have separate contracts.
 :::
 

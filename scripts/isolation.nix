@@ -12,6 +12,7 @@ let
     "hydra-init-evaluator-comparison"
     "hydra-scheduler-highs"
     "hydra-scheduler-postgres"
+    "hydra-managed-admission-postgres"
     "hydra-local"
     "hydra-local-web"
     "hydra-local-direct"

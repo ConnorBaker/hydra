@@ -525,6 +525,9 @@
           hydra-scheduler-highs = pkgs.callPackage programs.hydra-scheduler-highs.wrap { };
           hydra-phase-forecast = pkgs.callPackage programs.hydra-phase-forecast.wrap { };
           hydra-scheduler-postgres = pkgs.callPackage programs.hydra-scheduler-postgres.wrap { };
+          hydra-managed-admission-postgres =
+            pkgs.callPackage programs.hydra-managed-admission-postgres.wrap
+              { };
           hydra-postgres-promote = pkgs.callPackage programs.hydra-postgres-promote.wrap { };
           hydra-trigger-registry = pkgs.callPackage programs.hydra-trigger-registry.wrap { };
           hydra-trigger-registry-sqlite = pkgs.callPackage programs.hydra-trigger-registry.wrap {
@@ -657,6 +660,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-scheduler-postgres;
             meta.description = "Visit one page of named PostgreSQL realization grants";
+          };
+          hydra-managed-admission-postgres = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-admission-postgres;
+            meta.description = "Serve managed admission for one PostgreSQL warm pool claimant";
           };
           hydra-postgres-promote = {
             type = "app";

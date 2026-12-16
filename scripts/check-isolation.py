@@ -410,6 +410,10 @@ def check_component_imports(graph, roots, libraries):
         "hydra-scheduler-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
         ),
+        "hydra-managed-admission-postgres": (
+            "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-server",
+            "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite", "hydra-lib-nix-execution",
+        ),
         "hydra-trigger-registry": (
             *completion_sql, "hydra-lib-registry-realization-api",
         ),
