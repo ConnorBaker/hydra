@@ -884,7 +884,8 @@ theorem interrupted {failure : ReadError} {n : Nat}
   · intro i p q b a v tag c read same accepted partialRead
     obtain ⟨_, call, decoded⟩ := read
     refine ioStep.mpr ⟨_, _, call, ?_⟩
-    simp only [decoded, same, accepted, beq_eq_false_iff_ne.mpr partialRead]
+    simp only [decoded, same, accepted, terminalPage?, beq_eq_false_iff_ne.mpr partialRead,
+      Bool.false_eq_true, ↓reduceIte]
     rfl
   · intros; rfl
 

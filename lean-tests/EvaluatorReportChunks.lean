@@ -616,6 +616,39 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     require ((← offsets.get) == #[0, Grpc.maxChunkBytes] && !(← opened.get))
       "a terminal suffix failure changed the route or continued the read"
 
+  -- Hold the SQLite token and total fixed. A changed split is observable,
+  -- while a provider that substitutes the final byte can retain both headers.
+  for moveSplit in [true, false] do
+    offsets.set #[]
+    let opened ← IO.mkRef false
+    let changed : Journal.TerminalChunks := fun key count offset limit bound => do
+      offsets.modify (·.push offset)
+      let result ← ranges key count offset limit bound
+      let .chunk c := result | return result
+      if moveSplit then
+        if offset == 0 then return result
+        return .chunk { c with sourceSize := c.sourceSize + 1, outcomeSize := c.outcomeSize - 1 }
+      if offset + c.bytes.size != budget then return result
+      return .chunk { c with bytes := c.bytes.set! (c.bytes.size - 1) 0 }
+    let monitored := Grpc.registerOpenSourceChunks
+      (Grpc.registerTerminalChunks server changed (some id) budget)
+      (fun _ _ _ _ _ => do opened.set true; return .absent) (some id)
+    withPeer monitored fun ep => do
+      let reply ← Grpc.readPageAtAuthority { ep with timeoutMs := 120000 } id attempt 1 1 budget
+      if moveSplit then
+        let .error (.invalidReply "terminal split changed") := reply
+          | throw (IO.userError "missed changed split under an unchanged terminal token")
+        require ((← offsets.get) == #[0, Grpc.maxChunkBytes]) "continued after a changed split"
+      else
+        let .ok receipt := reply | throw (IO.userError "expected the unchanged token to pass")
+        let .page p := receipt.value | throw (IO.userError "missing altered terminal page")
+        let altered := bytes.set! (bytes.size - 1) 0
+        require (p.attempt == attempt && p.start == 1 && p.source == binding && p.reports.isEmpty &&
+          p.terminal == some ⟨1, altered⟩ && p.terminal != some marker) "wrong altered terminal"
+        require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes))
+          "skipped a terminal range"
+    require (!(← opened.get)) "switched from a terminal suffix to an open page"
+
   -- The protected reader can also restart from ordinal zero after sealing.
   -- Stop midway through the oversized outcome before retrying the same read.
   let read := SQLiteJournal.recordChunks sqlite db (some id)
