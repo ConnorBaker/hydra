@@ -1,6 +1,12 @@
-name: Direct launcher on Arm Linux
+name: Local launchers on Arm Linux
 on:
   workflow_dispatch:
+    inputs:
+      profile:
+        description: Launcher check
+        type: choice
+        options: [direct, services]
+        default: direct
   push:
     branches:
       - vibe-coding/denotational-design
@@ -8,11 +14,12 @@ permissions:
   contents: read
 jobs:
   greeting:
-    # Opt in by starting the pushed tip's subject with "[run-arm-direct] " (case-insensitive).
+    # Opt in with one prefix and a space at the start of the pushed tip subject.
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'push' && !github.event.deleted &&
-       startsWith(github.event.head_commit.message, '[run-arm-direct] '))
+       (startsWith(github.event.head_commit.message, '[run-arm-direct] ') ||
+        startsWith(github.event.head_commit.message, '[run-arm-services] ')))
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 120
     steps:
@@ -28,7 +35,9 @@ jobs:
     - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
       with:
         enable_kvm: false
-    - name: Build and run the greeting through the Perl site and direct gateway
+    - name: Build and run the greeting through the Perl site
+      env:
+        SERVICES: ${{ inputs.profile == 'services' || startsWith(github.event.head_commit.message, '[run-arm-services] ') }}
       timeout-minutes: 110
       run: |
         test "$(nix eval --impure --raw --expr builtins.currentSystem)" = aarch64-linux
@@ -51,6 +60,19 @@ jobs:
         sampler=$!
         set +m
         trap 'kill -- "-$sampler" 2>/dev/null || true; sample_resources' EXIT
+        if [[ "$SERVICES" == true ]]; then
+          for package in hydra-local-web hydra-evaluator-worker hydra-realization-worker hydra-local; do
+            nix build -L --no-update-lock-file --max-jobs 1 --cores 2 --out-link ".lake/$package" ".#$package"
+            nix path-info -Sh ".lake/$package"
+          done
+          check=(nix shell --inputs-from . --no-update-lock-file nixpkgs#python3 nixpkgs#nix
+                 nixpkgs#grpc-health-probe --command python3 scripts/check-local-direct.py)
+          "${check[@]}" .lake/hydra-local-web/bin/hydra --split \
+            .lake/hydra-evaluator-worker/bin/hydra-evaluator-worker \
+            .lake/hydra-realization-worker/bin/hydra-realization-worker
+          "${check[@]}" .lake/hydra-local/bin/hydra --bundled
+          exit 0
+        fi
         nix build -L --no-update-lock-file --out-link .lake/direct .#hydra-local-direct
         nix path-info -Sh .lake/direct
         nix shell --inputs-from . --no-update-lock-file nixpkgs#python3 nixpkgs#nix --command python3 scripts/check-local-direct.py .lake/direct/bin/hydra
