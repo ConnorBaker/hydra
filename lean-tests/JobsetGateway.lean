@@ -538,7 +538,19 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
   reject "independent of the data writer" (discard <| resolve { authority with dataSystemId := 11 })
   let some fixed := split.realizationWorker | throw (IO.userError "lost the worker")
   let dynamic := { fixed with profiles := #[], dynamicScope := some ⟨"key", "local", "local", #["linux"]⟩ }
-  for invalid in [{ split with plannedRealization := true }, { split with realizationWorker := some dynamic },
+  let retained := { dynamic with publication := some ⟨"local", "receiver", "local", "/roots", 81⟩ }
+  let routedWorker := fun worker => { split with realizationWorker := some worker }
+  let published := routedWorker retained
+  IO.ofExcept published.checkHeadless
+  IO.ofExcept ({ active with realizationWorker := some dynamic } : RemoteConfig).checkHeadless
+  for invalid in [{ published with plannedRealization := true }, { published with evaluationAdmission := none },
+      { published with reservations := none },
+      { published with registry := .postgres none none (some { route with postgres := none, database := some "/route" }) },
+      routedWorker { retained with profiles := fixed.profiles },
+      routedWorker { fixed with publication := retained.publication },
+      routedWorker { retained with movableEndpoint := some true },
+      routedWorker { retained with previousEndpoint := some ⟨"127.0.0.1", 4⟩ },
+      { split with plannedRealization := true }, { split with realizationWorker := some dynamic },
       { split with registry := .postgres none none (some { route with database := some "/route" }) },
       { split with registry := .postgres none none (some { route with postgres := none, database := some "/route" }) }] do
     if invalid.checkHeadless.isOk then throw (IO.userError "accepted an unsupported split route")
@@ -553,7 +565,8 @@ private def checkHeadless (durable : DurableService) : IO Unit := do
     if config.checkHeadless.isOk then
       throw (IO.userError "accepted an incomplete split controller")
 
-  for (mode, expected) in [(active, #[]), (split, #[]), (planned, #[]), (legacy, #["poll", "wake"])] do
+  for (mode, expected) in [(active, #[]), (split, #[]), (published, #[]),
+      (planned, #[]), (legacy, #["poll", "wake"])] do
     let events ← IO.mkRef (#[] : Array String)
     let wake := fun (_ : DurableReceipt) => do
       events.modify (·.push "wake")
@@ -1105,9 +1118,40 @@ private def checkLocal : IO Unit := do
   let stale := { boundary with scope := if epoch == "1" then "2" else "1" }
   let .expired ← service.catalog ⟨some stale, 2⟩ | throw (IO.userError "accepted foreign cursor")
 
+-- Start the controller on an empty authority. Only listeners run when
+-- registering work and recovering the same receipt after database restart.
+private def checkRoutedPublication (phase file : String) : IO Unit := do
+  let settings ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let config : Hydra.Web.Jobsets.Config ← IO.ofExcept (fromJson? settings)
+  let remote ← IO.ofExcept (settings.getObjValAs? RemoteConfig "remote")
+  let some worker := remote.realizationWorker | throw (IO.userError "missing worker")
+  if phase == "controller" then
+    return ← withReconciliation config remote (pure ())
+  unless phase == "register" || phase == "replay" do
+    throw (IO.userError "expected controller, register or replay")
+  let reject := fun (reason : String) (changed : NativeWorker.Config) => do
+    let .error cause ← (withReconciliation config { remote with realizationWorker := some changed }
+      (pure ())).toBaseIO | throw (IO.userError "accepted a different routed controller")
+    unless cause.toString.contains reason do throw cause
+  reject "requires local stores" { worker with
+    dynamicScope := worker.dynamicScope.map fun scope => { scope with targetStore := "other" } }
+  reject "local retention requires" { worker with
+    publication := worker.publication.map fun pub => { pub with store := "daemon" } }
+  reject "native-worker: different" { worker with
+    publication := worker.publication.map fun pub => { pub with authority := 82 } }
+  withRemoteService config remote fun service => do
+    let .registered id replay ← service.trigger "fixture" "build" true (some "key")
+      | throw (IO.userError "missing routed trigger receipt")
+    let some history ← service.history "fixture" "build" | throw (IO.userError "missing routed history")
+    unless replay == (phase == "replay") && history.runs.map (·.id) == #[id] do
+      throw (IO.userError "routed registration and history disagree")
+    IO.println id
+
 def main : List String → IO Unit
+  | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
     checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--logs", nixStore, root] => checkLogs nixStore root
-  | _ => throw (IO.userError "expected CURL, --client PERL LIB SCRIPT or --logs NIX-STORE ROOT")
+  | _ => throw (IO.userError
+    "expected CURL, --client PERL LIB SCRIPT, --logs NIX-STORE ROOT or --routed-publication PHASE CONFIG")

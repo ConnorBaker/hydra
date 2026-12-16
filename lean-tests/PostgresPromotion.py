@@ -431,7 +431,54 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         stop_servers(spec)
 
 
-def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
+def routed_publication(data, lean, driver, psql, config, root, nix_bin):
+    receiver = f"local?root={root / 'receiver'}&store=/nix/store"
+    nix_store = str(Path(nix_bin) / "nix-store")
+    subprocess.run([nix_store, "--store", receiver, "--init"], check=True, timeout=10)
+    gateway = root / "gateway.json"
+    gateway.write_text(json.dumps({
+        "tools": {"iets": "/iets", "nix": str(Path(nix_bin) / "nix"), "nixStore": nix_store,
+                  "store": "local", "storeDir": "/nix/store"},
+        "jobsets": [{"project": "fixture", "name": "build", "source": "current", "evaluationArgs": [],
+                     "selections": [{"name": ["job"], "output": "out"}]}],
+        "remote": {
+            "headlessReconciliation": True,
+            "registry": {"backend": "postgres", "executable": psql, "postgresRoute": json.loads(config.read_text())},
+            "evaluator": {"authority": "journal", "host": "127.0.0.1", "port": 1, "iets": "/iets"},
+            "profiles": [{"project": "fixture", "jobset": "build", "profile": "source"}],
+            "evaluationAdmission": {"pool": "evaluation", "slots": 1},
+            "reservations": {"pool": "realization", "slots": 1},
+            "realizationWorker": {
+                "name": "worker", "host": "127.0.0.1", "port": 2,
+                "dynamicScope": {"key": "dynamic", "originStore": "local", "targetStore": "local",
+                                 "systems": ["x86_64-linux"]},
+                "publication": {"sourceStore": "local", "destination": "receiver", "store": receiver,
+                                "rootDirectory": str(root / "roots"), "authority": 81},
+            },
+        },
+    }))
+
+    def drive(phase):
+        return subprocess.check_output([lean, "-DwarningAsError=true", "--run", driver,
+                                        "--routed-publication", phase, gateway], text=True, timeout=35).strip()
+
+    def observe(phase):
+        receipt = drive(phase)
+        assert receipt and receipt == query(data, OLD, "SELECT invocation FROM hydra_jobset_run_registry.runs")
+        policy = query(data, OLD, "SELECT convert_from(binding, 'UTF8') FROM hydra_reserved_evidenced.publication_policy")
+        assert json.loads(policy) == json.loads(gateway.read_text())["remote"]["realizationWorker"]["publication"]
+        assert (root / "roots").is_dir()
+        for schema in ("hydra_reserved_evaluation", "hydra_reserved_evidenced"):
+            assert query(data, OLD, f"SELECT count(*) FROM {schema}.slot_grants") == "0"
+        return receipt
+
+    drive("controller")
+    original = observe("register")
+    restart_server(data, OLD)
+    assert observe("replay") == original
+
+
+def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root, nix_bin=None):
     data = {"pg": str(Path(pg_bin).resolve()), "root": str(root)}
     ledger_root = root / "ledger"
     ledger_root.mkdir()
@@ -480,6 +527,9 @@ def run_route_authority(lean, driver, promoter, pg_bin, sqlite, root):
         assert refused.returncode != 0 and "provide either" in refused.stderr
         assert not stale_file.exists()
         promote_cli("provision")
+        if nix_bin is not None:
+            routed_publication(data, lean, driver, psql, config, root, nix_bin)
+            return
         # Recreate a single-scope legacy installation while the fixture
         # exclusively controls the still-active route, before any client work.
         sql(data, OLD, "DROP INDEX hydra_authority_gate.dedicated_scope")
@@ -590,6 +640,10 @@ if __name__ == "__main__":
         with tempfile.TemporaryDirectory(prefix="pgg-", dir=os.environ["TMPDIR"]) as work:
             run_cooperative(*sys.argv[2:], Path(work).resolve())
         print("PostgreSQL gate, applied cutoff recovery, and stale managed reads on the live old writer passed")
+    elif len(sys.argv) == 8 and sys.argv[1] == "routed-publication":
+        with tempfile.TemporaryDirectory(prefix="pgp-", dir=os.environ["TMPDIR"]) as work:
+            run_route_authority(*sys.argv[2:7], Path(work).resolve(), sys.argv[7])
+        print("Routed headless registration and retained publication policy replay passed")
     elif len(sys.argv) == 7 and sys.argv[1] == "route-authority":
         with tempfile.TemporaryDirectory(prefix="pgr-", dir=os.environ["TMPDIR"]) as work:
             run_route_authority(*sys.argv[2:], Path(work).resolve())

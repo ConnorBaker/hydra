@@ -157,9 +157,10 @@ def RemoteConfig.reconstructionBytes (remote : RemoteConfig) : Nat :=
   remote.reportReconstructionBytes.getD Grpc.maxReportBytes
 
 /-- A separate controller needs both reservation authorities. For routed
-writers require an external authority that every replica can identify. The
-shared route resolver validates the cluster identities and writer roster
-before any application transaction. -/
+writers require an external authority and either fixed profiles or an
+evidenced worker with a retained destination. The PostgreSQL adapter checks
+the launch stores and opens the receiver for both roles. Replicas must
+share the protected receiver and its retention directory. -/
 def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := do
   unless remote.headlessReconciliation do throw "expected remote.headlessReconciliation = true"
   let some worker := remote.realizationWorker
@@ -168,8 +169,10 @@ def RemoteConfig.checkHeadless (remote : RemoteConfig) : Except String Unit := d
   | .sqlite .. | .postgres _ (some _) none => pure ()
   | .postgres _ none (some route) =>
     unless route.postgres.isSome && route.database.isNone && route.sqlite.isNone &&
-        !remote.plannedRealization && remote.notifications.isNone && worker.dynamicScope.isNone do
-      throw "routed headlessReconciliation requires an external PostgreSQL authority and fixed profiles without a planner"
+        !remote.plannedRealization && remote.notifications.isNone do
+      throw "routed headlessReconciliation requires an external PostgreSQL authority without a planner or notifications"
+    if worker.dynamicScope.isSome && worker.publication.isNone then
+      throw "routed headlessReconciliation with dynamicScope requires retained worker publication"
   | _ => throw "headlessReconciliation requires one explicit registry authority"
   unless remote.evaluator.isSome && remote.evaluationAdmission.isSome && remote.reservations.isSome &&
       remote.triggerRegistry.isNone && remote.namedQueue.isNone && remote.publication.isNone &&
