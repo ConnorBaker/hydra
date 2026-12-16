@@ -63,6 +63,24 @@ def compare(iets, sqlite, nix_store, work):
             subprocess.run(["lean", "-DwarningAsError=true", "--run", "lean-tests/IetsContext.lean",
                             sqlite, scratch, nix_store, iets, root, source_hash, expected, mode],
                            check=True, env=inherited, timeout=60)
+        # Freeze the same literal input for stock and controlled traversal.
+        # The missing case reuses the first manifest as a crossed-source control.
+        stock = nix_store.with_name("nix-instantiate")
+        for case, member in [("present", "leaf"), ("missing", "absent"), ("invalid", "leaf.*")]:
+            scratch = work / case
+            scratch.mkdir()
+            expression = scratch / "aggregate.nix"
+            expression.write_text("""
+              let d = derivation { name = "literal"; outputs = [ "out" ];
+                                   system = "x86_64-linux"; builder = "/bin/sh"; };
+                  agg = name: d // { _hydraAggregate = true; constituents = [ name ]; };
+              in { top = agg "mid"; mid = agg "%s"; leaf = d; }
+            """ % member)
+            stored = store("--add", expression)
+            subprocess.run(["lean", "-j1", "-DwarningAsError=true", "--run", "lean-tests/IetsContext.lean",
+                            "manifest", sqlite, scratch, nix_store, iets, stored,
+                            store("--query", "--hash", stored), evaluator_hash, stock, case],
+                           check=True, timeout=90)
         assert requests == [], "controlled evaluation reached the loopback source"
         assert "drvPath" in unqualified(env)
         assert requests == ["/input"]

@@ -1,7 +1,9 @@
+import HydraEvaluation.IetsInventoryProfile.Manifest
 import HydraEvaluation.IetsInventoryLive
 import HydraEvaluationSQLite.Journal
 
 open Hydra.Evaluator
+open Hydra.Evaluator.IetsInventoryProfile.Manifest (declarations)
 open Hydra.Evaluator.IetsInventoryJournal
 open Hydra.Evaluator.ShardPlanner (Geometry geometry)
 
@@ -119,30 +121,6 @@ private def aggregate (member : String) := r#"
       agg = name: d // { _hydraAggregate = true; constituents = [ name ]; };
   in { top = agg "mid"; mid = agg "# ++ (Lean.toJson member).compress ++ "; leaf = d; }"
 
-private structure Declared where
-  name : String
-  members : List String
-  drv : String
-  output : String
-  deriving Lean.FromJson
-
-private def declarations (stock expression : String) : IO (List Declared) := do
-  let inspect := r#"
-    jobs:
-    let literal = s: builtins.isString s && builtins.match "[a-z]+" s != null;
-        read = name:
-          let j = jobs.${name};
-              members = if j._hydraAggregate or false then j.constituents
-                        else assert !(j ? constituents); [];
-          in assert literal name && j.type == "derivation" && j.outputs == ["out"];
-             assert builtins.all literal members;
-             { inherit name members; drv = j.drvPath; output = j.outPath; };
-    in map read (builtins.attrNames jobs)
-  "#
-  let raw ← IO.Process.run { cmd := stock, args := #["--eval", "--strict", "--json",
-    "--pure-eval", "--option", "allow-import-from-derivation", "false", "--expr",
-    "(" ++ inspect ++ ") (" ++ expression ++ ")"] }
-  IO.ofExcept (Lean.Json.parse raw >>= Lean.fromJson?)
 
 private def checkAggregate {partition : Geometry} (executable : System.FilePath) (stock : String)
     (store : JournalStore) (chunk : Fin partition.count) (number : UInt64) (member : String)
@@ -201,7 +179,9 @@ def main (args : List String) : IO Unit := do
   let present ← checkAggregate executable stock store only 6 "leaf" true
   let missing ← checkAggregate executable stock store only 7 "absent" false
   check (present == missing) "changed edges altered the named jobs"
-  for expression in [aggregate "leaf.*", "{ nested.job = 1; }"] do
+  for expression in [aggregate "leaf.*", "{ nested.job = 1; }",
+      (aggregate "leaf").replace "_hydraAggregate = true;" "_hydraAggregate = true; _hydraGlobConstituents = true;",
+      (aggregate "leaf").replace "[ name ]" "[ d ]"] do
     let .error _ ← (declarations stock expression).toBaseIO
       | throw (IO.userError "unsupported aggregate syntax supplied edges")
   let split ← IO.ofExcept (geometry 2 2 2)
