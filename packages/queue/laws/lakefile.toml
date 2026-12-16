@@ -141,6 +141,10 @@ name = "hydra-lib-worker-rpc"
 path = "../../worker/implementations/grpc"
 
 [[require]]
+name = "hydra-lib-worker-rpc-laws"
+path = "../../worker/implementations/grpc-laws"
+
+[[require]]
 name = "hydra-lib-worker-server"
 path = "../../worker/implementations/server"
 

@@ -4,6 +4,7 @@ import HydraWorkerRpcLaws.Grpc.Activities.Exchange
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.NamedControl
+import HydraQueueLaws.WorkerDispatch.NamedObservation
 import HydraNixExecution.ExecutionAuthority
 import HydraWorker.ExecutionAuthority.Completion
 import HydraWorker.ExecutionAuthority.CompletionHistory
@@ -628,6 +629,12 @@ Recover the grant using the original proposal’s winning receipt. Take the tran
 
 In `lean-tests/NamedRealizationScope.lean`, swap the endpoints for claimants four and five and reopen the consumer. Each sweep sends Bind then Observe for the same grant and activation. Claimant four’s configured destination changes between sweeps. The test uses recording transports. Agreement with {bpref "fixed-executor-admission"}[directory admission] requires a shared roster.
 
+:::theorem "named-worker-ordinary-observation" (parent := "queue-admission-implementation") (uses := "named-worker-selected-client, named-worker-control-projection, worker-advance-projection") (lean := "Hydra.Controller.WorkerDispatch.Projected.ordinary_observation, Hydra.Controller.WorkerDispatch.Projected.ObservationLink, Hydra.Controller.WorkerDispatch.Projected.ordinary_advance, Hydra.Controller.WorkerDispatch.Projected.ordinary_sqlite_advance")
+For a successful snapshot from the ordinary named worker, pair the scoped transport response with its installed Control invocation. The deployment supplies a common ledger domain, and the independently selected history identifier must match the worker’s pin. The callback’s route read ends at the input to the interpreter’s observation of the exact handle. The named client’s route read precedes submission, including when the installed SQLite adapter reads the joint pin and scope.
+
+The caller and worker admit the projected Observe at this phase. A different history identifier fails the matching guard. A managed result recovered after a cache miss uses a separate source. Adjacency with Bind or Start, continuity across repeated observations and physical execution evidence require separate proofs.
+:::
+
 The {ref "named-result-handoff"}[named result handoff] covers protection after realization.
 
 :::theorem "named-held-completion" (parent := "queue-admission-implementation") (uses := "recovered-worker-report, named-worker-selected-client") (lean := "Hydra.Agent.Grpc.ordinaryControl, Hydra.Agent.Grpc.ordinary_decided, Hydra.Controller.NamedRealizationConsumer.Service.Visit, Hydra.Controller.NamedRealizationConsumer.Service.Visit.AtCut, Hydra.Controller.NamedRealizationConsumer.Service.propose, Hydra.Controller.NamedRealizationConsumer.Service.active, Hydra.Controller.NamedRealizationConsumer.Service.terminal, Hydra.Controller.NamedRealizationConsumer.Service.Visit.Confirmed, Hydra.Controller.NamedRealizationConsumer.Service.Visit.confirmed, Hydra.Controller.NamedRealizationConsumer.Service.callback_only")
@@ -906,7 +913,7 @@ Confirmation either read cached quiescence or obtained the journal evidence for 
 
 In `NamedObservationSQLite.lean`, an admitted command remains charged while waiting for a join and again when SQLite ignores the quiescence write. Suppressing the release after recording the join gives an uncertain Settle. Retry from cached quiescence releases once. A different consumed claim retires before admission and its delayed handoff fails.
 
-:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, named-worker-control-projection, worker-control-start-retry, worker-control-replay, worker-terminal-readback-projection, worker-retirement-calls, managed-retirement-release, managed-settlement-progress, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "controller-worker-trace-refinement" (parent := "worker-control-implementation") (uses := "worker-grpc-observation, worker-advance-commit, named-worker-control-projection, named-worker-ordinary-observation, worker-control-start-retry, worker-control-replay, worker-terminal-readback-projection, worker-retirement-calls, managed-retirement-release, managed-settlement-progress, worker-cache-traces, worker-cache-uncertain-start, worker-shared-start, worker-retirement-observation, worker-deferred-revoke-order, worker-completion-history, worker-ledger-continuity, worker-scoped-trace, worker-control-exchange, managed-worker-recovery-traces, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Relate commands and replies, including effects with lost replies, to one dispatch and occurrence. Preserve scope across controller replacement. Establish phase continuity per cache, effect destinations and one shared launch history. Show quiescence covers physical work at settlement and logical reports leave physical phase unchanged. For {bpref "managed-settlement-progress"}[eventual settlement], justify visits that reach the authority with the matching attachment and the availability of whole-attempt evidence. Cut tests leave trace refinement and endpoint selection open.
 :::
 
