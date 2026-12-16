@@ -190,12 +190,26 @@ private def alternatives (seed : Bool) (psql sqlite database : String) : IO Unit
   let allocation ← assigned "test" #[⟨"test", maximum - 3, maximum⟩]
   let execute := Hydra.Completion.Postgres.transactionOn {
     cmd := psql, args := #["--dbname", "trigger_alternative"] }
-  let pg ← PostgresJobsetRunRegistry.openWithRange execute allocation
-  let localDb ← SQLiteJobsetRunRegistry.openWithRange sqlite (database ++ ".alternative") allocation
+  let db := database ++ ".alternative"
+  let ledger := String.ofList (List.replicate 64 'a')
+  let policy := fun slots => (⟨ledger, Lean.Json.mkObj [("pool", Lean.toJson "shared"),
+    ("authority", Lean.toJson "worker"), ("slots", Lean.toJson (slots : Nat))]⟩ : AdmissionPolicy)
+  let assigned ← IO.ofExcept (Assignment.qualified allocation (policy 1))
+  let changed ← IO.ofExcept (Assignment.qualified allocation (policy 2))
+  if seed then
+    refused (PostgresJobsetRunRegistry.recoverAssigned execute assigned) "bootstrapped missing history"
+    discard (PostgresJobsetRunRegistry.openAssigned execute assigned)
+    discard (SQLiteJobsetRunRegistry.openAssigned sqlite db assigned)
+  let pg ← PostgresJobsetRunRegistry.recoverAssigned execute assigned
+  let localDb ← SQLiteJobsetRunRegistry.recoverAssigned sqlite db assigned
   let p := database ++ ".pg-cursor"
   let s := database ++ ".sqlite-cursor"
   compareHistory pg allocation seed p s
   compareHistory localDb allocation seed s p
+  refused (PostgresJobsetRunRegistry.openAssigned execute changed) "PostgreSQL changed quota on active work"
+  refused (SQLiteJobsetRunRegistry.openAssigned sqlite db changed) "SQLite changed quota on active work"
+  refused (PostgresJobsetRunRegistry.openWithRange execute allocation) "PostgreSQL dropped admission policy"
+  refused (SQLiteJobsetRunRegistry.openWithRange sqlite db allocation) "SQLite dropped admission policy"
 
 def main (args : List String) : IO Unit := do
   let [phase, psql, sqlite, database] := args

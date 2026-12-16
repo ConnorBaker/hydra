@@ -129,6 +129,10 @@ name = "hydra-lib-registry-realization-api"
 path = "../../registry/realization-api"
 
 [[require]]
+name = "hydra-lib-registry-rpc"
+path = "../../registry/implementations/grpc"
+
+[[require]]
 name = "hydra-lib-registry-sqlite"
 path = "../../registry/implementations/storage/sqlite"
 

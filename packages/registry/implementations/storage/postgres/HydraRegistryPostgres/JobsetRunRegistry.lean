@@ -149,7 +149,7 @@ private def page (execute : Transaction) (scope : ByteArray) (after : UInt64) (l
 
 -- The schema lock serializes initializers. The table lock also orders the
 -- migration against an older writer that does not yet take the shared lock.
-private def pin (allocation : Allocation) : String := s!"
+private def pin (assignment : Assignment) : String := s!"
 DO $pin$
 BEGIN
   IF NOT EXISTS (SELECT FROM hydra_jobset_run_registry.allocation) THEN
@@ -159,11 +159,11 @@ BEGIN
       RAISE EXCEPTION 'Cannot assign an invocation range to a used registry';
     END IF;
     INSERT INTO hydra_jobset_run_registry.allocation VALUES
-      (true, {blob allocation.binding}, {allocation.first}, {allocation.last});
+      (true, {blob assignment.binding}, {assignment.allocation.first}, {assignment.allocation.last});
     -- No default: a legacy INSERT omitting the allocation cannot bypass the pin.
     ALTER TABLE hydra_jobset_run_registry.runs
       ADD COLUMN allocated boolean NOT NULL REFERENCES hydra_jobset_run_registry.allocation (singleton),
-      ADD CHECK (invocation BETWEEN {allocation.first} AND {allocation.last});
+      ADD CHECK (invocation BETWEEN {assignment.allocation.first} AND {assignment.allocation.last});
   END IF;
 END;
 $pin$;"
@@ -179,11 +179,12 @@ public def byInvocationUsing (read : String → IO String) (invocation : UInt64)
     FROM hydra_jobset_run_registry.runs WHERE invocation = {invocation};"
   parseLatest (← read (checkAllocation "NULL" ++ sql))
 
-private def openConfigured (execute : Transaction) (allocation : Option Allocation) :
+private def openConfigured (execute : Transaction) (allocation : Option Assignment) (bootstrap := true) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let expected := (allocation.map fun a => blob a.binding).getD "NULL"
   let verify := checkAllocation expected
-  unless (← execute (schema ++ (allocation.map pin).getD "" ++ verify) false).isEmpty do
+  let setup := if bootstrap then schema ++ (allocation.map pin).getD "" else ""
+  unless (← execute (setup ++ verify) false).isEmpty do
     throw (IO.userError "invalid schema reply from PostgreSQL jobset run registry")
   let checked : Transaction := fun sql readOnly => execute (verify ++ sql) readOnly
   return {
@@ -206,9 +207,20 @@ sequence. Reopening requires the original owner and manifest. Independent
 registries sharing a journal must use the same assignment with one retained,
 append-only history per owner. The transaction port must supply READ COMMITTED
 on the fenced writer and acknowledge only after commit. -/
+public def openAssigned (execute : Transaction) (assignment : Assignment) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openConfigured execute (some assignment)
+
+/-- A serving listener verifies the installed assignment without
+provisioning an empty history on the selected writer. -/
+public def recoverAssigned (execute : Transaction) (assignment : Assignment) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openConfigured execute (some assignment) false
+
+/-- An ordinary range has no independent admission policy. -/
 public def openWithRange (execute : Transaction) (allocation : Allocation) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
-  openConfigured execute (some allocation)
+  openAssigned execute ⟨allocation, none⟩
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openRegistry (executable : System.FilePath) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=

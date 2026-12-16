@@ -142,4 +142,54 @@ public theorem Allocation.reserve_disjoint {ranges : Array InvocationRange} {a b
   subst j
   exact different (leftOwner.symm.trans rightOwner)
 
+/-- The operator supplies the admission ledger identity and the complete
+canonical quota object to each listener. Gateways derive both from the
+successfully opened pool. -/
+public structure AdmissionPolicy where
+  ledger : String
+  quota : Lean.Json
+  deriving FromJson, ToJson
+
+/-- Opaque to storage. Use the same policy bytes for initial provisioning,
+RPC correlation and every subsequent registration transaction. -/
+public def AdmissionPolicy.encode (policy : AdmissionPolicy) : Except String ByteArray := do
+  unless policy.ledger.length == 64 &&
+      policy.ledger.toList.all ("0123456789abcdef".contains ·) do
+    throw "expected a lowercase 32-byte evaluation ledger identity"
+  let fields ← policy.quota.getObj?
+  unless !fields.isEmpty do throw "expected a nonempty evaluation quota object"
+  return (toJson policy).compress.toUTF8
+
+/-- Keep the existing encoding for standalone ranges. A qualified manifest
+starts with a non-UTF-8 octet to exclude ordinary owner names and manifests.
+The allocation is a complete JSON array, followed by the policy object. -/
+public structure Assignment where
+  allocation : Allocation
+  policy : Option ByteArray
+
+@[expose] public def Assignment.binding (assignment : Assignment) : ByteArray :=
+  match assignment.policy with
+  | none => assignment.allocation.binding
+  | some bytes => ⟨#[255] ++ assignment.allocation.binding.data ++ bytes.data⟩
+
+/-- Reserve at least half the 64 KiB request envelope for the scoped
+command. A large candidate must still pass the transport size check. -/
+public def Assignment.qualified (allocation : Allocation) (policy : AdmissionPolicy) :
+    Except String Assignment := do
+  let assignment : Assignment := ⟨allocation, some (← policy.encode)⟩
+  unless assignment.binding.size ≤ 32 * 1024 do
+    throw "combined registry assignment and admission policy exceeds 32 KiB"
+  return assignment
+
+/-- For one checked assignment a qualified registry cannot silently change
+the policy, including the identity of its charge history. -/
+public theorem Assignment.policy_eq {a : Allocation} {p q : ByteArray}
+    (same : (Assignment.mk a (some p)).binding = (Assignment.mk a (some q)).binding) : p = q := by
+  cases p
+  cases q
+  simp [Assignment.binding] at same
+  have h := congrArg Array.toList same
+  simp at h
+  exact congrArg ByteArray.mk h
+
 end Hydra.Controller.JobsetRunRegistry

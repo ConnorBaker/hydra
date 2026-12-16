@@ -107,6 +107,7 @@ structure RemoteConfig where
   registry : RemoteRegistry
   notifications : Option BuildNotifications.Config := none
   triggerRegistry : Option JobsetRunRegistry.ColocatedSQLite.Route := none
+  independentRegistry : Option EvaluationAdmission.RegistryRoute := none
   reservations : Option RemoteReservations := none
   publication : Option Publication.Config := none
   evaluationAdmission : Option EvaluationAdmission.Config := none
@@ -137,6 +138,8 @@ instance : FromJson RemoteConfig where
       registry := ← json.getObjValAs? RemoteRegistry "registry"
       notifications := (← (fields.get? "notifications").mapM
         (fromJson? (α := Option BuildNotifications.Config))).join
+      independentRegistry := ← (fields.get? "independentRegistry").mapM
+        (fromJson? (α := EvaluationAdmission.RegistryRoute))
       triggerRegistry := (← (fields.get? "triggerRegistry").mapM
         (fromJson? (α := Option JobsetRunRegistry.ColocatedSQLite.Route))).join
       reservations := (← (fields.get? "reservations").mapM (fromJson? (α := Option RemoteReservations))).join
@@ -292,13 +295,20 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     (evaluation : Option (EvaluationAdmission.Config × Array String))
     (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
     (policy : NativeWorker.Policy) (readGrants : Bool)
-    (role : Reconciliation) (notifications : Option BuildNotifications.Config) : IO Stores := do
+    (role : Reconciliation) (notifications : Option BuildNotifications.Config)
+    (independent : Option EvaluationAdmission.RegistryRoute) : IO Stores := do
   let last := UInt64.ofNatLT (UInt64.size - 1) (by decide)
   match config with
   | .sqlite database executable =>
     let sqlite ← pinnedTool executable "HYDRA_WEB_SQLITE"
-    let triggers ← SQLiteJobsetRunRegistry.openRegistry sqlite database
-    let evaluation ← EvaluationAdmission.openSQLite sqlite database evaluation managedEvaluation
+    let localRegistry ← SQLiteJobsetRunRegistry.openRegistry sqlite database
+    let (triggers, evaluation) ← match independent with
+      | none => pure (localRegistry, ← EvaluationAdmission.openSQLite sqlite database evaluation managedEvaluation)
+      | some route => do
+        let some (config, authorities) := evaluation
+          | throw (IO.userError "independent registration requires evaluator admission")
+        let (registry, pool) ← route.open sqlite database config authorities managedEvaluation
+        pure (registry, some pool)
     let first := if scheduled then DurableQueue.firstRealization else 0
     let intents ← SQLiteRealizationRegistration.openRegistration sqlite database first last
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
@@ -1134,6 +1144,11 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     throw (IO.userError "static sharded evaluation requires SQLite")
   unless remote.triggerRegistry.isNone || shardDatabase.isSome do
     throw (IO.userError "remote.triggerRegistry requires the gateway's colocated SQLite registry")
+  if remote.independentRegistry.isSome then
+    unless shardDatabase.isSome && remote.triggerRegistry.isNone && remote.evaluationAdmission.isSome &&
+        remote.namedQueue.isNone && remote.notifications.isNone && remote.shards.isEmpty &&
+        !remote.headlessReconciliation && remote.realizationWorker.isNone do
+      throw (IO.userError "independentRegistry requires direct pooled evaluation with SQLite admission")
   if let some notifications := remote.notifications then
     remote.checkNotificationMode
     match remote.registry with
@@ -1203,14 +1218,15 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
     else if remote.headlessReconciliation then .headless else .direct
   let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants role
-    remote.notifications
+    remote.notifications remote.independentRegistry
   let stores := match attached with
     | none => stores
     | some (_, _, registry) => { stores with triggers := registry }
   let (scheduled, stores, observe) ← match remote.namedQueue with
     | none =>
       let catalog := match shardDatabase, remote.triggerRegistry with
-        | some (sqlite, database), none => some (NamedCatalog.readRegistry sqlite database)
+        | some (sqlite, database), none => if remote.independentRegistry.isSome then none
+          else some (NamedCatalog.readRegistry sqlite database)
         | _, _ => stores.catalog
       pure (none, { stores with catalog }, none)
     | some queue => do

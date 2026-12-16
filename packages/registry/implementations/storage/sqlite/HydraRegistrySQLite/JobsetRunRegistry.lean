@@ -74,13 +74,13 @@ CREATE TABLE IF NOT EXISTS hydra_jobset_registry_attachment (
 private inductive Access where
   | ordinary
   | attached (expected : Attachment)
-  | reserved (allocation : Allocation)
+  | reserved (assignment : Assignment)
   | reader
 
-private def matchesAllocation (allocation : Allocation) : String :=
+private def matchesAllocation (assignment : Assignment) : String :=
   s!"EXISTS (SELECT 1 FROM hydra_jobset_allocation WHERE singleton = 1
-    AND first_id = {allocation.first} AND last_id = {allocation.last}
-    AND binding = {blob allocation.binding} AND issuing = 0)"
+    AND first_id = {assignment.allocation.first} AND last_id = {assignment.allocation.last}
+    AND binding = {blob assignment.binding} AND issuing = 0)"
 
 private def unreserved := "NOT EXISTS (SELECT 1 FROM hydra_jobset_allocation)"
 
@@ -94,7 +94,7 @@ private def transaction (executable database : System.FilePath) (access : Access
     | .attached expected => pure s!"{unreserved} AND EXISTS (
         SELECT 1 FROM hydra_jobset_registry_attachment WHERE singleton = 1
           AND authority = {blob expected.authority} AND identity = {blob expected.identity})"
-    | .reserved allocation => pure (matchesAllocation allocation)
+    | .reserved assignment => pure (matchesAllocation assignment)
   let begin := if write then "BEGIN IMMEDIATE;" else "BEGIN;"
   let guard := s!"
     CREATE TEMP TABLE hydra_trigger_attachment_check (exact INTEGER NOT NULL CHECK (exact = 1));
@@ -109,7 +109,7 @@ private def ensure (executable database : System.FilePath) (access : Access)
     (scope trigger submission binding : ByteArray) :
     IO (Registration ByteArray ByteArray) := do
   let (first, last, enter, leave) := match access with
-    | .reserved allocation => (allocation.first, allocation.last,
+    | .reserved assignment => (assignment.allocation.first, assignment.allocation.last,
         "UPDATE hydra_jobset_allocation SET issuing = 1;",
         "UPDATE hydra_jobset_allocation SET issuing = 0;")
     | _ => (1, 9223372036854775807, "", "")
@@ -224,13 +224,13 @@ flag lets the trigger exclude old writers that omit the range check, even
 if their implicit row ID would happen to fall inside the interval.
 The deployment must preserve a single history per owner and distribute
 the same assignment to all owners sharing a journal. -/
-public def openWithRange (executable database : System.FilePath) (allocation : Allocation) :
+public def openAssigned (executable database : System.FilePath) (assignment : Assignment) :
     IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
   let database ← initializeDatabase executable database
   let status ← query executable database s!"
     BEGIN IMMEDIATE;
     INSERT INTO hydra_jobset_allocation (singleton, first_id, last_id, binding)
-    SELECT 1, {allocation.first}, {allocation.last}, {blob allocation.binding}
+    SELECT 1, {assignment.allocation.first}, {assignment.allocation.last}, {blob assignment.binding}
     WHERE NOT EXISTS (SELECT 1 FROM hydra_jobset_runs)
       AND NOT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'hydra_jobset_registry_attachment')
     ON CONFLICT DO NOTHING;
@@ -238,11 +238,24 @@ public def openWithRange (executable database : System.FilePath) (allocation : A
     WHEN EXISTS (SELECT 1 FROM hydra_jobset_allocation
       WHERE issuing = 0 OR NEW.invocation NOT BETWEEN first_id AND last_id)
     BEGIN SELECT RAISE(ABORT, 'invocation outside the active registry allocation'); END;
-    SELECT {matchesAllocation allocation};
+    SELECT {matchesAllocation assignment};
     COMMIT;"
   unless status == "1" do
     throw (IO.userError "expected an empty standalone registry or its exact retained invocation range assignment")
-  return opened executable database (.reserved allocation)
+  return opened executable database (.reserved assignment)
+
+/-- A serving listener may only recover the previously provisioned
+assignment. Never bootstrap a missing history on restart. -/
+public def recoverAssigned (executable database : System.FilePath) (assignment : Assignment) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) := do
+  unless (← query executable database s!"PRAGMA journal_mode; SELECT {matchesAllocation assignment};") == "delete\n1" do
+    throw (IO.userError "missing or changed SQLite trigger registration assignment")
+  return opened executable database (.reserved assignment)
+
+/-- An ordinary range has no independent admission policy. -/
+public def openWithRange (executable database : System.FilePath) (allocation : Allocation) :
+    IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openAssigned executable database ⟨allocation, none⟩
 
 /-- Provision or recover a stable listener binding without allocating a run.
 Require that same attachment in the transaction that serves each request.

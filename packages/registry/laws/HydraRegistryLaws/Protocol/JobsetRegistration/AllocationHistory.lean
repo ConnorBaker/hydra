@@ -375,6 +375,60 @@ public theorem protected_retry
   have current := persists (seen.trans served.2.2) stored
   exact ⟨persists seen stored, by simp [register, Service.perform, Authority.perform, registry, current]⟩
 
+open Hydra.Controller.JobsetRunRegistry (Assignment)
+
+/-- A deployment provisions each owner once, before its first call. An
+interruption can leave either no committed initialization or the original
+assignment. Reopening can compare it, never replace it. -/
+public inductive Provision (a : Allocation) :
+    Option (ByteArray × AuthorityPromotion.State Input) →
+    Option (ByteArray × AuthorityPromotion.State Input) → Prop where
+  /-- Install the first policy on an empty owner before accepting work. -/
+  | install (policy : ByteArray) :
+      Provision a none (some ((Assignment.mk a (some policy)).binding, ⟨⟨0, []⟩, [], List.prefix_rfl⟩))
+  /-- Append, protect or promote without changing the policy. -/
+  | advance {pin : ByteArray} {before after : AuthorityPromotion.State Input}
+      (step : AuthorityPromotion.State.Step before after) :
+      Provision a (some (pin, before)) (some (pin, after))
+
+/-- The same policy qualifies each listener and its SQL writer.
+Transport and storage compare the complete bytes before executing a call. -/
+@[expose] public def Authorized (a : Allocation) (gateway listener pin : ByteArray) : Prop :=
+  (Assignment.mk a (some gateway)).binding = (Assignment.mk a (some listener)).binding ∧
+    (Assignment.mk a (some listener)).binding = pin
+
+/-- A replacement serving the protected prefix and authorized to register
+must agree with both the original pool and the new caller. Even across
+arbitrarily many promotions it replays the exact protected run. -/
+public theorem authorized_retry {before after : AuthorityPromotion.State Input}
+    {epoch : Nat} {view : List Input} {original gateway listener pin : ByteArray}
+    (stored : (recover a log).history address = some run)
+    (covered : log <+: before.protectedLog)
+    (steps : Relation.ReflTransGen (Provision a)
+      (some ((Assignment.mk a (some original)).binding, before)) (some (pin, after)))
+    (served : after.CanServe epoch view)
+    (authorized : Authorized a gateway listener pin) (candidate : Binding) :
+    let cmd : Input := ⟨⟨address, run.request⟩, candidate⟩
+    gateway = original ∧ listener = original ∧
+      (recover a view).history address = some run ∧
+      register a (recover a after.writer.observation) cmd =
+        (.replayed run, recover a after.writer.observation) := by
+  have retained {next : Option (ByteArray × AuthorityPromotion.State Input)}
+      (path : Relation.ReflTransGen (Provision a)
+        (some ((Assignment.mk a (some original)).binding, before)) next) :
+      ∃ current, next = some ((Assignment.mk a (some original)).binding, current) ∧
+        Relation.ReflTransGen AuthorityPromotion.State.Step before current := by
+    induction path with
+    | refl => exact ⟨before, rfl, .refl⟩
+    | tail _ step ih =>
+      obtain ⟨state, rfl, prior⟩ := ih
+      cases step with
+      | advance h => exact ⟨_, rfl, prior.tail h⟩
+  obtain ⟨_, equal, history⟩ := retained steps
+  cases equal
+  exact ⟨Assignment.policy_eq (authorized.1.trans authorized.2), Assignment.policy_eq authorized.2,
+    protected_retry stored covered history served candidate⟩
+
 open ConcurrentGrants (Agrees) in
 /-- Per-cut explanations under one reservation are insufficient without
 a common order. With one key left, the same pair of unanswered calls can

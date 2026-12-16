@@ -48,6 +48,16 @@ def Issued (authority : ByteArray) (calls : List Invocation) (cmd : Input)
 
 variable {authority scope trigger submission candidate : ByteArray}
 
+/-- A Register body addressed to one admission policy cannot be admitted
+by a listener for a different policy on the same checked allocation.
+This holds even when there is no reply from storage or transport. -/
+theorem admitted_policy {a : Allocation} {gateway listener bytes : ByteArray}
+    (requested : Admitted (Assignment.mk a (some gateway)).binding bytes scope trigger submission candidate)
+    (accepted : Admitted (Assignment.mk a (some listener)).binding bytes scope trigger submission candidate) :
+    gateway = listener := by
+  have same := Except.ok.inj (requested.2.2.symm.trans accepted.2.2)
+  exact Assignment.policy_eq (Prod.mk.inj same).1
+
 /-- A conflict, exhaustion, replay or a different accepted attempt cannot
 justify an append when this is the only supplied invocation. -/
 theorem incompatible {i : Invocation} {cmd : Input} {attempt answer finish}

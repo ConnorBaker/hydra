@@ -36,25 +36,40 @@ private def port : IO UInt16 := do
   finally
     socket.close
 
-private def withRegistry (sqlite directory service : System.FilePath) (owner : String)
-    (manifest : Array InvocationRange) (check : JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α := do
+private def withListener (sqlite directory service : System.FilePath) (policy : Option AdmissionPolicy) (owner : String)
+    (manifest : Array InvocationRange) (check : UInt16 → JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α := do
   let config := directory / s!"{owner}.json"
   let database := directory / s!"{owner}.sqlite"
   let settings := Json.mkObj [("authority", toJson owner), ("backend", toJson "sqlite"),
     ("database", toJson database), ("executable", toJson sqlite), ("invocationRanges", toJson manifest)]
+  let settings := policy.elim settings fun p => settings.setObjVal! "admissionPolicy" (toJson p)
   IO.FS.writeFile config settings.compress
+  let allocation ← IO.ofExcept (Allocation.reserve owner manifest)
+  let authority ← match policy with
+    | none => pure owner.toUTF8
+    | some p => do
+      let assigned ← IO.ofExcept (Assignment.qualified allocation p)
+      if !(← database.pathExists) then
+        refused (SQLiteJobsetRunRegistry.recoverAssigned sqlite database assigned)
+          "listener implicitly provisioned a lost history"
+        discard (IO.Process.run {cmd := service.toString, args := #["--initialize", config.toString]})
+      pure assigned.binding
   let listener ← port
   let child ← IO.Process.spawn { cmd := service.toString, args := #[config.toString, s!"127.0.0.1:{listener}"] }
   try
-    let registry := JobsetRunRegistry.Grpc.client owner.toUTF8 (pure ⟨"127.0.0.1", listener, 2000⟩)
+    let registry := JobsetRunRegistry.Grpc.client authority (pure ⟨"127.0.0.1", listener, 2000⟩)
     for _ in [:100] do
       if (← child.tryWait).isSome then throw (IO.userError "registry exited before readiness")
-      if (← (registry.lookup scope key).toBaseIO).isOk then return ← check registry
+      if (← (registry.lookup scope key).toBaseIO).isOk then return ← check listener registry
       IO.sleep 40
     throw (IO.userError "registry listener was unavailable")
   finally
     if (← child.tryWait).isNone then child.kill
     discard child.wait
+
+private def withRegistry (sqlite directory service : System.FilePath) (owner : String)
+    (manifest : Array InvocationRange) (check : JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α :=
+  withListener sqlite directory service none owner manifest fun _ => check
 
 private def checkManifest : IO Unit := do
   for bad in [#[], #[⟨"east", 0, 1⟩], #[⟨"east", 3, 2⟩], #[⟨"east", 1, maximum + 1⟩],
@@ -112,23 +127,31 @@ private def register (registry : JobsetRunRegistry.Grpc.ByteRegistry) (name : Sc
   require (run.scope == name && run.binding.producer == producer) "registration changed the chosen producer"
   return run
 
-private def poolFor (sqlite directory : System.FilePath) (authority : String) : IO EvaluationAdmission.Pool := do
-  -- The local policy check reads a registration table. Leave it empty.
-  -- Only the two independent listeners allocate these runs.
-  discard <| SQLiteJobsetRunRegistry.openRegistry sqlite (directory / "admission.sqlite")
-  let openPool := fun slots => EvaluationAdmission.openSQLite sqlite (directory / "admission.sqlite")
-    (some (⟨"shared", slots⟩, #[authority]))
-  let some pool ← openPool 1 | throw (IO.userError "expected a reserved pool")
-  refused (openPool 2) "admission policy changed under an existing allocator"
-  return pool
+private def withPolicy (sqlite directory service : System.FilePath) (policy : AdmissionPolicy)
+    (authority owner : String) (manifest : Array InvocationRange)
+    (check : JobsetRunRegistry.Grpc.ByteRegistry → IO α) : IO α :=
+  withListener sqlite directory service (some policy) owner manifest fun listener _ => do
+    let route : EvaluationAdmission.RegistryRoute := ⟨owner, manifest, "127.0.0.1", listener.toNat, some 2000⟩
+    let unqualified := JobsetRunRegistry.Grpc.client owner.toUTF8 (pure ⟨"127.0.0.1", listener, 2000⟩)
+    refused (unqualified.ensure scope key input input) "unqualified client accepted"
+    let fresh := directory / "fresh.sqlite"
+    discard (SQLiteJobsetRunRegistry.openRegistry sqlite fresh)
+    refused (route.open sqlite fresh ⟨"shared", 1⟩ #[authority]) "fresh ledger recovered the old registry"
+    let db := directory / "admission.sqlite"
+    refused (route.open sqlite db ⟨"shared", 2⟩ #[authority]) "changed quota recovered the registry"
+    let (client, _) ← route.open sqlite db ⟨"shared", 1⟩ #[authority]
+    check client
 
 -- Keep a single policy and one protected evaluator across both registry restarts.
 -- Copy the east allocator before its first registration to test the continuity premise.
 private def checkLaunch (sqlite directory service : System.FilePath) (exe : String)
     (id : JournalAuthority.Id) (ep : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
-  let pool ← poolFor sqlite directory id.val
   let plan : Array InvocationRange := #[⟨"east", 101, 110⟩, ⟨"west", 201, 210⟩]
-  let serve := withRegistry sqlite directory service
+  let db := directory / "admission.sqlite"
+  discard (SQLiteJobsetRunRegistry.openRegistry sqlite db)
+  let openPool := EvaluationAdmission.openIndependent sqlite db plan ⟨"shared", 1⟩ #[id.val] false
+  let (pool, policy) ← openPool
+  let serve := withPolicy sqlite directory service policy id.val
   let producer := fun token => ({
     profile := profile.key, journalSource := profile.binding exe,
     authority := some id.val, operation := some ⟨Array.replicate 32 token⟩ } : ProducerBinding)
@@ -156,9 +179,11 @@ private def checkLaunch (sqlite directory service : System.FilePath) (exe : Stri
         page.terminal == some ⟨0, IetsJournal.encodeTerminal .completed⟩)
         "launch changed the operation, profile, attempt or terminal outcome"
     return [("east", a), ("west", b)]
-  let reopened ← poolFor sqlite directory id.val
+  refused (EvaluationAdmission.openSQLite sqlite db (some (⟨"shared", 1⟩, #[id.val])))
+    "independent gateway silently reverted to local allocation"
+  let (reopened, _) ← openPool
   for (owner, run) in fresh do
-    withRegistry sqlite directory service owner plan fun registry => do
+    withPolicy sqlite directory service policy id.val owner plan fun registry => do
       let restored ← openDurable #[] registry fun _ => throw (IO.userError "replay resolved a new producer")
       let .accepted prior true ← restored.register run.scope run.triggerId false
         | throw (IO.userError "replacement registry did not replay the trigger")
@@ -171,8 +196,9 @@ private def checkLaunch (sqlite directory service : System.FilePath) (exe : Stri
       refused (reopened.forRun "different" ep prior) "wrong authority recovered the same producer"
   -- An independently writable copy can assign the same launch parameters
   -- to a different scope. A matching grant and terminal alone cannot tell.
-  let copy ← SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "copy.sqlite")
-    (← IO.ofExcept (Allocation.reserve "east" plan))
+  let east ← IO.ofExcept (Allocation.reserve "east" plan)
+  let qualified ← IO.ofExcept (Assignment.qualified east policy)
+  let copy ← SQLiteJobsetRunRegistry.recoverAssigned sqlite (directory / "copy.sqlite") qualified
   let other ← register copy ("fork", "third") (producer 1)
   require (other.attempt == ⟨101, 0⟩) "fork control did not repeat the first attempt"
   let .ok .observed ← (← reopened.forRun id.val ep other).openJournal

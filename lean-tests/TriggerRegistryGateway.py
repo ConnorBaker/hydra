@@ -179,6 +179,46 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         def registration(path=database):
             return one(path, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
 
+        # The first gateway run pins the ledger before probing its listener.
+        independent = deepcopy(config)
+        remote = independent["remote"]
+        ledger_db = directory / "ledger.sqlite"
+        registry_db = directory / "independent.sqlite"
+        del remote["triggerRegistry"]
+        remote["registry"]["database"] = str(ledger_db)
+        ranges = [{"authority": authority, "first": 51, "last": 60}]
+        remote["independentRegistry"] = {
+            "authority": authority, "host": "127.0.0.1", "port": primary, "invocationRanges": ranges,
+        }
+        bootstrap = launch(gateway, independent, invalid_web, "independent-before-provision")
+        assert bootstrap.wait(timeout=8) != 0
+        ledger, = one(ledger_db, "SELECT lower(hex(identity)) FROM hydra_scoped_reserved_evaluation_lineage")
+        binding, = one(ledger_db, "SELECT binding FROM hydra_web_evaluator_pool")
+        settings = {
+            "backend": "sqlite", "authority": authority, "database": str(registry_db), "executable": sqlite,
+            "invocationRanges": ranges, "admissionPolicy": {"ledger": ledger, "quota": json.loads(binding)["quota"]},
+        }
+        setup = directory / "independent-setup.json"
+        setup.write_text(json.dumps(settings))
+        subprocess.run([registry, "--initialize", setup], check=True, timeout=8)
+        for replay in [False, True]:
+            writer = launch(registry, settings, f"127.0.0.1:{primary}", f"independent-listener-{replay}")
+            ready(writer, primary)
+            caller = launch(gateway, independent, web, f"independent-caller-{replay}")
+            ready(caller, web)
+            answer = request(trigger)
+            assert answer["accepted"] and answer["replayed"] == replay and answer["runId"] == 51, answer
+            stop(caller)
+            assert len(rows(registry_db)) == 1 and not rows(ledger_db)
+            if not replay:
+                changed = deepcopy(independent)
+                changed["remote"]["evaluationAdmission"]["slots"] = 2
+                refused(changed, "independent-quota", "cannot change its evaluator admission policy")
+                fresh = deepcopy(independent)
+                fresh["remote"]["registry"]["database"] = str(directory / "new-ledger.sqlite")
+                refused(fresh, "independent-fresh", "different trigger registry authority")
+            stop(writer)
+
         def drop_acceptance(payload):
             if len(payload) < 5 or len(payload) != int.from_bytes(payload[1:5], "big") + 5:
                 return False
