@@ -460,7 +460,47 @@ The [native Arm Linux service run](https://github.com/ConnorBaker/hydra/actions/
 
 In each service deployment, run 1 matched the registration, evaluator report and worker request 0. The ordinary worker’s `retired-claimed` launch still held one slot when sampled. All three Arm host checks verified the derivation and output with the Nix daemon and read the fresh marker and exact greeting bytes.
 
-Apple Silicon Darwin has package evaluation evidence only. The direct profile targets local Iets and Nix. The web-only profile can route managed evaluation and realization to Linux providers with systemd and the required execution authority. The full profile can select local scheduling and planning. For local evaluation omit `managedIets`. Bundling an ordinary worker without `managedNix` requires `allowUnsettledWorker` and leaves the hold charged after a result. Use Linux providers for cgroup accounting, freeze and thaw and phase collection. The separate `checks.aarch64-darwin.hydra-darwin-process-telemetry` check samples processes with libproc. It supplies no whole-attempt settlement evidence. See {ref "host-capability-deployment"}[host capabilities] before assigning reusable capacity.
+Apple Silicon Darwin has package evaluation evidence only. The direct profile targets local Iets and Nix. The web-only profile can route managed evaluation and realization to Linux providers with systemd and the required execution authority. The full profile can select local scheduling and planning. For local evaluation omit `managedIets`. Bundling an ordinary worker without `managedNix` requires `allowUnsettledWorker` and leaves the hold charged after a result. Use Linux providers for cgroup accounting, freeze and thaw and phase collection. The separate {ref "check-darwin-telemetry"}[process check] exercises libproc. See {ref "host-capability-deployment"}[host capabilities] before assigning reusable capacity.
+
+## Check Darwin process telemetry
+%%%
+tag := "check-darwin-telemetry"
+%%%
+
+Native verification remains open. GitHub Actions allocated no runner for the attempts on `macos-15` or the [retry on macos-26](https://github.com/ConnorBaker/hydra/actions/runs/49776233983). Neither image ran the test.
+
+On Apple silicon, run this in Bash from the repository root. The check builds the libproc helper, a test worker and the scheduler projection. A local cache hit requires a rebuild for fresh observations.
+
+```
+set -eo pipefail
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+test "$(uname -sm)" = "Darwin arm64"
+test "$(nix eval --impure --raw --expr builtins.currentSystem)" = aarch64-darwin
+check=(nix build -L --no-update-lock-file --no-link --builders '' --max-jobs 1
+       .#checks.aarch64-darwin.hydra-darwin-process-telemetry)
+"${check[@]}" 2>&1 | tee .lake/telemetry.log
+if ! grep -Fq 'Darwin process profile {' .lake/telemetry.log; then
+  "${check[@]}" --rebuild 2>&1 | tee .lake/telemetry.log
+fi
+grep -Fq 'Darwin process profile {' .lake/telemetry.log
+grep -Fq 'Darwin departed fixture {' .lake/telemetry.log
+```
+
+The scheduler should accept the supervised process’s CPU and physical footprint and reject missing runnable demand, charged memory and a request for the whole population. The worker reports its grandchild’s identity before sampling and reaps it between readings. Positive terminal CPU from `wait4` witnesses work but supplies no live interval.
+
+Replay the successful build log in a prepared `nix develop .#lean` shell at the same revision. The replay can run on Linux. Preserve the original log and use a single run.
+
+```
+set -e
+mkdir -p .lake/tmp
+sed -n 's/^.*Darwin departed fixture \({.*}\).*$/\1/p' .lake/telemetry.log > .lake/tmp/roster.json
+test "$(wc -l < .lake/tmp/roster.json)" -eq 1
+lake build HydraMetering.PhaseCharges
+lake env lean -DwarningAsError=true --run lean-tests/DarwinPopulation.lean .lake/tmp/roster.json
+```
+
+The {bpref "meter-population-cpu"}[CPU comparison] accepts the parent alone and requires the two-member total to remain unavailable. A measured zero counts as a reading. Each provider must establish its own roster, common event and disjoint coverage. The {bpref "macos-realization-telemetry"}[open obligation] includes binding a launch to the admitted execution and retiring the meter across retries. The fixture establishes neither delegated coverage nor permission to release capacity.
 
 ## Choose an opt-in run
 
