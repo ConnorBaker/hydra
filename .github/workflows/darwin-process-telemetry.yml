@@ -34,8 +34,12 @@ jobs:
       shell: bash
       run: |
         test "$(nix eval --impure --raw --expr builtins.currentSystem)" = aarch64-darwin
-        # Require a fresh observation from this runner, even if a result is cached.
-        nix build -L --no-update-lock-file --no-link --builders '' \
-          .#checks.aarch64-darwin.hydra-darwin-process-telemetry 2>&1 | tee .lake/telemetry.log
-        grep -F 'Darwin process profile {' .lake/telemetry.log
+        check=(nix build -L --no-update-lock-file --no-link --builders '' --max-jobs 1
+               .#checks.aarch64-darwin.hydra-darwin-process-telemetry)
+        "${check[@]}" 2>&1 | tee .lake/telemetry.log
+        # A local cache hit skips the test. Rebuild the existing result once in that case.
+        if ! grep -Fq 'Darwin process profile {' .lake/telemetry.log; then
+          "${check[@]}" --rebuild 2>&1 | tee .lake/telemetry.log
+          grep -Fq 'Darwin process profile {' .lake/telemetry.log
+        fi
         echo 'Coverage excludes descendants, delegated work and departed population members.'
