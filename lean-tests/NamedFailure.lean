@@ -15,13 +15,14 @@ open Lean (Json toJson)
 private def require (ok : Bool) (why : String) : IO Unit := do
   unless ok do throw (IO.userError why)
 
-private def record (output : String) (exitCode : Nat) : String :=
+private def record (output : String) (exitCode : Nat)
+    (expectedPath := "/nix/store/expected") (origin := "local") : String :=
   (Json.mkObj [
     ("version", toJson 1), ("exitCode", toJson exitCode),
     ("work", Json.mkObj [
-      ("originStore", toJson "local"), ("targetStore", toJson "local"),
+      ("originStore", toJson origin), ("targetStore", toJson "local"),
       ("storeDir", toJson "/nix/store"), ("derivationPath", toJson "/nix/store/selected.drv"),
-      ("output", toJson output), ("expectedPath", toJson "/nix/store/expected")])]).compress
+      ("output", toJson output), ("expectedPath", toJson expectedPath)])]).compress
 
 private def exercise (sqlite db : System.FilePath) (terminal : Bool)
     (retained : Option String) (valid : Bool) (priorRevoke := false) : IO Unit := do
@@ -73,8 +74,21 @@ private def exercise (sqlite db : System.FilePath) (terminal : Bool)
   let some () ← boundary.runRetaining ⟨key, dispatch⟩ (pure ((), retained))
     | throw (IO.userError "could not retain fixture record")
   if !terminal || !valid then
-    discard <| worker.reconcileManagedPage none 1
-    check (if valid then "pending|0" else "pending|1")
+    if valid then
+      let (_, #[(_, .ok (.settled true))]) ← worker.reconcileManagedPage none 1
+        | throw (IO.userError "default policy did not retire a joined failure")
+      check "pending|0"
+    else
+      -- A nonmatching record leaves the same current claim available
+      -- for another inspection, even after a cold worker takes over.
+      for _ in [:2] do
+        let cold ← openManagedWorker store.authority launches (← adapter db)
+        let (some cursor, #[(seen, .ok .busy)]) ←
+          (cold.withTerminalJoinedFailure 2).reconcileManagedPage none 1
+          | throw (IO.userError "expected a busy page for inconclusive evidence")
+        require (seen == handle && cursor.key == key && cursor.assignment == dispatch.assignment)
+          "the pending assignment changed"
+        check "pending|1"
     return
   if !priorRevoke then
     -- The same grant and even the same physical claim can be recorded in
@@ -175,6 +189,9 @@ def main (args : List String) : IO Unit := do
   exercise sqlite (db.addExtension "revoked") true (some (record "out" 1)) true true
   exercise sqlite (db.addExtension "default") false (some (record "out" 1)) true
   exercise sqlite (db.addExtension "wrong") true (some (record "dev" 1)) false
+  exercise sqlite (db.addExtension "path") true (some (record "out" 1 "/nix/store/other")) false
+  exercise sqlite (db.addExtension "origin") true (some (record "out" 1 (origin := "daemon"))) false
+  exercise sqlite (db.addExtension "overflow") true (some (record "out" UInt32.size)) false
   exercise sqlite (db.addExtension "zero") true (some (record "out" 0)) false
   exercise sqlite (db.addExtension "missing") true none false
   IO.println "Named managed decisions require exact retained joined failure and explicit policy"
