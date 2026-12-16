@@ -1027,6 +1027,10 @@ One busy child opens the reply file before the pause. The guest identifies it th
 
 At `b053eea2` both scenarios settled the three original grants with verified outputs. The guest observed thaw about 26 milliseconds after killing the arbiter. After worker and arbiter replacement, cumulative frozen time stayed at 63,278 microseconds and the pinned child gained 40 and 43 CPU ticks in the two windows. In the separate stall trial the guest observed thaw after 1.95 seconds while the arbiter was still stopped.
 
+At `79ffd1bc1`, the Linux guest pinned the younger build’s systemd invocation and cgroup v2 path, boot ID, device and inode. The same pin survived replacement of the worker listener and arbiter. The collector measured 110,365 CPU microseconds over 219,991 elapsed microseconds after replacement. In the fresh expiry trial it refused both the prior scope identity and the current path with only the old inode substituted. Neither refusal emitted a sample. Restoring the correct pin measured zero CPU while waiting and 79,874 CPU microseconds over 137,049 elapsed microseconds after thaw.
+
+Direct reads of `cpu.stat` during the freeze showed zero CPU for the younger build in both trials. The older and ordinary builds gained 31,295 and 56,611 CPU microseconds during the loss trial’s observation window and 47,693 and 51,108 during the expiry trial’s window. The guest checked all three grants per trial while charged and confirmed release with `whole-action-joined`, exit of the pinned child and six verified outputs. The script took 86.15 seconds and cleanup finished at 86.34 seconds. Comparable measurements on real Darwin hardware remain open.
+
 The earlier two-vCPU loss trial recorded 61,994 microseconds suspended. CPU use in microseconds was 44,030 for the older build, 45,958 for the unrestricted build and zero for the paused build. Thaw observed about 9 milliseconds after interruption. All outputs verified. Two earlier samples failed joint identity and freshness checks. Guest deadlines imply no general kernel, scheduler or physical response bound.
 
 ## Reconnect through PostgreSQL after a route change
