@@ -563,4 +563,19 @@ Keep the {bpref "headless-jobset-reconciliation"}[Lean pollers] in `examples/man
   * Use Standard to supervise a callback or retry. [Standard start retries](https://docs.aws.amazon.com/step-functions/latest/apireference/API_StartExecution.html) recover a running execution with the same name and input. Express starts lack this guarantee. Preserve Hydra’s original operation across retries. For an aborted `.sync` task, [job cancellation](https://docs.aws.amazon.com/step-functions/latest/dg/connect-to-resource.html) is best effort. Require {bpref "worker-execution-refinement"}[quiescence] before releasing a launched build’s capacity.
 :::
 
-The `managed-cloud-profile` check replays a lost trigger after a supervised PostgreSQL handoff. Two pollers overlap and one continues alone. With the worker unavailable the original grant stays charged without a launch. Live message delivery, worker settlement and {bpref "database-failover-refinement"}[managed writer replacement] remain unverified.
+## Check local recovery of the managed-cloud profile
+%%%
+tag := "managed-cloud-profile"
+%%%
+
+Run the packaged gateway and evaluator against local PostgreSQL 17, HAProxy and nginx from the checkout root.
+
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-cloud-profile
+```
+
+At `5966a2dd`, the client discarded a trigger reply after nginx logged HTTP 202. The supervisor refused promotion while the writer was live and again while the standby had received but not applied the commit. The listener returned 503 during the gateway outage. After handoff, the replacement gateway replayed run 1 through the same listener with the original database row intact. Changing `force` on the same trigger returned 409. The observed 0.763 seconds from first gateway shutdown to replay measures one local run.
+
+Without a wake-up, one poller recovered the trigger and obtained a build grant after handoff. Two pollers overlapped for a fresh request and the survivor handled a third. Each invocation produced one scripted evaluation report and released its evaluation slot. With the worker unavailable, the same grant stayed charged with no launch. Hosted ingress and {bpref "database-failover-refinement"}[managed writer failover], live message delivery and worker settlement remain unverified.
