@@ -13,6 +13,7 @@ from PostgresNativeWorkerGateway import (
     check_execution,
     checked,
     http,
+    settled_execution,
     sql_command,
     until,
 )
@@ -43,7 +44,22 @@ def save(work, query, history, completed, forms, receipts):
     (work / "saved.json").write_text(json.dumps({"rows": rows, "history": history, "requests": requests}))
 
 
-def recover(work, origin, psql, service_file):
+def added_execution(query, saved, invocation):
+    rows = snapshot(query)
+    delta = []
+    for table, previous in zip(rows, saved["rows"], strict=True):
+        assert len(table) == 3
+        for row in previous:
+            table.remove(row)
+        delta.append(table[0])
+    assert all(row["request_id"] == invocation for row in delta[6:]) and not delta[-1]["held"]
+    assert delta[6]["state"] == "succeeded"
+    assert delta[6]["winning_operation"] == delta[7]["operation"] == delta[8]["operation"]
+    assert delta[5]["boundary"] == saved["rows"][5][0]["boundary"]
+    return delta
+
+
+def recover(work, origin, psql, service_file, mode="all"):
     saved = json.loads((work / "saved.json").read_text())
     profiles = json.loads((work / "gateway.json").read_text())["remote"]["realizationWorker"]["profiles"]
     env = {"PGSERVICEFILE": service_file, "PGCONNECT_TIMEOUT": "5"}
@@ -71,10 +87,31 @@ def recover(work, origin, psql, service_file):
         assert http(18093, True, request["trigger"], route=f"/api/v1/jobsets/{PROJECT}/{name}") == request["receipt"]
     assert snapshot(query) == saved["rows"]
 
+    if mode == "replay":
+        return
+
     fresh = Form(origin, PROJECT, "fresh", until)
     invocation = fresh.submit(replay=False)
     assert invocation not in [row["invocation"] for row in saved["rows"][0]]
     route = f"/api/v1/jobsets/{PROJECT}/fresh"
+
+    if mode == "builder":
+        until(lambda: query(f"SELECT 1 FROM {LAUNCH_SCHEMA}.launches WHERE state='claimed'"),
+              "the replacement builder to claim the third launch")
+        held = added_execution(query, saved, invocation)
+        occurrence = check_execution(held[:6], invocation, profiles[2], fresh.trigger)
+        grant = held[3]
+        admission = {key: str(grant[key]) for key in ("generation", "operation", "claimant", "assignment")}
+        admission.update(request=str(grant["request_id"]), descriptor=bytes.fromhex(grant["descriptor"][2:]).decode(),
+                         decision="admitted-bound-join")
+        (work / "admission.json").write_text(json.dumps(admission))
+        (work / "occurrence").write_text(occurrence)
+        for cut in ("offline", "reopened"):
+            until((work / cut).exists, f"worker listener {cut}")
+            assert fresh.submit(replay=True) == invocation
+            assert added_execution(query, saved, invocation) == held
+            assert history() == saved["history"]
+            (work / f"{cut}-checked").touch()
 
     def finished():
         latest = http(18093, route=route)["jobset"]["latest"]
@@ -84,18 +121,29 @@ def recover(work, origin, psql, service_file):
     until(finished, "the replacement to finish a distinct build")
     fresh.completed(invocation, profiles[2])
     assert fresh.submit(replay=True) == invocation
-    rows = snapshot(query)
-    delta = []
-    for table, previous in zip(rows, saved["rows"], strict=True):
-        assert len(table) == 3
-        for row in previous:
-            table.remove(row)
-        delta.append(table[0])
-    assert all(row["request_id"] == invocation for row in delta[6:]) and not delta[-1]["held"]
-    assert delta[6]["state"] == "succeeded"
-    assert delta[6]["winning_operation"] == delta[7]["operation"] == delta[8]["operation"]
+    # A visible terminal result can precede the separate worker retirement RPC.
+    # Keep checking the original rows while waiting for that charge to clear.
+    stage = 0
+
+    def released():
+        nonlocal stage
+        current = added_execution(query, saved, invocation)
+        if current[4]["held"]:
+            assert current[2]["state"] == "succeeded"
+            if mode == "builder":
+                expected = settled_execution(held[:6])
+                assert current[:5] == expected[:4] + [held[4]]
+                assert current[6:] == held[6:]
+                stages = (held[5], held[5] | {"state": "retired-claimed"}, expected[5])
+                assert current[5] in stages[stage:], "retirement changed or regressed"
+                stage = stages.index(current[5])
+            return None
+        return current
+
+    delta = until(released, "retirement of the completed realization grant")
     check_execution(delta[:6], invocation, profiles[2], fresh.trigger, settled=True)
-    assert delta[5]["boundary"] == saved["rows"][5][0]["boundary"]
+    if mode == "builder":
+        assert delta == settled_execution(held[:6]) + held[6:]
     assert history() == saved["history"]
 
 

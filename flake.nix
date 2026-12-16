@@ -387,6 +387,18 @@
             redundantBrowser = true;
             replaceExecution = true;
           };
+          nixos-ha-routed-builder = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            redundantBrowser = true;
+            replaceExecution = true;
+            roleLoss = "builder";
+          };
+          nixos-ha-routed-evaluator = import ./examples/nixos-ha/routed/test.nix {
+            hydra = self;
+            redundantBrowser = true;
+            replaceExecution = true;
+            roleLoss = "evaluator";
+          };
           scheduled-jobset-release-live = hydraJobs.nixosTests.scheduled-jobset-release-live.${system};
           scheduled-jobset-release = hydraJobs.nixosTests.scheduled-jobset-release.${system};
           scheduled-jobset-comparison-delivery =
