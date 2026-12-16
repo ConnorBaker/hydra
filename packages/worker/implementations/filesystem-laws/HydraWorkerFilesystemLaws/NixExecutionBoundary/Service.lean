@@ -201,6 +201,7 @@ public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String)
     let record : JoinedRecord := ⟨2, dir.name, binding.admission, some (transcript.encode rooted)⟩
     writeRecord (path.withExtension "quiescence") (toJson record).compress c = .ok () t
 
+/-- The local entry point cannot attest a remote claim. -/
 public def noReader : RemoteReader := fun _ _ _ _ _ _ _ =>
   throw (IO.userError "missing managed launch authority client")
 

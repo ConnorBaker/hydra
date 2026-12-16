@@ -528,7 +528,7 @@ A bound claim uses operation 8 (`CLAIM_AT`) with instance field 8. Legacy operat
 
 The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects receipts with a changed token or a crossed descriptor for claim, resolve and release. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
 
-:::theorem "managed-authority-receipt" (parent := "queue-admission-implementation") (uses := "named-authority-exchange") (lean := "Hydra.Agent.NamedAuthority.Managed.Command.accepts, Hydra.Agent.NamedAuthority.Managed.decodeRequest_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_answered")
+:::theorem "managed-authority-receipt" (parent := "queue-admission-implementation") (uses := "unary-reply-session") (lean := "Hydra.Agent.NamedAuthority.Managed.Command.accepts, Hydra.Agent.NamedAuthority.Managed.decodeRequest_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_answered")
 For one accepted `ManagedAuthority.Invoke`, the canonical reply echoes the request, including the route and 32-byte challenge, and answers that operation. The projected authority call has that request and the single accepted response. Crossing a retirement with an approval fails even for the same grant. The SQLite inventory adapter checks that each bounded page advances in persisted cursor order. Lexical ordering of those coordinates carries no scheduling priority.
 
 The caller must generate fresh challenges and authenticate the route. Decoding cannot establish execution of the request, an honest authority or progress after a disconnect.
