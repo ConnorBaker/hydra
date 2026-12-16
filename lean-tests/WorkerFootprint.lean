@@ -242,15 +242,15 @@ private def roster : IO Unit := do
 
   -- Distinct pins with the same backing store would give a spurious
   -- saving here. Both jobs require the same three-byte path.
-  let pair (key : UInt64) : IO (OfferedRequest UInt64 UInt64 String) := do
-    let ga := (← sample "local" "local" "builder" x key 7).request
-    let gb := (← sample "local" "local" "builder" x key 8).request
+  let pair (key : UInt64) (root : String) : IO (OfferedRequest UInt64 UInt64 String) := do
+    let ga := (← sample "local" "local" "builder" root key 7).request
+    let gb := (← sample "local" "local" "builder" root key 8).request
     let a : OfferedAlternative ⟨key,4⟩ UInt64 UInt64 String :=
       ⟨⟨"a", "A", #[2]⟩, ⟨⟨key,4⟩, 5, ga⟩, rfl⟩
     let b : OfferedAlternative ⟨key,4⟩ UInt64 UInt64 String :=
       ⟨⟨"b", "B", #[2]⟩, ⟨⟨key,4⟩, 6, gb⟩, rfl⟩
     return ⟨⟨key,4⟩, .realization, if key == 3 then #[a,b] else #[b,a]⟩
-  let batch ← IO.ofExcept (Offers.capture "both" #[⟨"cpu",5,0⟩] #[← pair 3, ← pair 4])
+  let batch ← IO.ofExcept (Offers.capture "both" #[⟨"cpu",5,0⟩] #[← pair 3 x, ← pair 4 x])
   let inc ← IO.ofExcept batch.snapshot.plan
   let ids := fun (p : Hydra.Scheduler.Snapshot.Plan) => p.selected.map (·.alternative.id)
   unless ids inc == #["a", "b"] do throw (IO.userError "unexpected initial placement")
@@ -295,6 +295,33 @@ private def roster : IO Unit := do
       else #["verify","acquire","read","pin","release","verify"]
     unless ids advice.result.1 == expected && log == trace do
       throw (IO.userError s!"unexpected {mode} comparison: {ids advice.result.1}, {log}")
+
+  -- X is missing on both receivers. Only A reports X under Y.
+  let comparison ← IO.ofExcept (Offers.capture "common" #[⟨"cpu",5,0⟩] #[← pair 4 x, ← pair 3 y])
+  let current ← IO.ofExcept comparison.snapshot.plan
+  unless ids current == #["b","a"] do throw (IO.userError "unexpected common-source incumbent")
+  for (guardSource, warm, changes) in [(false,false,true), (true,false,false), (true,true,true)] do
+    let events ← IO.mkRef (#[] : Array String)
+    let note := fun step => events.modify (·.push step)
+    let provider : Roster.Provider := fun query _ => do
+      note "read"
+      return some <| query.items.map fun item =>
+        let onB := item.grant.request.claimant == 8
+        let missing := if item.root == x then (if onB && warm then #[] else #[(x,3)])
+          else (if onB then #[(y,5)] else #[(x,3),(y,5)])
+        ⟨query.scope, item, missing⟩
+    let acquire : Roster.Acquire := fun _ => do
+      let checked := if guardSource then Roster.commonSource provider else provider
+      return some ⟨"read", "cut", checked, (do note "pin"; return true), note "release"⟩
+    let advice ← Roster.refine (pure 10) ⟨100,4⟩ policy 4 acquire
+      (some ⟨"domain","ledger",note "verify"⟩) "pool" (fun _ => throw (IO.userError "extra solve"))
+      comparison current
+    let expected := if changes then #["b","b"] else ids current
+    let trace := if changes then #["verify","read","pin","release","verify"]
+      else #["verify","read","release"]
+    let log ← events.get
+    unless ids advice.result.1 == expected && log == trace do
+      throw (IO.userError s!"common-source comparison changed: {ids advice.result.1}, {log}")
 
 -- Replay the exact path-info observations. The independent final recursive
 -- query selects the input closure, excluding subsequent build outputs.

@@ -211,7 +211,7 @@ private def checkRoster (nix nixStore sqlite : System.FilePath) (system source a
     return some rows
   let acquire : Roster.Acquire := fun _ => do
     note "acquire"
-    return some ⟨dir.toString, "isolated-stores", provider,
+    return some ⟨dir.toString, "isolated-stores", Roster.commonSource provider,
       (do note "current"; return test != .stale), note "release"⟩
   let live := Roster.refine IO.monoMsNow ⟨10000,4⟩ policy (if test == .budget then 3 else 4) acquire
   if test == .scalar then
