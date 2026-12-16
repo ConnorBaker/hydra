@@ -997,18 +997,35 @@ private def checkCleanupCut : IO Unit := do
         expected.selected.size == 1 && (← solves.get) == 1) "cleanup changed the solved plan"
       let read := UploadPosition.encode ⟨token, "0"⟩
       let retry := UploadId.encode ⟨token⟩
-      if delivered then
-        refused (rpc deadline) "Read" read .notFound
-        refused (rpc deadline) "Release" retry .notFound
-        discard <| call (rpc deadline) "Begin" header UploadAck.decode
-      else
-        let page ← call (rpc deadline) "Read" read UploadOutputPage.decode
+      let send := rpc deadline
+      unless delivered do
+        let page ← call send "Read" read UploadOutputPage.decode
         expect ((← IO.ofExcept (decodeSelectionBatch input page.selected)) == expected.selected)
           "an undelivered Release lost the retained answer"
-        refused (rpc deadline) "Begin" header .resourceExhausted
-        discard <| call (rpc deadline) "Release" retry UploadAck.decode
-        refused (rpc deadline) "Release" retry .notFound
-      discard <| call (rpc deadline) "Release" (UploadId.encode ⟨sibling.upload_id⟩) UploadAck.decode
+        refused send "Begin" header .resourceExhausted
+        discard <| call send "Release" retry UploadAck.decode
+
+      -- Complete the other handle before retrying the erased one. Avoid a
+      -- new Begin until after the refusals to exclude identifier reuse.
+      let batch := UploadInputPage.encode ⟨sibling.upload_id, "0",
+        encodeRequestBatch input.resources input.requests⟩
+      discard <| call send "Append" batch UploadAck.decode
+      let close := UploadPosition.encode ⟨sibling.upload_id, "1"⟩
+      let finished ← call send "Finish" close UploadAck.decode
+      refused send "Read" read .notFound
+      for extent in ["1", "01"] do
+        refused send "Finish" (UploadPosition.encode ⟨token, extent⟩) .notFound
+      refused send "Release" retry .notFound
+      let replay ← call send "Finish" close UploadAck.decode
+      expect (finished.upload_id == sibling.upload_id && finished.total == "1" &&
+        finished.encode == replay.encode && (← solves.get) == 2)
+        "a stale retry changed the sibling answer or invoked the planner"
+      let page ← call send "Read" (UploadPosition.encode ⟨sibling.upload_id, "0"⟩) UploadOutputPage.decode
+      expect ((← IO.ofExcept (decodeSelectionBatch input page.selected)) == expected.selected)
+        "stale cleanup lost the sibling's retained output"
+      let fresh ← call send "Begin" header UploadAck.decode
+      for live in [sibling, fresh] do
+        discard <| call send "Release" (UploadId.encode ⟨live.upload_id⟩) UploadAck.decode
 
 private inductive FinishCase
   | empty | extension | missing | padded | duplicate | falseZero
