@@ -158,34 +158,41 @@ public def Client.Settled (c : Client R T) (g : Grant) (r : R) (successor : T)
     c.authority.read g.handle.key e = .ok (.terminal (.succeeded r)) f ∧
     c.held g f = .ok false t
 
-private theorem Client.settled {c : Client R T} {g r successor s t r' t'}
-    (ok : c.settle g r successor s = .ok (.settled r' t') t) :
-    r = r' ∧ successor = t' ∧ c.Settled g r successor s t := by
+private def Result.Positive : Result R T → Prop
+  | .settled .. | .historical .. => True
+  | _ => False
+
+private theorem Client.settled {c : Client R T} {g r successor s t result}
+    (success : Result.Positive result)
+    (ok : c.settle g r successor s = .ok result t) :
+    result = .settled r successor ∧ c.Settled g r successor s t := by
   unfold settle at ok
   obtain ⟨_, _, saved, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨seen, _, read, ok⟩ := EST.bind_ok.mp ok
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i exact
   subst seen
   obtain ⟨before, _, first, ok⟩ := EST.bind_ok.mp ok
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i same
   subst before
   obtain ⟨answer, _, replied, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
+  split at ok <;> try (cases ok; cases success)
   obtain ⟨after, _, last, ok⟩ := EST.bind_ok.mp ok
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i same
   subst after
   obtain ⟨held, _, released, ok⟩ := EST.bind_ok.mp ok
-  cases held <;> cases ok
+  cases held
+  case true => cases ok; cases success
+  cases ok
   have echo := Client.correlated replied
   simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at echo
   rw [← echo.2.1] at replied
-  exact ⟨rfl, rfl, _, _, _, _, _, _, saved, read, first, replied, last, released⟩
+  exact ⟨rfl, _, _, _, _, _, _, saved, read, first, replied, last, released⟩
 
 /-- A live handoff requires an independent check of the terminal ledger
 and a correlated historical reply before retention and settlement. -/
@@ -198,35 +205,55 @@ public def Client.Handoff (c : Client R T) (g : Grant) (r : R) (successor : T)
     c.call g (.retain r) d = .ok (some (.retained r successor)) e ∧
     c.Settled g r successor e t
 
-private theorem Client.handoff {c : Client R T} {g r s t r' t'}
-    (ok : c.finish g r s = .ok (.settled r' t') t) :
-    r = r' ∧ c.Handoff g r t' s t := by
+/-- The saved successor is checked against the same dispatch and reference.
+This read does not assert that the successor is still active. -/
+public def Client.Historical (c : Client R T) (g : Grant) (r : R) (successor : T)
+    (s t : World) : Prop :=
+  ∃ a b d,
+    c.authority.read g.handle.key s = .ok (.terminal (.succeeded r)) a ∧
+    c.call g .read a = .ok (some (.historical r)) b ∧
+    c.valid ⟨c.route, g.handle, .read⟩ r = true ∧
+    c.held g b = .ok false d ∧
+    c.saved g.handle r d = .ok (some successor) t ∧
+    c.retained ⟨c.route, g.handle, .retain r⟩ r successor = true
+
+private theorem Client.finished {c : Client R T} {g r s t result}
+    (success : Result.Positive result)
+    (ok : c.finish g r s = .ok result t) :
+    ∃ successor, (result = .settled r successor ∧ c.Handoff g r successor s t) ∨
+      (result = .historical r successor ∧ c.Historical g r successor s t) := by
   unfold finish at ok
   obtain ⟨seen, _, read, ok⟩ := EST.bind_ok.mp ok
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i same
   subst seen
   obtain ⟨answer, _, historical, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
+  split at ok <;> try (cases ok; cases success)
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i same
   cases same
   obtain ⟨held, _, current, ok⟩ := EST.bind_ok.mp ok
   cases held
   · simp only [Bool.not_false, ↓reduceIte] at ok
-    obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
-    split at ok <;> try cases ok
-    split at ok <;> cases ok
+    obtain ⟨_, _, saved, ok⟩ := EST.bind_ok.mp ok
+    split at ok <;> try (cases ok; cases success)
+    split at ok
+    case isFalse => cases ok; cases success
+    rename_i valid
+    cases ok
+    have echo := Client.correlated historical
+    simp only [accepts, Bool.and_eq_true] at echo
+    exact ⟨_, .inr ⟨rfl, _, _, _, read, historical, echo.2, current, saved, valid⟩⟩
   simp only [Bool.not_true, Bool.false_eq_true, ↓reduceIte] at ok
-  obtain ⟨answer, _, retained, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
-  obtain ⟨rfl, rfl, settled⟩ := Client.settled ok
+  obtain ⟨_, _, retained, ok⟩ := EST.bind_ok.mp ok
+  split at ok <;> try (cases ok; cases success)
+  obtain ⟨rfl, settled⟩ := Client.settled success ok
   have echo := Client.correlated retained
   simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at echo
   rw [← echo.2.1.1] at retained
-  exact ⟨rfl, _, _, _, _, read, historical, current, retained, settled⟩
+  exact ⟨_, .inl ⟨rfl, _, _, _, _, read, historical, current, retained, settled⟩⟩
 
 /-- The fresh branch checks a held, runnable dispatch and proposes exactly
 the reference returned ready. Recovery may instead observe the terminal
@@ -240,29 +267,50 @@ public def Client.Committed (c : Client R T) (g : Grant) (r : R) (s t : World) :
     c.call g .advance d = .ok (some (.ready r)) e ∧
     c.call g (.commit r) e = .ok (some (.accepted r)) t
 
-private theorem Client.fresh {c : Client R T} {g s a t r successor}
+-- Both successful outcomes must pass through finish. A fresh worker
+-- commit may already have lost its hold when that check runs.
+private theorem Client.fresh {c : Client R T} {g s a t} {result : Result R T}
+    (success : Result.Positive result)
     (pending : c.authority.read g.handle.key s = .ok .pending a)
-    (ok : c.advance g a = .ok (.settled r successor) t) :
-    ∃ u, c.Committed g r s u ∧ c.Handoff g r successor u t := by
+    (ok : c.advance g a = .ok result t) :
+    ∃ r u, c.Committed g r s u ∧ c.finish g r u = .ok result t := by
   unfold advance at ok
   obtain ⟨held, _, current, ok⟩ := EST.bind_ok.mp ok
   cases held
-  · cases ok
+  · cases ok; cases success
   simp only [↓reduceIte] at ok
   obtain ⟨dispatch, _, visible, ok⟩ := EST.bind_ok.mp ok
   split at ok
-  case isFalse => cases ok
+  case isFalse => cases ok; cases success
   rename_i same
   subst dispatch
   obtain ⟨answer, _, ready, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
+  split at ok <;> try (cases ok; cases success)
   obtain ⟨answer, _, accepted, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
-  obtain ⟨rfl, handoff⟩ := Client.handoff ok
+  split at ok <;> try (cases ok; cases success)
   have echo := Client.correlated accepted
   simp only [accepts, Bool.and_eq_true, decide_eq_true_eq] at echo
   rw [← echo.2.1] at accepted
-  exact ⟨_, .inr ⟨_, _, _, _, pending, current, visible, ready, accepted⟩, handoff⟩
+  exact ⟨_, _, .inr ⟨_, _, _, _, pending, current, visible, ready, accepted⟩, ok⟩
+
+private theorem Client.visit_finish {c : Client R T} {call s t} {result : Result R T}
+    (success : Result.Positive result)
+    (ok : c.visit call s = .ok result t) :
+    ∃ g a b d r, c.verify s = .ok () a ∧
+      WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
+      c.Committed g r b d ∧ c.finish g r d = .ok result t := by
+  unfold visit at ok
+  obtain ⟨_, _, verified, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok; cases success
+  obtain ⟨answer, _, receipt, ok⟩ := EST.bind_ok.mp ok
+  split at ok <;> try (cases ok; cases success)
+  obtain ⟨phase, _, observed, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  · obtain ⟨_, _, committed, finish⟩ := Client.fresh success observed ok
+    exact ⟨_, _, _, _, _, verified, receipt, committed, finish⟩
+  · exact ⟨_, _, _, _, _, verified, receipt, .inl observed, ok⟩
+  · cases ok; cases success
 
 /-- One winning receipt connects both branches of a successful visit to
 the same dispatch, exact terminal reference and saved successor. -/
@@ -271,18 +319,25 @@ public theorem Client.visit_settled {c : Client R T} {call s t r successor}
     ∃ g a b d, c.verify s = .ok () a ∧
       WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
       c.Committed g r b d ∧ c.Handoff g r successor d t := by
-  unfold visit at ok
-  obtain ⟨_, _, verified, ok⟩ := EST.bind_ok.mp ok
-  split at ok
-  case isFalse => cases ok
-  obtain ⟨answer, _, receipt, ok⟩ := EST.bind_ok.mp ok
-  split at ok <;> try cases ok
-  obtain ⟨phase, _, observed, ok⟩ := EST.bind_ok.mp ok
-  split at ok
-  · obtain ⟨_, committed, handoff⟩ := Client.fresh observed ok
-    exact ⟨_, _, _, _, verified, receipt, committed, handoff⟩
-  · obtain ⟨rfl, handoff⟩ := Client.handoff ok
-    exact ⟨_, _, _, _, verified, receipt, .inl observed, handoff⟩
-  · cases ok
+  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ :=
+    Client.visit_finish (result := .settled r successor) trivial ok
+  obtain ⟨_, ⟨same, handoff⟩ | ⟨same, _⟩⟩ := Client.finished (result := .settled r successor) trivial done
+  · cases same
+    exact ⟨_, _, _, _, v, grant, committed, handoff⟩
+  cases same
+
+/-- Historical recovery can follow a fresh proposal or an already terminal
+read. The observations identify neither a settling party nor live roots. -/
+public theorem Client.visit_historical {c : Client R T} {call s t r successor}
+    (ok : c.visit call s = .ok (.historical r successor) t) :
+    ∃ g a b d, c.verify s = .ok () a ∧
+      WorkerDispatch.recover c.authority call a = .ok (.granted g) b ∧
+      c.Committed g r b d ∧ c.Historical g r successor d t := by
+  obtain ⟨_, _, _, _, _, v, grant, committed, done⟩ :=
+    Client.visit_finish (result := .historical r successor) trivial ok
+  obtain ⟨_, ⟨same, _⟩ | ⟨same, history⟩⟩ := Client.finished (result := .historical r successor) trivial done
+  · cases same
+  cases same
+  exact ⟨_, _, _, _, v, grant, committed, history⟩
 
 end Hydra.Controller.JointRealizationConsumer
