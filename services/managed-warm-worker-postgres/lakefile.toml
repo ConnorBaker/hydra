@@ -1,0 +1,47 @@
+defaultTargets = [ "hydra-managed-warm-worker-postgres" ]
+name           = "hydra-managed-warm-worker-postgres"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+git  = "https://github.com/RileyBetts/lean-grpc.git"
+name = "lean-grpc"
+rev  = "2e7712ae2f43a26a03790b573e2d788616cef655"
+
+[[require]]
+name = "hydra-lib-completion-api"
+path = "../../packages/completion/api"
+
+[[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "../../packages/elasticity/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-nix-execution"
+path = "../../packages/nix/implementations/execution"
+
+[[require]]
+name = "hydra-lib-sql-postgres"
+path = "../../packages/sql/implementations/postgres"
+
+[[require]]
+name = "hydra-lib-transport"
+path = "../../packages/protocol/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-recovery"
+path = "../../packages/worker/recovery/core"
+
+[[require]]
+name = "hydra-lib-worker-rpc"
+path = "../../packages/worker/implementations/grpc"
+
+[[require]]
+name = "hydra-lib-worker-server"
+path = "../../packages/worker/implementations/server"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-managed-warm-worker-postgres"
+root         = "HydraManagedWarmWorkerPostgresMain"

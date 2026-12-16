@@ -1,0 +1,156 @@
+import Grpc.Health
+import HydraCompletionApi.ResourceReservation.Json
+import HydraElasticityPostgres.Managed.Worker
+import HydraNixExecution.LaunchScope.Preparation
+import HydraNixExecution.NixExecutionBoundary
+import HydraSqlPostgres.Service
+import HydraTransport.Grpc
+import HydraWorkerRecovery.WorkerInstance
+import HydraWorkerRpc.Grpc.RouteCheck
+import HydraWorkerRpc.NamedAuthority.ManagedAdmission
+import HydraWorkerServer.Grpc
+
+/-! Serve one managed warm claimant and its detached admission reads using
+the same protected PostgreSQL pool and the original local execution boundary. -/
+
+open Lean (FromJson Json)
+open Hydra Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Completion
+open Hydra.Agent.LaunchScope.Preparation
+open Hydra.Completion.ResourceReservation (Limit)
+
+private structure LocalScope where
+  key : String
+  systems : Array String
+  deriving FromJson
+
+private structure Config where
+  postgres : Hydra.Sql.Postgres.ServiceTarget
+  history : String
+  wireHistory : String
+  scope : String
+  pool : String
+  resourceLimits : Array Limit
+  claimants : Array UInt64
+  claimant : UInt64
+  host : String
+  port : Nat
+  directory : System.FilePath
+  launchScopes : Array LocalScope
+  deriving FromJson
+
+private def Config.fleet (config : Config) : Controller.WarmPool.Postgres.Config :=
+  ⟨config.history, config.wireHistory, config.pool, config.resourceLimits, config.scope, config.claimants⟩
+
+private def Config.read (path : System.FilePath) : IO Config := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
+  let allowed := ["postgres", "history", "wireHistory", "scope", "pool", "resourceLimits",
+    "claimants", "claimant", "host", "port", "directory", "launchScopes"]
+  for (key, _) in ← IO.ofExcept json.getObj? do
+    unless allowed.contains key do throw (IO.userError s!"unexpected managed warm worker field {key}")
+  IO.ofExcept (Lean.fromJson? json)
+
+private def Config.scopes (config : Config) (nixStore : System.FilePath) :
+    IO (Std.HashMap String ProvisionedScope) := do
+  unless !config.launchScopes.isEmpty do
+    throw (IO.userError "configure a managed warm worker launch scope")
+  let localStore : Store.Nix.Client := ⟨nixStore, "local"⟩
+  let mut scopes : Std.HashMap String ProvisionedScope := {}
+  for profile in config.launchScopes do
+    unless LaunchDescriptor.validProfile profile.key && !scopes.contains profile.key &&
+        !profile.systems.isEmpty && profile.systems.all (!·.trimAscii.isEmpty) do
+      throw (IO.userError s!"invalid or duplicate managed warm worker scope {repr profile.key}")
+    scopes := scopes.insert profile.key ⟨⟨profile.key, localStore, localStore, "/nix/store", profile.systems⟩, .none⟩
+  return scopes
+
+private structure Tools where
+  psql : System.FilePath
+  nix : System.FilePath
+  nixStore : System.FilePath
+  manager : System.FilePath
+  executor : System.FilePath
+
+private def reconcile (worker : Worker UInt64 UInt64 String Store.Realization.Bundle
+    (Evidenced.Decision ByteArray)) : IO Unit := do
+  let mut after := none
+  while !(← IO.checkCanceled) do
+    try
+      let (next, results) ← worker.reconcileManagedPage after 32
+      after := next
+      for (handle, result) in results do
+        if let .error cause := result then
+          IO.eprintln s!"managed warm reconciliation for {handle.key.request}/{handle.key.generation}: {cause}"
+    catch cause =>
+      IO.eprintln s!"managed warm reconciliation: {cause}"
+    IO.sleep 1500
+
+private def openedRoute {route : NamedAuthority.Route}
+    (_ : Controller.WarmPool.Postgres.Managed.ScopedPool route) : NamedAuthority.Route := route
+
+private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
+  let config ← Config.read file
+  let required := [tools.psql, tools.nix, tools.nixStore, tools.manager, tools.executor, config.directory]
+  unless required.all System.FilePath.isAbsolute do
+    throw (IO.userError "managed warm worker requires absolute execution and tool paths")
+  unless 0 < config.port && config.port < UInt16.size do
+    throw (IO.userError "expected a managed warm worker port in 1 through 65535")
+  let port := config.port.toUInt16
+  let some bind := Hydra.Transport.Grpc.bindAddress? config.host port
+    | throw (IO.userError "expected a numeric managed warm worker bind address")
+  let detachedHost := match bind with
+    | .v4 address => if address.addr.toString == "0.0.0.0" then "127.0.0.1" else config.host
+    | .v6 address => if address.addr.toString == "::" then "::1" else config.host
+  let some stated ← IO.getEnv "HYDRA_WORKER_INSTANCE"
+    | throw (IO.userError "managed warm worker requires HYDRA_WORKER_INSTANCE")
+  let actor ← IO.ofExcept (WorkerInstance.parse stated)
+  let scopes ← config.scopes tools.nixStore
+  let work := fun descriptor => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
+  let select := selectWork {} scopes work
+  let resolve := fun descriptor => do
+    let some selection := select descriptor
+      | throw (IO.userError "managed warm worker scope or exact selection did not match")
+    pure selection
+  let _ ← ExecutionBoundary.Boundary.reopen config.directory
+  IO.FS.withFile (config.directory / "supervisor.lock") .append fun lock => do
+    unless ← lock.tryLock do throw (IO.userError "managed warm boundary already has a supervisor")
+    try
+      let tx := (config.postgres.connection tools.psql).transaction
+      let pool ← Controller.WarmPool.Postgres.Managed.reopenScoped tx config.fleet config.claimant
+      let route := openedRoute pool
+      let launch := NixExecutionBoundary.LaunchLedger.remoteNamed route.history route.scope
+        route.claimant detachedHost config.port 5000
+      let attachment ← NixExecutionBoundary.openAdmittedExecution
+        ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor
+      let supervisor ← pool.openWorker actor attachment
+      let worker ← checkLaunches supervisor.worker tools.nix scopes work
+      let authority : Grpc.RouteAuthority :=
+        ⟨supervisor.verify *> pure (route.history, some route.scope), route.claimant⟩
+      let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
+      let server := Grpc.registerEvidenced base worker supervisor.read tools.nix
+        (fun descriptor => (select descriptor).isSome) (some authority) (mode := .named)
+      let server := Grpc.RouteCheck.register server worker.ledgerIdentity authority
+      let readback := {pool.admission with claim := fun _ _ _ => pure .refused}
+      let server := NamedAuthority.ManagedAdmission.Grpc.register server readback
+      let upkeep ← IO.asTask (reconcile worker) (prio := .dedicated)
+      try
+        Hydra.Transport.Grpc.listenH2c { host := config.host, port } server.handlerFor
+      finally
+        IO.cancel upkeep
+        discard <| IO.wait upkeep
+    finally
+      lock.unlock
+
+private def usage : String :=
+  "Usage: hydra-managed-warm-worker-postgres CONFIG\n" ++
+    "Serve one managed warm worker against its existing protected PostgreSQL pool."
+
+def main (args : List String) : IO UInt32 := do
+  match args with
+  | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
+    IO.println usage
+    return 0
+  | [psql, nix, nixStore, manager, executor, config] =>
+    serve ⟨psql, nix, nixStore, manager, executor⟩ config
+    return 0
+  | _ =>
+    IO.eprintln usage
+    return 1
