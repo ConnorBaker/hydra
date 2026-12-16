@@ -54,6 +54,7 @@ public import HydraExecutionLaws.JointExecution
 public import HydraIngestion.MembershipHistory
 public import HydraExecutionLaws.ObservationKeys
 public import HydraExecutionLaws.Persistence
+public import HydraExecutionLaws.DatabaseFailover
 public import HydraMetering.PhaseEnvelope
 public import HydraPlacement.Model
 public import HydraExecutionLaws.PlacementAuthority

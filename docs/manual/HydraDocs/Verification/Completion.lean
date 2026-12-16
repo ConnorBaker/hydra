@@ -47,7 +47,7 @@ tag := "check-promotion"
 4. Fresh processes recover exact dispatches at both scopes, replay grant and terminal replies, replace a grant and commit a guarded resolution.
 5. Compare sealed source, report, count and terminal bytes. Identical seal replays, changed outcome conflicts and append fails. An open attempt preserves binding and report and accepts a second report and seal.
 
-The check covers one writer failure, an observed decision whose resolver lost the reply, and one tagged seal. The law assumes a protected prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. Selection, authentication, restart fencing and general {bpref "database-failover-refinement"}[correspondence] remain open.
+The check covers one writer failure, an observed decision whose resolver lost the reply, and one tagged seal. The law assumes a protected prefix. The old writer stays off. Clients switch explicitly with trusted claimant identities. The {bpref "cooperative-completion-handoff"}[history proof] assumes writer selection, authentication, restart fencing and applied coverage. General {bpref "database-failover-refinement"}[provider correspondence] remains open.
 
 ## Change the active SQL route
 
@@ -55,6 +55,7 @@ The private {bpref "postgres-routed-launch-authority"}[routed launch] pair assum
 
 * A second scope prevents {bpref "postgres-dedicated-gate"}[direct provisioning]. After the binding check, remove the unused fixture alias and dedicate the one active scope twice. In another database on the same cluster, reject an unlogged gate table. After restoring logging, retain a legacy close with a same-name index on the scope column. Even with its cutoff applied, direct recovery refuses that marker.
 * After closure both manager provisioning and the older insert statement fail to add a scope. The restarted successor still refuses the extra scope after release. The separate route authority fixture starts the switch with an older open singleton and checks that close installs the index.
+* After the base backup, reserve two sibling generations. Keep a pending answer for delayed consumption. Discard the first resolution result in the application and expose success through a separate read. After release, check success before retry, confirm the same proposal, reject a changed one and commit the still-pending sibling. The cached old client can consume its saved response but fails new reads, resolutions and reservations.
 * Before promotion the pool rejects a fixed writer and foreign scope. A fixed detached reader cannot confirm the claim. Checks include serialized routing and large SQL input under conflicting libpq settings.
 * Disconnecting the coordinator before close or after cutoff receipt with replay paused leaves routing pending. Targeted recovery showing the close without the cutoff transaction still blocks physical promotion.
 * After replay, foreign operation, scope, writer, epoch or source timeline fails. Interrupt the coordinator after promotion before staging, then after staging before publication. Restart the promoted database each time and retry the retained cutoff without the old management path. Changed cutoff fails. The candidate stays closed until receipt release.

@@ -1,6 +1,7 @@
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
+import HydraExecutionLaws.DatabaseFailover
 import HydraExecutionLaws.JobPublication.Fencing
 import HydraExecutionLaws.Promotion.PartitionFence
 import HydraExecutionLaws.Promotion.SharedWriter
@@ -223,8 +224,22 @@ Close admission and consider any later snapshot eligible for authorization in th
 Eligibility alone leaves a gap. A writer can apply success and close at the earlier grant without protecting the terminal read. The successor can then serve pending and accept the same resolution as a first commit. Providers must establish the call order, admission checks, protection before reply and correspondence of the decoded rows to these journal cuts.
 :::
 
-:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, terminal-read-handoff, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close") (tags := "open-obligation")
+:::theorem "cooperative-completion-handoff" (parent := "deployment-refinement") (uses := "persistence-contract, sql-completion-refinement, fenced-route-refinement, authority-handoff-history") (lean := "Hydra.Persistence.Failover.publish, Hydra.Persistence.Failover.history, Hydra.Persistence.Failover.retry_after_exposure, Hydra.Persistence.Failover.retry_pending")
+For a controlled transfer of one PostgreSQL completion authority, reserve, resolve and authoritative read have a common real-time history across the switch. The closed epoch cannot serve. The selected successor snapshot extends the protected one, and replay reconstructs both the earlier rows and the final rows. A terminal read exposes the decision even if its resolver never received an answer. Every answered read of that generation started strictly after exposure sees the same outcome. A matching retry confirms the commit and a changed outcome conflicts. If the generation remains pending, the retry commits.
+
+Assume one scope and verified lineage. Bind each route and epoch to its actual writer. Protect each authorized snapshot before delivery, including dependencies on unanswered writes. Require an effective close, an applied cut on the selected replacement and the {bpref "sql-completion-refinement"}[decoded SQL conditions] on both sides. The provider must account for each transaction beyond the protected prefix with a distinct invocation, including old in-flight effects retained by the successor. The journal orders observations logically. A read need not create a WAL record.
+:::
+
+:::proof "cooperative-completion-handoff"
+The {bpref "postgres-transaction-gate"}[cooperative gate] drains admitted transactions. The close commits before the provider samples and records its cutoff. Verify that the replacement has applied the exact marker and covers the protected history. Publication in the model denotes the point when the released candidate can serve. A privately staged endpoint remains closed. Receipt of WAL without replay is insufficient. A partition preventing cooperative close needs {bpref "partition-promotion-provider-refinement"}[independent exclusion and replay evidence].
+
+Protection and fencing force the earlier snapshot to be a prefix. Account for the remaining entries from the corresponding replay state. Place each included operation’s serialization point inside its call. The first group’s starts precede or coincide with a boundary no later than the second group’s serialization points. Concatenating these orders respects disjoint calls while permitting delayed answers. Apply terminal stability through the remaining operations and compare the retry with the resulting generation. The {ref "check-promotion"}[handoff checks] distinguish an exposed decision from a pending sibling.
+:::
+
+:::theorem "database-failover-refinement" (parent := "deployment-refinement") (uses := "persistence-contract, backend-refinement, recover-committed-completion, terminal-read-handoff, fenced-route-refinement, postgres-dispatch-after-close, postgres-replay-after-close, cooperative-completion-handoff") (tags := "open-obligation")
 *Open obligation.* For covered failures, preserve a legal real-time history of reserve, resolve and authoritative read by generation. Exclude replaced writers. Preserve decisions exposed by reads even after lost resolution replies. Success followed by pending for one generation violates the history. Retrying interrupted resolution may commit a pending decision, confirm a match or report conflict.
+
+The {bpref "cooperative-completion-handoff"}[controlled transfer] assumes the provider binds each decoded snapshot to the selected physical writer. Establish that binding, coverage and durable exclusion across restarts for every deployment claiming these failures.
 :::
 
 ## PostgreSQL as one implementation

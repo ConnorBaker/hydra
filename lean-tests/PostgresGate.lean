@@ -31,6 +31,8 @@ private def primary : Route := ⟨"primary", 0⟩
 private def standby : Route := ⟨"replica", 1⟩
 private def scope := "fixture"
 private def key : Hydra.Completion.Key := ⟨19, 0⟩
+private def exposed : Key := ⟨key.request, 1⟩
+private def undecided : Key := ⟨key.request, 2⟩
 
 private def connection (psql root endpoint role : String) : Connection :=
   ⟨psql, s!"host='{root}/{endpoint}-socket' dbname=postgres port=5432 user={role}"⟩
@@ -198,7 +200,22 @@ private def verifyRouted (target : SQLiteRoute.Target) : IO Unit := do
   assertThat ((← store.authority adjacent) = .pending (some 1) ∧ (← store.dispatch adjacent).isNone)
     "a predecessor hold authorized the unheld winner"
 
-private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath) : IO Unit := do
+private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath)
+    (endpoint : Connection) : IO Unit := do
+  -- After the base backup, retain one pre-decision answer in flight.
+  -- Only the following terminal read exposes the unacknowledged commit.
+  let completion ← openRoutedStore scope (pure (some (primary, endpoint)))
+  completion.reserve exposed
+  completion.reserve undecided
+  let delayed ← completion.read exposed
+  let lost : IO Unit := do
+    let .committed ← completion.resolve exposed .succeeded
+      | throw (IO.userError "first old-writer resolution did not commit")
+    throw (IO.userError "lost completion reply")
+  let .error (.userError "lost completion reply") ← lost.toBaseIO
+    | throw (IO.userError "did not lose the first resolution reply")
+  assertThat ((← completion.read exposed) = .terminal .succeeded)
+    "terminal read failed to expose the lost resolution"
   let client ← old.client
   let cached := LaunchAuthority.routed scope (pure (some (primary, client)))
   let (store, _) ← RecoveryPostgres.openWith cached pool slots
@@ -208,6 +225,10 @@ private def checkCached (old : RecoveryPostgres.Service) (root : System.FilePath
   -- The parent signals after the successor has verified its terminal decision.
   assertThat ((← (← IO.getStdin).getLine) = "released\n") "missing release signal"
   assertThat (← (root / "routed-terminal").pathExists) "successor did not reach the terminal observation"
+  assertThat (delayed = .pending) "delayed pre-decision read changed"
+  requireEpochFence (completion.read exposed)
+  requireEpochFence (completion.resolve undecided .cancelled)
+  requireEpochFence (completion.reserve ⟨key.request, 3⟩)
   let raw ← old.transaction
     "SELECT state FROM hydra_reserved_launch_completion.recoverable_requests WHERE request_id = 30 AND generation = 0" true
   assertThat (raw = "pending") "old writer was unreachable or did not have the stale snapshot"
@@ -276,7 +297,9 @@ def main (args : List String) : IO Unit := do
     let effects := backend prior
     assertThat ((← effects.replay request).isNone) "legacy close supplied replay coverage"
     requireGateError "requires exactly one active route" (effects.fence request)
-  | "cached" => checkCached (service psql rootPath primary.writer) rootPath
+  | "cached" =>
+    checkCached (service psql rootPath primary.writer) rootPath
+      (connection psql root primary.writer "postgres")
   | "unreachable" =>
     mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"
     expectPending
@@ -339,6 +362,16 @@ def main (args : List String) : IO Unit := do
     let completion ← routed
     assertThat ((← completion.read key) = .terminal .succeeded)
       "the guarded adapter lost an acknowledged completion across promotion"
+    assertThat ((← completion.read exposed) = .terminal .succeeded)
+      "successor lost a terminal read after a lost resolution reply"
+    assertThat ((← completion.resolve exposed .succeeded) = .alreadyCommitted)
+      "retry made a second first commit"
+    assertThat ((← completion.resolve exposed .failed) = .conflict)
+      "changed resolution overwrote an exposed decision"
+    assertThat ((← completion.read undecided) = .pending)
+      "another generation's commit changed this reservation"
+    assertThat ((← completion.resolve undecided .failed) = .committed)
+      "could not resolve an undecided generation on the successor"
     let answer ← Hydra.Completion.Postgres.Gate.transaction candidateApp scope standby
       "SELECT string_agg(event, ',') FROM public.events"
     assertThat (answer = "before-fence") "the new writer lost data from an in-flight former writer transaction"
