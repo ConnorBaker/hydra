@@ -615,12 +615,65 @@ private def settlementCut (sqlite database : System.FilePath) (interrupt : Bool)
       require ((← calls.get) == expected && (← store.held).isEmpty)
         "cache hit and callback retry were confused"
 
+-- Keep both the request and the reply payload of each real unary call.
+private def withPendingWorker (sqlite db : System.FilePath) (scope : String)
+    (exercise : String → Grant → Client → IO.Ref (Array (ByteArray × ByteArray)) → IO Unit) :
+    IO Unit := do
+  let (store, journal) ← scopedLedger sqlite db
+  let some pin := store.lineage | throw (IO.userError "missing worker lineage")
+  discard <| SQLiteHistory.query sqlite db
+    s!"INSERT INTO hydra_native_worker_scope VALUES (1, X'{scope}');"
+  let some grant ← current store proposal.key | throw (IO.userError "missing worker grant")
+  let worker ← openWorker store (fun _ => throw (IO.userError "unexpected launch"))
+    (fun _ => pure false) (some journal)
+  let server := Hydra.Agent.Grpc.register _root_.Grpc.Server.empty worker
+    (· == proposal.request.descriptor)
+    (some ⟨Hydra.Agent.ReservationScope.observeSQLite sqlite db .scalar, proposal.request.claimant⟩)
+  let seen ← IO.mkRef (#[] : Array (ByteArray × ByteArray))
+  withServer server fun port => withChannel port fun channel => do
+    let rpc := Client.viaGrpc (fun srv method bytes => do
+      let reply ← channel.call srv method bytes
+      seen.modify (·.push (bytes, reply.message))
+      return reply) scope
+    let .none ← worker.observe grant.handle | throw (IO.userError "pre-existing binding")
+    let .ok (.binding .bound) ← rpc.send grant.handle .bind | throw (IO.userError "initial bind failed")
+    let pending : IO Unit := do
+      let .ok (.observation (some ⟨.pending, none⟩)) ← rpc.send grant.handle .observe
+        | throw (IO.userError "expected a pending binding")
+    pending
+    exercise pin.identity grant rpc seen
+    pending
+  require ((← store.held).size == 1) "a refused Start changed the charge"
+
+-- Deliberately reuse the activation token on independent histories.
+-- Only the local client refuses Start. Neither server receives it.
+private def crossedRebind (sqlite root : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll root
+  let scope := String.ofList (List.replicate 64 'c')
+  withPendingWorker sqlite (root / "first") scope fun x grant left first =>
+    withPendingWorker sqlite (root / "second") scope fun y other right second => do
+      require (x != y && grant.handle == other.handle) "expected equal dispatches on distinct histories"
+      let baseline ← first.get
+      require (baseline.size == 2 && baseline == (← second.get)) "initial payloads differed"
+      for cross in [false, true] do
+        first.set #[]
+        second.set #[]
+        let guarded : Client := ⟨fun h op => do
+          if op == .start then return .error (.unobserved (IO.userError "route withheld"))
+          if cross && op == .observe then return ← right.send h op
+          left.send h op⟩
+        let .error (.command .start (.unobserved _)) ← guarded.advance grant (fun _ => pure false)
+          | throw (IO.userError "expected a local Start refusal")
+        require (((← first.get) ++ (← second.get)) == baseline &&
+          (← second.get).size == (if cross then 1 else 0)) "unexpected Bind and Observe exchange"
+
 def main : List String → IO Unit
   | [sqlite, database] => do
     replayCompletion sqlite (database ++ ".worker-replay")
     exercise sqlite database
     settlementCut sqlite (database ++ ".worker-lost") false
     settlementCut sqlite (database ++ ".worker-interrupted") true
+    crossedRebind sqlite (database ++ ".worker-rebind")
     switchedLedger sqlite (database ++ ".worker-swap")
     overlappingCaches sqlite (database ++ ".worker-overlap") false
     overlappingCaches sqlite (database ++ ".worker-managed") true
