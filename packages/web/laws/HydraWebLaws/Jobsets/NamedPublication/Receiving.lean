@@ -188,6 +188,7 @@ theorem Witness.at_capture {path : System.FilePath} {event : Entry}
         build.selection.name build.selection.output a = .ok (q.citation, q.evidence, registered) b ∧
       q.registration = some raw ∧ (registered == raw) = true ∧
       bindEntry q event = some (order, reference) ∧ order.checkReport event.first = .ok reference ∧
+      q.workerPath = some root.path ∧
       build.outputPath = some root.path ∧ pub = ⟨cap.receiver, true, none⟩ ∧
       (Subscriber.Issued q event → Subscriber.DispatchRead q root.path) ∧
       ∀ registry, route.Paired registry order reference → Capture registry order reference root := by
@@ -198,7 +199,7 @@ theorem Witness.at_capture {path : System.FilePath} {event : Entry}
   cases selected
   obtain rfl := stable e u v locked
   exact ⟨_, u, v, order, reference, root, a, b, registered, raw, locked, rfl, rfl, rfl,
-    key, winner, checkpoint, rfl, same, bound, first, output, publication,
+    key, winner, checkpoint, rfl, same, bound, first, congrArg some pathEq.symm, output, publication,
     fun issued => issued.dispatch bound (congrArg some pathEq.symm),
     fun _ paired => paired.observed live⟩
 
@@ -222,5 +223,55 @@ theorem Capture.issued {q : NamedDelivery.Publication.Query} {event : Entry}
   cases valid
   exact ⟨path, by rwa [path], held, original, decoded, rootEq, checked, rfl, result,
     x, y, z, live, fun p => (rows p).symm.trans (table p), trace⟩
+
+/-- The indexed observation of one named output certifies its addressed
+closure at the receiving query. The worker read must belong to the bound
+entry. The admissible interpretations come from the caller, independently
+of the dispatch and the successful observation. -/
+theorem Capture.direct_singleton_iff {Fact : Type*}
+    {q : NamedDelivery.Publication.Query} {event : Entry}
+    (bound : bindEntry q event = some (order, reference))
+    (issued : Subscriber.Issued q event) (picked : q.workerPath = some root.path)
+    (captured : Capture registry order reference root) :
+    Subscriber.DispatchRead q root.path ∧
+    event.winner.derivation = q.citation.derivation ∧ event.winner.output = q.selection.output ∧
+    order.receiver = q.receiver ∧ registry.directory.toString = event.issued.request.directory ∧
+    ∃ held claim, decode event.winner.retained event.issued.request.source = .ok held ∧
+      held.root = root ∧ order.check = .ok claim ∧ registry.destination = claim.destination ∧
+      ∃ (result : Confirmed claim) (x y z : World),
+        NamedReceipt.observe claim registry reference x = .ok result y ∧
+        (∀ p : String, held.table[p]? = result.retained.observation.table[p]?) ∧
+        VerifiedRead registry (Handoff.answer result).tag result.retained z ∧
+        ∀ view, Interprets registry (Handoff.answer result).tag result.retained z view →
+          ∀ (allowed : Demand Fact (Hydra.Realization.Interpretation String String
+              PublicationEvidence.Artifact)) facts,
+            (fun _ => root) ∈ JobPublication.directResults allowed (fun _ => none)
+              q.citation.derivation [] {q.selection.output} view facts ↔
+            ∃ i ∈ allowed facts, i.output q.citation.derivation q.selection.output = some root := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, assembled, _⟩ := bindEntry_iff.mp bound
+  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, original, held, _, _, _, _, drv,
+    output, _, valid, decoded, _, _, _, matchRoot, matchTable⟩ :=
+    Issue.attributed assembled
+  obtain ⟨claim, checked, pickedRoot, dest, dir, result, x, y, _, observed, roots, table, _⟩ :=
+    captured
+  rw [checked] at valid
+  cases valid
+  obtain ⟨_, _, tag, _, _, seen, tagEq⟩ := Handoff.observe_active observed
+  obtain ⟨_, _, z, read⟩ := Handoff.active_capture seen
+  rw [← tagEq] at read
+  refine ⟨issued.dispatch bound picked, drv, output, by rw [routeEq], by rw [dir, routeEq],
+    held, original, decoded, matchRoot.trans pickedRoot, checked, dest, result, x, y, z, observed,
+    fun p => (matchTable p).symm.trans (table p), PublicationRefinement.Joint.retained_read read, ?_⟩
+  intro view meaning allowed facts
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := PublicationEvidence.capture_calls read
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
+  have usable := result.retained.observation.usable
+    (PublicationRefinement.Joint.verified_rows (receiver := view) same rows trusted)
+  rw [roots] at usable
+  have range : Set.range (fun _ : ↥({q.selection.output} : Set String) => root) =
+      {x | x ∈ #[root]} := by ext; simp
+  rw [JobPublication.mem_directResults_iff, range, ← AddressedClosure.usable_iff_exists_closed_subset,
+    and_iff_left usable]
+  simp [Hydra.Realization.Interpretation.resolveChain_nil]
 
 end Hydra.Web.Jobsets.NamedPublication
