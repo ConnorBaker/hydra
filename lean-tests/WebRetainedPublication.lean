@@ -1,3 +1,4 @@
+import Batteries.Tactic.OpenPrivate
 import HydraWeb.Jobsets.SelectedPublication
 import HydraWeb.Jobsets.Remote
 import HydraWeb.Jobsets.SQLiteMode
@@ -140,6 +141,28 @@ private def registerWork (sqlite database : System.FilePath) (jobset : Jobset) (
       | throw (IO.userError "fixture realization registration failed")
     require (registered == if index == 0 then key else second) "fixture resolved a different generation"
 
+private def remote (sqlite directory : System.FilePath) (config : Publication.Config)
+    (jobset : Jobset) : RemoteConfig := {
+    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
+    profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
+    registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
+    reservations := some { pool := "realization", slots := 1 }
+    publication := some config
+  }
+
+open private openDirect RemoteService.durable RemoteService.build from HydraWeb.Jobsets.Remote
+
+-- Revisit through the gateway that supplies the recovery task's completion bit.
+private def revisit (sqlite nix nixStore directory : System.FilePath) : IO Bool := do
+  let (tools, config) ← openFixture sqlite nix nixStore directory
+  let service ← openDirect { tools, jobsets := #[jobset] } (remote sqlite directory config jobset)
+  let some run ← (RemoteService.durable service).latest (jobset.project, jobset.name)
+    | throw (IO.userError "missing retained trigger")
+  let intents ← SQLiteRealizationRegistration.openRegistration sqlite (directory / "gateway.sqlite") 0 last
+  let some (intent, _) := (← intents.observe).find? (·.2 == key)
+    | throw (IO.userError "missing retained realization")
+  RemoteService.build service run intent key
+
 private def recordReserved (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
   let (root, runtime) ← addFixture tools directory
@@ -167,6 +190,8 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
     "the mismatched proposal already copied an unrelated object"
   require (!(← destination.recover pool key expected))
     "a claimed permit without a prepared result settled the attempt"
+  require (!(← revisit sqlite nix nixStore directory))
+    "recovery would cache a claimed publication before its result was prepared"
   let .ok accepted ← runtime.observeBundle admission
     | throw (IO.userError "expected the issued attempt's exact named realization")
   let some (.succeeded _) ← destination.propose lease tools.store 0 admission accepted
@@ -244,13 +269,7 @@ private def publishSibling (tools : Tools) (destination : Publication.Destinatio
 
 private def withHttp (tools : Tools) (config : Publication.Config) (sqlite directory : System.FilePath)
     (jobset : Jobset) (check : String → IO Unit) : IO Unit := do
-  let service ← openRemoteService { tools, jobsets := #[jobset] } {
-    evaluator := some { authority := "fixture", host := "127.0.0.1", port := 1, iets := none }
-    profiles := #[{ project := jobset.project, jobset := jobset.name, profile := "fixture" }]
-    registry := .sqlite (directory / "gateway.sqlite") (some sqlite)
-    reservations := some { pool := "realization", slots := 1 }
-    publication := some config
-  }
+  let service ← openRemoteService { tools, jobsets := #[jobset] } (remote sqlite directory config jobset)
   Hydra.Web.Http.withServer service 0 fun server => do
     let some (.v4 address) := server.localAddr | throw (IO.userError "fixture HTTP address unavailable")
     let url := s!"http://127.0.0.1:{address.port}/api/v1/jobsets/fixture/publication"
@@ -398,8 +417,10 @@ private def reopenReserved (sqlite nix nixStore directory curl : System.FilePath
     | throw (IO.userError "the original slot was lost on reopen")
   let .error _ ← (destination.recover pool key { expected with ordinal := 1 }).toBaseIO
     | throw (IO.userError "a different report ordinal recovered the original preparation")
-  require (← destination.recover pool key expected)
-    "the exact retained preparation did not recover the issued call"
+  require (← revisit sqlite nix nixStore directory)
+    "the gateway did not recover the exact retained preparation"
+  require (← revisit sqlite nix nixStore directory)
+    "the gateway did not confirm the recovered terminal on replay"
   let (.terminal .succeeded, some (current, some root)) ← destination.read pool.read key
     | throw (IO.userError "recovery did not bind the verified publication to its reserved success")
   require (current.retained && root == (← IO.FS.readFile (directory / "root-path")))
