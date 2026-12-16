@@ -79,7 +79,11 @@ Sequence diagrams show a particular exchange or execution. Local session states 
   * An inbox receipt can survive while sender acknowledgement stays pending. The artifact sender orders its own calls. A valid Install on a local miss can start the receiver's transfer without a Probe. {bpref "notification-acknowledgement-error"}[Inbox], {bpref "named-delivery-session"}[Sender] and {bpref "named-receiver-verified-transfer"}[Receiver]
 :::
 
-The scheduler and evaluator RPCs enforce framing and transfer budgets at the adapter. The browser adapter encodes commands and answers over HTTP. The neutral operations specify their own inputs, outputs and conditions.
+At `fae03686`, the packaged Lean suite inspected the 13 installed Lean entry points for direct gRPC dispatch that bypasses checked registration. The same suite and the BuildIngress and delivery-route checks exercised the browser-facing HTTP gateway, registry, evaluator, placement, worker, executor directory, warm pool, notifications and artifact delivery. The import check passed on the same revision.
+
+Independent review matched 20 rendered formulas to their Lean declarations and inspected the 35 generated protocol figures and six architecture diagrams. The pinned Chromium check passed at 320, 701, 780 and 1360 pixels. It rejected missing and duplicate figures, reversed arrows, misplaced message labels and hidden or stale text alternatives.
+
+The {bpref "jobset-gateway-transport-refinement"}[jobset gateway], {bpref "grpc-placement-session-refinement"}[placement] and {bpref "completion-session-refinement"}[completion] still require proofs that connect the deployed exchanges to their specified sessions. The scheduler and evaluator RPC adapters enforce framing and transfer budgets. The browser adapter encodes commands and answers over HTTP. The neutral operations specify their own inputs, outputs and conditions.
 
 # Reproduce the checks
 %%%
