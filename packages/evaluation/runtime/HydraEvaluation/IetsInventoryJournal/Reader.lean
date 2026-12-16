@@ -92,11 +92,11 @@ public structure Sealed (geometry : Geometry) where
   invocation : Invocation geometry
   /-- The observed evaluator outcome and exclusive bound. -/
   terminal : Terminal IetsJournal.TerminalOutcome
-  private retained : Array (ByteArray × Event geometry)
+  private retained : Array { pair : ByteArray × Event geometry // decode invocation pair.1 = .ok pair.2 }
   private exactCount : retained.size = terminal.reportCount
 
 public def Sealed.rows {geometry : Geometry} (sealed : Sealed geometry) : Array (Row geometry) :=
-  sealed.retained.mapIdx fun ordinal (raw, event) => ⟨sealed.invocation.producer, ordinal, raw, event⟩
+  sealed.retained.mapIdx fun ordinal pair => ⟨sealed.invocation.producer, ordinal, pair.val.1, pair.val.2⟩
 
 /-- The replay accounts for every committed position, including inventories
 and diagnostics. Filtering rows before this check would change the bound. -/
@@ -119,8 +119,10 @@ private def finishReplay {geometry : Geometry} (invocation : Invocation geometry
   let outcome := observed.outcome
   unless outcome.validReportCount terminal.reportCount do throw (.invalidTerminal "invalid Iets terminal report count")
   let rows ← cursor.received.mapIdxM fun ordinal bytes => do
-    let event ← (decode invocation bytes).mapError (ReplayError.invalidRow ordinal)
-    return (bytes, event)
+    match decoded : decode invocation bytes with
+    | .error cause => throw (.invalidRow ordinal cause)
+    | .ok event => return (⟨(bytes, event), decoded⟩ :
+        { pair : ByteArray × Event geometry // decode invocation pair.1 = .ok pair.2 })
   if count : rows.size = terminal.reportCount then
     return ⟨invocation, ⟨terminal.reportCount, outcome⟩, rows, count⟩
   else throw .incomplete
@@ -159,14 +161,15 @@ public structure Projection (geometry : Geometry) where
   private mk ::
   /-- The original sealed mixed journal. -/
   replay : Sealed geometry
-  private byPath : Std.HashMap (List String) (Row geometry)
+  private byPath : Std.HashMap (List String) { row // row ∈ replay.rows }
 
 private def indexConsistentRows {geometry : Geometry} (rows : Array (Row geometry)) :
-    Except ProjectionError (Std.HashMap (List String) (Row geometry)) := do
-  let mut byPath : Std.HashMap (List String) (Row geometry) := {}
-  for row in rows do
+    Except ProjectionError (Std.HashMap (List String) { row // row ∈ rows }) := do
+  let mut byPath : Std.HashMap (List String) { row // row ∈ rows } := {}
+  for entry in rows.attach do
+    let row := entry.val
     let path := row.event.path
-    if let some prior := byPath[path]? then throw (.duplicatePath prior.ordinal row.ordinal)
+    if let some prior := byPath[path]? then throw (.duplicatePath prior.val.ordinal row.ordinal)
     match row.event with
     | .report observed =>
       if let .error diagnostic := observed.result then
@@ -177,13 +180,13 @@ private def indexConsistentRows {geometry : Geometry} (rows : Array (Row geometr
         let (alreadySeen, next) := children.containsThenInsert child
         if alreadySeen || !frame.coversChild child then throw (.invalidChild row.ordinal child)
         children := next
-    byPath := byPath.insert path row
+    byPath := byPath.insert path entry
   for row in rows do
     let mut stem := []
     for child in row.event.path do
       if let some prior := byPath[stem]? then
-        let .inventory frame := prior.event | throw (.disagreesWithAncestor prior.ordinal row.ordinal)
-        unless frame.children.contains child do throw (.disagreesWithAncestor prior.ordinal row.ordinal)
+        let .inventory frame := prior.val.event | throw (.disagreesWithAncestor prior.val.ordinal row.ordinal)
+        unless frame.children.contains child do throw (.disagreesWithAncestor prior.val.ordinal row.ordinal)
       stem := stem ++ [child]
   return byPath
 
@@ -203,8 +206,8 @@ public def Sealed.project {geometry : Geometry} (sealed : Sealed geometry) :
 public def Projection.reportAt {geometry : Geometry} (projection : Projection geometry) (name : List String) :
     Option (Row geometry) := do
   let row ← projection.byPath[name]?
-  let .report _ := row.event | none
-  return row
+  let .report _ := row.val.event | none
+  return row.val
 
 /-- The exact structural row witnessing an omission at a requested path. -/
 public structure Omission (geometry : Geometry) (name : List String) where
@@ -218,22 +221,26 @@ public structure Omission (geometry : Geometry) (name : List String) where
   /-- The frame excludes the requested descendant within its declared slice. -/
   checked : frame.excludes name = true
 
-/-- Walk the retained ancestry of a requested name. A diagnostic, missing
-inventory, or unowned slice leaves the query without an exclusion. -/
-public def Projection.omission {geometry : Geometry} (projection : Projection geometry) (name : List String) :
-    Option (Omission geometry name) := Id.run do
+private def Projection.findOmission {geometry : Geometry} (projection : Projection geometry) (name : List String) :
+    Option { omission : Omission geometry name // omission.row ∈ projection.replay.rows } := Id.run do
   let mut stem : List String := []
   for child in name do
-    let current : Option (Row geometry) := projection.byPath[stem]?
+    let current : Option { row // row ∈ projection.replay.rows } := projection.byPath[stem]?
     let some row := current | return none
-    match event : row.event with
+    match event : row.val.event with
     | .report _ => return none
     | .inventory frame =>
       if !frame.children.contains child then
-        if checked : frame.excludes name = true then return some ⟨row, frame, event, checked⟩
+        if checked : frame.excludes name = true then return some ⟨⟨row.val, frame, event, checked⟩, row.property⟩
         return none
     stem := stem ++ [child]
   return none
+
+/-- Walk the retained ancestry of a requested name. A diagnostic, missing
+inventory, or unowned slice leaves the query without an exclusion. -/
+public def Projection.omission {geometry : Geometry} (projection : Projection geometry) (name : List String) :
+    Option (Omission geometry name) :=
+  (projection.findOmission name).map Subtype.val
 
 /-- A retained omission is a genuinely missing next edge if the trusted
 collector inventory describes the actual children of its observed branch. -/
@@ -325,5 +332,119 @@ public theorem Sealed.cover_sound {geometry : Geometry} {sealed : Sealed geometr
       | some job =>
         rw [path] at answer requested
         exact False.elim (missing (edge _ _ _ job requested answer))
+
+variable {geometry : Geometry} {sealed : Sealed geometry} {projection : Projection geometry}
+  {row : Row geometry} {name : List String}
+
+/-- The cited row is readable at its original ordinal, and its raw
+collector bytes decode to the reported event under this exact invocation. -/
+public def Sealed.Cites (sealed : Sealed geometry) (row : Row geometry) : Prop :=
+  row.producer = sealed.invocation.producer ∧ row.ordinal < sealed.terminal.reportCount ∧
+  sealed.rows[row.ordinal]? = some row ∧ decode sealed.invocation row.raw = .ok row.event
+
+private theorem Sealed.cites_of_mem (member : row ∈ sealed.rows) : sealed.Cites row := by
+  obtain ⟨i, within, rfl⟩ := Array.mem_iff_getElem.mp member
+  obtain ⟨ordinal, producer⟩ := sealed.row_identity i within
+  refine ⟨producer, by rwa [ordinal, ← sealed.rows_count], ?_, ?_⟩
+  · rw [ordinal, Array.getElem?_eq_getElem within]
+  · simp only [Sealed.rows, Array.getElem_mapIdx]
+    exact (sealed.retained[i]'(by simpa [Sealed.rows] using within)).property
+
+/-- An early callback can retain a positive before the evaluator exits.
+If those physical bytes are a prefix of this replay, the same ordinal
+still denotes the same event, even on an unsuccessful terminal. -/
+public theorem Sealed.prefix_event {before : List ByteArray} {ordinal : Nat} {raw : ByteArray}
+    {event : Event geometry} (extendsRows : before <+: sealed.rows.toList.map Row.raw)
+    (early : before[ordinal]? = some raw)
+    (accepted : decode sealed.invocation raw = .ok event) :
+    ∃ row, sealed.rows[ordinal]? = some row ∧ sealed.Cites row ∧ row.raw = raw ∧ row.event = event := by
+  obtain ⟨within, eq⟩ := List.getElem?_eq_some_iff.mp early
+  have found : (sealed.rows.toList.map Row.raw)[ordinal]? = some raw := by
+    rw [List.getElem?_eq_getElem (within.trans_le extendsRows.length_le), ← extendsRows.getElem within, eq]
+  rw [List.getElem?_map, Array.getElem?_toList] at found
+  obtain ⟨row, atIndex, rfl⟩ := Option.map_eq_some_iff.mp found
+  have cited := sealed.cites_of_mem (Array.mem_of_getElem? atIndex)
+  exact ⟨row, atIndex, cited, rfl, Except.ok.inj (cited.2.2.2.symm.trans accepted)⟩
+
+/-- Successful projection keeps the same mixed journal. -/
+public theorem Sealed.project_replay (ok : sealed.project = .ok projection) :
+    projection.replay = sealed := by
+  unfold project at ok
+  split at ok
+  · cases parsed : indexConsistentRows sealed.rows with
+    | error => rw [parsed] at ok; cases ok
+    | ok => rw [parsed] at ok; cases ok; rfl
+  · cases ok
+
+/-- The path index cannot fabricate a positive or diagnostic. -/
+public theorem Projection.report_cited (found : projection.reportAt name = some row) :
+    projection.replay.Cites row := by
+  unfold reportAt at found
+  cases hit : projection.byPath[name]? with
+  | none => rw [hit] at found; cases found
+  | some entry =>
+    rw [hit] at found
+    have eq : entry.val = row := by
+      cases event : entry.val.event <;> simp [event] at found
+      exact found
+    exact eq ▸ Sealed.cites_of_mem entry.property
+
+/-- The exclusion cites a decoded inventory at its physical stream
+position, including any earlier diagnostics and structural rows. -/
+public theorem Projection.omission_cited {omission : Omission geometry name}
+    (found : projection.omission name = some omission) :
+    projection.replay.Cites omission.row := by
+  obtain ⟨entry, _, rfl⟩ := Option.map_eq_some_iff.mp found
+  exact Sealed.cites_of_mem entry.property
+
+/-- If a requested name lacks a decision, the projected discovery
+cannot agree there with any assignment of jobs and absences. -/
+public theorem Sealed.cover_of_eqOn (projected : sealed.project = .ok projection)
+    {names : List (List String)} {actual : List String → Option Iets.Job}
+    (agrees : Set.EqOn projection.discovery.lookup
+      (fun name => (actual name).elim .absent .present) {name | name ∈ names}) :
+    sealed.cover names = some projection := by
+  simp [cover, projected, List.all_eq_true]
+  intro target requested
+  have same := agrees (x := target) requested
+  dsimp only at same
+  cases answer : actual target with
+  | none =>
+    rw [answer] at same
+    obtain ⟨missing, covered⟩ := (Hydra.Evaluation.Discovery.lookup_absent_iff _ _).mp same
+    change projection.answer target = none at missing
+    rw [missing]
+    exact covered
+  | some job =>
+    rw [answer] at same
+    have hit := (Hydra.Evaluation.Discovery.lookup_present_iff _ _ job).mp same
+    change projection.answer target = some (.ok job) at hit
+    rw [hit]
+    rfl
+/-- For one successful projection the finite checker accepts exactly the
+requests where discovery agrees with the given job tree. The semantic
+premises apply to cited bytes of this replay, never to missing reports.
+The reverse implication needs no fidelity assumptions. -/
+public theorem Sealed.cover_iff_eqOn (projected : sealed.project = .ok projection)
+    (names : List (List String))
+    (actual : List String → Option Iets.Job) (children : List String → Set String)
+    (positive : ∀ name ∈ names, ∀ row job, sealed.Cites row →
+      row.event = .report ⟨name, .ok job⟩ → actual name = some job)
+    (inventory : ∀ name ∈ names, ∀ omission : Omission geometry name,
+      sealed.Cites omission.row → omission.frame.Represents (children omission.frame.request.path))
+    (edge : ∀ path child suffix job, path ++ child :: suffix ∈ names →
+      actual (path ++ child :: suffix) = some job → child ∈ children path) :
+    sealed.cover names = some projection ↔
+      Set.EqOn projection.discovery.lookup
+        (fun name => (actual name).elim .absent .present) {name | name ∈ names} := by
+  constructor
+  · intro checked
+    have same := project_replay projected
+    refine (cover_sound checked actual children ?_ ?_ edge).2
+    · intro target requested found job hit event
+      exact positive target requested found job (same ▸ Projection.report_cited hit) event
+    · intro target requested omission hit
+      exact inventory target requested omission (same ▸ Projection.omission_cited hit)
+  · exact cover_of_eqOn projected
 
 end Hydra.Evaluator.IetsInventoryJournal

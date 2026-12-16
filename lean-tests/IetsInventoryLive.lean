@@ -13,6 +13,7 @@ private def expression := r#"
   in {
     good = d;
     nested = { a = d; b = d; "literal.π" = 9; inaccessible = throw "unexamined descendant"; };
+    blocked = { recurseForDerivations = throw "cannot decide traversal"; hidden = d; };
     broken = throw "inaccessible subtree";
   }
   "#
@@ -34,9 +35,11 @@ private def route {partition : Geometry} (launch : IetsInventoryLive.Launch part
   pure (if requested == launch.invocation.producer then some store.reader else none)
 
 private def runPartition (executable : System.FilePath) (store : JournalStore) (partition : Geometry)
-    (chunk : Fin partition.count) (number : UInt64) : IO Unit := do
-  let launch ← IO.ofExcept (prepare executable partition chunk number)
+    (chunk : Fin partition.count) (number : UInt64) (force : Bool := true) : IO Unit := do
+  let args := if force then options else options.filter (· != "--force-recurse")
+  let launch ← IO.ofExcept (prepare executable partition chunk number args)
   let observed ← IO.mkRef (#[] : Array ByteArray)
+  let early ← IO.mkRef (none : Option (Nat × ByteArray))
   let recording : JournalStore := { store with append := fun attempt ordinal bytes => do
     check (ordinal == (← observed.get).size) "collector changed physical delivery order"
     let receipt ← store.append attempt ordinal bytes
@@ -46,6 +49,8 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
     let #[row] := page.reports | throw (IO.userError "a live receipt supplied the wrong page")
     check (page.terminal.isNone && row.ordinal == ordinal && row.report == bytes)
       "the committed row differed from the live bytes or acquired a premature terminal marker"
+    if let .ok (.report ⟨["good"], .ok _⟩) := decode launch.invocation row.report then
+      early.set (some (ordinal, row.report))
     observed.modify (·.push bytes)
     return receipt }
   let .ok (.sealed count (.ok ())) ← Iets.withProcesses fun processes =>
@@ -57,13 +62,32 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
     (sealed.rows.map (·.raw)) == original) "replay reordered or modified a mixed collector row"
   check (original.all fun row => row[row.size - 1]? == some 10) "capture lost a JSONL terminator"
   let projected ← IO.ofExcept (sealed.project.mapError reprStr)
-  let target := ["nested", "missing", "job"]
-  check ((projected.omission target).isSome == (partition.owner target == chunk))
-    "the live inventory certified an omission in the wrong partition"
-  check ((projected.reportAt ["nested", "a"]).isSome == (partition.owner ["nested", "a"] == chunk))
-    "the live inventory moved or lost a committed positive"
-  check ((projected.omission ["broken", "unknown"]).isNone) "a live diagnostic supplied structural coverage"
   if partition.count == 1 then
+    let some (ordinal, raw) ← early.get | throw (IO.userError "no pre-seal positive")
+    let some good := projected.reportAt ["good"] | throw (IO.userError "lost early positive")
+    check (good.ordinal == ordinal && good.raw == raw && (sealed.cover [["good"], ["absent"]]).isSome)
+      "a diagnostic displaced a committed job or unrelated omission"
+    let hidden := ["blocked", "hidden"]
+    let diagnostic := if force then ["blocked", "recurseForDerivations"] else ["blocked"]
+    let some (.error cause) := projected.answer diagnostic | throw (IO.userError "lost traversal diagnostic")
+    check (!cause.fatal && cause.message.contains "cannot decide traversal" && (sealed.cover [diagnostic]).isNone)
+      "the traversal diagnostic decided membership"
+    check ((projected.omission hidden).isNone && (sealed.cover [["good"], hidden]).isSome == force)
+      "a successful exit concealed the missing traversal"
+    if force then
+      let some (.ok job) := projected.answer hidden | throw (IO.userError "forced traversal missed a real job")
+      let some (.ok sibling) := projected.answer ["good"] | throw (IO.userError "missing sibling")
+      check (job.drvPath == sibling.drvPath) "forced traversal returned a different job"
+    else
+      check ((projected.answer hidden).isNone) "a blocked descendant acquired a report"
+  let target := ["nested", "missing", "job"]
+  if force then
+    check ((projected.omission target).isSome == (partition.owner target == chunk))
+      "the live inventory certified an omission in the wrong partition"
+    check ((projected.reportAt ["nested", "a"]).isSome == (partition.owner ["nested", "a"] == chunk))
+      "the live inventory moved or lost a committed positive"
+  check ((projected.omission ["broken", "unknown"]).isNone) "a live diagnostic supplied structural coverage"
+  if partition.count == 1 && force then
     check (sealed.rows.any fun row => match row.event with
       | .inventory frame => frame.children.contains "literal.π"
       | _ => false) "the live collector lost the Unicode branch child"
@@ -72,11 +96,11 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
   let closed ← Iets.withProcesses pure
   let .ok .existing ← IetsInventoryLive.capture store launch 128 (some closed)
     | throw (IO.userError "resuming the exact journal attempted to spawn again")
-  let changed ← IO.ofExcept (prepare executable partition chunk number options "other context".toUTF8)
+  let changed ← IO.ofExcept (prepare executable partition chunk number args "other context".toUTF8)
   let .error .beginConflict ← IetsInventoryLive.capture store changed 128 (some closed)
     | throw (IO.userError "the existing attempt accepted a different command binding")
   let otherAuthority ← IO.ofExcept (IetsInventoryLive.prepare "different journal authority" ⟨912, number⟩ chunk
-    executable (.expression expression) trustedContext options)
+    executable (.expression expression) trustedContext args)
   let .error .beginConflict ← IetsInventoryLive.capture store otherAuthority 128 (some closed)
     | throw (IO.userError "the existing attempt accepted a different journal authority")
 
@@ -93,6 +117,7 @@ def main (args : List String) : IO Unit := do
     check (!(prepare executable singleton only 0 (options ++ override)).isOk)
       s!"accepted a competing collector option: {repr override}"
   runPartition executable store singleton only 1
+  runPartition executable store singleton only 5 false
   let split ← IO.ofExcept (geometry 2 2 2)
   for chunk in split.chunks do
     runPartition executable store split chunk (2 + chunk.val.toUInt64)
