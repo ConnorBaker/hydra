@@ -367,12 +367,21 @@ in
   }
   // lib.optionalAttrs routedController {
     reconciler = {
+      imports = [ ../nixos-modules/reconciler.nix ];
+      services.hydra-reconciler = {
+        enable = true;
+        package = leanPrograms.hydra-web-gateway;
+        configFile = "/run/remote-controller.json";
+        user = "root";
+        startAtBoot = false;
+      };
+      # Preserve the one launched process up to the charged host cut.
+      systemd.services.hydra-reconciler.serviceConfig.Restart = "no";
       virtualisation = {
         memorySize = 1024;
         additionalPaths = [
           (service null)
           postgres
-          leanPrograms.hydra-web-gateway
         ];
       };
       boot.kernel.sysctl."vm.overcommit_memory" = 1;
@@ -532,15 +541,19 @@ in
           ${lib.optionalString routedController ''
             # A detached listener can record a trigger before either controller starts.
             reconciler.wait_for_unit("multi-user.target")
+            remote_unit = "hydra-reconciler.service"
+            reconciler.succeed(f"test $(systemctl show -P ActiveState {remote_unit}) = inactive")
             machine.wait_until_succeeds("test -f ${state}/start-controller-ready", timeout=timedelta(seconds=100))
             config = machine.succeed("cat ${state}/remote-controller.json")
             reconciler.succeed(f"printf %s {shlex.quote(config)} > /run/remote-controller.json")
             reconciler.succeed("test ! -e ${state}/jobs.nix && test ! -e ${state}/trace-iets")
-            remote_unit = "hydra-routed-controller.service"
-            reconciler.succeed(f"systemd-run --unit={remote_unit} ${lib.getExe leanPrograms.hydra-web-gateway} "
-                               "--reconcile /run/remote-controller.json")
+            reconciler.succeed(f"systemctl start {remote_unit}")
             try:
                 reconciler.wait_for_unit(remote_unit, timeout=timeout)
+                reconciler.wait_until_succeeds(
+                    f"journalctl -u {remote_unit} -o cat --no-pager | grep -Fx 'Hydra reconciliation started'",
+                    timeout=timeout,
+                )
                 machine.succeed("touch ${state}/start-controller-done")
                 machine.wait_until_succeeds("test -f ${state}/crash-controller-ready", timeout=timedelta(seconds=90))
                 reconciler.succeed(f"systemctl is-active {remote_unit}")

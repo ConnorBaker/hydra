@@ -19,6 +19,16 @@ rec {
           flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-notify;
     };
 
+  reconciler =
+    { pkgs, lib, ... }:
+    {
+      _file = ./default.nix;
+      imports = [ ./reconciler.nix ];
+      services.hydra-reconciler.package =
+        lib.mkDefault
+          flakePackages.${pkgs.stdenv.hostPlatform.system}.hydra-lean-runtime.components.hydra-web-gateway;
+    };
+
   postgresql = ./postgresql.nix;
 
   evaluator =
