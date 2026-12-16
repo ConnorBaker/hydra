@@ -455,6 +455,55 @@ theorem receive_iff : receive machine chunks = some head ↔ Reads machine chunk
     | more wait _ ih => rw [receive, wait]; exact ih
     | ready done empty => rw [receive, done]; simp [empty]
 
+open Std.Http.Server
+open private Connection.processH1Events Connection.dispatchPendingRequest
+  Connection.ConnectionState Connection.HandlerState.running from Std.Http.Server.Connection
+
+/-- On the final event pair of `Reads`, the pinned stream updates any known
+size immediately. The pending head belongs to the same request stream and
+response channel. -/
+theorem pending_event (service : Jobset.Service) (config : Std.Http.Config)
+    (ctx : CancellationContext) (state : Connection.ConnectionState Body.Full)
+    (head : Request.Head) (s : Token) :
+    ∃ next t, Connection.processH1Events (Gateway.mk service) config ctx
+      #[.endHeaders head, .needAnswer] state s = ⟨.pure (.ok next), t⟩ ∧
+      Connection.ConnectionState.pendingHead next = some head ∧
+      Connection.ConnectionState.requestStream next = Connection.ConnectionState.requestStream state ∧
+      Connection.ConnectionState.response next = Connection.ConnectionState.response state := by
+  unfold Connection.processH1Events
+  rw [← Array.forIn_toList]
+  simp only [List.forIn_cons, List.forIn_nil]
+  cases H1.Message.Head.getSize (dir := .receiving) head true <;>
+    exact ⟨_, _, rfl, rfl, rfl, rfl⟩
+
+/-- At a pending head the server starts the installed callback with this
+connection's request stream. The continuation targets the response channel
+captured here, even if a subsequent request uses another channel. -/
+theorem dispatch_pending (service : Jobset.Service) (extensions : Extensions)
+    (ctx : CancellationContext) (state : Connection.ConnectionState Body.Full)
+    (head : Request.Head) (pending : Connection.ConnectionState.pendingHead state = some head) :
+    Connection.dispatchPendingRequest (Gateway.mk service) extensions ctx state = (do
+      let task ← (handleRequest service
+        { line := head, body := Connection.ConnectionState.requestStream state, extensions } ctx).asTask
+      BaseIO.chainTask task (discard ∘ (Connection.ConnectionState.response state).send)
+      return Connection.ConnectionState.mk
+        (Connection.ConnectionState.machine state) (Connection.ConnectionState.requestStream state)
+        (Connection.ConnectionState.timer state) (Connection.ConnectionState.response state)
+        (Connection.ConnectionState.respStream state) (Connection.ConnectionState.inputWanted state)
+        (Connection.HandlerState.running task) none (Connection.ConnectionState.dateSecond state)
+        (Connection.ConnectionState.requestEnded state)) := by
+  unfold Connection.dispatchPendingRequest
+  rw [pending]
+  rfl
+
+/-- This dispatch step has no handler effect without a pending head. -/
+theorem dispatch_idle (service : Jobset.Service) (extensions : Extensions)
+    (ctx : CancellationContext) (state : Connection.ConnectionState Body.Full)
+    (idle : Connection.ConnectionState.pendingHead state = none) :
+    Connection.dispatchPendingRequest (Gateway.mk service) extensions ctx state = pure state := by
+  unfold Connection.dispatchPendingRequest
+  rw [idle]
+
 /-- A caller's expected history handle, checked against the decoded origin form.
 Require no query and the canonical decoded run number. -/
 def matchesHistory (head : Request.Head) (p n epoch : String) (id : Nat) : Bool :=
