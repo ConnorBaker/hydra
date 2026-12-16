@@ -1,40 +1,20 @@
 module
 
-public import Init.System.IO
-public import Lean.Data.Json
+public import HydraJobsetApi.Service.Types
 public import HydraJobsetApi.Store.Realization.Activity
+public import Lean.Data.Json
 
-/-! The caller-facing observations and operations of a configured jobset service. -/
+/-! JSON codecs for the jobset service and retained submissions. -/
 
 namespace Hydra.Jobset
 
 open Lean
 
-/-- A selected output, with the attribute path's segments preserved. -/
-public structure Selection where
-  /-- The reported attribute path. -/
-  name : List String
-  /-- The selected output name. -/
-  output : String
-  deriving FromJson, ToJson, BEq, DecidableEq, Repr
+public section
 
-/-- Reported progress of evaluation, a build, or the aggregate invocation. -/
-public inductive Status where
-  /-- The service has retained work and has yet to observe a terminal result. -/
-  | pending
-  /-- The operation remains open. -/
-  | running
-  /-- The operation reported success. -/
-  | succeeded
-  /-- The operation reported failure. -/
-  | failed
-  /-- Local observation ended without establishing the realization outcome. -/
-  | unconfirmed
-  /-- The completion authority explicitly cancelled this work. -/
-  | cancelled
-  deriving BEq, ReflBEq, LawfulBEq, Repr
+deriving instance FromJson, ToJson for Selection
 
-public instance : ToJson Status := ⟨fun status => toJson (match status with
+instance : ToJson Status := ⟨fun status => toJson (match status with
   | .pending => "pending"
   | .running => "running"
   | .succeeded => "succeeded"
@@ -42,961 +22,114 @@ public instance : ToJson Status := ⟨fun status => toJson (match status with
   | .unconfirmed => "unconfirmed"
   | .cancelled => "cancelled")⟩
 
-/-- Evaluation status observed independently of realization. -/
-public structure EvaluationStatus where
-  /-- Status of the evaluator for this invocation. -/
-  status : Status
-  /-- Optional diagnostic from observing evaluation. -/
-  message : Option String := none
-  deriving ToJson
+deriving instance ToJson for EvaluationStatus
 
-/-- Current verification of a previously completed publication at the named
-destination. `retained` describes this observation. -/
-public structure Publication where
-  /-- The destination named by the publication policy. -/
-  destination : String
-  /-- Whether the latest check confirmed retention there. -/
-  retained : Bool
-  /-- An optional diagnostic from the retention check. -/
-  message : Option String := none
-  deriving ToJson
+deriving instance ToJson for Publication
 
-/-- Times observed by the service in one operation. Wall readings use
-milliseconds since the Unix epoch and can move backwards. Elapsed time
-comes from an independent clock and is available only for a closed sample. -/
-public inductive Timing where
-  /-- Only a starting observation is available. -/
-  | started (startedAtMs : Int)
-  /-- Both wall readings, with a duration when the local clock permits it. -/
-  | finished (startedAtMs finishedAtMs : Int) (elapsedMs : Option Nat)
-  deriving DecidableEq, BEq, Repr
-
-public instance : ToJson Timing := ⟨fun sample =>
+instance : ToJson Timing := ⟨fun sample =>
   let (start, stop, elapsed) := match sample with
     | .started start => (start, none, none)
     | .finished start stop elapsed => (start, some stop, elapsed)
   Json.mkObj [("startedAtMs", toJson start), ("finishedAtMs", toJson stop),
     ("elapsedMs", toJson elapsed)]⟩
 
-/-- Work admitted for one selected output, with its observed result. -/
-public structure Build where
-  /-- The admitted report name and selected output. -/
-  selection : Selection
-  /-- Status of this realization. -/
-  status : Status
-  /-- The derivation cited by the accepted report. -/
-  derivationPath : String
-  /-- The path supplied by a successful realization observation. -/
-  outputPath : Option String := none
-  /-- Optional diagnostic from observing realization. -/
-  message : Option String := none
-  /-- A reported worker label, when supplied. -/
-  worker : Option String := none
-  /-- The current publication observation when the service requires retention. -/
-  publication : Option Publication := none
-  /-- A literal path in the admitted report, without a current store observation. -/
-  reportedPath : Option String := none
-  /-- Observations from this realization in start order. Absence means no
-  activity trace is available. An empty trace records zero observed starts. -/
-  activities : Option (Array Hydra.Store.Realization.Activity) := none
-  /-- The service's observation interval for this dispatch. -/
-  timing : Option Timing := none
-  deriving ToJson
+deriving instance ToJson for Build
 
-/-- Combine a scheduled decision with its selected Nix report. A literal
-beginning with a slash is shown verbatim without a store lookup. A floating
-output remains unresolved. The report alone supplies neither realization
-evidence nor a current publication observation. -/
-public def Build.scheduled (selection : Selection) (status : Status) (derivationPath : String)
-    (outputs : Array (String × Option String)) (message : Option String) : Build :=
-  let reportedPath := match status, (outputs.filter (·.1 == selection.output)).toList.map Prod.snd with
-    | .succeeded, [some path] => if path.front = '/' then some path else none
-    | _, _ => none
-  { selection, status, derivationPath, message, reportedPath }
+deriving instance ToJson for Run
 
-/-- Show a literal beginning with a slash only on success with one matching
-entry. Its provenance stays separate from the observed result and publication fields. -/
-public theorem Build.scheduled_path (selection status drv outputs message) (path : String) :
-    let build := scheduled selection status drv outputs message
-    (build.reportedPath = some path ↔ status = .succeeded ∧
-      (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = [some path] ∧
-      path.front = '/') ∧
-    build.outputPath = none ∧ build.publication = none := by
-  simp only [scheduled, and_true]
-  generalize (outputs.filter (·.1 == selection.output)).toList.map Prod.snd = paths
-  cases status <;> simp
-  split <;> simp_all
-  constructor
-  · rintro ⟨valid, rfl⟩
-    exact ⟨rfl, valid⟩
-  · rintro ⟨rfl, valid⟩
-    exact ⟨valid, rfl⟩
+deriving instance ToJson for BuildSummary
 
-/-- One invocation as observed in the service's scope. -/
-public structure Run where
-  /-- The service's identity for this invocation. -/
-  id : Nat
-  /-- The configured source attributed to this invocation. -/
-  source : String
-  /-- The aggregate invocation status. -/
-  status : Status := .running
-  /-- The separately observed evaluation status. -/
-  evaluation : EvaluationStatus := ⟨.running, none⟩
-  /-- The observed realizations admitted from reports so far. -/
-  builds : Array Build := #[]
-  /-- Optional diagnostic for the overall invocation. -/
-  message : Option String := none
-  /-- The service's observation interval for the whole invocation. -/
-  timing : Option Timing := none
-  /-- The evaluation interval, which can overlap admitted builds. -/
-  evaluationTiming : Option Timing := none
-  deriving ToJson
+deriving instance ToJson for RunSummary
 
-/-- One admitted output. A status does not establish a live worker or a held slot. -/
-public structure BuildSummary where
-  /-- The admitted report name and output. -/
-  selection : Selection
-  /-- The observed status of this realization. -/
-  status : Status
-  /-- The worker label supplied by the observation, if any. -/
-  worker : Option String
-  deriving ToJson
-
-/-- Latest observed progress, without paths, diagnostics or activity traces.
-An empty build list says nothing about unreported selections. -/
-public structure RunSummary where
-  /-- The aggregate invocation status. -/
-  status : Status
-  /-- The separately observed evaluation status. -/
-  evaluation : Status
-  /-- The admitted builds in their original order. -/
-  builds : Array BuildSummary
-  deriving ToJson
-
-/-- Preserve the statuses and admitted outputs from one run observation. -/
-public def Run.summary (run : Run) : RunSummary :=
-  ⟨run.status, run.evaluation.status, run.builds.map fun b => ⟨b.selection, b.status, b.worker⟩⟩
-
-/-- The summary at an index has exactly the selection, status and worker
-of the build at that index, independent of the aggregate verdict. -/
-public theorem Run.summary_build_iff (run : Run) (i : Nat) (row : BuildSummary) :
-    run.summary.builds[i]? = some row ↔
-      ∃ b, run.builds[i]? = some b ∧ row = ⟨b.selection, b.status, b.worker⟩ := by
-  simp only [summary, Array.getElem?_map, Option.map_eq_some_iff]
-  simp [eq_comm]
-
-/-- A registration alone supplies no evaluation or build progress. Older
-registrations may also lack a stable link. -/
-public inductive Latest where
-  /-- The service observed a registration without progress data. -/
-  | registered (id : Nat) (epoch : Option String)
-  /-- The service observed progress for this invocation in the given history. -/
-  | observed (id : Nat) (epoch : String) (activity : RunSummary)
-
-/-- One row in a jobset scope. -/
-public structure Summary where
-  /-- The configured project name. -/
-  project : String
-  /-- The configured jobset name. -/
-  name : String
-  /-- Whether the configuration enables ordinary triggers. -/
-  enabled : Bool
-  /-- No run, a registration, or progress for a particular run. -/
-  latest : Option Latest
-
-/-- The latest invocation in this jobset, when one is known. -/
-public def Summary.runId (row : Summary) : Option Nat :=
-  row.latest.map fun | .registered id _ | .observed id .. => id
-
-/-- The history containing the latest invocation, when linkable. -/
-public def Summary.epoch (row : Summary) : Option String :=
-  row.latest.bind fun | .registered _ epoch => epoch | .observed _ epoch _ => some epoch
-
-/-- The absence of an observation must not be counted as an empty build list. -/
-public def Summary.activity (row : Summary) : Option RunSummary :=
-  row.latest.bind fun | .registered .. => none | .observed _ _ activity => some activity
-
-public instance : ToJson Summary := ⟨fun row => Json.mkObj [
+instance : ToJson Summary := ⟨fun row => Json.mkObj [
   ("project", toJson row.project), ("name", toJson row.name), ("enabled", toJson row.enabled),
   ("runId", toJson row.runId), ("epoch", toJson row.epoch), ("activity", toJson row.activity)]⟩
 
-/-- Activities observed for one admitted selection. A missing trace is
-distinct from a trace that records no starts. -/
-public structure BuildSteps where
-  /-- The admitted report name and output. -/
-  selection : Selection
-  /-- The activity trace in start order, when available. -/
-  activities : Option (Array Hydra.Store.Realization.Activity)
-  deriving ToJson
+deriving instance ToJson for BuildSteps
 
-/-- A configured jobset with its latest registration or observed builds.
-The overview does not imply that earlier runs have stopped. -/
-public structure StepSummary where
-  private mk ::
-  /-- The configured project name. -/
-  project : String
-  /-- The configured jobset name. -/
-  name : String
-  /-- Whether the configuration enables ordinary triggers. -/
-  enabled : Bool
-  /-- The latest visible invocation number, if any. -/
-  runId : Option Nat
-  /-- The history scope for a link to this invocation, when available. -/
-  epoch : Option String
-  /-- The observed builds in run order. A registration alone leaves this unknown. -/
-  builds : Option (Array BuildSteps)
-  deriving ToJson
+deriving instance ToJson for StepSummary
 
-/-- A registry lookup alone cannot establish even an empty build list. -/
-public def Summary.registrationSteps (row : Summary) : StepSummary :=
-  ⟨row.project, row.name, row.enabled, row.runId, row.epoch, none⟩
+deriving instance ToJson for Detail
 
-/-- Project the latest run and its own traces without inferring a step
-outcome from the enclosing build, run verdict or end of a trace. -/
-public def StepSummary.ofLatest (project name : String) (enabled : Bool) (epoch : String)
-    (latest : Option Run) : StepSummary :=
-  ⟨project, name, enabled, latest.map (·.id), latest.map fun _ => epoch,
-    latest.map fun run => run.builds.map fun b => ⟨b.selection, b.activities⟩⟩
+deriving instance ToJson for RunHandle
 
-/-- Each displayed position keeps the original segmented selection and
-its exact optional trace, including repeated subjects and unknown outcomes. -/
-public theorem StepSummary.ofLatest_build_iff (project name enabled epoch latest) (i : Nat)
-    (steps : BuildSteps) :
-    ((ofLatest project name enabled epoch latest).builds.bind (·[i]?)) = some steps ↔
-      ∃ run, latest = some run ∧ ∃ b, run.builds[i]? = some b ∧
-        steps = ⟨b.selection, b.activities⟩ := by
-  cases latest with
-  | none => simp [ofLatest]
-  | some run =>
-    simp [ofLatest, Option.map_eq_some_iff]
-    simp [eq_comm]
+deriving instance ToJson for HistoryCursor
 
-/-- The configuration and latest observation for one jobset. -/
-public structure Detail where
-  /-- The configured project name. -/
-  project : String
-  /-- The configured jobset name. -/
-  name : String
-  /-- Whether the configuration enables ordinary triggers. -/
-  enabled : Bool
-  /-- The configured source for this jobset. -/
-  source : String
-  /-- The requested report names and outputs. -/
-  selections : Array Selection
-  /-- The latest run visible at this observation. -/
-  latest : Option Run
-  /-- The history scope used for links to retained runs, if supported. -/
-  epoch : Option String := none
-  deriving ToJson
+deriving instance ToJson for HistoryPage
 
-/-- An invocation key within one project and jobset. -/
-public structure RunHandle where
-  /-- The history scope, absent when the service cannot provide a stable link. -/
-  epoch : Option String := none
-  /-- The invocation number within the jobset history. -/
-  id : Nat
-  deriving ToJson, BEq, Repr, DecidableEq, ReflBEq, LawfulBEq
+deriving instance ToJson for JobBuild
 
-/-- Maximum page width accepted by the jobset history interface. -/
-public def maxHistoryPageSize : Nat := 256
+deriving instance ToJson for JobObservation
 
-/-- Continue after an invocation, retaining the inclusive end of this traversal. -/
-public structure HistoryCursor where
-  /-- The last invocation number on the preceding page. -/
-  after : Nat
-  /-- The inclusive upper bound fixed by the first page. -/
-  through : RunHandle
-  deriving ToJson, BEq, Repr, DecidableEq
+deriving instance ToJson for JobRun
 
-/-- A slice in increasing invocation order. An empty first page has no
-upper bound. A nonempty page ends at the bound or provides a continuation. -/
-public structure HistoryPage where
-  /-- The project whose history was requested. -/
-  project : String
-  /-- The jobset within that project. -/
-  name : String
-  /-- The retained handles on this page in increasing invocation order. -/
-  runs : Array RunHandle
-  /-- The exclusive lower bound, zero on the first page. -/
-  after : Nat
-  /-- The inclusive upper bound, absent for an empty first page. -/
-  through : Option RunHandle
-  /-- The continuation to request the next page, if one remains. -/
-  next : Option HistoryCursor
-  deriving ToJson, Repr
+deriving instance ToJson for JobPage
 
-/-- Check what the transport can verify from a single page. Completeness
-and agreement with earlier observations require the provider's history. -/
-public def HistoryPage.valid (page : HistoryPage) (cursor : Option HistoryCursor)
-    (limit : Nat) : Bool := Id.run do
-  unless 0 < limit && limit ≤ maxHistoryPageSize && page.runs.size ≤ limit do return false
-  match cursor with
-  | none => unless page.after == 0 do return false
-  | some c =>
-    unless 0 < c.after && page.after == c.after && page.through == some c.through do return false
-  let some bound := page.through
-    | return page.runs.isEmpty && page.next.isNone
-  if bound.epoch.any (·.trimAscii.isEmpty) then return false
-  let mut previous := page.after
-  for row in page.runs do
-    unless previous < row.id && row.id ≤ bound.id && !row.epoch.any (·.trimAscii.isEmpty) do return false
-    previous := row.id
-  let some last := page.runs.back? | return false
-  if last.id == bound.id then return last == bound && page.next.isNone
-  return page.runs.size == limit && page.next == some ⟨last.id, bound⟩
-
-/-- Unknown scope, invalidated continuation or a successful history page. -/
-public inductive HistoryResult where
-  /-- The requested project and jobset are outside this scope. -/
-  | unknown
-  /-- The service can no longer honor the supplied continuation. -/
-  | expired
-  /-- The service returned a page of retained invocation handles. -/
-  | page (history : HistoryPage)
-  deriving Repr
-
-/-- Exact attribute segments. A dotted segment remains one component. -/
-public def validJob (job : List String) : Bool :=
-  !job.isEmpty && !job.any String.isEmpty
-
-/-- A single output accepted by the jobset selection interface. -/
-public def validOutput (output : String) : Bool :=
-  !output.trimAscii.isEmpty && !output.contains ',' && !output.contains '^' &&
-    !output.contains '#' && output != "*"
-
-/-- A build observed for this name. An output can be selected before
-there is such an observation. -/
-public structure JobBuild where
-  /-- Selected output for this build. -/
-  output : String
-  /-- Observed status of the admitted build. -/
-  status : Status
-  /-- The service's observation interval for this dispatch. -/
-  timing : Option Timing := none
-  deriving ToJson, BEq, Repr
-
-/-- The aggregate run and evaluation outcomes and just this job's builds. -/
-public structure JobObservation where
-  /-- Aggregate status of the enclosing run, including other jobs. -/
-  status : Status
-  /-- Status of the complete evaluation. -/
-  evaluation : Status
-  /-- Admitted builds observed at this name, possibly none. -/
-  builds : Array JobBuild
-  /-- The service's observation interval for the whole invocation. -/
-  timing : Option Timing := none
-  /-- The evaluation interval, which can overlap admitted builds. -/
-  evaluationTiming : Option Timing := none
-  deriving ToJson, BEq, Repr
-
-/-- One registration, its original selections for the job and any available
-observation. No selections and no observation are independent. -/
-public structure JobRun where
-  /-- Invocation and its link identity when available. -/
-  handle : RunHandle
-  /-- Output names selected at registration for this job. -/
-  outputs : Array String
-  /-- Build and run evidence when the page reader has it. -/
-  observation : Option JobObservation
-  deriving ToJson, BEq, Repr
-
-/-- A page includes every invocation, even when the job was not selected. -/
-public structure JobPage where
-  /-- Requested attribute path as exact segments. -/
-  job : List String
-  /-- Outputs selected by the current configuration. -/
-  configured : Array String
-  /-- The retained page that supplied these invocations. -/
-  history : HistoryPage
-  /-- One observation per handle in the same order. -/
-  rows : Array JobRun
-  deriving ToJson, Repr
-
-/-- Absence concerns the jobset. Empty selections on this page cannot
-establish that a job has never existed. -/
-public inductive JobResult where
-  /-- The jobset is outside this scope. -/
-  | unknown
-  /-- The continuation cannot be recovered. -/
-  | expired
-  /-- An observed page, including an empty initial page. -/
-  | page (value : JobPage)
-  deriving Repr
-
-/-- Preserve the original selection order for one exact attribute path. -/
-public def outputsFor (selections : Array Selection) (job : List String) : Array String :=
-  (selections.filter (·.name == job)).map (·.output)
-
-/-- Preserve each observed status without inferring a build from a selection. -/
-public def Run.observeJob (run : Run) (job : List String) : JobObservation :=
-  ⟨run.status, run.evaluation.status,
-    ((run.builds.filter (·.selection.name == job)).map fun b => ⟨b.selection.output, b.status, b.timing⟩),
-    run.timing, run.evaluationTiming⟩
-
-private def distinct (outputs : Array String) : Bool :=
-  outputs.toList.eraseDups.length == outputs.size
-
-/-- The rows must correspond in order to the complete page of handles.
-Checking membership binds each displayed build to a selected output.
-Attribution to committed registrations still depends on the provider. -/
-public def JobPage.valid (page : JobPage) (cursor : Option HistoryCursor) (limit : Nat) : Bool :=
-  validJob page.job && page.history.valid cursor limit &&
-  page.rows.map (·.handle) == page.history.runs &&
-  page.configured.all validOutput && distinct page.configured &&
-  page.rows.all fun row =>
-    row.outputs.all validOutput && distinct row.outputs &&
-    row.observation.all fun observed =>
-      let built := observed.builds.map (·.output)
-      distinct built && built.all row.outputs.contains
-
-/-- A configured or retained list contributes exactly the outputs selected
-at this path. Segment boundaries matter even when the dotted text agrees. -/
-public theorem outputsFor_mem_iff {selections : Array Selection} {job : List String} {out : String} :
-    out ∈ outputsFor selections job ↔ ∃ s ∈ selections, s.name = job ∧ s.output = out := by
-  simp [outputsFor, Array.mem_filter, Array.mem_map, and_assoc]
-
-/-- Each projected status and timing pair comes from an observed build of this job and
-output. A selection alone contributes no build, even an unconfirmed one. -/
-public theorem Run.observeJob_mem_iff {run : Run} {job : List String} {b : JobBuild} :
-    b ∈ (run.observeJob job).builds ↔
-      ∃ actual ∈ run.builds, actual.selection.name = job ∧
-        actual.selection.output = b.output ∧ actual.status = b.status ∧ actual.timing = b.timing := by
-  cases b
-  simp [Run.observeJob, Array.mem_map, Array.mem_filter, and_assoc]
-
-/-- At each page position the handle matches the original page and any
-displayed build belongs to the row's own output list. -/
-public theorem JobPage.valid_row {page : JobPage} {cursor : Option HistoryCursor} {limit i : Nat}
-    {row : JobRun} (valid : page.valid cursor limit) (atRow : page.rows[i]? = some row) :
-    page.history.runs[i]? = some row.handle ∧
-      ∀ ob, row.observation = some ob → ∀ b ∈ ob.builds, b.output ∈ row.outputs := by
-  simp only [JobPage.valid, Bool.and_eq_true, beq_iff_eq, Array.all_eq_true_iff_forall_mem] at valid
-  obtain ⟨⟨⟨⟨_, handles⟩, _⟩, _⟩, rows⟩ := valid
-  constructor
-  · rw [← handles, Array.getElem?_map, atRow]; rfl
-  · intro ob seen b built
-    have checked := (rows row (Array.mem_of_getElem? atRow)).2
-    simp only [seen, Option.all_some, Bool.and_eq_true, Array.all_eq_true_iff_forall_mem] at checked
-    exact Array.mem_of_contains_eq_true (checked.2 _ (Array.mem_map_of_mem built))
-
-/-- Retained invocation keys for one jobset. -/
-public structure History where
-  /-- The project whose history was requested. -/
-  project : String
-  /-- The jobset within that project. -/
-  name : String
-  /-- The retained invocation handles in this jobset history. -/
-  runs : Array RunHandle
-  deriving ToJson
-
-/-- One retained invocation and its original selection, independent of the
-current configuration or a later invocation in the same history. -/
-public structure RunDetail where
-  /-- The project that contains the retained invocation. -/
-  project : String
-  /-- The jobset within that project. -/
-  name : String
-  /-- The history scope for this invocation number. -/
-  epoch : String
-  /-- The report names and outputs selected for this invocation. -/
-  selections : Array Selection
-  /-- The observed invocation, including its original source. -/
-  run : Run
-  /-- The explicit parent in this run's durable restart request, in the same jobset. -/
-  parent : Option RunHandle := none
-
-/-- An earlier invocation and a distinct public epoch are both required.
-The provider is responsible for the retained relationship. -/
-public def RunDetail.validParent (detail : RunDetail) : Bool :=
-  detail.parent.all fun parent =>
-    0 < parent.id && parent.id < detail.run.id &&
-      parent.epoch.any fun epoch => !epoch.trimAscii.isEmpty && epoch != detail.epoch
+deriving instance ToJson for History
 
 /-- Preserve the original response shape for runs without a restart parent. -/
-public instance : ToJson RunDetail := ⟨fun d => Json.mkObj ([
+instance : ToJson RunDetail := ⟨fun d => Json.mkObj ([
   ("project", toJson d.project), ("name", toJson d.name), ("epoch", toJson d.epoch),
   ("selections", toJson d.selections), ("run", toJson d.run)] ++
   d.parent.toList.map fun parent => ("parent", toJson parent))⟩
 
-/-- A zero-based activity position and the subject the caller observed there. -/
-public structure LogStep where
-  /-- Position in the trace in start order. -/
-  ordinal : Nat
-  /-- Expected derivation subject at this position. -/
-  subject : String
-  deriving FromJson, ToJson, DecidableEq, Repr
+deriving instance FromJson, ToJson for LogStep
 
-/-- Address a build or a build activity within a retained invocation. -/
-public structure LogKey where
-  /-- Configured project. -/
-  project : String
-  /-- Jobset within the project. -/
-  name : String
-  /-- History containing the invocation. -/
-  epoch : String
-  /-- Invocation number within that history. -/
-  id : Nat
-  /-- Original segmented name and exact output. -/
-  selection : Selection
-  /-- Omit to request the admitted build itself. -/
-  step : Option LogStep := none
-  deriving ToJson, DecidableEq, Repr
+deriving instance ToJson for LogKey
 
-/-- A provider's current log for a derivation. Repeated attempts can share
-this derivation. The text attests neither an attempt nor its result. -/
-public structure BuildLog where
-  /-- The requested build or activity. -/
-  key : LogKey
-  /-- The derivation resolved from retained evidence. -/
-  derivationPath : String
-  /-- Observed log text, possibly empty. -/
-  text : String
-  /-- Whether the provider omitted text. -/
-  truncated : Bool
-  /-- Provenance label supplied by the service. -/
-  source : String
-  deriving ToJson, Repr
+deriving instance ToJson for BuildLog
 
-/-- Resolve the path from the retained observation. The supplied subject
-is only a check against stale or misaddressed step links. -/
-public def LogKey.resolve (key : LogKey) (detail : RunDetail) : Option String := do
-  guard (!detail.epoch.trimAscii.isEmpty && detail.project == key.project &&
-    detail.name == key.name && detail.epoch == key.epoch && detail.run.id == key.id)
-  guard (detail.selections.toList.filter (· == key.selection) = [key.selection])
-  let [build] := detail.run.builds.toList.filter (·.selection == key.selection) | none
-  match key.step with
-  | none =>
-    guard (!build.derivationPath.isEmpty)
-    return build.derivationPath
-  | some step =>
-    let trace ← build.activities
-    let activity ← trace[step.ordinal]?
-    guard (activity.kind == .build && !activity.subject.isEmpty && activity.subject == step.subject)
-    return activity.subject
-
-/-- The authoritative reply to a jobset trigger. -/
-public inductive TriggerResult where
-  /-- The project and jobset were absent from this scope. -/
-  | unknown
-  /-- The trigger was refused by the enabled setting. -/
-  | disabled
-  /-- This service requires a caller-supplied identity to submit an occurrence. -/
-  | identityRequired
-  /-- The supplied identity already names an occurrence with a different request. -/
-  | triggerConflict
-  /-- The persistent registry cannot assign another invocation identity. -/
-  | exhausted
-  /-- Observe a new run, or the active run when `reused` is true. -/
-  | accepted (runId : Nat) (reused : Bool)
-  /-- Observe the durable registration of an explicit trigger or its exact replay. -/
-  | registered (runId : Nat) (replayed : Bool)
-  deriving Repr
-
-/-- How this gateway delegates work. The mode does not assert controller health. -/
-public inductive OperationMode where
-  /-- The gateway manages runs in this process. -/
-  | «local»
-  /-- The gateway delegates evaluation to remote routes. -/
-  | remote
-  /-- Separate controllers reconcile the gateway’s durable registrations. -/
-  | headless
-  /-- The gateway registers work for an external scheduler. -/
-  | scheduled
-  deriving BEq, Repr
-
-public instance : ToJson OperationMode := ⟨fun mode => toJson (match mode with
+instance : ToJson OperationMode := ⟨fun mode => toJson (match mode with
   | .local => "local"
   | .remote => "remote"
   | .headless => "headless"
   | .scheduled => "scheduled")⟩
 
-/-- The operation supported by one configured route. -/
-public inductive MachineRole where
-  /-- Evaluate an input and report jobs. -/
-  | evaluation
-  /-- Realize selected outputs. -/
-  | realization
-  deriving BEq, Repr
-
-public instance : ToJson MachineRole := ⟨fun role => toJson (match role with
+instance : ToJson MachineRole := ⟨fun role => toJson (match role with
   | .evaluation => "evaluation"
   | .realization => "realization")⟩
 
-/-- One configured role. Availability and physical host identity are unknown. -/
-public structure Machine where
-  /-- Work delegated to this route. -/
-  role : MachineRole
-  /-- Display label within this role. -/
-  name : String
-  /-- Configured systems, empty when unspecified. -/
-  systems : Array String := #[]
-  /-- Count of configured fixed profiles when known. -/
-  profiles : Option Nat := none
-  /-- Call limit in this gateway's direct worker pool. -/
-  slots : Option Nat := none
-  /-- Outstanding calls observed in the same pool. -/
-  inUse : Option Nat := none
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for Machine
 
-/-- How a configured gateway delegates evaluation. -/
-public inductive EvaluationPath where
-  /-- Invoke the configured evaluator tool. -/
-  | tool
-  /-- Request evaluation from a configured service. -/
-  | service
-  /-- Enroll evaluation for a scheduler to dispatch. -/
-  | scheduled
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for EvaluationPath
 
-/-- Where the gateway directs realization requests. -/
-public inductive RealizationPath where
-  /-- Invoke the configured store without a gateway worker pool. -/
-  | store
-  /-- Dispatch to one of the configured worker stores. -/
-  | pool
-  /-- Send work to a designated realization service. -/
-  | worker
-  /-- Leave dispatch to a separate scheduler. -/
-  | scheduled
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for RealizationPath
 
-/-- How the service chooses a realization route. -/
-public inductive Placement where
-  /-- Use the configured destination directly. -/
-  | direct
-  /-- Apply the reference planner to the worker pool. -/
-  | reference
-  /-- Request and validate advice from a supplied planner. -/
-  | advisory
-  /-- Delegate placement to a separate scheduler. -/
-  | scheduled
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for Placement
 
-/-- Execution paths configured for this service. They do not locate
-physical execution or establish availability. -/
-public structure Topology where
-  /-- How inputs are evaluated. -/
-  evaluation : EvaluationPath
-  /-- How selected outputs are realized. -/
-  realization : RealizationPath
-  /-- Who selects the realization route. -/
-  placement : Placement
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for Topology
 
-/-- One named dimension of a shared reservation pool. Holds count charged
-units, regardless of which jobs are visible or currently executing. -/
-public structure PoolResource where
-  /-- Resource dimension within this pool. -/
-  name : String
-  /-- Maximum units the pool can reserve in this dimension. -/
-  capacity : Nat
-  /-- Units still held, including reservations awaiting release. -/
-  charged : Nat
-  /-- The total charge respects the pool limit. -/
-  within : charged ≤ capacity
-
-/-- Remaining quota at the observation, before any later grants. -/
-public def PoolResource.free (r : PoolResource) : Nat := r.capacity - r.charged
-
-public theorem PoolResource.accounted (r : PoolResource) :
-    r.charged + r.free = r.capacity :=
-  Nat.add_sub_of_le r.within
-
-public instance : ToJson PoolResource := ⟨fun r => Json.mkObj [
+instance : ToJson PoolResource := ⟨fun r => Json.mkObj [
   ("name", toJson r.name), ("capacity", toJson r.capacity),
   ("charged", toJson r.charged), ("free", toJson r.free)]⟩
 
-/-- Configured roles, shared limits and one jobset listing. Pool usage and
-the listing are separate observations. No cross-provider snapshot is assumed. -/
-public structure Operations where
-  /-- Configured delegation mode. -/
-  mode : OperationMode
-  /-- Configured execution routes visible here. Tools and stores alone add no entries. -/
-  machines : Array Machine
-  /-- One summary per configured jobset. -/
-  jobsets : Array Summary
-  /-- Shared producer limit, if configured. -/
-  evaluationSlots : Option Nat := none
-  /-- Shared realization limit, if configured. -/
-  realizationSlots : Option Nat := none
-  /-- The delegation paths, absent when the runtime does not report them. -/
-  topology : Option Topology := none
-  /-- Whole-pool reservation units sampled independently of the jobset listing.
-  When absent the gateway has no observation to publish. -/
-  resources : Option (Array PoolResource) := none
-  /-- Configured scheduler realization claimants in route order, when disclosed.
-  This inventory supplies no placement, availability or capacity evidence. -/
-  realizationRoutes : Option (Array UInt64) := none
-  deriving ToJson
+deriving instance ToJson for Operations
 
-/-- The evidence consulted for a cross-jobset observation. -/
-public inductive CatalogSource where
-  /-- Observations recorded by the invoking service. -/
-  | direct
-  /-- Registrations and available decisions from the scheduling authority. -/
-  | scheduled
-  /-- Only registrations are observable. -/
-  | registry
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for CatalogSource
 
-/-- Progress of a single operation. A cancelled decision is distinct from
-both failure and an observation that ended without a result. -/
-public inductive WorkStatus where
-  | running | pending | failed | succeeded | unconfirmed | cancelled
-  deriving ToJson, BEq, Repr
+deriving instance ToJson for WorkStatus
 
-/-- An operation identity within one role and scheduling authority. -/
-public structure WorkKey where
-  /-- Request identifier within the authority. -/
-  request : Nat
-  /-- Generation of this request. -/
-  generation : Nat
-  deriving ToJson, Repr
+deriving instance ToJson for WorkKey
 
-/-- The current winning assignment in this role's ledger. The reservation
-belongs to that assignment alone, independently of the work's outcome. -/
-public structure GrantObservation where
-  /-- Operation that obtained the winning grant. -/
-  operation : UInt64
-  /-- Identity authorized by the grant, scoped to its role and authority. -/
-  claimant : UInt64
-  /-- Assignment number for this request and generation. -/
-  assignment : Nat
-  /-- Whether this assignment still reserves capacity at the time of the read. -/
-  held : Bool
-  deriving BEq, Repr
-
-public instance : ToJson GrantObservation := ⟨fun g => Json.mkObj [
+instance : ToJson GrantObservation := ⟨fun g => Json.mkObj [
   ("operation", toJson (toString g.operation)), ("claimant", toJson (toString g.claimant)),
   ("assignment", toJson (toString g.assignment)), ("held", toJson g.held)]⟩
 
-/-- Registration alone supplies no decision. Assignment is a separate
-observation on pending work and does not attest a live worker. -/
-public structure Work where
-  /-- Observed operation status, if established. -/
-  status : Option WorkStatus := none
-  /-- Whether a current assignment was observed for pending work. -/
-  assigned : Option Bool := none
-  /-- Scheduling identity when known. -/
-  request : Option WorkKey := none
-  /-- Optional disclosure of the winner, including after settlement. -/
-  grant : Option GrantObservation := none
-  deriving Repr
-
 -- Preserve the original wire shape when grant disclosure is absent.
-public instance : ToJson Work := ⟨fun w => Json.mkObj ([
+instance : ToJson Work := ⟨fun w => Json.mkObj ([
   ("status", toJson w.status), ("assigned", toJson w.assigned), ("request", toJson w.request)] ++
   w.grant.toList.map fun g => ("grant", toJson g))⟩
 
-/-- One admitted realization, preserving the original selection. -/
-public structure CatalogBuild where
-  /-- Segmented name and output of this realization. -/
-  selection : Selection
-  /-- Registration ordinal within the attempt, if supplied. -/
-  ordinal : Option Nat := none
-  /-- Evidence for this build. -/
-  work : Work
-  deriving ToJson, Repr
+deriving instance ToJson for CatalogBuild
 
-/-- A retained invocation. Realizations need not exhaust configured selections. -/
-public structure CatalogRun where
-  /-- Project at registration. -/
-  project : String
-  /-- Jobset within that project. -/
-  name : String
-  /-- Invocation identity for a history lookup. -/
-  handle : RunHandle
-  /-- Registered attempt number, if available. -/
-  attempt : Option Nat := none
-  /-- Progress of evaluation independent of any builds. -/
-  evaluation : Work
-  /-- Realizations known for this invocation. -/
-  builds : Array CatalogBuild
-  deriving ToJson, Repr
+deriving instance ToJson for CatalogRun
 
-/-- Continue strictly below an admission ID in the same catalog lifetime. -/
-public structure CatalogCursor where
-  /-- Opaque catalog lifetime, independent of individual history links. -/
-  scope : String
-  /-- Exclusive upper bound. -/
-  id : Nat
-  deriving ToJson, BEq, Repr, DecidableEq
+deriving instance ToJson for CatalogCursor
 
-/-- Request up to a positive number of invocations. -/
-public structure CatalogQuery where
-  /-- Omit on the first page. -/
-  before : Option CatalogCursor
-  /-- Requested width. Adapters may reject excessive requests. -/
-  limit : Nat
-  deriving BEq, Repr, DecidableEq
+deriving instance ToJson for Catalog
 
-/-- One page of visible registrations in decreasing invocation order.
-Separate reads need not share a snapshot or a completion order. -/
-public structure Catalog where
-  /-- Evidence available to this observer. -/
-  source : CatalogSource
-  /-- Lifetime of the visible registration namespace. -/
-  scope : String
-  /-- One entry per visible invocation on this page. -/
-  runs : Array CatalogRun
-  /-- Optional continuation below the final invocation. It can return an empty page. -/
-  next : Option CatalogCursor
-  deriving ToJson, Repr
+deriving instance FromJson, ToJson for Restart
 
-/-- Missing capability, expired cursor and a successful empty page differ. -/
-public inductive CatalogResult where
-  | unsupported
-  | expired
-  | page (value : Catalog)
-  deriving Repr
-
-private def catalogScopeV1 (s : String) : Bool :=
-  s.length ≤ 40 && s.toNat?.any fun n => 0 < n && toString n == s
-
-/-- The v1 cursor carries a positive bound and a canonical decimal lifetime. -/
-public def CatalogCursor.valid (cursor : CatalogCursor) : Bool :=
-  0 < cursor.id && catalogScopeV1 cursor.scope
-
-/-- Check the v1 cursor before a read. Adapters may also bound the width. -/
-public def CatalogQuery.valid (query : CatalogQuery) : Bool :=
-  0 < query.limit && query.before.all CatalogCursor.valid
-
-private def Work.valid (work : Work) : CatalogSource → Bool
-  | .direct => work.grant.isNone && work.request.isNone && work.assigned.isNone &&
-      work.status.any (· != .cancelled)
-  | .registry => work.grant.isNone && work.request.isNone && work.assigned.isNone && work.status.isNone
-  | .scheduled => (work.assigned.isNone || work.status == some .pending) &&
-      work.status.all (fun s => s != .running && work.request.isSome) &&
-      (work.grant.isNone || work.assigned == some true ||
-        work.status.any fun s => [.succeeded, .failed, .cancelled].contains s)
-
-private def Catalog.checkRows (page : Catalog) (query : CatalogQuery) : Bool := Id.run do
-  unless page.runs.size ≤ query.limit &&
-      query.before.all (·.scope == page.scope) do return false
-  let mut previous := query.before.map (·.id)
-  for row in page.runs do
-    unless 0 < row.handle.id && previous.all (row.handle.id < ·) &&
-        !row.handle.epoch.any (·.trimAscii.isEmpty) && row.evaluation.valid page.source &&
-        (page.source != .direct || row.attempt.isNone) do return false
-    for build in row.builds do
-      unless validJob build.selection.name && validOutput build.selection.output &&
-          build.work.valid page.source && (page.source != .direct || build.ordinal.isNone) do
-        return false
-    previous := some row.handle.id
-  return page.next.all fun cursor =>
-    page.runs.size == query.limit && cursor.scope == page.scope && some cursor.id == previous
-
-/-- Compare a catalog observation with its request. Lifetimes are opaque
-strings compared exactly. A continuation names the last row of a full page.
-Only the provider can establish completeness and lifetime stability. -/
-public def CatalogResult.matchesQuery (answer : CatalogResult) (query : CatalogQuery) : Bool :=
-  0 < query.limit && query.before.all (0 < ·.id) && match answer with
-    | .unsupported => true
-    | .expired => query.before.isSome
-    | .page value => value.checkRows query
-
-/-- Check the v1 representation of the requested and returned lifetimes.
-Use with `matchesQuery`, which checks the next cursor against the page. -/
-public def CatalogResult.v1Scopes (answer : CatalogResult) (query : CatalogQuery) : Bool :=
-  query.before.all (catalogScopeV1 ·.scope) && match answer with
-    | .page value => catalogScopeV1 value.scope
-    | _ => true
-
-/-- A page suitable for the v1 gateway. -/
-public def Catalog.valid (page : Catalog) (query : CatalogQuery) : Bool :=
-  query.valid && catalogScopeV1 page.scope && page.checkRows query
-
-/-- A fresh evaluation linked to an exact retained registration. The occurrence
-identity belongs to the new run. A replay resubmits this entire request. -/
-public structure Restart where
-  epoch : String
-  runId : Nat
-  force : Bool
-  deriving FromJson, ToJson, BEq
-
-/-- A stale or missing public link cannot select an invocation by number alone. -/
-public def Restart.valid (parent : Restart) : Bool :=
-  !parent.epoch.trimAscii.isEmpty && 0 < parent.runId && parent.runId < UInt64.size
-
-/-- A linked registration supplies its own stable public history key. -/
-public inductive RestartResult where
-  | unknown
-  | disabled
-  | conflict
-  | exhausted
-  | registered (runId : Nat) (epoch : String) (replayed : Bool)
-
-/-- A decoded command for the configured jobset scope. -/
-public inductive Command where
-  /-- List configured jobsets in this scope. -/
-  | list
-  /-- Observe configured roles and latest queue summaries. -/
-  | operations
-  /-- Observe activities for the latest visible runs. -/
-  | steps
-  /-- Inspect retained registrations across visible jobsets. -/
-  | catalog (query : CatalogQuery)
-  /-- Read a provider log addressed through a retained invocation. -/
-  | log (key : LogKey)
-  /-- Read one named jobset's observation. -/
-  | read (project name : String)
-  /-- List the retained run identities for a jobset. -/
-  | history (project name : String)
-  /-- Traverse a bounded portion of a retained history. -/
-  | historyPage (project name : String) (cursor : Option HistoryCursor) (limit : Nat)
-  /-- Observe one segmented job across a bounded history page. -/
-  | jobPage (project name : String) (job : List String) (cursor : Option HistoryCursor) (limit : Nat)
-  /-- Read an exact invocation in one jobset history. -/
-  | run (project name epoch : String) (runId : Nat)
-  /-- Trigger one exact jobset with the supplied force request. -/
-  | trigger (project name : String) (force : Bool) (triggerId : Option String := none)
-  /-- Register independent work after observing a retained scheduled run. -/
-  | restart (project name token : String) (request : Restart)
-
-/-- Callables for one configured jobset scope. The caller establishes
-authorization for a trigger. I/O failure can leave its effect uncertain.
-Run retention and recovery depend on the service's own guarantees. -/
-public structure Service where
-  /-- Observe the configured jobsets. -/
-  list : IO (Array Summary)
-  /-- Observe the exact project and jobset, if configured. -/
-  read : String → String → IO (Option Detail)
-  /-- Submit a trigger for the exact project and jobset. A durable service correlates
-  retries by the supplied identity. A process-local service can coalesce active runs. -/
-  trigger : (project name : String) → (force : Bool) → (triggerId : Option String := none) → IO TriggerResult
-  /-- Observe one scoped list of retained invocations. -/
-  history : String → String → IO (Option History) := fun _ _ => throw (IO.userError "run history unavailable")
-  /-- Observe one retained invocation by its full history key. -/
-  run : String → String → String → Nat → IO (Option RunDetail) := fun _ _ _ _ => throw (IO.userError "run history unavailable")
-
-  /-- Read at most the requested number of handles from a fixed upper cut. -/
-  historyPage : String → String → Option HistoryCursor → Nat → IO HistoryResult :=
-    fun _ _ _ _ => throw (IO.userError "history traversal unavailable")
-
-  /-- Read operation settings and observations available to this gateway. -/
-  operations : IO Operations := throw (IO.userError "operations unavailable")
-  /-- Read step observations available for the latest runs. -/
-  steps : IO (Array StepSummary) := throw (IO.userError "step observations unavailable")
-
-  /-- Project the configured and retained selections for one job. -/
-  jobPage : String → String → List String → Option HistoryCursor → Nat → IO JobResult :=
-    fun _ _ _ _ _ => throw (IO.userError "job history unavailable")
-
-  /-- Optional derivation log provider scoped to this service's observations. -/
-  logReader : Option (LogKey → IO (Option BuildLog)) := none
-
-  /-- Read one page of admission history with available work observations. -/
-  catalog : CatalogQuery → IO CatalogResult := fun _ => pure .unsupported
-
-  /-- Optional scheduled restart. The caller must authorize the new trigger. -/
-  restart : Option (String → String → String → Restart → IO RestartResult) := none
-
-/-- Capability alone says nothing about whether a particular log exists. -/
-public def Service.logsEnabled (service : Service) : Bool :=
-  service.logReader.isSome
-
-/-- A missing provider or absent log supplies no text. A read can also fail. -/
-public def Service.log (service : Service) (key : LogKey) : IO (Option BuildLog) :=
-  service.logReader.elim (pure none) (· key)
+end
 
 end Hydra.Jobset

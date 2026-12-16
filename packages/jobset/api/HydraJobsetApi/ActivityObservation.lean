@@ -1,8 +1,8 @@
 module
 
 public import HydraJobsetApi.Service
-import all HydraJobsetApi.Service
-import all HydraJobsetApi.Store.Realization.Activity
+import all HydraJobsetApi.Service.Types
+import all HydraJobsetApi.Store.Realization.Activity.Types
 
 /-! Attribute a displayed step to one selected build in one retained invocation. -/
 

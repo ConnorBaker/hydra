@@ -1,7 +1,7 @@
 module
 
-public import HydraJobsetApi.Service
-import all HydraJobsetApi.Service
+public import HydraJobsetApi.Service.Types
+import all HydraJobsetApi.Service.Types
 
 /-! Command-indexed observations and the service invocation shared by the
 HTTP gateway and its session semantics. -/
