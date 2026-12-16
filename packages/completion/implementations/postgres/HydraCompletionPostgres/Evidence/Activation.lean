@@ -82,6 +82,16 @@ public def Input.receipt {call : Call} (i : Input call) :=
 /-- Observe the dispatch for this generation. -/
 public def Input.dispatch {call : Call} (i : Input call) := i.store.dispatch call.key
 
+/-- The winner or terminal assignment of this input's generation. -/
+public def Input.authority {call : Call} (i : Input call) := i.store.authority call.key
+
+/-- The historical decision bytes at this input's generation. -/
+public def Input.read {call : Call} (i : Input call) := i.store.read call.key
+
+/-- Membership of this generation and assignment in the charged slots. -/
+public def Input.held {call : Call} (i : Input call) (assignment : Authorized.Assignment) : IO Bool := do
+  return (← i.store.held).contains (call.key, assignment)
+
 private def Activation.guards (a : Activation) (pool : ManagedPool) (call : Call)
     (input : ByteArray) : IO (String × String × String) := do
   let values ← a.values pool
