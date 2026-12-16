@@ -447,12 +447,26 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
 
 def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit := do
   let c ← Managed.provision tx (config "")
-  let supervisorPool ← Managed.reopenScoped tx c 19
+  let gateFirst ← IO.mkRef false
+  let maintenanceFirst ← IO.mkRef false
+  let beforeRetirement ← IO.Promise.new (α := Unit)
+  let allowRetirement ← IO.Promise.new (α := Unit)
+  let pauseRetirement ← IO.mkRef false
+  let delayed : Transaction := fun sql readOnly => do
+    -- Cut after route verification and before the SQL retirement.
+    if sql.contains "SELECT g.request_id, g.generation, g.assignment, 'retired-unused'" then
+      if ← pauseRetirement.get then
+        beforeRetirement.resolve ()
+        IO.wait allowRetirement.result!
+      pauseWriter tx maintenanceFirst sql readOnly
+    else tx sql readOnly
+  let supervisorPool ← Managed.reopenScoped delayed c 19
   let controller ← Managed.reopen tx c 19
-  let scaler ← Managed.openLedger tx c
+  let scaler ← Managed.openLedger (pauseWriter tx gateFirst) c
   let physical ← Boundary.openNew directory
   let workerInstance ← IO.ofExcept (WorkerInstance.parse "supervisor")
   let other ← IO.ofExcept (WorkerInstance.parse "other-instance")
+  let successor ← IO.ofExcept (WorkerInstance.parse "successor-instance")
   let d ← assignment
   let handle : Hydra.Agent.Control.DispatchHandle := ⟨⟨101, 0⟩, d⟩
   let peer : Hydra.Agent.Control.DispatchHandle := ⟨⟨102, 0⟩, {d with claimant := 20}⟩
@@ -468,10 +482,12 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
   let .some native := controller.store.lineage | throw (IO.userError "missing native history")
   check (native.identity != c.wireHistory) "conflated native and wire histories"
   physical.requireLedger (some (native.domain, c.wireHistory))
-  for granted in #[handle, peer] do
+  let reserve := fun (granted : Hydra.Agent.Control.DispatchHandle) => do
     controller.store.reserve granted.key
     let .grant (.recorded (.granted 0)) ← controller.store.grant granted.key d.operation
       ⟨granted.dispatch.claimant, none, d.descriptor⟩ | throw (IO.userError "missing held grant")
+  reserve handle
+  reserve peer
   reject (supervisor.worker.bind peer) "bound another claimant"
   check ((← supervisor.worker.bind handle) == .bound) "exact worker bind refused"
   scaler.reopen 19 other
@@ -506,8 +522,89 @@ def managedSupervisor (tx : Transaction) (directory : System.FilePath) : IO Unit
     "worker and readback did not share completion history"
   transactionGuard (controller.store.release handle.key d.assignment)
   check ((← supervisor.worker.confirmQuiescence handle) == some .quiescent) "join could not retire exact claim"
-  let .settled true ← supervisor.worker.settle handle | throw (IO.userError "exact charge remained held")
-  scaler.reopen 19 other
+
+  let late := {handle with key := ⟨103, 0⟩}
+  reserve late
+  check ((← supervisor.worker.bind late) == .bound) "old supervisor could not observe the fresh grant"
+  pauseRetirement.set true
+  let stale ← IO.asTask (prio := .dedicated) (supervisor.worker.revoke late)
+  IO.wait beforeRetirement.result!
+  gateFirst.set true
+  let replacing ← IO.asTask (prio := .dedicated) (scaler.reopen 19 other)
+  try waitWriter tx "warm_workers" finally allowRetirement.resolve ()
+  let .error refused ← IO.wait stale | throw (IO.userError "obsolete supervisor retired the fresh grant")
+  check (refused.toString.contains "managed supervisor instance is not admitted") "unexpected retirement refusal"
+  IO.ofExcept (← IO.wait replacing)
+  pauseRetirement.set false
+  gateFirst.set false
+  check ((← controller.journal.read late.key late.dispatch) == .unrecorded &&
+    (← controller.store.held).contains (late.key, late.dispatch.assignment))
+    "stale retirement changed the fresh hold"
+  check ((← supervisor.read handle.key) == .terminal (.succeeded evidence))
+    "replacement removed historical completion readback"
+  let .proposed (.succeeded _) (.error staleCompletion) ←
+      supervisor.worker.complete handle (fun report => pure (report.toOption.map .succeeded))
+    | throw (IO.userError "obsolete supervisor could propose through the native writer")
+  check (staleCompletion.toString.contains "managed supervisor instance is not admitted")
+    "unexpected obsolete completion refusal"
+  let .error staleRelease ← (supervisor.worker.settle handle).toBaseIO
+    | throw (IO.userError "obsolete supervisor settled the old joined claim")
+  check (staleRelease.toString.contains "managed supervisor instance is not admitted")
+    "unexpected obsolete settlement refusal"
+  let replacement ← supervisorPool.openWorker other scope
+  check ((← replacement.worker.bind handle) == .bound) "replacement could not attach the retired claim"
+  let .settled true ← replacement.worker.settle handle
+    | throw (IO.userError "replacement did not release the original joined charge")
+
+  check ((← replacement.worker.bind late) == .bound) "current supervisor could not bind the fresh grant"
+  maintenanceFirst.set true
+  let retiring ← IO.asTask (prio := .dedicated) (replacement.worker.revoke late)
+  waitWriter tx "launches"
+  scaler.reopen 19 successor
+  check ((← IO.ofExcept (← IO.wait retiring)) == some .quiescent)
+    "retirement authorized before replacement was lost"
+  maintenanceFirst.set false
+  check ((← controller.journal.read late.key late.dispatch) == .retiredUnused &&
+    (← controller.store.held).contains (late.key, late.dispatch.assignment))
+    "ordered retirement did not preserve the exact held tombstone"
+
+  -- Establish a REPEATABLE READ snapshot before changing this actor.
+  -- The signal sequence is visible independently of that snapshot.
+  let snapshotTarget := {handle with key := ⟨104, 0⟩}
+  reserve snapshotTarget
+  discard <| tx "CREATE SEQUENCE public.warm_actor_release" false
+  let snapshot : Transaction := fun sql readOnly => do
+    if sql.contains "SELECT g.request_id, g.generation, g.assignment, 'retired-unused'" then
+      tx s!"
+        SET TRANSACTION ISOLATION LEVEL REPEATABLE READ;
+        SET LOCAL statement_timeout = '10s';
+        DO $snapshot$ BEGIN
+          PERFORM 1 FROM hydra_resource_reserved.warm_workers WHERE claimant = 19;
+          PERFORM pg_advisory_xact_lock(4719, 19);
+          WHILE NOT (SELECT is_called FROM public.warm_actor_release) LOOP
+            PERFORM pg_sleep(0.01);
+          END LOOP;
+        END $snapshot$;
+        {sql}" readOnly
+    else tx sql readOnly
+  let snapshotPool ← Managed.reopenScoped snapshot c 19
+  let snapshotWorker ← snapshotPool.openWorker successor scope
+  check ((← snapshotWorker.worker.bind snapshotTarget) == .bound) "snapshot supervisor could not bind"
+  let outdated ← IO.asTask (prio := .dedicated) (snapshotWorker.worker.revoke snapshotTarget)
+  let next ← IO.ofExcept (WorkerInstance.parse "after-snapshot")
+  try
+    discard <| tx (waitFor "locktype = 'advisory' AND classid = 4719 AND objid = 19 AND objsubid = 2
+      AND database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND granted") true
+    scaler.reopen 19 next
+  finally
+    discard <| tx "SELECT nextval('public.warm_actor_release')" false
+  let .error outdatedActor ← IO.wait outdated
+    | throw (IO.userError "a stale PostgreSQL snapshot authorized retirement")
+  check (outdatedActor.toString.contains "could not serialize access due to concurrent update")
+    "stale supervisor did not encounter the actor row update"
+  check ((← controller.journal.read snapshotTarget.key snapshotTarget.dispatch) == .unrecorded &&
+    (← controller.store.held).contains (snapshotTarget.key, snapshotTarget.dispatch.assignment))
+    "stale snapshot changed the fresh hold"
   scaler.reopen 20 other
   let peerPool ← Managed.reopenScoped tx c 20
   let peerIdentity := scope.identity peer
