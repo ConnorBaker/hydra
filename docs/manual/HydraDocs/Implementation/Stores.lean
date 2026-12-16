@@ -720,10 +720,24 @@ The private store fixture gives `dev` a dependency with two direct references. D
 
 ## What the Nix queries establish
 
-:::theorem "nix-store-query-closure" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure") (lean := "Hydra.Store.Nix.Query, Hydra.Store.Nix.references_iff, Hydra.Store.Nix.requisites_iff, Hydra.Store.Nix.Observation, Hydra.Store.Nix.Observation.references, Hydra.Store.Nix.Observation.requisites, Hydra.Store.Nix.Observation.no_omission, Hydra.Store.Nix.Observation.compare, Hydra.Store.Nix.disconnected_requisites")
+:::theorem "nix-direct-closure" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure") (lean := "Hydra.Store.Nix.pathName?, Hydra.Store.Nix.Query, Hydra.Store.Nix.references_iff, Hydra.Store.Nix.requisites_iff, Hydra.Store.Nix.closures_eq_iff, Hydra.Store.Nix.closure_of_rows, Hydra.Store.Nix.DirectObservation, Hydra.Store.Nix.DirectObservation.assemble")
 The adapter returns an array exactly when the chosen `nix-store` query succeeds with those nonempty output lines. The command uses the configured executable and selector and the requested path. A nonzero exit cannot certify an empty set.
 
-Fix one store view for the calls being compared. Assume that the lines from `--references` give all and only the direct references. For `--requisites`, assume that discovery starts at the root, expands every reported path and assigns each other path a predecessor discovered earlier. A natural number records the discovery rank. Cycles are allowed.
+Use the store’s canonical directory. Require each queried address to pass `pathName?` as an immediate child with a store hash and name. This lexical check establishes neither registration nor the identity of the physical store. For example, stock Nix 2.35.6 answered a requisites query for a nonexistent subpath below a store file with the enclosing object’s closure. The supplied subpath itself was absent. Applying the reflexive closure law to that input would be wrong.
+
+Fix one view in which successful direct queries give all and only the outgoing references. Assemble the graph from those answers. For any selection it suffices to supply a successful query for every object reachable in the assembled graph, including each leaf. The computed closure then equals the store closure. This argument uses no recursive query or discovery order.
+:::
+
+:::proof "nix-direct-closure"
+Every assembled path from a selected root follows actual edges. Conversely the assembled closure contains the roots and is closed under every actual outgoing edge from those vertices. In particular there can be no first omitted edge leading outside that set.
+
+Two graphs have equal closures for every selection iff each edge of either graph is a path in the other, allowing paths of length zero. Apply the equality to singleton selections for necessity. For sufficiency, Mathlib’s `Relation.ReflTransGen.lift'` replaces each step by the corresponding path.
+
+In `StoreRetention.lean`, `dev` references both an intermediate file and one of its leaves. Compare each of four direct queries with the recursive metadata rows, and each requisites answer with the closure computed from those rows. Drop the redundant edge from `dev` to the leaf. Every requisites set stays the same and the shortened table remains closed. Capture rejects it because a direct reference differs.
+:::
+
+:::theorem "nix-store-query-closure" (parent := "nix-store-backend") (uses := "nix-direct-closure") (lean := "Hydra.Store.Nix.Observation, Hydra.Store.Nix.Observation.references, Hydra.Store.Nix.Observation.requisites, Hydra.Store.Nix.Observation.no_omission, Hydra.Store.Nix.Observation.compare, Hydra.Store.Nix.disconnected_requisites")
+Use the same canonical paths and {bpref "nix-direct-closure"}[direct query premises]. For `--requisites`, assume that discovery starts at the root, expands every reported path and assigns each other path a predecessor discovered earlier. A natural number records the discovery rank. Cycles are allowed.
 
 Then the requisites are exactly the {bpref "reference-closure"}[reflexive transitive closure]. To reconstruct that set from direct queries it suffices to query each reported path in the same view. Answers elsewhere do not matter. Without the decreasing rank, an extra self-referencing path can satisfy both expansion and predecessor checks while remaining unreachable.
 :::
@@ -756,7 +770,7 @@ In `ManagedNixHandover.lean`, give a selected output and its input separate bind
 
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-queries, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
 *Open obligation.* Show that queries return complete direct references and requisites equal to their reflexive transitive closure.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 

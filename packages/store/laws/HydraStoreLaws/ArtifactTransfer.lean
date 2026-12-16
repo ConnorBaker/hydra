@@ -1,5 +1,6 @@
 module
 
+public import HydraNix.Nix.Path
 public import HydraStore.ArtifactTransfer
 public import HydraStoreLaws.PublicationEvidence.Capture
 import all HydraStore.ArtifactTransfer
@@ -126,34 +127,101 @@ public theorem requisites_iff :
     client.requisites path s = .ok paths t ↔ Query client "--requisites" path paths s t :=
   query_iff _
 
+/-- Comparing all recursive answers tests mutual reachability of the
+direct edges. It cannot distinguish an extra edge to a dependency already
+reachable through another object. -/
+public theorem closures_eq_iff {α : Type*} (left right : α → α → Prop) :
+    (∀ roots, referenceClosure left roots = referenceClosure right roots) ↔
+      left ≤ Relation.ReflTransGen right ∧ right ≤ Relation.ReflTransGen left := by
+  have forward {r p : α → α → Prop} (h : ∀ roots, referenceClosure r roots = referenceClosure p roots) :
+      r ≤ Relation.ReflTransGen p := by
+    intro x y step
+    have reaches : y ∈ referenceClosure r {x} :=
+      (mem_referenceClosure ..).mpr ⟨x, rfl, .single step⟩
+    rw [h] at reaches
+    obtain ⟨z, same, path⟩ := (mem_referenceClosure ..).mp reaches
+    exact (Set.mem_singleton_iff.mp same) ▸ path
+  have back {r p : α → α → Prop} (h : r ≤ Relation.ReflTransGen p) (roots : Set α) :
+      referenceClosure r roots ⊆ referenceClosure p roots := by
+    intro y reaches
+    obtain ⟨x, root, path⟩ := (mem_referenceClosure ..).mp reaches
+    exact (mem_referenceClosure ..).mpr
+      ⟨x, root, Relation.ReflTransGen.lift' (p := p) id h x y path⟩
+  exact ⟨fun h => ⟨forward h, forward (fun roots => (h roots).symm)⟩,
+    fun h roots => Set.Subset.antisymm (back h.1 roots) (back h.2 roots)⟩
+
+/-- An assembled graph need only agree with the store on the objects it
+reaches. Complete outgoing rows there exclude every omitted dependency. -/
+public theorem closure_of_rows {α : Type*} {rows edge : α → α → Prop} {roots : Set α}
+    (checked : ∀ x ∈ referenceClosure rows roots, ∀ y, rows x y ↔ edge x y) :
+    referenceClosure rows roots = referenceClosure edge roots := by
+  apply Set.Subset.antisymm
+  · intro y member
+    obtain ⟨x, included, path⟩ := (mem_referenceClosure ..).mp member
+    apply (mem_referenceClosure ..).mpr
+    refine ⟨x, included, ?_⟩
+    clear member
+    induction path with
+    | refl => exact .refl
+    | @tail parent child prior step ih =>
+      exact ih.tail ((checked parent ((mem_referenceClosure ..).mpr ⟨x, included, prior⟩) child).mp step)
+  · apply (usable_iff ..).mp
+    apply (usable_iff_exists_closed_subset ..).mpr
+    refine ⟨_, ?_, Set.Subset.rfl, ?_⟩
+    · exact fun x hx => (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩
+    · intro x y hx step
+      obtain ⟨root, member, path⟩ := (mem_referenceClosure ..).mp hx
+      exact (mem_referenceClosure ..).mpr ⟨root, member, path.tail ((checked x hx y).mpr step)⟩
+
+/-- The direct answers on a single store view. Restrict calls to the
+lexical store roots accepted by the path parser. The deployment identifies
+the canonical directory and the actual objects in that store. -/
+public structure DirectObservation (client : Client) (dir : System.FilePath)
+    (edge : String → String → Prop) (within : World → World → Prop) : Prop where
+  /-- A successful direct query returns all and only immediate references. -/
+  direct : ∀ {root rows a b}, (pathName? dir root).isSome → within a b →
+    Query client "--references" root rows a b → ∀ next, next ∈ rows ↔ edge root next
+
+variable {dir : System.FilePath} {edge : String → String → Prop} {within : World → World → Prop}
+
+/-- The selected closure follows from direct calls alone. Every reachable
+object, including each leaf, needs an actual successful query. No recursive
+query, graph order or assumption about unrelated objects is required. -/
+public theorem DirectObservation.assemble (view : DirectObservation client dir edge within)
+    (roots : Set String) (rows : String → Array String)
+    (checked : ∀ x ∈ referenceClosure (fun x y => y ∈ rows x) roots,
+      (pathName? dir x).isSome ∧ ∃ a b, within a b ∧ client.references x a = .ok (rows x) b) :
+    referenceClosure (fun x y => y ∈ rows x) roots = referenceClosure edge roots := by
+  apply closure_of_rows
+  intro x hx
+  obtain ⟨valid, _, _, during, answer⟩ := checked x hx
+  exact view.direct valid during (references_iff.mp answer)
+
 /-- Operational premises for one fixed store view. Every discovered path is
 expanded. Every non-root discovery has a predecessor at a smaller rank.
 The ranks constrain discovery, not reference edges, which may form cycles. -/
-public structure Observation (client : Client) (edge : String → String → Prop)
-    (within : World → World → Prop) : Prop where
-  /-- A direct query returns exactly the immediately referenced paths. -/
-  direct : ∀ {root rows a b}, within a b → Query client "--references" root rows a b →
-    ∀ next, next ∈ rows ↔ edge root next
+public structure Observation (client : Client) (dir : System.FilePath) (edge : String → String → Prop)
+    (within : World → World → Prop) : Prop extends DirectObservation client dir edge within where
   /-- A recursive query returns a closed set whose members are grounded at the root. -/
-  recursive : ∀ {root rows a b}, within a b → Query client "--requisites" root rows a b →
+  recursive : ∀ {root rows a b}, (pathName? dir root).isSome → within a b → Query client "--requisites" root rows a b →
     root ∈ rows ∧ (∀ x ∈ rows, ∀ y, edge x y → y ∈ rows) ∧
       ∃ rank : String → Nat, ∀ y ∈ rows, y ≠ root →
         ∃ x ∈ rows, edge x y ∧ rank x < rank y
 
-variable {edge : String → String → Prop} {within : World → World → Prop}
-
 /-- A single direct query supplies precisely the outgoing reference set. -/
-public theorem Observation.references (view : Observation client edge within) (here : within s t)
+public theorem Observation.references (view : Observation client dir edge within)
+    (valid : (pathName? dir path).isSome) (here : within s t)
     (read : client.references path s = .ok paths t) :
     {x | x ∈ paths} = {x | edge path x} :=
-  Set.ext (view.direct here (references_iff.mp read))
+  Set.ext (view.direct valid here (references_iff.mp read))
 
 /-- The recursive query includes the root, misses no reachable path and
 contains no disconnected components, even when there are reference cycles. -/
-public theorem Observation.requisites (view : Observation client edge within) (here : within s t)
+public theorem Observation.requisites (view : Observation client dir edge within)
+    (valid : (pathName? dir path).isSome) (here : within s t)
     (read : client.requisites path s = .ok paths t) :
     {x | x ∈ paths} = referenceClosure edge {path} := by
-  obtain ⟨root, closed, rank, prior⟩ := view.recursive here (requisites_iff.mp read)
+  obtain ⟨root, closed, rank, prior⟩ := view.recursive valid here (requisites_iff.mp read)
   apply Set.Subset.antisymm
   · intro y hy
     change y ∈ paths at hy
@@ -172,41 +240,26 @@ public theorem Observation.requisites (view : Observation client edge within) (h
 
 /-- Every dependency of a reported path must also occur in a successful
 recursive answer in the same view. -/
-public theorem Observation.no_omission (view : Observation client edge within)
-    (here : within s t) (read : client.requisites path s = .ok paths t)
+public theorem Observation.no_omission (view : Observation client dir edge within)
+    (valid : (pathName? dir path).isSome) (here : within s t) (read : client.requisites path s = .ok paths t)
     {x y : String} (reported : x ∈ paths) (step : edge x y) : y ∈ paths :=
-  (view.recursive here (requisites_iff.mp read)).2.1 x reported y step
+  (view.recursive valid here (requisites_iff.mp read)).2.1 x reported y step
 
 /-- Direct queries need only cover paths actually returned by the recursive
 query. Arbitrary answers outside that set cannot enlarge the closure. -/
-public theorem Observation.compare (view : Observation client edge within)
-    (here : within s t) (read : client.requisites path s = .ok paths t)
+public theorem Observation.compare (view : Observation client dir edge within)
+    (valid : (pathName? dir path).isSome) (here : within s t) (read : client.requisites path s = .ok paths t)
     (rows : String → Array String)
-    (checked : ∀ x ∈ paths, ∃ a b, within a b ∧ client.references x a = .ok (rows x) b) :
+    (checked : ∀ x ∈ paths, (pathName? dir x).isSome ∧
+      ∃ a b, within a b ∧ client.references x a = .ok (rows x) b) :
     {x | x ∈ paths} = referenceClosure (fun x y => y ∈ rows x) {path} := by
-  have same (x : String) (hx : x ∈ paths) (y : String) : y ∈ rows x ↔ edge x y := by
-    obtain ⟨_, _, during, answer⟩ := checked x hx
-    exact view.direct during (references_iff.mp answer) y
-  have equal := view.requisites here read
-  apply Set.Subset.antisymm
-  · rw [equal]
-    intro target member
-    obtain ⟨x, hx, reached⟩ := (mem_referenceClosure ..).mp member
-    clear member
-    induction reached with
-    | refl => exact (mem_referenceClosure ..).mpr ⟨x, hx, .refl⟩
-    | @tail parent child prior step ih =>
-      have present : parent ∈ {z | z ∈ paths} := by
-        rw [equal]
-        exact (mem_referenceClosure ..).mpr ⟨x, hx, prior⟩
-      obtain ⟨start, included, chain⟩ := (mem_referenceClosure ..).mp ih
-      exact (mem_referenceClosure ..).mpr
-        ⟨start, included, chain.tail ((same parent present child).mpr step)⟩
-  · apply (usable_iff ..).mp
-    apply (usable_iff_exists_closed_subset ..).mpr
-    exact ⟨{x | x ∈ paths}, Set.singleton_subset_iff.mpr
-      (view.recursive here (requisites_iff.mp read)).1, Set.Subset.rfl,
-      fun x y hx step => view.no_omission here read hx ((same x hx y).mp step)⟩
+  have equal := view.requisites valid here read
+  rw [equal]
+  apply closure_of_rows
+  intro x hx y
+  rw [← equal] at hx
+  obtain ⟨named, _, _, during, answer⟩ := checked x hx
+  exact (view.direct named during (references_iff.mp answer) y).symm
 
 /-- Merely asking that every extra row has an incoming edge permits an
 unreachable self-cycle, even in a finite closed answer. -/
