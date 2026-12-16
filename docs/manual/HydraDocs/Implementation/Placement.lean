@@ -1110,7 +1110,7 @@ Unfold observation on the two singleton matches. Recover the CPU increase from t
 In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu, recording-observed-cpu") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when the installation supplies the original inputs for {bpref "recording-selected-cpu"}[replay of every projected alternative], when those alternatives cover all required placements and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
@@ -1250,6 +1250,20 @@ Recover the exact offered choice from validation. Apply the audit to that altern
 In `lean-tests/RecordingForecast.lean`, both workers have two historical intervals of 95 CPU microseconds over 100 elapsed microseconds each. A holds 100 milli-threads and B holds 50 against limits of 1000. The reference planner and HiGHS both select B. Its 190 recorded CPU microseconds exactly fill the two slots of spare capacity. Append a third interval of 150 CPU microseconds to A alone. Both planners receive the same input and still select B. Complete grid coverage and replay of B still pass. The audit rejects A’s omitted tail. Removing A from the supplied snapshot also fails replay.
 
 The fixture holds the files fixed. A later read can recover different counters under the same citation. The {ref "check-cpu-arbitration"}[Linux pause test] checks an actual execution separately. Neither the test nor this audit establishes durable sample identity after producer replacement, disjoint populations or demand after launch.
+:::
+
+:::theorem "recording-observed-cpu" (parent := "forecast-implementation") (uses := "recording-selected-cpu, recorded-cpu-slots") (lean := "Hydra.Controller.Planning.RecordingFile.Run, Hydra.Controller.Planning.RecordingFile.Run.fits, Hydra.Controller.Planning.RecordingFile.Run.fits_selected")
+Replay the selected alternative and validate the plan against that projection. Supply an independent assignment to the execution and meter, the grid origin on the sampler’s elapsed clock and the event time on that clock. The diagnostic checks the request, alternative, worker, work key, kind, reference event, execution, incarnation and scope. It rejects reuse of the historical execution. Recording completion in Unix milliseconds must reach the measured end rounded down to milliseconds.
+
+The event delay from the origin plus the collector’s first-reading delay places a nonempty stretch of whole slots inside the grid. In each such slot at least one interval overlaps. Every overlapping interval’s CPU microseconds times 1000 fit the selected milli-thread charge times that interval’s elapsed microseconds. The charge fits the limit less held load at the same resource index.
+
+This retrospective check requires a protected recording, an authentic assignment, accurate counters and a calibrated clock. The recording alone cannot recover the event’s absolute time. The check says nothing about the gap before the first reading, shorter bursts within an interval, the actual competing load or later work. It does not gate admission.
+:::
+
+:::proof "recording-observed-cpu"
+Recover the local CPU series from replay. Project the new recording with the observed event delay. Use the attained peak and its bound on each overlapping point, then locate the selected charge after the hard resource prefix and apply capacity validation.
+
+In `lean-tests/RecordingForecast.lean`, the reference planner and HiGHS both choose B with projected charges of 950 then zero milli-threads and held load of 50. The collector samples scripted counters from 70 to 165 CPU microseconds over 100 elapsed microseconds. That interval fits at the origin. Delaying either the event or the first reading by 100 microseconds places it in the idle slot and fails. A measured zero there passes. A third interval of 150 CPU microseconds beyond the grid, a missing or decreasing counter and a completion date before the origin all fail.
 :::
 
 # Comparing worker stores

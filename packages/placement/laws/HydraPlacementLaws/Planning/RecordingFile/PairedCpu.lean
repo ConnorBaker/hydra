@@ -365,4 +365,115 @@ public theorem RetainedRates.selected_cpu {mode : Coverage} {hard input : Snapsh
   refine ⟨r, scope, used, rate, spare, ok, exactAlt, observed, cpu, bound, ?_, fun i hi => (fit i hi).2⟩
   exact Finset.sum_le_sum fun i hi => Nat.mul_le_mul_right _ (fit i (Finset.mem_range.mp hi)).1
 
+open Hydra.Usage
+
+/-- Independent attribution from a selected call to an observed occurrence.
+The provider calibrates one grid origin and event on the sampler's clock. -/
+public structure Run where
+  /-- Request generation. -/
+  request : String
+  /-- Placement in this generation. -/
+  alternative : String
+  /-- Selected destination. -/
+  worker : String
+  /-- Execution assigned to this placement. -/
+  execution : PhaseProfile.Execution
+  /-- Incarnation of its meter. -/
+  build : String
+  /-- Exact measured population. -/
+  scope : PhaseProfile.Scope
+  /-- Meaning of the observed event. -/
+  reference : Hydra.Usage.PhaseRecording.Reference
+  /-- Forecast origin in Unix milliseconds. -/
+  originMs : Nat
+  /-- Corresponding reading of the elapsed clock in microseconds. -/
+  originUsec : Nat
+  /-- Event on that same elapsed clock. -/
+  eventUsec : Nat
+
+/-- Check the measured portion of this execution against the selected
+alternative. Require a nonempty range of whole slots wholly inside the
+grid. Earlier unobserved time is never filled with zeros. -/
+public def Run.fits (run : Run) (cfg : Config) (r : RetainedCpu) (row : Recording) : Bool :=
+  let offer := { r.offer with offsetUsec := run.eventUsec - run.originUsec }
+  let left := offer.offsetUsec + row.offsetUsec
+  let span := (row.profile.points.toList.map (·.runningUsec)).sum
+  let width := cfg.grid.slotUsec
+  let lo := left / width
+  let hi := (left + span) / width
+  let charges := offer.recordedCharges cfg.grid row row.profile.citation.recordedAtMs r.series
+  row.validate.isOk &&
+    decide (run.request = r.offer.request ∧ run.alternative = r.offer.alternative ∧
+      run.worker = r.offer.selection.worker ∧ row.profile.citation.worker = run.worker ∧
+      row.profile.citation.key = r.offer.selection.workKey ∧ row.profile.kind = r.offer.selection.kind ∧
+      row.profile.execution = run.execution ∧ run.execution ≠ r.offer.selection.execution ∧
+      row.profile.citation.build = run.build ∧ row.profile.scope = some run.scope ∧
+      row.reference = run.reference ∧ run.reference = r.offer.selection.reference ∧
+      run.originMs = cfg.grid.originMs ∧ run.originUsec ≤ run.eventUsec ∧
+      run.originMs + (left + span) / 1000 ≤ row.profile.citation.recordedAtMs ∧
+      0 < width ∧ lo * width = left ∧ hi * width = left + span ∧ lo < hi ∧ hi ≤ cfg.grid.slots) &&
+    (Array.range cfg.grid.slots).all fun i => !decide (lo ≤ i ∧ i < hi) ||
+      (identifiesCpu cfg run.worker i && (r.rate? i).any fun price =>
+        (charges[i]?.bind Except.toOption).any (· ≤ price))
+
+/-- Every interval touching a checked cell has a measured CPU average
+bounded by the selected rate at the corresponding planner index. -/
+public theorem Run.fits_selected {run : Run} {r : RetainedCpu} {row : Recording}
+    {now acquired : Nat} {mode : Coverage} {hard : Snapshot}
+    {inc plan : Snapshot.Plan} {pick : Snapshot.Selection}
+    (replay : retainedCpu? cfg rows now mode hard inc acquired pick.requestId pick.alternative.id = some r)
+    (exactPick : r.alternative = pick.alternative)
+    (accepted : r.projection.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)
+    (ok : run.fits cfg r row = true) :
+    let left := run.eventUsec - run.originUsec + row.offsetUsec
+    let width := cfg.grid.slotUsec
+    run.request = pick.requestId ∧ run.alternative = pick.alternative.id ∧
+    run.worker = pick.alternative.machine ∧ row.profile.execution = run.execution ∧
+    row.profile.citation.build = run.build ∧ row.profile.scope = some run.scope ∧
+    row.reference = run.reference ∧ run.reference = r.offer.selection.reference ∧
+    run.originMs = cfg.grid.originMs ∧
+    run.originMs + (left + (row.profile.points.toList.map (·.runningUsec)).sum) / 1000 ≤
+      row.profile.citation.recordedAtMs ∧
+    run.originUsec ≤ run.eventUsec ∧ 0 < width ∧
+    ∃ lo hi, lo * width = left ∧
+      hi * width = left + (row.profile.points.toList.map (·.runningUsec)).sum ∧
+      lo < hi ∧ hi ≤ cfg.grid.slots ∧ ∀ i, lo ≤ i → i < hi →
+      ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < r.projection.resources.size,
+        r.projection.resources[j].name = PhaseTelemetry.name run.worker .cpuMilli i ∧
+        ∃ price, pick.alternative.charges[j]? = some price ∧
+          price ≤ r.projection.resources[j].limit - r.projection.resources[j].held ∧
+          (∃ p, PhaseAlignment.Overlaps row.profile.points.toList left (i * width) width p) ∧
+          ∀ p, PhaseAlignment.Overlaps row.profile.points.toList left (i * width) width p →
+            Bounds p price := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, prefixSize, _, req, alt, worker, _, _, _,
+    target, metric, _, count, _⟩ := retainedCpu_source replay
+  simp only [fits, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true] at ok
+  obtain ⟨⟨_, request, alternative, dest, _, _, _, execution, _, build, scope, ref,
+    eventRef, origin, event, stamp, width, start, stop, lt, le⟩, all⟩ := ok
+  refine ⟨request.trans req, alternative.trans alt, dest.trans (worker.trans (by rw [exactPick])),
+    execution, build, scope, ref, eventRef, origin, stamp, event, width, _, _, start, stop, lt, le, ?_⟩
+  intro i lo hi
+  have valid := Nat.lt_of_lt_of_le hi le
+  simp only [Array.size_range, Array.getElem_range] at all
+  have cell := all i valid
+  simp [lo, hi, Option.any_eq_true, Option.bind_eq_some_iff] at cell
+  obtain ⟨_, price, rate, used, ⟨charge, got, value⟩, fits⟩ := cell
+  have cost := RetainedCpu.rate_index rate
+  rw [prefixSize, exactPick, target, ← dest] at cost
+  obtain ⟨j, after, h, name, valueAt⟩ := cost
+  refine ⟨j, after, h, name, price, valueAt, selected_fits accepted selected h valueAt, ?_⟩
+  cases charge with
+  | error => cases value
+  | ok n =>
+    change some n = some used at value
+    cases value
+    obtain ⟨⟨p, _, overlap, _⟩, bounded⟩ := Offer.recorded_points
+      (offer := {r.offer with offsetUsec := run.eventUsec - run.originUsec})
+      (series := r.series) target (by omega) got
+    refine ⟨⟨p, overlap⟩, ?_⟩
+    intro q hit
+    obtain ⟨amount, known, lePrice⟩ := bounded q hit
+    rw [metric] at known
+    exact (pointValue_le_iff ..).mp ⟨amount, known, lePrice.trans fits⟩
+
 end Hydra.Controller.Planning.RecordingFile
