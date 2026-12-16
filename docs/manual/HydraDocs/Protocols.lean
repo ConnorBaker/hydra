@@ -308,6 +308,16 @@ A present detail or history passes exactly when the project and jobset match. A 
 For a restart the checker also requires a valid parent and a distinct greater child handle. For every decoded command and service answer the projected endpoints can complete the checked exchange. A cut precludes later receipt in that local session.
 :::
 
+:::theorem "jobset-restart-child" (parent := "jobset-gateway-protocol") (uses := "jobset-gateway-checked-reply") (lean := "Hydra.Protocol.JobsetGateway.RestartAcceptance, Hydra.Protocol.JobsetGateway.restartAcceptance?, Hydra.Protocol.JobsetGateway.RestartAcceptance.Child, Hydra.Protocol.JobsetGateway.RestartAcceptance.readChild, Hydra.Protocol.JobsetGateway.RestartAcceptance.readChild_exact, Hydra.Protocol.JobsetGateway.RestartAcceptance.readChild_iff")
+An ordinary run lookup permits a root with no parent. To follow a restart, retain its checked registration at the original project, jobset, token and parent request. For a fresh or replayed acceptance, the follow-up exposes a present detail exactly when its project, jobset, child epoch and run number match and it cites the original parent epoch and run number. It preserves the supplied detail and log capability. An absent child remains absent. A missing parent on a present child fails the check.
+
+The two calls can observe different service states. This check relates their values. The provider must establish the retained relationship and the client must use the acceptance when checking the later answer.
+:::
+
+:::proof "jobset-restart-child"
+The registration check implies a valid parent, a greater child number and a distinct nonblank child epoch. These facts satisfy the ordinary run checker for an exact match. The follow-up then compares the entire parent handle. In `lean-tests/JobsetGateway.lean`, child 9 in epoch 457 cannot replace child 9 in epoch 456 even when both cite parent 7 in epoch 123.
+:::
+
 :::theorem "jobset-gateway-substitution" (parent := "jobset-gateway-protocol") (uses := "jobset-service-interface, jobset-gateway-checked-reply, jobset-gateway-exchange") (lean := "Hydra.Protocol.JobsetGateway.invoke, Hydra.Protocol.JobsetGateway.handle, Hydra.Protocol.JobsetGateway.handle_outcome, Hydra.Protocol.JobsetGateway.callerTraces, Hydra.Protocol.JobsetGateway.callerTraces_subset_iff, Hydra.Protocol.JobsetGateway.replies, Hydra.Protocol.JobsetGateway.replies_eq")
 Fix one decoded command. Both caller sessions permit waiting and a cut without a reply. The replacement introduces no new finite caller trace exactly when each answer it can deliver occurs in a projected exchange for that command under the original reply relation.
 

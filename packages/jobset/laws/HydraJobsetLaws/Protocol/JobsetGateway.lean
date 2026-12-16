@@ -208,6 +208,53 @@ public theorem checkedRead_observed_iff (capabilities : DetailCapabilities) (pro
   simp only [checkedRead]
   split <;> simp_all
 
+/-- A successful follow-up exposes the original detail and capability. -/
+public theorem RestartAcceptance.readChild_exact {p n token : String}
+    {parent : Jobset.Restart} {answer : Jobset.RestartResult}
+    (a : RestartAcceptance p n token parent answer) {enabled logs : Bool}
+    {raw : Option Jobset.RunDetail} {child : a.Child}
+    (ok : a.readChild enabled raw = .ok (some (child, logs))) :
+    raw = some child.val ∧ logs = enabled := by
+  cases raw with
+  | none => cases ok
+  | some d =>
+    simp only [RestartAcceptance.readChild, checkedRun] at ok
+    split_ifs at ok
+    simp_all
+    split at ok <;> cases ok
+    exact ⟨rfl, rfl⟩
+
+/-- The ordinary run checker accepts roots. The restart follow-up also
+requires the exact parent of the accepted command, even on replay. -/
+public theorem RestartAcceptance.readChild_iff {p n token : String}
+    {parent : Jobset.Restart} {answer : Jobset.RestartResult}
+    (a : RestartAcceptance p n token parent answer) (enabled : Bool) (d : Jobset.RunDetail) :
+    (∃ child logs, a.readChild enabled (some d) = .ok (some (child, logs))) ↔
+      d.project = p ∧ d.name = n ∧ d.epoch = a.epoch ∧ d.run.id = a.id ∧
+        d.parent = some ⟨some parent.epoch, parent.runId⟩ := by
+  constructor
+  · rintro ⟨child, logs, ok⟩
+    rw [Option.some.inj (a.readChild_exact ok).1]
+    exact child.property
+  rintro ⟨hp, hn, he, hi, link⟩
+  have accepted := a.accepted
+  cases answer <;> simp only [checkedRestart] at accepted <;> try cases accepted
+  split at accepted <;> try contradiction
+  rename_i valid
+  simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq, bne_iff_ne] at valid
+  obtain ⟨⟨⟨⟨⟨_, parentOk⟩, greater⟩, _⟩, epochOk⟩, distinct⟩ := valid
+  obtain ⟨runEq, epochEq, _⟩ := Jobset.RestartResult.registered.inj (Result.observed.inj accepted)
+  rw [runEq] at greater
+  rw [epochEq] at epochOk distinct
+  simp [Jobset.Restart.valid] at parentOk
+  have validLink : d.validParent := by
+    simp [Jobset.RunDetail.validParent, link, he, hi, parentOk.1.1, parentOk.1.2, greater, Ne.symm distinct]
+  have key : d.project = p ∧ d.name = n ∧ d.epoch = a.epoch ∧ d.run.id = a.id ∧
+      ¬a.epoch.trimAscii.isEmpty = true ∧ d.validParent :=
+    ⟨hp, hn, he, hi, by simp [epochOk], validLink⟩
+  simp only [RestartAcceptance.readChild, checkedRun, dite_eq_left key, dite_eq_left link]
+  exact ⟨_, enabled, rfl⟩
+
 /-- A nonblank identity is necessary and sufficient for the bridge to
 preserve a returned registration with its exact run and replay flag. -/
 public theorem checkedTrigger_registered_iff (project name : String) (force : Bool)
