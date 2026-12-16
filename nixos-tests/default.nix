@@ -77,6 +77,7 @@ let
       highs ? false,
       producerRecovery ? false,
       compareWake ? false,
+      compareDelivery ? false,
       niks3 ? null,
       live ? false,
     }:
@@ -92,6 +93,7 @@ let
         highs
         producerRecovery
         compareWake
+        compareDelivery
         niks3
         live
         ;
@@ -298,6 +300,11 @@ in
   scheduled-jobset-shared-slot.x86_64-linux = scheduledJobset { sharedSlot = true; };
   scheduled-jobset-repair.x86_64-linux = scheduledJobset { repair = true; };
   scheduled-jobset-comparison.x86_64-linux = scheduledJobset { paired = true; };
+  scheduled-jobset-comparison-delivery.x86_64-linux = scheduledJobset {
+    paired = true;
+    compareDelivery = true;
+    inherit niks3;
+  };
   scheduled-jobset-comparison-highs.x86_64-linux = scheduledJobset {
     paired = true;
     highs = true;
@@ -361,7 +368,9 @@ in
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
   kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
-  kubernetes-warm-jobset-writer-loss.x86_64-linux = kubernetesWarm (warmJobset // { writerLoss = true; });
+  kubernetes-warm-jobset-writer-loss.x86_64-linux = kubernetesWarm (
+    warmJobset // { writerLoss = true; }
+  );
   kubernetes-warm-transfer.x86_64-linux = kubernetesWarm (warmJobset // { transfer = true; });
   kubernetes-warm-transfer-reference.x86_64-linux = kubernetesWarm (
     warmJobset

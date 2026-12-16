@@ -25,5 +25,9 @@ pkgs.runCommand "hydra-delivery-routes" { } ''
       ${pkgs.lib.getExe narTransfer} "$TMPDIR/$route" "$route"
   done
   cmp "$TMPDIR/direct/selection" "$TMPDIR/local/selection"
+  # Cut a live stock daemon upload and a signed cache download inside the NAR.
+  ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
+    ${pkgs.python3}/bin/python3 ${./NamedDelivery.py} ${pkgs.lib.getExe interpreter} \
+    ${./NamedDelivery.lean} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-delivery"
   touch "$out"
 ''

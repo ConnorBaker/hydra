@@ -389,6 +389,8 @@
           };
           scheduled-jobset-release-live = hydraJobs.nixosTests.scheduled-jobset-release-live.${system};
           scheduled-jobset-release = hydraJobs.nixosTests.scheduled-jobset-release.${system};
+          scheduled-jobset-comparison-delivery =
+            hydraJobs.nixosTests.scheduled-jobset-comparison-delivery.${system};
           scheduled-jobset-comparison-highs =
             hydraJobs.nixosTests.scheduled-jobset-comparison-highs.${system};
           scheduled-jobset-comparison-producer-recovery =

@@ -464,6 +464,19 @@ On the first run, replace only the report in a separate ACK copy with the Iets r
 
 At `e3fb2334`, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
 
+## Compare direct delivery with the same four cached selections
+%%%
+tag := "scheduled-direct-checks"
+%%%
+
+Run `nix build -L --no-link .#checks.x86_64-linux.scheduled-jobset-comparison-delivery`. This variant adds one cold guest to the {ref "scheduled-niks3-checks"}[niks3 comparison]. Use the Iets controller’s retained results for both segmented jobs at both revisions. Wait for the first receiver to retain all four selected closures and stop niks3. Keep the delayed sibling and original worker grants, build log and source registry.
+
+On the controller and new guest, run the {ref "check-delivery-channel"}[delivery channel] with separate test certificates. Pin each guest’s public certificate at its peer. Sign the selected closures on the controller. Trust that signing key on the new guest’s dedicated untrusted Nix daemon and listener. Disable substitution. Check that all selected paths, derivations and unselected outputs start absent.
+
+For each original worker reference and receipt, issue a new order bound to the direct guest. For the first two jobs compare the cache orders field by field, allowing only the receiver and its directory to differ. The other cache imports used the receipt directly. Before each direct delivery check that its selected output remains absent. Compare both retained reports with the worker evidence for the exact roots, NAR identities, sizes and references. Require separate receiving references and a sole managed root. Check the original grants and build log again.
+
+Stop both channel processes and the import daemon. After shutting down the controller and checking the cache receiver, run the same {ref "scheduled-receiver-checks"}[offline collection and root loss checks] on the direct guest. The two receiving stores must independently retain each selection through collection and preserve the sibling after losing one root. The {ref "check-delivery-routes"}[stream interruptions and handoff cuts] use separate isolated stores.
+
 ## Which headless request published the selected output?
 
 At `9ad10f01` the Niks3 comparison passed the {ref "remote-managed-headless"}[managed remote case] and the separate foreground refusal below. The CI client used Python gRPC and the public ingress schema without a Nix plugin. The controller held the only queue files. A separate executor staged the signed derivation and input. The selected `dev`, unselected `out`, input and derivation were initially absent there and at the receiver. Output substitution was disabled.

@@ -787,6 +787,8 @@ for host, remote, destination, name, address, client in (
                        for row, ack in ((first_transfer.row, first_transfer.ack),
                                         (first_transfer.sibling, first_transfer.sibling_ack))}
         finish_receiver(controller, receiver, tools["controller"], prior_deliveries, "iets")
+        if direct_trial is not None:
+            direct_trial.offline()
         pending_delivery = None
     with subtest(f"{name} delivers selected closures to a cold receiver"):
         deliveries, transfer = receive_outputs(host, destination, client, targets)
@@ -797,6 +799,8 @@ for host, remote, destination, name, address, client in (
                 # Keep the original pending sender and live receiver until
                 # the second provider finishes. Leave the cache offline.
                 transfer.stop_cache()
+                if direct_trial is not None:
+                    direct_trial.compare(transfer, deliveries)
                 pending_delivery = transfer, deliveries
                 continue
             assert browser is not None

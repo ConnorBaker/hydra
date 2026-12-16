@@ -274,6 +274,8 @@ Repeat all three channel refusals with `--check-named-delivery` against the conf
 
 ## Recover delivery after a partial publication
 
+The {ref "check-delivery-routes"}[`delivery-routes` check] also runs the following stream cuts with Nix plugins disabled. The daemon trial interrupts an upload. The cache trial interrupts a download. The {ref "scheduled-direct-checks"}[two-revision comparison] separately interrupts the sender after a successful niks3 upload.
+
 `NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture. The direct receiver exercises the same advertisement and copy operations as the {bpref "named-cache-installation"}[configured cache receiver]. This test invokes `NamedReceipt.receive` directly and omits the order protocol.
 
 :::table +header

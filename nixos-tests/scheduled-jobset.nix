@@ -18,6 +18,7 @@
   highs ? false,
   producerRecovery ? false,
   compareWake ? false,
+  compareDelivery ? false,
   live ? false,
   nix-eval-jobs ? null,
   niks3 ? null,
@@ -31,6 +32,7 @@ assert niks3 == null || (paired && !live);
 assert !producerRecovery || (paired && !sharedSlot && !live && !highs && niks3 == null);
 assert !highs || (paired && !sharedSlot && !live && niks3 == null);
 assert !live || releaseJob || (paired && !sharedSlot);
+assert !compareDelivery || niks3 != null;
 assert !compareWake || (live && paired);
 assert !paired || (nix-eval-jobs != null && !repair);
 let
@@ -46,6 +48,9 @@ let
   receiverPort = 18077;
   plannerPort = 18078;
   siblingPort = 18079;
+  channel = import ../deploy/delivery-channel/package.nix { inherit pkgs; };
+  channelPort = 18081;
+  storePort = 18082;
   cachePort = 18080;
   extraFeatures = lib.optional paired "ca-derivations";
   builder = import ./kubernetes/managed-builder.nix {
@@ -170,6 +175,10 @@ let
         directClient
         leanPrograms.hydra-build-ingress
         leanPrograms.hydra-scheduler
+      ]
+      ++ lib.optionals compareDelivery [
+        channel
+        pkgs.openssl.bin
       ];
     nix.settings = {
       # Retry the first missing narinfo when the HTTP view catches up.
@@ -319,10 +328,24 @@ in
     + lib.optionalString producerRecovery "-producer-recovery"
     + lib.optionalString (niks3 != null) "-niks3"
     + lib.optionalString (live && !compareWake) "-live"
+    + lib.optionalString compareDelivery "-delivery"
     + lib.optionalString compareWake "-wake"
     + lib.optionalString sharedSlot "-shared-slot";
   nodes = {
     inherit controller producer;
+  }
+  // lib.optionalAttrs compareDelivery {
+    directreceiver = {
+      imports = [ receiver ];
+      networking.firewall.allowedTCPPorts = [
+        channelPort
+        storePort
+      ];
+      system.extraDependencies = [
+        channel
+        pkgs.openssl.bin
+      ];
+    };
   }
   // lib.optionalAttrs competition { alternateproducer = producer; }
   // lib.optionalAttrs paired {
@@ -395,6 +418,12 @@ in
         inherit plannerPort;
         alternateProducer = nodes.alternateproducer.networking.primaryIPAddress;
       }
+      // lib.optionalAttrs compareDelivery {
+        inherit channelPort storePort;
+        channel = lib.getExe channel;
+        openssl = "${pkgs.openssl.bin}/bin/openssl";
+        directReceiver = nodes.directreceiver.networking.primaryIPAddress;
+      }
       // lib.optionalAttrs paired {
         inherit
           authorityPort
@@ -466,6 +495,7 @@ in
             (builtins.readFile ./scheduled-headless.py)
             (builtins.readFile ./scheduled-live-drivers.py)
             (builtins.readFile ./scheduled-paired-live.py)
+            (if compareDelivery then builtins.readFile ./scheduled-paired-direct.py else "direct_trial = None")
             (builtins.readFile ./scheduled-jobset-comparison.py)
           ]
         else
