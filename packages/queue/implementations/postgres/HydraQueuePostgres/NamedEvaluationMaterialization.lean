@@ -63,9 +63,14 @@ public def provision (tx : Tx) (scope : Scope) : IO Unit := do
     CREATE TABLE {table}.report_rows (
       request_id numeric(20,0), generation numeric(20,0), operation numeric(20,0),
       ordinal numeric NOT NULL CHECK (ordinal >= 0 AND scale(ordinal) = 0), report bytea NOT NULL,
+      name bytea NOT NULL,
+      previous numeric GENERATED ALWAYS AS (CASE WHEN ordinal > 0 THEN ordinal - 1 END) STORED,
       PRIMARY KEY (request_id, generation, operation, ordinal),
+      FOREIGN KEY (request_id, generation, operation, previous)
+        REFERENCES {table}.report_rows (request_id, generation, operation, ordinal),
       FOREIGN KEY (request_id, generation, operation)
         REFERENCES {table}.report_cursor (request_id, generation, operation));
+    CREATE INDEX ON {table}.report_rows (request_id, generation, operation, sha256(name), ordinal);
     DO $install$ BEGIN
       INSERT INTO {table}.report_policy SELECT true, p.lineage, p.binding, {blob scope.policy}
         FROM {table}.pool p WHERE {guard};
@@ -110,9 +115,11 @@ public def update (scope : Scope) (g : Grant) (r : Range) : Except String String
   let guard ← exact scope g
   let (prior, previous) := marker r.before
   let (total, outcome) := marker r.after
-  let values := r.rows.map fun (n, bytes) => s!"({key g}, {n}, {blob bytes})"
+  let values := r.page.reports.toList.map fun row =>
+    let name := (Lean.toJson row.report.1.name).compress.toUTF8
+    s!"({key g}, {row.ordinal}, {blob row.report.2.toUTF8}, {blob name})"
   let insert := if values.isEmpty then "" else s!"
-    INSERT INTO {table}.report_rows VALUES {String.intercalate "," values};
+    INSERT INTO {table}.report_rows (request_id, generation, operation, ordinal, report, name) VALUES {String.intercalate "," values};
     GET DIAGNOSTICS inserted = ROW_COUNT;
     IF inserted <> {values.length} THEN RAISE EXCEPTION 'missing report rows'; END IF;"
   return s!"
@@ -146,14 +153,32 @@ public structure Snapshot where
 
 /-- A missing cursor means zero only when the grant, policy and reservation
 identity match. A missing header instead makes the read fail. -/
-public def statement (scope : Scope) (g : Grant) (start stop : Nat) : Except String String := do
+private def snapshotQuery (scope : Scope) (g : Grant) (condition : String) : Except String String := do
   let guard ← exact scope g
   return s!"SELECT json_build_array(coalesce(c.frontier::text,'0'), c.total::text,
       encode(c.outcome,'hex'), coalesce((SELECT json_agg(json_build_array(r.ordinal::text,
         encode(r.report,'hex')) ORDER BY r.ordinal) FROM {table}.report_rows r
-        WHERE {atKey g "r"} AND r.ordinal >= {start} AND r.ordinal < {stop}), '[]'::json))
+        WHERE {atKey g "r"} AND {condition}), '[]'::json))
     FROM (SELECT 1) singleton LEFT JOIN {table}.report_cursor c ON {atKey g "c"}
     WHERE {guard}"
+
+/-- Restrict a protected checkpoint read to the requested half-open range. -/
+public def statement (scope : Scope) (g : Grant) (start stop : Nat) : Except String String :=
+  snapshotQuery scope g s!"r.ordinal >= {start} AND r.ordinal < {stop}"
+
+/-- Read the last retained row at the same observation as the cursor.
+This query also works on older checkpoints without a name index. -/
+public def latestStatement (scope : Scope) (g : Grant) : Except String String :=
+  snapshotQuery scope g "r.ordinal = c.frontier - 1"
+
+/-- Select the earliest retained occurrence by exact encoded name.
+The digest only narrows the index search. -/
+public def priorStatement (scope : Scope) (g : Grant) (name : List String) : Except String String :=
+  let encoded := blob (Lean.toJson name).compress.toUTF8
+  snapshotQuery scope g s!"r.ordinal = (
+    SELECT i.ordinal FROM {table}.report_rows i WHERE {atKey g "i"}
+      AND sha256(i.name) = sha256({encoded}) AND i.name = {encoded}
+      AND i.ordinal < c.frontier ORDER BY i.ordinal LIMIT 1)"
 
 private def number (text : String) : Except String Nat := do
   let some n := text.toNat? | throw "invalid checkpoint ordinal"

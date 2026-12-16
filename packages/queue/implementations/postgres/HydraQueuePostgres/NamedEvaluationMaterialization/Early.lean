@@ -41,12 +41,12 @@ public def install (source writer : Tx) (c : Config) (rule : Rule) : IO Unit := 
 public def cursor (source writer : Tx) (c : Config) (rule : Rule) (g : Grant) : IO Position :=
   position (ledger source writer c) (policy c rule) g
 
-/-- Classify the very first positive row against the initial table.
-A different ordinal cannot stand in for a missing first observation. -/
-public def classify (g : Grant) (rule : Rule) (render : Render) (page : Page) :
+/-- Classify one positive row at a supplied checkpoint frontier. The
+caller establishes that this name was absent from the consumed prefix. -/
+public def classifyAt (start : Nat) (g : Grant) (rule : Rule) (render : Render) (page : Page) :
     Except String SelectedIntent := do
   let work ← g.work
-  let range : Range := ⟨⟨0, none⟩, page⟩
+  let range : Range := ⟨⟨start, none⟩, page⟩
   unless range.valid work && canonical range && work.authority == rule.authority &&
       work.profile == rule.profile do throw "invalid first evaluation report"
   let #[row] := page.reports | throw "expected one evaluation report"
@@ -62,6 +62,11 @@ public def classify (g : Grant) (rule : Rule) (render : Render) (page : Page) :
   let raw := Lean.toJson (g.call.request.claimant, g.call.request.descriptor, row.report.2)
   let bound := (citation.setObjVal! "firstEvaluation" raw).compress.toUTF8
   return report.intent (fun _ _ => bound) rule.output
+
+/-- Ordinary first-report admission always starts at zero. -/
+public def classify (g : Grant) (rule : Rule) (render : Render) (page : Page) :
+    Except String SelectedIntent :=
+  classifyAt 0 g rule render page
 
 /-- Request the original child under the same source and allocator check
 as the registration reads. Never provision a missing registry. -/

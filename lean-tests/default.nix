@@ -32,6 +32,13 @@ let
     done
     exit 1
   '';
+  prefixReportProducer = pkgs.writeShellScript "prefix-report-producer" ''
+    for i in 1 2; do
+      printf '%s\n' '{"attrPath":["prior"],"fatal":false,"error":"duplicate"}'
+    done
+    ${earlyReportProducer} "$@" || exit $?
+    printf '%s\n' '{"attrPath":["trailing"],"fatal":false,"error":"later"}'
+  '';
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
@@ -562,6 +569,12 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_report check_lean --run ${./NamedAdmission.lean} seed managed "$pg_bin/psql" \
       managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+    "$pg_bin/createdb" managed_prefix
+    "$pg_bin/createdb" managed_prefix_source
+    "$pg_bin/createdb" managed_prefix_ledger
+    PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} seed managed-prefix "$pg_bin/psql" \
+      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
@@ -611,6 +624,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=managed_report check_lean --run ${./NamedAdmission.lean} recover managed "$pg_bin/psql" \
       managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
       ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
+    PGDATABASE=managed_prefix check_lean --run ${./NamedAdmission.lean} recover managed-prefix "$pg_bin/psql" \
+      managed_prefix_source managed_prefix_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-prefix" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${prefixReportProducer}
     check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \

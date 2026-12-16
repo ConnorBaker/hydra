@@ -1933,7 +1933,7 @@ private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
-    (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none) : IO Unit := do
+    (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none) (later := false) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
@@ -2004,19 +2004,20 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       ⟨⟨(source · true), (ledger · true), c⟩, ⟨(target · true), (target · true), dest⟩,
         id, endpoint.claimant, link.route, link.rule, render⟩
     let inspect := ScheduledObservation.inspect
+    let selectedOrdinal := if later then 2 else 0
     let historical := fun trigger expected saved => do
       let some (seen, some result) ← inspect queries trigger
         | throw (IO.userError "missing scheduled history")
       check (decide (seen.call = expected) && seen.assignment == 0 && seen.authority == id.val &&
-        decide (result = saved) && result.1.ordinal == 0) "changed scheduled history"
+        decide (result = saved) && result.1.ordinal == selectedOrdinal) "changed scheduled history"
       -- Return the identical stored report bytes at a different ordinal.
       let altered ← IO.mkRef false
       let misplaced := fun sql => do
         let reply ← ledger sql true
         unless sql.contains ".report_rows" do return reply
-        let [(0, bytes)] := (← IO.ofExcept (parse reply)).rows
+        let [(ordinal, bytes)] := (← IO.ofExcept (parse reply)).rows
           | throw (IO.userError "expected original ordinal")
-        let rows := toJson #[("1", Hydra.Sql.encodeBlob bytes)]
+        let rows := toJson #[(toString (ordinal + 1), Hydra.Sql.encodeBlob bytes)]
         let #[a,b,d,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
           | throw (IO.userError "unexpected checkpoint")
         altered.set true
@@ -2071,7 +2072,7 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     let poll := fun (work : Descriptor) sealed => do
       for _ in [:200] do
         if let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader.reader)
-            work.attempt work.source 0 none 1 then
+            work.attempt work.source selectedOrdinal none 1 then
           if page.reports.size == 1 && page.terminal.isSome == sealed then return page
         IO.sleep 20
       throw (IO.userError "unexpected evaluator page")
@@ -2092,6 +2093,41 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
         rejectPage (deliver link render {g with assignment := 1} endpoint)
         check (← lookup).isNone "crossed transfer registered a child"
         let some (_, none) ← inspect queries first | throw (IO.userError "expected unregistered prefix")
+        if later then
+          discard <| poll otherWork false
+          discard <| poll fastWork false
+          let step := fun l grant => deliverIfReady l render grant endpoint
+          check ((← step link g).isNone && (← step link fresh).isNone && (← step link late).isNone)
+            "diagnostic advanced to a child"
+          let corrupt := fun (selector : String) (rows : Lean.Json) => do
+            let reached ← IO.mkRef false
+            let altered : Postgres.Transaction := fun sql ro => do
+              let reply ← ledger sql ro
+              unless sql.contains selector do return reply
+              let #[a,b,c,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
+                | throw (IO.userError "missing checkpoint snapshot")
+              reached.set true
+              return (Json.arr #[a,b,c,rows]).compress
+            rejectPage (step {link with evaluator.writer := altered} g)
+            check (← reached.get) "missing checkpoint corruption test"
+          corrupt "r.ordinal = c.frontier - 1" (toJson (#[] : Array String))
+          let [chosen] := page.reports.toList | throw (IO.userError "missing selected row")
+          corrupt "sha256(i.name)" (toJson #[("0", Hydra.Sql.encodeBlob chosen.report.2.toUTF8)])
+          -- Both the index and the independent ordinal lookup return a
+          -- well-formed earlier diagnostic that disagrees with the new one.
+          let changed := "{\"attrPath\":[\"prior\"],\"fatal\":false,\"error\":\"different\"}"
+          let conflict : Postgres.Transaction := fun sql ro => do
+            let reply ← ledger sql ro
+            unless sql.contains ".report_rows" do return reply
+            let #[a,b,c,_] ← IO.ofExcept (Json.parse reply >>= Json.getArr?)
+              | throw (IO.userError "missing prior answer")
+            let rows := toJson #[("0", Hydra.Sql.encodeBlob changed.toUTF8)]
+            return (Json.arr #[a,b,c,rows]).compress
+          let .error (.userError "conflicting managed evaluation report") ←
+              (step {link with evaluator.writer := conflict} g).toBaseIO |
+            throw (IO.userError "incompatible diagnostic advanced the cursor")
+          check ((← step link g).isNone && (← step link fresh).isNone && (← lookup).isNone)
+            "compatible duplicate registered a child"
         let lose : Postgres.Transaction := fun sql ro => do
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
@@ -2119,37 +2155,60 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
       visit true
       check (← store.authority.held).isEmpty "producer remained held"
-      let complete ← poll fastWork true
-      let expected ← IO.ofExcept (classify link render late complete)
-      let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
-      check ((← bindings).isEmpty && complete.terminal == some ⟨1, .completed⟩)
-        "fast evaluator did not leave a fresh complete singleton"
-      let gate := fun marker => needsAppend link late expected {complete with terminal := some marker}
-      rejectPage (gate ⟨2, .completed⟩)
-      rejectPage (gate ⟨1, .commandFailed 1 "failed"⟩)
-      rejectPage (deliver {link with rule.output := "changed"} render late endpoint)
-      rejectPage (deliver link render {late with assignment := 1} endpoint)
-      check ((← bindings).isEmpty && (← needsAppend link late expected complete))
-        "rejected first pages changed the fresh checkpoint or destination"
-      let transferred ← Scheduled.deliver link render fast endpoint
-      check (decide (transferred.1 = expected) && transferred.2.key != child &&
-        decide ((← recoverChild link late transferred.2.key) = transferred))
-        "fresh sealed transfer did not retain the original child"
-      historical fast late.call transferred
-      rejectPage (gate ⟨2, .completed⟩)
-      -- An empty destination read after checkpoint progress cannot grant
-      -- fresh admission, even for this complete singleton.
-      let hidden ← IO.mkRef false
-      let suppress : Postgres.Transaction := fun sql ro => do
-        let reply ← target sql ro
-        if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
-          hidden.set true
-          return ""
-        return reply
-      rejectPage (needsAppend {link with destination.source := suppress} late expected complete)
-      check (← hidden.get) "checkpoint refusal missed the destination read"
-      check (decide ((← Scheduled.deliver link render fast endpoint) = transferred) &&
-        (← bindings).size == 1) "sealed replay changed or duplicated the child"
+      if later then
+        let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
+        let stepped ← IO.mkRef #[]
+        let observeOrdinal : Postgres.Transaction := fun sql ro => do
+          let reply ← ledger sql ro
+          if sql.contains "r.ordinal = c.frontier - 1" then
+            let snapshot ← IO.ofExcept (parse reply)
+            stepped.modify (·.push snapshot.position.next)
+          return reply
+        let resumed := {link with evaluator.writer := observeOrdinal}
+        for _ in [:2] do
+          check (← deliverIfReady resumed render late endpoint).isNone "fresh incomplete seal granted a child"
+        check ((← stepped.get) == #[1, 2] && (← bindings).isEmpty)
+          "lost the retained frontier after restart or registered a partial sealed selection"
+        let hide : Postgres.Transaction := fun sql ro => do
+          let reply ← target sql ro
+          if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
+            return ""
+          return reply
+        rejectPage (deliverIfReady {link with destination.source := hide} render g endpoint)
+        check (decide ((← deliver link render g endpoint) = saved))
+          "sealed replay moved beyond the selected report"
+      else
+        let complete ← poll fastWork true
+        let expected ← IO.ofExcept (classify link render late complete)
+        let bindings := PostgresRealizationRegistration.byAttemptUsing (read target dest) fastWork.attempt
+        check ((← bindings).isEmpty && complete.terminal == some ⟨1, .completed⟩)
+          "fast evaluator did not leave a fresh complete singleton"
+        let gate := fun marker => needsAppend link late expected {complete with terminal := some marker}
+        rejectPage (gate ⟨2, .completed⟩)
+        rejectPage (gate ⟨1, .commandFailed 1 "failed"⟩)
+        rejectPage (deliver {link with rule.output := "changed"} render late endpoint)
+        rejectPage (deliver link render {late with assignment := 1} endpoint)
+        check ((← bindings).isEmpty && (← needsAppend link late expected complete))
+          "rejected first pages changed the fresh checkpoint or destination"
+        let transferred ← Scheduled.deliver link render fast endpoint
+        check (decide (transferred.1 = expected) && transferred.2.key != child &&
+          decide ((← recoverChild link late transferred.2.key) = transferred))
+          "fresh sealed transfer did not retain the original child"
+        historical fast late.call transferred
+        rejectPage (gate ⟨2, .completed⟩)
+        -- An empty destination read after checkpoint progress cannot grant
+        -- fresh admission, even for this complete singleton.
+        let hidden ← IO.mkRef false
+        let suppress : Postgres.Transaction := fun sql ro => do
+          let reply ← target sql ro
+          if sql.contains "FROM hydra_realization_registration.bindings" && sql.contains "WHERE invocation =" then
+            hidden.set true
+            return ""
+          return reply
+        rejectPage (needsAppend {link with destination.source := suppress} late expected complete)
+        check (← hidden.get) "checkpoint refusal missed the destination read"
+        check (decide ((← Scheduled.deliver link render fast endpoint) = transferred) &&
+          (← bindings).size == 1) "sealed replay changed or duplicated the child"
       let some replayed ← observe first | throw (IO.userError "released producer lost its grant")
       let again ← recoverChild link replayed child
       check (decide (again = saved)) "changed managed enrollment after producer release"
@@ -2175,11 +2234,12 @@ def main (args : List String) : IO Unit := do
     let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
     return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
       sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker, reconciler, nix, store, lean, fixture, issuer, sender, publisher⟩)
-  if let [phase, "managed", psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
+  if let [phase, branch, psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
+    check (branch == "managed" || branch == "managed-prefix") "expected managed delivery mode"
     check (phase == "seed" || phase == "recover") "expected seed or recover"
     let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
     return ← Delivery.managed (Postgres.transactionOn {cmd := psql}) (client registry) (client ledger)
-      (phase == "seed") sqlite directory evaluator exe
+      (phase == "seed") sqlite directory evaluator exe (later := branch == "managed-prefix")
   let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}

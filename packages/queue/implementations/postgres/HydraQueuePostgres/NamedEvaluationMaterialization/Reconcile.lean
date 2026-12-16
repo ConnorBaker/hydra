@@ -54,7 +54,96 @@ variable {l : ManagedWarm.Link} {render : Render} {scope : String} {token : Byte
   {placement : EvaluationEnrollment.Placement} {id : JournalAuthority.Id} {route : Protected ε id}
   {decode : ExecutionDecoder} {quiescent : Seal → IO Bool} {s t : Token}
 
-/-- A transfer observes one first page on the original route, checks the
+/-- Advancing without a child requires an unrelated row at the exact
+frontier, an empty destination and a compatible prior answer. The
+append is then acknowledged and the original range read back. -/
+public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (before : Position)
+    (page : Page) (s t : Token) : Prop :=
+    ∃ row u first v w p, page.reports.toList = [row] ∧ row.report.1.name ≠ l.rule.name ∧
+      page.start = before.next ∧ ManagedWarm.inventory l work s = .ok #[] u ∧
+      ManagedWarm.prior l grant work before row.report.1.name u = .ok first v ∧
+      ManagedWarm.compatible grant work first row = .ok () ∧
+      append l.tx l.policy grant ⟨before, page⟩ v = .ok () w ∧
+      readback l.tx l.policy grant ⟨before, page⟩ w = .ok (some p) t
+
+private theorem advanced {grant work before page}
+    (ok : ManagedWarm.advance l grant work before page s = .ok () t) :
+    Advanced l grant work before page s t := by
+  unfold ManagedWarm.advance at ok
+  rcases one : page.reports.toList with _ | ⟨row, _ | _⟩ <;> simp only [one] at ok
+  · contradiction
+  case cons.cons => contradiction
+  obtain ⟨_, _, children, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  rename_i checked
+  simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, Array.isEmpty_iff] at checked
+  rw [checked.2] at children
+  obtain ⟨_, _, previous, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, _, compat, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨accepted, rfl⟩ := PostgresCursor.ofExcept_ok.mp compat
+  obtain ⟨⟨⟩, _, written, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_ | p, _, read, done⟩ := Hydra.EST.bind_ok.mp ok
+  · contradiction
+  simp only [Option.isSome_some, ↓reduceIte] at done
+  cases done
+  exact ⟨_, _, _, _, _, _, one, checked.1.1, checked.1.2, children, previous, accepted, written, read⟩
+
+/-- One visit reads a protected frontier and polls just one report.
+Only an unrelated row can advance the cursor without selecting a child. -/
+public def Visited (l : ManagedWarm.Link) (work : Descriptor) (grant : Grant)
+    {id : JournalAuthority.Id} (route : Protected ε id) (selected : Option Page)
+    (s t : Token) : Prop :=
+  ∃ sql reply snapshot u start page v,
+    latestStatement l.policy grant = .ok sql ∧ l.tx sql true s = .ok reply u ∧
+    parse reply = .ok snapshot ∧ ManagedWarm.resume l work snapshot = .ok start ∧
+    Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source
+      start snapshot.position.terminal 1 u = .ok (.ok page) v ∧
+    match selected with
+    | some result => result = page ∧ ∃ rows, ManagedWarm.inventory l work v = .ok rows t
+    | none => (page.reports.isEmpty ∧ page.terminal.isNone ∧ start = snapshot.position.next ∧ v = t) ∨
+        Advanced l grant work snapshot.position page v t ∨
+        (page.terminal.any (·.reportCount > 1) ∧ start = snapshot.position.next ∧
+          ManagedWarm.inventory l work v = .ok #[] t)
+
+private theorem visited {work grant selected}
+    (ok : ManagedWarm.nextPage l work grant route s = .ok selected t) :
+    Visited l work grant route selected s t := by
+  unfold ManagedWarm.nextPage at ok
+  obtain ⟨_, _, sql, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨formed, rfl⟩ := PostgresCursor.ofExcept_ok.mp sql
+  obtain ⟨_, _, ran, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, decoded, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨parsed, rfl⟩ := PostgresCursor.ofExcept_ok.mp decoded
+  obtain ⟨_, _, cursor, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨resumed, rfl⟩ := PostgresCursor.ofExcept_ok.mp cursor
+  obtain ⟨_, _, poll, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case h_2 => contradiction
+  refine ⟨_, _, _, _, _, _, _, formed, ran, parsed, resumed, poll, ?_⟩
+  split at ok
+  · rename_i empty
+    cases ok
+    simp only [Bool.and_eq_true] at empty
+    exact .inl ⟨empty.1.1, empty.1.2, eq_of_beq empty.2, rfl⟩
+  split at ok
+  case h_2 => contradiction
+  split at ok
+  · obtain ⟨⟨⟩, _, progress, done⟩ := Hydra.EST.bind_ok.mp ok
+    cases done
+    exact .inr (.inl (advanced progress))
+  obtain ⟨_, _, children, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  · rename_i awaiting
+    cases ok
+    obtain ⟨sealed, empty⟩ := (Bool.and_eq_true _ _).mp awaiting
+    simp only [Array.isEmpty_iff] at empty
+    subst_vars
+    exact .inr (.inr ⟨(Bool.and_eq_true _ _).mp sealed |>.1, eq_of_beq ((Bool.and_eq_true _ _).mp sealed).2, children⟩)
+  · cases ok
+    exact ⟨rfl, _, children⟩
+
+/-- A transfer observes one selected page on the original route, checks the
 managed offer, confirms its key, reads back the evaluator checkpoint and
 retains that proposal on the destination. A retry can skip the append. -/
 public def Transferred (l : ManagedWarm.Link) (render : Render) (grant : Grant)
@@ -63,27 +152,26 @@ public def Transferred (l : ManagedWarm.Link) (render : Render) (grant : Grant)
   let d := l.destination
   ∃ work u page v offer w needed x y z p a,
     ManagedWarm.prepare l grant route s = .ok work u ∧
-    Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 0 none 1 u =
-      .ok (.ok page) v ∧
+    Visited l work grant route (some page) u v ∧
     ManagedWarm.classify l render grant page = .ok item ∧
     Early.validateOffer d.config l.rule item v = .ok offer w ∧
-    Early.needsAppendFor .managedWarm l.tx l.policy d.source d.config grant item page w = .ok needed x ∧
+    ManagedWarm.needsAppend l grant item page w = .ok needed x ∧
     Early.ensure d.source d.config item x = .ok (.registered child.key) y ∧
-    (if needed then append l.tx l.policy grant ⟨⟨0, none⟩, page⟩ else pure ()) y = .ok () z ∧
-    readback l.tx l.policy grant ⟨⟨0, none⟩, {page with terminal := none}⟩ z = .ok (some p) a ∧
+    (if needed then append l.tx l.policy grant ⟨⟨page.start, none⟩, page⟩ else pure ()) y = .ok () z ∧
+    readback l.tx l.policy grant ⟨⟨page.start, none⟩, {page with terminal := none}⟩ z = .ok (some p) a ∧
     child = ⟨child.key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
     PostgresAdmission.Identity.retainUsing .managedWarm d.source d.writer d.config child
       ⟨.realization item, offer.id, offer.worker⟩ a = .ok () t
 
-/-- A fresh read of the open journal before its first report. -/
+/-- An idle open page, a retained unrelated row or an incomplete
+sealed history can leave the selected child pending. -/
 public def Awaiting (l : ManagedWarm.Link) (grant : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) (s t : Token) : Prop :=
-  ∃ work u page, ManagedWarm.prepare l grant route s = .ok work u ∧
-    Remote.pollFresh (IetsJournal.reader route.reader.reader) work.attempt work.source 0 none 1 u =
-      .ok (.ok page) t ∧ page.reports.isEmpty ∧ page.terminal.isNone
+  ∃ work u, ManagedWarm.prepare l grant route s = .ok work u ∧
+    Visited l work grant route none u t
 
-/-- An empty open page is the only successful deferral after observing
-a grant. A terminal marker cannot simulate that absence. -/
+/-- A confirmed transfer has an exact registration receipt before any
+append, followed by a comparison against the selected ordinal. -/
 public theorem transfer {grant result}
     (ok : ManagedWarm.deliverIfReady l render grant route s = .ok result t) :
     match result with
@@ -91,14 +179,9 @@ public theorem transfer {grant result}
     | some (item, child) => Transferred l render grant route item child s t := by
   unfold ManagedWarm.deliverIfReady at ok
   obtain ⟨_, _, ready, ok⟩ := Hydra.EST.bind_ok.mp ok
-  obtain ⟨_, _, poll, ok⟩ := Hydra.EST.bind_ok.mp ok
-  split at ok
-  case h_2 => contradiction
-  split at ok
-  case isTrue =>
-    rename_i empty
-    cases ok
-    exact ⟨_, _, _, ready, poll, by simpa only [Bool.and_eq_true] using empty⟩
+  obtain ⟨_ | page, _, poll, ok⟩ := Hydra.EST.bind_ok.mp ok
+  · cases ok
+    exact ⟨_, _, ready, visited poll⟩
   obtain ⟨_, _, name, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨selected, rfl⟩ := PostgresCursor.ofExcept_ok.mp name
   obtain ⟨_, _, valid, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -113,7 +196,7 @@ public theorem transfer {grant result}
     simp only [Option.isSome_some, ↓reduceIte] at ok
     obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
     cases done
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, poll, selected, valid, needed,
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed,
       Early.confirmed receipt, by simpa only [use, ↓reduceIte] using saved, check, rfl, enrolled⟩
   · rename_i skip
     obtain ⟨pos, _, check, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -122,7 +205,7 @@ public theorem transfer {grant result}
     simp only [Option.isSome_some, ↓reduceIte] at ok
     obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
     cases done
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, poll, selected, valid, needed,
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed,
       Early.confirmed receipt, by simp only [skip]; rfl, check, rfl, enrolled⟩
 
 /-- Point lookup and enrollment use the exact trigger. The ordinary
@@ -279,6 +362,40 @@ public theorem sealed_admission {destination tx state source c grant item needed
     refine ⟨_, _, _, _, pos, seen, .inl (allowed.resolve_right ?_)⟩
     rintro ⟨_, rfl, _⟩
     exact progressed rfl
+
+/-- At a later ordinal a sealed selection can only recover a registration.
+The inventory read precedes confirmation even after a lost reply. -/
+public theorem later_sealed_prior {grant item needed} {page : Page}
+    (later : page.start ≠ 0) (sealed : page.terminal.isSome = true)
+    (ok : ManagedWarm.needsAppend l grant item page s = .ok needed t) :
+    ∃ work u rows v, grant.work = .ok work ∧
+      PostgresRealizationRegistration.byAttemptUsing
+        (PostgresAdmission.Identity.read l.destination.source l.destination.config)
+        work.attempt u = .ok rows v ∧
+      rows.any (fun pair => decide (pair.1 = item)) = true := by
+  unfold ManagedWarm.needsAppend at ok
+  simp only [beq_iff_eq, later, ↓reduceIte] at ok
+  obtain ⟨_, _, decoded, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨work, rfl⟩ := PostgresCursor.ofExcept_ok.mp decoded
+  obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case isFalse => contradiction
+  obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨_, _, seen, ok⟩ := Hydra.EST.bind_ok.mp ok
+  refine ⟨_, _, _, _, work, seen, ?_⟩
+  split at ok
+  · split at ok
+    case isFalse => contradiction
+    rename_i permitted
+    have closed : page.terminal.isNone = false := by
+      cases h : page.terminal <;> simp_all only [Option.isSome_none, Option.isNone_some, Bool.false_eq_true]
+    simpa only [closed, Bool.and_false, Bool.false_or] using (Bool.and_eq_true _ _).mp permitted |>.2
+  · split at ok
+    case h_2 => contradiction
+    split at ok
+    case isFalse => contradiction
+    rename_i permitted
+    exact ((Bool.and_eq_true _ _).mp permitted).2
 
 /-- For ordinary delivery, if the page already carries a seal, the registration check must find
 the same intent before the command can confirm its key. An earlier open
