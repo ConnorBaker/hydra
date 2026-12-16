@@ -688,6 +688,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$PWD/worker-pools.sqlite3"
   check_lean --run ${./WorkerDispatch.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$PWD/controller-worker.sqlite3"
+  check_lean --run ${./NamedCompletionCut.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
+    "$TMPDIR/named-completion-cut"
   check_lean --run ${./WorkerCompletionEcho.lean}
   check_lean ${./PostgresLaunchAuthority.lean}
   check_lean --run ${./WorkerFootprint.lean} ${pkgs.python3}/bin/python3 \

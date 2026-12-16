@@ -19,6 +19,7 @@ import HydraNotifications.Notifications.Runtime
 import HydraNotifications.Notifications.Subscribers
 import HydraRegistryRealizationApi.RealizationRegistration
 import HydraQueueLaws.NamedEvaluationMaterialization.RangeRecovery
+import HydraQueueLaws.NamedRealizationConsumer.CompletionCut
 import HydraRegistryLaws.ReportMaterialization.Ordered
 import HydraRegistryLaws.ReportMaterialization.Recovery
 import HydraRegistryLaws.ReportMaterialization.Runtime
@@ -745,11 +746,23 @@ Invert the actual runner call through polling, work, classification and resoluti
 Two stores can independently grant assignment zero to the same claimant at the same generation for different operations and descriptors. One store can accept the other’s success. A corrected reference then conflicts even though the status agrees. Adapters must justify the common history and attribution, including hidden effects. A process that disappears before returning a runner result needs separate evidence. A decision gives no guarantee of physical quiescence or capacity release.
 :::
 
+:::theorem "named-hidden-completion" (parent := "completion-contracts") (uses := "worker-report-authority-cut, worker-report-replay, request-policy-substitution") (lean := "Hydra.Controller.NamedRealizationConsumer.CompletionCut.Attempted, Hydra.Controller.NamedRealizationConsumer.CompletionCut.advance_cut, Hydra.Controller.NamedRealizationConsumer.CompletionCut.Dropped, Hydra.Controller.NamedRealizationConsumer.CompletionCut.AtCut, Hydra.Controller.NamedRealizationConsumer.CompletionCut.approved_commit")
+A named realization advance reporting an unobserved Complete identifies the actual Bind, optional Start, checked Observe, policy acceptance and attempted Complete for one grant. After a successful route preflight, suppose the caller’s transport adapter decoded and discarded a committed reply from the exact installed Control invocation. The worker used its own matching output to propose success. The scoped command session reaches its typed answer at the listener while advance reports an unobserved outcome.
+
+Fix the linked, approved request with neither input nor start cutoff and the exact pending dispatch at the protected comparison. Given the resolver's interpretation at that comparison, the scoped trace establishes a policy-permitted first commitment. Every legal suffix containing the commitment retains the decision. Repeating the agreeing guarded comparison returns the historical receipt and leaves the state unchanged.
+:::
+
+:::proof "named-hidden-completion" (uses := "guarded-runner-citation, recovered-worker-report")
+The two cuts in `lean-tests/NamedCompletionCut.lean` exercise the installed scoped callback and named SQLite authority. A discarded committed reply yields an agreeing replay after the controller reopens the ledger and recovers the grant. Failure before the callback leaves the same proposal able to commit freshly. In both cases the hold stays charged and only one realization starts.
+
+Establishing attribution and legal ordering for deployed overlapping replicas, including failures without successful reply decoding, remains part of the guarded outcome refinement.
+:::
+
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
+:::proof "guarded-outcome-refinement" (uses := "named-hidden-completion, guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
 :::
 
