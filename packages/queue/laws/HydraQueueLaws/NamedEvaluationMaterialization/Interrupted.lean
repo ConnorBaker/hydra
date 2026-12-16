@@ -267,19 +267,96 @@ public def Registered (registry : Writer) (limits : Array Limit) (rules : Array 
       (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
         .ok (.ok (after, pairs)) t
 
-/-- Submit precisely the pairs returned by the registration loop with
-the guarded parent inventory for this grant. -/
-public def Submitted (sqlite : System.FilePath) (registrations : RegistrationSource)
-    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
-    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
-    (page : Batch) (s t : Token) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
-  ∃ after pairs,
-    Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
-      (attributedRegistry registry (parent grant) work.attempt) work.attempt
-      (prior.toList.foldl restore (initial grant work)) page.reports
-      (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
-        .ok (.ok (after, pairs)) t ∧
-    journal.append grant pos page.reports page.terminal (coverage registrations sqlite grant pairs) t = result
+local notation "ParentPair" => Item ByteArray × Hydra.Completion.Key
+
+/-- Restore the producer on the citation while preserving the ordinal,
+evidence and key that the parent registry acknowledged. -/
+@[expose] public def producerPair (producer : Journal.Attempt) (pair : ParentPair) :
+    Pending × Hydra.Completion.Key :=
+  (⟨{pair.1.origin with attempt := producer}, pair.1.ordinal, .ok pair.1.evidence⟩, pair.2)
+
+/-- A checkpoint receipt omits the parent because the inventory is
+restricted to that parent. Its evidence is the exact encoded citation. -/
+@[expose] public def encodeReceipt (pair : ParentPair) : SQLite.Receipt :=
+  ⟨pair.1.origin.name, pair.1.origin.selection, pair.1.ordinal, Hydra.Sql.encodeBlob pair.1.evidence,
+    pair.2.request, pair.2.generation⟩
+
+private theorem attributed_rounds {pairs : List (Pending × Hydra.Completion.Key)}
+    (rounds : Runtime.Rounds (attributedRegistry registry (parent grant) work.attempt)
+      (fun _ _ => pure ()) s pairs t) :
+    ∃ parents, Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
+      (∀ p ∈ parents, p.1.origin.attempt = parent grant) ∧
+      pairs = parents.map (producerPair work.attempt) := by
+  induction rounds with
+  | nil => exact ⟨[], .nil, by simp, rfl⟩
+  | @push ps u v w item key _ registered returned ih =>
+    cases returned
+    simp only [attributedRegistry] at registered
+    split at registered
+    · rename_i belongs
+      obtain ⟨bytes, start, output, receipt⟩ := EST.bind_ok.mp registered
+      obtain ⟨built, rfl⟩ := ofExcept_ok output
+      obtain ⟨parents, prior, attributed, same⟩ := ih
+      refine ⟨_, .push prior receipt rfl, ?_, ?_⟩
+      · intro p h
+        rcases List.mem_append.mp h with old | fresh
+        · exact attributed p old
+        · obtain rfl := List.mem_singleton.mp fresh
+          rfl
+      · rw [same, List.map_append, List.map_singleton]
+        have source := attempt_eq belongs
+        cases item with
+        | mk origin ordinal evidence =>
+          cases origin
+          simp_all only [producerPair]
+    · cases registered
+
+private theorem mapped_receipts {sqlite : System.FilePath} {registrations : RegistrationSource}
+    {pairs : Array (Pending × Hydra.Completion.Key)} {parents : List (ParentPair)}
+    (same : pairs.toList = parents.map (producerPair work.attempt)) :
+    (coverage registrations sqlite grant pairs).fresh = .ok (parents.map encodeReceipt).toArray := by
+  let encode := fun (pair : Pending × Hydra.Completion.Key) => do
+    let bytes ← pair.1.evidence
+    pure (receipt (rekey grant pair.1 bytes) pair.2)
+  have exactList (ps : List (ParentPair)) :
+      (ps.map (producerPair work.attempt)).mapM encode = .ok (ps.map encodeReceipt) := by
+    induction ps with
+    | nil => rfl
+    | cons p rest ih =>
+      rw [List.map_cons, List.mapM_cons, ih]
+      rfl
+  change pairs.mapM encode = _
+  rw [Array.mapM_eq_mapM_toList, same, exactList]
+  rfl
+
+/-- The actual observation used for a grant's parent inventory. -/
+public def Inventory (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (grant : RecordedGrant) (observed : Array SQLite.Receipt) (s t : Token) : Prop :=
+  registrations.inventory sqlite grant s = .ok observed t
+
+/-- Preserve the keys from the registration loop through submission even
+if the journal subsequently raises an error. No registry model is needed. -/
+public theorem SubmittedAs.encoded {sqlite : System.FilePath} {registrations : RegistrationSource}
+    {journal : SQLite.Journal} {pos : SQLite.Position} {page : Batch}
+    {result : EST.Out IO.Error IO.RealWorld Unit}
+    {evidence : SQLite.Coverage}
+    (done : SubmittedAs sqlite registrations journal registry limits rules grant work prior pos page s t result evidence) :
+    ∃ parents,
+      Runtime.Rounds registry (fun _ _ => pure ()) s parents t ∧
+      (∀ p ∈ parents, p.1.origin.attempt = parent grant) ∧
+      (parents.map (producerPair work.attempt)).map Prod.fst =
+        due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList ∧
+      journal.append grant pos page.reports page.terminal evidence t = result ∧
+      evidence.fresh = .ok (parents.map encodeReceipt).toArray ∧
+      ∀ observed u v, evidence.observe u = .ok observed v →
+        Inventory sqlite registrations grant observed u v := by
+  obtain ⟨after, pairs, loop, rfl, wrote⟩ := done
+  obtain ⟨fold, rounds⟩ := Runtime.registerRows_returns _ _ _ _ _ _ _ _ _ _ _ loop
+  have classified : Classified limits rules grant work prior page.reports (pairs.toList.map Prod.fst) :=
+    ⟨after, fold⟩
+  obtain ⟨parents, calls, source, same⟩ := attributed_rounds rounds
+  exact ⟨_, calls, source, by rw [← same, classified.exact], wrote,
+    mapped_receipts same, fun _ _ _ h => h⟩
 
 /-- Project the positively confirmed calls to the parent request and the
 actual key returned at each occurrence. -/
@@ -493,7 +570,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
   erw [EST.bind_of_ok _ (show (pure page : IO _) e = .ok page e from rfl)]
   simp only [proceed, Bool.false_eq_true, ↓reduceIte]
   erw [EST.bind_of_ok _ read, EST.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s) bounds)]
-  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, after, pairs, completed, lost⟩
+  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, _, after, pairs, completed, rfl, lost⟩
   · erw [EST.bind_of_ok _ failed]
     cases reason <;> rfl
   · unfold Interrupted at failed
