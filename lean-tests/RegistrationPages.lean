@@ -527,20 +527,23 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
   let y := r#"{"attrPath":["y"],"drvPath":"/nix/store/y.drv","outputs":{"out":null}}"#.toUTF8
   let page := fun n payload =>
     (⟨attempt, work.source, n, #[⟨n, payload⟩], none⟩ : Journal.Page ByteArray ByteArray ByteArray)
-  let visit := fun (offset : Nat) reply (failure : Bool) => do
+  let pull := fun (offset width : Nat) (reply : Option (Journal.Page ByteArray ByteArray ByteArray))
+      (failure : Bool) => do
     let called ← IO.mkRef false
     let endpoint : Endpoint Unit := .legacy ⟨"producer", 9, fun _ _ _ =>
       throw (IO.userError "unexpected evaluator Start"), ⟨fun requested next limit => do
-        expect (requested == attempt && next == offset && limit == 1) "foreign page request"
+        expect (requested == attempt && next == offset && limit == width) "foreign page request"
         called.set true
-        return .page reply⟩⟩
-    let sweep ← openSweep sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some 1⟩
+        let some response := reply | throw (IO.userError "evaluator unavailable")
+        return .page response⟩⟩
+    let sweep ← openSweep sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some width⟩
       (fun name => if name == "producer" then some endpoint else none)
     let failed ← sweep
     expect ((← called.get) && failed == failure) s!"unexpected sweep at {offset}"
     let pos ← (← reopen).position grant
-    expect (pos.terminal.isNone && pos.next == if failure then offset else offset + 1)
+    expect (pos.terminal.isNone && pos.next == if failure then offset else offset + (reply.map (·.reports.size)).getD 0)
       "wrong durable cursor"
+  let visit := fun offset reply => pull offset 1 (some reply)
   let sql := fun stmt => do
     let result ← IO.Process.output { cmd := sqlite.toString, args := #["-batch", "-init", "/dev/null",
       "-ifexists", "--", ledger.toString, stmt] }
@@ -548,8 +551,13 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
   discard <| reopen
   sql "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_rows
     BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
-  visit 0 (page 0 x) true
-  let #[(original, key)] ← (← attach).observe | throw (IO.userError "lost first registration")
+  -- The registry commits both selections before the first checkpoint fails.
+  let wide := { page 0 x with reports := #[⟨0, x⟩, ⟨1, x⟩, ⟨2, y⟩] }
+  pull 0 3 (some wide) true
+  let initial ← (← attach).observe
+  let #[(original, key), (later, other)] := initial | throw (IO.userError "missing early registrations")
+  expect (original.origin.name == ["x"] && original.ordinal == 0 && later.origin.name == ["y"] &&
+    later.ordinal == 2 && key != other) "wrong first answers on the interrupted page"
   sql "DROP TRIGGER cut;"
   visit 0 (page 0 x) false
   let next := page 1 y
@@ -559,13 +567,13 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
       { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
     visit 1 bad true
   visit 1 (page 1 x) false
-  let #[(same, kept)] ← (← attach).observe | throw (IO.userError "duplicate or invalid registration")
-  expect (same.evidence == original.evidence && same.ordinal == 0 && key == kept)
-    "replay changed the original citation"
+  -- Both x rows are now durable. The outstanding y has a key even
+  -- while the next read fails and the checkpoint still excludes it.
+  pull 2 1 none true
+  expect ((← (← attach).observe) == initial) "unavailable suffix changed the original registrations"
   visit 2 (page 2 y) false
-  let #[(_, first), (second, last)] ← (← attach).observe | throw (IO.userError "missing selection")
-  expect (first == key && last != first && second.ordinal == 2 && second.origin.name == ["y"] &&
-    second.origin.attempt == attempt) "lost selected answer across open pages"
+  expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
+    "lost selected answer across open pages"
 
 -- A report marker can precede its last row. A growing grant inventory must
 -- let the reader return to that row even when every one-grant page is full.

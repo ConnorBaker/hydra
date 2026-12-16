@@ -4,6 +4,7 @@ public import HydraQueueLaws.NamedEvaluationMaterialization.History
 public import HydraQueueLaws.NamedEvaluationMaterialization.Refinement
 public import HydraEvaluationLaws.Remote.Poll
 import all HydraEvaluationLaws.Protocol.EvaluationPages
+import all HydraEvaluationLaws.Protocol.ReportMaterialization
 
 /-! Attribute a confirmed registration to its exact source report before
 the checkpoint append. Retain the preceding names, original ordinal and
@@ -27,20 +28,26 @@ local notation "Row" => ReportAt (Iets.Report × String)
 
 variable {limits : Array Limit} {rules : Array Rule} {grant : RecordedGrant} {work : Descriptor}
 
-/-- A registration comes from the first answer at this name. The result
-preserves its position even if a later report names the same derivation. -/
-public def ReceiptOrigin (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
-    (work : Descriptor) (seen : List (List String)) (rows : List Row) (intent : SelectedIntent) : Prop :=
-  ∃ (before after : List Row) (row : Row) (job : Iets.Job) (path : Option String),
-    rows = before ++ row :: after ∧
-    row.report.1.result = .ok job ∧ row.report.1.name = intent.origin.name ∧
-    intent.origin.name ∉ seen ++ before.map (·.report.1.name) ∧
+/-- Evidence supplied by a particular selected positive row. -/
+public def SuppliesIntent (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) (row : Row) (intent : SelectedIntent) : Prop :=
+  ∃ (job : Iets.Job) (path : Option String),
+    row.report.1.name = intent.origin.name ∧ row.report.1.result = .ok job ∧
     intent.origin.selection ∈ selectedOutputs rules intent.origin.name job ∧
     (intent.origin.selection, path) ∈ job.outputs ∧
     intent.origin.attempt = parent grant ∧ intent.ordinal = row.ordinal ∧
     build limits rules grant
       ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩, row.ordinal, intent.origin.name, job⟩
       intent.origin.selection = .ok intent.evidence
+
+/-- A registration comes from the first answer at this name. The result
+preserves its position even if a later report names the same derivation. -/
+public def ReceiptOrigin (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
+    (work : Descriptor) (seen : List (List String)) (rows : List Row) (intent : SelectedIntent) : Prop :=
+  ∃ (before after : List Row) (row : Row),
+    rows = before ++ row :: after ∧
+    intent.origin.name ∉ seen ++ before.map (·.report.1.name) ∧
+    SuppliesIntent limits rules grant work row intent
 
 private theorem mem_due {rows : List Row} {seen : List (List String)} {item : Item (Except String ByteArray)}
     (mem : item ∈ due limits rules grant work seen rows) :
@@ -76,7 +83,7 @@ private theorem of_projected {rows : List Row} {seen : List (List String)} {inte
       split at submitted
       · rename_i bytes built
         cases submitted
-        exact ⟨before, after, row, job, path, split, result, rfl, fresh, belongs, declared, rfl, rfl, built⟩
+        exact ⟨before, after, row, split, fresh, job, path, rfl, result, belongs, declared, rfl, rfl, built⟩
       · contradiction
 
 /-- Every confirmed registry answer keeps its position in the original
@@ -121,9 +128,12 @@ public theorem ReceiptOrigin.at_poll {ε : Type} {endpoint : Endpoint ε} {pos :
       raw.reports.toList[index]? = some row ∧
       stream[intent.ordinal]? = some row ∧ intent.ordinal = pos.next + index ∧
       row.report.1.name = intent.origin.name ∧
-      ∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
-        intent.origin.name ∉ earlier.map (·.report.1.name) := by
-  obtain ⟨before, after, row, _, _, sameRows, _, name, fresh, _, _, _, ordinal, _⟩ := origin
+      (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
+        intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
+      SuppliesIntent limits rules grant work row intent := by
+  obtain ⟨before, after, row, sameRows, fresh, supplied⟩ := origin
+  have keep := supplied
+  obtain ⟨_, _, name, _, _, _, _, ordinal, _⟩ := keep
   have atRow : page.reports.toList[before.length]? = some row := by
     rw [sameRows, List.getElem?_append_right (Nat.le_refl _)]
     simp
@@ -154,8 +164,91 @@ public theorem ReceiptOrigin.at_poll {ε : Type} {endpoint : Endpoint ε} {pos :
     refine earlier.imp (fun previous => ?_) id
     have inPage : row ∈ page.reports.toList := List.mem_of_getElem? atRow
     exact name ▸ (priorNames row inPage).mpr (name.symm ▸ previous)
-  refine ⟨raw, row, before.length, read, atRaw, ?_, atOrdinal, name, _, _, split, length, first⟩
+  refine ⟨raw, row, before.length, read, atRaw, ?_, atOrdinal, name, ⟨_, _, split, length, first⟩, supplied⟩
   rw [split, ← length, List.getElem?_append_right (Nat.le_refl _)]
   simp
+
+local notation "Model" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
+local notation "Pairs" => List (SelectedIntent × Key)
+
+variable {sqlite ledger : System.FilePath} {scope : SQLite.Scope} {stream xs : List Row}
+    {outcome : IetsJournal.TerminalOutcome} {pos : SQLite.Position} {state : Model} {all saved : Pairs}
+    {intent : SelectedIntent} {key : Key}
+
+/-- Trace an actual positive transition, including an unanswered call whose
+registry effect is known, to a poll in the history. The poll may precede an
+interrupted registration loop or a failed checkpoint. -/
+public theorem History.polled_origin
+    (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
+    (positive : (intent, key) ∈ all) :
+    ∃ (ε : Type) (endpoint : Endpoint ε) (before : SQLite.Position) (limit : Nat)
+      (s t : Token) (page raw : Batch) (row : Row) (index : Nat),
+      Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
+        before.next before.terminal limit s = .ok (.ok page) t ∧
+      (IetsJournal.reader endpoint.reader).readPage work.attempt before.next limit s = .ok (.page raw) t ∧
+      raw.reports.toList[index]? = some row ∧
+      stream[intent.ordinal]? = some row ∧ intent.ordinal = before.next + index ∧
+      row.report.1.name = intent.origin.name ∧
+      (∃ earlier later, stream = earlier ++ row :: later ∧ earlier.length = intent.ordinal ∧
+        intent.origin.name ∉ earlier.map (·.report.1.name)) ∧
+      SuppliesIntent limits rules grant work row intent := by
+  induction history with
+  | start => contradiction
+  | @visit xs pos state final all saved pairs hidden journal registry prior page complete commit
+      lost ε endpoint a b c s t limit previous opened _ _ polled source _ _ lookup read bounds
+      pass effect _ _ ih =>
+    rcases List.mem_append.mp positive with old | current
+    · exact ih old
+    have agreement := lookup.agrees opened read bounds
+    have included := (pass.requests effect agreement).1
+    have origin := of_projected (included.subset (List.mem_map.mpr ⟨(intent, key), current, rfl⟩))
+    have authenticated : ∀ raw,
+        (IetsJournal.reader endpoint.reader).readPage work.attempt pos.next limit b = .ok (.page raw) c →
+          xs ++ raw.reports.toList <+: stream := by
+      intro raw result
+      obtain ⟨_, raw', got, _, corrected⟩ := Remote.Poll.fresh
+        (before := ⟨work.attempt, work.source, pos.next, pos.terminal⟩) polled
+      rw [result] at got
+      cases got
+      simpa [corrected] using source
+    obtain ⟨raw, row, index, info⟩ := origin.at_poll polled previous.recovered.frontier
+      (fun _ _ => Iff.rfl) authenticated
+    exact ⟨ε, endpoint, pos, limit, b, c, page, raw, row, index, polled, info⟩
+
+/-- The current checkpoint accounts for this exact registration iff it
+has passed the original row. The registry already replays the same key
+on either side of that boundary, even without a seal. -/
+public theorem History.saved_iff
+    (history : History sqlite ledger scope limits rules grant work stream outcome xs pos state all saved)
+    (positive : (intent, key) ∈ all) :
+    ((intent, key) ∈ saved ↔ intent.ordinal < pos.next) ∧
+    ∀ upper, state.ensure upper intent = (.registered key, state) := by
+  have ok := history.recovered
+  obtain ⟨known, requested⟩ := ok.retained _ positive
+  refine ⟨⟨?_, ?_⟩, fun upper => state.ensure_replay upper _ _ known⟩
+  · intro mem
+    have selected : intent ∈ requests limits rules grant work xs := by
+      rw [← ok.exactRequests]
+      exact List.mem_map.mpr ⟨_, mem, rfl⟩
+    obtain ⟨before, after, row, split, _, _, _, _, _, _, _, _, ordinal, _⟩ := of_projected selected
+    rw [ordinal, ← List.mem_range, ← ok.ordinals, split]
+    exact List.mem_map.mpr ⟨row, by simp, rfl⟩
+  · intro covered
+    obtain ⟨_, _, _, _, _, _, _, _, row, _, _, _, _, atRow, _, name, _⟩ :=
+      history.polled_origin positive
+    obtain ⟨tail, split⟩ := ok.prefixRows
+    rw [← split] at atRow
+    rw [List.getElem?_append_left (by rwa [ok.frontier])] at atRow
+    have prior : intent.origin.name ∈ xs.map (·.report.1.name) :=
+      List.mem_map.mpr ⟨row, List.mem_of_getElem? atRow, name⟩
+    rw [← split, requests, due_append, List.filterMap_append] at requested
+    rcases List.mem_append.mp requested with savedItem | later
+    · change intent ∈ requests limits rules grant work xs at savedItem
+      rw [← ok.exactRequests] at savedItem
+      obtain ⟨⟨i,k⟩, mem, same⟩ := List.mem_map.mp savedItem
+      obtain ⟨rfl, rfl⟩ := ok.unique (ok.returned _ mem) positive (congrArg (·.origin) same)
+      exact mem
+    · obtain ⟨_, _, _, _, fresh, _⟩ := of_projected later
+      exact False.elim (fresh (List.mem_append_left _ prior))
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit
