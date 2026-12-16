@@ -6,6 +6,7 @@ public import HydraQueueSQLite.DurableQueue.Cursor
 import all HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
 import HydraCompletionSql.Codec
+import all HydraSqlSQLite.Client
 
 /-! The report observer keeps its own checkpoint over retained grant history.
 It can finish reading an attempt after its physical capacity was released. -/
@@ -39,6 +40,11 @@ public structure Journal where
   The caller supplies the exact decoded rows from the confirmed producer,
   after obtaining all corresponding registration receipts. -/
   append : RecordedGrant → Position → Rows → Option (Journal.Terminal IetsJournal.TerminalOutcome) → IO Unit
+  /-- Observe the attempted range in one read snapshot. A matching frontier
+  can include later reports or a newly observed marker. Absence of a match
+  gives no permission to overwrite any row. -/
+  readback : RecordedGrant → Position → Rows → Option (Journal.Terminal IetsJournal.TerminalOutcome) →
+    IO (Option Position)
   /-- Record that the fixed selection policy has no rule for this producer. -/
   finishUnselected : RecordedGrant → IO Unit
 
@@ -145,6 +151,7 @@ private def prior (sqlite ledger : System.FilePath) (grant : RecordedGrant) (row
   return answers
 
 private def exact (grant : RecordedGrant) : IO String := do
+  if grant.call.request.expected.isSome then throw (IO.userError "expected the original evaluator grant")
   let descriptor ← Sql.encodeDispatchDescriptor grant.call.request.descriptor
   return s!"{key grant} AND assignment = '{grant.assignment}' AND expected IS NULL
       AND claimant = '{grant.call.request.claimant}' AND descriptor = X'{descriptor}'"
@@ -173,7 +180,67 @@ private def marker (terminal : Option (Journal.Terminal IetsJournal.TerminalOutc
   | none => ("NULL", "NULL")
   | some value => (s!"'{value.reportCount}'", s!"X'{Sql.encodeBlob (IetsJournal.encodeTerminal value.outcome)}'")
 
-private def append (sqlite ledger : System.FilePath) (grant : RecordedGrant) (before : Position)
+private abbrev Seal := Option (Journal.Terminal IetsJournal.TerminalOutcome)
+
+-- Only the attempted ordinals are sought, using the grant/ordinal primary
+-- key. A later suffix can be arbitrarily long. The first answer by name
+-- would conflate a duplicate with a missing or different later occurrence.
+private def readbackQuery (policy condition : String) (grant : RecordedGrant) (rows : Rows) : String :=
+  let checks := String.join (rows.toList.map fun row => s!"
+      AND EXISTS (SELECT 1 FROM hydra_queue_report_rows WHERE {key grant}
+        AND ordinal = '{row.ordinal}' AND name = {nameLiteral row.report.1}
+        AND report = X'{Sql.encodeBlob (IetsJournal.encodeReport row.report)}')")
+  s!"
+    SELECT next_ordinal || ':' || coalesce(report_count, '') || ':' || lower(hex(outcome))
+    FROM hydra_queue_report_cursor WHERE {key grant}
+      AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})
+      AND EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{policy}')
+      AND (SELECT observation FROM hydra_queue_materialized_grants WHERE {key grant})
+        IS CASE WHEN next_ordinal = report_count THEN next_ordinal END
+      {checks};"
+
+-- Readback also requires canonical cursor text and the exact encoded
+-- marker. A second writer may have introduced this marker after our poll.
+private def decodeFrontier (line : String) : Option Position := do
+  let [ordinal, count, outcome] := line.splitOn ":" | none
+  let next ← ordinal.toNat?
+  guard (toString next == ordinal)
+  if count.isEmpty && outcome.isEmpty then return ⟨next, none⟩
+  let bound ← count.toNat?
+  let value ← (IetsJournal.decodeTerminal (← Sql.decodeBlob outcome)).toOption
+  guard (next ≤ bound && value.validReportCount bound && toString bound == count &&
+    Sql.encodeBlob (IetsJournal.encodeTerminal value) == outcome)
+  return ⟨next, some ⟨bound, value⟩⟩
+
+private def checkRange (before : Position) (rows : Rows) (terminal : Seal) (line : String) :
+    Option Position := do
+  let after ← decodeFrontier line
+  guard (rows.all fun r =>
+    decide ((IetsJournal.decodeReport (IetsJournal.encodeReport r.report)).toOption = some r.report))
+  guard (rows.toList.map (·.ordinal) = List.range' before.next rows.size)
+  guard (before.next + rows.size ≤ after.next)
+  guard (before.terminal = none ∨ before.terminal = terminal)
+  guard (terminal = none ∨ after.terminal = terminal)
+  guard (rows.size > 0 ∨ (before.terminal = none ∧ terminal ≠ none))
+  return after
+
+private def readback (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant)
+    (before : Position) (rows : Rows) (terminal : Seal) : IO (Option Position) := do
+  -- The selected reader accepts at most 256 reports per visit.
+  if rows.size > 256 then return none
+  let condition ← exact grant
+  let line ← Hydra.Sql.readOnlySQLite sqlite ledger (readbackQuery policy condition grant rows)
+  return checkRange before rows terminal line
+
+-- Keep the original interruption visible even on an exact match. Another
+-- writer may have published the same page or continued beyond it.
+private def interrupted (observe : IO (Option Position)) (cause : IO.Error) : IO Unit := do
+  match ← observe.toBaseIO with
+  | .ok (some pos) =>
+    throw (IO.userError s!"{cause} (matching report page retained at cursor {pos.next})")
+  | _ => throw cause
+
+private def writePage (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant) (before : Position)
     (rows : Rows) (terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome)) : IO Unit := do
   let next := before.next + rows.size
   for row in rows, i in [:rows.size] do
@@ -194,23 +261,35 @@ private def append (sqlite ledger : System.FilePath) (grant : RecordedGrant) (be
   let closing ← if done then complete grant (toString next) else pure "SELECT 'open';"
   -- Check the predecessor inside the writer transaction. A racing stale
   -- process cannot rewind the frontier or replace a first marker.
-  let status ← SQLiteHistory.query sqlite ledger s!"
-    BEGIN IMMEDIATE;
+  -- A failed statement need not stop the SQLite shell within a single
+  -- argument. Keep COMMIT in its own command so -bail rolls back the whole
+  -- transaction on any failed guard, row insertion or completion.
+  let condition ← exact grant
+  let commands := #["BEGIN IMMEDIATE;", s!"
     INSERT INTO hydra_queue_report_cursor
       SELECT request_id, generation, operation, '0', NULL, NULL FROM {tablePrefix}_grants
-      WHERE {← exact grant} ON CONFLICT DO NOTHING;
+      WHERE {condition} ON CONFLICT DO NOTHING;
     CREATE TEMP TABLE report_guard (advanced INTEGER CHECK (advanced = 1));
     UPDATE hydra_queue_report_cursor SET next_ordinal = '{next}', report_count = {count}, outcome = {outcome}
       WHERE {key grant} AND next_ordinal = '{before.next}'
         AND report_count IS {oldCount} AND outcome IS {oldOutcome}
-        AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {← exact grant})
+        AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})
+        AND EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{policy}')
         AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE {key grant});
-    INSERT INTO report_guard VALUES (changes());
-    {insert}
-    {closing}
-    COMMIT;"
+    INSERT INTO report_guard VALUES (changes());", insert, closing, "COMMIT;"]
+  let status ← Hydra.Sql.SQLite.run sqlite ledger commands false
   unless status == (if done then toString next else "open") do
     throw (IO.userError "the named evaluation report checkpoint conflicts with the retained history")
+
+private def append (sqlite ledger : System.FilePath) (policy : String) (grant : RecordedGrant)
+    (before : Position) (rows : Rows) (terminal : Seal) : IO Unit := do
+  match ← (writePage sqlite ledger policy grant before rows terminal).toBaseIO with
+  | .ok () => return
+  | .error cause => interrupted (readback sqlite ledger policy grant before rows terminal) cause
+
+private def handle (sqlite ledger : System.FilePath) (maximumRequest : UInt64) (policy : String) : Journal :=
+  ⟨readRound sqlite ledger maximumRequest, position sqlite ledger, prior sqlite ledger,
+    append sqlite ledger policy, readback sqlite ledger policy, finishUnselected sqlite ledger⟩
 
 /-- Pin the immutable selection policy before observing any grant. The
 initialized named ledger and registration binding belong to the caller. -/
@@ -226,7 +305,6 @@ public def openJournal (sqlite ledger : System.FilePath) (maximumRequest : UInt6
     COMMIT;"
   unless status == "ready" do
     throw (IO.userError "the named evaluation ledger belongs to a different report selection policy")
-  return ⟨readRound sqlite ledger maximumRequest, position sqlite ledger, prior sqlite ledger,
-    append sqlite ledger, finishUnselected sqlite ledger⟩
+  return handle sqlite ledger maximumRequest policy
 
 end Hydra.Controller.NamedEvaluationMaterialization.SQLite

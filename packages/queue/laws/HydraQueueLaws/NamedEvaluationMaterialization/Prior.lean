@@ -38,6 +38,18 @@ the pinned policy and serving database separately. -/
 @[expose] public def Opened (sqlite ledger : System.FilePath) (journal : SQLite.Journal) : Prop :=
   ∃ maximum policy s t, SQLite.openJournal sqlite ledger maximum policy s = .ok journal t
 
+/-- Each operation uses the paths and policy of the successful opener. -/
+private theorem Opened.handle (opened : Opened sqlite ledger journal) :
+    ∃ maximum policy, journal = SQLite.handle sqlite ledger maximum (Hydra.Sql.encodeBlob policy) := by
+  obtain ⟨maximum, policy, a, b, handle⟩ := opened
+  unfold SQLite.openJournal at handle
+  erw [EST.bind_ok] at handle
+  obtain ⟨status, u, _, loaded⟩ := handle
+  split at loaded
+  · cases loaded
+    exact ⟨_, _, rfl⟩
+  · cases loaded
+
 /-- The exact query sent to the SQLite adapter for a nonempty page. -/
 public def priorQuery (grant : RecordedGrant) (rows : SQLite.Rows) : String :=
   let names := String.intercalate "," (rows.toList.map fun row => s!"({SQLite.nameLiteral row.report.1})")
@@ -107,19 +119,14 @@ public theorem Opened.prior {rows prior : SQLite.Rows}
     (nonempty : rows.isEmpty = false) :
     ∃ result u, Hydra.Sql.SQLite.query sqlite ledger (priorQuery grant rows) false s = .ok result u ∧
       ∀ row, row ∈ prior ↔ ∃ line ∈ result.splitOn "\n", Cell line row := by
-  obtain ⟨maximum, policy, a, b, handle⟩ := opened
-  unfold SQLite.openJournal at handle
-  obtain ⟨status, u, _, loaded⟩ := EST.bind_ok.mp handle
-  split at loaded
-  · cases loaded
-    change SQLite.prior sqlite ledger grant rows s = .ok prior t at read
-    unfold SQLite.prior at read
-    simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
-    obtain ⟨result, v, query, parse⟩ := EST.bind_ok.mp read
-    obtain ⟨answers, w, lines, returned⟩ := EST.bind_ok.mp parse
-    cases returned
-    exact ⟨result, v, query, fun row => by simpa using lines_exact lines row⟩
-  · cases loaded
+  obtain ⟨maximum, policy, rfl⟩ := opened.handle
+  change SQLite.prior sqlite ledger grant rows s = .ok prior t at read
+  unfold SQLite.prior at read
+  simp only [nonempty, Bool.false_eq_true, ↓reduceIte] at read
+  obtain ⟨result, v, query, parse⟩ := EST.bind_ok.mp read
+  obtain ⟨answers, w, lines, returned⟩ := EST.bind_ok.mp parse
+  cases returned
+  exact ⟨result, v, query, fun row => by simpa using lines_exact lines row⟩
 
 /-- External prior-query contract at this visit. The SQL answer is taken
 from the given replayed prefix, possibly extended before the statement
@@ -250,22 +257,42 @@ private theorem ordinals {xs : List Row} {i stop next : Nat} {last : Std.Legacy.
       simp [List.range'_succ, eq_of_beq valid, rest, Nat.add_assoc]
     · cases first
 
+private theorem toBase {α β : Type} (action : IO α) (f : Except IO.Error α → IO β) (s : Token) :
+    ((liftM action.toBaseIO : IO (Except IO.Error α)) >>= f) s = match action s with
+      | .ok value t => f (.ok value) t
+      | .error cause t => f (.error cause) t := by
+  change EST.bind (BaseIO.toEIO action.toBaseIO) f s = _
+  unfold EST.bind BaseIO.toEIO EIO.toBaseIO
+  cases action s <;> rfl
+
+private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO.Error} :
+    SQLite.interrupted observe cause s ≠ .ok () t := by
+  unfold SQLite.interrupted
+  erw [toBase]
+  cases observe s with
+  | error => intro h; cases h
+  | ok result => cases result <;> intro h <;> cases h
+
 /-- A returned SQLite append passed the actual per-row ordinal guard. -/
 public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
     (done : journal.append grant before page.reports page.terminal s = .ok () t) :
     page.reports.toList.map (·.ordinal) = List.range' before.next page.reports.size := by
-  obtain ⟨maximum, policy, a, b, handle⟩ := opened
-  unfold SQLite.openJournal at handle
-  obtain ⟨status, u, _, loaded⟩ := EST.bind_ok.mp handle
-  split at loaded
-  · cases loaded
-    change SQLite.append sqlite ledger grant before page.reports page.terminal s = .ok () t at done
-    unfold SQLite.append at done
-    obtain ⟨last, v, test, _⟩ := EST.bind_ok.mp done
+  obtain ⟨maximum, policy, rfl⟩ := opened.handle
+  change SQLite.append sqlite ledger (Hydra.Sql.encodeBlob policy) grant before page.reports page.terminal s =
+    .ok () t at done
+  unfold SQLite.append at done
+  erw [toBase] at done
+  cases action : SQLite.writePage sqlite ledger (Hydra.Sql.encodeBlob policy) grant before
+      page.reports page.terminal s with
+  | error =>
+    rw [action] at done
+    exact absurd done interruption
+  | ok val =>
+    unfold SQLite.writePage at action
+    obtain ⟨last, v, test, _⟩ := EST.bind_ok.mp action
     change forIn page.reports [:page.reports.size] (index before.next) s = .ok last v at test
     rw [← Array.forIn_toList] at test
     simpa using ordinals (by simp) test
-  · cases loaded
 
 /-- The replayed prefix has exactly one row at each ordinal below the
 frontier. This says nothing about future SQL snapshots. -/

@@ -352,6 +352,69 @@ private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath)
   finally
     listener.close
 
+-- Another writer may win with the same bytes, advance farther or seal
+-- after the original page. Only the exact ordinal range is evidence.
+private def reportReadback (sqlite ledger : System.FilePath)
+    (grant : ResourceReservedSQLite.RecordedGrant) : IO Unit := do
+  let reopen := NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger 100 "policy".toUTF8
+  let reader ← reopen
+  let writer ← reopen
+  let start ← reader.position grant
+  let raw := r#"{"attrPath":["a"],"drvPath":"a.drv","outputs":{"out":null}}"#
+  let a ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport raw.toUTF8)
+  let duplicate ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport (raw ++ " ").toUTF8)
+  let b ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport
+    r#"{"attrPath":["b"],"drvPath":"b.drv","outputs":{"out":null}}"#.toUTF8)
+  let first : NamedEvaluationMaterialization.SQLite.Rows := #[⟨0, a⟩]
+  let pair := first.push ⟨1, duplicate⟩
+  let marker : Option (Hydra.Evaluator.Journal.Terminal Hydra.Evaluator.IetsJournal.TerminalOutcome) :=
+    some ⟨2, .completed⟩
+  expect (← reader.readback grant start first none).isNone "inferred a page without a cursor"
+  -- A row error after the first insert must roll back the cursor, rows
+  -- and completion, on both the argv and stdin paths through SQLite.
+  let sql := fun (command : String) => do
+    let result ← IO.Process.output { cmd := sqlite.toString, args := #["-batch", "-init", "/dev/null",
+      "-ifexists", "--", ledger.toString, command] }
+    expect (result.exitCode == 0) result.stderr
+  sql "CREATE TRIGGER interrupt_row BEFORE INSERT ON hydra_queue_report_rows
+    WHEN NEW.ordinal = '1' BEGIN SELECT RAISE(ABORT, 'interrupted second row'); END;"
+  let large ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport
+    (raw ++ String.ofList (List.replicate 33000 ' ')).toUTF8)
+  for attempted in [pair, first.push ⟨1, large⟩] do
+    let .error _ ← (reader.append grant start attempted marker).toBaseIO
+      | throw (IO.userError "accepted an interrupted row")
+    let ⟨0, none⟩ ← reader.position grant | throw (IO.userError "advanced after interrupted row")
+    expect (← reader.prior grant first).isEmpty "partial page survived an insert failure"
+  sql "DROP TRIGGER interrupt_row;"
+  writer.append grant start first none
+  let .error cause ← (reader.append grant start first none).toBaseIO
+    | throw (IO.userError "attributed a competing append to this client")
+  expect (cause.toString.contains "matching report page") "missing readback after the stale append"
+  let .error _ ← (reader.append grant start (first.push ⟨1, b⟩) marker).toBaseIO
+    | throw (IO.userError "accepted a longer stale page")
+  expect (← reader.prior grant #[⟨1, b⟩]).isEmpty "stale page leaked a suffix beyond the cursor"
+  let some ⟨1, none⟩ ← reader.readback grant start first none
+    | throw (IO.userError "stale page changed the cursor or marked completion")
+  let after ← reader.position grant
+  writer.append grant after #[⟨1, duplicate⟩] none
+  let some ⟨2, none⟩ ← reader.readback grant start first none
+    | throw (IO.userError "missed a page before an unmarked continuation")
+  expect (← reader.readback grant start pair marker).isNone "inferred a seal from its count"
+  let last ← reader.position grant
+  writer.append grant last #[] marker
+  let reader ← reopen
+  for (pos, rows, terminal) in [(start, pair, marker), (start, first, none), (last, #[], marker)] do
+    let some ⟨2, some ⟨2, .completed⟩⟩ ← reader.readback grant pos rows terminal
+      | throw (IO.userError "lost the marker or an earlier page across reopen")
+  for rows in [first.push ⟨1, a⟩, first.push ⟨0, a⟩, #[⟨0, duplicate⟩, ⟨1, duplicate⟩]] do
+    expect (← reader.readback grant start rows marker).isNone "accepted a changed occurrence"
+  let other := { grant with call.request.descriptor := "different source" }
+  expect (← reader.readback other start pair marker).isNone "accepted another producer"
+  expect (← reader.readback grant start pair (some ⟨2, .commandFailed 1 "failed"⟩)).isNone
+    "accepted another outcome"
+  expect (← reader.readback grant start pair (some ⟨3, .completed⟩)).isNone "accepted another count"
+  expect (← reader.readback grant last #[] none).isNone "accepted an idle poll"
+
 -- A report marker can precede its last row. A growing grant inventory must
 -- let the reader return to that row even when every one-grant page is full.
 private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
@@ -417,7 +480,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
   discard <| visit 3
   journal.finishUnselected last
   grant 5
-  discard <| visit 2
+  reportReadback sqlite ledger (← visit 2)
 
 -- Every fresh process visits held calls, but an omitted route leaves the
 -- charge intact. Keep adding higher requests to both ranges before each

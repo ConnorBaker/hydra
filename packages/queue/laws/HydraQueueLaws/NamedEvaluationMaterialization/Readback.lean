@@ -2,13 +2,15 @@ module
 
 public import HydraQueueLaws.NamedEvaluationMaterialization.History
 import HydraFoundation.EST
+import all HydraQueueLaws.NamedEvaluationMaterialization.Prior
 import all HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import all HydraEvaluationLaws.Protocol.EvaluationPages
 import all Init.System.ST
 import all Init.System.IO
 
-/-! Resolve the checkpoint side of a lost SQLite acknowledgement by
-rereading the same grant before any competing writer can advance it. -/
+/-! A cursor distinguishes append outcomes under exclusive succession.
+The production error handler instead checks the attempted range under the
+original grant and accepts compatible later advances without naming a writer. -/
 
 namespace Hydra.Controller.NamedEvaluationMaterialization.Visit
 
@@ -61,26 +63,21 @@ public theorem Opened.position {row : String}
     (read : Hydra.Sql.SQLite.query sqlite ledger (positionQuery grant) false s = .ok row t)
     (cell : PositionCell row after) :
     journal.position grant s = .ok after t := by
-  obtain ⟨maximum, policy, a, b, handle⟩ := opened
-  unfold SQLite.openJournal at handle
-  obtain ⟨status, u, _, loaded⟩ := EST.bind_ok.mp handle
-  split at loaded
-  · cases loaded
-    change SQLite.position sqlite ledger grant s = .ok after t
-    unfold SQLite.position
-    erw [EST.bind_of_ok _ read]
-    cases cell with
-    | missing empty => simp only [empty, ↓reduceIte]; rfl
-    | unmarked present split number =>
-      simp only [present, Bool.false_eq_true, ↓reduceIte, split, number]
-      rfl
-    | marked present split number nonempty total decoded terminal inRange valid =>
-      simp only [present, Bool.false_eq_true, ↓reduceIte, split, number, nonempty, Bool.false_and,
-        total, decoded, terminal]
-      erw [EST.bind_of_ok _ (show IO.ofExcept (Except.ok _ : Except String _) t = .ok _ t from rfl)]
-      simp [inRange, valid]
-      rfl
-  · cases loaded
+  obtain ⟨maximum, policy, rfl⟩ := opened.handle
+  change SQLite.position sqlite ledger grant s = .ok after t
+  unfold SQLite.position
+  erw [EST.bind_of_ok _ read]
+  cases cell with
+  | missing empty => simp only [empty, ↓reduceIte]; rfl
+  | unmarked present split number =>
+    simp only [present, Bool.false_eq_true, ↓reduceIte, split, number]
+    rfl
+  | marked present split number nonempty total decoded terminal inRange valid =>
+    simp only [present, Bool.false_eq_true, ↓reduceIte, split, number, nonempty, Bool.false_and,
+      total, decoded, terminal]
+    erw [EST.bind_of_ok _ (show IO.ofExcept (Except.ok _ : Except String _) t = .ok _ t from rfl)]
+    simp [inRange, valid]
+    rfl
 
 /-- Candidate durable frontier after one atomic append, before any
 competing successor. The Bool describes the physical transaction. -/
@@ -154,5 +151,110 @@ public theorem competing_writer (before : SQLite.Position) (page : Batch) :
   have first : identify (frontier before page true) = true := correct true false
   have second : identify (frontier before page true) = false := correct false true
   cases first.symm.trans second
+
+local notation "Seal" => Option (Journal.Terminal IetsJournal.TerminalOutcome)
+
+variable {rows : SQLite.Rows} {terminal : Seal}
+
+/-- The physical boundary for positive evidence. The statement checks the
+original grant, policy, completion state, and each (ordinal, name, report)
+triple in a single read-only snapshot. Faithful execution of the statement
+and append-only storage outside this call remain provider obligations. -/
+public def Snapshot (sqlite ledger : System.FilePath) (grant : RecordedGrant) (rows : SQLite.Rows)
+    (s t : Token) (after : SQLite.Position) : Prop :=
+  ∃ policy condition u line,
+    SQLite.exact grant s = .ok condition u ∧
+    Hydra.Sql.readOnlySQLite sqlite ledger
+      (SQLite.readbackQuery (Hydra.Sql.encodeBlob policy) condition grant rows) u = .ok line t ∧
+    SQLite.decodeFrontier line = some after
+
+/-- The range is present at this frontier, possibly after another writer
+advanced it. No callback, client, or winning append is identified. -/
+public structure Recorded (sqlite ledger : System.FilePath) (grant : RecordedGrant)
+    (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
+    (s t : Token) (after : SQLite.Position) : Prop where
+  snapshot : Snapshot sqlite ledger grant rows s t after
+  bounded : rows.size ≤ 256
+  decoded : ∀ row ∈ rows,
+    (IetsJournal.decodeReport (IetsJournal.encodeReport row.report)).toOption = some row.report
+  ordinals : rows.toList.map (·.ordinal) = List.range' before.next rows.size
+  covers : before.next + rows.size ≤ after.next
+  previous : ∀ m, before.terminal = some m → terminal = some m
+  retains : ∀ m, terminal = some m → after.terminal = some m
+  active : rows.size > 0 ∨ (before.terminal = none ∧ terminal ≠ none)
+
+/-- Extract the statement and the checked range from the actual SQLite
+handle. The read can cross any number of intervening appends. -/
+public theorem Opened.recorded (opened : Opened sqlite ledger journal)
+    (read : journal.readback grant before rows terminal s = .ok (some after) t) :
+    Recorded sqlite ledger grant before rows terminal s t after := by
+  obtain ⟨maximum, policy, rfl⟩ := opened.handle
+  change SQLite.readback sqlite ledger (Hydra.Sql.encodeBlob policy) grant before rows terminal s =
+    .ok (some after) t at read
+  unfold SQLite.readback at read
+  split at read
+  · cases read
+  rename_i size
+  obtain ⟨condition, u, exactGrant, rest⟩ := EST.bind_ok.mp read
+  obtain ⟨line, w, query, checked⟩ := EST.bind_ok.mp rest
+  change EST.Out.ok (SQLite.checkRange before rows terminal line) w = _ at checked
+  cases EST.Out.ok.inj checked |>.2
+  have matchRange := (EST.Out.ok.inj checked).1
+  simp [SQLite.checkRange, Option.bind_eq_some_iff, guard, Array.all_eq_true] at matchRange
+  obtain ⟨parsed, decoded, ordinals, covers, previous, retains, active⟩ := matchRange
+  refine ⟨⟨policy, condition, u, line, exactGrant, query, parsed⟩, by omega, ?_, ordinals,
+    covers, ?_, ?_, ?_⟩
+  · intro row mem
+    obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp mem
+    exact decoded i hi
+  · intro m h
+    exact (previous (by simp [h])).symm.trans h
+  · intro m h
+    exact (retains (by simp [h])).trans h
+  · by_cases h : rows.size > 0
+    · exact Or.inl h
+    · exact Or.inr (active (by simpa using h))
+
+/-- An error from the guarded write or its validation is ambiguous about
+the durable page. It may occur before SQLite executes any statement. -/
+public def WriteError (sqlite ledger : System.FilePath) (grant : RecordedGrant)
+    (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
+    (s t : Token) (cause : IO.Error) : Prop :=
+  ∃ policy, SQLite.writePage sqlite ledger (Hydra.Sql.encodeBlob policy) grant before rows terminal s =
+    .error cause t
+
+/-- Recover the actual check made by the append error path, including an
+unavailable snapshot. The positive case is justified by the observed
+range. Error text alone cannot establish it. -/
+public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite ledger journal)
+    (failed : journal.append grant before rows terminal s = .error error t) :
+    ∃ cause u, WriteError sqlite ledger grant before rows terminal s u cause ∧
+      ((journal.readback grant before rows terminal u = .ok none t ∧ error = cause) ∨
+        (∃ e, journal.readback grant before rows terminal u = .error e t ∧ error = cause) ∨
+        ∃ pos, journal.readback grant before rows terminal u = .ok (some pos) t ∧
+          Recorded sqlite ledger grant before rows terminal u t pos) := by
+  obtain ⟨maximum, policy, rfl⟩ := opened.handle
+  let p := Hydra.Sql.encodeBlob policy
+  change SQLite.append sqlite ledger p grant before rows terminal s = _ at failed
+  unfold SQLite.append at failed
+  erw [toBase] at failed
+  cases write : SQLite.writePage sqlite ledger p grant before rows terminal s with
+  | ok value => rw [write] at failed; cases value; cases failed
+  | error cause u =>
+    refine ⟨cause, u, ⟨policy, write⟩, ?_⟩
+    rw [write] at failed
+    change SQLite.interrupted (SQLite.readback sqlite ledger p grant before rows terminal) cause u =
+      .error error t at failed
+    unfold SQLite.interrupted at failed
+    erw [toBase] at failed
+    cases read : SQLite.readback sqlite ledger p grant before rows terminal u with
+    | error e => rw [read] at failed; cases failed; exact Or.inr (Or.inl ⟨e, read, rfl⟩)
+    | ok pos =>
+      rw [read] at failed
+      cases pos with
+      | none => cases failed; exact Or.inl ⟨read, rfl⟩
+      | some pos =>
+        cases failed
+        exact Or.inr (Or.inr ⟨pos, read, opened.recorded read⟩)
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit
