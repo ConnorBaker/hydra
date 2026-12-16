@@ -231,11 +231,18 @@ def citedReport (run : DurableReceipt) (authority : String) (operation : UInt64)
   unless outputs.any (·.1 == output) do throw "the scheduled report lacks the selected output"
   return (← field "derivation", outputs)
 
-private def selected (sqlite database : System.FilePath)
+/-- Observe the registered prefix for one exact invocation and attempt, in
+registration order. The provider pins this history to the trigger registry
+and reservation authority. An unavailable history must fail the read. -/
+abbrev ReportReader := Evaluator.Journal.Attempt → IO (Array (SelectedIntent × Key))
+
+/-- Check every cited row before forwarding any results. The producer may
+still be emitting reports, so an empty prefix says nothing about completion. -/
+def selected (read : ReportReader)
     (encode : String → Array (String × Option String) → ByteArray) (run : DurableReceipt)
     (authority : String) (operation : UInt64) (assignment : Nat) :
     IO (Array (SelectedIntent × Key)) := do
-  let rows ← SQLiteRealizationRegistration.byAttempt sqlite database run.attempt
+  let rows ← read run.attempt
   rows.mapM fun (intent, key) => do
     let (drv, outputs) ← IO.ofExcept (citedReport run authority operation assignment intent)
     return ({ intent with evidence := encode drv outputs }, key)
@@ -348,7 +355,8 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   let launches ← Agent.Recovery.openNamedSQLite sqlite config.ledger
   let (results, activityRoute) ← openResults sqlite config.ledger store.authority identity (config.resultWorkers.getD #[])
     config.readActivities config.readRetainedObservations
-  let evaluation := readAssignment registry config store.authority (selected sqlite database encode)
+  let evaluation := readAssignment registry config store.authority
+    (selected (SQLiteRealizationRegistration.byAttempt sqlite database) encode)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
   return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
     readResources sqlite config lineage identity⟩, lineage, identity)

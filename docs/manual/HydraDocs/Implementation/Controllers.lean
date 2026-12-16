@@ -49,6 +49,7 @@ import HydraQueueLaws.BuildIngress.SQLite
 import HydraQueueLaws.BuildIngress.Served
 import HydraWeb.Jobsets.Notifications
 import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
 import HydraRegistryStorageLaws.JobsetReplay
 import HydraAdmission.PreparedGrant
 import HydraDelivery.PublicationDispatch
@@ -798,6 +799,14 @@ Named admission rechecks the startup pin after matching enrollment and before ev
 Reads match the exact request, attempt and binding by scoped trigger and reconstruct historical grants including claimant and demand. Absent or refused receipts leave the run pending. One unambiguous grant determines journal, citations and accounting even after settlement. Reconfiguration preserves the original journal identity.
 
 Each intent must match the trigger and citation on evaluator grant, assignment, producer binding, ordinal, segmented name and output. Launch stays pending until terminal `Authorized.Entry` pairs assignment with outcome. Success identifies the winner. Only `outputPath` needs a separate {bpref "scheduled-result-reader"}[worker observation]. Preserve the evaluator journal. Publication and {bpref "web-jobset-publication"}[workflow correspondence] remain open.
+:::
+
+:::definition "scheduled-report-reader" (parent := "jobset-web-implementation") (uses := "web-named-queue, sql-realization-registry") (lean := "Hydra.Web.Jobsets.NamedQueue.ReportReader, Hydra.Web.Jobsets.NamedQueue.selected, Hydra.Controller.PostgresRealizationRegistration.byAttemptUsing")
+After recovering a unique original grant, the gateway reads the registered reports for that invocation and attempt in registration order. It checks every citation before forwarding the array. A failed read or one incompatible row fails the observation. Even an empty successful read describes only the prefix registered so far.
+
+`lean-tests/NamedReports.lean` exercises SQLite and a fixed PostgreSQL writer across a database restart. It interleaves other invocations and retries and rejects a crossed grant or ordinal after a valid first row. The provider must return each intent with its original key. Citations cannot detect a reader swapping two keys. The fixture controls the trigger, report and reservation histories. Matching numeric keys and citations alone cannot establish that those histories belong together.
+
+The installed named queue still requires SQLite. A PostgreSQL provider must bind the registry mode and disjoint request intervals to the same pool and reservation lineage, recheck enrollment before proposals, preserve report checkpoints and supply ordered decision and held grant reads. The launch journal must share the named ledger’s origin. Direct headless reconciliation and the replicated executor directory do not supply these guarantees.
 :::
 
 :::definition "scheduled-linked-restart" (parent := "jobset-web-implementation") (uses := "web-named-queue, typed-gateway-registration, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.DurableService.restart, Hydra.Web.Jobsets.LaunchBinding.canRestart, Hydra.Web.Jobsets.NamedQueue.restartSchedule_single, Hydra.Web.Jobsets.NamedQueue.restartSchedule_alternatives, Hydra.Protocol.JobsetGateway.checkedRestart")

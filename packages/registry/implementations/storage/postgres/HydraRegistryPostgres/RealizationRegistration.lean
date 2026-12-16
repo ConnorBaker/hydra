@@ -116,6 +116,14 @@ private def observe (execute : Transaction) :
   RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
     (← execute (selections ++ " ORDER BY request_id;") true)
 
+/-- Read one attempt in registration order in a single snapshot. The caller
+supplies the same history guard as for the original registrations. -/
+public def byAttemptUsing (read : String → IO String) (attempt : Attempt) :
+    IO (Array (RealizationHandoff.SelectedIntent × Hydra.Completion.Key)) := do
+  RegistrationSql.decodeInventory RegistrationSql.decodeUInt64
+    (← read (selections ++ s!" WHERE invocation = {attempt.invocation} AND attempt = {attempt.number}
+      ORDER BY request_id;"))
+
 /-- Bound a scan by the last committed request without reading evidence. -/
 public def lastRequestUsing (read : String → IO String) : IO (Option UInt64) := do
   let row ← read "SELECT request_id FROM hydra_realization_registration.bindings

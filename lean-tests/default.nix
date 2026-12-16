@@ -413,6 +413,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" named_source
     "$pg_bin/createdb" named_other
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other
+    "$pg_bin/createdb" named_reports
+    PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} seed "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
     echo "Checking exact PostgreSQL worker launch recovery"
     check_lean --run ${./PostgresLaunchRecovery.lean} seed "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} lose-reply ${dropLaunchReply}
@@ -448,6 +451,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other
+    PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-reports.sqlite"
     PGDATABASE=resource_pool check_lean --run ${./ResourceReservation.lean} recover "$pg_bin/psql"
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
