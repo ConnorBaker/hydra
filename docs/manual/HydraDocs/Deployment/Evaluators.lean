@@ -1,3 +1,4 @@
+import HydraQueueLaws.NamedEvaluationMaterialization.OpenRange
 import VersoBlueprint
 import VersoManual
 
@@ -429,10 +430,24 @@ At finite request seal check inventories for contradictions. Each name still nee
 
 * Closure. Account for every promised occurrence, for example by invocation and ordinal over the final range. Preserve each acknowledged prefix through covered failures. A terminal can precede the sole report for `b`. Keep `b` unknown and accept the late report under its original authority. Absence requires coverage. Process exit cannot establish delivery.
 
+:::theorem "named-open-range-recovery" (parent := "deployment-refinement") (uses := "named-report-range-receipt, qualified-acknowledged-range, named-report-ledger, named-report-append-retry") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.calls, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.retry, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenVisit.repeat, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun, Hydra.Controller.NamedEvaluationMaterialization.Visit.savedCalls, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.history, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.frontier, Hydra.Controller.NamedEvaluationMaterialization.Visit.OpenRun.selected, Hydra.Controller.NamedEvaluationMaterialization.Visit.refused_page, Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready.rejected, Hydra.Controller.NamedEvaluationMaterialization.Visit.Ready.acknowledged")
+Follow one named evaluation grant through any finite sequence of unmarked single-report pages. Each visit checks the enrollment, ordinary Iets profile, route and assignment, then reads the current SQLite position. Pair the poll with an open relay from the descriptor’s producer attempt and source. Require a common authenticated stream with protected bytes through the requested ordinal. Later rows need not yet exist. The grant supplies the parent identity for registration. The deployment must justify the producer’s association with that parent.
+
+For completed registration loops, supply the prior query contract, one ordered registry history and the actual outcome of each checkpoint write, including writes with lost replies. A published checkpoint advances the cursor by one. Retrying an unpublished page returns the same evidence and keys in order. At a fresh ordinal, a repeated name reaching a successful loop adds no registration. Assume each reopened cursor reflects the published writes. The recovered prefix then has exactly the ordered requests of a single scan. A first answer supplying a selected output retains its original ordinal, parent key and evidence even while the stream remains open.
+
+A reply with the wrong attempt, source or starting ordinal fails at the scheduler poll. Other pages outside the session’s acceptance conditions cannot yield a successful poll. An acknowledged append after a completed loop yields a normal scheduler return.
+:::
+
+:::proof "named-open-range-recovery" (uses := "named-report-visit, named-sqlite-replay")
+Recover each page from its qualified relay and the absolute byte position. Replay the prior-name lookup over the durable prefix. Append only published visits to the saved receipts, retaining every positive registration in the registry history. Compare retries in their common continuation. For a first selected output this supplies the registry calls and membership used by {bpref "registered-direct-launch"}[direct launch]. That step still requires an actual grant, worker checks and Start. An unmarked page alone cannot establish the producer’s state at Start.
+
+The SQLite fixture scripts the evaluator endpoint and reopens the scheduler’s report sweep between pulls. It interrupts the first checkpoint after registration, rejects stale, future, foreign, conflicting and misnumbered pages and recovers two keys across three unmarked rows. The middle row repeats the first name.
+:::
+
 :::theorem "remote-discovery-refinement" (parent := "deployment-refinement") (uses := "accepted-report-prefix, job-membership, reference-closure, report-delivery-refinement, open-report-membership, managed-restart-producer") (tags := "open-obligation")
 *Open obligation.* The {bpref "managed-restart-producer"}[restart law] recovers one acknowledged line under the {bpref "qualified-range-serving"}[range serving conditions]. The {bpref "open-report-membership"}[open pass] establishes positive membership and registration on successful single-row pages. Relate reordered, replayed and interrupted deliveries to the assigned observation’s accepted prefix across durable checkpoints. Repeats and reports lacking current invocation authority preserve the accepted view. Justify abstract close from delivery accounting and independent coverage. Prove dispatch from known reports while open and derivation closure usability at the consuming store.
 :::
 
-:::proof "remote-discovery-refinement" (uses := "accepted-report-preservation")
-*Proof plan.* Extend {bpref "open-report-replay"}[replay from zero through a selected row] to interrupted pages and durable cursors. Establish producer authority, stable identities and any coverage certificate. Show how registered work reaches admission and dispatch. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
+:::proof "remote-discovery-refinement" (uses := "accepted-report-preservation, named-open-range-recovery")
+*Proof plan.* Extend {bpref "named-open-range-recovery"}[consecutive open pages] to interrupted registration loops, arbitrary page boundaries and delayed markers. Establish producer authority, stable identities and any coverage certificate. Show how registered work reaches admission and dispatch. The `iets` case also requires {bpref "iets-derivation-correspondence"}[derivation correspondence].
 :::

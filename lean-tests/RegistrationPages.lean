@@ -1,3 +1,5 @@
+import HydraQueueSQLite.DurableQueue.Capacity
+import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraQueueSQLite.DurableQueue
 import HydraQueueSQLite.DurableQueue.Identity
@@ -486,6 +488,85 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   expect (← reader.readback grant start pair (some ⟨3, .completed⟩)).isNone "accepted another count"
   expect (← reader.readback grant last #[] none).isNone "accepted an idle poll"
 
+-- Only the evaluator endpoint is scripted. Reopen the scheduler’s
+-- one-page sweep on every visit, including after a lost checkpoint.
+open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
+private def openPages (sqlite dir : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let attach := SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  discard <| attach
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩]
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "pages" limits
+  DurableQueue.Capacity.Mode.bind (.named limits) sqlite ledger
+  discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "pages"
+  DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
+  let binding := r#"{"selections":[{"name":["x"],"output":"out"},{"name":["y"],"output":"out"}]}"#
+  let .accepted run ← runs.ensure "ci".toUTF8 "t".toUTF8 ByteArray.empty binding.toUTF8
+    | throw (IO.userError "missing evaluator enrollment")
+  let attempt := run.attempt
+  let profile : Profiles.Profile := { key := "ci", source := "jobs.nix" }
+  let work ← IO.ofExcept (Descriptor.create attempt "producer" "ci" (profile.binding "eval")
+    ⟨Array.replicate 32 7⟩)
+  let desc ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+  let grant : ResourceReservedSQLite.RecordedGrant :=
+    ⟨⟨⟨attempt.invocation, attempt.number⟩, 4, ⟨9, none, desc⟩⟩, 0⟩
+  store.authority.reserve grant.call.key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant grant.call.key 4 grant.call.request
+    | throw (IO.userError "missing evaluator grant")
+  let some lineage := store.authority.lineage | throw (IO.userError "missing lineage")
+  let placements : Array Placement := #[⟨"build", "w", 1, 2, "worker", "local", #[⟨"cpu", 1⟩]⟩]
+  let rules : Array Rule := #["x", "y"].map fun name =>
+    ⟨"producer", "ci", [name], "out", "local", "/nix/store", placements⟩
+  let maxEval := DurableQueue.firstRealization - 1
+  let reopen := SQLite.openJournal sqlite ledger ⟨lineage, (toJson rules).compress.toUTF8⟩ maxEval
+  let x := r#"{"attrPath":["x"],"drvPath":"/nix/store/x.drv","outputs":{"out":null}}"#.toUTF8
+  let y := r#"{"attrPath":["y"],"drvPath":"/nix/store/y.drv","outputs":{"out":null}}"#.toUTF8
+  let page := fun n payload =>
+    (⟨attempt, work.source, n, #[⟨n, payload⟩], none⟩ : Journal.Page ByteArray ByteArray ByteArray)
+  let visit := fun (offset : Nat) reply (failure : Bool) => do
+    let called ← IO.mkRef false
+    let endpoint : Endpoint Unit := .legacy ⟨"producer", 9, fun _ _ _ =>
+      throw (IO.userError "unexpected evaluator Start"), ⟨fun requested next limit => do
+        expect (requested == attempt && next == offset && limit == 1) "foreign page request"
+        called.set true
+        return .page reply⟩⟩
+    let sweep ← openSweep sqlite ledger registrations "pages" store limits maxEval 1 ⟨rules, some 1⟩
+      (fun name => if name == "producer" then some endpoint else none)
+    let failed ← sweep
+    expect ((← called.get) && failed == failure) s!"unexpected sweep at {offset}"
+    let pos ← (← reopen).position grant
+    expect (pos.terminal.isNone && pos.next == if failure then offset else offset + 1)
+      "wrong durable cursor"
+  let sql := fun stmt => do
+    let result ← IO.Process.output { cmd := sqlite.toString, args := #["-batch", "-init", "/dev/null",
+      "-ifexists", "--", ledger.toString, stmt] }
+    expect (result.exitCode == 0) result.stderr
+  discard <| reopen
+  sql "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_rows
+    BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
+  visit 0 (page 0 x) true
+  let #[(original, key)] ← (← attach).observe | throw (IO.userError "lost first registration")
+  sql "DROP TRIGGER cut;"
+  visit 0 (page 0 x) false
+  let next := page 1 y
+  let conflict := r#"{"attrPath":["x"],"drvPath":"/nix/store/z.drv","outputs":{"out":null}}"#.toUTF8
+  for bad in [page 0 x, page 2 y, { next with attempt.number := attempt.number + 1 },
+      { next with attempt.invocation := attempt.invocation + 1 },
+      { next with source := "other".toUTF8 }, { next with reports := #[⟨2, y⟩] }, page 1 conflict] do
+    visit 1 bad true
+  visit 1 (page 1 x) false
+  let #[(same, kept)] ← (← attach).observe | throw (IO.userError "duplicate or invalid registration")
+  expect (same.evidence == original.evidence && same.ordinal == 0 && key == kept)
+    "replay changed the original citation"
+  visit 2 (page 2 y) false
+  let #[(_, first), (second, last)] ← (← attach).observe | throw (IO.userError "missing selection")
+  expect (first == key && last != first && second.ordinal == 2 && second.origin.name == ["y"] &&
+    second.origin.attempt == attempt) "lost selected answer across open pages"
+
 -- A report marker can precede its last row. A growing grant inventory must
 -- let the reader return to that row even when every one-grant page is full.
 private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
@@ -614,6 +695,7 @@ def main (args : List String) : IO Unit := do
   heldRounds scheduler sqlite (dir / "held")
   scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
+  openPages sqlite (dir / "open-pages")
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   for aligned in [false, true] do
     returningSlot scheduler sqlite guard (dir / (if aligned then "aligned" else "missed")) aligned
