@@ -528,4 +528,109 @@ public theorem Run.receipt_iff
     obtain ⟨u, v, w, ensured, returned⟩ := result.receipts _ mem
     exact ⟨key, u, v, w, mem, ensured, returned⟩
 
+/-- The first positive line at an unseen name supplies membership and
+every selected receipt while the checkpoint remains open. The materializer reads
+the relay at the old checkpoint and keeps its proposed notification. -/
+public theorem Run.positive
+    (prior : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
+    {start : Hydra.AuthorityPromotion.State ByteArray} {raw : Raw} {report : ByteArray}
+    {name : List String} {job : Iets.Job} {line : String} {s u t : Token} {page : Page} {next : Local}
+    (covered : encode source :: (bytes ++ [report]) <+: start.protectedLog)
+    (parsed : IetsJournal.decodeReport report = .ok (⟨name, .ok job⟩, line))
+    (fresh : state.table.reports[name]? = none)
+    (relay : ReportRanges.History.OpenRelay start journal authority raw attempt bytes.length s u)
+    (done : step (IetsJournal.reader raw) registry state 1
+      (fun c => selectedOutputs rules c.name c.job) make note s = .ok (.ok page) t)
+    (kept : (Core.notify state page gate t).val = (next, .ok ())) :
+    let seen := pairs ++ page.registrations.toList
+    Run attempt source encode journal authority registry rules make note gate
+      (bytes ++ [report]) (events ++ [(⟨name, .ok job⟩, line)]) seen next ∧
+    next.cursor.terminal = none ∧ next.table.phase = .open ∧
+    next.table.interpret.result.membership name = some (source, job) ∧
+    (∃ c, check next attempt (encode source) bytes.length name = some c ∧
+      c.job = job ∧ c.line = line) ∧
+    ∀ output ∈ selectedOutputs rules name job,
+      let item : Item Evidence := ⟨⟨attempt, name, output⟩, bytes.length,
+        make ⟨attempt, source, bytes.length, name, job⟩ output⟩
+      ∃ key a b d, (item, key) ∈ page.registrations.toList ∧ registry.ensure item a = .ok (.registered key) b ∧
+        note item key b = .ok () d := by
+  intro seen
+  have facts := prior.exact
+  have index : state.cursor.next = bytes.length := by
+    simp [Remote.Cursor.next, facts.length, ← facts.received]
+  have pull : OpenPull start journal authority raw state.cursor s u := by
+    unfold OpenPull
+    rw [facts.attemptEq, index]
+    exact relay
+  have run := prior.push covered parsed pull done kept
+  have row : next.cursor.received.toList[bytes.length]? = some (⟨name, .ok job⟩, line) := by
+    rw [run.exact.received, facts.length, List.getElem?_append_right (le_refl _)]
+    simp
+  have unseen : ∀ e ∈ next.cursor.received.toList.take bytes.length, e.1.name ≠ name := by
+    rw [run.exact.received, facts.length, List.take_append_of_le_length (le_refl _), List.take_length]
+    exact (facts.domain name).mp fresh
+  obtain ⟨c, valid, value⟩ := checked run.exact row unseen
+  have member := c.membership
+  rw [run.exact.input] at member
+  rw [Array.getElem?_toList, c.received] at row
+  refine ⟨run, run.exact.opened, run.exact.phase, value ▸ member,
+    ⟨c, valid, value, (Prod.mk.inj (Option.some.inj row)).2⟩, ?_⟩
+  intro output selected item
+  obtain ⟨key, a, b, d, inPass, calls⟩ :=
+    (run.receipt_iff bytes.length name output item.evidence).mpr
+      ⟨c, valid, member, by rw [value]; exact selected,
+        by simp [item, PositiveDiscovery.Citation.acceptedReport, run.exact.input, value]⟩
+  refine ⟨key, a, b, d, ?_, calls⟩
+  rcases List.mem_append.mp inPass with old | fresh
+  · obtain ⟨_, _, earlier, _⟩ := facts.first_callback old
+    simp [facts.received, facts.length] at earlier
+  · exact fresh
+
+/-- Even a decodable row at the right ordinal is refused before any
+registration when the attempt or encoded source is crossed. -/
+public theorem crossed {actual : Attempt} {binding report : ByteArray}
+    {raw : Raw} {event : Event} {s u : Token}
+    (opened : state.cursor.terminal = none)
+    (read : raw.readPage state.cursor.attempt state.cursor.next 1 s = .ok (.page
+      ⟨actual, binding, state.cursor.next, #[⟨state.cursor.next, report⟩], none⟩) u)
+    (parsed : IetsJournal.decodeReport report = .ok event)
+    (wrong : actual ≠ state.cursor.attempt ∨ binding ≠ state.cursor.source) :
+    step (IetsJournal.reader raw) registry state 1
+      (fun c => selectedOutputs rules c.name c.job) make note s =
+        .ok (.error (.remote (if actual = state.cursor.attempt then .wrongSource else .wrongAttempt))) u := by
+  let err : Remote.Error := if actual = state.cursor.attempt then .wrongSource else .wrongAttempt
+  have fresh : Remote.pollFresh (IetsJournal.reader raw) state.cursor.attempt state.cursor.source
+      state.cursor.next state.cursor.terminal 1 s = .ok (.error err) u := by
+    simp only [Remote.pollFresh, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte]
+    erw [Hydra.EST.bind_of_ok _ (decoded (cursor := state.cursor) read parsed)]
+    by_cases same : actual = state.cursor.attempt
+    · have foreign := wrong.resolve_left (not_not.mpr same)
+      simp [Remote.validatePage, err, same, foreign]
+      rfl
+    · simp [Remote.validatePage, err, same]
+      rfl
+  have incomplete : state.cursor.outcome = none := by
+    simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, opened]
+  have refused : Remote.poll (IetsJournal.reader raw) state.cursor 1 s = .ok (.error err) u := by
+    simp only [Remote.poll, show ((1 : Nat) == 0) = false from rfl, Bool.false_eq_true, ↓reduceIte,
+      incomplete, Option.isSome_none]
+    erw [Hydra.EST.bind_of_ok _ fresh]
+    rfl
+  unfold step Core.step
+  erw [Hydra.EST.bind_of_ok _ refused]
+  rfl
+
+/-- If the decoded prefix has no report at a name, even finishing that
+table with a producer outcome supplies no evidence of absence. -/
+public theorem Run.unseen
+    (run : Run attempt source encode journal authority registry rules make note gate bytes events pairs state)
+    (name : List String) (missing : ∀ e ∈ events, e.1.name ≠ name)
+    (outcome : IetsJournal.TerminalOutcome) :
+    state.table.interpret.result.discovery.lookup name = .unknown ∧
+      (state.table.finish outcome).interpret.result.discovery.lookup name = .unknown := by
+  have noReport := (run.exact.domain name).mpr missing
+  simp [Ingestion.ReportTable.interpret, Ingestion.ReportTable.finish, Evaluation.Prefix.result,
+    Evaluation.Prefix.discovery, Evaluation.Discovery.lookup, Evaluation.Phase.coverage,
+    Evaluation.Phase.finish, run.exact.phase, noReport]
+
 end Hydra.Controller.ReportMaterialization.Streaming

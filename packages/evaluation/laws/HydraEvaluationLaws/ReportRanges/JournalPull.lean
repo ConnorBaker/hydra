@@ -39,6 +39,20 @@ including outcomes. Distinct calls can observe distinct prefixes. -/
     ∃ snap, journal snap ∧ Applied start snap ∧
       readChunk r snap.source snap.rows snap.terminal offset = some chunk
 
+/-- A page reader and a successful range exchange agree at this exact
+position. The relay requires an unmarked page, even if later fragments
+were served after close. Attribution of the handler and its snapshots
+is explicit. -/
+@[expose] public def OpenRelay (start : State ByteArray) (journal : Snapshot → Prop)
+    (authority : Option String) (raw : Journal.Reader ByteArray ByteArray ByteArray)
+    (attempt : Journal.Attempt) (ordinal : Nat) (s t : World) : Prop :=
+  ∃ (ε : Type) (r : Request) (read : Nat → IO (Except ε Fragment)),
+    ∃ handler metadata fuel invalid initial after echo page,
+    r.authority = authority ∧ r.attempt = attempt ∧ r.ordinal = ordinal ∧
+    Delivered r read handler metadata ∧ Reads r handler metadata start journal ∧
+    Returns (pull r fuel read invalid) initial (.ok (echo, .page page)) after ∧
+    raw.readPage attempt ordinal 1 s = .ok (.page page) t ∧ page.terminal = none
+
 variable {r : Request} {read : Nat → IO (Except ε Fragment)}
   {handler : ReportChunks ByteArray ByteArray} {metadata : Nat}
   {start : State ByteArray} {journal : Snapshot → Prop}

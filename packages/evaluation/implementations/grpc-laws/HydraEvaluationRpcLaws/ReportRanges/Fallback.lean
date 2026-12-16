@@ -281,9 +281,58 @@ def Ranged (state : State Entry) (handler : Journal.ReportChunks ByteArray ByteA
       ∃ snap, Remote.PageHistory.Served state attempt snap ∧
         readChunk r snap.source snap.rows snap.terminal offset = some chunk
 
-/-- Project the acknowledged prefix to the payload-only model used by
-protected_pull. The promotion below witnesses prefix inclusion in this
-projection. The typed serving premise supplies the actual seal evidence. -/
+/-- The payload projection forgets the attempt header and seal. It is
+used only with separately supplied serving evidence for this attempt. -/
+def payload (source : ByteArray) (written : List ByteArray) : State ByteArray :=
+  ⟨⟨0, source :: written⟩, source :: written, List.prefix_rfl⟩
+
+/-- Every snapshot served above the typed acknowledgement cut supplies
+the payload prefix needed for replay, including after a lost append. -/
+theorem applied {state : State Entry} {producer x y source written outcome snap}
+    (writes : Writes state producer attempt source x written outcome y)
+    (served : Remote.PageHistory.Served state attempt snap) :
+    Remote.PageHistory.Applied (payload source written) snap := by
+  let cut := payload source written
+  obtain ⟨same, pre, _⟩ := writes.prefix served
+  have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by
+    rw [same]
+    exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
+  let candidate : Hydra.Fencing.State (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
+  have move : cut.CanPromote candidate := ⟨Nat.lt_succ_self 0, prefixRows⟩
+  exact ⟨_, _, .single (.promote _ candidate move), rfl, prefixRows, List.prefix_rfl⟩
+
+/-- The qualified reader returns the protected report. For a single
+unmarked page the same native range calls witness the open relay. -/
+theorem acknowledged_relay {state : State Entry} {id : JournalAuthority.Id}
+    {producer x y source written outcome value handler metadata}
+    (writes : Writes state producer attempt source x written outcome y)
+    (stored : written[start]? = some value)
+    (routed : Ranged state handler metadata endpoint id attempt start limit reconstructionBytes s v) :
+    ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
+      (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
+        .ok (.page ⟨attempt, source, start, #[⟨start, value⟩], snap.terminal⟩) v ∧
+      (limit = 1 → snap.terminal = none →
+        OpenRelay (payload source written) (Remote.PageHistory.Served state attempt)
+          (some id.val) (readerAtAuthority endpoint id reconstructionBytes).reader attempt start s v) := by
+  obtain ⟨valid, deadline, t, u, read, echo, result,
+    budget, trace, client, pulled, delivered, storage⟩ := routed
+  let cut := payload source written
+  have observed : Reads (request (some id) attempt start) handler metadata cut
+      (Remote.PageHistory.Served state attempt) := by
+    intro offset a chunk b success
+    obtain ⟨snap, served, slice⟩ := storage offset a chunk b success
+    refine ⟨snap, served, applied writes served, slice⟩
+  obtain ⟨_, snap, served, _, _, _, exactRow, page⟩ :=
+    protected_pull (source := source) (rows := written) List.prefix_rfl stored
+      (retry_delivered delivered) observed pulled
+  rw [page] at pulled
+  have returned := linked valid budget trace client pulled
+  refine ⟨snap, served, exactRow, returned, ?_⟩
+  rintro rfl unmarked
+  exact ⟨_, _, _, handler, metadata, _, _, _, _, _, _, rfl, rfl, rfl,
+    retry_delivered delivered, observed, pulled, returned, unmarked⟩
+
+/-- The ordinary page observation, including sealed snapshots. -/
 theorem acknowledged {state : State Entry} {id : JournalAuthority.Id}
     {producer x y source written outcome value handler metadata}
     (writes : Writes state producer attempt source x written outcome y)
@@ -292,25 +341,7 @@ theorem acknowledged {state : State Entry} {id : JournalAuthority.Id}
     ∃ snap, Remote.PageHistory.Served state attempt snap ∧ snap.rows[start]? = some value ∧
       (readerAtAuthority endpoint id reconstructionBytes).reader.readPage attempt start limit s =
         .ok (.page ⟨attempt, source, start, #[⟨start, value⟩], snap.terminal⟩) v := by
-  obtain ⟨valid, deadline, t, u, read, echo, result,
-    budget, trace, client, pulled, delivered, storage⟩ := routed
-  let cut : State ByteArray := ⟨⟨0, source :: written⟩, source :: written, List.prefix_rfl⟩
-  have observed : Reads (request (some id) attempt start) handler metadata cut
-      (Remote.PageHistory.Served state attempt) := by
-    intro offset a chunk b success
-    obtain ⟨snap, served, slice⟩ := storage offset a chunk b success
-    refine ⟨snap, served, ?_, slice⟩
-    obtain ⟨same, pre, _⟩ := writes.prefix served
-    have prefixRows : cut.protectedLog <+: snap.source :: snap.rows := by
-      rw [same]
-      exact List.cons_prefix_cons.mpr ⟨rfl, pre⟩
-    let candidate : Hydra.Fencing.State (List ByteArray) := ⟨1, snap.source :: snap.rows⟩
-    have move : cut.CanPromote candidate := ⟨Nat.lt_succ_self 0, prefixRows⟩
-    exact ⟨_, _, .single (.promote _ candidate move), rfl, prefixRows, List.prefix_rfl⟩
-  obtain ⟨_, snap, served, _, _, _, exactRow, page⟩ :=
-    protected_pull (source := source) (rows := written) List.prefix_rfl stored
-      (retry_delivered delivered) observed pulled
-  rw [page] at pulled
-  exact ⟨snap, served, exactRow, linked valid budget trace client pulled⟩
+  obtain ⟨snap, served, exactRow, returned, _⟩ := acknowledged_relay writes stored routed
+  exact ⟨snap, served, exactRow, returned⟩
 
 end Hydra.Evaluator.Grpc.Fallback

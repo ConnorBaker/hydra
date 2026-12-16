@@ -44,12 +44,12 @@ private theorem singleton {α β : Type} (f : α → IO β) (a : α) :
     Array.mapM f #[a] = (do let b ← f a; pure #[b]) := by
   simp [Array.mapM, Array.mapM.map]
 
-private theorem decoded
+private theorem decoded {actual : Attempt} {source : ByteArray}
     (read : raw.readPage cursor.attempt cursor.next 1 s = .ok (.page
-      ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, report⟩], none⟩) t)
+      ⟨actual, source, cursor.next, #[⟨cursor.next, report⟩], none⟩) t)
     (parsed : IetsJournal.decodeReport report = .ok event) :
     (IetsJournal.reader raw).readPage cursor.attempt cursor.next 1 s = .ok (.page
-      ⟨cursor.attempt, cursor.source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
+      ⟨actual, source, cursor.next, #[⟨cursor.next, event⟩], none⟩) t := by
   simp only [IetsJournal.reader, IetsJournal.readWith, IetsJournal.payloadDecoder,
     Remote.PayloadDecoder.reader]
   erw [EST.bind_of_ok _ read]
@@ -100,12 +100,7 @@ storage links are provider premises. This agreement does not establish
 that the reader invoked the pull, or authenticate an authority label. -/
 @[expose] public def OpenPull (start : Hydra.AuthorityPromotion.State ByteArray)
     (journal : Snapshot → Prop) (authority : Option String) (raw : Raw) (cursor : Cursor) (s t : Token) : Prop :=
-  ∃ (ε : Type) (r : Request) (read : Nat → IO (Except ε Fragment)),
-    ∃ handler metadata fuel invalid initial after echo page,
-    r.authority = authority ∧ r.attempt = cursor.attempt ∧ r.ordinal = cursor.next ∧
-    Delivered r read handler metadata ∧ Reads r handler metadata start journal ∧
-    Returns (pull r fuel read invalid) initial (.ok (echo, .page page)) after ∧
-    raw.readPage cursor.attempt cursor.next 1 s = .ok (.page page) t ∧ page.terminal = none
+  History.OpenRelay start journal authority raw cursor.attempt cursor.next s t
 
 /-- Derive the exact decoded row, its original ordinal and the one-step
 advance of the real poll. The zero-offset snapshot is open, regardless
