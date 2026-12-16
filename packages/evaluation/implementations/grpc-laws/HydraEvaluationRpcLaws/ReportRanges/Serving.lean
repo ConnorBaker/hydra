@@ -919,6 +919,21 @@ private theorem checked
     cases h : c.field <;> rw [h] at same <;> cases field <;> first | rfl | contradiction
   exact ⟨exactField, beq_iff_eq.mp position.2, checks.1.1.1.2, checks.1.1.2⟩
 
+private theorem decode_checked {payload : ByteArray}
+    (ok : decodeRecordChunk attempt ordinal field offset clientBudget payload = .ok c) :
+    validateRecordChunk attempt ordinal field offset maxChunkBytes clientBudget c = .ok () ∧
+      encodeRecordChunk c = payload := by
+  unfold decodeRecordChunk at ok
+  repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
+  simp only at ok
+  split at ok <;> repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
+  all_goals
+    split at ok
+    · rename_i canonical
+      cases ok
+      exact ⟨by assumption, beq_iff_eq.mp canonical⟩
+    · cases ok
+
 /-- Identify the exact component returned by the paired reader, including
 the selected field, its own byte cursor and both reconstruction budgets. -/
 theorem associated
@@ -927,19 +942,7 @@ theorem associated
     server = id ∧ c.field = field ∧ c.offset = offset ∧ Fits clientBudget c ∧ Fits serverBudget c ∧
       ∃ a b, Returns (reader attempt ordinal field offset maxChunkBytes serverBudget) a (.chunk c) b := by
   obtain ⟨payload, call, ok⟩ := decoded
-  have result : validateRecordChunk attempt ordinal field offset maxChunkBytes clientBudget c = .ok () ∧
-      encodeRecordChunk c = payload := by
-    unfold decodeRecordChunk at ok
-    repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
-    simp only at ok
-    split at ok <;> repeat obtain ⟨_, _, ok⟩ := Qualified.bind_ok ok
-    all_goals
-      split at ok
-      · rename_i canonical
-        cases ok
-        exact ⟨by assumption, beq_iff_eq.mp canonical⟩
-      · cases ok
-  obtain ⟨valid, rfl⟩ := result
+  obtain ⟨valid, rfl⟩ := decode_checked ok
   have matched := paired field offset
   unfold registerRecordChunks at matched
   obtain ⟨same, requestOk, a, b, reply, answer, unique⟩ := matched.invocation call valid
