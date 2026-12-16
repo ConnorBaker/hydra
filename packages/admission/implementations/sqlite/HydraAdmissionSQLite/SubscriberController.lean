@@ -233,6 +233,299 @@ public theorem withdrawHeld_projected (q : HeldRequest Credential)
     obtain ⟨bound, owner, reasons, auth, member, edit, result⟩ := controller.withdrawHeld_success ok
     exact ⟨bound, owner, reasons, auth, member, ⟨s, t, edit⟩, result⟩
 
+
+/-- The logical state of one closed roster at a subscriber edit. -/
+public structure Cut where
+  /-- Full execution, members and withdrawn generations. -/
+  ledger : SharedAdmission.Ledger String String UInt64 UInt64 String
+  /-- Independent receipts in journal order. -/
+  paid : List (Key × String)
+  /-- A lease may have escaped once this bit is set. -/
+  issued : Bool
+
+private def cut (group : Group) (state : Snapshot) : Cut :=
+  ⟨state.ledger group.roster, state.receipts, state.issued⟩
+
+/-- Successful compare and update of the entire subscriber snapshot.
+Interpreting this as one commit needs faithful pinned SQLite transactions. -/
+public def Applied (group : Group) (before after : Cut) : Prop :=
+  ∃ old new s u t, group.read s = .ok old u ∧
+    group.query (group.update old new) u = .ok "applied" t ∧
+    before = cut group old ∧ after = cut group new
+
+private theorem edit_success {group : Group} {change : Snapshot → Snapshot × α}
+    {reply : α} {s t : World} (ok : group.edit change s = .ok reply t) :
+    ∃ old, Applied group (cut group old) (cut group (change old).1) ∧ (change old).2 = reply := by
+  obtain ⟨⟨reply, source⟩, _, _, final⟩ := EST.bind_ok.mp ok
+  cases final
+  obtain ⟨x, y, step⟩ := source
+  obtain ⟨old, u, read, write⟩ := EST.bind_ok.mp step
+  obtain ⟨answer, _, applied, done⟩ := EST.bind_ok.mp write
+  split at done
+  · rename_i yes
+    cases done
+    exact ⟨old, ⟨_, _, _, _, _, read, by rw [applied, eq_of_beq yes], rfl, rfl⟩, rfl⟩
+  · split at done <;> cases done
+
+/-- The installed controller refers to the members of its authenticated scope. -/
+public def Aligned : Prop :=
+  controller.group.roster.members = controller.scope.members
+
+/-- Opening an authenticated controller fixes the exact member order. -/
+public theorem opened {sqlite database name slots policy executor scope credential s t}
+    (ok : openControllerSQLite sqlite database name slots policy executor scope credential s =
+      .ok (some controller) t) : controller.Aligned := by
+  unfold openControllerSQLite at ok
+  cases h : authorize policy scope ⟨scope, credential, .register⟩ <;> rw [h] at ok <;> try cases ok
+  obtain ⟨group, _, bound, done⟩ := EST.bind_ok.mp ok
+  cases done
+  unfold openGroupSQLite at bound
+  let call : Submission := ⟨scope.call.key, 0, ⟨0, none, scope.call.request.descriptor⟩⟩
+  cases registered : SharedAdmission.Ledger.register call (scope.members.map (·, scope.call)) <;>
+    erw [registered] at bound <;> try cases bound
+  rename_i roster
+  have members : roster.members = scope.members := by
+    unfold SharedAdmission.Ledger.register at registered
+    dsimp only at registered
+    split at registered <;> cases registered
+    simp [Function.comp_def]
+  dsimp only at bound
+  repeat' obtain ⟨_, _, _, bound⟩ := EST.bind_ok.mp bound
+  rename_i pool _ _
+  cases pin : pool.store.lineage <;> rw [pin] at bound <;> try cases bound
+  dsimp only at bound
+  split at bound <;> try cases bound
+  obtain ⟨_, _, _, bound⟩ := EST.bind_ok.mp bound
+  split at bound <;> cases bound
+  exact members
+
+/-- One edit of the installed closed roster. -/
+public def Edit (before after : Cut) : Prop := Applied controller.group before after
+
+/-- Remaining unpaid, unwithdrawn occurrences at this cut. -/
+public def Cut.reasons (state : Cut) := state.ledger.reasons state.paid
+
+/-- Ordinary authenticated withdrawal also works before issuance. The
+accepted edit preserves the issue bit and every independent receipt. -/
+public theorem withdraw_success {requested : Scope} {credential : Credential} {key : Key}
+    {s t : World} (aligned : controller.Aligned)
+    (ok : controller.request ⟨requested, credential, .withdraw key⟩ s = .ok true t) :
+    ∃ owner before after, controller.Authenticated requested credential key owner ∧
+      (∃ member ∈ requested.members, member.key = key ∧ member.owner = owner) ∧
+      controller.Edit before after ∧ after.ledger = before.ledger.withdraw key owner ∧
+      after.paid = before.paid ∧ after.issued = before.issued ∧
+      after.reasons = before.reasons.filter fun r => decide (r.1 ≠ key) := by
+  unfold request at ok
+  obtain ⟨owner, authorized, applied⟩ := (submit_success_iff ..).mp ok
+  obtain ⟨same, auth, member⟩ := (withdraw_iff ..).mp authorized
+  change controller.group.withdraw key owner _ = _ at applied
+  unfold Group.withdraw at applied
+  obtain ⟨state, edit, _⟩ := edit_success applied
+  refine ⟨owner, cut controller.group state, cut controller.group (remove controller.group state key owner),
+    ⟨same, auth⟩, by rw [same]; exact member, edit, removed .., rfl, rfl, ?_⟩
+  have held : authorizeHeld controller.policy controller.scope requested credential key
+      controller.scope.attempt = some owner :=
+    (authorizeHeld_iff ..).mpr ⟨rfl, same, auth, member⟩
+  simp only [Cut.reasons, cut, removed]
+  exact (held_reasons _ _ held (state.ledger controller.group.roster) state.receipts aligned).2
+
+/-- A continuation of subscriber edits at one immutable execution. -/
+public structure Cut.Extends (before after : Cut) : Prop where
+  /-- Execution terms stay fixed. -/
+  same : after.ledger.execution = before.ledger.execution
+  /-- No late subscriber joins the group. -/
+  fixed : after.ledger.members = before.ledger.members
+  /-- No generation reopens demand. -/
+  withdrawn : before.ledger.withdrawn ⊆ after.ledger.withdrawn
+  /-- Every verified receipt survives. -/
+  paid : before.paid ⊆ after.paid
+  /-- An issued lease remains issued. -/
+  issued : before.issued → after.issued
+
+/-- A successful issuance witnesses one particular accepted update, its
+live occurrence and the lease for that group's execution. -/
+public def Issued (pending : Group.Pending) (before : Cut)
+    (lease : Lease (Evidenced.Decision ByteArray) (Evidenced.Observation ByteArray)) : Prop :=
+  Applied pending.group before {before with issued := true} ∧
+    before.issued = false ∧ (∃ reason, reason ∈ before.reasons) ∧
+    lease.key = before.ledger.execution.key ∧ lease.dispatch = pending.group.dispatch ∧
+    ∃ s u, pending.group.claimed s = .ok true u
+
+/-- The pending handle cannot return a lease on a failed comparison. -/
+public theorem issue_success {pending : Group.Pending} {lease} {s t : World}
+    (ok : pending.issue s = .ok (some lease) t) :
+    ∃ before, Issued pending before lease := by
+  unfold Group.Pending.issue at ok
+  obtain ⟨claimed, _, observed, rest⟩ := EST.bind_ok.mp ok
+  cases claimed <;> try cases rest
+  obtain ⟨issued, _, edited, done⟩ := EST.bind_ok.mp rest
+  cases issued
+  · obtain ⟨_, _, _, impossible⟩ := EST.bind_ok.mp done
+    cases impossible
+  cases done
+  obtain ⟨old, applied, issued⟩ := edit_success edited
+  split at issued <;> cases issued
+  rename_i check
+  rw [ite_eq_left check] at applied
+  obtain ⟨fresh, live⟩ := (Group.mayIssue_iff ..).mp check
+  exact ⟨cut pending.group old, applied, fresh, live, rfl, rfl, _, _, observed⟩
+
+/-- No serialized issue cut can follow the disappearance of the last reason.
+This excludes even a handle prepared before the final subscriber edit. -/
+public theorem Issued.not_after_empty {pending : Group.Pending} {lease} {before empty : Cut}
+    (issued : Issued pending before lease) (later : empty.Extends before)
+    (gone : empty.reasons = []) : False :=
+  Group.empty_prevents_issue _ _ _ _ _ later.fixed later.withdrawn later.paid gone
+    ((Group.mayIssue_iff ..).mpr ⟨issued.2.1, issued.2.2.1⟩)
+
+/-- A read of this group's journal before the unused-claim check. -/
+public def ReadCut (group : Group) (before : Cut) (s u : World) : Prop :=
+  ∃ state, group.read s = .ok state u ∧ before = cut group state
+
+/-- Once issuance has won, even an empty roster cannot use the
+unused-claim path. No effect follows this read in cancelUnused. -/
+public theorem cancelUnused_issued {group : Group} {before : Cut} {s u : World}
+    (read : ReadCut group before s u) (issued : before.issued) :
+    group.cancelUnused s = .ok false u := by
+  obtain ⟨state, seen, rfl⟩ := read
+  change state.issued = true at issued
+  unfold Group.cancelUnused
+  refine EST.bind_ok.mpr ⟨_, _, seen, ?_⟩
+  simp only [issued, Bool.true_or, ite_true]
+  rfl
+
+/-- The resolver passed the commit or replay check. The release may be
+a retry. A successful cancellation alone cannot imply a fresh release. -/
+public def Settled (group : Group) (decision : Evidenced.Decision ByteArray) (changed : Bool)
+    (s t : World) : Prop :=
+  let d := group.dispatch
+  let key := group.roster.execution.key
+  ∃ v result,
+    group.pool.store.resolve key d.claimant d.assignment decision s = .ok result v ∧
+    (result == .committed || result == .alreadyCommitted) = true ∧
+    group.pool.store.release key d.assignment v = .ok changed t
+
+private theorem settled {group : Group} {decision : Evidenced.Decision ByteArray} {s t : World}
+    (ok : group.pool.complete group.roster.execution.key group.dispatch decision s = .ok true t) :
+    ∃ changed, Settled group decision changed s t := by
+  unfold Pool.complete at ok
+  obtain ⟨result, u, resolve, done⟩ := EST.bind_ok.mp ok
+  split at done <;> try cases done
+  rename_i yes
+  obtain ⟨_, _, release, last⟩ := EST.bind_ok.mp done
+  obtain ⟨changed, _, released, finish⟩ := EST.bind_ok.mp release
+  cases finish
+  cases last
+  exact ⟨changed, _, _, resolve, yes, released⟩
+
+private theorem recovered {group : Group} {s t : World}
+    {inspect : GrantRecovery.Dispatch UInt64 UInt64 String → IO (Option (Evidenced.Decision ByteArray))}
+    (ok : group.pool.recoverCompleted group.roster.execution.key group.roster.execution.request.descriptor
+      inspect s = .ok true t) :
+    ∃ dispatch decision u v, inspect dispatch u = .ok (some decision) v ∧
+      group.pool.complete group.roster.execution.key dispatch decision v = .ok true t := by
+  unfold Pool.recoverCompleted at ok
+  obtain ⟨grant, _, _, more⟩ := EST.bind_ok.mp ok
+  rcases grant with _ | ⟨⟨(_|_)⟩|_|_⟩ <;> try cases more
+  obtain ⟨permission, _, _, more⟩ := EST.bind_ok.mp more
+  cases permission <;> try cases more
+  all_goals
+    obtain ⟨reply, _, inspected, done⟩ := EST.bind_ok.mp more
+    cases reply <;> try cases done
+    exact ⟨_, _, _, _, inspected, done⟩
+
+private theorem recovered_unused {group : Group} {s t : World}
+    (ok : group.pool.recoverCompleted group.roster.execution.key group.roster.execution.request.descriptor
+      (fun observed => pure (if observed == group.dispatch then some .cancelled else none))
+      s = .ok true t) :
+    ∃ v changed, Settled group .cancelled changed v t := by
+  obtain ⟨dispatch, _, _, _, inspected, done⟩ := recovered ok
+  split at inspected <;> cases inspected
+  rename_i exactDispatch
+  rw [eq_of_beq exactDispatch] at done
+  exact ⟨_, settled done⟩
+
+/-- A successful unused cancellation starts from unissued work with
+no live demand and calls the resolver before the exact slot release. -/
+public theorem cancelUnused_success {group : Group} {s t : World}
+    (ok : group.cancelUnused s = .ok true t) :
+    ∃ before u v changed, ReadCut group before s u ∧ before.issued = false ∧
+      before.reasons = [] ∧ Settled group .cancelled changed v t := by
+  unfold Group.cancelUnused at ok
+  obtain ⟨state, u, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> try cases rest
+  rename_i guard
+  simp at guard
+  obtain ⟨v, change, result⟩ : ∃ v changed, Settled group .cancelled changed v t := by
+    obtain ⟨_, _, _, after⟩ := EST.bind_ok.mp rest
+    split at after
+    · obtain ⟨_, _, _, complete⟩ := EST.bind_ok.mp after
+      exact recovered_unused complete
+    · exact recovered_unused after
+  exact ⟨cut group state, u, v, change, ⟨_, read, rfl⟩, guard.1, guard.2, result⟩
+
+/-- If issuance and owner withdrawal both succeed and that edit leaves
+no live reason, their order on a protected history is forced. Every
+subsequent observation there prevents the unused cancellation path. -/
+public theorem last_withdrawal {requested : Scope} {credential : Credential} {key : Key}
+    {pending : Group.Pending} {lease} {s t p q : World} (aligned : controller.Aligned)
+    (withdrawn : controller.request ⟨requested, credential, .withdraw key⟩ s = .ok true t)
+    (issued : pending.issue p = .ok (some lease) q) :
+    ∃ owner before after launch, controller.Authenticated requested credential key owner ∧
+      (∃ member ∈ requested.members, member.key = key ∧ member.owner = owner) ∧
+      controller.Edit before after ∧ Issued pending launch lease ∧
+      after.paid = before.paid ∧ after.reasons = before.reasons.filter (fun r => decide (r.1 ≠ key)) ∧
+      (after.reasons = [] →
+        (after.Extends launch ∨ Cut.Extends {launch with issued := true} before) →
+        after.issued ∧ ∀ group later u v, after.Extends later → ReadCut group later u v →
+          group.cancelUnused u = .ok false v) := by
+  obtain ⟨owner, before, after, auth, member, edit, _, paid, preserved, reasons⟩ :=
+    controller.withdraw_success aligned withdrawn
+  obtain ⟨launch, started⟩ := issue_success issued
+  refine ⟨owner, before, after, launch, auth, member, edit, started, paid, reasons, ?_⟩
+  intro gone ordered
+  have earlier := ordered.resolve_left fun later => started.not_after_empty later gone
+  have won : after.issued = true := preserved.trans (earlier.issued rfl)
+  exact ⟨won, fun _ _ _ _ later read => cancelUnused_issued read (later.issued won)⟩
+
+/-- The configured executor observed the exact issued attempt. Its
+quiescence and result predicates accepted the same piece of evidence. -/
+public def Inspected (attempt : Attempt) (evidence : Evidence) (decision : Evidenced.Decision ByteArray)
+    (u v : World) : Prop :=
+  attempt = ⟨controller.scope.history, controller.group.roster.execution.key, controller.group.dispatch⟩ ∧
+    controller.executor.inspect attempt u = .ok (some evidence) v ∧
+    controller.executor.quiescent attempt evidence ∧
+    controller.executor.accept attempt evidence = some decision
+
+/-- Evidence for one successful reconciliation, including the release
+reply, which may report no change. -/
+public def Reconciled (s t : World) : Prop :=
+    ∃ before x attempt evidence decision u v changed,
+      ReadCut controller.group before s x ∧ before.issued ∧
+      controller.Inspected attempt evidence decision u v ∧
+      Settled controller.group decision changed v t
+
+/-- Reconciliation cannot use the lack of demand as evidence of a stopped
+executor. It must inspect the exact grant before settlement and release. -/
+public theorem reconcile_success {s t : World} (ok : controller.reconcile s = .ok true t) :
+    controller.Reconciled s t := by
+  unfold reconcile Group.recoverCompleted at ok
+  obtain ⟨state, x, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> try cases rest
+  rename_i issued
+  obtain ⟨dispatch, decision, u, v, inspected, done⟩ := recovered rest
+  split at inspected <;> try cases inspected
+  rename_i exactDispatch
+  have same : dispatch = controller.group.dispatch := eq_of_beq exactDispatch
+  subst dispatch
+  obtain ⟨reply, _, observed, final⟩ := EST.bind_ok.mp inspected
+  change EST.Out.ok (controller.executor.decision _ reply) _ = _ at final
+  obtain ⟨checked, rfl⟩ := EST.Out.ok.inj final
+  obtain ⟨evidence, rfl, stopped, accepted⟩ := (Executor.decision_iff ..).mp checked
+  obtain ⟨changed, resolved⟩ := settled done
+  exact ⟨cut controller.group state, x, _, evidence, decision, u, _, changed, ⟨_, read, rfl⟩,
+    issued, ⟨rfl, observed, stopped, accepted⟩, resolved⟩
+
 end Service
 
 end Hydra.Controller.SharedSubscribers

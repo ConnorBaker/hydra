@@ -101,21 +101,38 @@ private def read (group : Group) : IO Snapshot := do
   unless (toJson snapshot).compress == raw do throw (IO.userError "noncanonical subscriber journal")
   return snapshot
 
--- Each successful edit compares the entire snapshot inside the transaction.
--- Withdrawals and payments only accumulate. Issuance changes false to true once.
-private def edit (group : Group) (change : Snapshot → Snapshot × α) : IO α := do
-  repeat
-    let before ← group.read
-    let (after, reply) := change before
-    let result ← group.query #[s!"
+private def update (group : Group) (before after : Snapshot) : Array String :=
+  #[s!"
       UPDATE hydra_shared_groups SET snapshot = X'{after.encode}'
       WHERE {group.condition} AND snapshot = X'{before.encode}';
       SELECT CASE
         WHEN changes() = 1 AND snapshot = X'{after.encode}' THEN 'applied'
         WHEN changes() = 0 AND snapshot <> X'{before.encode}' THEN 'retry'
         ELSE 'failed' END FROM hydra_shared_groups WHERE {group.condition};"]
-    if result == "applied" then return reply
-    unless result == "retry" do throw (IO.userError "invalid subscriber update")
+
+-- Keep the read and conditional write together. A conflict must begin
+-- again with a new read, even for a previously prepared launch.
+private def tryEdit (group : Group) (change : Snapshot → Snapshot × α) : IO (Option α) := do
+  let before ← group.read
+  let (after, reply) := change before
+  let result ← group.query (group.update before after)
+  if result == "applied" then return some reply
+  unless result == "retry" do throw (IO.userError "invalid subscriber update")
+  return none
+
+-- The proof is erased. This records a successful iteration without
+-- assuming termination or fixing a bound on concurrent edits.
+private def appliedEdit (group : Group) (change : Snapshot → Snapshot × α) :
+    IO { reply : α // ∃ s t, group.tryEdit change s = .ok (some reply) t } := do
+  repeat
+    let step ← MonadAttach.attach (group.tryEdit change)
+    if done : step.val.isSome then
+      return ⟨step.val.get done, by
+        obtain ⟨s, t, ok⟩ := step.property
+        exact ⟨s, t, by rw [Option.some_get, ok]⟩⟩
+
+private def edit (group : Group) (change : Snapshot → Snapshot × α) : IO α := do
+  return (← group.appliedEdit change).val
 
 /-- Apply a withdrawal by the authenticated principal. No active call is stopped. -/
 public def withdraw (group : Group) (key : Key) (owner : String) : IO Unit :=

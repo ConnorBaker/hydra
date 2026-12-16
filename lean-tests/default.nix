@@ -22,6 +22,27 @@ let
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
   '';
+  pauseSubscriberEdit = pkgs.writeShellScript "pause-subscriber-edit" ''
+    set -eu
+    pause() {
+      : > "$raceDir/paused"
+      for ((i=0; i<1000; i++)); do
+        if [[ -e "$raceDir/resume" ]]; then return; fi
+        ${pkgs.coreutils}/bin/sleep 0.02
+      done
+      exit 28
+    }
+    case "$*" in
+      *"UPDATE hydra_shared_groups SET snapshot ="*"THEN 'retry'"*)
+        if [[ "$raceOrder" == withdrawn && ! -e "$raceDir/paused" ]]; then pause; fi
+        reply=$(${pkgs.sqlite.bin}/bin/sqlite3 "$@")
+        printf '%s\n' "$reply" >> "$raceDir/edits"
+        if [[ "$raceOrder" == issued && ! -e "$raceDir/paused" ]]; then pause; fi
+        printf '%s\n' "$reply"
+        ;;
+      *) exec ${pkgs.sqlite.bin}/bin/sqlite3 "$@" ;;
+    esac
+  '';
   replaceSharedPool = pkgs.writeShellScript "replace-shared-pool" ''
     set -eu
     ${pkgs.sqlite.bin}/bin/sqlite3 "$@"
@@ -563,6 +584,12 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   check_lean --run ${./SharedRealization.lean} exercise \
     ${leanLibrary}/bin/hydra-lean ${./SharedRealization.lean} ${pkgs.sqlite.bin}/bin/sqlite3 \
     "$TMPDIR/shared-realization"
+  for order in withdrawn issued; do
+    mkdir "$TMPDIR/subscriber-$order"
+    raceDir="$TMPDIR/subscriber-$order" raceOrder="$order" \
+      check_lean --run ${./SharedRealization.lean} issue-race "$order" \
+        ${pkgs.sqlite.bin}/bin/sqlite3 ${pauseSubscriberEdit} "$TMPDIR/subscriber-$order"
+  done
   for kind in status evidence; do
     mkdir "$TMPDIR/shared-$kind"
     poolDir="$TMPDIR/shared-$kind" check_lean --run ${./SharedRealization.lean} replace "$kind" \
