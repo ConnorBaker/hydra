@@ -1,4 +1,5 @@
 """Linux release pilot. Run inside a fresh delegated systemd user scope."""
+from dataclasses import asdict, dataclass
 from functools import partial
 from http.server import SimpleHTTPRequestHandler, HTTPServer
 from tempfile import TemporaryDirectory
@@ -6,6 +7,7 @@ from threading import Thread
 import argparse
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -15,7 +17,29 @@ import time
 driver = runpy.run_path(str(Path(__file__).with_name("compare-releases.py")))
 reports = runpy.run_path(str(Path(__file__).with_name("release_reports.py")))
 write = driver["write_json"]
-options = argparse.Namespace(workers=4, max_memory_size=1280, controls_only=False)
+
+
+@dataclass(frozen=True)
+class Cell:
+    pin: str
+    workers: int
+    warmup: str
+
+    def command(self, config, provider):
+        options = argparse.Namespace(workers=self.workers, max_memory_size=1280, controls_only=False)
+        return driver["command"](config, config["revisions"][self.pin], provider, options)
+
+
+def arguments(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("config", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--output", required=True, type=Path, help="new private results directory")
+    parser.add_argument("--pin", choices=("earlier", "later"), default="later")
+    parser.add_argument("--workers", choices=(4, 6), type=int, default=4)
+    parser.add_argument("--warmup", choices=("seeded", "read"), default="read",
+                        help="start after seeding, or additionally read both source trees")
+    args = parser.parse_args(argv)
+    return args.config, args.output.resolve(), Cell(args.pin, args.workers, args.warmup)
 
 
 def output(*cmd):
@@ -48,6 +72,55 @@ def stock(argv):
     return dict(drvPath=drv, outputs={"out": out}), roots
 
 
+def source_trees(directory, source):
+    return Path(source), directory / "evaluator" / source[1:]
+
+
+def sample_pages(directory, source, fincore):
+    # Request a cachestat-only field to avoid treating a restricted mincore
+    # result as evidence that every page is resident. Filesystem caches (e.g.
+    # the ZFS ARC) may still hold data outside the Linux page cache.
+    samples = []
+    for tree in source_trees(directory, source):
+        for name in ("release.nix", "all-packages.nix"):
+            path = str(tree / "pkgs" / "top-level" / name)
+            sample = dict(file=path, pages=None)
+            try:
+                proc = subprocess.run([fincore, "-bJ", "-o", "FILE,SIZE,PAGES,DIRTY_PAGES", path],
+                                      capture_output=True, text=True, timeout=10, check=True)
+                row, = json.loads(proc.stdout)["fincore"]
+                if (row["file"] == path and type(row["dirty_pages"]) is int
+                        and type(row["pages"]) is int and row["pages"] >= 0):
+                    sample.update(size=row["size"], pages=row["pages"])
+            except (OSError, subprocess.SubprocessError, KeyError, ValueError, TypeError) as error:
+                sample["error"] = getattr(error, "stderr", None) or str(error)
+            samples.append(sample)
+    return samples
+
+
+def warmup(directory, source, treatment):
+    if treatment == "seeded":
+        return []
+    require(treatment == "read", "unknown warmup")
+    # The store copy itself can warm pages. Never flush shared caches.
+    counts = []
+    for tree in source_trees(directory, source):
+        count = 0
+        for base, _, files in tree.walk(on_error=raise_error):
+            for name in files:
+                path = base / name
+                if not path.is_symlink():
+                    path.read_bytes()
+                    count += 1
+        counts.append(count)
+    require(counts[0] == counts[1] > 0, "incomplete source warmup")
+    return counts
+
+
+def raise_error(error):
+    raise error
+
+
 def prepare(directory, pin, expected, roots):
     store = "local?root=" + str(directory / "builder")
     remote = "local?root=" + str(directory / "evaluator")
@@ -57,13 +130,6 @@ def prepare(directory, pin, expected, roots):
     require(expected["outputs"]["out"] not in inventory, "prebuilt output")
     require(output("nix", "--store", remote, "path-info", "--all") == pin["source"], "evaluator seed")
     write(directory / "seed.json", inventory)
-    # Read regular source files through both possible mount paths. Never follow symlinks.
-    for tree in (Path(pin["source"]), directory / "evaluator" / pin["source"][1:]):
-        for base, _, files in os.walk(tree):
-            for name in files:
-                path = Path(base) / name
-                if not path.is_symlink():
-                    path.read_bytes()
     return store, remote
 
 
@@ -105,17 +171,21 @@ def build_command(config, store, drv):
             drv + "^out"]
 
 
-def observe(directory, config, pin, expected, roots, scope, position, provider):
+def observe(directory, config, cell, expected, roots, scope, position, provider):
+    pin = config["revisions"][cell.pin]
     directory.mkdir()
     print("Preparing", directory, flush=True)
     store, remote = prepare(directory, pin, expected, roots)
+    files = warmup(directory, pin["source"], cell.warmup)
     env = driver["environment"](directory, config["shell"])
     env.update(NIX_REMOTE=remote, IETS_PROGRESS="false", IETS_OFFLINE="1")
-    argv = driver["command"](config, pin, provider, options)
+    argv = cell.command(config, provider)
     group = scope / directory.name
     group.mkdir()
     launch = evaluator_command(config, group, argv)
-    status = dict(revision=pin["rev"], provider=provider, position=position, argv=argv, command=launch,
+    status = dict(cell=asdict(cell), filesRead=files,
+                  pageSamples=sample_pages(directory, pin["source"], config["fincore"]),
+                  revision=pin["rev"], provider=provider, position=position, argv=argv, command=launch,
                   scope="full", shell=config["shell"], environment=env, exit=None, complete=False,
                   cpuUsec=None, peakBytes=None, firstKnownOut=None, selected=None, launchWindow=None,
                   elapsed=None, buildExit=None, load=os.getloadavg())
@@ -240,22 +310,30 @@ def transfer(directory, root):
     return actual
 
 
-def verify_trial(directory, config, position, provider, summary, expected, scope):
+def verify_trial(directory, config, position, provider, summary, expected, scope, cell):
     """Reconcile the independent stream replay, invocation and live observations."""
     status = json.loads((directory / "status.json").read_bytes())
-    pin = config["revisions"]["later"]
-    argv = driver["command"](config, pin, provider, options)
+    pin = config["revisions"][cell.pin]
+    argv = cell.command(config, provider)
     env = status["environment"]
+    files = status["filesRead"]
+    require(status["cell"] == asdict(cell) and status["scope"] == "full", "crossed cell")
+    require(files == [] if cell.warmup == "seeded" else len(files) == 2 and files[0] == files[1] > 0,
+            "crossed warmup")
     require(status["position"] == position and status["provider"] == provider
             and status["revision"] == pin["rev"] and status["argv"] == argv
             and status["command"] == evaluator_command(config, scope / directory.name, argv)
             and status["exit"] == 0 and status["complete"]
             and status["shell"] == config["shell"] == env["SHELL"], "crossed invocation")
     store = "local?root=" + str(directory / "builder")
+    # Wrapper exit can precede observation of buffered reports and build logs.
+    first, selected = status["firstKnownOut"]["seconds"], status["selected"]["seconds"]
+    lower, upper = status["launchWindow"]
+    require(all(type(v) in (float, int) and math.isfinite(v) and v >= 0
+                for v in (first, selected, status["dispatch"], lower, upper, status["elapsed"]))
+            and first <= selected <= status["dispatch"] == lower <= upper, "invalid timing")
     require(status["buildCommand"] == build_command(config, store, expected["drvPath"])
-            and status["buildExit"] == 0 and status["launchWindow"]
-            and status["selected"]["seconds"] <= status["dispatch"] == status["launchWindow"][0]
-            <= status["launchWindow"][1] and json.loads((directory / "build.json").read_bytes()) == [expected],
+            and status["buildExit"] == 0 and json.loads((directory / "build.json").read_bytes()) == [expected],
             "unverified selected build")
     for label, field in [("firstKnownOut", "firstKnownOut"), ("selected", "hello")]:
         mark = status[label]
@@ -266,12 +344,12 @@ def verify_trial(directory, config, position, provider, summary, expected, scope
                       ("XDG_CONFIG_HOME", "user-config"), ("NIX_CONF_DIR", "nix-config")]:
         require(env.pop(key) == str(directory / name), "crossed private directory")
     require(env.pop("NIX_REMOTE") == "local?root=" + str(directory / "evaluator"), "crossed evaluator")
-    return (directory / "seed.json").read_bytes(), env
+    return (directory / "seed.json").read_bytes(), env, files
 
 
-def publish(base, expected, config, scope):
+def publish(base, expected, config, scope, cell):
     runs = json.loads((base / "comparison/summary.json").read_bytes())["runs"]
-    seeds = [verify_trial(base / name, config, i, provider, runs[name], expected, scope)
+    seeds = [verify_trial(base / name, config, i, provider, runs[name], expected, scope, cell)
              for i, (name, provider) in enumerate(zip(reports["RUNS"], driver["ORDER"], strict=True), 1)]
     require(all(seed == seeds[0] for seed in seeds), "different build seeds or evaluator environments")
     prior = None
@@ -283,29 +361,25 @@ def publish(base, expected, config, scope):
         prior = actual
 
 
-def collect(config, base):
+def collect(config, base, cell):
     require(not any(c in str(base) for c in "?#&%"), "unsupported store URI character")
     scope = delegate()
     base.mkdir(parents=True)
-    pin = config["revisions"]["later"]
     original = dict(os.environ)
     os.environ.clear()
     os.environ.update(PATH=original["PATH"], HOME=original["HOME"], TMPDIR=original["TMPDIR"],
                       SHELL=config["shell"], LC_ALL="C", NIX_PATH="", NIX_USER_CONF_FILES="",
                       NIX_CONF_DIR=str(base / "empty"), NIX_CONFIG="experimental-features = nix-command flakes")
-    expected, roots = stock(driver["command"](config, pin, "iets", options))
-    write(base / "inputs.json", dict(config=config, expected=expected, roots=roots,
+    expected, roots = stock(cell.command(config, "iets"))
+    write(base / "inputs.json", dict(config=config, cell=asdict(cell), expected=expected, roots=roots,
                                      nix=output("nix", "--version"), environment=dict(os.environ)))
     for position, provider in enumerate(driver["ORDER"], 1):
-        observe(base / f"{position}-{provider}", config, pin, expected, roots, scope, position, provider)
+        observe(base / f"{position}-{provider}", config, cell, expected, roots, scope, position, provider)
     require(reports["main"](base, release_jobs=["hello"]) == 0, "report disagreement")
-    publish(base, expected, config, scope)
+    publish(base, expected, config, scope, cell)
 
 
 if __name__ == "__main__":
     os.umask(0o077)
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("config", type=Path, help=argparse.SUPPRESS)
-    parser.add_argument("--output", required=True, type=Path, help="new private results directory")
-    args = parser.parse_args()
-    collect(json.loads(args.config.read_bytes()), args.output.resolve())
+    config_path, output_dir, selected_cell = arguments()
+    collect(json.loads(config_path.read_bytes()), output_dir, selected_cell)

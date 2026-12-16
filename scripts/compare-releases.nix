@@ -19,6 +19,7 @@ let
       nixEvalJobs = "${nix-eval-jobs}/bin/nix-eval-jobs";
       shell = pkgs.runtimeShell;
       releaseJobs = import ../examples/nixpkgs-release/builds.nix;
+      fincore = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux "${pkgs.util-linux}/bin/fincore";
       time = "${pkgs.time}/bin/time";
       timeout = "${pkgs.coreutils}/bin/timeout";
       comparator = "${./release_reports.py}";
