@@ -104,9 +104,10 @@ loss of a voting majority and general partition fencing remain open.
 
 ## Limits
 
-Power loss excludes the old writer in this drill. Health checks, lease
-expiry and a software watchdog alone cannot establish physical fencing
-under partition, kernel stalls or arbitrary scheduling delays. The hook
+In the power-loss case, stopping the VM excludes the old writer.
+Health checks, lease expiry and a software watchdog alone cannot establish
+physical fencing under partition, kernel stalls or arbitrary scheduling
+delays. The hook
 compares local replay with local receipt at one observation. It has no
 independent record of the old writer's protected position. The registry's
 SQL adapter selects `synchronous_commit = on` within writes even though
