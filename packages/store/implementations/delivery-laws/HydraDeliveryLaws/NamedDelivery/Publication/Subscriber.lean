@@ -295,6 +295,8 @@ public def ScheduledMember (row : FamilyRow) (item : Publication.Entry × Family
   ∃ a b order reference claim,
     Publication.ReadAck row.ack item.1 a b ∧
     Publication.bindEntry row.query item.1 = some (order, reference) ∧
+    row.original?.all (fun e => toJson e ==
+      toJson (Issuance.Stored.mk item.1.issued (some item.1.winner) item.1.registration?)) = true ∧
     (order == row.authorized) = true ∧ order.check = .ok claim ∧
     ReadMarker order claim row.registry (some reference) ∧
     row.registry.directory.toString = order.directory ∧
@@ -330,9 +332,9 @@ private theorem scheduled_member (ok : readRow row s = .ok item t) : ScheduledMe
   obtain ⟨_, _, _, _, prior, returned⟩ := withOrder_action locked
   cases returned
   subst saved
-  obtain ⟨original, picked, dir, dest, key, exactRef⟩ := valid
+  obtain ⟨issuer, original, picked, dir, dest, key, exactRef⟩ := valid
   exact ⟨s, u, order, reference, claim, Publication.loadAck_read loaded,
-    bound, original, except_ok checked, prior, dir, dest, rfl, rfl, key, exactRef, picked,
+    bound, issuer, original, except_ok checked, prior, dir, dest, rfl, rfl, key, exactRef, picked,
     fun issued => issued.dispatch bound picked⟩
 
 private theorem scheduled_rows {rows : List FamilyRow}
@@ -414,7 +416,72 @@ public theorem retainScheduled_direct {registry : Registry} {key tag : String}
       · exact ⟨_, head⟩
       · exact ih tail
   obtain ⟨item, evidence⟩ := found
-  obtain ⟨_, _, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, path, dispatch⟩ := evidence
+  obtain ⟨_, _, _, _, _, loaded, _, _, _, _, _, _, _, _, _, _, _, path, dispatch⟩ := evidence
   exact ⟨_, path, dispatch (authorized row member _ _ _ loaded)⟩
+
+private theorem provisioned {registry : Registry} {inputs : List FamilyInput} {rows : List FamilyRow}
+    {acc : List FamilyRow}
+    (ok : List.mapM.loop (provision registry) inputs acc s = .ok rows t) :
+    ∃ tail, rows = acc.reverse ++ tail ∧
+    List.Forall₂ (fun input row => row.original? = some input.issued ∧
+      row.ack.toString = input.ack ∧ row.authorized = input.issued.order) inputs tail := by
+  induction inputs generalizing acc s with
+  | nil => rw [List.mapM.loop] at ok; cases ok; exact ⟨[], by simp, .nil⟩
+  | cons input inputs ih =>
+    rw [List.mapM.loop] at ok
+    obtain ⟨_, _, head, ok⟩ := EST.bind_ok.mp ok
+    obtain ⟨tail, eq, covered⟩ := ih ok
+    simp only [List.reverse_cons, List.append_assoc, List.singleton_append] at eq
+    refine ⟨_, eq, .cons ?_ covered⟩
+    unfold provision at head
+    dsimp only at head
+    cases h : input.issued.winner? <;> rw [h] at head
+    · cases head
+    obtain ⟨_, _, _, head⟩ := EST.bind_ok.mp head
+    obtain ⟨⟨_, _⟩, _, _, head⟩ := EST.bind_ok.mp head
+    cases head
+    exact ⟨rfl, rfl, rfl⟩
+
+/-- A positive local command used the locked policy at the challenged key.
+Each checked row has its independently provisioned original event, order
+and ACK path. The output encodes the retained receipt from this invocation. -/
+public theorem runFamily_read {nix file : System.FilePath} {client : Nix.Client}
+    {key : String} {report : Json}
+    (ok : runFamily nix client file key s = .ok report t) :
+    ∃ policy a b registry release u v rows tag x y pin source,
+      readFamilyPolicy file a = .ok policy b ∧
+      policy.key = key ∧
+      openLocal nix client policy.directory policy.receiver "/nix/store" u =
+        .ok (registry, release) v ∧
+      List.Forall₂ (fun input row => row.original? = some input.issued ∧
+        row.ack.toString = input.ack ∧ row.authorized = input.issued.order)
+        (policy.first :: policy.remaining) rows ∧
+      retainScheduled registry key policy.selection rows tag x = .ok (some (pin, source)) y ∧
+      familyReport pin source = .ok report ∧
+      ∃ cut, VerifiedRead registry tag pin cut := by
+  unfold runFamily at ok
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨policy, _, locked, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i keyEq
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  obtain ⟨⟨registry, release⟩, _, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨rows, _, built, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨result, _, retained, out⟩ := EST.bind_ok.mp ok
+  cases result with
+  | none => cases out
+  | some pair =>
+    obtain ⟨pin, source⟩ := pair
+    obtain ⟨_, _, _, _, _, _, _, _, _, _, _, read⟩ := retainScheduled_read retained
+    obtain ⟨_, rfl, related⟩ := provisioned (acc := []) built
+    exact ⟨policy, _, _, registry, release, _, _, _, _, _, _, pin, source,
+      locked, keyEq, opened, related, retained, except_ok out, read⟩
 
 end Hydra.Store.NamedReceipt.Receiver

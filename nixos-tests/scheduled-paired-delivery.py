@@ -108,6 +108,7 @@ class RemoteDelivery:
     def __init__(self, host, dest, source, public, retained):
         row = retained[0]
         self.host, self.dest, self.source, self.row = host, dest, source, row
+        self.public = public
         self.ack = f"{state}/sender-ack.json"
         self.calls = f"{state}/publishes"
         directory = f"{state}/receiver"
@@ -483,3 +484,79 @@ fi
         self.check_calls(2)
         assert self.snapshot() == self.history
         host.succeed(f"systemctl stop {builder['unit']}", timeout=timeout)
+
+    def provision_family(self):
+        # The operator transports immutable evidence under the original
+        # locks. Authorize from the issuer independently of the ACK pair.
+        host, dest = self.host, self.dest
+        path = f"{state}/family"
+        dest.succeed(f"install -d -m 0700 {path}")
+
+        def snapshot(order, ack, name):
+            read = """
+import fcntl, json, sys
+order, ack = sys.argv[1:]
+def load(path, *names):
+    with open(path + ".lock", "rb") as lock:
+        fcntl.flock(lock, fcntl.LOCK_SH)
+        for name in names:
+            with open(path + name) as source:
+                print(json.dumps(json.load(source)))
+load(order, ".issuance")
+load(ack, "", ".publication")
+"""
+            raw = host.succeed(shlex.join([tools["python"], "-c", read, order, ack]))
+            issued, saved, companion = map(json.loads, raw.splitlines())
+            assert saved["report"] and saved["order"] == issued["order"] and companion == issued
+            target = f"{path}/{name}.ack"
+            configure(dest, target, saved)
+            configure(dest, target + ".publication", companion)
+            dest.succeed(f"install -m 0600 /dev/null {target}.lock")
+            return {"issued": issued, "ack": target}
+
+        selected = snapshot(f"{state}/sibling-order.json", self.sibling_ack, "selected")
+        other = snapshot(self.order_path, self.ack, "other")
+        assert selected["issued"]["request"]["selection"] == self.sibling.selection
+        assert other["issued"]["request"]["selection"] == self.row.selection
+        assert self.sibling.selection and self.row.selection
+        assert self.sibling.selection["job"] != self.row.selection["job"]
+        policy = {"key": "scheduled-dev", "receiver": self.sibling_order["receiver"],
+                  "directory": self.sibling_order["directory"], "first": selected, "remaining": []}
+        configure(dest, f"{path}/approved.json", policy)
+        configure(dest, f"{path}/crossed.json", policy | {"first": other | {"ack": selected["ack"]}})
+        configure(dest, f"{path}/mixed.json", policy | {"remaining": [other]})
+
+    def retain_family(self, delivery):
+        # This job selected only dev. The other confirmed job cannot
+        # supply a second output or replace the authorized issuance.
+        dest, row = self.dest, self.sibling
+        assert delivery.build == row and row.selection and row.selection["output"] == "dev"
+        path, directory = f"{state}/family", self.sibling_order["directory"]
+        run = ["env", f"NIX_CONFIG=extra-trusted-public-keys = {self.public}",
+               tools["worker"], "--retain-named-family"]
+        approved = [*run, f"{path}/approved.json", "scheduled-dev"]
+        refused(dest, [*approved[:-1], "other"], "unexpected receiving family key")
+        refused(dest, [*run, f"{path}/crossed.json", "scheduled-dev"], "conflicting scheduled publication")
+        refused(dest, [*run, f"{path}/mixed.json", "scheduled-dev"], "receiving family unavailable")
+        dest.succeed(f"test ! -e {directory}/scheduled-dev.json && test ! -e {directory}/other.json")
+        assert sole_root(dest, row.output) == delivery.root
+
+        def capture(source):
+            reply = json.loads(dest.succeed(shlex.join(approved), timeout=timeout))
+            assert reply["source"] == source
+            receipt = reply["receipt"]
+            check_receipt(json.dumps(receipt), row.output, row.closure)
+            return receipt
+
+        first = capture("members")
+        assert first["reference"] != delivery.token
+        assert json.loads(first["reference"])["key"] == "scheduled-dev"
+        # After all ordinary receiver assertions, remove only this member
+        # link. The family must protect the output independently through GC.
+        dest.succeed(shlex.join(["unlink", delivery.root]))
+        dest.succeed(shlex.join([nix_store, "--store", "local", "--gc"]), timeout=timeout)
+        assert sole_root(dest, row.output) == f"{directory}/scheduled-dev.root-0"
+        refused(dest, delivery.recheck, "destination retention is not active")
+        replay = capture("existing")
+        assert replay["tag"] != first["tag"] and replay == first | {"tag": replay["tag"]}
+        assert selected_closure(dest, row.output) == row.closure

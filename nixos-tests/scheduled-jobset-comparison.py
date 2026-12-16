@@ -721,10 +721,15 @@ def check_delivered_run(transfer, runs, phase):
     print(f"Historical run {original['id']} selected receiver {destination}, phase {phase}", flush=True)
 
 
-def finish_receiver(machine, destination, client, deliveries, provider):
+def finish_receiver(machine, destination, client, deliveries, provider, transfer=None):
+    if transfer is not None:
+        transfer.provision_family()
     machine.shutdown()
     with subtest(f"{provider} receiver verifies retained closures after worker shutdown and collection"):
         check_received(destination, client, deliveries)
+    if transfer is not None:
+        with subtest("Reopen the authorized scheduled dev family after sender shutdown and member loss"):
+            transfer.retain_family(deliveries[1])
     destination.shutdown()
 
 
@@ -837,7 +842,7 @@ for host, remote, destination, name, address, client in (
             with subtest("Run an approved build on a cold foreground worker and refuse managed publication"):
                 approved_build(host, remote, destination, tools["executor"], inputreplica)
             remote.shutdown()
-    finish_receiver(host, destination, client, deliveries, name)
+    finish_receiver(host, destination, client, deliveries, name, transfer)
 
 assert pending_delivery is None
 compare(results, alternate_case)

@@ -65,6 +65,27 @@ def scheduled(phase, location=site, **kwargs):
 
 
 scheduled("issue")
+
+
+def approved(name):
+    return {"issued": json.loads((root / f"{name}.order.issuance").read_text()),
+            "ack": str(root / f"{name}.ack")}
+
+
+policy = dict(key="scheduled-pair", receiver="scheduled", directory=str(pins),
+              first=approved("out"), remaining=[approved("dev")])
+(root / "family-policy.json").write_text(json.dumps(policy))
+scheduled("bad-key", failure="unexpected receiving family key")
+assert not (pins / "unexpected.json").exists()
+# The order and the winning assignment still match if only the worker's
+# observation tag changes. The original issued event must match as well.
+event = root / "dev.ack.publication"
+original_event = event.read_bytes()
+different = json.loads(original_event)
+different["winner"]["retained"]["tag"] = "different-worker-read"
+event.write_text(json.dumps(different))
+scheduled("retain", failure="unexpected scheduled receiving reference")
+event.write_bytes(original_event)
 scheduled("wrong", failure="unexpected scheduled receiving reference")
 confirmation = next(pins.glob("*.delivery.json"))
 original = confirmation.read_bytes()
@@ -74,13 +95,17 @@ confirmation.write_text(json.dumps(prepared, separators=(",", ":"), sort_keys=Tr
 scheduled("retain", failure="missing matching receiver confirmation")
 assert not (pins / "scheduled-pair.json").exists()
 confirmation.write_bytes(original)
-scheduled("retain")
+installed = json.loads(scheduled("retain"))
+assert installed["source"] == "members"
+receipt = installed["receipt"]
+assert receipt["roots"] == first["roots"] + second["roots"]
+assert receipt["closure"] == first["closure"] | second["closure"]
 invoke(store, "--store", site, "--gc")
 invoke(store, "--store", site, "--verify-path", one, two, shared)
 scheduled("crossed", source, failure="retention binding conflicts with the configured registry")
 # A copied ACK pair can be made internally consistent with a different
 # occurrence. The existing family must still require the original entries.
-originals = {p: p.read_bytes() for p in pins.glob("*.ack.publication")}
+originals = {p: p.read_bytes() for p in root.glob("*.ack.publication")}
 assert len(originals) == 2
 for path, original in originals.items():
     copied = json.loads(original)
@@ -89,7 +114,9 @@ for path, original in originals.items():
 scheduled("forged")
 for path, original in originals.items():
     path.write_bytes(original)
-scheduled("replay")
+reopened = json.loads(scheduled("replay"))
+assert reopened["source"] == "existing" and reopened["receipt"]["tag"] != receipt["tag"]
+assert reopened["receipt"] == receipt | {"tag": reopened["receipt"]["tag"]}
 invoke(store, "--store", site, "--gc")
 assert set(invoke(store, "--store", site, "--check-validity", "--print-invalid",
                   one, two, shared).splitlines()) == {one, two, shared}

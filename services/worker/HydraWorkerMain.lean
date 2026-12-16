@@ -130,6 +130,7 @@ private def usage (program : String) : String := s!"usage: {program} CONFIG [HOS
   s!"       {program} --issue-named CONFIG REGISTRY ISSUE.json RECEIPT.json ORDER.json\n" ++
   s!"       {program} --resume-named CONFIG REGISTRY ORDER.json\n" ++
   s!"       {program} --retain-named CONFIG REGISTRY REQUEST.json [REFERENCE]\n" ++
+  s!"       {program} --retain-named-family POLICY.json KEY\n" ++
   s!"       {program} --serve-named-receiver CONFIG ORDER.json\n" ++
   s!"       {program} --deliver-named CONFIG ORDER.json ACK.json\n" ++
   s!"       {program} --reconcile-named INVENTORY.json\n" ++
@@ -1004,6 +1005,13 @@ private def runCommand (usage : String) : List String → IO UInt32
     runWorker file (.retained directory request (.retain rest.head?))
     return 0
   | "--retain-named" :: _ => throw (IO.userError usage)
+  | ["--retain-named-family", policy, key] => do
+    let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
+    let store ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
+    let report ← Store.NamedReceipt.Receiver.runFamily nix ⟨store, "local"⟩ policy key
+    IO.println report.compress
+    return 0
+  | "--retain-named-family" :: _ => throw (IO.userError usage)
   | ["--serve-named-receiver", config, order] => serveReceiver config order *> pure 0
   | ["--deliver-named", config, order, ack] => deliverNamed config order ack false *> pure 0
   | ["--reconcile-named", inventory] => reconcileNamed inventory
