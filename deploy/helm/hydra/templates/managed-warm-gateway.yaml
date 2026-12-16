@@ -1,0 +1,79 @@
+{{- with .Values.managedWarmGateway }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: hydra-managed-warm-gateway
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: hydra-managed-warm-gateway
+  template:
+    metadata:
+      labels:
+        app: hydra-managed-warm-gateway
+    spec:
+      automountServiceAccountToken: false
+      nodeSelector:
+        kubernetes.io/hostname: {{ .hostname | quote }}
+      containers:
+        - name: gateway
+          image: {{ .image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ .executable | quote }}
+            - /run/hydra/gateway.json
+            - "8089"
+          env:
+            - name: LEAN_NUM_THREADS
+              value: "2"
+          readinessProbe:
+            exec:
+              command:
+                - {{ .curl | quote }}
+                - --fail
+                - --silent
+                - --max-time
+                - "4"
+                - http://127.0.0.1:8089/api/v1/jobsets
+            periodSeconds: 3
+            timeoutSeconds: 5
+          volumeMounts:
+            - name: settings
+              mountPath: /run/hydra
+              readOnly: true
+        - name: proxy
+          image: {{ .image | quote }}
+          imagePullPolicy: Never
+          command:
+            - {{ .socat | quote }}
+            - TCP4-LISTEN:8080,reuseaddr,fork
+            - TCP4:127.0.0.1:8089
+          ports:
+            - name: http
+              containerPort: 8080
+      volumes:
+        - name: settings
+          secret:
+            secretName: {{ .secret | quote }}
+            defaultMode: 256
+            items:
+              - key: gateway.json
+                path: gateway.json
+              - key: pg_service.conf
+                path: pg_service.conf
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: hydra-managed-warm-gateway
+  namespace: {{ $.Release.Namespace | quote }}
+spec:
+  selector:
+    app: hydra-managed-warm-gateway
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+{{- end }}

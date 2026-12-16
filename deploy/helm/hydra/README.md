@@ -11,6 +11,7 @@ The chart alone does not provision a production system.
 | --- | --- | --- |
 | [Browser and backend](#prepare-the-browser-and-backend-releases) | Install `hydra-backend` first, then `hydra-web` | Kubernetes runs the evaluator and gateways. Services route builds to host-managed workers. |
 | [Reusable workers](#scale-reusable-realization-workers) | Install `hydra-workers` separately | Kubernetes runs the workers. The scheduler and scaler on the ledger host control admission and replica counts. |
+| [Scheduled gateway](#serve-a-scheduled-managed-warm-jobset) | Install the host worker Service first, then the gateway | A gateway Pod accepts triggers. Separate host processes supervise evaluation and warm realization. |
 
 Enable at least one role.
 Resource names are fixed, so install each role only once per namespace.
@@ -226,6 +227,67 @@ and compares the promoted database with the original claimed occurrence
 before letting the client retry. The retained worker and execution
 directory stay on the same host. This check still uses explicit grants
 and gate changes and does not exercise the browser or automatic scaling.
+
+## Serve a scheduled managed warm jobset
+
+The [two-guest K3s fixture](../../../nixos-tests/kubernetes-managed-warm-scheduled.py)
+assembles one scheduled jobset. Its evaluator and stock worker run as separate
+processes on the same guest and share its Nix store. The other guest hosts
+the gateway Pod, two controllers and one PostgreSQL instance. This setup
+tests gateway replacement. It does not cover independent store failure,
+PostgreSQL promotion or publication to a receiver.
+
+1. Provision the evaluator journal and pin its authority. Install the source
+   registry, evaluator ledger and managed destination in three databases.
+   The [fixture helper](../../../nixos-tests/KubernetesManagedWarm.lean)
+   installs the matching policy and records the two ledger identities.
+   Start the host worker and check its route through the Helm builder
+   Service before enrolling its live supervisor identity.
+2. Put the source writer in `remote.registry.postgres` and set
+   `remote.registry.executable` to the image's absolute `psql` path.
+   Under `remote.managedWarmQueue`, pin both histories, the worker scope,
+   the wire history, the evaluation placement and the original selection.
+   Give each of `evaluator` and `destination` read-only `registry` and
+   `ledger` services in `/run/hydra/pg_service.conf`. Only the source
+   registry needs a gateway writer. Keep controller credentials separate.
+3. Preload a gateway image with the gateway, psql, gzip, curl and socat.
+   Set these values to match the node and image. The gateway must be able
+   to read root-owned files with mode 0400. Only its container mounts the
+   two Secret keys. The HTTP probe checks the jobset list after startup.
+   Check the exact run for durable state and progress.
+
+```yaml
+managedWarmGateway:
+  hostname: kube2
+  image: hydra-scheduled-gateway:fixture
+  executable: /bin/hydra-web-gateway
+  curl: /bin/curl
+  socat: /bin/socat
+  secret: scheduled-gateway
+```
+
+```sh
+kubectl -n hydra create secret generic scheduled-gateway \
+  --from-file=gateway.json --from-file=pg_service.conf
+helm install scheduled deploy/helm/hydra -n hydra -f scheduled.yaml
+```
+
+The fixture driver supervises one request. It saves the exact `triggerId`
+and force choice before posting to `/api/v1/jobsets/demo/scheduled/trigger`.
+It checks the original scoped registry row before every invocation of
+`hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID`. Unknown tokens
+fail. Reuse the saved token after restart. There is no automatic trigger
+scan. Keep the evaluator roster dedicated because admission and visits
+can cover that roster even though transfer targets one trigger.
+
+The reconciler takes the same pins under top-level `managedWarmQueue`,
+a read-only source registry and writable evaluator ledger and destination.
+Run it repeatedly against the configured project, jobset and evaluator route.
+Transfer registers the child. Run `hydra-scheduler-postgres schedule-managed-warm CONFIG`
+separately to grant and dispatch work. The fixture checks the selected output
+through the original run URL while evaluation remains open. Successful
+direct evaluation still holds capacity until the operator explicitly trusts
+that producer's exit as quiescence with `trustDirectSuccess`.
 
 ## Scale reusable realization workers
 
@@ -455,6 +517,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | --- | --- | --- |
 | [`kubernetes-host-directory`](../../../nixos-tests/kubernetes-host-directory.py) | Replace a systemd supervisor while keeping one Service and execution directory. Check explicit re-enrollment and refusal of ungranted work. | 8 GiB |
 | [`kubernetes-managed-warm-host`](../../../nixos-tests/kubernetes-managed-warm-host.py) | Check route enrollment, closed-gate refusal, admitted stock Nix execution and replay across supervisor replacement. | 8 GiB |
+| [`kubernetes-managed-warm-scheduled`](../../../nixos-tests/kubernetes-managed-warm-scheduled.py) | Reconcile a saved trigger, realize its first report and replace the gateway before sealing evaluation. | 8 GiB |
 | [`kubernetes-managed-warm-host-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py) | Lose the synchronous writer during a stock build. Retry through the original Service and replay completion after supervisor replacement. | 16 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |

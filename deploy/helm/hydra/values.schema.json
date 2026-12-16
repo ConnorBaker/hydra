@@ -4,6 +4,19 @@
   "additionalProperties": false,
   "required": ["evaluator", "builders", "web", "workers"],
   "properties": {
+    "managedWarmGateway": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["hostname", "image", "executable", "curl", "socat", "secret"],
+      "properties": {
+        "hostname": {"$ref": "#/definitions/nodeLabel"},
+        "image": {"type": "string", "pattern": "^\\S+$"},
+        "executable": {"$ref": "#/definitions/path"},
+        "curl": {"$ref": "#/definitions/path"},
+        "socat": {"$ref": "#/definitions/path"},
+        "secret": {"$ref": "#/definitions/service"}
+      }
+    },
     "workers": {
       "type": "array",
       "items": {

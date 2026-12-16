@@ -282,9 +282,35 @@ def check(chart, directory, fixture):
     hosts = frontend["hosts"] | {"replacement": frontend["hosts"]["primary"]}
     reject(package, {"web": frontend | {"hosts": hosts}}, "Web hosts must be distinct")
 
+    gateway = {"image": "hydra-scheduled:fixture", "hostname": "kube2", "secret": "scheduled-settings",
+               "executable": "/bin/hydra-web-gateway", "curl": "/bin/curl", "socat": "/bin/socat"}
+    managed = {"managedWarmGateway": gateway}
+    test_web.write_text(json.dumps(managed))
+    resources = render("scheduled", test_web)
+    name = "hydra-managed-warm-gateway"
+    labels, spec = pod(resources, name, gateway["hostname"], 1)
+    service = resources.pop(("Service", name))["spec"]
+    assert service["selector"] == labels and not resources
+    assert service["ports"] == [{"name": "http", "port": 8080, "targetPort": "http"}]
+    listener, proxy = spec["containers"]
+    assert listener["command"] == [gateway["executable"], "/run/hydra/gateway.json", "8089"]
+    probe = listener["readinessProbe"]["exec"]["command"]
+    assert probe[0] == gateway["curl"] and probe[-1] == "http://127.0.0.1:8089/api/v1/jobsets" and "--fail" in probe
+    assert proxy["command"] == [gateway["socat"], "TCP4-LISTEN:8080,reuseaddr,fork", "TCP4:127.0.0.1:8089"]
+    assert "volumeMounts" not in proxy
+    assert listener["volumeMounts"] == [{"name": "settings", "mountPath": "/run/hydra", "readOnly": True}]
+    assert spec["volumes"] == [{"name": "settings", "secret": {
+        "secretName": gateway["secret"], "defaultMode": 0o400,
+        "items": [{"key": k, "path": k} for k in ("gateway.json", "pg_service.conf")],
+    }}]
+    reject(package, {"managedWarmGateway": gateway | {"password": "forbidden"}}, "password")
+    reject(package, {"managedWarmGateway": {k: v for k, v in gateway.items() if k != "secret"}}, "secret")
+    reject(package, managed | {"builders": [first | {"name": name}]}, "Duplicate builder name")
+
     workers = yaml.safe_load(fleet.read_text())["workers"]
     check_workers(render("workers", fleet, example="workers.yaml"), workers)
     warm, cold = workers
+    reject(package, managed | {"workers": [warm | {"name": name}]}, "Duplicate worker Service")
     for worker in workers:
         assert worker["executable"] == "/bin/hydra-realization-worker"
         assert worker["config"]["nix"] == "/bin/nix" and worker["config"]["nixStore"] == "/bin/nix-store"

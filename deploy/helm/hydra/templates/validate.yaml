@@ -1,7 +1,10 @@
-{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled) }}
+{{- if not (or .Values.evaluator.enabled .Values.builders .Values.workers .Values.web.enabled .Values.managedWarmGateway) }}
   {{- fail "Enable the evaluator, configure builders or workers or enable web" }}
 {{- end }}
 {{- $services := dict }}
+{{- if .Values.managedWarmGateway }}
+  {{- $_ := set $services "hydra-managed-warm-gateway" true }}
+{{- end }}
 {{- range $builder := .Values.builders }}
   {{- range $key := list $builder.name (printf "%s:%d" $builder.address (int $builder.port)) }}
     {{- if hasKey $services $key }}
