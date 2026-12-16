@@ -371,6 +371,35 @@ The ranges below cover 16 trials per provider. First records when the reader par
 
 All 32 unpack markers appeared before observation of evaluator exit. Iets finished evaluation sooner and used less evaluator CPU in all 16 pairs. In all eight pairs that ran Iets first, the physical build launched earlier with Iets. In reverse order, Iets launched earlier twice, `nix-eval-jobs` launched earlier five times and one pair had overlapping launch intervals. In the earlier four-worker `seeded` cell, Iets finished evaluation sooner in both orders, yet `nix-eval-jobs` launched the second pair's build about 29 seconds sooner. Launch order varied despite consistently shorter Iets evaluation times. Shared host load and cache state limit conclusions about worker count or warmup.
 
+### Measure source page residency in a guest
+%%%
+tag := "release-cache-matrix"
+%%%
+
+The opt-in x86-64 Linux VM tests repeat the {ref "release-build-matrix"}[full comparison] with a residency requirement. Each cell uses a fresh guest with eight virtual CPUs, 12 GiB RAM and a 24 GiB virtual disk. Run the cells serially. Use an empty directory for the extracted evidence. Nix can reuse an existing measurement when the same check is already in the store.
+
+```
+set -eu
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+for pin in earlier later; do
+  for workers in 4 6; do
+    for treatment in cold warm; do
+      cell="$pin-$workers-$treatment"
+      result=$(nix build -L --no-link --print-out-paths \
+        ".#hydraJobs.nixosTests.release-cache-$cell.x86_64-linux")
+      mkdir -p ".lake/release-cache/$cell"
+      tar -xzf "$result/evidence.tar.gz" -C ".lake/release-cache/$cell"
+    done
+  done
+done
+```
+
+* *Source identity.* The guest mounts a private ext4 copy read-only at the original Nix store path. Each invocation also gets a new evaluator store. Both trees must match the pinned source NAR hash. Equal file counts alone would accept a swapped revision.
+* *Preparation.* The guest syncs and requests eviction for each regular file in both trees. As a negative control, it reads only the evaluator copy of `release.nix`, checks that the original remains cold and rejects that pair as warm. It evicts the private file again. For `warm` it then reads both complete trees. The host pilot has no eviction option.
+* *Gate.* Before starting the clock, the driver queries `fincore` for every regular file in both trees. It requires clean pages, zero resident pages for `cold` or every page resident for `warm`. An unavailable reading fails the run. See `residency` in each `status.json` for both totals, the page size and the NAR hash. The four final `pageSamples` must also satisfy the treatment. The sweep samples files successively. A file can change residency after its reading. Executables, metadata, host storage caches and competing host work remain uncontrolled.
+* *Evidence.* Each guest runs both evaluator orders and requires 79,331 jobs and 4,408 nonfatal diagnostics per stream. See `comparison/summary.json` for all six comparisons and `comparison/differences.jsonl` for differences including diagnostic text and warnings. The archive includes each original report stream, build log and the {ref "release-build-pilot"}[pilot measurements]. Null CPU, memory or compressed transfer readings remain unknown. Wire traffic is unmeasured. A successful trial covers the direct consumer of the selected `hello` report. It leaves discovery completeness and scheduling through Hydra open.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
