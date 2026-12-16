@@ -5,6 +5,10 @@ name           = "hydra-lib-store"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-authority"
+path = "../../../execution/authority"
+
+[[require]]
 name = "hydra-lib-foundation"
 path = "../../../foundation"
 

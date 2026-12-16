@@ -1,3 +1,5 @@
+import HydraAuthority.Fencing.Publication
+import HydraStoreLaws.MutablePublication
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraCompletionPostgres.Store
 import HydraCompletionPostgres.Promotion
@@ -441,7 +443,19 @@ Assign each visible value a natural number for its release order. At the write, 
 Any state with an equal or greater epoch is reachable by installing that epoch and publishing there. A request that matched the epoch at its precheck therefore preserves release order after *every* finite delay allowed by this model exactly when its proposed release ranks at least as high as every possible value. At one epoch a writer can publish release two before a delayed request for release one arrives. Equal ranks alone do not establish value identity.
 :::
 
-:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, delayed-publication-order, publication-acknowledgment-refinement, unmatched-retention-release") (tags := "open-obligation")
+:::theorem "guarded-release-order" (parent := "deployment-refinement") (uses := "destination-publication-authority, delayed-publication-order") (lean := "Hydra.Fencing.Update.accept_iff, Hydra.Fencing.Update.committed, Hydra.Fencing.Update.delayed")
+At the destination, match the name, its history, the installed epoch and the entire expected incumbent, including absence on the first write. A replacement must strictly increase the release rank. After any finite delay, an update to an occupied name either preserves the state or replaces the exact incumbent with a higher release at the installed epoch. Success invalidates the comparison. Read the head after a lost reply. A later head can obscure which earlier writes succeeded.
+:::
+
+:::theorem "retained-pointer-commit" (parent := "deployment-refinement") (uses := "guarded-release-order, unmatched-retention-release, publication-capture-calls") (lean := "Hydra.Store.MutablePublication.Commit, Hydra.Store.MutablePublication.published, Hydra.Store.MutablePublication.Commit.usable_at_rename")
+The local registry can serve a mutable name. A successful publication checks the exact retention reference and ordered roots under the release lock. It reads the serving record, checks the update, captures the closure again and stages the record before renaming it into place. If that capture describes the destination at rename, its selected roots have usable addressed closure then.
+
+This interpretation assumes trusted installation, authorized writers and release ranks, a protected history without rollback, a stable store selector and exclusive access through one registry lock. Keep the directory and staging paths free of aliases. Assume atomic rename and establish crash durability separately. Removing a root before capture can prevent publication. Removing it after the last store query can leave the rename successful despite missing bytes. The lock excludes coordinated release. The store must preserve resolution, contents, references and trust through rename.
+
+In `StoreRetention.lean`, a delayed higher release misses its incumbent, an older writer loses authority and identical metadata cannot substitute for another binding. A replacement reader sees the historical pointer after release. Another update using that released handle fails. Serving later requires its own availability guarantee.
+:::
+
+:::theorem "mutable-publication-refinement" (parent := "deployment-refinement") (uses := "destination-publication-authority, precheck-does-not-fence, delayed-publication-order, publication-acknowledgment-refinement, unmatched-retention-release, retained-pointer-commit") (tags := "open-obligation")
 *Open obligation.* Interpret each committed name update at its authoritative observation point. Preserve epoch and release order. Justify the acknowledgement even if artifacts become unusable between validation and commit.
 
 {bpref "native-publication-acknowledgment"}[Native publication] records a retained reference for a request and generation. Replaying that link can succeed after release. A mutable name still needs a destination operation that compares the installed epoch and visible release while replacing the pointer.

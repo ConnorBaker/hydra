@@ -1,3 +1,4 @@
+import HydraStore.MutablePublication
 import HydraStore.Retention
 
 open Hydra.Store
@@ -105,6 +106,47 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
   require (← authority.release other.handle) "could not release the second binding"
   require (← registry.observeSelected handles "retired").isNone "a retired selection still passed"
 
+open Hydra.Store.MutablePublication Hydra.Fencing in
+private def publication (directory : System.FilePath) (registry : Registry)
+    (authority : ReleaseAuthority) (live : Retained) : IO Unit := do
+  let id ← create registry "stable" 3
+  IO.FS.writeFile (directory / "stable-history") id.history
+  rejects (create registry id.name 4) "provisioning replaced the destination"
+  rejects (create registry "../stable" 4) "invalid head escaped the registry"
+  let first := releaseOf 1 live
+  let initial : Update Release := ⟨id, 3, none, first⟩
+  let write := publish registry id
+  write initial live
+  rejects (write initial live) "old incumbent acknowledged another write"
+  let delayed : Update Release := ⟨id, 3, some first, releaseOf 4 live⟩
+  let second := releaseOf 2 live
+  write {delayed with next := second} live
+  rejects (write delayed live) "higher rank hid a stale incumbent"
+  let replace := {delayed with incumbent := some second}
+  rejects (write {replace with next := first} live) "publication rolled back the rank"
+  let duplicate ← registry.ensure "same-bytes" live.observation
+  let other := releaseOf 2 duplicate
+  require (other.roots == second.roots && other.reference != second.reference)
+    "expected equal output metadata at distinct bindings"
+  rejects (write {replace with next := other} duplicate) "equal rank replaced another release"
+  rejects (write {replace with incumbent := some other} live) "equal bytes replaced a different incumbent"
+  rejects (write replace duplicate) "another retention handle substituted for the requested one"
+  install registry id 5
+  install registry id 4
+  rejects (write replace live) "delayed old writer published at a new epoch"
+  let fresh := {replace with epoch := 5}
+  let rival ← create registry "other" 5
+  rejects (write {fresh with destination := rival} live) "different destination affected the pointer"
+  let stale := {id with history := rival.history}
+  rejects (publish registry stale {fresh with destination := stale} live)
+    "changed name history accepted the old serving record"
+  let lost := {fresh with next := releaseOf 4 duplicate}
+  require (← authority.release duplicate.handle) "could not drop the alternate binding"
+  rejects (write lost duplicate) "retired protection published with equal live metadata"
+  let head ← read registry id
+  require (head.epoch == 5 && head.observation == some second) "failed comparison changed the head"
+  write fresh live
+
 private def recover (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
@@ -121,6 +163,7 @@ private def recover (nix nixStore : System.FilePath) (directory : System.FilePat
   require (sameMetadata got.original again.observation.table) "retry rewrote the original representation"
   rejects (registry.ensure operation original (some "changed")) "retry changed the attachment"
   require (again.handle.reference == reference) "retry changed the durable reference"
+  publication directory registry authority got
   joint nix directory registry authority got
   let unrelated ← artifact nix directory "builtins.toFile \"unrelated-retention-fixture\" \"no root\""
   rejects (registry.ensure operation (← evidence nix directory unrelated "conflict"))
@@ -133,6 +176,7 @@ private def recover (nix nixStore : System.FilePath) (directory : System.FilePat
   require (sameMetadata got.observation.table live.observation.table)
     "the transitive closure changed across private GC"
 
+open Hydra.Store.MutablePublication Hydra.Fencing in
 private def release (nix nixStore : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
@@ -140,8 +184,16 @@ private def release (nix nixStore : System.FilePath) (directory : System.FilePat
   let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
     (scope "release").destination (scope "release").storeDir
   let handle ← IO.ofExcept (Handle.decodeReference reference)
+  let id : Destination := ⟨"stable", ← IO.FS.readFile (directory / "stable-history")⟩
+  let .retained live ← registry.observe handle "before-final-release"
+    | throw (IO.userError "expected the current pin")
+  let head ← read registry id
+  require (head.epoch == 5 && head.observation == some (releaseOf 4 live)) "replacement lost current head"
   require (← authority.release handle) "release lost the durable binding"
   require (← authority.release handle) "release should accept an exact retry"
+  rejects (publish registry id ⟨id, 5, head.observation, releaseOf 5 live⟩ live)
+    "historical acknowledgment allowed publication after release"
+  require ((← read registry id).observation == head.observation) "release rewrote historical pointer"
   let late ← run nixStore directory #["--realise", "--add-root",
     (pins directory / (operation ++ ".root-0")).toString, "--indirect", "--", path]
   require (late.exitCode != 0) "a delayed Nix effect revived a physically released root"
