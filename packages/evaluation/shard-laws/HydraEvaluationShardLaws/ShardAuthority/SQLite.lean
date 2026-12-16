@@ -144,6 +144,51 @@ private theorem fenced_before {live : Assignments} {before after : List Ledger.C
     simp only [List.cons_append, fenced] at valid
     split at valid <;> simp_all
 
+/-- Ordered reads on a fixed partition preserve the original peers and
+check the submitting assignment at each position. A replacement may
+return the first producer's citation. Order completeness, command policy
+and the authenticity of the worker identities remain provider obligations. -/
+public theorem static_history {parent : Parent} {scopes : Array Obligation} {view : Checkpoint}
+    (heard : readStaticCheckpoint exe db parent scopes s = .ok view t) :
+    view.frontier.parent = parent ∧ view.frontier.peers.toList.Perm scopes.toList ∧
+    (∀ before op cmd reply after,
+      view.history.toList = before ++ .command op cmd reply :: after →
+      ∀ prior answer, Ledger.Committed.command op prior answer ∉ before) ∧
+    ∀ before submitted first after,
+      view.history.toList = before ++ .report submitted first :: after →
+      submitted.parent = parent ∧ first.parent = parent ∧
+      assignedAt before submitted.shard = some submitted.assignment ∧
+      ∀ other answer, Ledger.Committed.report other answer ∈ before →
+        (ReportRefinement.cite submitted).address ≠ (ReportRefinement.cite other).address := by
+  unfold readStaticCheckpoint at heard
+  cases normalized : initialPartition scopes with
+  | none => rw [normalized] at heard; cases heard
+  | some canonical =>
+    rw [normalized] at heard
+    dsimp only at heard
+    obtain ⟨decoded, _, _, ok⟩ := EST.bind_ok.mp heard
+    split at ok
+    · rename_i accepted
+      cases ok
+      simp only [Bool.and_eq_true_iff] at accepted
+      obtain ⟨⟨⟨⟨binding, keys⟩, guard⟩, _⟩, rows⟩ := accepted
+      obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp binding
+      refine ⟨same, peers, ?_, ?_⟩
+      · intro before op cmd reply after order prior answer mem
+        rw [order] at keys
+        exact (distinct_before keys).2 _ mem rfl
+      · intro before r first after order
+        rw [order] at keys guard
+        have member : Ledger.Committed.report r first ∈ view.history :=
+          Array.mem_toList_iff.mp (order ▸ by simp)
+        have parents := (Array.all_eq_true_iff_forall_mem.mp rows) _ member
+        simp only [decide_eq_true_eq] at parents
+        refine ⟨parents.1, parents.2, fenced_before guard, ?_⟩
+        intro other answer mem eq
+        apply (distinct_before keys).2 _ mem
+        simpa [receiptKey, ReportRefinement.cite, Hydra.Evaluation.ShardReportIdentity.Report.address, and_assoc] using eq
+    · cases ok
+
 private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
     (unique : distinctKeys {} log = true)
     (commands : ∀ prior op cmd reply suffix,

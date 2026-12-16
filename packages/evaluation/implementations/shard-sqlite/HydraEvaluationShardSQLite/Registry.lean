@@ -34,6 +34,22 @@ export Ledger (Obligation Parent initialPartition initialPartition_exact initial
   Registry Registry.ensure Registry.ensurePartition Registry.submit Registry.snapshot
   Registry.acceptReport Registry.reports)
 
+-- Static partitions and dynamic roster roots share the receipt format.
+-- Keep their foreign keys separate, including on upgraded databases.
+private def historySchema (table source : String) : String := s!"
+CREATE TABLE IF NOT EXISTS {table} (
+  sequence INTEGER PRIMARY KEY,
+  parent BLOB NOT NULL REFERENCES {source}(parent),
+  operation BLOB,
+  report BLOB,
+  name BLOB,
+  CHECK ((operation IS NULL) = (report IS NOT NULL) AND (report IS NULL) = (name IS NULL)),
+  FOREIGN KEY (parent, operation) REFERENCES hydra_shard_receipts(parent, operation),
+  FOREIGN KEY (parent, name) REFERENCES hydra_shard_reports(parent, name)
+) STRICT;
+CREATE INDEX IF NOT EXISTS {table}_parent ON {table}(parent, sequence);
+"
+
 private def schema : String := r#"
 BEGIN IMMEDIATE;
 CREATE TABLE IF NOT EXISTS hydra_shard_parents (
@@ -86,17 +102,11 @@ CREATE TABLE IF NOT EXISTS hydra_shard_report_receipts (
   FOREIGN KEY (parent, shard) REFERENCES hydra_shard_obligations(parent, shard),
   FOREIGN KEY (parent, name) REFERENCES hydra_shard_reports(parent, name)
 ) STRICT;
-CREATE TABLE IF NOT EXISTS hydra_shard_history (
-  sequence INTEGER PRIMARY KEY,
-  parent BLOB NOT NULL REFERENCES hydra_shard_rosters(parent),
-  operation BLOB,
-  report BLOB,
-  name BLOB,
-  CHECK ((operation IS NULL) = (report IS NOT NULL) AND (report IS NULL) = (name IS NULL)),
-  FOREIGN KEY (parent, operation) REFERENCES hydra_shard_receipts(parent, operation),
-  FOREIGN KEY (parent, name) REFERENCES hydra_shard_reports(parent, name)
+CREATE TABLE IF NOT EXISTS hydra_shard_static_orders (
+  parent BLOB PRIMARY KEY NOT NULL REFERENCES hydra_shard_partitions(parent)
 ) STRICT;
-CREATE INDEX IF NOT EXISTS hydra_shard_history_parent ON hydra_shard_history(parent, sequence);
+"# ++ historySchema "hydra_shard_history" "hydra_shard_rosters" ++
+    historySchema "hydra_shard_static_history" "hydra_shard_static_orders" ++ r#"
 CREATE TABLE IF NOT EXISTS hydra_shard_seals (
   parent BLOB PRIMARY KEY NOT NULL REFERENCES hydra_shard_parents(parent),
   receipt BLOB NOT NULL
@@ -116,23 +126,32 @@ public def decode [FromJson α] (line : String) : IO α :=
   IO.ofExcept ((Json.parse line >>= fromJson?).mapError fun detail =>
     IO.userError s!"invalid observation from SQLite shard authority: {detail}")
 
+private def scopeRows (scopes : List Obligation) : String :=
+  String.intercalate "," <| scopes.map fun child => s!"({blob child.id}, {blob child.scope})"
+
 private def stageScopes (table : String) (scopes : List Obligation) : String :=
-  let rows := String.intercalate "," <| scopes.map fun child => s!"({blob child.id}, {blob child.scope})"
-  s!"CREATE TEMP TABLE {table} (shard BLOB NOT NULL, scope BLOB NOT NULL);" ++
-    (if rows.isEmpty then "" else s!"INSERT INTO {table} (shard, scope) VALUES {rows};")
+  let rows := scopeRows scopes
+  s!"CREATE TEMP TABLE {table} (shard BLOB NOT NULL, scope BLOB NOT NULL);\n" ++
+    (if rows.isEmpty then "" else s!"INSERT INTO {table} (shard, scope) VALUES {rows};\n")
 
 -- The unconfigured mode is also a comparison. Check it inside every
 -- decision transaction, including writes by handles opened before setup.
 public def matchesRoster (parent : String) (roster : Option Ledger.Roster) : String :=
   s!"(SELECT binding FROM hydra_shard_rosters WHERE parent = {blob parent}) IS {(roster.map blob).getD "NULL"}"
 
--- Keep each qualified statement on its own input line. An aborted event
--- insert must stop the shell before COMMIT, even for tiny transactions.
-private def write (executable database : System.FilePath) (roster : Option Ledger.Roster) (sql : String) :
-    IO String :=
-  if roster.isSome then Hydra.Sql.SQLite.queryLines executable database sql
-  else query executable database sql
+-- A valid JSON spelling need not be the key used by claim and report
+-- lookups. Compare the encoded inventory before decoding the snapshot.
+private def peerMismatch (key : String) : String := s!"
+    EXISTS (
+      SELECT shard, scope FROM initial_scopes
+      EXCEPT SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
+    ) OR EXISTS (
+      SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
+      EXCEPT SELECT shard, scope FROM initial_scopes
+    )"
 
+-- Keep each statement on its own line and use queryLines for every
+-- registry write. Even a handle without a roster can append history.
 private def ensureInitial (executable database : System.FilePath) (parent : Parent)
     (partition : Option (List Obligation)) (roster : Option Ledger.Roster := none) : IO Registration := do
   if let some pin := roster then
@@ -140,16 +159,12 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
   let key := blob parent.id
   let description := blob parent
   let descriptor := (partition.map blob).getD "NULL"
-  -- A valid JSON spelling need not be the key used by claim and report
-  -- lookups. Compare the encoded inventory before decoding the snapshot.
-  let checkPeers := if partition.isNone then "" else s!"
-    WHEN EXISTS (
-      SELECT shard, scope FROM initial_scopes
-      EXCEPT SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
-    ) OR EXISTS (
-      SELECT shard, scope FROM hydra_shard_obligations WHERE parent = {key} AND predecessor IS NULL
-      EXCEPT SELECT shard, scope FROM initial_scopes
-    ) THEN 'conflict'"
+  let checkPeers := if partition.isNone then "" else s!"WHEN {peerMismatch key} THEN 'conflict'"
+  -- Never opt in a pre-existing parent, including one with no receipts.
+  let track := if partition.isNone then "" else s!"
+    CREATE TEMP TABLE tracked(ok INTEGER CHECK(ok = 1));
+    INSERT INTO hydra_shard_static_orders (parent) SELECT {key} FROM new_parent WHERE created;
+    INSERT INTO tracked SELECT changes() = created FROM new_parent;"
   let provision := roster.elim "" fun binding => s!"
     INSERT INTO hydra_shard_rosters (parent, binding)
     SELECT {key}, {blob binding} FROM new_parent WHERE created;
@@ -164,6 +179,7 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
     {provision}
     INSERT INTO hydra_shard_partitions (parent, scopes)
     SELECT {key}, {descriptor} FROM new_parent WHERE created AND {descriptor} IS NOT NULL;
+    {track}
     INSERT INTO hydra_shard_obligations (parent, shard, scope)
     SELECT {key}, shard, scope FROM new_parent, initial_scopes WHERE created;
     SELECT CASE {checkPeers} WHEN created THEN 'created'
@@ -171,7 +187,7 @@ private def ensureInitial (executable database : System.FilePath) (parent : Pare
     FROM hydra_shard_parents AS p CROSS JOIN new_parent
     LEFT JOIN hydra_shard_partitions AS i ON i.parent = p.parent WHERE p.parent = {key};
     COMMIT;"
-  match ← write executable database roster sql with
+  match ← Hydra.Sql.SQLite.queryLines executable database sql with
   | "created" => return .created
   | "existing" => return .existing
   | "conflict" => return .conflict
@@ -286,12 +302,15 @@ private def claimCondition (executable database : System.FilePath) (checkClaim :
 
 -- Check the event count before committing. A suppressed insert must not
 -- leave an assignment, receipt or citation outside the retained order.
-private def record (roster : Option Ledger.Roster) (columns values guard : String) : String :=
-  if roster.isNone then "" else s!"
+private def record (roster : Option Ledger.Roster) (key columns values guard : String) : String :=
+  let (table, enabled) := if roster.isSome then ("hydra_shard_history", "1") else
+    ("hydra_shard_static_history", s!"EXISTS (SELECT 1 FROM hydra_shard_static_orders WHERE parent = {key})")
+  let publish := s!"({guard}) AND {enabled}"
+  s!"
     CREATE TEMP TABLE published(ok INTEGER CHECK(ok = 1));
-    INSERT INTO hydra_shard_history (parent, {columns})
-    SELECT {values} FROM decision WHERE {guard};
-    INSERT INTO published SELECT changes() = ({guard}) FROM decision;"
+    INSERT INTO {table} (parent, {columns})
+    SELECT {key}, {values} FROM decision WHERE {publish};
+    INSERT INTO published SELECT changes() = ({publish}) FROM decision;"
 
 private def apply (executable database : System.FilePath) (verify : CheckSettlement)
     (checkClaim : Option CheckClaim)
@@ -344,11 +363,11 @@ private def apply (executable database : System.FilePath) (verify : CheckSettlem
     INSERT INTO hydra_shard_receipts (parent, operation, request, result)
     SELECT {key}, {op}, {request}, result FROM decision WHERE fresh AND result NOT IN ('unknown-parent', 'unchecked');
     {effect}
-    {record roster "operation" (key ++ ", " ++ op) "fresh AND result NOT IN ('unknown-parent', 'unchecked')"}
+    {record roster key "operation" op "fresh AND result NOT IN ('unknown-parent', 'unchecked')"}
     SELECT CASE WHEN result IN ('unknown-parent', 'conflict', 'unchecked') THEN result
       WHEN fresh THEN 'recorded:' || result ELSE 'replayed:' || result END FROM decision;
     COMMIT;"
-  let answer ← write executable database roster sql
+  let answer ← Hydra.Sql.SQLite.queryLines executable database sql
   if answer == "unchecked" then
     throw (IO.userError "cannot confirm this claim against the current shard frontier")
   parseResult command answer
@@ -440,15 +459,17 @@ private def commitReport (executable database : System.FilePath) (report : Repor
     INSERT INTO hydra_shard_reports (parent, name, fact, report)
     SELECT {parent}, {name}, {fact}, {request} FROM decision WHERE result = 'recorded'
     ON CONFLICT (parent, name) DO NOTHING;
+    CREATE TEMP TABLE submitted(ok INTEGER CHECK(ok = 1));
     INSERT INTO hydra_shard_report_receipts (parent, shard, epoch, worker, ordinal, name, report)
     SELECT {parent}, {shard}, {epoch}, {worker}, {ordinal}, {name}, {request}
     FROM decision WHERE result = 'recorded';
-    {record roster "report, name" (parent ++ ", " ++ request ++ ", " ++ name) "result = 'recorded'"}
+    INSERT INTO submitted SELECT changes() = (result = 'recorded') FROM decision;
+    {record roster parent "report, name" (request ++ ", " ++ name) "result = 'recorded'"}
     SELECT json_array(d.result, CASE WHEN d.result IN ('recorded', 'replayed')
       THEN json(CAST(c.report AS TEXT)) ELSE NULL END)
     FROM decision AS d LEFT JOIN hydra_shard_reports AS c ON c.parent = {parent} AND c.name = {name};
     COMMIT;"
-  parseReportResult (← write executable database roster sql)
+  parseReportResult (← Hydra.Sql.SQLite.queryLines executable database sql)
 
 private def acceptReport (executable database : System.FilePath)
     (verify : Option CheckReport) (report : Report) (roster : Option Ledger.Roster := none) : IO ReportResult := do
