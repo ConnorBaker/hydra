@@ -343,9 +343,19 @@ After step 1 the driver crashed `kube2` with A’s build claimed and the evaluat
 
 The driver restored only the configuration, checked the scope pins, restarted the named authorities and matched A’s original Pod and Service endpoint. Replaying the first browser token through the new gateway and retrying realization preserved the same grant, charge, claim and builder. Steps 2 through 7 passed. The replacement scaler kept B running beyond idle grace and contracted it after settlement. A built fresh work and replay of all three tokens preserved the six settled grants.
 
-This was controlled recovery with an outage. Disk loss, automatic relocation and coordination between concurrent writers remain open.
+At `6394042a` the queue also recovered on a different host. The result was `/nix/store/g04c208imcdpl3q5v53pad30dgh8gzhn-vm-test-run-hydra-kubernetes-warm-jobset-queue-relocation`. Allow four 20 GiB root disks and one 512 MiB data disk. Three of the four guests run at once, using 12 GiB of guest memory.
 
-The four-guest variant passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-queue-relocation.x86_64-linux
+```
+
+K3s kept its state on `kube1`. The driver confirmed that `kube2` had exited before moving the data disk to `kube4`, which booted with a fresh root. The disk image inode, filesystem UUID and both SQLite dumps matched. The worker authority address moved with the queue. Browser requests used the local site on each host.
+
+The driver forced the crash at 108.32 seconds and completed the host exit and surviving worker checks at 108.59 seconds. By 163.63 seconds the new gateway and reconciler had replayed the first token and retried realization with the same held claim, builder and evaluator journals. The replacement scaler kept B running past idle grace and contracted it after settlement. A completed fresh work. All three tokens replayed with six settled grants. Cleanup finished at 330.54 seconds. These are elapsed times from one run.
+
+Both tests require exclusive access to the retained disk and include an outage. Disk loss, automatic relocation and coordination between concurrent writers remain open.
+
+The separate directory writer test passed at `b1c46942`. Allow 16 GiB of guest memory and four 20 GiB virtual disks.
 
 ```
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-jobset-writer-loss.x86_64-linux
