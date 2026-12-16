@@ -140,7 +140,7 @@ All 63 Nix targets passed for [`9999de8b`](https://github.com/ConnorBaker/hydra/
 
 * Run `bash scripts/test-lean-linux.sh` for 48 targets, including Lean conformance, the local launcher and the HiGHS and producer-recovery cross-host comparisons.
 * Run `nix build --no-link .#checks.x86_64-linux.lean-imports .#checks.x86_64-linux.nixos-ha-routed-headless`.
-* Run {ref "check-jobset-commands"}[scheduled competition and repair], {ref "check-comparison-commands"}[`scheduled-evaluator-comparison` and its `-live` variant] and the five {ref "check-loss-commands"}[continued-service cases] below. Select the three `kubernetes-hydra` and two `kubernetes-concurrent-gateways` targets.
+* Run {ref "check-jobset-commands"}[scheduled competition and repair], {ref "check-comparison-commands"}[`scheduled-evaluator-comparison` and its `-live` variant] and the six {ref "check-loss-commands"}[continued-service cases] below. Select the four `kubernetes-hydra` and two `kubernetes-concurrent-gateways` targets.
 * Run `nix build --no-link .#hydra-design-manual .#hydra-design-manual-pages .#hydra-design-manual.tests.layout .#hydra-design-manual-pages.tests.previews`.
 
 At `fae03686` the detached executor fixture mistook SQLite’s batch completion marker for a route. The corrected diagnostic requires one row and the final marker and passes the original output to the client. All seven affected guests and four revision-specific manual targets were rebuilt. The other 52 successful checks had identical Nix derivation and output paths at both revisions.
@@ -650,6 +650,7 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-postgres-component.x86_
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-evaluator-loss.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-builder-loss.x86_64-linux
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-hydra-source-loss.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86_64-linux
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
 ```

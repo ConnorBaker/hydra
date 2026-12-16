@@ -139,6 +139,14 @@ tag := "check-split-evaluators"
 * Verify the new boot ID. Restore PostgreSQL settings and restart on retained disk. Replace the frontend and replay. Worker `OBSERVE` returns `ACTIVE` for the dispatch without result. Receipt, citation, claim, slot and single launch survive without join. Execution remains uncertain. Process survival, resumption, reclamation and disk loss are outside coverage.
 * Submit a fresh trigger for the same jobset through the original browser route. Check the new registration against the evaluator’s report before and after the journal seals. The new request waits without a grant or output path while the original claim holds the only slot. Replay each token and check that the browser names its original run, the new run stays latest and the ledger still records one launch.
 
+## Lose the original signed input cache
+
+`kubernetes-hydra-source-loss` passed at `36859f4d0` on four K3s guests in 433.64 seconds (435.77 through cleanup). The driver copied the signed cache from `kube4` to `kube2` without its signing key. It checked both mirrored derivation closures against the originals and verified that each worker lacked its derivation, text input and output. Only the original HTTP cache stopped. The evaluator container and PostgreSQL writer stayed in place.
+
+Measured from the stop command, copies from the offline origin and the mirror missing one text input failed in isolated stores. Restoring the missing cache entry took the elapsed time to 0.705 seconds. The driver explicitly staged both cold workers from the mirror before submission. The closures and web routes were ready at 19.520 seconds. This checks a configured mirror. Automatic source selection remains open.
+
+The first browser submission settled at 27.898 seconds and the second at 36.289 seconds. Each replayed its receipt while charged and released its hold after whole-action join. At 39.497 seconds both final replays and output checks had passed, with distinct evaluator operations and one build per worker.
+
 ## Retry through concurrent gateways
 %%%
 tag := "check-concurrent-gateways"
