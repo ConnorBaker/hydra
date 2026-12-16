@@ -222,9 +222,50 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
     contend 1
     check ((← replies.get) == #["advanced", "lost"] && (← revision) == next &&
       (← visits.get) == #[row.call.key, row.call.key]) "fresh comparison missed competing winner"
+  -- The same error can interrupt a save before the write or after commit.
+  -- Reopen against the protected writer before deciding which row is next.
+  let readHead := do
+    let statement ← IO.ofExcept (HeldRound.Postgres.Cursor.statement held)
+    IO.ofExcept (HeldRound.Postgres.Cursor.snapshot held (← tx statement true))
+  let original ← HeldRound.Postgres.Cursor.observe tx held
+  let source ← HeldRound.Postgres.Cursor.openSource tx held 1
+  let (#[candidate], some token) ← source.read original.after
+    | throw (IO.userError "missing first page after wrap")
+  let bound := second.call.key.request
+  check (candidate.call == first.call && candidate.assignment == first.assignment &&
+    original.after == some (HeldRound.Postgres.Cursor.token held second.position bound) &&
+    token == HeldRound.Postgres.Cursor.token held first.position bound &&
+    (← readHead) == (8, original.after)) "unexpected head before interruption"
+  let update ← IO.ofExcept (HeldRound.Postgres.Cursor.update held 8 original.after token)
+  let interrupted := fun (commit : Bool) => do
+    let drop : Hydra.Sql.Postgres.Transaction := fun sql read => do
+      if read then return ← tx sql true
+      check (sql == update) "attempted a different cursor comparison after restart"
+      if commit then check ((← tx sql false) == "advanced") "cursor comparison did not commit"
+      throw (IO.userError "interrupted marker comparison")
+    let reopened ← Managed.reopen tx fleet 19
+    let .error cause ← (runPage {owner with writer := drop, store := reopened.store} 1).toBaseIO
+      | throw (IO.userError "lost marker reply reported success")
+    check (cause.toString.contains "interrupted marker comparison") "wrong marker interruption"
+  visits.set #[]
+  interrupted false
+  check ((← readHead) == (8, original.after) && (← visits.get) == #[first.call.key])
+    "suppressed save consumed the page"
+  interrupted true
+  check ((← readHead) == (9, some token) && (← visits.get) == #[first.call.key, first.call.key])
+    "committed save did not retain the retried page"
+  reject (HeldRound.Postgres.Cursor.openSource tx {held with role := role 20} 1)
+  reject (HeldRound.Postgres.Cursor.openSource tx {held with pool := "other"} 1)
+  reject (HeldRound.Postgres.Cursor.openSource tx {held with mode := .ordinary} 1)
+  let reopened ← Managed.reopen tx fleet 19
+  reject (runPage {owner with store := reopened.store} 1)
+  check ((← readHead) == (10, original.after) && !(← original.advance token) &&
+    (← visits.get) == #[first.call.key, first.call.key, second.call.key] &&
+    (← challenges.get) == 18 && (← sends.get) == 0)
+    "lost durable suffix or accepted a stale comparison after marker repetition"
   let (final, _) ← ResourceReservedPostgres.HeldPage.read tx pin fleet.pool fleet.limits
     firstRealization lastRealization none 3 .managedWarm
-  check ((← challenges.get) == 15 && (← sends.get) == 0 && final == rows)
+  check (final == rows)
     "failed challenges sent commands or changed the held grants"
   -- Keep both grants held throughout. Each challenge succeeds, but a
   -- later command can lose its route or reach a replacement instance.

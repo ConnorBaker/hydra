@@ -392,6 +392,113 @@ def Opportunity (target : Grant role pin) (pages : Nat → Array (Grant role pin
           fresh.rows m) ∧
     Keeps eligible (fun j => target ∈ pages j) lo (budget key old fresh)
 
+private theorem Opportunity.visit {target : Grant role pin} {pages : Nat → Array (Grant role pin)}
+    {anchor : Key × UInt64 → K} {eligible : Nat → Prop} {lo hi : Nat}
+    (window : Opportunity target pages anchor eligible lo hi)
+    (unique : Function.Injective anchor)
+    (original : ∀ j, lo ≤ j → j < hi → ∀ g ∈ pages j,
+      (g.call.key, g.call.operation) = (target.call.key, target.call.operation) → g = target) :
+    ∃ j, lo ≤ j ∧ j < hi ∧ eligible j ∧ target ∈ pages j := by
+  obtain ⟨old, fresh, fits, low, visible, _, returned, keep⟩ := window
+  obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
+  have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
+  rw [← rows] at found
+  obtain ⟨other, mem, eq⟩ := List.mem_map.mp found
+  have member := Array.mem_toList_iff.mp mem
+  have same := original _ (Nat.le_add_right lo (n+m))
+    ((Nat.add_le_add_left bound lo).trans_lt fits) other member (unique eq)
+  obtain ⟨j, left, right, ready, seen⟩ := keep.first ⟨n + m, bound, same ▸ member⟩
+  exact ⟨j, left, right.trans_lt fits, ready, seen⟩
+
+/-- The actual joined page submitted its marker after verification. The
+callback can have lost its answer. This fact alone cannot identify a
+commit, even when the next observed marker equals the submitted one. -/
+def Round.Compared (r : Round role pin) (rows : Array (Grant role pin))
+    (before after : Option String) : Prop :=
+  ∃ cursor token u v failed x y,
+    r.source.observe r.start = .ok cursor u ∧ cursor.after = before ∧
+    r.source.read cursor.after u = .ok (rows, some token) v ∧ some token = after ∧
+    consider r.visit rows v = .ok failed x ∧ r.verify x = .ok () y ∧
+    (cursor.advance token y = .ok true r.stop ∨
+      ∃ cause, cursor.advance token y = .error cause r.stop)
+
+/-- A task submitted in the very round whose comparison failed. The
+failure propagated unchanged, even when a visit had already failed. -/
+def Round.Interrupted (r : Round role pin) (rows : Array (Grant role pin))
+    (row : Grant role pin) : Prop :=
+  ∃ cursor token u v failed x y cause,
+    r.source.observe r.start = .ok cursor u ∧
+    r.source.read cursor.after u = .ok (rows, some token) v ∧
+    Submitted r.visit rows row v ∧ consider r.visit rows v = .ok failed x ∧
+    r.verify x = .ok () y ∧ cursor.advance token y = .error cause r.stop ∧
+    HeldRound.run r.source r.visit r.verify r.once r.start = .error cause r.stop
+
+/-- An interrupted comparison preserves the task evidence but supplies
+no winning reply. -/
+theorem Round.Compared.submitted {r : Round role pin} {rows : Array (Grant role pin)}
+    {before after : Option String} {row : Grant role pin}
+    (compared : r.Compared rows before after) (member : row ∈ rows) :
+    r.Submits rows row ∨ r.Interrupted rows row := by
+  obtain ⟨cursor, token, u, v, failed, x, y, seen, _, page, _,
+    joined, verified, saved | ⟨cause, interrupted⟩⟩ := compared
+  · exact .inl (Round.Won.submitted
+      ⟨cursor, token, u, v, failed, x, y, seen, page, joined, verified, saved⟩ member)
+  · refine .inr ⟨cursor, token, u, v, failed, x, y, cause, seen, page,
+      consider_submitted joined member, joined, verified, interrupted, ?_⟩
+    have actual := run_joined r.source r.visit r.verify r.once seen page joined
+    rw [verified] at actual
+    simp only [interrupted] at actual
+    exact actual
+
+/-- A joined round with a failed comparison cannot itself supply the
+acknowledged win used by the serial comparison bound. -/
+theorem Round.Interrupted.not_won {r : Round role pin} {rows : Array (Grant role pin)}
+    {row : Grant role pin} (interrupted : r.Interrupted rows row) :
+    ¬ r.Won rows := by
+  obtain ⟨cursor, token, u, v, failed, x, y, cause, seen, page, _, joined,
+    verified, err, _⟩ := interrupted
+  rintro ⟨cursor', token', u', v', failed', x', y', seen', page', joined', verified', won⟩
+  cases seen.symm.trans seen'
+  cases page.symm.trans page'
+  cases joined.symm.trans joined'
+  cases verified.symm.trans verified'
+  cases err.symm.trans won
+
+/-- Use revisions from two protected reads, including after replacement.
+Supply the genuine writer at each intervening revision. Its marker must
+join the preceding and following cuts, even if the reply was dropped.
+Neither an error nor the two endpoint values establish that provenance. -/
+theorem readback_submission (target : Grant role pin)
+    (round : Nat → Round role pin) (pages : Nat → Array (Grant role pin))
+    (ledger : Nat → Ledger) (held : Nat → Set (Key × Authorized.Assignment))
+    (anchor : Key × UInt64 → K) (unique : Function.Injective anchor)
+    (eligible : Nat → Prop) (lo hi : Nat) (marker : Nat → Option String)
+    (stored : (ledger lo).records (target.call.key, target.call.operation) =
+      some ⟨target.call.request, .granted target.assignment⟩)
+    (order : ∀ j, lo ≤ j → j < hi → Steps (ledger j) (ledger (j+1)))
+    (writers : ∀ j, lo ≤ j → j < hi →
+      (round j).Compared (pages j) (marker j) (marker (j+1)) ∧
+      ∀ g ∈ pages j, (ledger j).records (g.call.key, g.call.operation) =
+        some ⟨g.call.request, .granted g.assignment⟩ ∧ (g.call.key, g.assignment) ∈ held j)
+    (window : Opportunity target pages anchor eligible lo hi) :
+    ∃ j, lo ≤ j ∧ j < hi ∧ eligible j ∧
+      ((round j).Submits (pages j) target ∨ (round j).Interrupted (pages j) target) ∧
+      (target.call.key, target.assignment) ∈ held j ∧
+      (ledger hi).grant target.call.key target.call.operation target.call.request =
+        (.recorded (.granted target.assignment), ledger hi) := by
+  have extendsLedger (j) (left : lo ≤ j) (right : j ≤ hi) : Steps (ledger lo) (ledger j) := by
+    induction j, left using Nat.le_induction with
+    | base => exact .refl
+    | succ j left ih => exact (ih (by omega)).trans (order j left right)
+  obtain ⟨j, left, right, ready, seen⟩ := window.visit unique fun j a b other mem eq => by
+    have receipt := GrantRecovery.State.records_survive_steps (extendsLedger j a b.le) stored
+    exact exact_grant receipt ((writers j a b).2 other mem).1 eq
+  obtain ⟨compared, faithful⟩ := writers j left right
+  have final := GrantRecovery.State.records_survive_steps
+    (extendsLedger hi (left.trans right.le) le_rfl) stored
+  exact ⟨j, left, right, ready, compared.submitted seen, (faithful _ seen).2,
+    GrantRecovery.State.replay _ _ _ _ _ final⟩
+
 /-- Extract strictly ordered submissions for one role and pin across a
 finite series of disjoint opportunities. The winning rounds can belong
 to other schedulers. The caller must identify those actual rounds and
@@ -423,22 +530,14 @@ theorem serial_submissions (target : Grant role pin)
       eligible j ∧ (round j).Submits (pages j) target ∧ (target.call.key, target.assignment) ∈ held j ∧
         (ledger j).grant target.call.key target.call.operation target.call.request =
           (.recorded (.granted target.assignment), ledger j) := by
-    obtain ⟨old, fresh, fits, low, visible, _, returned, keep⟩ := windows i i.isLt
-    obtain ⟨n, m, empty, prior, prefixPages, found, bound⟩ := held_revisit old fresh _ low visible
-    have rows := returned n empty prior m prefixPages (List.ne_nil_of_mem found) bound
-    rw [← rows] at found
-    obtain ⟨other, mem, eq⟩ := List.mem_map.mp found
-    have member := Array.mem_toList_iff.mp mem
     have left := start.trans (ordered (Nat.zero_le i.val))
     have right : cut (i.val + 1) ≤ (c last).after :=
       (ordered i.isLt).trans (room.trans finish)
-    have covered := fits.trans_le right
-    have rank := (Nat.add_le_add_left bound (cut i.val)).trans_lt covered
-    obtain ⟨_, recorded, faithful⟩ := wins _ (left.trans (Nat.le_add_right _ (n+m))) rank
-    have same := exact_grant recorded (faithful other member).1 (unique eq)
-    obtain ⟨j, lo, hi, ready, seen⟩ := keep.first ⟨n + m, bound, same ▸ member⟩
-    obtain ⟨won, receipt, authentic⟩ := wins j (left.trans lo) (by omega)
-    exact ⟨j, lo, hi.trans_lt fits, by omega, ready, won.submitted seen, (authentic _ seen).2,
+    obtain ⟨j, lo, hi, ready, seen⟩ := (windows i i.isLt).visit unique fun j a b other mem eq => by
+      obtain ⟨_, recorded, faithful⟩ := wins j (left.trans a) (b.trans_le right)
+      exact exact_grant recorded (faithful other mem).1 eq
+    obtain ⟨won, receipt, authentic⟩ := wins j (left.trans lo) (hi.trans_le right)
+    exact ⟨j, lo, hi, hi.trans_le right, ready, won.submitted seen, (authentic _ seen).2,
       GrantRecovery.State.replay _ _ _ _ _ receipt⟩
   choose revision h using get
   refine ⟨revision, ?_, h⟩
