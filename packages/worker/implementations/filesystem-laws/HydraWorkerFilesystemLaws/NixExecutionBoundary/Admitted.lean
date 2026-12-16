@@ -1,0 +1,94 @@
+module
+public import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+import all HydraNixExecution.NixExecutionBoundary
+import HydraFoundation.EST
+import all Init.System.IO
+import all Init.System.ST
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Lean Hydra.Agent.ExecutionAuthority Hydra.Agent.ExecutionBoundary
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- Connect the detached request to its protected payload, worker instance
+and exact occurrence. -/
+public def AdmittedInput (request payload : String) (worker : WorkerInstance)
+    (occurrence : Recovery.ExecutionIdentity) (route : LaunchLedger) : Prop :=
+  ∃ (json : Json) (input : AdmittedHandoff),
+    Json.parse request = .ok json ∧ fromJson? json = .ok input ∧
+    WorkerInstance.parse input.workerInstance = .ok worker ∧
+    payload = (toJson input.execution).compress ∧ occurrence = input.execution.handoff.identity ∧
+    input.execution.handoff.configuration.launches = route
+
+/-- A positive managed read belongs to the requested instance, route and
+execution. It carries no observation of local quiescence. -/
+public def AdmittedRead (remote : RemoteReader) (endpoint : AdmissionEndpoint)
+    (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity) : Prop :=
+  ∀ {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
+    {grant : Handle UInt64 UInt64 String} {claim : Recovery.ManagedPermission} {s t : Token},
+    remote history scope claimant host port timeoutMs grant s = .ok (some claim) t →
+      (∃ observed, (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
+          worker grant occurrence s = .ok (some observed) t) ∧
+        claim.identity = occurrence ∧ claim.quiescence = none
+
+private theorem admitted_readback (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+    (endpoint : AdmissionEndpoint) : AdmittedRead (admittedRead worker occurrence endpoint)
+      endpoint worker occurrence := by
+  intro history scope host claimant port timeoutMs grant claim s t read
+  unfold admittedRead at read
+  obtain ⟨observed, _, called, returned⟩ := Hydra.EST.bind_ok.mp read
+  cases observed with
+  | none => cases returned
+  | some value =>
+    cases returned
+    exact ⟨⟨value, called⟩, value.property, rfl⟩
+
+/-- For the remote route of the decoded execution payload, the entry trace
+includes the actual managed admission call and ties it to the local decision. -/
+public theorem AdmittedRead.port
+    {remote : RemoteReader} {endpoint : AdmissionEndpoint} {worker : WorkerInstance}
+    {occurrence : Recovery.ExecutionIdentity} {payload report : String} {config : Configuration}
+    {dir : Boundary} {binding : Binding} {rooted : Bool} {b t : Token}
+    {history scope host : String} {claimant : UInt64} {port timeoutMs : Nat}
+    (readback : AdmittedRead remote endpoint worker occurrence)
+    (joined : ClaimedJoin payload config dir binding report rooted b t remote)
+    (route : config.launches = .remoteNamed history scope claimant host port timeoutMs) :
+    occurrence = dir.identity binding ∧ rooted = true ∧
+      ∃ u v observed,
+        (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
+          worker ⟨binding.key, binding.dispatch⟩ occurrence u = .ok (some observed) v := by
+  obtain ⟨_, _, _, _, _, v, _, _, read, matched, _, _, _⟩ := joined.entry
+  rw [route] at read
+  obtain ⟨_, _, isRooted, u, got⟩ := read.remote
+  obtain ⟨⟨observed, called⟩, same, _⟩ := readback got
+  exact ⟨same.symm.trans matched, isRooted, u, v, observed, called⟩
+
+/-- A detached managed invocation returning a completed report followed the
+ordinary exclusive entry and completed join for the instance-bound reader. -/
+public theorem completed_admitted_entry {request report : String} {s t : Token}
+    {endpoint : AdmissionEndpoint} (done : executeAdmitted request endpoint s = .ok (.completed report) t) :
+    ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+      (remote : RemoteReader) (config : Configuration) (dir : Boundary)
+      (binding : Binding) (rooted : Bool) (b : Token)
+      (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat),
+      AdmittedInput request payload worker occurrence (.remoteNamed history scope claimant host port timeoutMs) ∧
+      AdmittedRead remote endpoint worker occurrence ∧
+      ClaimedJoin payload config dir binding report rooted b t remote := by
+  unfold executeAdmitted at done
+  obtain ⟨json, _, parsed, done⟩ := Hydra.EST.bind_ok.mp done
+  obtain ⟨input, _, decodedInput, done⟩ := Hydra.EST.bind_ok.mp done
+  split at done
+  case isFalse => cases done
+  obtain ⟨worker, _, parsedWorker, done⟩ := Hydra.EST.bind_ok.mp done
+  cases mode : input.execution.handoff.configuration.launches <;> simp only [mode] at done
+  case remoteNamed history scope claimant host port timeoutMs =>
+    obtain ⟨config, _, binding, _, _, link, _, _, _, _, b, dir, _, _, trace, _⟩ :=
+      completed_admission_with_reader done
+    exact ⟨_, worker, _, _, config, dir, binding, link.isSome, b, history, scope, host, claimant, port, timeoutMs,
+      ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, (decoded parsedWorker).1, rfl, rfl, mode⟩,
+      admitted_readback _ _ _, trace⟩
+  all_goals cases done
+
+end Hydra.Agent.NixExecutionBoundary

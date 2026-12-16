@@ -7,6 +7,7 @@ public import HydraManagedBuild.NixExecutionBoundary.Build
 public import HydraNixExecution.NixExecutionBoundary.OutputRoot
 public import HydraWorkerRecoveryPostgres.Service
 public import HydraWorkerRecoveryPostgres.SQLiteRoute
+public import HydraWorker.NamedAuthority.ManagedAdmission
 import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoverySQLite.Recovery
 import HydraCompletionSQLite.History
@@ -235,6 +236,13 @@ private structure ProtectedHandoff where
   nixStore : System.FilePath
   deriving FromJson, ToJson
 
+-- The detached manager starts without the worker service's environment.
+-- The protected handoff carries the original admitted lifetime explicitly.
+private structure AdmittedHandoff where
+  workerInstance : String
+  execution : ProtectedHandoff
+  deriving FromJson, ToJson
+
 private def Handoff.handle (handoff : Handoff) : Handle UInt64 UInt64 String :=
   ⟨⟨handoff.request, handoff.generation⟩,
     ⟨handoff.operation, handoff.claimant, handoff.assignment, handoff.descriptor⟩⟩
@@ -397,6 +405,32 @@ public def executeWithReader (request : String)
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
 
+/-- Select the instance-bound admission port for the pinned endpoint. -/
+public abbrev AdmissionEndpoint :=
+  String → UInt16 → Nat → NamedAuthority.ManagedAdmission
+
+private def admittedRead (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
+    (endpoint : AdmissionEndpoint) : RemoteReader :=
+  fun history scope claimant host port timeoutMs grant => do
+    let authority := endpoint host port.toUInt16 timeoutMs
+    let some observed ← authority.readLaunchableAt ⟨history, scope, claimant⟩ worker grant occurrence
+      | return none
+    return some ⟨observed.val, none⟩
+
+/-- Enter an original instance-bound handoff through its protected authority.
+Observe the exact occurrence, then compete for the same local decision
+as retirement. Neither the read nor a preceding admission reply consumes
+that decision on behalf of the detached process. -/
+public def executeAdmitted (request : String) (endpoint : AdmissionEndpoint) : IO ExecutionDisposition := do
+  let json ← IO.ofExcept (Json.parse request)
+  let admitted : AdmittedHandoff ← IO.ofExcept (fromJson? json)
+  unless toJson admitted == json do throw (IO.userError "invalid instance-bound execution handoff")
+  let worker ← IO.ofExcept (WorkerInstance.parse admitted.workerInstance)
+  let rooted := admitted.execution
+  let .remoteNamed .. := rooted.handoff.configuration.launches
+    | throw (IO.userError "instance-bound execution requires its remote admission route")
+  executeWithReader (toJson rooted).compress (admittedRead worker rooted.handoff.identity endpoint)
+
 /-- Detached execution without any network launch reader. -/
 public def execute (request : String) : IO ExecutionDisposition :=
   executeWithReader request fun _ _ _ _ _ _ _ =>
@@ -407,10 +441,8 @@ private def LaunchLedger.executorOptions : LaunchLedger → Array String
     #[s!"--property=RestartForceExitStatus={retryRouteExitStatus}", "--property=RestartSec=1s"]
   | _ => #[]
 
-/-- Open the managed worker adapter. Observe the checked terminal transcript
-for the exact handoff independently of whether the launch reply was received. -/
-public def openExecution (config : Configuration) (resolve : String → IO NixSelection)
-    (protectOutput : Bool := false) :
+private def openExecutionFor (config : Configuration) (resolve : String → IO NixSelection)
+    (protectOutput : Bool) (admitted : Option WorkerInstance) :
     IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
   config.validate
   let boundary ← Boundary.reopen config.directory
@@ -449,13 +481,29 @@ public def openExecution (config : Configuration) (resolve : String → IO NixSe
         handle.dispatch.operation, handle.dispatch.claimant, handle.dispatch.assignment,
         handle.dispatch.descriptor, Work.ofSelection selected⟩
       let options := #["--property=UnsetEnvironment=PGPASSWORD"] ++ config.launches.executorOptions
-      let payload := if protectOutput then
-          toJson (⟨handoff, selected.target.executable⟩ : ProtectedHandoff)
-        else toJson handoff
+      let rooted : ProtectedHandoff := ⟨handoff, selected.target.executable⟩
+      let (command, payload) := match admitted with
+        | some worker => ("--execute-managed-warm-nix", toJson (⟨worker.text, rooted⟩ : AdmittedHandoff))
+        | none => ("--execute-managed-nix", if protectOutput then toJson rooted else toJson handoff)
       discard <| handoff.runService "executor" (executorUnitName expected) options config.worker
-        #["--execute-managed-nix", payload.compress]
+        #[command, payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")
       return recovered }
+
+/-- Open the ordinary detached execution adapter. Observe the checked
+terminal transcript independently of whether the launch reply was received. -/
+public def openExecution (config : Configuration) (resolve : String → IO NixSelection)
+    (protectOutput : Bool := false) : IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) :=
+  openExecutionFor config resolve protectOutput none
+
+/-- Open the execution adapter for one supervisor lifetime on the same
+protected remote route as its admitted managed journal. Call execute
+only after that journal acknowledges the fresh claim. -/
+public def openAdmittedExecution (config : Configuration) (resolve : String → IO NixSelection)
+    (worker : WorkerInstance) : IO (ManagedExecution UInt64 UInt64 String Store.Realization.Bundle) := do
+  let .remoteNamed .. := config.launches
+    | throw (IO.userError "instance-bound execution requires its remote admission route")
+  openExecutionFor config resolve true (some worker)
 
 end Hydra.Agent.NixExecutionBoundary

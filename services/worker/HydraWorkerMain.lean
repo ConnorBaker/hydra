@@ -1,3 +1,4 @@
+import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRecoverySQLite.Recovery
 import HydraTransport.Grpc
@@ -965,6 +966,11 @@ private def runCommand (usage : String) : List String → IO UInt32
   | ["--init-managed-nix", directory] => do
     discard <| Agent.ExecutionBoundary.Boundary.openNew directory
     return 0
+  | ["--execute-managed-warm-nix", request] => do
+    match ← Agent.NixExecutionBoundary.executeAdmitted request fun host port timeoutMs =>
+        Agent.NamedAuthority.ManagedAdmission.Grpc.client ⟨host, port, timeoutMs⟩ with
+    | .completed report => IO.print report *> pure 0
+    | .retryPendingRoute => throw (IO.userError "instance-bound admission cannot request a route retry")
   | ["--execute-managed-nix", request] => do
     let read := fun history scope claimant host (port timeoutMs : Nat) =>
       Agent.NamedAuthority.Managed.read ⟨host, port.toUInt16, timeoutMs⟩ ⟨history, scope, claimant⟩
