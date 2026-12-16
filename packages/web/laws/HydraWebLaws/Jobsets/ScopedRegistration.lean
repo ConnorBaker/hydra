@@ -1,3 +1,4 @@
+import HydraWeb.Jobsets.IndependentRegistry
 import HydraWebLaws.Jobsets.InvocationAllocation
 import HydraRegistryRpcLaws.JobsetRunRegistry.History
 import HydraRegistryStorageLaws.JobsetTransfer
@@ -18,13 +19,148 @@ open Hydra.Protocol.JobsetRegistration.AllocationHistory
 open Hydra.Completion
 open Hydra.ExecutionAuthority
 open DurableService
-open private Producer.store quota Quota Quota.policy from HydraWeb.Jobsets.EvaluationAdmission
+open private Producer.store Pool.store Pool.authorities quota Quota Quota.policy Quota.slots
+  Quota.authorities bind from HydraWeb.Jobsets.EvaluationAdmission
 
 local notation "Command" => Service.Command (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Token" => ST.Internal.Void IO.RealWorld
 local notation "Raw" => Run ByteArray ByteArray
 local notation "Ledger" => GrantRecovery.State UInt64 UInt64 String
 local notation "Port" => Registry ByteArray ByteArray ByteArray ByteArray
+
+private theorem ofExcept_ok {α : Type} {x : Except String α} {a : α} {s t : Token}
+    (ok : IO.ofExcept x s = .ok a t) : x = .ok a ∧ s = t := by
+  cases x <;> cases ok
+  exact ⟨rfl, rfl⟩
+
+/-- The binding compared by SQLite and used to scope the reservation store. -/
+def poolBinding (ranges : Array InvocationRange) (policy : Lean.Json) : String :=
+  (Lean.Json.mkObj [("quota", policy),
+    ("invocationRanges", Lean.toJson (ranges.qsort (fun a b => a.first < b.first)))]).compress
+
+/-- The checked admission settings, both uses of the binding, and the
+identity exported by the store that was actually opened. -/
+def PoolTrace (sqlite database : System.FilePath) (ranges : Array InvocationRange)
+    (config : Config) (authorities : Array String) (managed : Bool) (owners : Option ScopeOwners)
+    (pool : Pool) (policy : AdmissionPolicy) (s t : Token) : Prop :=
+  ∃ configured path ledger i j k encoded,
+    quota config authorities managed = .ok configured ∧
+    policy = ⟨ledger.identity, ScopeOwners.bind owners (Quota.policy configured)⟩ ∧
+    Hydra.Sql.SQLite.absoluteDatabasePath database s = .ok path i ∧
+    Sql.encodeDispatchDescriptor (poolBinding ranges policy.quota) i = .ok encoded j ∧
+    bind sqlite path (poolBinding ranges policy.quota) j = .ok () k ∧
+    ReservedSQLite.openScopedStore sqlite path (poolBinding ranges policy.quota)
+      (Quota.slots configured) "evaluation" k = .ok (Pool.store pool) t ∧
+    Pool.authorities pool = Quota.authorities configured ∧
+    (Pool.store pool).lineage = some ledger
+
+/-- Both SQLite operations receive the same checked scope, and the admitted
+identity comes from the returned store. No decoding of the JSON is needed. -/
+theorem pool_trace {sqlite database ranges config authorities managed owners pool policy} {s t : Token}
+    (opened : openIndependent sqlite database ranges config authorities managed owners s =
+      .ok (pool, policy) t) :
+    PoolTrace sqlite database ranges config authorities managed owners pool policy s t := by
+  unfold openIndependent at opened
+  obtain ⟨path, i, located, rest⟩ := Hydra.EST.bind_ok.mp opened
+  obtain ⟨configured, _, checked, rest⟩ := Hydra.EST.bind_ok.mp rest
+  obtain ⟨verified, rfl⟩ := ofExcept_ok checked
+  obtain ⟨_, _, encoded, rest⟩ := Hydra.EST.bind_ok.mp rest
+  obtain ⟨bytes, _, encoded, done⟩ := Hydra.EST.bind_ok.mp encoded
+  cases done
+  obtain ⟨⟨⟩, k, bound, rest⟩ := Hydra.EST.bind_ok.mp rest
+  obtain ⟨store, _, actual, rest⟩ := Hydra.EST.bind_ok.mp rest
+  cases lineage : store.lineage with
+  | some ledger =>
+    rw [lineage] at rest
+    cases rest
+    exact ⟨configured, path, ledger, _, _, k, bytes, verified, rfl, located, encoded,
+      bound, actual, rfl, lineage⟩
+  | none => rw [lineage] at rest; cases rest
+
+private theorem checked_jobs {jobs : Array Scope} {owners : ScopeOwners} {s t : Token} {result}
+    (ran : (forIn jobs PUnit.unit fun job _ =>
+      if owners.allows (Lean.toJson job).compress.toUTF8 = true then pure (.yield PUnit.unit)
+      else do
+        throw (IO.userError "jobset is outside the configured registry scope ownership")
+        pure (.yield PUnit.unit) : IO PUnit) s = .ok result t) :
+    s = t ∧ ∀ job ∈ jobs, owners.allows (Lean.toJson job).compress.toUTF8 = true := by
+  rw [← Array.forIn_toList] at ran
+  simp only [← Array.mem_toList_iff]
+  generalize jobs.toList = xs at *
+  induction xs generalizing s with
+  | nil => rw [List.forIn_nil] at ran; cases ran; simp
+  | cons x xs ih =>
+    rw [List.forIn_cons] at ran
+    obtain ⟨step, _, first, rest⟩ := Hydra.EST.bind_ok.mp ran
+    split at first
+    · rename_i accepted
+      cases first
+      obtain ⟨same, tail⟩ := ih rest
+      exact ⟨same, List.forall_mem_cons.mpr ⟨accepted, tail⟩⟩
+    · cases first
+
+private theorem qualified_bytes {a : Allocation} {policy : AdmissionPolicy} {assigned : Assignment}
+    (selected : Assignment.qualified a policy = .ok assigned) :
+    ∃ bytes, policy.encode = .ok bytes ∧ assigned = ⟨a, some bytes⟩ := by
+  unfold Assignment.qualified at selected
+  cases h : policy.encode with
+  | error _ => rw [h] at selected; cases selected
+  | ok bytes =>
+    simp only [h, Bind.bind, Except.bind] at selected
+    split at selected
+    · exact ⟨bytes, rfl, (Except.ok.inj selected).symm⟩
+    · cases selected
+
+/-- A mapped startup checks every configured jobset, binds one concrete quota
+to the live pool and probes the returned client with this exact assignment. -/
+theorem startup {route : RegistryRoute} {json sqlite database config authorities managed jobs client pool}
+    {s t : Token} (mapped : route.scopeOwners = some json)
+    (opened : route.open sqlite database config authorities managed jobs s = .ok (client, pool) t) :
+    ∃ a owners policy bytes probe response j,
+      Allocation.reserve route.authority route.invocationRanges = .ok a ∧
+      ScopeOwners.check route.authority route.invocationRanges json = .ok owners ∧
+      owners.authority = route.authority ∧
+      (∀ job ∈ jobs, owners.allows (Lean.toJson job).compress.toUTF8 = true) ∧
+      PoolTrace sqlite database route.invocationRanges config authorities managed (some owners)
+        pool policy s j ∧
+      policy.encode = .ok bytes ∧
+      Assignment.qualified a policy = .ok ⟨a, some bytes⟩ ∧
+      client = Grpc.client (Assignment.mk a (some bytes)).binding
+        (pure ⟨route.host, route.port.toUInt16, route.timeoutMs.getD 2000⟩) ∧
+      owners.scopes[0]? = some probe ∧
+      client.lookup probe ByteArray.empty j = .ok response t := by
+  unfold RegistryRoute.open at opened
+  rw [mapped] at opened
+  split at opened
+  · obtain ⟨a, _, valid, rest⟩ := Hydra.EST.bind_ok.mp opened
+    obtain ⟨opt, _, checked, rest⟩ := Hydra.EST.bind_ok.mp rest
+    obtain ⟨reserved, rfl⟩ := ofExcept_ok valid
+    obtain ⟨present, rfl⟩ := ofExcept_ok checked
+    cases h : ScopeOwners.check route.authority route.invocationRanges json with
+    | error _ => simp [Option.mapM, h] at present
+    | ok owners =>
+      simp [Option.mapM, h] at present
+      subst opt
+      obtain ⟨_, _, ran, rest⟩ := Hydra.EST.bind_ok.mp rest
+      obtain ⟨rfl, allowed⟩ := checked_jobs ran
+      cases probe : owners.scopes[0]? with
+      | none => rw [probe] at rest; cases rest
+      | some scope =>
+        rw [probe] at rest
+        obtain ⟨_, _, point, rest⟩ := Hydra.EST.bind_ok.mp rest
+        cases point
+        obtain ⟨⟨_, policy⟩, j, initial, rest⟩ := Hydra.EST.bind_ok.mp rest
+        obtain ⟨assigned, k, assignedOK, rest⟩ := Hydra.EST.bind_ok.mp rest
+        obtain ⟨qualified, rfl⟩ := ofExcept_ok assignedOK
+        obtain ⟨bytes, encoding, rfl⟩ := qualified_bytes qualified
+        obtain ⟨_, _, lookup, finish⟩ := Hydra.EST.bind_ok.mp rest
+        cases finish
+        obtain ⟨response, _, seen, done⟩ := Hydra.EST.bind_ok.mp lookup
+        cases done
+        exact ⟨a, owners, policy, bytes, scope, response, _, reserved, rfl,
+          ScopeOwners.selected h, allowed, pool_trace initial, encoding,
+          qualified, rfl, probe, seen⟩
+  · cases opened
 
 /-- One configured scoped listener and the client using its checked assignment.
 The independently opened ledger contributes the identity to that assignment. -/
