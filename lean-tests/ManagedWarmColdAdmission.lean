@@ -87,13 +87,22 @@ def main (args : List String) : IO Unit := do
   check ((← registrationSnapshot) == initialRegistration && (← pool.store.held).isEmpty &&
       (← pool.capacity) == #[⟨"cpu", 1, 0⟩]) "missing held cursor changed registration or capacity"
   assertUnspent
+  let otherOrigins := ['d', 'e', 'f'].map fun digit => String.ofList (List.replicate 64 digit)
+  let some otherOrigin := otherOrigins.find? (fun value =>
+    value != config.origin.evaluation && value != config.origin.realization)
+    | throw (IO.userError "could not select a crossed registration identity")
+  let badSource ← install (settings.setObjVal! "evaluationOrigin" (toJson otherOrigin))
+  let heldTableMissing := do
+    return (← tx "SELECT to_regclass('hydra_resource_reserved.held_cursor') IS NULL" true) == "t"
+  check (badSource.exitCode != 0 &&
+    (badSource.stdout ++ badSource.stderr).contains "missing or changed registration source" &&
+    (← heldTableMissing)) "held installer accepted a crossed registration history"
   let crossed := settings.setObjVal! "wireHistory" (toJson (String.ofList (List.replicate 64 'e')))
   let rejected ← install crossed
   check (rejected.exitCode != 0 &&
     (rejected.stdout ++ rejected.stderr).contains "missing, changed or superseded warm fleet")
     "held installer accepted a crossed wire history"
-  check ((← tx "SELECT to_regclass('hydra_resource_reserved.held_cursor') IS NULL" true) == "t")
-    "crossed installer created the held cursor"
+  check (← heldTableMissing) "crossed installer created the held cursor"
   let initialInstall ← install settings
   check (initialInstall.exitCode == 0) s!"held install failed: {initialInstall.stdout}{initialInstall.stderr}"
   let heldRole := NamedRealizationConsumer.Postgres.ManagedWarm.role 19
@@ -144,6 +153,6 @@ def main (args : List String) : IO Unit := do
   let lost ← install settings
   check (lost.exitCode != 0 &&
     (lost.stdout ++ lost.stderr).contains "missing held cursor on a used reservation history" &&
-    (← tx "SELECT to_regclass('hydra_resource_reserved.held_cursor') IS NULL" true) == "t" &&
+    (← heldTableMissing) &&
     (← pool.store.held) == #[(key, 0)] && (← pool.capacity) == #[⟨"cpu", 1, 1⟩])
     "reinstall recreated a lost cursor roster after work was charged"
