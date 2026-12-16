@@ -33,9 +33,13 @@ local notation "History" => State (Event × Subscriber) Subscriber Payload Row
 
 /-- The format assumption for the persisted build-decision types. -/
 public structure Format : Prop where
+  /-- The event and subscriber pair round trips. -/
   key : Canonical (Event × Subscriber)
+  /-- The destination subscriber round trips. -/
   destination : Canonical Subscriber
+  /-- The decision payload round trips. -/
   payload : Canonical Payload
+  /-- The complete occurrence round trips as a receipt. -/
   receipt : Canonical Row
 
 /-- A handle obtained on this reopen. The two choices are independent. -/
@@ -174,7 +178,9 @@ private theorem Acknowledge.effect {client : Client} {scope : String} {raw after
 /-- Changes allowed in the recipient's projection, including arbitrary
 downstream receipts. Only the outbox has a verification restriction. -/
 public inductive Incoming : Raw → Raw → Prop where
+  /-- Attempt to store the occurrence in the inbox. -/
   | deposit (q : Raw) (r : Row) : Incoming q (q.record (encodeRow r)).2
+  /-- Submit downstream evidence for an inbox entry. -/
   | process (q : Raw) (r evidence : Row) :
       Incoming q (q.acknowledge (encodeRow r) (encode evidence)).2
 
@@ -194,22 +200,29 @@ private theorem incoming {q q' : Raw} {h : History} (fmt : Format)
 
 /-- Restrict the databases to the subscription's outbox scope and inbox scope. -/
 public structure Tables where
+  /-- Sender rows at this publisher and subscriber. -/
   outbox : Raw
+  /-- Recipient rows at the pinned inbox scope. -/
   inbox : Raw
 
 /-- Both observations refer to the same pair of tables. -/
 public structure Models (db : Tables) (cut : Cut) : Prop where
+  /-- Encoded outbox rows represent the sender history. -/
   sender : Represents db.outbox cut.sender
+  /-- Encoded inbox rows represent the recipient history. -/
   recipient : Represents db.inbox cut.inbox
 
 /-- The raw mutations of authorized writers. A hidden commit counts even
 on a lost reply. A sender submission requires the verifying read and the
 inbox's intervening mutations, which may include downstream processing. -/
 public inductive Commit : Tables → Tables → Prop where
+  /-- Publish or retry one encoded obligation. -/
   | publish (db : Tables) (r : Row) :
       Commit db {db with outbox := (db.outbox.record (encodeRow r)).2}
+  /-- Apply one authorized recipient operation. -/
   | recipient (db : Tables) (q : Raw) (step : Incoming db.inbox q) :
       Commit db {db with inbox := q}
+  /-- Submit a receipt after checking the continuing recipient history. -/
   | submit (db : Tables) (r e : Row) {client : Client} {s t : Token}
       {prior : Raw} {view : History} (rep : Represents prior view)
       (read : Lookup client inboxScope prior view r.id s t)
@@ -247,8 +260,11 @@ public theorem project (fmt : Format) {db db' : Tables} {cut : Cut}
 
 /-- A database observation at a linearization point. -/
 public structure Snapshot where
+  /-- The two scoped tables at the cut. -/
   tables : Tables
+  /-- The corresponding typed histories. -/
   cut : Cut
+  /-- Agreement of the raw and typed entries. -/
   model : Models tables cut
 
 private theorem interval (fmt : Format) {db : Tables} {c : Cut} {last : Snapshot}
@@ -265,16 +281,27 @@ private theorem interval (fmt : Format) {db : Tables} {c : Cut} {last : Snapshot
 /-- A returned sweep with the clients actually reopened by this gateway.
 Supply the raw SQL inventory observation at its start, before any attempts. -/
 public structure Round (row : Row) (initial : Snapshot) where
+  /-- Sender journal access for this pass. -/
   journal : JournalAccess
+  /-- Recipient journal access for this pass. -/
   recipient : JournalAccess
+  /-- IO state before either reopen. -/
   start : Token
+  /-- IO state after the last attempt. -/
   finish : Token
+  /-- Ordered per-key replies, including errors. -/
   results : List ((Event × Subscriber) × Except IO.Error AttemptResult)
+  /-- Gateway execution on the journals above. -/
   pass : Pass ⟨row.id.2, recipient⟩ journal row.id.1.history start results finish
+  /-- Sender handle selected on reopen. -/
   publisher : Client
+  /-- Recipient handle selected independently. -/
   subscriber : Client
+  /-- The sender operations use this exact handle. -/
   opened : pass.sender = publisher.store
+  /-- The receiver operations use this exact handle. -/
   connected : pass.inbox = subscriber.store
+  /-- SQL inventory evidence after both opens and before the first attempt. -/
   scan : ∃ t, Pending publisher (outboxScope row.id.1.history row.id.2)
     initial.tables.outbox initial.cut.sender pass.start t
 

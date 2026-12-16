@@ -68,7 +68,9 @@ public def encodeEntry (entry : Entry D P R) : Entry String String String :=
 /-- Every typed lookup agrees, including absence. Coverage also excludes
 foreign keys invisible to typed lookup that a full scan would encounter. -/
 public structure Represents (raw : Raw) (state : State I D P R) : Prop where
+  /-- Lookup at each encoded key agrees with encoding the typed entry, including absence. -/
   atKey : ∀ id, raw (encode id) = (state id).map encodeEntry
+  /-- Every stored key comes from a typed identifier, so a scan cannot reveal an extra key. -/
   covered : ∀ key e, raw key = some e → ∃ id : I, encode id = key
 
 variable {raw : Raw} {state : State I D P R}

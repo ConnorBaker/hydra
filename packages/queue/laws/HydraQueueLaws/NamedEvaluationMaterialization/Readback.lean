@@ -173,14 +173,22 @@ advanced it. No callback, client, or winning append is identified. -/
 public structure Recorded (sqlite ledger : System.FilePath) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
     (s t : Token) (after : SQLite.Position) : Prop where
+  /-- The one guarded read which returned this frontier. -/
   snapshot : Snapshot sqlite ledger grant rows s t after
+  /-- At most one configured maximum page of ordinal probes. -/
   bounded : rows.size ≤ 256
+  /-- The supplied events agree with the original report text. -/
   decoded : ∀ row ∈ rows,
     (IetsJournal.decodeReport (IetsJournal.encodeReport row.report)).toOption = some row.report
+  /-- Every requested position appears exactly once and in order. -/
   ordinals : rows.toList.map (·.ordinal) = List.range' before.next rows.size
+  /-- The entire requested range lies below the observed frontier. -/
   covers : before.next + rows.size ≤ after.next
+  /-- The attempted page preserves a previously observed marker. -/
   previous : ∀ m, before.terminal = some m → terminal = some m
+  /-- A marker on the page must still agree in count and outcome. -/
   retains : ∀ m, terminal = some m → after.terminal = some m
+  /-- An empty range can witness only a first marker. -/
   active : rows.size > 0 ∨ (before.terminal = none ∧ terminal ≠ none)
 
 /-- Extract the statement and the checked range from the actual SQLite

@@ -168,12 +168,16 @@ public def Unanswered (prior : Table) (rows : Array (ReportAt Event)) (s t : Tok
 /-- A returned rejection or IO error ends registration at this request.
 Only a throwing callback has a positive key for this last occurrence. -/
 public inductive FinalCall (item : Item) (u t : Token) : Except IO.Error Error → Prop where
+  /-- The registry reported a conflicting binding for this origin. -/
   | conflict (reply : registry.ensure item u = .ok .conflict t) :
       FinalCall item u t (.ok (.registrationConflict item.ordinal))
+  /-- The registry reported that no fresh request identifier was available. -/
   | exhausted (reply : registry.ensure item u = .ok .exhausted t) :
       FinalCall item u t (.ok (.registrationExhausted item.ordinal))
+  /-- The registration action raised an IO error. Its durable effect remains unknown. -/
   | unanswered (cause : IO.Error) (reply : registry.ensure item u = .error cause t) :
       FinalCall item u t (.ok (.registrationIO item.ordinal cause))
+  /-- The registry returned this key before the receipt callback raised an IO error. -/
   | callback (key : Key) (v : Token) (cause : IO.Error)
       (reply : registry.ensure item u = .ok (.registered key) v)
       (failed : onReceipt item key v = .error cause t) :
