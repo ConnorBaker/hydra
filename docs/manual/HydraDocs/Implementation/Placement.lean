@@ -56,6 +56,7 @@ import HydraEvaluationLinux.ManagedIets
 import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationLinux.ManagedIets.Telemetry
+import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
 import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Usage.Execution
 import HydraFoundation.Injective
@@ -808,6 +809,14 @@ The detached observer keeps the first reading and the endpoint of each complete 
 Assume the provider independently attributes the marker to a launch and each endpoint to a producer. A worker, scope and meter incarnation must have one owner throughout the history, including replacement. Then every endpoint belongs to the marked launch. Rechecking the same marker and scope on that worker preserves ownership even when the two prefixes differ. Repeated observations can overlap. Their charges require reconciliation before addition.
 
 In `ManagedEvalJobs.lean`, two equal CPU readings at increasing times produce a measured zero. Replacing one with an unavailable counter, repeating a timestamp, dropping an endpoint or changing the unit or invocation invalidates the original recording. The checks establish neither the stop reason nor the wall-clock completion time independently of the publisher.
+:::
+
+:::theorem "managed-usage-replay" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay, usage-endpoint-conservation") (lean := "Hydra.Evaluator.ManagedIets.Telemetry.Segment, Hydra.Evaluator.ManagedIets.Telemetry.Snapshot, Hydra.Evaluator.ManagedIets.Telemetry.Segment.verify, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopen, Hydra.Evaluator.ManagedIets.Telemetry.Segment.reopened, Hydra.Evaluator.ManagedIets.Telemetry.Segment.verified, Hydra.Evaluator.ManagedIets.Telemetry.history, Hydra.Evaluator.ManagedIets.Telemetry.agrees")
+A caller retaining usage evidence supplies an independent execution, meter, first and last elapsed timestamps and charge timestamp per key. Each revision selects the owner and the exact marker and recording texts. Replay reads the nonce’s start marker in the private command directory and the nonce’s recording in the recording directory. A missing file raises an IO error. A changed text, mismatched execution or different interval withholds the observation.
+
+For every live key, reopen the indexed texts successfully and match the endpoint counters to the same independent meter. If that meter’s increase equals physical CPU use for the segment, the checked readings satisfy the {bpref "usage-endpoint-conservation"}[counter condition]. The two file reads are separate. Protect both directories and authenticate the revision, owner and meter epoch independently.
+
+In `ManagedEvalJobs.lean`, the original pair reopens after replaying a journal begin. Changing either timestamp or adding whitespace to either retained text fails the corresponding check. A synthetic correction from zero to five microseconds for another owner passes interval verification but cannot reopen against the original file. Under the revised index, replaying the old delivery after restart preserves the new bill.
 :::
 
 :::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay") (tags := "open-obligation")

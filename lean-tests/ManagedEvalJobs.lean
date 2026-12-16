@@ -6,6 +6,7 @@ import HydraCompletionSQLite.ResourceReserved
 import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationLinux.ManagedIets.Observation
+import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
@@ -288,6 +289,34 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   for changed in [mark.setObjVal! "invocationId" (toJson "replacement"),
       mark.setObjVal! "startedUsec" (toJson (started + 1))] do
     expect (ManagedIets.Telemetry.checked target changed.compress raw).isNone "accepted a crossed marker"
+  let seg : ManagedIets.Telemetry.Segment := ⟨target, before.clockUsec, after.clockUsec, 7⟩
+  let snap : ManagedIets.Telemetry.Snapshot := ⟨wire, ← IO.FS.readFile entry.path⟩
+  expect (seg.verify snap).isSome "lost the exact interval"
+  for other in [{ seg with firstUsec := before.clockUsec + 1 },
+      { seg with lastUsec := after.clockUsec + 1 }] do
+    expect (other.verify snap).isNone "changed the billed interval"
+  let replacement := { snap with recording := snap.recording ++ "\n" }
+  let changedMarker := { snap with marker := wire ++ "\n" }
+  for changed in [replacement, changedMarker] do
+    expect ((seg.verify changed).isSome && (← seg.reopen root run changed).isNone)
+      "accepted another valid text for a pinned revision"
+  -- A new revision can correct the CPU and owner inside this same interval.
+  let adjusted := { record.profile with
+    points := record.profile.points.map fun (p : Hydra.Usage.PhaseProfile.Point) =>
+      { p with cpuUsec := some 5 } }
+  let corrected := (replace #[first, last.setObjVal! "cpuUsec" (toJson 76)]).setObjVal!
+    "profile" (toJson adjusted)
+  let revised := { snap with recording := corrected.compress }
+  expect ((seg.verify revised).isSome && (← seg.reopen root run revised).isNone)
+    "confused corrected CPU with the published text"
+  let cpu := ManagedIets.Telemetry.history (fun (_ : Nat) => seg)
+    (fun rev _ => [snap, revised][rev]?) (fun rev _ => rev == 1)
+  let cut : Hydra.UsageWindow.CpuCut Nat := ⟨0, ⟨7, {0}⟩⟩
+  let next := { cut with revision := 1 }
+  let bill := fun start steps => (cpu.run start steps).map fun state =>
+    (state.2 false, state.2 true)
+  expect (cpu.meter cut 0 == some 0 && bill cut [next, cut] == some (0, 5) &&
+      bill next [cut] == some (0, 5)) "lost corrected CPU or billed stale evidence"
   -- Reopening the journal and replaying an existing begin needs no meter.
   IO.FS.writeFile (root / "queries") ""
   let reopened := (← SQLiteJournal.openProtected sqlite db id).store
@@ -297,6 +326,7 @@ private def checkMarker (root : System.FilePath) (worker sqlite manager job ctl 
   let retained ← IO.ofExcept (Json.parse (← IO.FS.readFile entry.path))
   expect (retained == raw && (verify retained).isSome && (← IO.FS.readFile (root / "queries")).isEmpty)
     "replay changed a recording or queried the manager"
+  expect (← seg.reopen root run snap).isSome "lost the retained reading on journal replay"
   -- Simulate observation loss after the two complete, bracketed readings.
   let interrupted := root / "interrupted"
   IO.FS.createDirAll interrupted
