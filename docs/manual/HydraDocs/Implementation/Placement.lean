@@ -934,6 +934,18 @@ At 125/3 nanoseconds per tick, 72 CPU ticks represent three microseconds. Changi
 The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a changed timebase, stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
 :::
 
+:::theorem "macos-supervised-read" (parent := "forecast-implementation") (uses := "macos-process-reading") (lean := "Hydra.Usage.Darwin.source_metadata, Hydra.Usage.Darwin.source_read_iff, Hydra.Usage.Darwin.source_read_exited")
+The realization source preserves the supplied execution, worker and work key. Its elapsed process scope records physical footprint and uses the same occurrence, PID and expected birth token as its incarnation.
+
+A read returns a sample exactly when the helper path is absolute, two polls of the same child report no exit, and between them the helper succeeds with that child’s PID as its only argument and output that decodes to the sample. An exit reported on the first poll ends the read at that poll’s state.
+:::
+
+:::proof "macos-supervised-read"
+Follow the IO states through the first poll, helper and final poll. Split the path and exit checks and apply the decoder condition. If a PID is reused with a different birth token, even two polls reporting no exit cannot make the replacement’s output pass.
+
+The native fixture reads again after waiting for the child. The proof depends on what the polls report. It leaves the runtime’s behavior after waiting, the helper’s fidelity and the supervisor’s independent acquisition of the initial token and timebase to the provider. A caller can still supply an unrelated execution or account for only one member of a larger build.
+:::
+
 :::theorem "recorded-endpoint-gauges" (parent := "forecast-implementation") (uses := "native-phase-collection, aligned-recording-forecast, macos-process-reading, linux-phase-meter") (lean := "Hydra.Usage.PhaseAccounting.Collected.gauges, Hydra.Scheduler.RecordingForecast.Offer.recorded_points")
 For each point in a collected profile, the accepted reading at the corresponding right endpoint supplies both runnable demand and memory. Its source returned that incarnation and those optional gauges. The initial reading and a discarded poll cannot fill a gap.
 
@@ -948,7 +960,7 @@ In `RecordingForecast.lean`, synthetic process and group sources each produce tw
 The source is the one passed to the sampler. An elapsed recording wraps its reader to check the event offset. The provider must justify that event, physical identity and gauge semantics.
 :::
 
-:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "recorded-endpoint-gauges, macos-process-reading, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
+:::theorem "macos-realization-telemetry" (parent := "forecast-implementation") (uses := "recorded-endpoint-gauges, macos-supervised-read, meter-population-cpu, phase-forecast-feed") (tags := "open-obligation")
 *Open obligation.* Establish the supervisor’s launch binding to the admitted execution and retire the source with that child across retries and restarts. The process meter excludes descendants and delegated builds. Missing members invalidate unaccounted population readings. Population CPU must include departed members. Terminal `wait4` totals and largest-process RSS cannot substitute for live metrics. Tribuchet illustrates reaped usage and owned-UID sampling. [Reaped usage](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/rusage.rs#L1-L24) [Footprint sample](https://github.com/connorbaker/tribuchet/blob/efbdf3d82a1e869805195527d8cb106b3e47d780/crates/tribuchet/src/worker/agent/darwin.rs#L143-L171)
 :::
 

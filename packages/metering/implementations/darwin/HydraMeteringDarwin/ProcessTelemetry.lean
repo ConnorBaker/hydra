@@ -1,6 +1,7 @@
 module
 
 public import HydraMetering.PhaseSampler
+import all Init.System.ST
 
 /-! A trusted local libproc helper snapshots one realization child of this supervisor.
 The caller binds its launch to one execution and obtains the expected Mach
@@ -114,5 +115,75 @@ public def source {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
       let result ← IO.Process.output { cmd := helper.toString, args := #[pid] }
       return checkedReading incarnation expectedStart base result.exitCode (← child.tryWait) result.stdout
   }
+
+/-- The adapter carries the caller's attribution and binds its process scope
+to the occurrence, PID and expected start supplied at attachment. -/
+public theorem source_metadata {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
+    (child : IO.Process.Child cfg) (expectedStart : Nat) (base : Timebase)
+    (execution : Execution) (worker workKey : String) :
+    let meter := source helper child expectedStart base execution worker workKey
+    let tag := s!"{execution.occurrence}:{child.pid}:{expectedStart}"
+    meter.execution = execution ∧ meter.worker = worker ∧ meter.workKey = workKey ∧
+      meter.incarnation = tag ∧ meter.kind = .realization ∧ meter.clock = .elapsed ∧
+      meter.scope = ⟨"darwin-libproc-v0", tag, .process, some .physicalFootprint⟩ :=
+  ⟨rfl, rfl, rfl, rfl, rfl, rfl, rfl⟩
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+private theorem bind_ok_iff {α β : Type} {a : IO α} {k : α → IO β}
+    {s t : Token} {b : β} :
+    (a >>= k) s = .ok b t ↔ ∃ u x, a s = .ok x u ∧ k x u = .ok b t := by
+  change EST.bind a k s = _ ↔ _
+  unfold EST.bind
+  cases a s <;> simp <;> grind
+
+private theorem pure_ok_iff {α : Type} {a b : α} {s t : Token} :
+    (pure a : IO α) s = .ok b t ↔ a = b ∧ s = t := by
+  change EST.Out.ok a s = (EST.Out.ok b t : EST.Out IO.Error _ _) ↔ _
+  simp
+
+/-- A successful read brackets the helper call for this child's PID with two
+polls of the same handle. Both polls must report no exit. -/
+public theorem source_read_iff {cfg : IO.Process.StdioConfig} {helper : System.FilePath}
+    {child : IO.Process.Child cfg} {expectedStart : Nat} {base : Timebase}
+    {execution : Execution} {worker workKey : String} {s t : Token} {r : Reading} :
+    let meter := source helper child expectedStart base execution worker workKey
+    meter.read s = .ok (some r) t ↔
+      helper.isAbsolute = true ∧ ∃ u v result,
+        child.tryWait s = .ok none u ∧
+        IO.Process.output { cmd := helper.toString, args := #[toString child.pid] } none u =
+          .ok result v ∧
+        child.tryWait v = .ok none t ∧ result.exitCode = 0 ∧
+        reading meter.incarnation expectedStart base result.stdout = some r := by
+  intro meter
+  simp only [meter, source, bind_ok_iff]
+  constructor
+  · rintro ⟨u, before, pre, run⟩
+    split at run
+    · rename_i allowed
+      simp at allowed
+      obtain ⟨absolute, rfl⟩ := allowed
+      simp only [bind_ok_iff, pure_ok_iff] at run
+      obtain ⟨v, result, output, _, after, post, checked, rfl⟩ := run
+      unfold checkedReading at checked
+      split at checked
+      · rename_i valid
+        exact ⟨absolute, u, v, result, pre, output, valid.2 ▸ post, valid.1, checked⟩
+      · contradiction
+    · simp [pure_ok_iff] at run
+  · rintro ⟨absolute, u, v, result, pre, output, post, code, decoded⟩
+    refine ⟨u, none, pre, ?_⟩
+    simp only [absolute, Option.isNone_none, Bool.and_self, ↓reduceIte, bind_ok_iff,
+      pure_ok_iff]
+    exact ⟨v, result, output, t, none, post, by simpa [checkedReading, code] using decoded, rfl⟩
+
+/-- An exit reported on the first poll ends the read at that poll's state. -/
+public theorem source_read_exited {cfg : IO.Process.StdioConfig} (helper : System.FilePath)
+    (child : IO.Process.Child cfg) (expectedStart : Nat) (base : Timebase)
+    (execution : Execution) (worker workKey : String) {s t : Token} {code : UInt32}
+    (exited : child.tryWait s = .ok (some code) t) :
+    (source helper child expectedStart base execution worker workKey).read s = .ok none t := by
+  simp only [source, bind_ok_iff]
+  exact ⟨t, some code, exited, by simp [pure_ok_iff]⟩
 
 end Hydra.Usage.Darwin
