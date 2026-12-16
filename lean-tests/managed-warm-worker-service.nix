@@ -1,0 +1,97 @@
+{
+  pkgs,
+  leanRuntime,
+  detachedWorker,
+}:
+
+let
+  postgres = pkgs.postgresql_17;
+  timeout = "${pkgs.coreutils}/bin/timeout";
+  lean = pkgs.lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmWorkerService.lean" ]);
+  supervisor = pkgs.writeShellScript "managed-warm-fixture-systemd-run" ''
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    test "$#" -gt 1 || exit 30
+    shift
+    exec ${pkgs.coreutils}/bin/env -i PATH= HYDRA_WARM_WORKER_FIXTURE="$HYDRA_WARM_WORKER_FIXTURE" \
+      "$@" 2>> "$HYDRA_WARM_WORKER_FIXTURE/manager.log"
+  '';
+  nix = pkgs.writeShellScript "managed-warm-fixture-nix" ''
+    set -eu
+    fixture="$HYDRA_WARM_WORKER_FIXTURE"
+    printf '%s\n' "$*" >> "$fixture/commands"
+    for argument in "$@"; do
+      case "$argument" in
+        derivation)
+          printf '%s\n' '{"version":4,"derivations":{"11111111111111111111111111111111-selected.drv":{"version":4,"system":"fixture-system","outputs":{"out":{"path":"00000000000000000000000000000000-expected"}},"inputs":{"drvs":{},"srcs":[]}}}}'
+          exit ;;
+        build)
+          while [ "$#" -gt 1 ] && [ "$1" != --out-link ]; do shift; done
+          test "$#" -gt 1 || exit 31
+          printf '%s\n' "$*" >> "$fixture/entered"
+          for ((attempt = 0; attempt < 500; ++attempt)); do
+            if [ -e "$fixture/finish-build" ]; then
+              ${pkgs.coreutils}/bin/ln -s /nix/store/00000000000000000000000000000000-expected "$2"
+              printf '%s\n' "$2" > "$fixture/output-link"
+              printf '%s\n' '[{"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":"/nix/store/00000000000000000000000000000000-expected"}}]'
+              exit
+            fi
+            ${pkgs.coreutils}/bin/sleep 0.02
+          done
+          exit 32 ;;
+        path-info)
+          test -f "$fixture/output-link" || exit 33
+          printf '%s\n' '{"info":{"00000000000000000000000000000000-expected":{"version":2,"storeDir":"/nix/store","narHash":"sha256-warm-fixture","narSize":54,"references":[]}}}'
+          exit ;;
+        store)
+          test -f "$fixture/output-link" || exit 34
+          ${pkgs.coreutils}/bin/cat > /dev/null
+          exit ;;
+      esac
+    done
+    exit 35
+  '';
+  nixStore = pkgs.writeShellScript "managed-warm-fixture-nix-store" ''
+    set -eu
+    test "$*" = '--store local --query --roots -- /nix/store/00000000000000000000000000000000-expected' || exit 36
+    IFS= read -r output_link < "$HYDRA_WARM_WORKER_FIXTURE/output-link"
+    test "$(${pkgs.coreutils}/bin/readlink "$output_link")" = /nix/store/00000000000000000000000000000000-expected || exit 37
+    printf '%s -> /nix/store/00000000000000000000000000000000-expected\n' "$output_link"
+  '';
+  fixtureNix = pkgs.runCommand "hydra-warm-fixture-nix-tools" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${nix} "$out/bin/nix"
+    ln -s ${nixStore} "$out/bin/nix-store"
+  '';
+  fixtureSystemd = pkgs.runCommand "hydra-warm-fixture-systemd" { } ''
+    mkdir -p "$out/bin"
+    ln -s ${supervisor} "$out/bin/systemd-run"
+  '';
+  worker = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-worker-postgres.wrap {
+    inherit detachedWorker;
+    nix = fixtureNix;
+    systemd = fixtureSystemd;
+  };
+in
+pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
+  export TMPDIR="$PWD/warm-worker-tmp"
+  mkdir -p "$TMPDIR/pgsock"
+  export PGDATA="$TMPDIR/data" PGHOST="$TMPDIR/pgsock" PGPORT=55432
+  export PGDATABASE=postgres PGUSER=hydra_fixture
+  ${timeout} --kill-after=5s 30s ${postgres}/bin/initdb \
+    --no-locale --encoding=UTF8 --auth=trust --username="$PGUSER"
+  trap '${timeout} --kill-after=5s 15s ${postgres}/bin/pg_ctl -w -m immediate stop || true' EXIT
+  printf "listen_addresses = '%s'\nunix_socket_directories = '%s'\nport = %s\n" \
+    "" "$PGHOST" "$PGPORT" >> "$PGDATA/postgresql.conf"
+  ${timeout} --kill-after=5s 20s ${postgres}/bin/pg_ctl -w -l "$TMPDIR/postgres.log" start
+  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+    "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
+  if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} \
+      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/service.conf" "$TMPDIR/worker"; then
+    for log in "$TMPDIR/worker/manager.log" "$TMPDIR/worker/commands"; do
+      if [ -f "$log" ]; then ${pkgs.coreutils}/bin/cat "$log"; fi
+    done
+    exit 1
+  fi
+  touch "$out"
+''

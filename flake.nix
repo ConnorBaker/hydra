@@ -296,6 +296,11 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
             service = packages.${system}.hydra-managed-admission-postgres;
           };
+          managed-warm-worker-service = import ./lean-tests/managed-warm-worker-service.nix {
+            inherit pkgs;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+            detachedWorker = packages.${system}.hydra-realization-worker;
+          };
           notification-handoff = import ./lean-tests/notification-handoff.nix {
             inherit pkgs;
             inherit (packages.${system}.hydra-lean-runtime) programs;
@@ -606,6 +611,13 @@
           };
           hydra-web-grpc-store = web { nixTools = grpcNix; };
         }
+        // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-managed-warm-worker-postgres =
+            pkgs.callPackage programs.hydra-managed-warm-worker-postgres.wrap
+              {
+                detachedWorker = packages.${system}.hydra-realization-worker;
+              };
+        }
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           hydra-realization-worker-image = programs.hydra-worker.image {
             inherit pkgs;
@@ -729,6 +741,11 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-managed-warm-worker-postgres = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-worker-postgres;
+            meta.description = "Serve one managed warm realization worker against PostgreSQL";
+          };
           hydra-phase-collect = {
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-phase-collect;

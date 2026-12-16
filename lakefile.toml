@@ -544,6 +544,10 @@ name = "hydra-managed-admission-postgres"
 path = "services/managed-admission-postgres"
 
 [[require]]
+name = "hydra-managed-warm-worker-postgres"
+path = "services/managed-warm-worker-postgres"
+
+[[require]]
 name = "hydra-postgres-promote"
 path = "services/postgres-promote"
 
