@@ -614,7 +614,7 @@ The binding occupies position zero in the protected log. Report $n$ occupies pos
 
 In `EvaluatorReportChunks.lean` an ordinary page carries a seal for two rows. The fixture forces both refusals at ordinal one. SQLite component reads from the original journal recover the second row and outcome. An open writable copy with the same authority supplies a different second row. The poller accepts it and exposes the original outcome. Once the copy seals with a different outcome, the same resumed poll rejects the conflict.
 
-:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-record-resume, native-record-origin, native-record-range-calls, grpc-evaluation-record-admission, unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, qualified-terminal-serving, qualified-terminal-refusal, qualified-record-serving, qualified-open-source-page, sqlite-open-source-slices, qualified-range-serving, managed-restart-producer") (tags := "open-obligation")
+:::theorem "grpc-evaluation-large-record-transport" (parent := "journal-evaluator-implementation") (uses := "qualified-report-byte-coverage, qualified-record-resume, native-record-origin, native-record-range-calls, grpc-evaluation-record-admission, unbound-start-page-budget, sqlite-journal-range-reads, protected-range-poll, native-evaluation-range-fallback, qualified-terminal-serving, qualified-terminal-refusal, qualified-record-serving, qualified-open-source-page, sqlite-open-source-slices, qualified-range-serving, managed-restart-producer") (tags := "open-obligation")
 *Open obligation.* Establish the deployment premises of {bpref "grpc-evaluation-record-admission"}[bounded reconstruction]. Verify compatible reader routes and range methods or an alternative covering every admitted record. Connect physical calls and codec behavior to {bpref "qualified-range-serving"}[report delivery] and {bpref "qualified-open-source-page"}[open pages]. Justify the {bpref "native-record-origin"}[slice and identity assumptions]. Establish raw row, snapshot and history correspondence for {bpref "sqlite-open-source-slices"}[open SQLite reads], record components and {bpref "qualified-terminal-serving"}[terminal extraction]. Connect {bpref "native-record-range-calls"}[successful record reads] to physical delivery, including legacy methods, and show that each observed seal describes that journal’s retained terminal. The source and report digest alone cannot bind a terminal. Connect {bpref "qualified-terminal-refusal"}[interruption], malformed replies and recovery on fresh calls to physical delivery.
 :::
 
@@ -683,6 +683,18 @@ A decoded fragment then came from the supplied reader at that attempt, ordinal a
 
 The deployment must establish physical routing, delivery and storage continuity. In `EvaluatorReportChunks.lean`, two requests for the last byte with limits one and one MiB produce identical qualified replies. The reader observes different limits. Response bytes alone cannot identify the request.
 :::
+
+:::theorem "qualified-report-byte-coverage" (parent := "journal-evaluator-implementation") (uses := "qualified-range-serving") (lean := "Hydra.Evaluator.Grpc.Chunk.covering, Hydra.Evaluator.Grpc.Chunk.byte_coverage")
+Suppose the qualified page requests exhaust their limits down to one row and the report pull succeeds. Under the pairing and codec premises of {bpref "qualified-range-serving"}[range serving], the installed reader returns one row. For each byte position in that row, exactly one accepted reply covers the position. The handler returned that reply’s chunk at its reported offset and the byte at the corresponding local index equals the reader’s byte.
+
+Count accepted replies, including occurrences with equal payloads. A retry can invoke the handler twice at one offset. An empty report has no byte positions to check. These witnesses establish neither physical delivery nor a common storage history.
+:::
+
+:::proof "qualified-report-byte-coverage"
+Induct over the calls in the successful pull. Before each step, positions past the accumulated bytes have no covering reply. The next range starts at the accumulated length. Appending its bytes preserves earlier positions and fills exactly the new interval.
+:::
+
+In `EvaluatorReportChunks.lean`, the callback reports absence at eight MiB in the 17-range diagnostic. The installed reader stops at that ninth request with a not-found error. Restoring the callback lets a fresh read start at zero and recover the complete row and seal.
 
 :::theorem "qualified-acknowledged-range" (parent := "journal-evaluator-implementation") (uses := "qualified-range-serving, protected-journal-prefixes") (lean := "Hydra.Evaluator.Grpc.Fallback.Ranged, Hydra.Evaluator.Grpc.Fallback.acknowledged, Hydra.Evaluator.Grpc.Fallback.payload, Hydra.Evaluator.Grpc.Fallback.applied, Hydra.Evaluator.ReportRanges.History.OpenRelay, Hydra.Evaluator.Grpc.Fallback.acknowledged_relay")
 A qualified read exhausts its ordinary page requests down to one row, then completes the range pull. For those coordinates require that every decoded success matches a return from the supplied chunk handler. Each successful handler read must supply the corresponding slice, source and marker from a serving snapshot above the writer’s protected cut. Different offsets may use different snapshots.
