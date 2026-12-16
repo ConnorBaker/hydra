@@ -1,0 +1,243 @@
+module
+
+public import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+public import HydraWorkerLaws.RemoteExecution.Launch
+import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+import all HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
+import all HydraWorkerFilesystem.ExecutionBoundary
+import all HydraNixExecution.NixExecutionBoundary
+import HydraFoundation.EST
+import all Init.System.ST
+import all Init.System.IO
+
+/-! Separate a route retry from an interrupted admission and a committed
+join. A process exit report alone says nothing about surviving descendants. -/
+
+namespace Hydra.Agent.NixExecutionBoundary
+
+open Lean ExecutionBoundary RemoteExecution
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The detached executor returned directly from a pending claim read.
+The handoff was decoded and its origin checked at the reopened boundary. -/
+public def PendingRoute (request : String) (config : Configuration) (dir : Boundary)
+    (grant : Binding) (remote : RemoteReader) (t : Token) : Prop :=
+  ∃ json handoff rooted a b c e,
+    Json.parse request = .ok json ∧ handed json handoff ∧
+    handoff.configuration = config ∧ handoff.scope = dir.name ∧
+    grant = ⟨handoff.handle.key, handoff.handle.dispatch⟩ ∧
+    Boundary.reopen config.directory a = .ok dir b ∧
+    dir.requireLedger handoff.origin b = .ok () c ∧
+    config.launches.observeWithReader ⟨grant.key, grant.dispatch⟩ handoff.origin remote rooted e =
+      .ok .routeStillPending t
+
+/-- The retry result is upstream of the local gate. A manager error
+after entry cannot produce this disposition. -/
+public theorem retry_before_entry {request : String} {s t : Token}
+    {remote : RemoteReader} (ok : executeWithReader request remote s = .ok .retryPendingRoute t) :
+    ∃ config dir grant, PendingRoute request config dir grant remote t := by
+  unfold executeWithReader at ok
+  obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  split at ok
+  case' isTrue =>
+    obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases forwarded
+    let selected := h.handoff
+    have raw : handed json h.handoff := .inr ⟨h, (decoded read).1, rfl⟩
+  case' isFalse =>
+    obtain ⟨h, _, read, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨value, _, forwarded, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases forwarded
+    let selected := h
+    have raw : handed json h := .inl (decoded read).1
+  all_goals
+    obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨boundary, _, reopened, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    rename_i sameScope
+    obtain ⟨⟨⟩, _, pinned, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨work, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨installable, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨derivation, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨claim, _, observedClaim, ok⟩ := Hydra.EST.bind_ok.mp ok
+    split at ok
+    case h_2 =>
+      rename_i noClaim
+      cases claim
+      · exact False.elim (noClaim _ rfl)
+      cases ok
+      exact ⟨_, boundary, ⟨selected.handle.key, selected.handle.dispatch⟩,
+        _, selected, _, _, _, _, _, (decoded parsed).1, raw, rfl, (eq_of_beq sameScope).symm, rfl,
+        reopened, pinned, observedClaim⟩
+    split at ok
+    case h_2 => cases ok
+    split at ok
+    case isFalse => cases ok
+    obtain ⟨result, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases result with
+    | none => cases ok
+    | some result =>
+      obtain ⟨_, _, _, ok⟩ := Hydra.EST.bind_ok.mp ok
+      cases ok
+
+/-- A pending reply requires a routed ledger. The injected remote reader,
+ordinary SQLite and fixed PostgreSQL readers cannot request a retry. -/
+public theorem PendingRoute.routed {request config dir grant remote t}
+    (pending : PendingRoute request config dir grant remote t) :
+    (match config.launches with
+      | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. => True
+      | _ => False) := by
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, read⟩ := pending
+  generalize config.launches = ledger at read ⊢
+  cases ledger <;> try trivial
+  all_goals
+    unfold LaunchLedger.observeWithReader at read
+    dsimp only at read
+    first
+    | unfold LaunchLedger.observeClaim at read
+      obtain ⟨_, _, _, read⟩ := Hydra.EST.bind_ok.mp read
+      obtain ⟨_, _, _, read⟩ := Hydra.EST.bind_ok.mp read
+      try obtain ⟨_, _, _, read⟩ := Hydra.EST.bind_ok.mp read
+      cases read
+    | split at read
+      · obtain ⟨_, _, _, done⟩ := Hydra.EST.bind_ok.mp read
+        cases done
+      · obtain ⟨_, _, failed, _⟩ := Hydra.EST.bind_ok.mp read
+        cases failed
+
+variable {dir : Boundary} {grant : Binding} {s u t : Token} {path : System.FilePath}
+
+/-- Admission ends at the real input world of the action. -/
+public def Entered (dir : Boundary) (grant : Binding) (path : System.FilePath) (s u : Token) : Prop :=
+  ∃ k, DecisionTarget dir grant s path k ∧ dir.decide path grant.admission.toUTF8 k = .ok true u
+
+/-- An IO exception from the action propagates at that same world. The
+successful admission link remains the last decision made by this wrapper.
+The action itself must be isolated from the protected record namespace. -/
+public theorem Entered.interrupted {Output : Type} {action : IO (Output × Option String)}
+    {error : IO.Error} (entry : Entered dir grant path s u) (failed : action u = .error error t) :
+    (∃ k, DecisionTarget dir grant s path k ∧ Linked dir grant path k) ∧
+      dir.runRetaining grant action s = .error error t := by
+  obtain ⟨k, found, won⟩ := entry
+  refine ⟨⟨k, found, linked_of_decide won⟩, ?_⟩
+  unfold DecisionTarget at found
+  unfold Boundary.runRetaining
+  rw [io_bind, found]
+  dsimp only
+  rw [io_bind, won]
+  dsimp only
+  rw [ite_eq_left rfl, io_bind, failed]
+
+/-- Validate the decision namespace again and publish the version-two
+record with exactly the bytes supplied by the joined action. -/
+public def Recorded (dir : Boundary) (grant : Binding) (path : System.FilePath)
+    (retained : Option String) (v t : Token) : Prop :=
+  ∃ w, (discard (dir.decisionFile grant) : IO Unit) v = .ok () w ∧
+    let record : JoinedRecord := ⟨2, dir.name, grant.admission, retained⟩
+    writeRecord (path.withExtension "quiescence") (toJson record).compress w = .ok () t
+
+/-- A returned failure value takes the same join path as success. This
+is an exact criterion at the same final world and retained bytes. -/
+public theorem Entered.returned {action : IO (Except IO.Error String × Option String)}
+    {result : Except IO.Error String} {retained : Option String} {v : Token}
+    (entry : Entered dir grant path s u)
+    (finished : action u = .ok (result, retained) v) :
+    dir.runRetaining grant action s = .ok (some result) t ↔
+      Recorded dir grant path retained v t := by
+  obtain ⟨k, found, won⟩ := entry
+  unfold DecisionTarget at found
+  unfold Boundary.runRetaining
+  rw [io_bind, found]
+  dsimp only
+  rw [io_bind, won]
+  dsimp only
+  rw [ite_eq_left rfl, io_bind, finished]
+  dsimp only
+  constructor
+  · intro ok
+    obtain ⟨⟨⟩, w, checked, ok⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨⟨⟩, _, written, ok⟩ := Hydra.EST.bind_ok.mp ok
+    cases ok
+    exact ⟨w, checked, written⟩
+  · rintro ⟨w, checked, written⟩
+    exact Hydra.EST.bind_ok.mpr ⟨(), w, checked, Hydra.EST.bind_ok.mpr ⟨(), t, written, rfl⟩⟩
+
+open Hydra.ExecutionAuthority (Attempt Guard Policy Safe)
+local notation "Run" => SupervisedExecution.Binding UInt64 UInt64 String
+
+variable {Context Principal Worker Work Resource Physical : Type*}
+    {p : Policy Context Principal Worker Work Resource}
+    {bind : Physical → Run} {journal : Attempt → Option Run}
+    {registered : Launch.Cut Context Physical → Run → Prop}
+    {initial before after : Launch.Cut Context Physical} {r : Physical}
+
+/-- Link the actual helper supplying a manager reply to its physical
+launch. The adapter supplies the temporal pairing, including the binding
+that the unit name alone cannot distinguish. The child can exit nonzero. -/
+public theorem ManagerReply.authorized {config : Configuration} {installable : String}
+    {mode : BuildMode} {link : Option System.FilePath} {observed : CommandExit}
+    {run : Run} (manager : ManagerReply config (buildUnitName run.identity)
+      installable mode link observed s t)
+    (linked : Run → Physical → IO.Process.SpawnArgs → CommandExit → Token → Token → Token → Token → Prop)
+    (supplies : let unit := buildUnitName run.identity
+      let args := buildArguments config.nix unit installable mode link
+      ∀ output, IO.Process.output (buildService config.systemdRun (buildProgram config) unit args)
+        none s = .ok output t → output.exitCode = 0 →
+        (Json.parse output.stdout >>= fromJson?) = .ok observed →
+        ∃ a b action, linked run r (buildService config.systemdRun (buildProgram config) unit args)
+          observed s t a b ∧ buildHelper? args.toList = some action ∧ action a = .ok observed b)
+    (history : Relation.ReflTransGen (Launch.Move p bind journal registered) initial before)
+    (empty : initial.actual.outstanding = ∅)
+    (move : Launch.Move p bind journal registered before after)
+    (paired : ∀ cmd a b child, linked run r cmd observed s t a b →
+      IO.Process.output (localBuild config.nix installable mode link) none a = .ok child b →
+      bind r = run ∧ r ∉ before.actual.live ∧ r ∈ after.actual.live) :
+    let unit := buildUnitName run.identity
+    let args := buildArguments config.nix unit installable mode link
+    (∃ a b child, linked run r (buildService config.systemdRun (buildProgram config) unit args)
+      observed s t a b ∧
+      IO.Process.output (localBuild config.nix installable mode link) none a = .ok child b ∧
+      observed = ⟨unit, child.exitCode.toNat, child.stdout⟩) ∧
+    (∃ x y, Relation.ReflTransGen (Launch.Move p bind journal registered) initial x ∧
+      Launch.Move p bind journal registered x y ∧ Launch.Issued p bind journal registered x y r ∧
+      Relation.ReflTransGen (Launch.Move p bind journal registered) y before) ∧
+    bind r = run ∧ journal (attempt run) = some run ∧ Guard p before.ledger (attempt run) .start ∧
+      r ∉ after.actual.permissions := by
+  obtain ⟨a, b, child, link, call, result⟩ := manager.child (linked run r) supplies
+  obtain ⟨same, first, started⟩ := paired _ _ _ _ link call
+  obtain ⟨⟨x, y, prefixPath, step, issue, later⟩, allowed, used⟩ :=
+    Launch.before_start history empty move started first
+  refine ⟨⟨a, b, child, link, call, result⟩, ⟨x, y, prefixPath, step, issue, later⟩, ?_⟩
+  refine ⟨same, ?_⟩
+  rw [← same]
+  exact ⟨issue.recorded, allowed, used⟩
+
+/-- A covered descendant or exercisable delayed start witnesses an
+outstanding occurrence at this cut, even after the helper returns. Its
+allocation is still held. No earlier alleged drain can satisfy the route
+fence and observation conditions for that same physical history. -/
+public theorem descendant_held {Route Item : Type*}
+    (physical : Run → History Route Item) (cut : Nat)
+    (history : Relation.ReflTransGen (Launch.Move p bind journal registered) initial after)
+    (empty : initial.actual.outstanding = ∅) (safe : Safe p initial.ledger)
+    (covers : ((physical (bind r)).actual cut).outstanding.Nonempty → r ∈ after.actual.outstanding)
+    {item : Item} (present : item ∈ ((physical (bind r)).actual cut).outstanding) :
+    attempt (bind r) ∈ after.ledger.reservation.held ∧
+    journal (attempt (bind r)) = some (bind r) ∧
+    ∀ earlier ≤ cut, ¬ (physical (bind r)).Drain earlier := by
+  have active := covers ⟨item, present⟩
+  have held := (Launch.capacity history empty safe ∅ (by simp)).1 active
+  refine ⟨held, (Launch.aligned history empty).1.bound _ active, ?_⟩
+  intro earlier le drain
+  rw [History.quiet drain cut le] at present
+  exact present
+
+end Hydra.Agent.NixExecutionBoundary

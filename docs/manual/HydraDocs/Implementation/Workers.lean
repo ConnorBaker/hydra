@@ -41,6 +41,7 @@ import HydraWorkerFilesystemLaws.NixExecutionBoundary.Joined
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Replay
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.Lifetime
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
 import HydraWorkerRecoveryPostgres.Evidence
@@ -1034,7 +1035,7 @@ These options constrain the request. The provider must establish that Nix honore
 :::proof "managed-nix-child"
 Follow the helper dispatch and invert the successful process call. A nonzero child status can also produce a report.
 
-*Counterexample.* In `ManagedNixHandover.lean`, replace Nix with a command that leaves a descendant with redirected streams. Omit the service manager. The helper returns zero status and captured stdout. Only then signal the descendant to write a marker. Interrupt the action without recording a join. After reopening, the local gate still refuses a repeat launch and supplies no quiescence receipt.
+*Counterexample.* In `ManagedNixHandover.lean`, replace Nix with a command that leaves a descendant with redirected streams. Omit the service manager. The helper returns zero status and captured stdout. Interrupt the action without recording a join. After reopening, the local gate refuses a repeat launch and supplies no quiescence receipt. Only then signal the descendant to write a marker.
 :::
 
 :::theorem "managed-nix-retirement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, worker-retirement-observation, remote-executor-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.Observed, Hydra.Agent.NixExecutionBoundary.Observed.classify, Hydra.Agent.NixExecutionBoundary.observed_of_retire, Hydra.Agent.NixExecutionBoundary.observed_of_open, Hydra.Agent.NixExecutionBoundary.Issued, Hydra.Agent.NixExecutionBoundary.Logged, Hydra.Agent.NixExecutionBoundary.observed_of_quiet, Hydra.Agent.NixExecutionBoundary.confirmed, Hydra.Agent.NixExecutionBoundary.confirmed_quiet, Hydra.Agent.NixExecutionBoundary.unissued")
@@ -1071,6 +1072,24 @@ A detached `execute` returning `completed` checked the decoded ledger origin and
 A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.
 
 These controls track admission and recorded outcomes. The provider must still justify the physical history, containment and drain of all earlier and delegated work.
+:::
+
+:::theorem "managed-nix-disposition" (parent := "worker-control-implementation") (uses := "managed-nix-claim-entry, routed-worker-pre-entry-retry") (lean := "Hydra.Agent.NixExecutionBoundary.PendingRoute, Hydra.Agent.NixExecutionBoundary.retry_before_entry, Hydra.Agent.NixExecutionBoundary.PendingRoute.routed, Hydra.Agent.NixExecutionBoundary.Entered, Hydra.Agent.NixExecutionBoundary.Entered.interrupted, Hydra.Agent.NixExecutionBoundary.Recorded, Hydra.Agent.NixExecutionBoundary.Entered.returned")
+A detached executor returning `retryPendingRoute` decoded the handoff, checked its ledger origin at the reopened boundary and returned at the pending observation for that dispatch. Only a routed PostgreSQL ledger can produce this disposition. The invocation has yet to seek local admission.
+
+Once the exclusive decision succeeds, an IO error thrown by the action propagates directly without a join write by the wrapper. If the action returns a value, including a failure value, the wrapper returns it exactly when the subsequent boundary check and version-two record write succeed. The record carries the action’s optional bytes. Protect this namespace from the action itself and account separately for uncertainty during publication.
+:::
+
+:::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "managed-nix-disposition, managed-nix-child, remote-launch-charges, managed-nix-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.ManagerReply.authorized, Hydra.Agent.NixExecutionBoundary.descendant_held")
+Pair the manager reply to the helper invocation and its exact child call to the first live transition for that occurrence and binding. In a {bpref "remote-launch-history"}[launch history] from empty inventory, that child has a prior registered issue, a protected grant binding and a checked start consuming its right. The child’s status and stdout agree with the reply, including nonzero status.
+
+At any cut of such a history from a safe ledger, suppose outstanding work or delayed starts in the bound physical inventory keep the occurrence outstanding. Any surviving item then witnesses a held charge and rules out a valid drain at or before this cut. For a local join, require the trusted manager to observe the entire fenced group empty. Cover delegated work and any pending starts outside that group separately.
+:::
+
+:::proof "managed-nix-lifetime"
+Use the paired helper call to locate the guarded start and trace the permission back through the same ledger. Apply the charge invariant to the covered occurrence. A prior drain would force the entire physical inventory empty at the chosen cut.
+
+*Counterexample.* Repeat the interrupted {bpref "managed-nix-child"}[child test] with an executable that exits 19. This time the test adapter returns a failure value and retained bytes immediately. After reopening, the boundary recovers those bytes and issues a join receipt. The surviving descendant still writes its marker afterward. This control omits the manager and demonstrates why the wrapper must receive a truthful whole-action join.
 :::
 
 The Nix adapter supplies evidence for {bpref "worker-execution-refinement"}[execution correspondence]. The {bpref "named-start-grant-interval"}[grant interval] ties a Start claim to the dispatch. The {bpref "nix-positive-taskless-recovery"}[positive recovery] and {bpref "nix-joined-failure-record"}[joined failure] rules reconcile taskless observations. The {bpref "nix-taskless-claim-order"}[claim order] requires one protected permission history. The {bpref "managed-nix-decision-fence"}[decision fence] blocks delayed entry while its target stays occupied. The {bpref "managed-nix-claim-entry"}[entry check] connects the ledger observation, exclusive admission and same-work join to the {bpref "managed-nix-service-report"}[manager reply]. The deployment must connect these records to physical execution and preserve quiescence across replacement, including earlier and delegated work.

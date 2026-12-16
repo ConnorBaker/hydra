@@ -58,7 +58,8 @@ private def collect (client : Nix.Client) : IO Unit := do
 
 -- A successful helper can return while the child command’s
 -- descendants can still act. This control deliberately omits the manager.
-private def delayedChild (root : System.FilePath) (bash : String) : IO Unit := do
+private def delayedChild (root : System.FilePath) (bash : String) (falseJoin : Bool) : IO Unit := do
+  IO.FS.createDirAll root
   let boundary ← Boundary.openNew (root / "unjoined")
   let binding : Binding := ⟨⟨1, 2⟩, ⟨4, 7, 3, "unjoined"⟩⟩
   let tool := root / "delayed-nix"
@@ -77,28 +78,39 @@ set -eu
   exit 1
 ) </dev/null >/dev/null 2>&1 &
 printf '[]'
-"#
+"# ++ if falseJoin then "exit 19\n" else ""
   IO.setAccessRights tool { user := { read := true, write := true, execution := true } }
-  let attempt : IO Unit := do
+  let attempt : IO (Except IO.Error String × Option String) := do
     let reply ← buildCommand tool (buildUnitName (boundary.identity binding)) "example.drv^out"
-    require (reply.exitCode == 0 && reply.report == "[]") "the command did not return success"
+    require (reply.exitCode == (if falseJoin then 19 else 0) && reply.report == "[]")
+      "unexpected child status"
     require (!(← marker.pathExists)) "the delayed child ran before its signal"
-    require ((← boundary.retire binding).isNone) "helper success supplied a join"
+    require ((← boundary.retire binding).isNone) "child exit supplied a join"
+    -- A dishonest adapter reports a joined failure despite surviving work.
+    if falseJoin then return (.error (IO.userError "child failed"), some "exit 19")
+    throw (IO.userError "no manager join")
+  try
+    match ← (boundary.runRetaining binding attempt).toBaseIO with
+    | .error (.userError "no manager join") => require (!falseJoin) "missing failure value"
+    | .error error => throw error
+    | .ok (some (.error (.userError "child failed"))) => require falseJoin "false interruption"
+    | .ok _ => throw (IO.userError "unexpected admission result")
+    let reopened ← Boundary.reopen (root / "unjoined")
+    let receipt ← reopened.retire binding
+    require (receipt.isSome == falseJoin) "wrong retirement evidence"
+    if let some q := receipt then
+      require (q.identity == boundary.identity binding && q.evidence == "whole-action-joined")
+        "wrong join receipt"
+    let expected := if falseJoin then some "exit 19" else none
+    require ((← reopened.recoverResult binding) == expected) "wrong retained result"
+    require ((← reopened.run binding (throw (IO.userError "second launch") : IO Unit)).isNone)
+      "admission allowed another launch"
+    require (!(← marker.pathExists)) "descendant acted before the retirement read"
     IO.FS.writeFile resume ""
     for _ in [:1000] do
       if ← marker.pathExists then break
       IO.sleep 20
-    require (← marker.pathExists) "no descendant acted after command exit"
-    throw (IO.userError "no manager join")
-  try
-    match ← (boundary.run binding attempt).toBaseIO with
-    | .error (.userError "no manager join") => pure ()
-    | .error error => throw error
-    | .ok _ => throw (IO.userError "expected an interrupted join")
-    let reopened ← Boundary.reopen (root / "unjoined")
-    require ((← reopened.retire binding).isNone) "the interrupted join became quiescent"
-    require ((← reopened.run binding (throw (IO.userError "second launch") : IO Unit)).isNone)
-      "the interrupted join allowed another launch"
+    require (← marker.pathExists) "no descendant acted after the retirement read"
   finally
     IO.FS.writeFile resume ""
 
@@ -109,7 +121,8 @@ def main (args : List String) : IO Unit := do
     require (path.startsWith "/" && path.toList.all fun c => c.isAlphanum || "/_.-".contains c)
       "expected simple absolute fixture paths"
   let root := System.FilePath.mk directory
-  delayedChild root bash
+  delayedChild (root / "interrupted") bash false
+  delayedChild (root / "false-join") bash true
   let nix := System.FilePath.mk nixPath
   let storeDir := root / "store"
   let store := s!"local?store={storeDir}&state={root / "state"}&log={root / "log"}"

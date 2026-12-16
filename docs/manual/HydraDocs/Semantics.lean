@@ -1313,6 +1313,8 @@ Renewing one tick on every restart permits perpetual suspension even at zero lag
 
 :::proof "worker-execution-refinement"
 Relate each permission decision and recovery observation to one protected history with the same grant and execution identity. Show that repeated admissible handoffs preserve the outstanding charge and that a release prevents further entry and covers every earlier launch and its delegates. The {bpref "managed-nix-claim-entry"}[managed Nix entry] and {bpref "scoped-worker-recovery-sweep"}[recovery sweep] are evidence for particular adapters.
+
+For {bpref "named-staged-task"}[staged dispatch], distinguish a claim, posting a task and exercising permission at the actual execution boundary. For {bpref "managed-nix-lifetime"}[managed children], pair the physical start with the authorized invocation. Establish the {bpref "managed-nix-disposition"}[source of any join record] and show every surviving descendant keeps the launch charged. A wrapper exit or recovered result alone cannot justify release.
 :::
 
 ## Authority and capacity in one history
