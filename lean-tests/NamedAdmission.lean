@@ -1,5 +1,8 @@
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
+import HydraQueuePostgres.NamedEvaluationMaterialization.Early
+import HydraQueueNix.NamedPlacement.Offer
+import HydraEvaluation.IetsJournal.Reader
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluationSQLite.JournalAuthority
@@ -17,7 +20,7 @@ import HydraRegistryPostgres.RealizationRegistration
 
 /- A fixed PostgreSQL writer holds the caller journal and reservation pool.
 Two separate registration histories deliberately allocate the same keys.
-A protected evaluator runs an empty producer. The fixture never activates a realization worker. -/
+A protected evaluator reports one job before sealing. The fixture never activates a realization worker. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
@@ -589,7 +592,8 @@ namespace Delivery
 open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
 open PostgresAdmission.Identity
 
-private def profile : Profiles.Profile := { key := "consumer", source := "/jobs.nix" }
+private def profile (dir : System.FilePath) : Profiles.Profile :=
+  {key := "consumer", source := (dir / "release.nix").toString}
 
 private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (exe : String)
     (checkRoute : JournalAuthority.Id → Hydra.Evaluator.Grpc.Endpoint → IO Unit) : IO Unit := do
@@ -599,7 +603,7 @@ private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (
     IO.ofExcept (JournalAuthority.parse (← IO.FS.readFile (directory / "authority")))
   let config := directory / "evaluation.json"
   IO.FS.writeFile config (Json.mkObj [("journal", toJson db), ("sqlite", toJson sqlite),
-    ("iets", toJson exe), ("profiles", toJson #[profile]), ("prelaunchAuthority", toJson id.val)]).compress
+    ("iets", toJson exe), ("profiles", toJson #[profile directory]), ("prelaunchAuthority", toJson id.val)]).compress
   let socket ← TCP.Socket.Server.mk
   let listener ← try
     socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
@@ -621,7 +625,7 @@ private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (
     discard child.wait
 
 private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
-    (exe : String) : IO Call := do
+    (profile : Profiles.Profile) (exe : String) : IO Call := do
   let work ← IO.ofExcept (Descriptor.create ⟨2, 0⟩ id.val profile.key (profile.binding exe) ⟨tokenBytes⟩ true)
   let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
   let descriptor ← IO.ofExcept (Binding.encode ⟨work.encode, demand⟩)
@@ -657,9 +661,82 @@ private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id
     "unexpected evaluator grant"
   return offer
 
+private def rule (id : JournalAuthority.Id) : NamedEvaluationMaterialization.Rule :=
+  { authority := id.val, profile := "consumer", name := ["early"], output := "out"
+    originStore := "local", placements := #[{
+      id := "early", worker := "builder", operation := 81, claimant := 19, profile := "ci",
+      targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
+
+open NamedEvaluationMaterialization.Postgres.Early in
+private def publish (source ledger : Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
+    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id)
+    (grant : NamedEvaluationMaterialization.Checkpoint.Grant) : IO (RealizationHandoff.SelectedIntent × Call) := do
+  let r := rule id
+  let render := NamedPlacement.encodeOffer c.limits
+  let serve := fun tx writer => deliver tx writer c r render grant endpoint
+  let work ← IO.ofExcept grant.work
+  let verifyOpen := do
+    let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader.reader)
+      work.attempt work.source 0 none 1 | throw (IO.userError "failed protected report read")
+    check (page.terminal.isNone && page.reports.size == 1) "expected a report before seal"
+    return page
+  for _ in [:100] do
+    if (← verifyOpen.toBaseIO).isOk then break
+    IO.sleep 20
+  let page ← verifyOpen
+  let #[row] := page.reports | throw (IO.userError "missing first report")
+  check (!(classify grant r render {page with source := "different".toUTF8}).isOk &&
+    !(classify grant r render {page with reports := #[{row with ordinal := 1}]}).isOk)
+    "crossed source or ordinal classified"
+  rejectPage (deliver source ledger c {r with output := "changed"} render grant endpoint)
+  rejectPage (deliver source ledger c r render {grant with call.operation := 99} endpoint)
+  rejectPage (deliver source ledger c r render {grant with assignment := 1} endpoint)
+  let before ← cursor source ledger c r grant
+  check (before.next == 0 && before.terminal.isNone) "unexpected prior progress"
+  let switch : Postgres.Transaction := fun sql ro =>
+    if sql.contains "register_intent(" then ledger sql ro else source sql ro
+  rejectPage (serve switch ledger)
+  let childKey : Key := ⟨firstRealization + 2, 0⟩
+  let find := fun (tx : Postgres.Transaction) => PostgresRealizationRegistration.byKeyUsing (tx · true) childKey
+  check ((← find ledger).isNone && (← find source).isNone) "crossed writer registered a child"
+  let drop := fun (tx : Postgres.Transaction) (matchText : String) sql ro => do
+    let answer ← tx sql ro
+    if sql.contains matchText then throw (IO.userError "lost database acknowledgement")
+    return answer
+  rejectPage (serve (drop source "register_intent(") ledger)
+  let some original ← find source | throw (IO.userError "child did not commit before interruption")
+  check (decide (original = (← IO.ofExcept (classify grant r render page))) &&
+    original.ordinal == 0 && original.origin.attempt == work.attempt &&
+    original.origin.name == ["early"] && original.origin.selection == "out" &&
+    (← cursor source ledger c r grant).next == 0) "changed citation or advanced without receipt"
+  let changed := {row with report := (row.report.1, row.report.2 ++ " ")}
+  let changedPage := {page with reports := #[changed]}
+  let altered ← IO.ofExcept (classify grant r render changedPage)
+  check (decide (altered ≠ original)) "lost the original report bytes"
+  let .conflict ← PostgresRealizationRegistration.ensureUsing source altered
+    | throw (IO.userError "different first row replaced committed child")
+  rejectPage (serve source (drop ledger "DO $append$"))
+  let after ← cursor source ledger c r grant
+  check (after.next == 1 && after.terminal.isNone) "lost committed first report"
+  check (← retained source ledger c r grant changedPage).isNone "readback accepted another first row"
+  let (item, call) ← serve source ledger
+  check (decide (item = original) && call.key == childKey && call.operation == 81 &&
+    call.request.claimant == 19) "replay changed child enrollment"
+  let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+  let receipt := store.authority.lookupGrantReceipt childKey call.operation call.request
+  for _ in [:8] do
+    let .stopped ← runOnce source ledger c 8 "early" (fun frame => pure frame.plan) (fun _ => pure ())
+      | throw (IO.userError "interrupted child admission")
+    if (← receipt).isSome then break
+  check ((← receipt) == some (.recorded (.granted 0)) &&
+    (← store.authority.held).contains (grant.call.key, 0)) "missing concurrent parent and child grant"
+  discard <| verifyOpen
+  return (item, call)
+
 def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit :=
   serve seed sqlite directory evaluator exe fun id address => do
+    let profile := profile directory
     let endpoint := Protected.grpc id 4 address
     let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
     let visit := fun tx route quiescent => NamedEvaluationConsumer.Postgres.runOnce tx ledger c
@@ -673,7 +750,8 @@ def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
       return .error (.invalidRequest "test refusal")}
     let wait := fun _ => pure false
     if seed then
-      let offer ← enrolledCall source ledger c id exe
+      NamedEvaluationMaterialization.Postgres.Early.install source ledger c (rule id)
+      let offer ← enrolledCall source ledger c id profile exe
       let routes := #[Endpoint.bound endpoint]
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
       let crossed := {offer with key.request := 3}
@@ -713,10 +791,15 @@ def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
     rejectPage (visit source drop wait)
     check (← attempted.get) "missing actual Start"
     pending
+    let some dispatch ← store.authority.dispatch key | throw (IO.userError "missing evaluator dispatch")
+    let grant : NamedEvaluationMaterialization.Checkpoint.Grant :=
+      ⟨⟨key, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩, dispatch.assignment, id.val⟩
+    let child ← try publish source ledger c id endpoint grant
+      finally IO.FS.writeFile (directory / "release.nix") "ready"
     let seen ← IO.mkRef false
     for _ in [:100] do
       visit source endpoint fun evidence => do
-        check (evidence.call.key == key && evidence.assignment == 0 && evidence.terminal.reportCount == 0 &&
+        check (evidence.call.key == key && evidence.assignment == 0 && evidence.terminal.reportCount == 1 &&
           evidence.terminal.outcome == .completed) "unexpected evaluator evidence"
         seen.set true
         return false
@@ -728,6 +811,9 @@ def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
     check (!(← store.authority.held).contains (key, 0)) "quiescent evaluator remained charged"
     let .terminal 0 .succeeded ← store.authority.authority key
       | throw (IO.userError "missing successful completion of original evaluation")
+    let replay ← NamedEvaluationMaterialization.Postgres.Early.deliver source ledger c (rule id)
+      (NamedPlacement.encodeOffer c.limits) grant endpoint
+    check (decide (replay = child)) "replay after evaluator release changed child"
     attempted.set false
     visit source refuse wait
     check (!(← attempted.get)) "settled grant was submitted again"

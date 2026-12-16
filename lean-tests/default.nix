@@ -18,6 +18,20 @@ let
       printf '{"attrPath":["x%d"],"fatal":false,"error":"fixture"}\n' "$i"
     done
   '';
+  earlyReportProducer = pkgs.writeShellScript "early-report-producer" ''
+    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/early.drv","outputs":{"out":null}}'
+    for arg in "$@"; do
+      case "$arg" in
+        */release.nix)
+          for ((i=0; i<600; i++)); do
+            if test -f "$arg"; then exit 0; fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          ;;
+      esac
+    done
+    exit 1
+  '';
   largeDiagnostic = pkgs.writeShellScript "large-diagnostic" ''
     if [[ "$2" == "empty.nix" ]]; then exit 0; fi
     printf '%s%*s\n' '{"attrPath":["x"],"fatal":false,"error":"fixture"}' 16777216 ""
@@ -450,7 +464,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     "$pg_bin/createdb" named_source
     "$pg_bin/createdb" named_other
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.coreutils}/bin/true
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     "$pg_bin/createdb" named_checkpoint
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} seed "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
@@ -493,7 +507,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     HYDRA_WEB_SQLITE=${pkgs.sqlite.bin}/bin/sqlite3 check_lean --run ${./BuildNotificationSource.lean} \
       recover "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/notifications"
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
-      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${pkgs.coreutils}/bin/true
+      ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
     PGDATABASE=named_reports check_lean --run ${./NamedReports.lean} recover "$pg_bin/psql" \

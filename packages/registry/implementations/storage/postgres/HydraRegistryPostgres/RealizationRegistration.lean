@@ -96,7 +96,9 @@ COMMIT;\n"
     throw (IO.userError s!"PostgreSQL realization registry operation uncertain (status {result.exitCode})\n{result.stderr}")
   return result.stdout.trimAscii.toString
 
-private def ensure (execute : Transaction)
+/-- Register through an already initialized, guarded writer. The caller
+must check its original source and allocator in this same transaction. -/
+public def ensureUsing (execute : Transaction)
     (intent : Intent Attempt (List String) String ByteArray) : IO Result := do
   let origin := intent.origin
   let name := RegistrationSql.encodeName origin.name
@@ -185,7 +187,7 @@ public def openWith (execute : Transaction) (firstRequest lastRequest : UInt64) 
       WHERE singleton;"
   unless (← execute (schema ++ initializeScope) false) == s!"{firstRequest}:{lastRequest}" do
     throw (IO.userError "PostgreSQL realization registry already owns a different request interval")
-  return { ensure := ensure execute, observe := observe execute }
+  return { ensure := ensureUsing execute, observe := observe execute }
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openRegistration (executable : System.FilePath) (firstRequest lastRequest : UInt64) :

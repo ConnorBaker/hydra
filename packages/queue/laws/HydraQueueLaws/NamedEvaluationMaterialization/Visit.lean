@@ -13,6 +13,7 @@ import all HydraIngestion.Ingestion
 import all HydraIngestion.EvaluationIngestion
 import all HydraQueue.ReportMaterialization.Core
 import all HydraQueueSQLite.NamedEvaluationMaterialization
+import all HydraQueue.NamedEvaluationMaterialization.Codec
 import all HydraAdmission.RemoteEvaluationWork
 import all HydraAdmission.RemoteEvaluationWork.NamedCapacity
 import all Init.System.ST
@@ -317,23 +318,16 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
     obtain ⟨_, _, found, done⟩ := EST.bind_ok.mp returned
     rw [lookup] at found
     cases found
-    simp only [utf8, json] at done
-    obtain ⟨_, _, got, rest⟩ := EST.bind_ok.mp done
-    cases got
-    simp only [has, parsed] at rest
-    obtain ⟨_, _, got, finish⟩ := EST.bind_ok.mp rest
-    cases got
-    split at finish
-    · rename_i same
-      cases finish
-      exact ⟨same, rfl⟩
-    · cases finish
+    obtain ⟨accepted, rfl⟩ := ofExcept_ok done
+    simp only [verifySelections, utf8, json] at accepted
+    simp only [bind, Except.bind, has, parsed] at accepted
+    split at accepted
+    · exact ⟨by assumption, rfl⟩
+    · contradiction
   · rintro ⟨ok, rfl⟩
     refine EST.bind_ok.mpr ⟨_, _, lookup, ?_⟩
-    simp only [utf8, json]
-    refine EST.bind_ok.mpr ⟨_, _, rfl, ?_⟩
-    simp only [has, parsed]
-    refine EST.bind_ok.mpr ⟨_, _, rfl, ?_⟩
+    simp only [verifySelections, utf8, json]
+    simp only [bind, Except.bind, has, parsed]
     rw [ite_eq_left ok]
     rfl
 
