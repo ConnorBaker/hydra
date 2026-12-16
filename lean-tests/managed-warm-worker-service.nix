@@ -7,7 +7,12 @@
 let
   postgres = pkgs.postgresql_17;
   timeout = "${pkgs.coreutils}/bin/timeout";
-  lean = pkgs.lib.getExe (leanRuntime.interpreterFor [ "lean-tests/ManagedWarmWorkerService.lean" ]);
+  lean = pkgs.lib.getExe (
+    leanRuntime.interpreterFor [
+      "lean-tests/ManagedWarmWorkerService.lean"
+      "lean-tests/ManagedWarmAdmission.lean"
+    ]
+  );
   supervisor = pkgs.writeShellScript "managed-warm-fixture-systemd-run" ''
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
     test "$#" -gt 1 || exit 30
@@ -95,5 +100,11 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     done
     exit 1
   fi
+  ${postgres}/bin/createdb admission
+  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=admission\n' \
+    "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/admission.conf"
+  ${timeout} --kill-after=5s 75s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmAdmission.lean} \
+      ${postgres}/bin/psql "$TMPDIR/admission.conf"
   touch "$out"
 ''

@@ -54,16 +54,24 @@ public def Port.authorize (port : Port) : AdmissionLoop.Authorize UInt64 UInt64 
 /-- Live admission reserves after preparing. Recheck between that reserve
 and the actual grant. A failed check leaves the preparation pending.
 The authority must still protect the checked facts through commit. -/
-public def Port.guarded (port : Port) (store : ReservedStore) : ReservedStore :=
+public def Port.guardedUsing (port : Port) (store : ReservedStore UInt64 UInt64 String Decision Read) :
+    ReservedStore UInt64 UInt64 String Decision Read :=
   { store with grant := fun key operation request => do
       unless ← port.check ⟨key, operation, request⟩ do
         throw (IO.userError "registration authorization changed after reservation")
       store.grant key operation request }
 
+/-- Preserve the ordinary grant interface for status-only stores. -/
+public def Port.guarded (port : Port) (store : ReservedStore) : ReservedStore :=
+  port.guardedUsing store
+
 /-- One local named pass. The loop recovers prior receipts before asking
 for new work. It validates the planner reply before invoking the page
 completion callback. Policy replanning reuses the same consideration. -/
-public def runOnce (port : Port) (journal : Journal) (store : ResourceReservation.Store)
+public def runUsing (port : Port) (journal : Journal)
+    (authority : ReservedStore UInt64 UInt64 String Decision Read)
+    (capacity : IO (LiveAdmission.CapacityView String))
+    (routes : IO (LiveAdmission.Routes UInt64 UInt64 String))
     (id : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
     (observe : Observations → IO Unit) : IO AdmissionLoop.Exit := do
   let current ← IO.mkRef (none : Option RegistrationPage)
@@ -76,22 +84,36 @@ public def runOnce (port : Port) (journal : Journal) (store : ResourceReservatio
       advancePage page offers.snapshot false none
       current.set none
     return .disabled
-  LiveAdmission.runUsing journal (port.guarded store.authority) (Capacity.observeNamed store)
-    inventory planner port.authorize (pure .stop) observe (refine := some finish)
+  LiveAdmission.runUsing journal (port.guardedUsing authority) capacity
+    inventory planner port.authorize (pure .stop) observe (refine := some finish) (routes := routes)
+
+/-- An ordinary local pass has no additional route filter. -/
+public def runOnce (port : Port) (journal : Journal) (store : ResourceReservation.Store)
+    (id : String) (planner : Snapshot → IO (Except String Snapshot.Plan))
+    (observe : Observations → IO Unit) : IO AdmissionLoop.Exit :=
+  runUsing port journal store.authority (Capacity.observeNamed store) (pure fun _ => true) id planner observe
 
 /-- Successful authority calls carry a successful recheck at the exact
 world state preceding the underlying grant. -/
-public theorem Port.granted {port : Port} {store : ReservedStore} {call : Call}
+public theorem Port.grantedUsing {port : Port} {store : ReservedStore UInt64 UInt64 String Decision Read} {call : Call}
     {s t result}
-    (ok : (port.guarded store).grant call.key call.operation call.request s = .ok result t) :
+    (ok : (port.guardedUsing store).grant call.key call.operation call.request s = .ok result t) :
     ∃ u, port.check call s = .ok true u ∧
       store.grant call.key call.operation call.request u = .ok result t := by
-  unfold guarded at ok
+  unfold guardedUsing at ok
   obtain ⟨checked, u, h, rest⟩ := EST.bind_ok.mp ok
   cases checked
   · contradiction
   exact ⟨u, h, rest⟩
 
+
+/-- Specialize the grant recheck to ordinary completion. -/
+public theorem Port.granted {port : Port} {store : ReservedStore} {call : Call}
+    {s t result}
+    (ok : (port.guarded store).grant call.key call.operation call.request s = .ok result t) :
+    ∃ u, port.check call s = .ok true u ∧
+      store.grant call.key call.operation call.request u = .ok result t :=
+  Port.grantedUsing (call := call) ok
 
 /-- Preparation receives its exact result only after the first grant
 check. A successful check still permits a later denial. -/

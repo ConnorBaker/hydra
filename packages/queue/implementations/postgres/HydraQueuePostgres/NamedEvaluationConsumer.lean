@@ -71,7 +71,7 @@ public def runOnce (source writer : Tx) (c : Config) (routes : Array (Endpoint �
   let verify := (PostgresAdmission.Identity.scope source writer c).binding.verify
   verify
   let tx := guarded source writer c
-  let held ← HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits⟩ batch
+  let held ← HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits, .ordinary⟩ batch
   let store ← ResourceReservedPostgres.openWith tx c.pool c.limits
   HeldRound.run held (visit source writer c routes decode quiescent store) verify true
 
@@ -138,7 +138,7 @@ public theorem reopened {source writer : Tx} {c : Config} {routes : Array (Endpo
     ∃ tx u v held w store x,
       validate routes a = .ok () u ∧
       (PostgresAdmission.Identity.scope source writer c).binding.verify u = .ok () v ∧
-      HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits⟩ batch v =
+      HeldRound.Postgres.Cursor.openSource tx ⟨role routes, c.pin, c.pool, c.limits, .ordinary⟩ batch v =
         .ok held w ∧
       ResourceReservedPostgres.openWith tx c.pool c.limits w = .ok store x ∧
       HeldRound.run held (visit source writer c routes decode quiescent store)

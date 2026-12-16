@@ -24,7 +24,7 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 /-- Operators persist the original addresses outside the endpoints.
 The ledger identity is independent of any worker activation. -/
 public structure Config where
-  /-- Original ordinary ledger and its live check. -/
+  /-- Original named ledger and its live check. -/
   pin : LedgerLineage
   /-- Ordered pair of registration histories. -/
   origin : RegistrationOrigin
@@ -55,7 +55,7 @@ private def interval := s!"PERFORM hydra_jobset_run_registry.check_allocation(NU
   IF NOT FOUND THEN RAISE EXCEPTION 'wrong registration interval'; END IF;"
 
 /-- Pin two initialized unused registries on a dedicated source writer
-to one ordinary ledger. No read or recovery path installs a pin. -/
+to one named ledger. No read or recovery path installs a pin. -/
 public def provisionSource (tx : Tx) (c : Config) : IO Unit := do
   let values ← IO.ofExcept (triple c)
   c.pin.verify
@@ -106,8 +106,8 @@ private def observe (tx : Tx) (c : Config) : IO RegistrationSourceView := do
     throw (IO.userError "unconfirmed registration history")
   return ⟨c.origin, none⟩
 
-private def roster (source : Tx) (c : Config) (authorize : IO RegistrationAuthorization) : Scope :=
-  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩⟩
+private def roster (source : Tx) (c : Config) (mode : Mode) (authorize : IO RegistrationAuthorization) : Scope :=
+  ⟨c.pin, c.pool, c.limits, c.scopes, ⟨expected c, false, observe source c, authorize⟩, mode⟩
 
 /-- The local transaction setting distinguishes this assembly from callers
 which supply their own registration reader. It carries no privilege. -/
@@ -120,28 +120,34 @@ public def ledgerCommand (s : Scope) (sql : String) : Except String String := do
   END $bound$;
   {sql}"
 
-private def ledger (tx : Tx) (s : Scope) : Tx := fun sql ro => do
+/-- Require the source-bound scheduler roster on every ledger transaction. -/
+public def ledger (tx : Tx) (s : Scope) : Tx := fun sql ro => do
   tx (← IO.ofExcept (ledgerCommand s sql)) ro
 
 /-- The reverse authorization is the exact protected cursor row.
 The supplied connections can belong to independent hosts. -/
-public def scope (source writer : Tx) (c : Config) : Scope :=
-  let base := roster source c (throw (IO.userError "unattached ledger"))
-  roster source c do
+public def scope (source writer : Tx) (c : Config) (mode : Mode := .ordinary) : Scope :=
+  let base := roster source c mode (throw (IO.userError "unattached ledger"))
+  roster source c mode do
     unless (← ledger writer base "SELECT 'authorized'" true) == "authorized" do
       throw (IO.userError "unconfirmed registration authorization")
     return expected c
 
 -- The cursor key already includes both roles, the exact pool and its
 -- lineage. Mark its sole row as requiring a checked registration source.
-private def freshLedger (writer : Tx) : Tx := fun sql _ => writer s!"
+private def freshLedger (writer : Tx) (mode : Mode) : Tx :=
+  let wrong := match mode with
+    | .ordinary => s!"to_regclass('{table}.launches') IS NOT NULL"
+    | .managedWarm => s!"to_regclass('{table}.launches') IS NULL OR to_regclass('{table}.warm_fleet') IS NULL"
+    | .managed => "TRUE"
+  fun sql _ => writer s!"
   DO $fresh$ BEGIN
     PERFORM pg_advisory_xact_lock(hashtext('hydra_grant_proposals.schema'));
     LOCK TABLE {table}.recoverable_requests, {table}.slot_grants IN SHARE MODE;
     IF EXISTS (SELECT FROM {table}.recoverable_requests)
         OR EXISTS (SELECT FROM {table}.slot_grants)
-        OR to_regclass('{table}.launches') IS NOT NULL THEN
-      RAISE EXCEPTION 'expected an unused ordinary named ledger';
+        OR {wrong} THEN
+      RAISE EXCEPTION 'expected an unused named ledger of the configured mode';
     END IF;
     IF to_regclass('hydra_grant_proposals.calls') IS NOT NULL THEN
       LOCK TABLE hydra_grant_proposals.calls IN SHARE MODE;
@@ -156,27 +162,32 @@ private def freshLedger (writer : Tx) : Tx := fun sql _ => writer s!"
 
 /-- Install the reverse binding after the independent source pin.
 The journal and enrollment each have a separate explicit setup step. -/
-public def provisionLedger (source writer : Tx) (c : Config) : IO Unit := do
+public def provisionLedger (source writer : Tx) (c : Config) (mode : Mode := .ordinary) : IO Unit := do
   c.pin.verify
   discard <| observe source c
-  let s := scope source writer c
+  let s := scope source writer c mode
   discard <| Sql.encodeDispatchDescriptor (journalName s)
-  PostgresCursor.provision (freshLedger writer) .registration #[s.cursor]
+  PostgresCursor.provision (freshLedger writer mode) .registration #[s.cursor]
 
 /-- Install the caller only under the checked reverse binding. -/
-public def provisionCaller (source writer : Tx) (c : Config) : IO Unit :=
-  let s := scope source writer c
+public def provisionCaller (source writer : Tx) (c : Config) (mode : Mode := .ordinary) : IO Unit :=
+  let s := scope source writer c mode
   PostgresAdmission.provision (ledger writer s) s
 
 /-- Enable retained expectations for this empty caller. -/
-public def provisionEnrollment (source writer : Tx) (c : Config) : IO Unit :=
-  let s := scope source writer c
+public def provisionEnrollment (source writer : Tx) (c : Config) (mode : Mode := .ordinary) : IO Unit :=
+  let s := scope source writer c mode
   Enrollment.provision (ledger writer s) s
 
 /-- Check the original entry through the pinned reader before enrollment. -/
-public def retain (source writer : Tx) (c : Config) (call : Call) (item : Expected) : IO Unit :=
-  let s := scope source writer c
+public def retainUsing (mode : Mode) (source writer : Tx) (c : Config) (call : Call)
+    (item : Expected) : IO Unit :=
+  let s := scope source writer c mode
   Enrollment.retain (ledger writer s) s (read source c) call item
+
+/-- The ordinary source-bound enrollment interface. -/
+public def retain (source writer : Tx) (c : Config) (call : Call) (item : Expected) : IO Unit :=
+  retainUsing .ordinary source writer c call item
 
 /-- Recover an expectation on this exact source-bound ledger. -/
 public def recover (source writer : Tx) (c : Config) (call : Call) : IO (Option Expected) :=

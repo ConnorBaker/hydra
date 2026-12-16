@@ -3,6 +3,8 @@ module
 public import HydraCompletionApi.ReservedEvidence
 public import HydraCompletionPostgres.ResourceReserved.Decision
 public import HydraWorker.WorkerDispatch
+public import HydraQueuePostgres.HeldRound.Cursor
+import all HydraCompletionPostgres.ResourceReserved
 import HydraFoundation.EST
 import HydraQueue.DurableQueue.RequestRange
 import all Init.System.IO
@@ -135,5 +137,27 @@ public def runOnce (owner : Owner) (limit : Nat) : IO (Nat × Nat) := do
     | .evidenced => completed := completed + 1
     | .active => active := active + 1
   return (active, completed)
+
+open DurableQueue
+
+/-- The managed visitor owns one claimant over the selected request interval. -/
+public def role (claimant : UInt64) : HeldRound.Role :=
+  .realization firstRealization lastRealization #[claimant]
+
+/-- A durable alternative to the bounded whole-inventory visit. The page
+decoder checked the charge vector before projecting each grant. Recreate
+that vector in canonical order for the independent winner comparison.
+The cursor records consideration even when a worker was unavailable. -/
+public def runPage (owner : Owner) (batch : Nat) : IO Unit := do
+  unless LaunchDescriptor.validProfile owner.profile do throw (IO.userError "invalid warm profile")
+  let some pin := owner.store.lineage | throw (IO.userError "missing warm pool history")
+  let s : HeldRound.Postgres.Cursor.Scope :=
+    ⟨role owner.claimant, pin, owner.pool, owner.limits, .managedWarm⟩
+  let window := HeldPage.window pin owner.pool owner.limits firstRealization lastRealization .managedWarm
+  let page ← HeldRound.Postgres.Cursor.openSource owner.writer s batch
+  HeldRound.run page (fun grant => do
+    if grant.call.request.claimant != owner.claimant then return
+    let charges ← IO.ofExcept (chargeVector window.limits grant.call.request.descriptor)
+    discard <| visit owner pin ⟨grant.call, grant.assignment, charges⟩) pin.verify true
 
 end Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedWarm

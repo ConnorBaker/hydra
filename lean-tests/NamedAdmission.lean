@@ -232,7 +232,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
     ⟨⟨pair, some activation⟩, pinned, pure ⟨pair, some activation⟩, pure ⟨pair, some activation⟩⟩
   let guard := binding origin "route" true
   let s : PostgresRegistration.Cursor.Scope :=
-    ⟨pin, "pool", limits, #["side", "project", "empty"], guard⟩
+    ⟨pin, "pool", limits, #["side", "project", "empty"], guard, .ordinary⟩
   let read := fun sql => source sql true
   let observe := PostgresRegistration.Cursor.observe tx
   let page := fun writer => PostgresRegistration.Cursor.page writer s read 1
@@ -240,7 +240,7 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
   let expected := persisted ⟨0, #[0, 1, 2, firstRealization],
     some #[0, 3, 2, firstRealization + 1]⟩
   let held : HeldRound.Postgres.Cursor.Scope :=
-    ⟨.realization firstRealization lastRealization #[19], pin, "pool", limits⟩
+    ⟨.realization firstRealization lastRealization #[19], pin, "pool", limits, .ordinary⟩
   if seed then
     HeldRound.Postgres.Cursor.provision tx pin "pool" limits #[held.role]
     rejectPage (observe s)
@@ -325,7 +325,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
   let origin : RegistrationOrigin := ⟨"original-runs", "original-intents"⟩
   let guard : RegistrationBinding :=
     ⟨⟨origin, some "route"⟩, true, pure ⟨origin, some "route"⟩, pure ⟨origin, some "route"⟩⟩
-  let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard⟩
+  let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard, .ordinary⟩
   let intent : RealizationHandoff.SelectedIntent :=
     ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩
   let original : PostgresAdmission.Expected := ⟨.realization intent, "build", "worker"⟩
@@ -788,7 +788,7 @@ private def replayChild (j : Job) (valid : Policy) (runner config : String)
     (handle : Hydra.Agent.Control.DispatchHandle) (first : Hydra.Agent.Recovery.ExecutionIdentity)
     (stop : IO Unit) : IO Closed := do
   let scope : HeldRound.Postgres.Cursor.Scope :=
-    ⟨NamedRealizationConsumer.Postgres.Round.role j.target, j.config.pin, j.config.pool, j.config.limits⟩
+    ⟨NamedRealizationConsumer.Postgres.Round.role j.target, j.config.pin, j.config.pool, j.config.limits, .ordinary⟩
   let cursor := do
     let sql ← IO.ofExcept (HeldRound.Postgres.Cursor.statement scope)
     IO.ofExcept (HeldRound.Postgres.Cursor.snapshot scope (← j.writer sql true))
