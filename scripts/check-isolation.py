@@ -25,7 +25,10 @@ users = {
     "hydra-lean-evaluator": local | {
         "hydra-evaluator-worker", "hydra-init-two-hosts", "hydra-init-evaluator-comparison",
     },
-    "hydra-worker": local | headless | {"hydra-realization-worker", "hydra-realization-worker-grpc-store"},
+    # The managed wrapper passes the regular worker to its detached executor.
+    "hydra-worker": local | headless | {
+        "hydra-realization-worker", "hydra-realization-worker-grpc-store", "hydra-managed-warm-worker-postgres",
+    },
     "hydra-headless-register": headless,
     "hydra-managed-build": {"hydra-cpu-arbitration", "cpu-arbitration-test"},
 }
@@ -33,8 +36,8 @@ users = {
 # the reader itself cannot show whether the dependency actually changed.
 after = {
     "new-reader": "imports",
-    "forecast-api": "forecast-local",
-    "sqlite-api": "sqlite-local",
+    "forecast-footprint": "forecast-local",
+    "sqlite-footprint": "sqlite-local",
     "former-reader": "forecast-remove",
 }
 mathlib = "Mathlib.Data.Nat.Prime.Basic"
@@ -49,7 +52,7 @@ additions = {
 }
 other = {
     **dict.fromkeys(
-        ("private", "docs", "forecast-api", "sqlite-api", "sqlite-local", "sqlite-math", "former-reader"),
+        ("private", "docs", "forecast-footprint", "sqlite-footprint", "sqlite-local", "sqlite-math", "former-reader"),
         {"hydra-design-manual"},
     ),
     "package-options": {"hydra-design-manual"},
@@ -427,6 +430,9 @@ def check_component_imports(graph, roots, libraries):
         "hydra-scheduler-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
         ),
+        # Check the executable independently of its packaged detached worker.
+        "hydra-managed-warm-worker-postgres": ("HydraStore.DerivationFootprint",),
+        "HydraNixExecution.LaunchScope.Preparation": ("HydraStore.DerivationFootprint",),
         "hydra-managed-admission-postgres": (
             "hydra-lib-worker-recovery-sqlite", "hydra-lib-worker-server",
             "hydra-lib-queue-postgres", "hydra-lib-queue-sqlite", "hydra-lib-nix-execution",
@@ -812,7 +818,8 @@ def check(base):
     programs = {name for name, path in roots.items() if path.startswith("services/")}
     verifiers = {name for name, path in roots.items() if path.startswith("nixos-tests/")}
     cases = {name: (path, {name}) for name, path in roots.items()}
-    cases["hydra-managed-build"][1].add("hydra-worker")
+    # Both executables compile the boundary with the packaged helper path.
+    cases["hydra-managed-build"][1].update({"hydra-worker", "hydra-managed-warm-worker-postgres"})
     forecast = "hydra-phase-forecast"
     direct = "hydra-direct-gateway"
     # An existing import with one reader must not become a shared external
@@ -829,6 +836,8 @@ def check(base):
     fixture = module_path(graph, "HydraCompletionSession")
     replica = module_path(graph, "HydraStoreReplicaSQLite.Registry")
     footprint = module_path(graph, "HydraStore.DerivationFootprint")
+    # The evaluator measures staged input artifacts and the worker measures derivations.
+    footprint_readers = {"hydra-lean-evaluator", "hydra-worker"}
     private = "hydra-scheduler-highs"
     service = Path(roots[private]).with_name("lakefile.toml")
     verifier = "hydra-check-nix-store"
@@ -841,10 +850,12 @@ def check(base):
                         {"hydra-web-gateway", "hydra-worker"}),
         "observation-writer": (module_path(graph, "HydraWorkerServer.NamedObservationSQLite"),
                                {"hydra-worker"}),
+        # The shared LaunchLedger reader still compiles the SQLite branch for
+        # the PostgreSQL supervisor, even though it selects only remoteNamed.
         "worker-recovery-sqlite": (
             module_path(graph, "HydraWorkerRecoverySQLite.Recovery.WarmSQLite"),
             {"hydra-check-managed-nix-evidence", "hydra-headless-register",
-             "hydra-scheduler", "hydra-web-gateway", "hydra-worker"},
+             "hydra-scheduler", "hydra-web-gateway", "hydra-worker", "hydra-managed-warm-worker-postgres"},
         ),
         "registry-sqlite": (
             module_path(graph, "HydraRegistrySQLite.JobsetRunRegistry"),
@@ -867,10 +878,10 @@ def check(base):
             module_path(graph, "HydraForecast.RecordingForecast.Coverage"),
             {"hydra-scheduler", "hydra-headless-register"},
         ),
-        "forecast-api": (footprint, {"hydra-worker", forecast}),
+        "forecast-footprint": (footprint, footprint_readers | {forecast}),
         "sqlite-local": (replica, {"hydra-run"}),
         "sqlite-math": (replica, {"hydra-run"}),
-        "sqlite-api": (footprint, {"hydra-worker", "hydra-run"}),
+        "sqlite-footprint": (footprint, footprint_readers | {"hydra-run"}),
         "fixture": (fixture, {"hydra-lean-grpc-server"}),
         "imports": (roots["hydra-check-nix-store"], {"hydra-check-nix-store"}),
         "new-reader": (fixture, {"hydra-lean-grpc-server", "hydra-check-nix-store"}),

@@ -13,7 +13,6 @@ import HydraNixExecution.ActivityCache
 import HydraWorkerServer.NamedObservationSQLite
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
-import HydraStore.DerivationFootprint
 import HydraWorker.LaunchDescriptor.NamedCapacity
 import HydraCompletionSQLite.ResourceReserved
 import HydraCompletionSQLite.History
@@ -26,6 +25,7 @@ import HydraDeliverySQLite.NamedDelivery.Registration
 import HydraDeliverySQLite.NamedDelivery.Worker
 import HydraDelivery.Store.NamedReceipt.Receiver
 import HydraWorkerRecoverySQLite.ReservationScope
+import HydraNixExecution.LaunchScope.Footprint
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary
 import HydraWorkerRecoveryPostgres.Evidence
