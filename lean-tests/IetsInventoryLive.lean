@@ -34,10 +34,9 @@ private def route {partition : Geometry} (launch : IetsInventoryLive.Launch part
     (store : JournalStore) : Resolve := fun requested =>
   pure (if requested == launch.invocation.producer then some store.reader else none)
 
-private def runPartition (executable : System.FilePath) (store : JournalStore) (partition : Geometry)
-    (chunk : Fin partition.count) (number : UInt64) (force : Bool := true) : IO Unit := do
-  let args := if force then options else options.filter (· != "--force-recurse")
-  let launch ← IO.ofExcept (prepare executable partition chunk number args)
+private def recordLaunch {partition : Geometry} (store : JournalStore)
+    (launch : IetsInventoryLive.Launch partition) (watch : List String) :
+    IO (Sealed partition × Option (Nat × ByteArray)) := do
   let observed ← IO.mkRef (#[] : Array ByteArray)
   let early ← IO.mkRef (none : Option (Nat × ByteArray))
   let recording : JournalStore := { store with append := fun attempt ordinal bytes => do
@@ -49,8 +48,8 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
     let #[row] := page.reports | throw (IO.userError "a live receipt supplied the wrong page")
     check (page.terminal.isNone && row.ordinal == ordinal && row.report == bytes)
       "the committed row differed from the live bytes or acquired a premature terminal marker"
-    if let .ok (.report ⟨["good"], .ok _⟩) := decode launch.invocation row.report then
-      early.set (some (ordinal, row.report))
+    if let .ok (.report ⟨name, .ok _⟩) := decode launch.invocation row.report then
+      if name == watch then early.set (some (ordinal, row.report))
     observed.modify (·.push bytes)
     return receipt }
   let .ok (.sealed count (.ok ())) ← Iets.withProcesses fun processes =>
@@ -61,9 +60,16 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
   check (count == original.size && count == sealed.terminal.reportCount &&
     (sealed.rows.map (·.raw)) == original) "replay reordered or modified a mixed collector row"
   check (original.all fun row => row[row.size - 1]? == some 10) "capture lost a JSONL terminator"
+  return (sealed, ← early.get)
+
+private def runPartition (executable : System.FilePath) (store : JournalStore) (partition : Geometry)
+    (chunk : Fin partition.count) (number : UInt64) (force : Bool := true) : IO Unit := do
+  let args := if force then options else options.filter (· != "--force-recurse")
+  let launch ← IO.ofExcept (prepare executable partition chunk number args)
+  let (sealed, early) ← recordLaunch store launch ["good"]
   let projected ← IO.ofExcept (sealed.project.mapError reprStr)
   if partition.count == 1 then
-    let some (ordinal, raw) ← early.get | throw (IO.userError "no pre-seal positive")
+    let some (ordinal, raw) := early | throw (IO.userError "no pre-seal positive")
     let some good := projected.reportAt ["good"] | throw (IO.userError "lost early positive")
     check (good.ordinal == ordinal && good.raw == raw && (sealed.cover [["good"], ["absent"]]).isSome)
       "a diagnostic displaced a committed job or unrelated omission"
@@ -106,8 +112,80 @@ private def runPartition (executable : System.FilePath) (store : JournalStore) (
   let .error .beginConflict ← IetsInventoryLive.capture store otherAuthority 128 (some closed)
     | throw (IO.userError "the existing attempt accepted a different journal authority")
 
+-- Two aggregates with literal top-level member names. Inventory mode
+-- suppresses Iets' own rewriting, so use stock Nix to read the relation.
+private def aggregate (member : String) := r#"
+  let d = derivation { name = "aggregate"; outputs = [ "out" ]; system = "x86_64-linux"; builder = "/bin/sh"; };
+      agg = name: d // { _hydraAggregate = true; constituents = [ name ]; };
+  in { top = agg "mid"; mid = agg "# ++ (Lean.toJson member).compress ++ "; leaf = d; }"
+
+private structure Declared where
+  name : String
+  members : List String
+  drv : String
+  output : String
+  deriving Lean.FromJson
+
+private def declarations (stock expression : String) : IO (List Declared) := do
+  let inspect := r#"
+    jobs:
+    let literal = s: builtins.isString s && builtins.match "[a-z]+" s != null;
+        read = name:
+          let j = jobs.${name};
+              members = if j._hydraAggregate or false then j.constituents
+                        else assert !(j ? constituents); [];
+          in assert literal name && j.type == "derivation" && j.outputs == ["out"];
+             assert builtins.all literal members;
+             { inherit name members; drv = j.drvPath; output = j.outPath; };
+    in map read (builtins.attrNames jobs)
+  "#
+  let raw ← IO.Process.run { cmd := stock, args := #["--eval", "--strict", "--json",
+    "--pure-eval", "--option", "allow-import-from-derivation", "false", "--expr",
+    "(" ++ inspect ++ ") (" ++ expression ++ ")"] }
+  IO.ofExcept (Lean.Json.parse raw >>= Lean.fromJson?)
+
+private def checkAggregate {partition : Geometry} (executable : System.FilePath) (stock : String)
+    (store : JournalStore) (chunk : Fin partition.count) (number : UInt64) (member : String)
+    (complete : Bool) : IO (List Iets.Job) := do
+  let bind := fun expression => IetsInventoryLive.prepare "aggregate fixture" ⟨912, number⟩
+    chunk executable (.expression expression) trustedContext options
+  let source := aggregate member
+  let launch ← IO.ofExcept (bind source)
+  let declared ← declarations stock source
+  check (declared.map (fun row => (row.name, row.members)) ==
+    [("leaf", []), ("mid", [member]), ("top", ["mid"])]) "stock Nix missed a direct edge"
+  let table : List JobRequirement := declared.map fun row => ⟨[row.name], row.members.map ([·])⟩
+  let (sealed, some (ordinal, bytes)) ← recordLaunch store launch ["leaf"]
+    | throw (IO.userError "missing early aggregate member")
+  let root := ["top"]
+  let some p := sealed.reportTree | throw (IO.userError "missing named tree")
+  let jobs ← declared.mapM fun row => do
+    let some (.ok job) := p.answer [row.name] | throw (IO.userError "lost declared job")
+    check (job.drvPath == row.drv && job.outputs == #[("out", some row.output)])
+      "stock declaration differs from mixed report"
+    return job
+  check (sealed.requireJobs [⟨root, [["mid"]]⟩]).isSome "direct member was absent"
+  let closed := sealed.requireClosure launch.invocation root
+  check ((closed table).isSome == complete) "transitive member coverage"
+  if !complete then
+    check ((p.omission [member]).isSome && (sealed.requireJobs table).isNone)
+      "an absent member became an available job"
+    -- A caller inventing a leaf at mid can hide the missing dependency.
+    check (closed [⟨root, [["mid"]]⟩, ⟨["mid"], []⟩]).isSome
+      "the collector unexpectedly supplied the hidden edge"
+  check ((closed (table.filter (·.target != ["mid"]))).isNone &&
+    (closed (table ++ table)).isNone) "defaulted a missing or ambiguous edge row"
+  let other ← IO.ofExcept (bind (aggregate (if complete then "absent" else "leaf")))
+  check ((sealed.requireClosure other.invocation root table).isNone)
+    "accepted the other expression's producer"
+  let replayed ← IO.ofExcept ((← replay launch.invocation (route launch store) 1 128).mapError reprStr)
+  let projected ← IO.ofExcept (replayed.project.mapError reprStr)
+  let some early := projected.reportAt ["leaf"] | throw (IO.userError "lost early member")
+  check (early.ordinal == ordinal && early.raw == bytes) "closure decision displaced a positive"
+  return jobs
+
 def main (args : List String) : IO Unit := do
-  let [iets, sqlite, database] := args | throw (IO.userError "expected IETS SQLITE DATABASE")
+  let [iets, sqlite, database, stock] := args | throw (IO.userError "expected IETS SQLITE DATABASE NIX_INSTANTIATE")
   let executable : System.FilePath := ⟨iets⟩
   let store ← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩
   let singleton ← IO.ofExcept (geometry 1 1 2)
@@ -120,6 +198,12 @@ def main (args : List String) : IO Unit := do
       s!"accepted a competing collector option: {repr override}"
   runPartition executable store singleton only 1
   runPartition executable store singleton only 5 false
+  let present ← checkAggregate executable stock store only 6 "leaf" true
+  let missing ← checkAggregate executable stock store only 7 "absent" false
+  check (present == missing) "changed edges altered the named jobs"
+  for expression in [aggregate "leaf.*", "{ nested.job = 1; }"] do
+    let .error _ ← (declarations stock expression).toBaseIO
+      | throw (IO.userError "unsupported aggregate syntax supplied edges")
   let split ← IO.ofExcept (geometry 2 2 2)
   for chunk in split.chunks do
     runPartition executable store split chunk (2 + chunk.val.toUInt64)

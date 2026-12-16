@@ -524,6 +524,47 @@ public theorem Sealed.requireJobs_cited (checked : sealed.requireJobs requiremen
         obtain ⟨row, found, event⟩ := Projection.answer_row hit
         exact ⟨job, row, hit, project_replay projected ▸ Projection.report_cited found, event⟩
 
+/-- Check a finite dependency table bound to this producer and slice.
+Every listed target is required, including explicit rows for leaves. A
+missing member row never defaults to an empty member list. -/
+public def Sealed.requireClosure (sealed : Sealed geometry) (expected : Invocation geometry)
+    (root : List String) (table : List JobRequirement) : Option (Projection geometry) :=
+  let names := table.map JobRequirement.target
+  if sealed.invocation.producer = expected.producer ∧ sealed.invocation.chunk = expected.chunk ∧
+      names.Nodup ∧ root ∈ names ∧ ∀ row ∈ table, row.members ⊆ names then
+    sealed.requireJobs table
+  else none
+
+/-- Supply the actual direct dependencies independently. If every listed
+row covers its outgoing edges, every job reachable from the requested root
+has a positive citation in this replay. Cycles need no special traversal. -/
+public theorem Sealed.requireClosure_cited {expected : Invocation geometry}
+    {root : List String} {table : List JobRequirement}
+    (checked : sealed.requireClosure expected root table = some projection)
+    (edge : List String → List String → Prop)
+    (complete : ∀ row ∈ table, ∀ child, edge row.target child → child ∈ row.members) :
+    sealed.invocation.producer = expected.producer ∧ sealed.invocation.chunk = expected.chunk ∧
+    sealed.project = .ok projection ∧
+    ∀ path, Relation.ReflTransGen edge root path →
+      ∃ job row, projection.answer path = some (.ok job) ∧
+        sealed.Cites row ∧ row.event = .report ⟨path, .ok job⟩ := by
+  simp only [requireClosure] at checked
+  split at checked
+  · rename_i h
+    obtain ⟨producer, chunk, _, initial, closed⟩ := h
+    obtain ⟨projected, cited⟩ := requireJobs_cited checked
+    refine ⟨producer, chunk, projected, ?_⟩
+    intro path walk
+    have listed : path ∈ table.map JobRequirement.target := by
+      induction walk with
+      | refl => exact initial
+      | tail _ step ih =>
+        obtain ⟨row, member, rfl⟩ := List.mem_map.mp ih
+        exact closed row member (complete row member _ step)
+    obtain ⟨row, member, eq⟩ := List.mem_map.mp listed
+    exact cited path (mem_requiredPaths.mpr ⟨row, member, .inl eq.symm⟩)
+  · cases checked
+
 /-- Under fidelity of cited positives alone, success means discovery agrees
 on the supplied paths and every one is a job. Actual presence by itself
 cannot certify that the traversal observed the job. -/
