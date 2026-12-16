@@ -531,8 +531,10 @@ At an independently covered latest read of a configured jobset, successful detai
 Providers must justify issued commands, common history, applied prefix and writer fencing. Healthy routing alone gives no such guarantees. Availability, delivery and execution progress remain open.
 :::
 
-:::theorem "gateway-protected-history" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, jobset-history-lookup, jobset-gateway-run-lookup") (lean := "Hydra.Web.Jobsets.NativeAttribution.protected_page, Hydra.Web.Jobsets.NativeAttribution.trigger_history")
+:::theorem "gateway-protected-history" (parent := "jobset-web-implementation") (uses := "gateway-read-after-retry, jobset-history-lookup, jobset-gateway-run-lookup, jobset-history-http-ingress") (lean := "Hydra.Web.Jobsets.NativeAttribution.protected_page, Hydra.Web.Jobsets.NativeAttribution.trigger_history, Hydra.Web.Jobsets.NativeAttribution.protected_history_body")
 A checked trigger returns an invocation number and a replay flag. Protect the registration behind that reply. Suppose the replacement gateway’s registry page reflects a serving snapshot of that history in the same encoded scope. Asking for one row after the invocation number minus one finds the protected row even across gaps. A present historical answer for that invocation passes the same registration receipt used for reconciliation to the run reader and checks the requested epoch against its binding.
+
+For a durable POST with a decoded token and a matching {bpref "jobset-history-http-ingress"}[replayed GET head], a prepared 200 body includes the original selection array and restart parent from that registration, even on a replay. The serving gateway supplies the current run observation and log capability. This conclusion requires protection and the serving page above. Checking the handle alone permits a different selection array.
 
 A faulty page can change only the source and still pass the handle checks, even when a trigger retry recovers the original source. The handler proof leaves delivery, inventory coverage, worker receipts and destination retention open.
 :::

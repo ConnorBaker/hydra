@@ -53,8 +53,9 @@ open Hydra.Protocol.JobsetGateway in
   return true
 
 private def sendHistory (socket : Std.Async.TCP.Socket.Client) (key : String) : IO Unit := do
-  let path := s!"/api/v1/jobsets/%66ixture/pub%6Cication/runs/{key}"
-  (socket.send s!"GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8).block
+  -- Split a percent escape across writes. TCP can coalesce or subdivide them.
+  (socket.send "GET /api/v1/jobsets/%66ixture/pub%6".toUTF8).block
+  (socket.send s!"Cication/runs/{key} HTTP/1.1\r\nHost: localhost\r\n\r\n".toUTF8).block
 
 -- Read exactly one fixed-length JSON response, allowing arbitrary TCP splits.
 private def expectHistory (socket : Std.Async.TCP.Socket.Client) (key : String)
@@ -92,6 +93,7 @@ private def checkPersistentHistory : IO Unit := do
     project := "fixture", name := "publication", epoch, selections := #[]
     run := { id := 7, source := s!"révision {epoch}", status := .succeeded } }
   let body := fun epoch => toJson (row epoch)
+  let changed := { row "73" with selections := #[⟨["changed"], "dev"⟩] }
   let entered ← IO.Promise.new
   let release ← IO.Promise.new (α := Unit)
   let finished ← IO.Promise.new
@@ -101,7 +103,9 @@ private def checkPersistentHistory : IO Unit := do
     read := fun _ _ => pure none
     trigger := fun _ _ _ _ => pure .unknown
     run := fun p n epoch id => do
-      calls.modify (·.push (p, n, epoch, id))
+      let repeated ← calls.modifyGet fun prior =>
+        (prior.contains (p, n, epoch, id), prior.push (p, n, epoch, id))
+      if repeated && epoch == "73" then return some changed
       if epoch == "72" then
         entered.resolve ()
         discard <| IO.wait release.result?
@@ -115,18 +119,21 @@ private def checkPersistentHistory : IO Unit := do
       try
         (peer.connect address).block
         (live.connect address).block
-        expectHistory peer "71/7" 200 (body "71")
+        expectHistory peer "%37%31/7" 200 (body "71")
         sendHistory peer "%37%32/7"
         awaitDispatch entered
         expectHistory live "73/7" 200 (body "73")
       finally
         try peer.close finally release.resolve ()
       awaitDispatch finished
+      -- The handle matches despite the provider changing its selections.
+      -- Recovering the original array needs independent registration evidence.
+      expectHistory live "73/7" 200 (toJson changed)
       expectHistory live "stale/7" 500 (Json.mkObj [("error", toJson "gateway request failed")])
       expectHistory live "73/07" 400 (Json.mkObj [("code", toJson "invalid_run"),
         ("error", toJson "expected a nonblank epoch and canonical run ID")])
       expectHistory live "74/7" 200 (body "74")
-      unless (← calls.get) == #["71", "72", "73", "stale", "74"].map
+      unless (← calls.get) == #["71", "72", "73", "73", "stale", "74"].map
           (fun epoch => ("fixture", "publication", epoch, 7)) do
         throw (IO.userError "historical request dispatched under the wrong identity or count")
     finally

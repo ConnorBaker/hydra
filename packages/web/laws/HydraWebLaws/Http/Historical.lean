@@ -297,4 +297,128 @@ theorem detail_body_iff (service : Jobset.Service) (ctx : CancellationContext) (
     cases called.symm.trans accepted
     exact ⟨response, u, returned, code, data⟩
 
+namespace Ingress
+
+open Std.Http.Protocol
+
+/-- A request head, with each nonfinal step asking only for more data.
+The final step consumes the buffered input and asks for an answer to one head.
+This excludes buffered pipeline tails, continuation decisions and a failure
+clearing that head. The body may still be outstanding. -/
+inductive Reads : H1.Machine .receiving → List ByteArray → Request.Head → Prop where
+  /-- Only a demand for input precedes the next feed. -/
+  | more {machine : H1.Machine .receiving} {size chunk chunks head}
+      (wait : machine.step.2.events.toList = [.needMoreData size])
+      (rest : Reads (machine.step.1.feed chunk) chunks head) :
+      Reads machine (chunk :: chunks) head
+  /-- The final step emits the complete head and waits for the response. -/
+  | ready {machine : H1.Machine .receiving} {head}
+      (done : machine.step.2.events.toList = [.endHeaders head, .needAnswer])
+      (empty : machine.step.1.reader.input.remainingBytes = 0) :
+      Reads machine [] head
+
+/-- Replay the HTTP/1 receiving machine on the supplied chunks.
+A caller must separately establish which bytes and configuration it observed. -/
+def receive (machine : H1.Machine .receiving) : List ByteArray → Option Request.Head
+  | [] =>
+    match machine.step.2.events.toList with
+    | [.endHeaders head, .needAnswer] =>
+      if machine.step.1.reader.input.remainingBytes = 0 then some head else none
+    | _ => none
+  | chunk :: chunks =>
+    match machine.step.2.events.toList with
+    | [.needMoreData _] => receive (machine.step.1.feed chunk) chunks
+    | _ => none
+
+variable {machine : H1.Machine .receiving} {chunks : List ByteArray} {head : Request.Head}
+
+/-- The checker recognizes exactly these event traces. -/
+theorem receive_iff : receive machine chunks = some head ↔ Reads machine chunks head := by
+  constructor
+  · induction chunks generalizing machine with
+    | nil =>
+      rw [receive]
+      split
+      · split
+        · intro h
+          cases h
+          exact .ready (by assumption) (by assumption)
+        · simp
+      · simp
+    | cons x xs ih =>
+      rw [receive]
+      split
+      · exact fun h => .more (by assumption) (ih h)
+      · simp
+  · intro read
+    induction read with
+    | more wait _ ih => rw [receive, wait]; exact ih
+    | ready done empty => rw [receive, done]; simp [empty]
+
+/-- A caller's expected history handle, checked against the decoded origin form.
+Require no query and the canonical decoded run number. -/
+def matchesHistory (head : Request.Head) (p n epoch : String) (id : Nat) : Bool :=
+  match head.uri with
+  | .originForm path none =>
+    decide (head.method = .get ∧ path.absolute = true ∧
+      path.segments.mapM URI.EncodedSegment.decode =
+        some #["api", "v1", "jobsets", p, n, "runs", epoch, toString id] ∧
+      (toString id).toNat? = some id ∧ epoch.trimAscii.isEmpty = false)
+  | _ => false
+
+open private maxRequestBytes in withServer
+
+/-- Check an isolated historical GET head with the gateway's configured limits. -/
+def historyHead (chunks : List ByteArray) (p n epoch : String) (id : Nat) : Option Request.Head :=
+  (receive { config := Config.toH1Config { maxBodySize := maxRequestBytes } } chunks).filter
+    (fun line => matchesHistory line p n epoch id)
+
+/-- The exact request head selected by replay reaches the checked run handler
+when used as the line of the callback request. The stream and extensions
+are arbitrary. No completion of a network write is asserted. -/
+theorem history_body {id : Nat} (checked : historyHead chunks p n epoch id = some req.line)
+    (service : Jobset.Service) (ctx : CancellationContext) (s : Token) (bytes : ByteArray) :
+    Reads { config := Config.toH1Config { maxBodySize := maxRequestBytes } } chunks req.line ∧
+    ((∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body = bytes) ↔
+      ∃ answer t, dispatch service (.run p n epoch id) s =
+          .ok (.observed (some (answer, service.logsEnabled))) t ∧
+        service.run p n epoch id s = .ok (some answer.val) t ∧
+        bytes = (if service.logsEnabled then (toJson answer.val).setObjVal! "logsEnabled" true
+          else toJson answer.val).compress.toUTF8 ∧
+        ∀ old, let cmd := Jobset.Command.run p n epoch id
+               let result : Result cmd := .observed (some (answer, service.logsEnabled))
+               ∃ final, (endpointLts (dispatched service s)).MTr (initial cmd old)
+                 [.com .caller .gateway (.command cmd), .com .gateway .caller (.result cmd result)] final ∧
+                 final.store .caller () = .result cmd result ∧ ∀ role, final.net role = .nil) := by
+  obtain ⟨read, target⟩ := Option.filter_eq_some_iff.mp checked
+  refine ⟨receive_iff.mp read, ?_⟩
+  unfold matchesHistory at target
+  split at target
+  · obtain ⟨method, _, parts, parsed, epochOk⟩ := of_decide_eq_true target
+    rw [historical_body_iff service ctx s (by assumption) method parts parsed]
+    simp only [epochOk, Bool.false_eq_true, not_false_eq_true, true_and]
+    constructor
+    · rintro ⟨answer, t, sent, served, data⟩
+      exact ⟨answer, t, sent, served, data, fun old =>
+        exchange_trace (dispatched service s) _ old _ ⟨t, sent⟩⟩
+    · rintro ⟨answer, t, sent, served, data, _⟩
+      exact ⟨answer, t, sent, served, data⟩
+  · contradiction
+
+#guard Id.run do
+  let first := "GET /api/v1/jobsets/%66ixture/pub%6"
+  let last := "Cication/runs/%37%31/7 HTTP/1.1\r\nHost: localhost\r\n\r\n"
+  let read := fun (chunks : List String) =>
+    (historyHead (chunks.map String.toUTF8) "fixture" "publication" "71" 7).isSome
+  unless read [first, last] && read [first ++ last] do return false
+  for other in ["POST /api/v1/jobsets/fixture/publication/runs/71/7",
+      "GET /api/v1/jobsets/fixture/publication/runs/72/7",
+      "GET /api/v1/jobsets/fixture/publication/runs/71/07",
+      "GET /api/v1/jobsets/fixture/publication/runs/%xx/7"] do
+    if read [other ++ " HTTP/1.1\r\nHost: localhost\r\n\r\n"] then return false
+  return !(read [first] || read [first ++ last ++ first ++ last])
+
+end Ingress
+
 end Hydra.Web.Http.Observation

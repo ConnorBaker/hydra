@@ -636,4 +636,53 @@ theorem browser_commit {first front : Jobset.Service} {old current : Port}
   simpa only [roots, Array.mem_singleton, Set.ofPred_eq_eq_singleton] using
     live.retained.usable coherent
 
+open private Std.Http.Body.Full.data from Std.Http.Data.Body.Full
+
+/-- From a protected registration (including a replay) to the UTF-8 body
+prepared for an HTTP/1 history head. A replacement can use another provider.
+The serving cut and observed registry call are required independently of the
+successful HTTP status and the run number in the trigger result. -/
+theorem protected_history_body {first front : Jobset.Service} {old current : Port}
+    {initial replacement : DurableService} {wake jobs reader} {p n token epoch : String}
+    {force replayed : Bool} {id : Nat} {t a b : Token} {body bytes : ByteArray}
+    {issued : Issued} {before : Log} {view : View}
+    {chunks : List ByteArray} {req : Std.Http.Request Std.Http.Body.Stream}
+    {ctx : Std.CancellationContext}
+    (start : @Jobset.Service.trigger first = initial.trigger wake)
+    (uses : initial.Uses old)
+    (decoded : Http.Trigger.decode body = .ok (force, some token))
+    (submitted : Http.Trigger.submit first p n body s =
+      .ok (.accepted, Json.mkObj [("accepted", toJson true), ("runId", toJson id),
+        ("durable", toJson true), ("replayed", toJson replayed)]) t)
+    (covered : Protects before initial old p n token force replayed s)
+    (serving : Serves issued before (scopeBytes (p, n)) view)
+    (opened : replacement.Uses current)
+    (page : current.page (scopeBytes (p, n)) (id - 1).toUInt64 1 a =
+      .ok (Protocol.JobsetRegistryRead.observe view (.page (scopeBytes (p, n)) (id - 1).toUInt64 1)) b)
+    (route : front.run = replacement.readHistory jobs reader)
+    (checked : Http.Observation.Ingress.historyHead chunks p n epoch id = some req.line)
+    (returned : ∃ response u, Http.Observation.handleRequest front req ctx a =
+      ⟨.pure (.ok response), u⟩ ∧ response.line.status = .ok ∧
+      Std.Http.Body.Full.data response.body = bytes) :
+    ∃ (detail : Jobset.RunDetail) (r : Matched (p, n) token force) (run : Raw)
+      (u c : Token) (shown : Displayed r.val),
+      initial.Recorded old (p, n) token force replayed run s u ∧
+      Decodes (p, n) token run r.val ∧ (wake r.val u).state = t ∧
+      r.val.attempt.invocation.toNat = id ∧ r.val.binding.producer.historyEpoch = some epoch ∧
+      replacement.inventoryPage (p, n) (id - 1).toUInt64 1 a = .ok #[r.val] b ∧
+      reader r.val b = .ok shown c ∧ front.run p n epoch id a = .ok (some detail) c ∧
+      detail.run.id = id ∧
+      detail = ⟨p, n, epoch, r.val.binding.selections, shown.val, restartParent r.val⟩ ∧
+      bytes = (if front.logsEnabled then (toJson detail).setObjVal! "logsEnabled" true
+        else toJson detail).compress.toUTF8 := by
+  obtain ⟨_, _, parsed, accepted⟩ := submit_registered_iff.mp submitted
+  rw [decoded] at parsed
+  cases parsed
+  obtain ⟨answer, c, reply, read, rendered, _⟩ :=
+    (Http.Observation.Ingress.history_body checked front ctx a bytes).2.mp returned
+  obtain ⟨r, run, u, shown, _, saved, matched, wakeState, invocation, _, singleton, original,
+    _, reading, detail⟩ := trigger_history start uses accepted covered serving opened page route reply
+  exact ⟨answer.val, r, run, u, c, shown, saved, matched, wakeState, invocation, original,
+    singleton, reading, read, answer.property.2.2.2.1, detail, rendered⟩
+
 end Hydra.Web.Jobsets.NativeAttribution
