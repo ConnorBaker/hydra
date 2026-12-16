@@ -3,6 +3,7 @@ module
 public import HydraAuthority.GrantProposal
 public import HydraPlacementApi.Snapshot.Basic
 import Std.Data.HashMap
+import Std.Data.HashSet
 
 /-! Read the missing registrations of a captured set of alternatives.
 The caller supplies a fresh invocation for this exact hard snapshot and
@@ -55,6 +56,30 @@ public structure Reply where
 /-- The adapter resolves pinned routes and respects the caller's absolute
 monotonic deadline in milliseconds. No response means no measurement. -/
 public abbrev Provider := Request → Nat → IO (Option (Array Reply))
+
+private def names (row : Reply) := row.missing.toList.map Prod.fst
+
+/-- Necessary for common root requirements and stable receiver inventories.
+If a path is needed by a root at any receiver and missing at this receiver
+for any root, it must appear in the observed row for this root and receiver.
+Only compare reported pairs. -/
+public def compatible (rows : Array Reply) : Bool :=
+  let absent := Std.HashSet.ofList (rows.toList.flatMap fun row =>
+    (names row).map (row.item.grant.request.claimant, ·))
+  rows.all fun row =>
+    let here := Std.HashSet.ofList (names row)
+    rows.all fun source =>
+      if source.item.root = row.item.root then
+        (names source).all fun path =>
+          if absent.contains (row.item.grant.request.claimant, path) then here.contains path
+          else true
+      else true
+
+/-- Opt into the common-source check inside the timed read. A contradiction
+withholds the whole response. Ordinary request validation still applies. -/
+public def commonSource (provider : Provider) : Provider := fun q deadline => do
+  let some rows ← provider q deadline | return none
+  return if rows.size == q.items.size && compatible rows then some rows else none
 
 private def named (s : String) := !s.trimAscii.isEmpty && !s.contains '\x00'
 

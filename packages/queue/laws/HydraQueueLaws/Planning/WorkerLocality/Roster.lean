@@ -58,6 +58,44 @@ public def Agrees (r : Accepted q) (i : Inventory) : Prop :=
       i.missing row.item.grant.request.claimant row.item.root ∧
     ∀ pair ∈ row.missing, pair.2 = i.size pair.1
 
+/-- Exactly when finite requirements per root and registration sets per
+receiver explain the reported gaps. The witnesses need not be the actual
+reference graph or the physical inventories. -/
+public theorem compatible_iff (rows : Array Reply) :
+    compatible rows = true ↔
+      ∃ (required : String → Finset String) (registered : UInt64 → Finset String),
+        ∀ row ∈ rows, (row.missing.toList.map Prod.fst).toFinset =
+          required row.item.root \ registered row.item.grant.request.claimant := by
+  simp only [compatible, Array.all_eq_true_iff_forall_mem, List.all_eq_true, ite_eq_right_iff,
+    Std.HashSet.contains_iff_mem, Std.HashSet.mem_ofList,
+    List.contains_iff_mem, List.mem_flatMap, Array.mem_toList_iff, List.mem_map, Prod.mk.injEq]
+  constructor
+  · intro consistent
+    let seen := (rows.toList.flatMap names).toFinset
+    let paths (f : Reply → Bool) := ((rows.toList.filter f).flatMap names).toFinset
+    refine ⟨fun root => paths (·.item.root == root),
+      fun k => seen \ paths (·.item.grant.request.claimant == k), ?_⟩
+    intro row hr
+    ext p
+    change p ∈ (names row).toFinset ↔ _
+    simp only [paths, seen, List.mem_toFinset, List.mem_flatMap, List.mem_filter,
+      Array.mem_toList_iff, beq_iff_eq, Finset.mem_sdiff]
+    constructor
+    · intro hp
+      exact ⟨⟨row, ⟨hr, rfl⟩, hp⟩, fun bad => bad.2 ⟨row, ⟨hr, rfl⟩, hp⟩⟩
+    · rintro ⟨⟨source, ⟨hs, same⟩, hp⟩, absent⟩
+      obtain ⟨other, ⟨ho, store⟩, missing⟩ := of_not_not fun no => absent ⟨⟨source, hs, hp⟩, no⟩
+      exact consistent row hr source hs same p hp ⟨other, ho, p, missing, store, rfl⟩
+  · rintro ⟨required, registered, agrees⟩ row hr source hs same p hp
+      ⟨other, ho, _, missing, store, rfl⟩
+    have mem (r : Reply) (h : r ∈ rows) (path : String) :
+        path ∈ names r ↔ path ∈ required r.item.root ∧
+          path ∉ registered r.item.grant.request.claimant := by
+      rw [← Finset.mem_sdiff, ← agrees r h, List.mem_toFinset]
+      rfl
+    rw [mem row hr, ← same, ← store]
+    exact ⟨((mem source hs _).mp hp).1, ((mem other ho _).mp missing).2⟩
+
 private def paths (r : Accepted q) (k : UInt64) (root : String) : Option (Finset String) :=
   (r.val.find? fun row =>
     row.item.grant.request.claimant == k && row.item.root == root).map fun row =>
@@ -169,6 +207,35 @@ public theorem readTimed_some {clock : IO Nat} {provider : Provider} {start dead
         rfl
       rw [same]
       exact ⟨before, a, b, first, provided, last, timely.1, finish⟩
+
+/-- The optional check preserves the underlying call and its clock bounds.
+The finite witnesses also give a pricing inventory for any interpretation
+of the reported NAR lengths. -/
+public theorem readTimed_commonSource {clock : IO Nat} {provider : Provider}
+    {start deadline : Nat} {s t : Token} {after : Nat}
+    (ok : readTimed clock (commonSource provider) q start deadline s = .ok (some (r, after)) t) :
+    (∃ before a b, clock s = .ok before a ∧ provider q deadline a = .ok (some r.val) b ∧
+      clock b = .ok after t ∧ start ≤ before ∧ before ≤ after ∧ after < deadline) ∧
+    ∃ (required : String → Finset String) (registered : UInt64 → Finset String),
+      (∀ row ∈ r.val, (row.missing.toList.map Prod.fst).toFinset =
+        required row.item.root \ registered row.item.grant.request.claimant) ∧
+      ∀ size : String → Nat, (∀ row ∈ r.val, ∀ pair ∈ row.missing, pair.2 = size pair.1) →
+        Agrees r ⟨fun k root => required root \ registered k, size⟩ := by
+  obtain ⟨before, a, b, first, response, last, bounds⟩ := readTimed_some ok
+  unfold commonSource at response
+  obtain ⟨result, _, supplied, rest⟩ := EST.bind_ok.mp response
+  cases result with
+  | none => cases rest
+  | some rows =>
+    dsimp only at rest
+    split at rest
+    case isFalse => cases rest
+    rename_i tested
+    cases rest
+    simp only [Bool.and_eq_true] at tested
+    obtain ⟨required, registered, gaps⟩ := (compatible_iff r.val).mp tested.2
+    exact ⟨⟨before, a, _, first, supplied, last, bounds⟩, required, registered, gaps,
+      fun _ sizes row h => ⟨gaps row h, sizes row h⟩⟩
 
 /-- The row-only reader has the same ordered observation and provider call. -/
 public theorem read_some {clock : IO Nat} {provider : Provider} {start deadline : Nat}
