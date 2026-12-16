@@ -226,6 +226,55 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
     firstRealization lastRealization none 3 .managedWarm
   check ((← challenges.get) == 15 && (← sends.get) == 0 && final == rows)
     "failed challenges sent commands or changed the held grants"
+  -- Keep both grants held throughout. Each challenge succeeds, but a
+  -- later command can lose its route or reach a replacement instance.
+  let move := fun revision change => do
+    check (← directory.update id (.realization 19) revision change) "lost directory update"
+  let routeCase := fun (challenge bind observe : IO Unit) (expected : Array Control.Command) => do
+    let commands ← IO.mkRef #[]
+    let probes ← IO.mkRef 0
+    let checks ← IO.mkRef #[]
+    let verify := fun (row : ResourceReservedPostgres.HeldPage.Row) => do
+      let ready := (← target.available) row.call
+      checks.modify (·.push ready)
+      check ready "unconfirmed managed warm directory route"
+    let transport : WorkerDispatch.ScopedTransport := ⟨fun scope handle cmd => do
+      commands.modify (·.push cmd)
+      if scope != fleet.scope || handle != ⟨first.call.key, first.call.operation, 19,
+          first.assignment, first.call.request.descriptor⟩ then
+        return .error (.unobserved (IO.userError "crossed dispatch"))
+      match cmd with
+      | .bind =>
+        if let .error e ← bind.toBaseIO then return .error (.unobserved e)
+        return .ok (.binding .bound)
+      | .observe =>
+        if let .error e ← observe.toBaseIO then return .error (.unobserved e)
+        return .ok (.observation (some ⟨.pending, none⟩))
+      | _ => return .error (.unobserved (IO.userError "unexpected worker command"))⟩
+    let guarded := {owner with verify, transport, challenge := do
+      probes.modify (· + 1)
+      challenge
+      return true }
+    let .error err ← (NamedRealizationConsumer.Postgres.ManagedWarm.runOnce guarded 2).toBaseIO
+      | throw (IO.userError "visited a withheld route")
+    check (err.toString.contains "unconfirmed managed warm worker command" && (← probes.get) == 1 &&
+      (← commands.get) == expected &&
+      (← checks.get) == (Array.replicate (expected.size + 1) true).push false)
+      "expected a fresh route check at each command"
+    let (retained, _) ← ResourceReservedPostgres.HeldPage.read tx pin fleet.pool fleet.limits
+      firstRealization lastRealization none 3 .managedWarm
+    check (retained == rows) "a route change altered the held assignments"
+  -- Only the gate changes after the initial check. Bind cannot proceed.
+  routeCase (scaler.reopen 19 changed) (pure ()) (pure ()) #[]
+  scaler.reopen 19 actor
+  -- Draining after Bind blocks Observe.
+  routeCase (pure ()) (move 1 .drain) (pure ()) #[.bind]
+  move 2 (.register actor address)
+  -- Replace both gate and registration at the same address. Observe
+  -- still passes. Draining during its reply blocks the pending Start.
+  routeCase (pure ()) (do
+    scaler.reopen 19 changed
+    move 3 (.register changed address)) (move 4 .drain) #[.bind, .observe]
   IO.println "managed admission: one final slot, durable held suffix and wrap"
 
 def main : List String → IO Unit

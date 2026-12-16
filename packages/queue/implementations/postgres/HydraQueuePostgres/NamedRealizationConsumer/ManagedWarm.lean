@@ -76,6 +76,85 @@ public theorem Owner.checked_winner {owner : Owner} {pin row handle}
   cases result
   exact ⟨same.1, same.2, _, _, verified, observed, by assumption⟩
 
+/-- Challenge the configured route once per visit. The returned client
+repeats the route and winner checks for each individual command. -/
+public def Owner.connect (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row)
+    (handle : Control.DispatchHandle) : IO WorkerDispatch.Client := do
+  owner.check pin row handle
+  unless ← owner.challenge do throw (IO.userError "managed warm route challenge failed")
+  return ⟨fun h command => do
+    if let .error cause ← (owner.check pin row h).toBaseIO then return .error (.unobserved cause)
+    owner.transport.send owner.scope h command⟩
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+variable {owner : Owner} {pin : LedgerLineage} {row : HeldPage.Row}
+  {handle h : Control.DispatchHandle} {client : WorkerDispatch.Client}
+  {s t a b : Token} {command : Control.Command}
+
+/-- Each call uses the state returned by its own check, including
+transport failures and refused commands. -/
+public theorem Owner.connected (ok : owner.connect pin row handle s = .ok client t) :
+    (∃ u, owner.check pin row handle s = .ok () u ∧ owner.challenge u = .ok true t) ∧
+    ∀ h cmd q, client.send h cmd q =
+      match owner.check pin row h q with
+      | .error cause u => ⟨.error (.unobserved cause), u⟩
+      | .ok _ u => owner.transport.send owner.scope h cmd u := by
+  unfold Owner.connect at ok
+  obtain ⟨⟨⟩, u, checked, next⟩ := EST.bind_ok.mp ok
+  obtain ⟨decision, v, challenge, done⟩ := EST.bind_ok.mp next
+  cases decision <;> cases done
+  refine ⟨⟨u, checked, challenge⟩, ?_⟩
+  intro h cmd q
+  have base {α β} (f : BaseIO α) (g : α → BaseIO β) (q : Token) :
+      (f >>= g) q = g (f q).val (f q).state := rfl
+  simp only [base, EIO.toBaseIO]
+  cases owner.check pin row h q <;> rfl
+
+/-- A client yielding a reply passed the challenge and used a separate
+verification and charged winner read at this command. The two checks
+can observe different directory revisions and worker instances. -/
+public theorem Owner.command_checked {reply : Control.Reply}
+    (ok : owner.connect pin row handle s = .ok client t)
+    (sent : (client.send h command).toIO a = .ok (.ok reply) b) :
+    (∃ u, owner.check pin row handle s = .ok () u ∧ owner.challenge u = .ok true t) ∧
+    h = handle ∧ row.call.request.claimant = owner.claimant ∧
+    h = ⟨row.call.key, row.call.operation, owner.claimant, row.assignment, row.call.request.descriptor⟩ ∧
+    ∃ u v view, owner.verify row a = .ok () u ∧
+      Decision.read owner.writer pin owner.pool owner.limits row.call .managedWarm u = .ok view v ∧
+      view.entry = .pending (some row.assignment) ∧ view.winner = some ⟨row, true⟩ ∧
+      view.receipt = some (.recorded (.granted row.assignment)) ∧ view.charged = some true ∧
+      (owner.transport.send owner.scope handle command).toIO v = .ok (.ok reply) b := by
+  obtain ⟨⟨x, checked, challenge⟩, run⟩ := connected ok
+  change BaseIO.toEIO (client.send h command) a = _ at sent
+  unfold BaseIO.toEIO at sent
+  rw [run] at sent
+  cases again : owner.check pin row h a with
+  | error => rw [again] at sent; cases sent
+  | ok result v =>
+    cases result
+    obtain ⟨same, exactHandle, u, view, verified, read, pending, winner, receipt, charged⟩ :=
+      Owner.checked_winner again
+    have equal := exactHandle.trans (Owner.checked_winner checked).2.1.symm
+    refine ⟨⟨x, checked, challenge⟩, equal, same, exactHandle, u, v, view,
+      verified, read, pending, winner, receipt, charged, ?_⟩
+    rw [again, equal] at sent
+    exact sent
+
+/-- If route verification now fails for the challenged dispatch, the
+command ends at that verification, before the winner read or transport. -/
+public theorem Owner.command_refused {cause : IO.Error}
+    (ok : owner.connect pin row handle s = .ok client t)
+    (failed : owner.verify row a = .error cause b) :
+    client.send handle command a = ⟨.error (.unobserved cause), b⟩ := by
+  obtain ⟨⟨_, checked, _⟩, run⟩ := connected ok
+  obtain ⟨same, exactHandle, _⟩ := Owner.checked_winner checked
+  have stop : owner.check pin row handle a = .error cause b := by
+    unfold Owner.check
+    simp only [same, exactHandle, and_self, ↓reduceIte]
+    erw [EST.bind_apply, failed]
+  rw [run, stop]
+
 private inductive Visit where
   | superseded
   | active
@@ -97,11 +176,7 @@ private def visit (owner : Owner) (pin : LedgerLineage) (row : HeldPage.Row) : I
     unless owner.accept handle bytes do throw (IO.userError "invalid named warm completion receipt")
     pure Visit.evidenced
   if let .terminal (.succeeded bytes) ← owner.store.read handle.key then return ← completed bytes
-  owner.check pin row handle
-  unless ← owner.challenge do throw (IO.userError "managed warm route challenge failed")
-  let client : WorkerDispatch.Client := ⟨fun h command => do
-    if let .error cause ← (owner.check pin row h).toBaseIO then return .error (.unobserved cause)
-    owner.transport.send owner.scope h command⟩
+  let client ← owner.connect pin row handle
   let .ok (.observed (some snapshot) start _) ← client.advance grant (fun result =>
       pure (result.derivationPath == work.derivationPath && result.outputName == work.outputName &&
         work.outputPath.all (· == result.outputPath)))
