@@ -167,6 +167,38 @@ public def transaction (connection : Connection) (scope : String) (route : Route
     (statement : String) : IO String :=
   connection.batch #[beginTxn, admissionStatement scope route, statement, "COMMIT"]
 
+/-- A local installation under exclusive custody. Its canonical directory
+must be unique across the endpoints and never rebound, reused or restored.
+The role needs permission to inspect the directory and control data. -/
+public structure WriterPin where
+  /-- Database within this installation. -/
+  database : String
+  /-- Physical replication lineage. -/
+  systemId : Nat
+  /-- Directory supplied independently of route lookup. -/
+  directory : String
+
+/-- Check the installation before running application SQL. Compare bytes
+even if the database uses a nondeterministic collation. -/
+public def WriterPin.assertion (pin : WriterPin) : String :=
+  s!"DO $$ BEGIN
+    IF pg_catalog.pg_is_in_recovery() IS DISTINCT FROM false
+       OR pg_catalog.current_setting('transaction_read_only') IS DISTINCT FROM 'off'
+       OR (SELECT system_identifier FROM pg_catalog.pg_control_system()) IS DISTINCT FROM {pin.systemId}
+       OR pg_catalog.convert_to(pg_catalog.current_database()::text, 'UTF8')
+            IS DISTINCT FROM pg_catalog.decode('{Hydra.Sql.encodeBlob pin.database.toUTF8}', 'hex')
+       OR pg_catalog.convert_to(pg_catalog.current_setting('data_directory'), 'UTF8')
+            IS DISTINCT FROM pg_catalog.decode('{Hydra.Sql.encodeBlob pin.directory.toUTF8}', 'hex') THEN
+      RAISE EXCEPTION 'unexpected PostgreSQL writer installation';
+    END IF;
+  END $$"
+
+/-- Check the physical pin while holding the route admission lock in
+the same session that runs the trusted application statement. -/
+public def pinnedTransaction (connection : Connection) (scope : String) (route : Route)
+    (pin : WriterPin) (statement : String) : IO String :=
+  connection.batch #[beginTxn, admissionStatement scope route, pin.assertion, statement, "COMMIT"]
+
 /-- Record and recover the first cutoff after closing this exact incarnation.
 The close commits before the cutoff is measured. Later unrelated WAL does not
 move an existing cutoff. A different request cannot recast a closed gate. -/

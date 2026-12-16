@@ -113,13 +113,19 @@ private def decodeRead (plan : Plan) (statement result : String) : Option ReadCu
   guard (plan.request.watermark.offset ≤ offset)
   return ⟨plan, database, statement, ⟨plan.request.watermark.lineage, offset⟩, value⟩
 
+private def Plan.readTransaction (plan : Plan) (pin : Option Gate.WriterPin) : String → IO String :=
+  match pin with
+  | none => Gate.transaction plan.old plan.request.scope plan.request.expected
+  | some expected => Gate.pinnedTransaction plan.old plan.request.scope plan.request.expected expected
+
 /-- Read through the open dedicated gate. Sample the WAL insertion point in
 the next statement of the same session, before dropping the admission lock.
 The caller supplies a current route and trusted query as for Gate.transaction.
-This operation does not publish an answer. -/
-public def Plan.captureRead (plan : Plan) (statement : String) : IO ReadCut := do
+An optional installation pin also guards this read. No answer is published. -/
+public def Plan.captureRead (plan : Plan) (statement : String)
+    (pin : Option Gate.WriterPin := none) : IO ReadCut := do
   if plan.valid then
-    let result ← Gate.transaction plan.old plan.request.scope plan.request.expected
+    let result ← plan.readTransaction pin
       (readBatch plan statement)
     let some cut := decodeRead plan statement result
       | throw (IO.userError "missing or invalid PostgreSQL read or insertion bound")
@@ -204,9 +210,10 @@ public theorem ReadCut.released {cut : ReadCut} {s t : ST.Internal.Void IO.RealW
 insertion bound at the expected gate. The caller supplies the physical
 session and the interpretation of the trusted SQL. -/
 public def ReadCut.Admitted (cut : ReadCut) (plan : Plan) (statement : String)
-    (s t : ST.Internal.Void IO.RealWorld) (value : String) : Prop :=
+    (s t : ST.Internal.Void IO.RealWorld) (value : String)
+    (pin : Option Gate.WriterPin := none) : Prop :=
   cut.plan = plan ∧ cut.statement = statement ∧ cut.required.Covers plan.request.watermark ∧
-  ∃ result row bound, Gate.transaction plan.old plan.request.scope plan.request.expected
+  ∃ result row bound, plan.readTransaction pin
       (readBatch plan statement) s = .ok result t ∧
     result.splitOn "\n" = [row, bound] ∧
     (Json.parse row >>= fromJson? (α := String × String)) = .ok (cut.database, value) ∧
@@ -217,9 +224,10 @@ standby sample covering its insertion bound. Earlier failed probes do not
 supply this evidence or change the answer. -/
 public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement : String}
     {s t u v : ST.Internal.Void IO.RealWorld} {applied : Position} {value : String}
-    (captured : plan.captureRead statement s = .ok cut t)
+    {pin : Option Gate.WriterPin}
+    (captured : plan.captureRead statement pin s = .ok cut t)
     (released : cut.release u = .ok (some (applied, value)) v) :
-    cut.Admitted plan statement s t value ∧ applied.Covers cut.required ∧
+    cut.Admitted plan statement s t value pin ∧ applied.Covers cut.required ∧
       cut.Replayed u v applied value := by
   obtain ⟨covers, checked⟩ := ReadCut.released released
   refine ⟨?_, covers, checked⟩
@@ -228,7 +236,7 @@ public theorem ReadCut.protected_read {cut : ReadCut} {plan : Plan} {statement :
   split at captured
   · change EST.bind _ _ _ = _ at captured
     unfold EST.bind at captured
-    cases batch : Gate.transaction plan.old plan.request.scope plan.request.expected
+    cases batch : plan.readTransaction pin
         (readBatch plan statement) s with
     | error => rw [batch] at captured; contradiction
     | ok result w =>

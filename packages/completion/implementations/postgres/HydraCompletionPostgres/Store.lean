@@ -318,8 +318,8 @@ private def transaction (executable : System.FilePath) (command : String)
 private def keyPredicate (key : Key) : String :=
   s!"request_id = {key.request} AND generation = {key.generation}"
 
-private def reserveIn (execute : String → IO String) (table : String) (key : Key) : IO Unit := do
-  let command := s!"DO $$ DECLARE inserted boolean; BEGIN
+private def reservation (table : String) (key : Key) : String :=
+  s!"DO $$ DECLARE inserted boolean; BEGIN
     INSERT INTO {table} (request_id, generation, state)
     VALUES ({key.request}, {key.generation}, 'pending')
     ON CONFLICT (request_id, generation) DO NOTHING
@@ -328,7 +328,13 @@ private def reserveIn (execute : String → IO String) (table : String) (key : K
       RAISE EXCEPTION 'missing or incorrect completion reservation';
     END IF;
   END $$"
-  discard <| execute command
+
+private def reserveIn (execute : String → IO String) (table : String) (key : Key) : IO Unit := do
+  discard <| execute (reservation table key)
+
+/-- Exact reservation for the basic generation table. -/
+public def basicReservation (key : Key) : String :=
+  reservation "hydra_completion.requests" key
 
 /-- Exact basic comparison sent through the writer transaction. -/
 public def basicResolution (key : Key) (outcome : Outcome) : String :=
@@ -398,6 +404,69 @@ public def openRoutedStore (scope : String)
     let some (route, connection) ← locate
       | throw (IO.userError "PostgreSQL completion authority has no active route")
     Gate.transaction connection scope route statement
+
+/-- Resolve the route per call and independently select its expected
+installation. A missing pin never falls back to the ordinary gate. -/
+public def pinnedCommand (scope : String)
+    (locate : IO (Option (Promotion.Route × Gate.Connection)))
+    (expected : Promotion.Route → Option Gate.WriterPin) (statement : String) : IO String := do
+  let some (route, connection) ← locate
+    | throw (IO.userError "PostgreSQL completion authority has no active route")
+  let some pin := expected route
+    | throw (IO.userError "missing PostgreSQL writer installation")
+  Gate.pinnedTransaction connection scope route pin statement
+
+/-- A returned command result comes from the transaction for the actual
+route and its independent pin. PostgreSQL and the client must faithfully
+execute the batch on one connection and report failures. -/
+public theorem pinned_command_success {scope statement result : String}
+    {locate : IO (Option (Promotion.Route × Gate.Connection))}
+    {expected : Promotion.Route → Option Gate.WriterPin}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (ok : pinnedCommand scope locate expected statement s = .ok result t) :
+    ∃ route connection pin u, locate s = .ok (some (route, connection)) u ∧
+      expected route = some pin ∧
+      Gate.pinnedTransaction connection scope route pin statement u = .ok result t := by
+  unfold pinnedCommand at ok
+  change EST.bind _ _ s = .ok result t at ok
+  unfold EST.bind at ok
+  cases found : locate s with
+  | error => rw [found] at ok; contradiction
+  | ok pair u =>
+    rw [found] at ok
+    match pair with
+    | none => contradiction
+    | some (route, connection) =>
+      cases selected : expected route with
+      | none => simp [selected] at ok; contradiction
+      | some pin =>
+        exact ⟨route, connection, pin, u, rfl, selected, by simpa [selected] using ok⟩
+
+/-- A basic completion store for a deployment with pinned local installations. -/
+public def openPinnedRoutedStore (scope : String)
+    (locate : IO (Option (Promotion.Route × Gate.Connection)))
+    (expected : Promotion.Route → Option Gate.WriterPin) : IO Store :=
+  openStoreWith (pinnedCommand scope locate expected)
+
+/-- Opening the schema does not cache a successful check. Each operation
+uses the same route lookup and pinned command, including reads and retries. -/
+public theorem pinned_queries {scope : String}
+    {locate : IO (Option (Promotion.Route × Gate.Connection))}
+    {expected : Promotion.Route → Option Gate.WriterPin} {store : Store}
+    {s t : ST.Internal.Void IO.RealWorld}
+    (opened : openPinnedRoutedStore scope locate expected s = .ok store t) :
+    let execute := pinnedCommand scope locate expected
+    (∀ k, store.reserve k = (discard <| execute (basicReservation k))) ∧
+    (∀ k, store.read k = (execute (readStatement k) >>= Sql.parseObservation)) ∧
+    ∀ k outcome, store.resolve k outcome =
+      (execute (basicResolution k outcome) >>= Sql.parseResolveResult) := by
+  unfold openPinnedRoutedStore openStoreWith at opened
+  change EST.bind _ _ s = .ok store t at opened
+  unfold EST.bind at opened
+  split at opened
+  · cases opened
+    exact ⟨fun _ => rfl, fun _ => rfl, fun _ _ => rfl⟩
+  · contradiction
 
 private def assignGuarded (execute : String → IO String) (key : Key)
     (expected : Option Authorized.Assignment) : IO (Option Authorized.Assignment) := do
