@@ -32,7 +32,7 @@ TICK = 0.2
 STANDBY = 15.0  # Limit passive service lifetime even if the arbiter stops polling.
 REQUEST = struct.Struct("!Bd")  # pair index and original monotonic sample time
 
-# The package's Handoff.joinBuild and buildHelper? interface. Any other
+# The package's ExecutionConfig.joinBuild and buildHelper? interface. Any other
 # command (including the outer executor) remains an ordinary systemd-run.
 PREFIX = ["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec"]
 SANDBOX = [

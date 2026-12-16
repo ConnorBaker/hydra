@@ -89,10 +89,10 @@ private def Handoff.identity (handoff : Handoff Ledger) : Recovery.ExecutionIden
   let binding : Binding := ⟨handoff.handle.key, handoff.handle.dispatch⟩
   ⟨handoff.scope, binding.occurrence⟩
 
-private def Handoff.runService (handoff : Handoff Ledger) (role unit : String) (options : Array String)
+private def ExecutionConfig.runService (config : ExecutionConfig Ledger) (role unit : String) (options : Array String)
     (program : System.FilePath) (arguments : Array String) : IO String := do
   let result ← IO.Process.output {
-    cmd := handoff.configuration.systemdRun.toString
+    cmd := config.systemdRun.toString
     args := #["--quiet", "--wait", "--pipe", "--collect", "--property=Type=exec",
       s!"--unit={unit}"] ++ options ++ #["--", program.toString] ++ arguments
     env := #[("PGPASSWORD", none)]
@@ -135,23 +135,26 @@ public def runBuildCommand (nix : System.FilePath) (unit installable : String)
 -- the original entry point. Never try another command after invocation.
 private def packagedBuildHelper : Option System.FilePath := none
 
-private def Handoff.joinBuild (handoff : Handoff Ledger) (installable : String)
+/-- Join one managed build under the admitted execution identity. The
+caller checks the installable against the full authority before calling. -/
+public def ExecutionConfig.joinBuild (config : ExecutionConfig Ledger) (identity : Recovery.ExecutionIdentity)
+    (installable : String)
     (mode : BuildMode) (outLink : Option System.FilePath) : IO CommandExit := do
-  let unit := buildUnitName handoff.identity
+  let unit := buildUnitName identity
   let helper := match mode, outLink with
     | .standard, none => "--run-managed-nix-build"
     | .floating, none => "--run-managed-nix-ca-build"
     | .standard, some _ => "--run-managed-nix-rooted-build"
     | .floating, some _ => "--run-managed-nix-rooted-ca-build"
-  let args := #[helper, handoff.configuration.nix.toString, unit, installable] ++
+  let args := #[helper, config.nix.toString, unit, installable] ++
     (outLink.map (fun base => #[base.toString])).getD #[]
-  let reply ← handoff.runService "build" unit
+  let reply ← config.runService "build" unit
     #["--property=ExitType=cgroup", "--property=KillMode=control-group",
       "--property=ProtectControlGroups=yes", "--property=PrivateNetwork=yes",
       "--property=NoNewPrivileges=yes",
       "--property=InaccessiblePaths=-/nix/var/nix/daemon-socket -/run/dbus/system_bus_socket",
       "--property=UnsetEnvironment=PGPASSWORD NIX_CONFIG NIX_REMOTE NIX_STORE_DIR NIX_STATE_DIR NIX_USER_CONF_FILES NIX_CONF_DIR"]
-    (packagedBuildHelper.getD handoff.configuration.worker) args
+    (packagedBuildHelper.getD config.worker) args
   let observed : CommandExit ← IO.ofExcept ((Json.parse reply).bind fromJson?)
   unless observed.unit == unit && observed.exitCode < UInt32.size do
     throw (IO.userError "invalid managed Nix command report")
@@ -240,7 +243,7 @@ private def executeWith [FromJson Ledger] [ToJson Ledger] (request : String)
     let .ok captured ← (Agent.observeDerivation config.nix selected.target request).toBaseIO
       | return (.error (IO.userError "managed Nix derivation could not be checked"), none)
     let outLink ← nixStore.mapM fun _ => OutputRoot.reserve config.directory claim.identity
-    let observed ← handoff.joinBuild installable (.ofDeclaration captured.observation.declaration) outLink
+    let observed ← config.joinBuild handoff.identity installable (.ofDeclaration captured.observation.declaration) outLink
     if observed.exitCode != 0 then
       let failure : JoinedFailure := ⟨1, handoff.work, observed.exitCode⟩
       return (.error (IO.userError s!"managed Nix command exited {observed.exitCode}"),
@@ -294,7 +297,7 @@ private def openExecutionWith [ToJson Ledger] (ops : LedgerOperations Ledger)
       let (command, payload) := match admitted with
         | some worker => ("--execute-managed-warm-nix", toJson (⟨worker.text, rooted⟩ : AdmittedHandoff Ledger))
         | none => ("--execute-managed-nix", if protectOutput then toJson rooted else toJson handoff)
-      discard <| handoff.runService "executor" (executorUnitName expected) options config.worker
+      discard <| config.runService "executor" (executorUnitName expected) options config.worker
         #[command, payload.compress]
       let some recovered ← recoverResult expected handle
         | throw (IO.userError "managed Nix executor returned without an exact checked result")
