@@ -597,8 +597,10 @@ private def RemoteService.buildShared (service : RemoteService) (pool : SharedRe
       service.noteBuild run key ({ · with result := some (.error failure.message) })
       return finished
 
+-- A claimed launch alone must not put the evaluator attempt in the recovery
+-- cache. Revisit the retained preparation without issuing another launch.
 private def RemoteService.buildReservedPublication (service : RemoteService) (publication : ReservedPublication)
-    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Unit := do
+    (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
   let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
@@ -607,26 +609,30 @@ private def RemoteService.buildReservedPublication (service : RemoteService) (pu
   let origin := evidence.originStore.getD store
   let expected := Publication.describe origin intent.ordinal admission
   let descriptor := expected.encode
-  if ← IO.checkCanceled then return ()
+  if ← IO.checkCanceled then return false
   let lease ← match ← publication.pool.acquire key descriptor with
     | .full => throw (IO.userError "All shared realization slots are held")
     | .alreadyAccounted =>
-      discard <| publication.destination.recover publication.pool key expected
-      return ()
+      return ← publication.destination.recover publication.pool key expected
     | .acquired lease => pure lease
-  service.observeBuild run key do
+  service.withBuildActivity run key do
     match ← runtime.observeBundleFrom evidence.originStore admission with
     | .error failure =>
-      if let .failed _ := failure then
-        unless ← lease.complete .failed do return none
-      return some (.error failure.message)
+      let confirmed ← match failure with
+        | .failed _ =>
+          unless ← lease.complete .failed do return false
+          pure true
+        | .unconfirmed _ => pure false
+      service.noteBuild run key ({ · with result := some (.error failure.message) })
+      return confirmed
     | .ok realized =>
       match ← (publication.destination.propose lease origin intent.ordinal admission realized).toBaseIO with
       | .error cause => service.unconfirmedPublication run key cause.toString
       | .ok none => service.unconfirmedPublication run key "The receiving closure's current retention could not be confirmed"
       | .ok (some decision) =>
-        if ← lease.complete decision then return some (.ok realized.result)
-        return none
+        unless ← lease.complete decision do return false
+        service.noteBuild run key ({ · with result := some (.ok realized.result) })
+        return true
 
 /-- One controller step. Leave unknown work, a missing grant and a hold
 awaiting retirement eligible for the next recovery pass. -/
@@ -664,8 +670,7 @@ private def RemoteService.build (service : RemoteService) (run : DurableReceipt)
       return none
     return true
   if let some publication := service.stores.reservedPublication then
-    service.buildReservedPublication publication run intent key
-    return true
+    return ← service.buildReservedPublication publication run intent key
   match service.stores.shared with
   | none =>
     service.buildUnreserved run intent key

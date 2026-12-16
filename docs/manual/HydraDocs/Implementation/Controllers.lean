@@ -134,6 +134,7 @@ import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedRefusal
+import HydraWebLaws.Jobsets.ReservedPublication
 import HydraWebLaws.Jobsets.UnreservedResolution
 import HydraWebLaws.Jobsets.DecisionStatus
 import HydraWebLocal.Jobsets.Inventory
@@ -310,6 +311,14 @@ A different parent attempt or missing selected output stops the caller before it
 The SQLite opener rejects version 1. Keep its historical receipts with their original registry. New decisions require separate provisioning or an audited migration establishing the accepted policy for outstanding work. The history fixture checks that a rejected upgrade preserves the original result and that a changed origin, derivation, ordinal or output keeps only the raw terminal status.
 
 {bpref "request-policy-refinement"}[Deployment] must link the accepted generation to the parent, ordinal and report bytes, maintain the bound registry through use, and trust the store’s observations. A pending claim requires independent recovery evidence. Reopening it gives no permission to relaunch.
+
+:::theorem "reserved-publication-recovery-result" (parent := "jobset-web-implementation") (uses := "shared-direct-refusal, reserved-selection-publication, shared-gateway-completion-calls") (lean := "Hydra.Web.Jobsets.ReservedPublicationRecovery.forwards, Hydra.Web.Jobsets.ReservedPublicationRecovery.revisit, Hydra.Web.Jobsets.ReservedPublicationRecovery.pending, Hydra.Web.Jobsets.ReservedPublicationRecovery.refused, Hydra.Web.Jobsets.ReservedPublicationRecovery.prepared, Hydra.Web.Jobsets.ReservedPublicationRecovery.confirmed")
+The direct gateway with reserved publication forwards the completion result to its recovery loop. Work already accounted for goes through recovery of the exact earlier claim. That branch returns the recovery result without another realization. An unconfirmed fresh observation records the diagnostic, clears local activity and returns false.
+
+A refusal or a prepared decision yields confirmation only after the original lease acknowledges completion. A positive revisit requires the exact claim, a recovered proposal while pending or an existing noncancelled terminal decision, and a matching settlement reply. This leaves publication display subject to a fresh receiving-store observation.
+
+In `WebRetainedPublication.lean`, a claimed attempt remains eligible for inspection while its preparation is missing. A reopened gateway confirms the exact preparation when it becomes available and acknowledges the same terminal afterward.
+:::
 
 :::theorem "realization-decision-status" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal") (lean := "Hydra.Web.Jobsets.DecisionStatus.direct, Hydra.Web.Jobsets.DecisionStatus.ordinary, Hydra.Web.Jobsets.DecisionStatus.scheduled, Hydra.Web.Jobsets.DecisionStatus.cancelled_iff")
 A direct completion read reports failure exactly for a recorded failure, and cancellation exactly for a recorded cancellation. In ordinary mode a cached success supplies neither path nor worker without a successful decision. A scheduled failure or cancellation bypasses the result probe and publication read, preserving the selected job, output and derivation. A dispatch interrupted without a decision remains uncertain. It cannot supply either negative decision.
