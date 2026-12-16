@@ -712,15 +712,19 @@ Prepare a pooled direct producer for a provisioned journal. Assume its descripto
 Terminal replay can return `.observed` without Start. The two reads need no common snapshot. A client call alone cannot establish delivery or physical execution.
 :::
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, numbered-iets-attempt-injectivity, protected-evaluator-start") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_origin, Hydra.Protocol.JobsetRegistration.AllocationHistory.unprotected_promotion, Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_retry")
+:::theorem "protected-invocation-allocation" (parent := "jobset-web-implementation") (uses := "journal-invocation-namespace, remote-jobset-registration-recovery, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, numbered-iets-attempt-injectivity, protected-evaluator-start") (lean := "Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_origin, Hydra.Protocol.JobsetRegistration.AllocationHistory.unprotected_promotion, Hydra.Protocol.JobsetRegistration.AllocationHistory.protected_retry")
 For one journal, serialize all scopes at one owner or give independent owners disjoint ranges under one checked assignment. Protect each registration before exposing its key. Cuts for the same owner must follow one promotion history. Every route must retain the registered invocation.
 
 Under these conditions equal invocations identify the owner, allocation, encoded scope, trigger and entire run, even across different attempt numbers. A serial explanation at the first cut identifies an originating call even when its reply was lost. Retry the exact submission at that owner after promotion to recover the original run despite candidate changes or exhaustion. Independent ranges imply no global commit order.
 
-The {bpref "protected-evaluator-start"}[pooled direct call] uses the recovered grant request. Shard attempts preserve the invocation and require a fixed partition to distinguish chunk and epoch. Scheduled routes require the {bpref "scheduled-publication-enrollment"}[enrollment and grant correspondence]. Each adapter must establish its route, codec, writer exclusivity and storage continuity.
+The {bpref "protected-evaluator-start"}[pooled direct call] uses the recovered grant request. Shard attempts preserve the invocation and require a fixed partition to distinguish chunk and epoch.
 :::
 
 A higher epoch alone permits promotion from an empty protected prefix. The replacement can then assign another scope the key already exposed by the old writer. In `InvocationRanges.lean`, two SQLite owners sharing one protected evaluator recover their own terminals after restart. A writable copy made before the first registration aliases that terminal for a third scope with identical producer inputs.
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "protected-invocation-allocation, scheduled-publication-enrollment, journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, direct-evaluation-grant-recovery") (tags := "open-obligation")
+*Open obligation.* Establish that every deployed route preserves the original allocator, invocation and authority through admission, launch and retry. Connect scheduled enrollment and grant to the actual launch and observation. Require exclusive writer history, faithful routing and decoding, and a protected registration prefix after promotion. Distinguish a recovered invocation from a new allocation when replies are lost.
+:::
 
 ## Reading a scheduled evaluation and its builds
 
