@@ -21,15 +21,22 @@ open PublicationEvidence Capabilities
 /-- An operator supplies the registry and the handles to observe together.
 The observation tag is a label, with the full receipt identifying the read. -/
 public structure ReadContext where
+  /-- The receiving registry that supplies the store selector and verification tools. -/
   registry : Registry
+  /-- The retained bindings to check together, including any aliases. -/
   handles : Array Handle
+  /-- The caller’s label for this receiving observation. -/
   observation : String
 
 /-- A missing joint binding need not imply the absence of any store path. -/
 public inductive ReadFailure where
+  /-- The requested destination differs from the configured registry destination. -/
   | wrongDestination
+  /-- The registry could not supply one live selection for all the handles. -/
   | noJointBinding
+  /-- The captured set of root artifacts differs from the requested set. -/
   | differentRoots
+  /-- A captured address failed the canonical store path check. -/
   | invalidAddress
 
 /-- The recorded view certifies exactly the registrations checked by the
