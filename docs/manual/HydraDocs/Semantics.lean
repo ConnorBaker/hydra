@@ -24,6 +24,7 @@ import HydraMetering.ProviderUsage
 import HydraExecutionLaws.PublicationRetention
 import HydraExecutionLaws.PublishedRelease
 import HydraExecutionLaws.RealizationAcceptance
+import HydraExecutionLaws.ReleasePolicy
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
@@ -891,11 +892,21 @@ For a recorded result at that source, publication of the scanned names additiona
 If a constituent and its edge both disappear, the surviving list can pass against itself. Whenever that smaller inventory gives success, testing the same manifest and evidence against a policy requiring the omitted name gives pending. Only the inventory comparison changes. The omitted name has not been added to the list checked for blockers.
 :::
 
-:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release") (tags := "open-obligation")
+:::theorem "registered-release-policy" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, realization-registration-replay, standing-release") (lean := "Hydra.Release.Constituent, Hydra.Release.Policy, Hydra.Release.Policy.supplies, Hydra.Release.Policy.batch, Hydra.Release.Policy.bound, Hydra.Release.Policy.accepts, Hydra.Release.Policy.qualifies, Hydra.Release.Policy.accepts_iff, Hydra.Release.Policy.recorded, Hydra.Release.Policy.exact_scan, Hydra.Release.Policy.publishes, Hydra.Release.Policy.discharges, Hydra.Release.Policy.omitted, Hydra.Release.Policy.crossed, Hydra.Release.Policy.wrong_artifact, Hydra.Release.Policy.unavailable, Hydra.Release.Policy.current, Hydra.Release.Policy.current_iff")
+Fix a nonempty independent selection with one named output per job. Use a single valid realization registry, a retained history and two batches of accepted completion receipts. The completed scan must identify the same attempt and retained result, including the expected source occurrence, effective inputs and provenance. Coverage must include every selected job and every name where a diagnostic could be fatal.
+
+Under those checks, the merged view and joint policy accept a family exactly when the scan permutes the duplicate-free selection, no fatal diagnostic is reported and the following conditions hold. Each receipt comes from either batch. Its generation is bound to the attempt, job and output with the canonical report ordinal and evidence. Its admitted interpretation resolves the requested chain and supplies that output. The whole family meets the joint constraint on the actual witnesses and all chosen artifacts are usable in one destination view.
+
+Omitting a selected name, crossing a generation from another origin, claiming the wrong artifact or losing joint usability rules out that family. Its acceptance implies publication of those same artifacts. Any permitted accepted attempt can discharge standing demand. Current selection compares only jointly qualifying families and retains every tie at a greatest rank when one exists.
+:::
+
+:::theorem "release-policy-correspondence" (parent := "standing-policies") (uses := "release-manifest-scan, merge-release-evidence, release-eligibility-across-cuts, standing-release, registered-release-policy") (tags := "open-obligation")
 *Open obligation.* Establish the inventory independently of constituent edges. Bind the scan to the recorded invocation and justify the expected source. Validate history, coverage, diagnostics, realization receipts, rank and joint destination view. Require compatible contexts at merge and enforce constraints across selected witnesses.
 :::
 
 :::proof "release-policy-correspondence"
+The registered policy takes its selection, candidate attempts, source and rank from the caller. Providers must authenticate the completed scan, history and coverage, the common registry scope, canonical citation function, completion receipts, realization evidence and destination view. The citation uses the original report position even when the scan order changes. Key uniqueness alone cannot establish that position or completion.
+
 In the Nixpkgs release journal fixture, the driver pairs the effective inputs with the invocation, Iets executable and ordered arguments following the fixed `eval-jobs` subcommand. Before opening SQLite the verifier checks this command against the supplied binding. The reader checks the full binding on replay before projecting the original inputs for revision comparison.
 
 The driver still has to choose the right release expression, arguments, environment and independent list of jobs. The fixture transfers only the greeting package. The separate {ref "check-report-backlog"}[archived inventory and stock Nix comparison] checks producer coverage of the configured names at two pins. Joint destination availability for the full selection and complete discovery remain open.
