@@ -88,8 +88,11 @@ private def Trace.changed (old next : Trace) : Bool :=
 /-- The caller supplies an independent, fresh identity for this one Nix
 invocation. Nix activity IDs are meaningful only inside that stream. -/
 public structure Target where
+  /-- Fresh caller identity for the observed command. -/
   invocation : String
+  /-- Derivation selected for this request. -/
   derivationPath : String
+  /-- Requested output within the derivation. -/
   output : String
   deriving DecidableEq
 
@@ -99,9 +102,13 @@ the demand. Builder messages can concern the whole derivation. Nix supplies
 the activity identity and may share physical work between calls. -/
 public structure Transcript where
   private mk ::
+  /-- Original invocation and selection. -/
   target : Target
+  /-- Identifier on the matching start, log lines and stop. -/
   activityId : Nat
+  /-- Zero-based position in the final activity trace. -/
   ordinal : Nat
+  /-- Observed type-101 lines, each followed by a newline. -/
   text : String
 
 /-- Look up an explicitly retained occurrence without a current-log fallback. -/
@@ -201,10 +208,12 @@ the process exit code even when the activity evidence is unavailable.
 
 The optional sink trusts the caller to pin this command's invocation
 and selected target. The sink receives normalized type-101 lines with a
-newline after each one. Missing lines, a missing stop, multiple matching
-starts, malformed log events or more than 64 KiB including newlines
-leave the transcript unavailable. This limit applies to retained text.
-Individual input records can be larger. The sink owns further retention. -/
+newline after each one. No matching log lines, a missing stop, multiple
+matching starts, malformed log events or more than 64 KiB including
+newlines leave the transcript unavailable. Completeness relies on the
+trusted Nix stream. A missing intermediate line can go undetected.
+This limit applies to retained text. Individual input records can be
+larger. The sink owns further retention. -/
 public def output (args : IO.Process.SpawnArgs) (dir : System.FilePath)
     (observe : Observer) (progress : Option Progress := none)
     (record : Option (Target × Record) := none) : IO IO.Process.Output := do

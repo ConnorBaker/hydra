@@ -144,6 +144,12 @@ The two stdout observations from these calls pass the replay check for the same 
 Failure can occur at request selection, staging, target query, command execution or interpretation. A command can fail to return its output, exit nonzero, or exit zero with an unacceptable report. An error from realization propagates through the action without publishing a successful bundle. Earlier effects may persist.
 :::
 
+:::theorem "nix-build-transcript" (parent := "nix-realization-backend") (uses := "nix-realization-agent") (lean := "Hydra.Agent.NixActivities.Target, Hydra.Agent.NixActivities.Transcript, Hydra.Agent.NixActivities.Transcript.read?, Hydra.Agent.NixActivities.Transcript.read_iff, Hydra.Agent.NixActivities.Record, Hydra.Agent.NixActivities.output")
+A retained transcript returns its text exactly when the caller matches the invocation, derivation path, requested output, Nix activity ID and trace ordinal. The caller must supply a fresh invocation identity.
+
+The optional direct sink accepts normalized type-101 lines from one closed matching build, up to 64 KiB including newlines. Repeated matching starts or no matching lines yield no transcript. Completeness relies on the trusted Nix stream. A missing intermediate line can go undetected. Text can concern the whole derivation. The sink owns retention and receives the process exit separately.
+:::
+
 :::theorem "nix-worker-output-agreement" (parent := "nix-realization-backend") (uses := "nix-worker-invocation, nix-generated-path-coherence") (lean := "Hydra.Agent.NixInvocation.Built.accept_iff")
 The observation table accepts that worker selection exactly when its client and directory match and every prior binding for the requested derivation and name agrees with the new path. This criterion includes previously unresolved outputs. It applies when the caller actually checks the singleton projection against one table.
 :::
