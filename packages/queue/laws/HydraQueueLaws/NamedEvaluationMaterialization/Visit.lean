@@ -184,14 +184,14 @@ order. The append receives exactly the observed frontier, rows and marker. -/
 
 /-- A normal return of the actual private action launched per grant by
 openRounds. This predicate makes no assertion about scheduling that action. -/
-public def Returned (sqlite registrations : System.FilePath) (store : Store)
+public def Returned (sqlite : System.FilePath) (registrations : RegistrationSource) (store : Store)
     (resolve : String → Option (Endpoint ε)) (journal : SQLite.Journal)
     (registry : Writer) (limits : Array Limit) (config : Config) (grant : RecordedGrant)
     (s t : Token) : Prop :=
   ∃ more, advance sqlite registrations store resolve journal registry limits config grant s = .ok more t
 
 /-- The actual enrollment check returned normally for the filtered rules. -/
-public def Checked (sqlite registrations : System.FilePath) (grant : RecordedGrant)
+public def Checked (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
     (rules : Array Rule) (s t : Token) : Prop :=
   checkSelections sqlite registrations grant rules s = .ok () t
 
@@ -210,15 +210,15 @@ a returned append. Even a page with just a marker follows the last branch. -/
           ((page.reports.isEmpty && page.terminal.isNone) = false ∧
           Appended journal registry limits rules grant work pos page v t)))
 
-variable {sqlite registrations : System.FilePath} {resolve : String → Option (Endpoint ε)}
+variable {sqlite : System.FilePath} {registrations : RegistrationSource} {resolve : String → Option (Endpoint ε)}
   {limits : Array Limit} {config : Config}
 
 /-- The retained enrollment has an explicit selections array. Record the actual
 lookup and preserve every decoded segmented name and output, including repeats. -/
-public def SelectionRead (sqlite registrations : System.FilePath) (grant : RecordedGrant)
+public def SelectionRead (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
     (requested : List (List String × String)) (s t : Token) : Prop :=
   ∃ key run text fields selected, ∃ (entries : Array Selection),
-    SQLiteJobsetRunRegistry.byInvocation sqlite registrations grant.call.key.request s =
+    SQLiteJobsetRunRegistry.byInvocationUsing (registrations.read sqlite) grant.call.key.request s =
       .ok (some (key, run)) t ∧
     String.fromUTF8? run.binding = some text ∧
     (Lean.Json.parse text >>= Lean.Json.getObj?) = .ok fields ∧
@@ -294,8 +294,8 @@ private theorem selections_match (rules : Array Rule) (entries : Array Selection
 /-- With a policy accepted by the round opener, the enrollment check for a
 producer succeeds exactly for a permutation of its configured selections.
 Only the enrollment lookup can advance the IO state. -/
-public theorem checked_iff_perm {ledger maximum batch round a b u requested rules}
-    (opened : openRounds sqlite ledger registrations store limits maximum batch config resolve a =
+public theorem checked_iff_perm {ledger pool maximum batch round a b u requested rules}
+    (opened : openRounds sqlite ledger registrations.path pool store limits maximum batch config resolve a =
       .ok round b)
     (filtered : rules = config.selections.filter (fun r =>
       r.authority == work.authority && r.profile == work.profile))

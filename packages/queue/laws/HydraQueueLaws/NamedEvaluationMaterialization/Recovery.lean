@@ -217,7 +217,7 @@ public theorem at_call {first : List Row} {earlier rest : List (Item (Except Str
 /-- A selected visit reaches a failed registration or a failed checkpoint
 submission. Its guards refer to the exact enrolled grant, confirmed work,
 producer, poll and prior observations used by the deployed sweep. -/
-public theorem failed_visit {ε : Type} {registrations : System.FilePath}
+public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
     {store : Store} {resolve : String → Option (Endpoint ε)} {endpoint : Endpoint ε}
     {config : Config} {a b c d : Token} {cause : IO.Error}
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)

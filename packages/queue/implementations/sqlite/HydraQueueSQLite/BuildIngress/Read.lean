@@ -86,15 +86,8 @@ private def invalid := IO.userError "inconsistent direct build history"
 private def name (id : Identity) : List String :=
   ["hydra.adhoc.v1", id.authority, id.history, id.scope, id.token]
 
-private def sourceMatches (expected : String) : String :=
-  s!"({DurableQueue.Pins.sourceQuery}) = CAST(X'{Sql.encodeBlob expected.toUTF8}' AS TEXT)"
-
--- Check the full registration source inside each transaction. A missing
--- singleton yields NULL and fails the guard. A copy retaining all three
--- identities still requires deployment fencing.
-private def sourceGuard (db : Backend) : String := s!"
-    CREATE TEMP TABLE hydra_source_guard (matches INTEGER NOT NULL CHECK (matches = 1));
-    INSERT INTO hydra_source_guard SELECT {sourceMatches db.source};"
+private def sourceGuard (db : Backend) : String :=
+  DurableQueue.Pins.sourceGuard (DurableQueue.Pins.sourceMatches db.source)
 
 -- A single indexed origin lookup, including the registration pin. No other
 -- build's evidence is read. A missing or changed source fails even on a miss.

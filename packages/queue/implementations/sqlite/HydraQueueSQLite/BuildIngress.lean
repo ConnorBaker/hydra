@@ -52,11 +52,8 @@ public def openService (json : Json) : IO (Scope × Service) := do
   -- in the pin transaction. A concurrent opener may have installed this pin.
   let first := SQLiteRealizationRegistration.encodeRequest DurableQueue.firstRealization
   let last := SQLiteRealizationRegistration.encodeRequest DurableQueue.lastRealization
-  DurableQueue.SQLiteIdentity.pinWhen sqlite queue.registrations scope.scope s!"
-    ({sourceMatches observed} OR {sourceMatches expected})
-    AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
-    AND EXISTS (SELECT 1 FROM hydra_realization_range
-      WHERE singleton = 1 AND first_request = {first} AND last_request = {last})"
+  DurableQueue.SQLiteIdentity.pinWhen sqlite queue.registrations scope.scope
+    (DurableQueue.Pins.provisioned observed expected first last)
   let db : Backend := ⟨sqlite, ⟨queue.registrations, queue.ledger, queue.pool⟩, expected, limits, scope⟩
   return (scope, ⟨submit db targets, observe db⟩)
 

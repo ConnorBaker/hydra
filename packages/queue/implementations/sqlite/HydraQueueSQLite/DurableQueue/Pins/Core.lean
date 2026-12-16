@@ -29,6 +29,24 @@ private def sourceQuery : String := "
 
 private def source : String := sourceQuery ++ ";"
 
+private def sourceMatches (expected : String) : String :=
+  s!"({DurableQueue.Pins.sourceQuery}) = CAST(X'{Sql.encodeBlob expected.toUTF8}' AS TEXT)"
+
+-- The scheduler provisions the range. A concurrent opener may activate
+-- the matching worker pin while this source is being checked.
+private def provisioned (observed expected : String) (first last : Int) : String := s!"
+    ({sourceMatches observed} OR {sourceMatches expected})
+    AND (SELECT journal_mode FROM pragma_journal_mode) = 'delete'
+    AND EXISTS (SELECT 1 FROM hydra_realization_range
+      WHERE singleton = 1 AND first_request = {first} AND last_request = {last})"
+
+-- Check the full registration source inside each transaction. A missing
+-- singleton yields NULL and fails the guard. A copy retaining all three
+-- identities still requires deployment fencing.
+private def sourceGuard (condition : String) : String := s!"
+    CREATE TEMP TABLE hydra_source_guard (matches INTEGER NOT NULL CONSTRAINT hydra_source_guard CHECK (matches = 1));
+    INSERT INTO hydra_source_guard SELECT ({condition});"
+
 private def ledger (pool : String) (limits : Array ResourceReservation.Limit) : IO String := do
   let name ← Sql.encodeDispatchDescriptor pool
   let rows := ResourceReservedSQLite.pairs (limits.map fun limit => (limit.name, limit.maximum))

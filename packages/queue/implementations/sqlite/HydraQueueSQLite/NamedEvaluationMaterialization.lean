@@ -5,10 +5,11 @@ public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueueNix.NamedPlacement.Offer
 import HydraCompletionSql.Codec
 import HydraQueueSQLite.DurableQueue.Cursor
-import HydraQueueSQLite.DurableQueue.Identity
+import all HydraQueueSQLite.DurableQueue.Pins.Core
+import HydraSqlSQLite.Client
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
 import HydraQueue.ReportMaterialization
-import HydraRegistrySQLite.RealizationRegistration
+import all HydraRegistrySQLite.RealizationRegistration
 import HydraRegistrySQLite.JobsetRunRegistry
 
 /-! Materialize selected positive answers in a headless evaluation stream.
@@ -90,6 +91,41 @@ private def attributedRegistry (registry : Registry) (parent producer : Attempt)
         some (⟨{ intent.origin with attempt := producer }, intent.ordinal, .ok intent.evidence⟩, key)
       else none
 
+/-- The configured source and its transaction predicate, retained by every
+worker for this report consumer. Only the queue provisions the registry. -/
+public structure RegistrationSource where
+  private mk ::
+  path : System.FilePath
+  private guardSql : String
+
+private def RegistrationSource.read (source : RegistrationSource) (sqlite : System.FilePath)
+    (sql : String) : IO String :=
+  Sql.readOnlySQLite sqlite source.path s!"
+    BEGIN;
+    {source.guardSql}
+    {sql}
+    COMMIT;"
+
+private def openSource (sqlite ledger path : System.FilePath) (pool : String)
+    (limits : Array Limit) (maximumEvaluation : UInt64) : IO RegistrationSource := do
+  let (_, expected, observed) ← DurableQueue.Pins.readBound sqlite path ledger pool limits
+  -- An unpinned source may acquire the matching worker pin after startup.
+  -- An already pinned source may never lose it. The deployment still fences
+  -- copies with identical identities and keeps the ledger binding stable.
+  let first := SQLiteRealizationRegistration.encodeRequest (maximumEvaluation + 1)
+  let last := SQLiteRealizationRegistration.encodeRequest (UInt64.ofNat (UInt64.size - 1))
+  let condition := DurableQueue.Pins.provisioned observed expected first last
+  let source : RegistrationSource := ⟨path, DurableQueue.Pins.sourceGuard condition⟩
+  discard <| source.read sqlite "SELECT 1 FROM hydra_realization_intents LIMIT 0;"
+  return source
+
+private def RegistrationSource.registry (source : RegistrationSource) (sqlite : System.FilePath) :
+    Registry where
+  ensure := SQLiteRealizationRegistration.ensure sqlite source.path source.guardSql
+  observe := do
+    SQLiteRealizationRegistration.decodeSelections
+      (← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ " ORDER BY request_id;"))
+
 private structure Selection where
   name : List String
   output : String
@@ -97,9 +133,9 @@ private structure Selection where
 
 -- Browser enrollments fix the exact selections at trigger time. Explicit
 -- queue placements without a selection field use the pinned queue policy.
-private def checkSelections (sqlite registrations : System.FilePath) (grant : RecordedGrant)
+private def checkSelections (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
     (rules : Array Rule) : IO Unit := do
-  let some (_, run) ← SQLiteJobsetRunRegistry.byInvocation sqlite registrations grant.call.key.request
+  let some (_, run) ← SQLiteJobsetRunRegistry.byInvocationUsing (registrations.read sqlite) grant.call.key.request
     | throw (IO.userError "the evaluator grant has no retained enrollment")
   let some text := String.fromUTF8? run.binding
     | throw (IO.userError "the retained evaluator binding is not UTF-8")
@@ -114,7 +150,7 @@ private def checkSelections (sqlite registrations : System.FilePath) (grant : Re
 
 -- Only an acknowledged append of a nonempty, unfinished prefix warrants
 -- another visit. A lost reply leaves the next sweep to recover the position.
-private def advance (sqlite registrations : System.FilePath) (store : ResourceReservation.Store)
+private def advance (sqlite : System.FilePath) (registrations : RegistrationSource) (store : ResourceReservation.Store)
     (resolve : String → Option (Endpoint StartFailure))
     (journal : SQLite.Journal) (registry : Registry) (limits : Array Limit) (config : Config)
     (grant : RecordedGrant) : IO Bool := do
@@ -174,7 +210,8 @@ private def drain (visit : IO Bool) (starts deadline : Nat) : IO Bool := do
 /-- Open a report round with a caller-supplied time slice in milliseconds.
 Zero gives one visit per grant. Even a full slice cannot start requests for
 more report positions per grant than one maximum-sized page. -/
-public def openRounds (sqlite ledger registrations : System.FilePath) (store : ResourceReservation.Store)
+public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
+    (store : ResourceReservation.Store)
     (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
     (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) := do
   IO.ofExcept (validation limits config)
@@ -182,9 +219,8 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (store : R
     throw (IO.userError "configure the queue registration path and provision every selected report authority")
   unless maximumEvaluation.toNat + 1 < UInt64.size do
     throw (IO.userError "the evaluation request range leaves no realization allocation space")
-  DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
-  let registry ← SQLiteRealizationRegistration.openRegistration sqlite registrations (maximumEvaluation + 1)
-    (UInt64.ofNat (UInt64.size - 1))
+  let registrations ← openSource sqlite ledger registrations pool limits maximumEvaluation
+  let registry := registrations.registry sqlite
   let journal ← SQLite.openJournal sqlite ledger maximumEvaluation (toJson config.selections).compress.toUTF8
   let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger
   let starts := maxReportPage / config.reportPage.getD 32
@@ -210,10 +246,11 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (store : R
 /-- Open report materialization for the queue's protected registration source
 and its established named ledger. The returned operation processes one
 bounded round of report pages, including after evaluator capacity release. -/
-public def openSweep (sqlite ledger registrations : System.FilePath) (store : ResourceReservation.Store)
+public def openSweep (sqlite ledger registrations : System.FilePath) (pool : String)
+    (store : ResourceReservation.Store)
     (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
     (resolve : String → Option (Endpoint StartFailure)) : IO (IO Bool) := do
-  let run ← openRounds sqlite ledger registrations store limits maximumEvaluation batch config resolve
+  let run ← openRounds sqlite ledger registrations pool store limits maximumEvaluation batch config resolve
   return do return (← run 0).failed
 
 end Hydra.Controller.NamedEvaluationMaterialization

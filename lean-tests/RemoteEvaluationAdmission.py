@@ -3,6 +3,7 @@ import errno
 import json
 import os
 from pathlib import Path
+import shutil
 import signal
 import socket
 import subprocess
@@ -455,6 +456,11 @@ commands = args[db + 1:]
 batch = b"" if commands else sys.stdin.buffer.read()
 sql = "\\n".join(commands).encode() if commands else batch
 lost = Path({str(work / "lost")!r})
+# Substitute only the requested transaction after startup validation.
+redirect = lost.parent / "redirect"
+if redirect.exists() and redirect.read_bytes() in sql:
+    assert args[db] == databases[0]
+    args[db] = str(lost.parent / "alternate.sqlite")
 before = Path({str(work / "before-append")!r})
 after = Path({str(work / "after-append")!r})
 append = lost.exists() and b"INSERT INTO hydra_queue_report_rows" in sql
@@ -482,6 +488,13 @@ sys.stdout.buffer.write(answer.stdout)
     checkpoints = "SELECT observation FROM hydra_queue_materialized_grants;"
     held = "SELECT slot_held FROM hydra_resource_reserved_grants WHERE operation = '41';"
     phase("stream-enroll")
+    # Provision two queues for identical enrollments, before either source
+    # has an evaluation or realization identity.
+    alternate = work / "alternate.sqlite"
+    shutil.copyfile(registrations, alternate)
+    config.write_text(json.dumps(settings | {
+        "registrations": str(alternate), "ledger": str(work / "alternate-ledger.sqlite")}))
+    once("reconcile")
     config.write_text(json.dumps(settings))
     once("reconcile")
     once("execute-evaluations")
@@ -498,12 +511,51 @@ sys.stdout.buffer.write(answer.stdout)
     sql(registrations, f"UPDATE hydra_jobset_runs SET binding = X'{binding}'")
     settings["sqlite"] = str(wrapper)
     config.write_text(json.dumps(settings))
+    # Refuse wrong configurations at startup without provisioning a file.
+    missing = work / "missing.sqlite"
+    config.write_text(json.dumps(settings | {"registrations": str(missing)}))
+    once("execute-evaluations", "missing.sqlite")
+    assert not missing.exists()
+    config.write_text(json.dumps(settings | {"registrations": str(alternate)}))
+    once("execute-evaluations", "inconsistent named queue")
+    config.write_text(json.dumps(settings))
+
+    # Redirect a single read or write after a successful open. Also try a
+    # missing identity and a different worker pin with both role IDs intact.
+    redirect = work / "redirect"
+    allocation = "SELECT next_request, exhausted FROM hydra_realization_range"
+    original = sql(registrations, allocation)
+    lookup = "FROM hydra_jobset_runs WHERE invocation"
+    ensure = "INSERT INTO hydra_realization_intents"
+    for statement, mutation in [
+        (lookup, None), (ensure, None),
+        (lookup, "DELETE FROM hydra_queue_registration_identity"),
+        (ensure, "INSERT INTO hydra_queue_ledger_pin VALUES (1, randomblob(32))"),
+    ]:
+        if mutation:
+            shutil.copyfile(registrations, alternate)
+            sql(alternate, mutation)
+        redirect.write_text(statement)
+        once("execute-evaluations", "hydra_source_guard")
+        redirect.unlink()
+        assert sql(ledger, frontier) == "1"
+        for database in (alternate, registrations):
+            assert sql(database, allocation) == original and not sql(database, rows)
     once("execute-evaluations", "lost registration reply")
     assert sql(ledger, frontier) == "1", "advanced despite a lost registration reply"
     first = sql(registrations, rows)
     keys = "SELECT request_id FROM hydra_realization_intents ORDER BY request_id;"
     first_key = sql(registrations, keys)
     assert first and first_key, "registration did not commit before reply loss"
+    # Even an exact replay on another authority must fail before the
+    # consumer can treat the key as confirmed and submit a checkpoint.
+    shutil.copyfile(registrations, alternate)
+    sql(alternate, "UPDATE hydra_queue_registration_identity SET evaluation=randomblob(32)")
+    redirect.write_text(ensure)
+    once("execute-evaluations", "hydra_source_guard")
+    redirect.unlink()
+    assert not (work / "receipts").exists() and not (work / "before-append").exists()
+    assert sql(ledger, frontier) == "1"
     error = once("execute-evaluations", "cursor write not sent")
     assert "matching report page retained" not in error, error
     assert sql(ledger, frontier) == "1", "advanced without submitting the cursor write"

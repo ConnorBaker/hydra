@@ -125,7 +125,7 @@ after replay, the observation may be unknown or idle. On append, every
 selection due from the restored names has a positive registry response.
 The two controller calls have independent IO states. -/
 public theorem replayed_visit
-    {sqlite registrations : System.FilePath} {store : Hydra.Completion.ResourceReservation.Store}
+    {sqlite : System.FilePath} {registrations : RegistrationSource} {store : Hydra.Completion.ResourceReservation.Store}
     {resolve : String → Option (Endpoint ε)} {config : Config}
     {id : JournalAuthority.Id} {route : Protected ε id} {a b : Token}
     {first current : Invocation} {hidden answer : Profiles.Admission} {rule : Rule}

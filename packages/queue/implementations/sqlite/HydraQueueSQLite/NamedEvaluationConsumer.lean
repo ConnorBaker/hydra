@@ -138,7 +138,7 @@ public def run (config : Config) (maximumEvaluation : UInt64) (once : Bool)
   let reports ← config.materialization.mapM fun policy => do
     let some registrations := config.registrations
       | throw (IO.userError "headless report materialization requires the queue registrations path")
-    NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations store config.resourceLimits
+    NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations config.pool store config.resourceLimits
       maximumEvaluation batch policy (fun authority => routes[authority]?.map Prod.snd)
   let roster := config.evaluators.map fun route => (route.authority, toString route.claimant)
   let lineage := store.authority.lineage

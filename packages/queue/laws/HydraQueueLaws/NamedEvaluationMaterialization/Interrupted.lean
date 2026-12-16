@@ -354,7 +354,7 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
     newRead, newCalls, write⟩
 
 /-- Failure of the actual private action launched by the report sweep. -/
-public def Failed {ε : Type} (sqlite registrations : System.FilePath)
+public def Failed {ε : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
     (store : Hydra.Completion.ResourceReservation.Store) (resolve : String → Option (Endpoint ε))
     (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (config : Config)
     (grant : RecordedGrant) (s t : Token) (cause : IO.Error) : Prop :=
@@ -436,7 +436,7 @@ when it converts a registration refusal to a caller-visible diagnostic. -/
     IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {Lean.toJson name}"
   | _ => IO.userError "could not materialize the next exact evaluator report page"
 
-private theorem failedAtRegistration {ε : Type} {sqlite registrations : System.FilePath}
+private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
@@ -492,7 +492,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite registrations : System.
 /-- After the selected visit's guards pass, an interruption exits the visit
 with the registration error and its final IO state. It does not authorize
 an append. Another consumer may independently have advanced the frontier. -/
-public theorem Interrupted.aborts {ε : Type} {sqlite registrations : System.FilePath}
+public theorem Interrupted.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
@@ -519,7 +519,7 @@ public theorem Interrupted.aborts {ε : Type} {sqlite registrations : System.Fil
     route confirmed mode frontier polled read bounds
 
 /-- The rejected visit exits before submitting any checkpoint write. -/
-public theorem Rejected.aborts {ε : Type} {sqlite registrations : System.FilePath}
+public theorem Rejected.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e : Token}
@@ -552,7 +552,7 @@ public theorem Rejected.aborts {ε : Type} {sqlite registrations : System.FilePa
 /-- After the registration loop has returned, an append exception escapes
 the same selected grant visit at the append's final state. The checkpoint
 transaction may nevertheless have committed. -/
-public theorem Registered.aborts {ε : Type} {sqlite registrations : System.FilePath}
+public theorem Registered.aborts {ε : Type} {sqlite : System.FilePath} {registrations : RegistrationSource}
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e v : Token}
