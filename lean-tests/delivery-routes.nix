@@ -18,9 +18,12 @@ pkgs.runCommand "hydra-delivery-routes" { } ''
   build-users-group =
   substituters =
   download-attempts = 1'
-  ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
-    ${pkgs.python3}/bin/python3 ${./DeliveryRoutes.py} ${pkgs.lib.getExe interpreter} \
-    ${./NamedDelivery.lean} ${./DeliveryRoutes.lean} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store \
-    ${pkgs.lib.getExe narTransfer} "$TMPDIR/routes"
+  for route in direct local; do
+    ${pkgs.coreutils}/bin/timeout --kill-after=5s 240s \
+      ${pkgs.python3}/bin/python3 ${./DeliveryRoutes.py} ${pkgs.lib.getExe interpreter} \
+      ${./NamedDelivery.lean} ${./DeliveryRoutes.lean} ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store \
+      ${pkgs.lib.getExe narTransfer} "$TMPDIR/$route" "$route"
+  done
+  cmp "$TMPDIR/direct/selection" "$TMPDIR/local/selection"
   touch "$out"
 ''

@@ -10,7 +10,9 @@ import subprocess
 import sys
 import threading
 
-lean, worker, receiver, nix, store, transfer, root = map(Path, sys.argv[1:])
+lean, worker, receiver, nix, store, transfer, root = map(Path, sys.argv[1:-1])
+comparison = sys.argv[-1]
+assert comparison in ("direct", "local")
 root.mkdir(mode=0o700)
 source = f"local?root={root}/worker"
 target = f"local?root={root}/target"
@@ -131,12 +133,25 @@ def trial(label, directory, route, previous=None):
     deliver("noop", failure="nix path-info --recursive")
     assert json.loads(state.read_bytes()) == {"order": issued["order"], "report": None}
     deliver("pending")
+    if route != "direct":
+        deliver("install", failure="is untrusted")
+        os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
+    if previous is not None:
+        pending = state.read_bytes()
+        deliver("interrupt", lost=True)
+        assert run(store, "--store", target, "--check-validity", "--print-invalid", path, dep) == path
+        assert state.read_bytes() == pending and event.read_bytes() == pinned
+        assert not list(pins.glob("*.root-*"))
+        deliver("pending")
+        run(store, "--store", target, "--gc")
+        invalid = run(store, "--store", target, "--check-validity", "--print-invalid", path, dep)
+        assert set(invalid.split()) == set(closure)
+        run(store, "--store", source, "--gc")
+        run(store, "--store", source, "--check-validity", path, dep)
     if route == "direct":
         deliver("partial", failure="nix path-info --recursive")
         deliver("pending")
     else:
-        deliver("install", failure="is untrusted")
-        os.environ["NIX_CONFIG"] = config + f"\ntrusted-public-keys = {public}"
         withheld = directory / archives[path]
         withheld.rename(root / "withheld")
         deliver("install", failure=f"file '{archives[path]}' does not exist in binary cache")
@@ -159,7 +174,22 @@ def trial(label, directory, route, previous=None):
             assert state.read_bytes() == pending and event.read_bytes() == pinned
         finally:
             (root / "detached").rename(link)
-        reply = json.loads(deliver("resume"))
+        # A successful pass over a truncated inventory says nothing about this order.
+        inventory = root / "pins.inventory"
+
+        def sweep(entries, confirmed=0, skipped=0):
+            inventory.write_text(json.dumps({"entries": entries}))
+            summary, probes = json.loads(deliver("sweep"))
+            assert summary == {"confirmed": confirmed, "skipped": skipped, "unresolved": 0}
+            assert probes == confirmed
+
+        sweep([])
+        deliver("pending")
+        assert state.read_bytes() == pending and event.read_bytes() == pinned
+        rows = [{"sender": str(root / "pins.config"), "ack": str(state)}]
+        sweep(rows, confirmed=1)
+        reply = json.loads(state.read_bytes())["report"]
+        sweep(rows, skipped=1)
         assert reply["reference"] == installed["reference"] and reply["tag"] != installed["tag"]
         assert json.loads(state.read_bytes())["report"] == reply
     assert event.read_bytes() == pinned
@@ -198,7 +228,7 @@ def trial(label, directory, route, previous=None):
     replayed = json.loads(deliver("wire"))
     assert replayed["reference"] == fresh["reference"] and replayed["closure"] == closure
     assert replayed["roots"] == claim["roots"] and state.read_bytes() == saved
-    if label == "local":
+    if previous is not None:
         # The second worker handle protects only the common dependency.
         origin = root / "worker-pins"
         sibling = json.loads(run(lean, "-DwarningAsError=true", "--run", worker, nix, store, source,
@@ -294,9 +324,10 @@ with HTTPServer(("127.0.0.1", 0), partial(SimpleHTTPRequestHandler, directory=ca
         http = trial("http", cache, f"http://127.0.0.1:{server.server_port}")
     finally:
         server.shutdown()
-direct = trial("direct", None, "direct", http)
-native = trial("local", local, local.as_uri(), http)
-assert len({http["reference"], direct["reference"], native["reference"]}) == 3
-assert http["roots"] == direct["roots"] == native["roots"]
-assert http["closure"] == direct["closure"] == native["closure"]
-print("Both caches and the direct copy retained the same root, dependency and direct references.")
+if comparison == "direct":
+    received = trial("direct", None, "direct", http)
+else:
+    received = trial("local", local, local.as_uri(), http)
+assert http["reference"] != received["reference"]
+assert http["roots"] == received["roots"] and http["closure"] == received["closure"]
+(root / "selection").write_text(json.dumps([received["roots"], received["closure"]], sort_keys=True))

@@ -90,6 +90,15 @@ private def recover (nix store target directory worker : String)
     throw (IO.userError "unexpected restart transfer")
   if mode == "current" || mode == "stale" then
     return ← checkPublication directory state order claim call (mode == "current")
+  if mode == "sweep" then
+    let calls ← IO.mkRef 0
+    let summary ← Command.reconcile (directory ++ ".inventory") (fun _ request => do
+      calls.modify (· + 1)
+      unless request.order == order && request.action == .probe do
+        throw (IO.userError "unexpected recovery request")
+      call request) (fun _ _ => throw (IO.userError "unexpected recovery publication"))
+    IO.println (Lean.toJson (summary, ← calls.get)).compress
+    return
   if mode == "resume" then
     let report ← Command.runSender (directory ++ ".config") (directory ++ ".order") state false
       (fun _ => call) (fun _ _ => throw (IO.userError "unexpected retry publication"))
@@ -117,7 +126,7 @@ def main (args : List String) : IO Unit := do
   if mode == "pending" then
     unless (← Publication.loadAck state).isNone do throw (IO.userError "published before confirmation")
     return
-  if mode == "current" || mode == "stale" then
+  if mode == "current" || mode == "stale" || mode == "sweep" then
     return ← recover nix store target directory worker (prior.headD state.toString) mode
   if mode == "resume" || mode == "restart" || mode == "handoff" || mode == "lost-handoff" || mode == "wire" then
     return ← recover nix store target directory worker (prior.headD state.toString) mode
@@ -194,16 +203,15 @@ def main (args : List String) : IO Unit := do
         IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
           unless ← lock.tryLock do throw (IO.userError "receiver locked during transfer")
           lock.unlock
-        if source == "direct" then
-          -- The locally provisioned worker is the only supplier on this route.
-          -- A successful copy of just the dependency must fail receiver capture.
-          let sender : Nix.Client := ⟨store, worker⟩
-          if mode == "partial" then
-            let some (dependency, _) := table.toList.find? (·.1 != root.path) |
-              throw (IO.userError "expected a dependency")
-            sender.copyTo nix client dependency
-          else
-            sender.copyTo nix client root.path
+        let sender : Nix.Client := ⟨store, if source == "direct" then worker else source⟩
+        if mode == "interrupt" || mode == "partial" then
+          let some (dependency, _) := table.toList.find? (·.1 != root.path) |
+            throw (IO.userError "expected a dependency")
+          sender.copyTo nix client dependency
+          -- Crash between closure members, or return as though staging completed.
+          if mode == "interrupt" then IO.Process.exit 42
+        else if source == "direct" then
+          sender.copyTo nix client root.path
         else
           NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
