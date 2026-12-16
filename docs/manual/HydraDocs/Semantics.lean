@@ -39,6 +39,7 @@ import HydraExecutionLaws.ReleaseValidator.Joint
 import HydraExecutionLaws.RequestResolution.Refinement
 import HydraExecutionLaws.RequestResolution.Retirement
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.FailurePolicy
+import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry.Refusal
 import HydraStoreApi.AdmissibleRealization
 import HydraExecutionLaws.RealizationRegistration
 import HydraExecutionLaws.ReservedEvidence
@@ -846,7 +847,13 @@ Trace the permission, record and resolution calls. A negative callback on a one-
 In `lean-tests/NamedFailure.lean`, the fixture supplies retained records. Changing only the expected path or origin store preserves the same pending, charged assignment across two cold inspections. The default worker retires a matching joined failure without a terminal decision. With the terminal option, a cut after commit leaves failure visible while the charge is still held.
 :::
 
-:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "managed-joined-exit-policy, named-request-policy, request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution, joined-attempt-resolution, exit-diagnostic-policy") (tags := "open-obligation")
+:::theorem "evaluation-retry-attribution-cut" (parent := "requests-and-reports") (uses := "joined-evaluation-retry-command, joined-attempt-resolution") (lean := "Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.refused_at_predecessor, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.predecessor_read_failed")
+The explicit evaluator retry first recovers the original grant, checks that the exact successor has no receipt and reads the pending predecessor assignment. An open or rejected journal observation ends the call there. A read error propagates with the state at that observation. A joined failure rejected by the retained instruction also ends at the read. These paths call neither the quiescence check nor the comparison that transfers the charge.
+
+`JoinedEvaluationRetry.lean` keeps the same instruction while separate scheduler processes encounter an unavailable protected reader, then an open attempt, then a joined failure. The first two cuts preserve the original dispatch, stamp and charge without a successor receipt. A late exit with a different code and the same diagnostic also preserves them. In the matching case the late seal permits transfer to the next assignment with the request still pending. A late proposal against the predecessor is stale. Restart recovers the exact successor receipt. The fixture supplies the join record. The trusted operator retains the original instruction, and the deployment must authenticate the journal and establish physical quiescence. Receipt replay reports a past grant independently of the supplied exit fields.
+:::
+
+:::theorem "request-policy-refinement" (parent := "requests-and-reports") (uses := "managed-joined-exit-policy, named-request-policy, request-evidence-guard, request-policy-substitution, shared-direct-policy, realization-decision-status, direct-scalar-request-resolution, joined-attempt-resolution, exit-diagnostic-policy, evaluation-retry-attribution-cut") (tags := "open-obligation")
 *Open obligation.* Validate each adapter against the accepted request and policy. Require provenance and result evidence for success. Treat Nix errors, limits and cuts as failures only with definitive policy evidence. Preserve recovery while the outcome is unknown. The {bpref "shared-direct-policy"}[direct shared gateway] pins support across replacement and checks fresh observations. Its registry must still associate the generation with the accepted selection, report and policy throughout execution. Establish the corresponding policy links for evaluator, scheduled and other realization paths, including recovery of unknown outcomes.
 
 The {bpref "direct-scalar-request-resolution"}[scalar direct path] preserves a retained pending assignment when its observation is inconclusive. It still needs protected result evidence and a way to recover that original attempt under its accepted policy.
