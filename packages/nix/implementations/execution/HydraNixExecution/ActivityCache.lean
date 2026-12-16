@@ -2,7 +2,7 @@ module
 
 public import HydraNixExecution.NativeResult
 public import HydraWorker.Control
-public import HydraJobsetApi.Store.Realization.Activity
+public import HydraJobsetApi.Store.Realization.Activity.Types
 import Std.Sync.Mutex
 
 /-! A bounded, process-local observation of one direct worker's successful

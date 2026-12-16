@@ -1,4 +1,5 @@
 import Batteries.Tactic.OpenPrivate
+import HydraJobsetApi.Store.Realization.Activity
 import HydraNixExecution.ActivityCache
 import HydraNixExecution.ExecutionAuthority
 import HydraWorkerRpc.Grpc.Activities

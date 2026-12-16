@@ -1,6 +1,6 @@
 module
 
-public import HydraJobsetApi.Store.Realization.Activity
+public import HydraJobsetApi.Store.Realization.Activity.Types
 import HydraNix.Nix.Path
 import Std.Sync.Mutex
 

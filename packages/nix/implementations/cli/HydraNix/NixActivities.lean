@@ -1,7 +1,8 @@
 module
 
-public import HydraJobsetApi.Store.Realization.Activity
+public import HydraJobsetApi.Store.Realization.Activity.Types
 import HydraNix.Nix.Path
+import Lean.Data.Json
 import Std.Data.HashMap
 import Std.Data.HashSet.Basic
 
