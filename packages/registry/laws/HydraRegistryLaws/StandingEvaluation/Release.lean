@@ -190,4 +190,67 @@ public theorem outstanding_iff (accepted : List Request) (permits : Request → 
     obtain ⟨yes, cites⟩ := (qualifies_iff ..).mp yes
     exact no ⟨a, r, chosen, yes, cites, allowed⟩
 
+/-- Context supplied with a direct copy. The registration key is local to
+one registry. Neither the output path nor its contents determine the attempt. -/
+public structure CopyBinding where
+  /-- Registry and completion identity of the successful receipt. -/
+  registration : String × Completion.Key
+  /-- Producer, invocation and retry. -/
+  attempt : Attempt
+  /-- Expected evaluation input and preference at acceptance. -/
+  candidate : Source × Nat
+  /-- Job path and its original declared output, including the ordinal. -/
+  citation : Path × Job
+  /-- Receiver scope and epoch. -/
+  destination : String × Nat
+  deriving DecidableEq
+
+/-- Metadata at both reads, in arbitrary path order. The provider uses
+one canonical representation of each reference list. -/
+public structure Copy (Metadata : Type) where
+  /-- The context preserved by the provider across both reads. -/
+  binding : CopyBinding
+  /-- Verified originating rows. -/
+  origin : List (String × Metadata × List String)
+  /-- Independently verified rows at the stated receiver cut. -/
+  received : List (String × Metadata × List String)
+
+variable {Metadata : Type} [DecidableEq Metadata]
+
+/-- Verify one direct witness before ranking. The receiver projection must
+be the very observation used for eligibility, in the same enumeration. -/
+public def copied (copy : Copy Metadata) : Joint.Check := fun a rows =>
+  match rows, m.candidates.lookup a with
+  | [(n, r)], some candidate =>
+    matchesCopy (CopyBinding.mk (m.registry, r.key) a candidate (n, r.job) m.destination)
+      copy.binding r.artifact copy.origin copy.received &&
+    decide (o.destination.objects = copy.received.map fun row => (row.1, row.2.2))
+  | _, _ => false
+
+/-- A copied singleton selected by the finite validator belongs to its
+original journal position. The copy binds the selected key and candidate
+rank. Every received row agrees with its origin, and each reference
+resolves inside this same receiving observation. -/
+public theorem copied_selection (copy : Copy Metadata) (a : Attempt) (n : Path) (r : Receipt)
+    (winner : (a, [(n, r)]) ∈ Joint.validate m o (confirmed o (copied m o copy) cut read)) :
+    Cited o cut read a [(n, r)] ∧
+    m.candidates.lookup a = some copy.binding.candidate ∧
+    copy.binding.registration = (m.registry, r.key) ∧ copy.binding.attempt = a ∧
+    copy.binding.citation = (n, r.job) ∧ copy.binding.destination = m.destination ∧
+    o.destination.objects = copy.received.map (fun row => (row.1, row.2.2)) ∧
+    (copy.received.map Prod.fst).Nodup ∧ copy.received.Perm copy.origin ∧
+    r.artifact ∈ copy.received.map Prod.fst ∧
+    ∀ row ∈ copy.received, row.2.2 ⊆ copy.received.map Prod.fst := by
+  obtain ⟨_, chosen, ⟨_, _, _, _, _, _, ok⟩, rows, cited, _⟩ :=
+    (mem_validate_iff m o (copied m o copy) cut read a _).mp winner
+  change copied m o copy a (Joint.rows m o chosen) = true at ok
+  rw [rows] at ok
+  unfold copied at ok
+  cases h : m.candidates.lookup a with
+  | none => simp [h] at ok
+  | some candidate =>
+    simp only [h, matchesCopy, matchesInventory, Bool.and_eq_true, decide_eq_true_eq] at ok
+    obtain ⟨⟨⟨bound, unique, _, same⟩, root, refs⟩, objects⟩ := ok
+    refine ⟨cited, ?_, ?_, ?_, ?_, ?_, objects, unique, same, root, refs⟩ <;> rw [bound]
+
 end Hydra.Controller.StandingEvaluation.Release

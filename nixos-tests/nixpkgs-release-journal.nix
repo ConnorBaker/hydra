@@ -173,6 +173,17 @@ in
             "executable": iets, "args": capture_args(run),
         }, sort_keys=True, separators=(",", ":"))
 
+    # Select before either preview. The caller supplies preference
+    # ranks and identifies each receiver's first observation.
+    plans = {
+        run["invocation"]: {
+            "producer": endpoint, "rank": rank, "epoch": 1,
+            "receiver": "local?root=/var/lib/receiver-" + str(run["invocation"]),
+            "name": ["hello", "${system}"], "output": "out",
+        }
+        for rank, run in enumerate((earlier, later), start=1)
+    }
+
     offers = {}
 
     def offer_for(run):
@@ -359,9 +370,27 @@ in
         return {path: (item["narHash"], item["narSize"], sorted(item["references"]))
                 for path, item in paths.items()}
 
+    def objects(table):
+        return [
+            {"path": path, "narHash": digest, "narSize": size, "references": refs}
+            for path, (digest, size, refs) in table.items()
+        ]
+
+    def verify_copy(run, evidence, *, reject=False):
+        command = shlex.join([
+            verifier, "verify-copy", endpoint, run["invocation"], binding_for(run), offer_for(run),
+            json.dumps(plans[run["invocation"]]), json.dumps(evidence),
+        ])
+        if reject:
+            status, reason = controller.execute(command + " 2>&1", timeout=rpc_timeout)
+            assert status != 0 and "release copy mismatch" in reason, reason
+        else:
+            controller.succeed(command, timeout=rpc_timeout)
+
     def realize(run, rebuild):
         receipt = observe(run)
-        (job,) = [row for row in receipt["jobs"] if row["name"] == ["hello", "${system}"]]
+        plan = plans[run["invocation"]]
+        ((ordinal, job),) = [(i, row) for i, row in enumerate(receipt["jobs"]) if row["name"] == plan["name"]]
         drv = job["drvPath"]
         output = job["outputs"]["out"]
         # Independently select the release attribute without either stream parser.
@@ -390,9 +419,11 @@ in
             command.append("--rebuild")
         (built,) = json.loads(evaluator.succeed(shlex.join([*command, "--", drv + "^out"]), timeout=timeout))
         assert built["drvPath"] == drv and built["outputs"] == {"out": output}, built
-        return output, closure(evaluator, "daemon", output)
+        proof = {"binding": binding_for(run), "retry": 0, "ordinal": ordinal,
+                 "drvPath": built["drvPath"], "artifact": built["outputs"]["out"]}
+        return output, closure(evaluator, "daemon", output), proof
 
-    def transfer(run, output, expected):
+    def transfer(run, output, expected, proof):
         invocation = run["invocation"]
         directory = f"{cache}/{invocation}"
         origin = f"{source}/{invocation}"
@@ -414,18 +445,41 @@ in
         controller.succeed(shlex.join([nix, *trust, "copy", "--from", origin, "--to", store, "--", output]),
                            timeout=timeout)
         evaluator.succeed("systemctl stop hydra-release-cache")
-        assert closure(controller, store, output, *trust) == expected
+        actual = closure(controller, store, output, *trust)
+        assert actual == expected
+        plan = {**plans[invocation], "receiver": store}
+        evidence = {"plan": plan, "built": proof, "origin": objects(expected), "received": objects(actual)}
+        verify_copy(run, evidence)
         greeting = controller.succeed(shlex.join(["chroot", root, output + "/bin/hello"]))
         assert greeting == "Hello, world!\n", greeting
         print(f"{run['source']['rev']} verified {len(expected)} paths for {output} in {store}", flush=True)
+
+        return evidence
 
     with subtest("Rebuild the journaled hello and verify two independent signed transfers"):
         evaluator.succeed(f"umask 077; {nix} key generate-secret --key-name release > {key}")
         public = evaluator.succeed(f"{nix} key convert-secret-to-public < {key}").strip()
         original = realize(earlier, False)
-        transfer(earlier, *original)
+        first_copy = transfer(earlier, *original)
         repeated = realize(later, True)
-        assert repeated == original
-        transfer(later, *repeated)
+        assert repeated[:2] == original[:2]
+        second_copy = transfer(later, *repeated)
+        # Both pins export the same drv, output and closure. Change just
+        # the protected source binding of the otherwise valid later copy.
+        assert first_copy["built"]["binding"] != second_copy["built"]["binding"]
+        crossed = {**second_copy["built"], "binding": first_copy["built"]["binding"]}
+        verify_copy(later, {**second_copy, "built": crossed}, reject=True)
+        for field in ("epoch", "rank"):
+            changed = {**second_copy["plan"], field: second_copy["plan"][field] + 1}
+            verify_copy(later, {**second_copy, "plan": changed}, reject=True)
+        received = second_copy["received"]
+        altered = [{**received[0], "narSize": received[0]["narSize"] + 1}, *received[1:]]
+        verify_copy(later, {**second_copy, "received": altered}, reject=True)
+        # Equality alone misses an omitted dependency in both tables.
+        root = second_copy["built"]["artifact"]
+        missing = next(ref for row in received if row["path"] == root
+                       for ref in row["references"] if ref != root)
+        short = [row for row in received if row["path"] != missing]
+        verify_copy(later, {**second_copy, "origin": short, "received": short}, reject=True)
   '';
 }
