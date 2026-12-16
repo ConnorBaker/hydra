@@ -81,6 +81,7 @@ import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWebLaws.Jobsets.LocalObservation
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.NativeAttribution.Display
+import HydraWebLaws.Jobsets.NativeAttribution.Destination
 import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
 import HydraRegistryStorageLaws.RealizationInventory
@@ -1089,7 +1090,7 @@ With durable trigger wiring, a 202 from that invocation determines the registere
 :::
 
 :::theorem "open-run-selection-attribution" (parent := "jobset-web-implementation") (uses := "remote-jobset-registration-recovery, scheduled-evaluator-selection, ordered-runtime-page, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.checked_grant, Hydra.Web.Jobsets.NativeAttribution.Applied.positive, Hydra.Web.Jobsets.NativeAttribution.Applied.operation, Hydra.Web.Jobsets.NativeAttribution.Seen.from_open")
-For one reserved evaluator, recover the exact grant and assignment for the decoded run. Given a reader at the anchored cursor and faithful grant and registration observations, an accepted open-journal page links its positive row to the original operation token, job name and ordinal. When a retained native success has a key among the page’s registrations, the typed selection supplies one exact output, its intent and evidence, and the corresponding registration and returning callback.
+For one reserved evaluator, recover the exact grant and assignment for the decoded run. Given a reader at the anchored cursor and faithful grant and registration observations, an accepted open-journal page links its positive row to the original operation token, job name and ordinal. When a retained native success has a key among the page’s registrations, the typed selection supplies one exact output, its intent and evidence, and the corresponding registration and returning callback. The accepted table retains membership under the checkpoint’s original input even when the same page also closes the evaluation.
 
 A faulty registry can return the same key for two selected outputs even when each visited row has the expected source. The proof uses a valid registry and reflected operations. Identifying the physical reader, comparing the worker derivation and path, and checking retention require further observations.
 :::
@@ -1105,6 +1106,16 @@ When the dynamic native branch of `readUnreserved` returns publication details a
 
 A terminal read reflected in the attributed history identifies the same dispatch and artifact. The reader takes an intent and key. Changing only the segmented name can leave the path unchanged. The caller must establish the inventory association and connect the decoded evidence to the original report. Physical launch, rendering and retention after this observation remain separate obligations.
 :::
+
+:::theorem "native-job-at-destination" (parent := "jobset-web-implementation") (uses := "open-run-selection-attribution, native-advertised-artifact, nix-store-replay") (lean := "Hydra.Web.Jobsets.NativeAttribution.OrdinaryCodec, Hydra.Web.Jobsets.NativeAttribution.Receiving, Hydra.Web.Jobsets.NativeAttribution.receiving, Hydra.Web.Jobsets.NativeAttribution.Receiving.reject_stale, Hydra.Web.Jobsets.NativeAttribution.AtDestination, Hydra.Web.Jobsets.NativeAttribution.Seen.at_destination")
+Fix a decoded run and its reserved evaluator. Anchor the checkpoint’s input to that run’s invocation, source and arguments. Require a valid registration history reflecting the grant lookup and selected registration. Read the same intent and key on the dynamic native route, and reflect the terminal read following that work decode and assignment lookup in the winning worker history. Require the ordinary work and launch descriptor codecs to round trip on those values.
+
+When the gateway advertises a path with publication details, the accepted membership identifies the original segmented name, ordinal, positive job and declared output. The display and worker receipt agree on the derivation, output and any known path. The reflected terminal read identifies the full worker dispatch. At the configured destination one retained read ties the handle to this result and checks the exact root’s path, NAR hash and size. Under the {bpref "nix-store-replay"}[joint interpretation] of verification and final recursive query, the receiver resolves that path to the same artifact and accepts its complete reachable set. The set agrees with the retained metadata.
+
+In `NativeAdmission.lean` two registrations of identical work keep separate keys. Crossed producer operations and attempts fail before registration. In `NativePublication.lean` changing the saved NAR size of either the root or its dependency at the original path prevents a positive observation. Restoring the original binding permits a fresh read.
+:::
+
+This covers one selected output from the ordinary producer. {bpref "job-output-to-store"}[End-to-end availability] still requires authentic histories, physical execution and store fidelity. Separate reads of several outputs do not establish a joint observation.
 
 :::theorem "native-receiving-display" (parent := "jobset-web-implementation") (uses := "native-retained-publication, native-advertised-artifact") (lean := "Hydra.Controller.NativePublication.read_observe_lineage, Hydra.Controller.NativePublication.changed_identity, Hydra.Web.Jobsets.NativeAttribution.observer_independent_of_client, Hydra.Web.Jobsets.NativeAttribution.receiving_display, Hydra.Web.Jobsets.NativeAttribution.changed_identity_hides_path")
 On the direct route with publication configured, changing the worker client preserves the historical observer when the opened stores, publication journal and destination, worker configuration and tools stay fixed. After decoding the selected work and recovering its terminal receipt, the gateway keeps the successful status and worker name for every outcome of the receiving check.

@@ -230,6 +230,26 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   require (current.retained.observation.roots == #[root] && current.retained.observation.table.toList.length == 2)
     "publication did not confirm the exact root and its dependency"
   recordResult directory completed current.retained.observation.table
+  -- Neither a root nor a dependency can change NAR identity at the
+  -- same path while satisfying the retained receiving observation.
+  let some binding := (← (directory / "roots").readDir).find? (·.fileName.endsWith ".json")
+    | throw (IO.userError "no retained manifest")
+  let text ← IO.FS.readFile binding.path
+  let original ← IO.ofExcept (Json.parse text)
+  let rows ← IO.ofExcept (original.getObjValAs? (Array Json) "entries")
+  require (rows.size == 2) "expected the complete two-row closure"
+  for h : i in [:rows.size] do
+    let row := rows[i]
+    let size ← IO.ofExcept (row.getObjValAs? Nat "narSize")
+    let changed := rows.set i (row.setObjVal! "narSize" (toJson (size + 1)))
+    try
+      IO.FS.writeFile binding.path (original.setObjVal! "entries" (Json.arr changed)).compress
+      rejected (Option.isSome <$> observe journal destination completed) "a changed same-path NAR"
+    finally
+      IO.FS.writeFile binding.path text
+  let some restored ← observe journal destination completed
+    | throw (IO.userError "restoring the manifest did not restore the observation")
+  require (restored.retained.observation.roots == #[root]) "replay selected another artifact"
   let sql := fun command => SQLiteHistory.query sqlite (directory / "ledger.sqlite") command
   discard <| sql "CREATE TABLE saved AS SELECT retention_reference FROM hydra_native_publications;
     UPDATE hydra_native_publications SET retention_reference = CAST(X'20' || retention_reference AS BLOB);"

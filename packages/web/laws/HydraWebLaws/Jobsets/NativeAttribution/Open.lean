@@ -1,3 +1,4 @@
+import HydraRegistryLaws.PositiveDiscovery
 import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution
 import HydraWebLaws.Jobsets.GatewayObservation
@@ -121,12 +122,42 @@ private theorem offered {table next : Table} {row : Row} {item : Intent} {citati
       split at accepted <;> cases accepted
     · contradiction
 
-private theorem from_rows {before after : Table × List Intent} {rows : List Row} {item : Intent}
+private theorem kept {before next : Table} {row : Row} {citation : Option Citation}
+    (step : Core.selectRow observeJob r.attempt before ⟨row.ordinal, interpret row.report⟩ =
+      .ok (next, citation)) :
+    next.source = before.source ∧
+    (∀ (n : List String) a, before.reports[n]? = some a → next.reports[n]? = some a) ∧
+    (citation ≠ none → next.reports[row.report.1.name]? = some row.report.1.result) := by
+  cases phase : before.phase with
+  | sealed =>
+    simp [Core.selectRow, Ingestion.ReportTable.offer, phase, Evaluation.Phase.offerDisposition] at step
+  | «open» =>
+    cases prior : before.reports[row.report.1.name]? with
+    | none =>
+      simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior,
+        Evaluation.Phase.offerDisposition] at step
+      rw [← step.1]
+      refine ⟨rfl, ?_, by simp⟩
+      intro n a found
+      have ne : row.report.1.name ≠ n := by intro same; rw [← same, prior] at found; contradiction
+      simp [Std.HashMap.getElem?_insert, ne, found]
+    | some old =>
+      have same : before = next ∧ citation = none := by
+        cases old <;> cases e : row.report.1.result <;>
+          simp [Core.selectRow, interpret, Ingestion.ReportTable.offer, phase, prior,
+            Evaluation.Phase.offerDisposition, e] at step <;>
+          split_ifs at step <;> simp_all
+      simp [← same.1, same.2]
+
+private theorem from_rows {before after : Table × List Intent} {rows : List Row}
     (fold : rows.foldlM (Runtime.appendRow interpret observeJob r.attempt (select r) evidence)
-      before = some after) (mem : item ∈ after.2) :
-    item ∈ before.2 ∨ ∃ row ∈ rows, Positive r row item := by
+      before = some after) :
+    after.1.source = before.1.source ∧
+    (∀ (n : List String) a, before.1.reports[n]? = some a → after.1.reports[n]? = some a) ∧
+    ∀ item ∈ after.2, item ∈ before.2 ∨ ∃ row ∈ rows, Positive r row item ∧
+      after.1.reports[row.report.1.name]? = some row.report.1.result := by
   induction rows generalizing before with
-  | nil => cases fold; exact .inl mem
+  | nil => cases fold; simp
   | cons row rows ih =>
     rw [List.foldlM_cons] at fold
     unfold Runtime.appendRow at fold
@@ -135,12 +166,17 @@ private theorem from_rows {before after : Table × List Intent} {rows : List Row
     | ok pair =>
       obtain ⟨next, citation⟩ := pair
       rw [step] at fold
-      rcases ih (before := (next, before.2 ++ Runtime.requests (select r) evidence citation)) fold with old | later
-      · rcases List.mem_append.mp old with old | here
+      obtain ⟨source, retain, here⟩ := kept step
+      obtain ⟨same, later, selected⟩ :=
+        ih (before := (next, before.2 ++ Runtime.requests (select r) evidence citation)) fold
+      refine ⟨same.trans source, fun n a found => later n a (retain n a found), ?_⟩
+      intro item mem
+      rcases selected item mem with old | ⟨other, there, pos⟩
+      · rcases List.mem_append.mp old with old | fresh
         · exact .inl old
-        · exact .inr ⟨row, .head _, offered step here⟩
-      · obtain ⟨other, there, pos⟩ := later
-        exact .inr ⟨other, .tail _ there, pos⟩
+        · exact .inr ⟨row, .head _, offered step fresh,
+            later _ _ (here (by intro eq; subst citation; contradiction))⟩
+      · exact .inr ⟨other, .tail _ there, pos⟩
 
 local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
 local notation "Progress" => Core.Progress ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome String ByteArray
@@ -179,19 +215,24 @@ theorem Applied.positive {item : Intent} {key : Completion.Key}
     (issued : (item, key) ∈ progress.registrations) :
     (∃ page stop, reader.readPage r.attempt prior.cursor.next limit a = .ok (.page page) stop ∧
       page.attempt = r.attempt ∧ page.source = r.binding.producer.reportSource ∧
-      ∃ row ∈ page.reports, Positive r row item) ∧
+      ∃ row ∈ page.reports, Positive r row item ∧
+        progress.state.table.source = prior.table.source ∧
+        progress.state.table.reports[row.report.1.name]? = some row.report.1.result) ∧
     (∃ i j k, registry.ensure item i = .ok (.registered key) j ∧ note item key j = .ok () k) := by
   obtain ⟨att, src, active, step⟩ := applied
-  obtain ⟨polled, stop, table, poll, fold, rounds, _⟩ := Runtime.step_returns _ _ _ _ _ _ _ _ _ _ step
+  obtain ⟨polled, stop, table, poll, fold, rounds, _, saved⟩ := Runtime.step_returns _ _ _ _ _ _ _ _ _ _ step
   obtain ⟨_, page, read, accepted, same, _⟩ := Remote.Poll.observed active poll
   rw [att] at read fold
   rw [same] at fold
   have got := Array.mem_toList_iff.mpr issued
   have member : item ∈ progress.registrations.toList.map Prod.fst := List.mem_map.mpr ⟨_, got, rfl⟩
-  obtain old | ⟨row, found, positive⟩ := from_rows fold member
+  obtain ⟨source, _, entries⟩ := from_rows fold
+  obtain old | ⟨row, found, positive, retained⟩ := entries item member
   · contradiction
-  exact ⟨⟨page, stop, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
-    row, Array.mem_toList_iff.mp found, positive⟩, notified rounds got⟩
+  refine ⟨⟨page, stop, read, accepted.sameAttempt.trans att, accepted.sameSource.trans src,
+    row, Array.mem_toList_iff.mp found, positive, ?_, ?_⟩, notified rounds got⟩
+  · rw [saved]; split <;> exact source
+  · rw [saved]; split <;> exact retained
 
 /-- An equal report body at the same ordinal cannot justify a returned
 registration from a page carrying a different attributed operation. -/
@@ -252,6 +293,7 @@ theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {
       page.attempt = work.attempt ∧ page.source = work.source ∧
       row ∈ page.reports ∧ row.ordinal = x.ordinal ∧ row.report.1.name = x.name ∧
       row.report.1.result = .ok job ∧ (x.output, path) ∈ job.outputs ∧
+      progress.state.table.interpret.result.membership x.name = some (prior.table.source, job) ∧
       (∃ rule ∈ r.binding.selections, rule.name = x.name ∧ rule.output = x.output) ∧
       x.evidence = WorkEvidence.encode job.drvPath job.outputs ∧
       x.receipt.result.outputName = x.output ∧ item = ⟨x.origin, x.ordinal, x.evidence⟩ ∧
@@ -262,7 +304,7 @@ theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {
   have grant := reflected.evaluator _ _ uses looked
   have eq := Option.some.inj (seen.evaluator.symm.trans grant)
   simp only [Completion.GrantRecovery.Record.mk.injEq, Completion.GrantRecovery.Receipt.granted.injEq] at eq
-  obtain ⟨⟨page, stop, read, attempt, journal, row, member, positive⟩, i, j, k, ensured, callback⟩ :=
+  obtain ⟨⟨page, stop, read, attempt, journal, row, member, positive, sourceEq, retained⟩, i, j, k, ensured, callback⟩ :=
     applied.positive selected
   have registered := reflected.intent ⟨_, _, ensured⟩
   have origin := valid.2 _ _ _ _ registered seen.selection rfl
@@ -276,11 +318,15 @@ theorem Seen.from_open {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {
   rw [decoded.attempt, ← att] at read attempt
   refine ⟨work, page, stop, row, job, path, address ▸ seen.registered, eq.1, ?_, ?_, att, owner, auth,
     profile, bytes, op, read, attempt, journal.trans source.symm, member, same.1, origin.2.1,
-    result, ?_, ⟨rule, configured, name.trans origin.2.1, origin.2.2⟩, same.2.1.symm, seen.output, exactItem,
+    result, ?_, ?_, ⟨rule, configured, name.trans origin.2.1, origin.2.2⟩, same.2.1.symm, seen.output, exactItem,
     i, j, k, ensured, callback⟩
   · rwa [eq.1]
   · rw [eq.1, eq.2]
     exact looked
   · rwa [← origin.2.2]
+  · apply (Evaluation.Result.membership_iff_lookup _ _ _ _).mpr
+    refine ⟨sourceEq.symm, (Evaluation.Discovery.lookup_present_iff _ _ _).mpr ?_⟩
+    rw [result, origin.2.1] at retained
+    exact retained
 
 end Hydra.Web.Jobsets.NativeAttribution

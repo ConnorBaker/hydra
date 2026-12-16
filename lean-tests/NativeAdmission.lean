@@ -1,3 +1,6 @@
+import Batteries.Tactic.OpenPrivate
+import HydraQueue.ReportMaterialization
+import HydraWeb.Jobsets.DurableEvaluator
 import HydraAdmissionPostgres.GrantProposalJournal
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
@@ -49,6 +52,40 @@ private def contested (arrivals : Std.Mutex Nat) (key : Key) (snapshot : Snapsho
     IO.sleep 5
   throw (IO.userError "missing peer planner")
 
+-- Two real registrations retain the same derivation and output. Crossing
+-- the producer binding or attempt must stop before creating any intent.
+open private DurableEvaluator.applyPage DurableEvaluator.initial from HydraWeb.Jobsets.DurableEvaluator in
+private def observed (intents : DurableEvaluator.Register ByteArray)
+    (run other : DurableReceipt) : IO Key := do
+  let job : Hydra.Evaluator.Iets.Job := ⟨drv, #[("out", some out)]⟩
+  let calls ← IO.mkRef 0
+  let counted := { intents with ensure := fun item => do
+    calls.modify (· + 1)
+    intents.ensure item }
+  let apply := fun attempt source => do
+    let evaluator : DurableEvaluator (Hydra.Evaluator.Iets.Report × String) Hydra.Evaluator.Iets.Job
+        Hydra.Evaluator.Iets.Diagnostic Hydra.Evaluator.Iets.Job ByteArray := {
+      source := run.binding.producer.reportSource
+      reader := ⟨fun _ _ _ => pure (.page ⟨attempt, source, 0, #[⟨0, (⟨name, .ok job⟩, "row")⟩], none⟩)⟩
+      interpret := fun pair => (pair.1.name, pair.1.result)
+      observeJob := ReportMaterialization.observeJob
+      outputs := fun selected => selected.outputs.map Prod.fst
+      evidence := fun c _ => WorkEvidence.encode c.job.drvPath c.job.outputs
+      start := pure () }
+    DurableEvaluator.applyPage run evaluator (DurableEvaluator.initial run evaluator) counted 1
+  let .error (.materialization (.remote .wrongSource)) ← apply run.attempt other.binding.producer.reportSource
+    | throw (IO.userError "another producer supplied the same job for this attempt")
+  let .error (.materialization (.remote .wrongAttempt)) ← apply other.attempt run.binding.producer.reportSource
+    | throw (IO.userError "another attempt supplied this job")
+  require ((← calls.get) == 0) "crossed evidence reached registration"
+  let .ok page ← apply run.attempt run.binding.producer.reportSource
+    | throw (IO.userError "the attributed job did not reach registration")
+  let #[(item, key)] := page.registrations | throw (IO.userError "expected one selected intent")
+  let work ← WorkEvidence.decode item
+  require (item.origin == ⟨run.attempt, name, "out"⟩ && item.ordinal == 0 && item.evidence == evidence &&
+    work.derivationPath == drv && work.outputs == job.outputs) "the selected job changed on replay"
+  return key
+
 private def exercise
     (openPool : IO (ReservedStore × Hydra.Agent.Recovery.Journal UInt64 UInt64 String))
     (openJournal : IO (GrantProposalJournal.Journal UInt64 UInt64 String))
@@ -67,8 +104,11 @@ private def exercise
       | throw (IO.userError "expected a new intent")
     pure key
   let valid := fun id => do add (← registration durable id) name "out" evidence
-  let a ← valid "a"
-  let b ← valid "b"
+  let first ← registration durable "a"
+  let second ← registration durable "b"
+  let a ← observed intents first second
+  let b ← observed intents second first
+  require (a != b) "the same derivation and output merged distinct producer assignments"
   let c ← valid "c"
   discard <| add (← registration durable "d" ("project", "other")) name "out" evidence
   discard <| add (← registration durable "e") ["lib.x"] "out" evidence

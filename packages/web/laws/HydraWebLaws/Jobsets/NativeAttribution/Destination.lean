@@ -1,0 +1,224 @@
+import Batteries.Tactic.OpenPrivate
+import HydraWebLaws.Jobsets.NativeAttribution.Open
+import HydraWebLaws.Jobsets.NativeAttribution.Display
+import HydraStoreLaws.PublicationRefinement.Joint.Retention
+
+/-! One selected positive report, one native result and one receiving
+verification. Provider observations remain distinct and require an
+assignment history. A byte-identical payload does not identify a run. -/
+
+namespace Hydra.Web.Jobsets.NativeAttribution
+
+open Hydra.Controller Hydra.Agent Hydra.Completion Hydra.Evaluator
+open NativePublication NativeWorker
+open Hydra.Store Hydra.Store.PublicationEvidence
+open Hydra.Store.PublicationRefinement Hydra.Store.PublicationRefinement.Joint
+open Hydra.JobPublication Hydra.Availability
+open private RemoteService RemoteService.readUnreserved RemoteService.readRun RemoteService.stores
+  in Hydra.Web.Jobsets.openScheduledService
+open private RunObservation in RemoteService.readRun
+open private Stores.worker in RemoteService.readUnreserved
+open private Pool.store Pool.publication Publication.destination Publication.journal
+  in NativeWorker.Pool.observePublication
+open private Pool.config Pool.tools from HydraWeb.Jobsets.NativeWorker
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- The configured destination indexes the observation by the dispatch
+and retention handle. All semantic conclusions use the same final query. -/
+def Receiving (target : Destination) (result : Completed) (root : Artifact)
+    (pin : Retention.Retained) (registry : Retention.Registry) (tag : String) (t : Token) : Prop :=
+  target.targets result registry pin.handle.key ∧
+    pin.observation.roots = #[root] ∧
+    VerifiedRead registry tag pin t ∧
+    ∀ view : DestinationObservation Artifact String, Interprets registry tag pin t view →
+      view.resolve root.path = some root ∧
+      AddressedClosure.usable view.references view.resolve view.accepted {root} ∧
+      referenceClosure view.resolved.refersTo {root} =
+        referenceClosure (recordedView pin.original).resolved.refersTo {root} ∧
+      referenceClosure view.resolved.refersTo {root} ⊆ view.accepted
+
+/-- A retained native read identifies the exact root, including NAR hash
+and size. The final recursive query must be interpreted together with
+verification, including all addresses and direct references. -/
+theorem receiving {target : Destination} {result : Completed} {current : Current target result}
+    {journal : NativePublication.Journal} {s t : Token}
+    (observed : NativePublication.observe journal target result s = .ok (some current) t) :
+    ∃ registry tag b, Receiving target result result.receipt.result.artifact current.retained registry tag b := by
+  obtain ⟨registry, tag, _, _, configured, _, _, _, a, b, captured⟩ := observe_exact observed
+  rw [← current.exactRoot] at captured
+  have verified := retained_read captured
+  refine ⟨registry, tag, b, configured, current.exactRoot, verified, ?_⟩
+  intro view meaning
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := capture_calls captured
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
+  have coherent := verified_rows (receiver := view) same rows trusted
+  have usable := current.retained.observation.usable coherent
+  obtain ⟨closure, accepted⟩ := verified.closure meaning
+  have roots : {x | x ∈ current.retained.observation.roots} =
+      ({result.receipt.result.artifact} : Set Artifact) := by
+    ext x
+    simp [current.exactRoot]
+  rw [roots] at usable closure accepted
+  refine ⟨?_, usable, closure, closure.symm ▸ accepted⟩
+  have checked := current.retained.observation.checked
+  simp only [checkClosure, Bool.and_eq_true] at checked
+  have resolved := of_decide_eq_true (Array.all_eq_true_iff_forall_mem.mp checked.1.2
+    result.receipt.result.artifact (by simp [current.exactRoot]))
+  obtain ⟨_, found, identity⟩ := Option.map_eq_some_iff.mp resolved
+  exact (coherent found).1.trans (congrArg some identity)
+
+/-- The ordinary gateway and registration codec round trip this particular
+positive job. Sharded evidence has a different envelope. -/
+def OrdinaryCodec (job : Iets.Job) : Prop :=
+  ∃ text json, String.fromUTF8? (WorkEvidence.encode job.drvPath job.outputs) = some text ∧
+    Lean.Json.parse text = .ok json ∧ (json.getObjVal? "parent").isOk = false ∧
+    Lean.fromJson? json = .ok (⟨job.drvPath, job.outputs, none⟩ : WorkEvidence)
+
+private theorem decode_job {item : Intent} {job : Iets.Job} {s t : Token} {decoded : WorkEvidence}
+    (codec : OrdinaryCodec job) (encoded : item.evidence = WorkEvidence.encode job.drvPath job.outputs)
+    (read : WorkEvidence.decode item s = .ok decoded t) :
+    decoded = ⟨job.drvPath, job.outputs, none⟩ := by
+  obtain ⟨text, json, valid, parsed, ordinary, accepted⟩ := codec
+  simp only [WorkEvidence.decode, encoded, valid] at read
+  erw [Hydra.EST.bind_of_ok _ (show IO.ofExcept (Lean.Json.parse text) s = .ok json s by rw [parsed]; rfl)] at read
+  simp only [ordinary, Bool.false_eq_true, ↓reduceIte] at read
+  erw [Hydra.EST.bind_of_ok _ (show IO.ofExcept (Lean.fromJson? json) s =
+    .ok (⟨job.drvPath, job.outputs, none⟩ : WorkEvidence) s by rw [accepted]; rfl)] at read
+  cases read
+  rfl
+
+/-- Matching the path is insufficient when the receiving store resolves
+it to a different NAR in the same interpreted view. -/
+theorem Receiving.reject_stale {target result root pin registry tag t}
+    (read : Receiving target result root pin registry tag t)
+    {view : DestinationObservation Artifact String} {other : Artifact}
+    (meaning : Interprets registry tag pin t view)
+    (resolved : view.resolve other.path = some other)
+    (same : other.path = root.path) (changed : other ≠ root) : False := by
+  rw [same] at resolved
+  exact changed (Option.some.inj (resolved.symm.trans (read.2.2.2 view meaning).1))
+
+/-- An exact worker receipt, the gateway's displayed fields and a single
+receiving observation. The terminal bytes and live store evidence are
+separate, even on a replay of the same assignment. -/
+def AtDestination (x : Sample) (job : Iets.Job) (route : DynamicScope)
+    (pool : Pool) (build : Jobset.Build) (info : Jobset.Publication) (path : String) : Prop :=
+  build.selection = ⟨x.name, x.output⟩ ∧ build.status = .succeeded ∧
+  build.derivationPath = job.drvPath ∧ x.receipt.result.derivationPath = job.drvPath ∧
+  x.receipt.result.outputName = x.output ∧ x.receipt.result.path = path ∧
+  Outputs.agrees job.outputs x.output path = true ∧
+  ∃ pub result current expected store s t u registry tag b,
+    Pool.publication pool = some pub ∧ info = ⟨(Publication.destination pub).name, true, none⟩ ∧
+    Pool.store pool = .inr store ∧ store.read x.handle.key s = .ok (.terminal (.succeeded x.bytes)) t ∧
+    result.handle = x.handle ∧ result.receipt.result = x.receipt.result ∧
+    LaunchDescriptor.decode x.handle.dispatch.descriptor = .ok (.exact expected) ∧
+    expected.profile = route.key ∧ expected.originStore = some route.originStore ∧
+    expected.targetStore = some route.targetStore ∧
+    NativePublication.observe (Publication.journal pub) (Publication.destination pub) result u =
+      .ok (some current) b ∧
+    ∃ final, Receiving (Publication.destination pub) result x.receipt.result.artifact
+      current.retained registry tag final
+
+open ReportMaterialization
+open RemoteEvaluationWork (Descriptor)
+local notation "Event" => Iets.Report × String
+local notation "Checkpoint" => Core.State ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome
+local notation "Page" => Core.Progress ByteArray Nat String (Array String) Event Iets.Job Iets.Diagnostic EvaluationOutcome String ByteArray
+local notation "Register" => RealizationHandoff.Registry Journal.Attempt (List String) String ByteArray
+local notation "Note" => Intent → Key → IO Unit
+local notation "Reader" => Journal.Reader ByteArray Event EvaluationOutcome
+
+variable {r : DurableReceipt} {x : Sample} {scope : Hydra.Web.Jobsets.Scope} {token authority : String}
+  {pool : EvaluationAdmission.Pool} {endpoint : Hydra.Evaluator.Grpc.Endpoint} {reconstructionBytes : Nat}
+  {p : EvaluationAdmission.Producer} {s t u v : Token} {registry : Register} {note : Note}
+  {reader : Reader} {prior : Checkpoint} {limit : Nat} {progress : Page} {a b : Token}
+
+/-- Follow a single registration returned by the materializer into the
+gateway read of that same intent and key. The original input, registry
+and worker histories must be anchored independently of the displayed
+path. The launch descriptor and ordinary job use local codec premises. -/
+theorem Seen.at_destination {allocation : JobsetRunRegistry.Allocation} {cut : Cut} {item : Intent}
+    {service : RemoteService} {observed : Option RunObservation}
+    {native : Pool} {route : DynamicScope} {build : Jobset.Build}
+    {info : Jobset.Publication} {path : String} {start stop : Token}
+    (seen : Seen allocation cut x) (valid : cut.intents.Valid)
+    (address : x.address = (DurableService.scopeBytes scope, token.toUTF8))
+    (decoded : DurableService.Decodes scope token x.run r)
+    (issued : pool.forRun authority endpoint r reconstructionBytes s = .ok p t)
+    (checked : p.checkOpen u = .ok () v)
+    (reflected : Reflected cut p u v registry item x.handle.key)
+    (anchored : prior.table.source = ⟨r.attempt.invocation.toNat, r.binding.source, r.binding.arguments⟩)
+    (applied : Applied r prior reader limit registry note progress a b)
+    (selected : (item, x.handle.key) ∈ progress.registrations)
+    (worker : Stores.worker (RemoteService.stores service) = some native.observer)
+    (dynamic : (Pool.config native).dynamicScope = some route)
+    (read : RemoteService.readUnreserved service observed item x.handle.key start = .ok build stop)
+    (publication : build.publication = some info) (advertised : build.outputPath = some path)
+    (terminal : ∀ store, Pool.store native = .inr store → ∀ raw h assignment i j bytes,
+      WorkEvidence.decode item start = .ok raw h →
+      store.authority x.handle.key h = .ok (.terminal assignment .succeeded) i →
+      store.read x.handle.key i = .ok (.terminal (.succeeded bytes)) j →
+      cut.worker.read x.handle.key = .terminal (.succeeded bytes))
+    (jobCodec : ∀ job : Iets.Job, item.evidence = WorkEvidence.encode job.drvPath job.outputs →
+      OrdinaryCodec job)
+    (descriptorCodec : ∀ (expected : LaunchDescriptor.Expected) descriptor,
+      expected.profile = route.key → expected.storeDir = some (Pool.tools native).storeDir.toString →
+      expected.originStore = some route.originStore → expected.targetStore = some route.targetStore →
+      LaunchDescriptor.encode expected = .ok descriptor →
+      LaunchDescriptor.decode descriptor = .ok (.exact expected)) :
+    ∃ work : Descriptor, ∃ page z row job,
+      work.attempt = x.run.attempt ∧ work.authority = authority ∧
+      r.binding.producer.authority = some authority ∧
+      work.profileBinding.toUTF8 = r.binding.producer.journalSource ∧
+      some work.operation = r.binding.producer.operation ∧
+      x.evaluation = ⟨0, none, work.encode⟩ ∧
+      reader.readPage work.attempt prior.cursor.next limit a = .ok (.page page) z ∧
+      page.attempt = work.attempt ∧ page.source = work.source ∧
+      row ∈ page.reports ∧ row.ordinal = x.ordinal ∧ row.report.1.name = x.name ∧
+      row.report.1.result = .ok job ∧ (∃ declared, (x.output, declared) ∈ job.outputs) ∧
+      progress.state.table.interpret.result.membership x.name =
+        some (⟨r.attempt.invocation.toNat, r.binding.source, r.binding.arguments⟩, job) ∧
+      item = ⟨x.origin, x.ordinal, x.evidence⟩ ∧
+      AtDestination x job route native build info path := by
+  obtain ⟨work, page, z, row, job, declared, _, evaluation, _, _, attempt, owner, auth, _,
+    profile, operation, reported, pageAttempt, pageSource, member, ordinal, name, answer,
+    offer, membership, _, evidence, output, exactItem, _⟩ :=
+    seen.from_open valid address decoded issued checked reflected applied selected
+  rw [anchored] at membership
+  refine ⟨work, page, z, row, job, attempt, owner, auth, profile, operation, evaluation,
+    reported, pageAttempt, pageSource, member, ordinal, name, answer, ⟨declared, offer⟩,
+    membership, exactItem, ?_⟩
+  obtain ⟨raw, store, pub, result, live, assignment, bytes, expected, h, i, j, k,
+    parsed, stores, configured, won, recorded, _, captured, _, _, accepted, selection, success,
+    _, drv, destination, displayed, encoded, _, _, routeKey, dir, origin, target, _, agrees⟩ :=
+      published worker dynamic read publication advertised
+  have encodedJob : item.evidence = WorkEvidence.encode job.drvPath job.outputs := by
+    rw [exactItem]; exact evidence
+  have jobEq := decode_job (jobCodec job encodedJob) encodedJob parsed
+  have descriptor := descriptorCodec expected _ routeKey dir origin target encoded
+  obtain ⟨receiptDrv, _, pathEq⟩ := agrees descriptor
+  have shared := terminal store stores raw h assignment i j bytes parsed won recorded
+  obtain ⟨handle, receipt, _⟩ := seen.matches_read live recorded (by
+    intro decision returned
+    rw [recorded] at returned
+    cases returned
+    exact shared) accepted
+  have bytesEq : x.bytes = bytes := by
+    have same := seen.terminal.symm.trans shared
+    cases same
+    rfl
+  rw [jobEq] at drv pathEq
+  rw [exactItem] at selection pathEq
+  have buildDrv : build.derivationPath = job.drvPath := drv
+  obtain ⟨receiver, tag, final, proof⟩ := receiving captured
+  refine ⟨selection, success, buildDrv, ?_, output, ?_, pathEq, pub, result, live, expected,
+    store, i, j, k, receiver, tag, stop, configured, destination, stores, ?_, handle.symm,
+    receipt.symm, ?_, routeKey, origin, target, captured, final, ?_⟩
+  · rw [receipt, receiptDrv, buildDrv]
+  · rw [receipt, displayed]
+  · rw [bytesEq]; exact recorded
+  · rw [handle]; exact descriptor
+  · rw [receipt]; exact proof
+
+end Hydra.Web.Jobsets.NativeAttribution
