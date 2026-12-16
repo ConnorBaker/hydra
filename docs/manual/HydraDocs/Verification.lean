@@ -535,7 +535,7 @@ nix build -L --no-link .#checks.x86_64-linux.postgres-headless-reconciliation
 nix build -L --no-link .#checks.x86_64-linux.postgres-planned-reconciliation
 ```
 
-The one-host {bpref "postgres-child-settlement"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies.
+The one-host {bpref "postgres-child-settlement"}[named child check] follows a managed worker through local Nix execution and recovery of the original named charge after lost settlement replies. The {bpref "postgres-realization-command"}[scheduler variant] starts the child through the installed command and checks the same occurrence at drain.
 
 ### Compare evaluators and transfer the results
 %%%
