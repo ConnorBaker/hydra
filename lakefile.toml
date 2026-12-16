@@ -168,6 +168,10 @@ name = "hydra-lib-elasticity-laws"
 path = "packages/elasticity/laws"
 
 [[require]]
+name = "hydra-lib-elasticity-postgres"
+path = "packages/elasticity/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-elasticity-rpc"
 path = "packages/elasticity/implementations/grpc"
 

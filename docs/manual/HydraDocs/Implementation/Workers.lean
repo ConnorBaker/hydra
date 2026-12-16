@@ -129,6 +129,7 @@ import HydraElasticityLaws.WarmPool.Kubernetes.Rebind
 import HydraElasticityKubernetes.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
+import HydraElasticityPostgres.WarmPool
 import HydraElasticitySQLite.WarmPool
 import HydraElasticitySQLite.WarmPool.Inspection
 import HydraElasticity.WarmPool.Verified
@@ -1516,6 +1517,16 @@ To fence orphaned reopen commands, read the retained counter then transactionall
 Explicitly requiring assigned holds enables the claimant and hold partial index. Count released assignments too, or a grant and release between idle reads disappears.
 :::
 
+:::definition "postgres-warm-pool-ledger" (parent := "warm-pool-implementation") (uses := "warm-pool-idle, postgres-named-capacity-ledger") (lean := "Hydra.Controller.WarmPool.Postgres.Config, Hydra.Controller.WarmPool.Postgres.provision, Hydra.Controller.WarmPool.Postgres.openLedger")
+This adapter supplies the scaler’s ledger on one protected ordinary PostgreSQL pool. Provision a fixed roster with no holds and closed gates. Retain the native pool UUID, canonical limits and separate deployment scope. Each new scaler compares and advances the epoch while preserving admitted instances. Serialize turns within an epoch and replace the scaler after an uncertain write.
+
+Grant, release and gate decisions lock the same pool row. Under `READ COMMITTED` the next statement sees grants committed while the scaler waited. Close requires the observed cumulative count of successful assignments and no remaining hold, including superseded and zero-unit assignments.
+
+At `2139380d`, `WarmLedgerPostgres.lean` passed on PostgreSQL 17.12 and 18.7 across immediate restart. A close blocked behind an uncommitted grant refused closure after commit. A complete grant and release between observations also defeated the earlier close. Replacement preserved the fresh worker identity and rejected a delayed enrollment and stale gate writes.
+
+The scaler alone cannot authorize launch or safe contraction. Every launch writer must atomically check the admitted instance, scope and exact held dispatch when consuming permission. Outstanding permissions and executing attempts must stay charged through retirement and drain. Contraction also requires ordered, versioned replica writes. Worker enforcement and promotion across writers remain open.
+:::
+
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
 Pin Deployment UID, ledger history, worker scope and claimant. Every merge patch carries observed `resourceVersion` and UID. Growth from zero requires observed generation, zero counts (including omitted counts) and no Pods matching the Service selector. A terminating Pod can block activation even when counts omit it.
 
@@ -1722,7 +1733,7 @@ On two isolated copies, change only the Deployment UID or advance the version th
 The fixture supplies Pod turnover independently. Scaler replacement alone need not change the Pod UID. A lost response alone leaves the provider effect unknown. A zero already committed before the version change can still have delayed physical effects.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "postgres-warm-pool-ledger, warm-pool-zero-fence, warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
 
 The {bpref "warm-pool-charged-rebind"}[charged turn] covers a charge already observed. A new grant after an idle close can still precede a delayed zero write before the {bpref "warm-pool-zero-fence"}[version fence]. Excluding even a desired zero during that new hold requires ordering grants against provider commits or fencing the pending write. Another demand read alone leaves a gap.
