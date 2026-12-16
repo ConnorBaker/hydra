@@ -114,5 +114,5 @@ def main (args : List String) : IO Unit := do
     else
       -- The native fixture cancels the slot after caching pending.
       check (answer.exitCode != 0 &&
-        answer.stderr.contains "managed grant unavailable or unsuccessful") answer.stderr
+        answer.stderr.contains "managed child cancelled, source recovery required") answer.stderr
     check ((← revision).toNat? == before.toNat?.map (· + 2)) "visits lost cursor progress"

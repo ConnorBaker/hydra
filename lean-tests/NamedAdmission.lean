@@ -982,6 +982,38 @@ private def heldVisits (source writer : Postgres.Transaction) (c : Config) (slot
     "changed the prepared slot on a subsequent sweep"
   return ← prepared.get
 
+-- Script command replies against the real retained grant. No script
+-- retires the slot, supplies quiescence or changes the source.
+open NamedRealizationConsumer.Postgres.Execution in
+private def retirementCuts (j : Job) : IO Unit := do
+  let dst ← IO.ofExcept (NamedRealizationConsumer.Postgres.project j.target j.call)
+  let i ← j.openInput dst
+  let grant ← recover j dst i
+  let ask := fun (client : WorkerDispatch.Client) => do
+    afterRetire i (← client.retire grant)
+  let settle := fun reply => WorkerDispatch.Client.mk fun _ cmd => pure (match cmd with
+    | .bind => .ok (.binding .bound)
+    | .revoke => .ok (.phase (some .stopping))
+    | .confirmQuiescence => .ok (.phase (some .quiescent))
+    | .settle => reply
+    | _ => .error .launchRejected)
+  let reject := fun client (message : String) => do
+    let .error e ← (ask client).toBaseIO | throw (IO.userError "accepted unconfirmed retirement")
+    check (e.toString.contains message) s!"wrong retirement failure ({e})"
+  reject ⟨fun _ _ => pure (.error .scopeRejected)⟩ "Bind refused scope"
+  reject ⟨fun _ _ => pure (.ok (.binding .unavailable))⟩ "refused retirement binding"
+  reject (settle (.error (.unobserved (IO.userError "lost reply")))) "Settle unobserved"
+  reject (settle (.ok (.settlement .unknown))) "retirement unconfirmed"
+  reject (settle (.ok (.settlement (.settled true)))) "retained slot"
+  rejectPage (afterRetire i (.ok (.unconfirmed (some .settled))))
+  rejectPage (afterRetire i (.ok (.unconfirmed (some .quiescent))))
+  let stopping : WorkerDispatch.Client := ⟨fun _ cmd => pure (match cmd with
+    | .bind => .ok (.binding .bound)
+    | .revoke | .confirmQuiescence => .ok (.phase (some .stopping))
+    | _ => .error .launchRejected)⟩
+  check (!(← ask stopping) && !(← ask (settle (.ok (.settlement .busy)))) &&
+    (← i.held 0) && (← original j).charged == some true) "retirement failed to preserve charges"
+
 private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot : Slot)
     (child : RealizationHandoff.SelectedIntent × Call) : IO Unit := do
   let (intent, call) := child
@@ -1053,6 +1085,27 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
           check (decide (h = handle)) "changed prepared work"
           if let some settings := slot.tools then (policy settings).prepare h)
         if let some settings := slot.tools then return ← executeChild settings job rpc handle port
+        retirementCuts job
+        -- A local failure is not an authorized destination decision. No
+        -- Start, Complete or retirement should follow this observation.
+        let sent ← IO.mkRef false
+        let failed : WorkerDispatch.ScopedTransport := ⟨fun token h cmd => do
+          unless token == t.token && decide (h = handle) do return .error .scopeRejected
+          match cmd with
+          | .bind => return .ok (.binding .bound)
+          | .observe => return .ok (.observation (some ⟨.active, some (.error ())⟩))
+          | _ =>
+            sent.set true
+            return .error .launchRejected⟩
+        let localFailure : NamedRealizationConsumer.Postgres.Round :=
+          ⟨source, writer, c, t, slot.pool, ⟨fun _ => pure (), fun _ _ => false⟩, failed⟩
+        let .error cause ← (localFailure.visit ⟨call, 0⟩).toBaseIO
+          | throw (IO.userError "accepted local failure")
+        check (cause.toString.contains "worker reported local failure" && !(← sent.get) &&
+          (← store.authority call.key) == .pending (some 0) &&
+          (← origin.authority.authority call.key) == .pending (some 0) &&
+          (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
+          "local failure changed a protected grant"
         -- Pending can still appear in the worker cache after cancellation.
         let stale ← IO.mkRef false
         rejectPage (bindSlot ⟨fun token h cmd => do
