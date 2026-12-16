@@ -774,7 +774,9 @@ public inductive RouteResponse where
 
 /-- One configured scheduler claimant and the result of its route check. -/
 public structure RouteObservation where
+  /-- Claimant enrolled for this realization route in the scheduler roster. -/
   claimant : UInt64
+  /-- Outcome of this read’s route check, including a skipped check. -/
   response : RouteResponse
   deriving BEq, Repr
 
@@ -842,6 +844,7 @@ public structure GrantObservation where
 /-- Position in one observed proposal matching this grant's route.
 The opaque batch identity permits comparison only within the same proposal. -/
 public structure ProposalObservation where
+  /-- Opaque identifier shared by selections from the same planning batch. -/
   batch : String
   /-- One-based position among matching selections visible on this page. -/
   position : Nat
