@@ -259,6 +259,19 @@ After collection the worker store reports the root invalid and its file is absen
 
 Move the source registry, source store and caches out of the configured paths. After receiver collection another sender process observes the same reference and complete closure without transfer or publication. Explicit receiver release and collection invalidate both receiving paths. The fixture assumes exclusive control of these isolated stores and supplies no interval guarantee across concurrent replacement.
 
+## Check the direct delivery channel
+%%%
+tag := "check-delivery-channel"
+%%%
+
+Run `nix build --no-link .#checks.x86_64-linux.delivery-channel`. The {ref "named-delivery-deployment"}[sender and receiver] use the native worker CLI, two HAProxy processes and a stock untrusted Nix daemon. The fixture issues an order from a real worker receipt with fixture registration and grant. Wrappers map explicit `local` selectors to two isolated stores and leave socket selectors unchanged. Both connections use loopback in one build sandbox. This trial does not exercise routing between machines.
+
+With both target paths missing, refuse a different client or server identity signed by the same CA and refuse crossed ports. Check the store connection independently with a validity query. With the intended identities that query succeeds. Strip the independent content address from signed cache metadata before importing at the source. The daemon must refuse the resulting copy without the signer’s public key. Check that both paths remain absent and the acknowledgement remains pending.
+
+Trust the signer and limit the listener’s reply size to lose the first successful confirmation. Check the exact order, roots and closure, a distinct receiving reference, the managed link, Nix root registration and recursive verification. Stop the daemon, move the source store and registry offline, collect the receiver and recheck the pin. Restart both proxies and the listener with a larger limit. Retry the pending delivery and require the same reference with a fresh tag and unchanged receiver record. Refuse another operation on identical data.
+
+Repeat all three channel refusals with `--check-named-delivery` against the confirmed acknowledgement. This observation needs only gRPC, so a failed copy cannot mask a control connection to the wrong peer. Restore the correct profiles and check a fresh reply for the original reference and closure. Both saved records remain byte for byte unchanged.
+
 ## Recover delivery after a partial publication
 
 `NamedDelivery.py` and `NamedDelivery.lean` count loopback cache archive response bytes for {bpref "named-receipt-recovery"}[receipt delivery]. Counts exclude metadata, headers and retries outside the fixture. The direct receiver exercises the same advertisement and copy operations as the {bpref "named-cache-installation"}[configured cache receiver]. This test invokes `NamedReceipt.receive` directly and omits the order protocol.

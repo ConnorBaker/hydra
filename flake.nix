@@ -275,6 +275,12 @@
           build-ingress = packages.${system}.hydra-headless-example.tests.build-ingress;
           completion-failover = hydraJobs.nixosTests.completion-failover.${system};
           completion-history = hydraJobs.nixosTests.completion-history.${system};
+          delivery-channel = import ./deploy/delivery-channel/check.nix {
+            inherit pkgs;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+            worker = packages.${system}.hydra-worker-unwrapped;
+            channel = packages.${system}.hydra-delivery-channel;
+          };
           delivery-routes = import ./lean-tests/delivery-routes.nix {
             inherit pkgs;
             leanRuntime = packages.${system}.hydra-lean-runtime;
@@ -486,6 +492,7 @@
           };
         }
         // nixpkgs.lib.optionalAttrs (builtins.elem system linuxSystems) {
+          hydra-delivery-channel = import ./deploy/delivery-channel/package.nix { inherit pkgs; };
           hydra-lean-shared = lean.leanShared;
           hydra-phase-collect = pkgs.callPackage programs.hydra-phase-collect.wrap { };
           hydra-init-two-hosts = import ./examples/two-hosts {

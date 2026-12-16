@@ -550,8 +550,32 @@ Wait for listener bind. No health probe is available. Save `sender.json` beside 
 *Direct delivery.* In `sender.json` replace the `publisher` field with `"directSocket":"/run/hydra/receiver.sock"`. In `listener.json` replace the `cache` field with `"preStaged":true`. Omit both `NIKS3` exports. Keep the logical receiver, its registry directory and the protected order unchanged. Each endpoint accepts exactly one mode.
 
 * Make the receiving store’s stock Nix daemon socket available to the worker at that absolute path. Use canonical components containing letters, digits, underscores, hyphens or dots. Protect the socket and its parent directories against replacement. Grant only the required store access and configure Nix trust for the imported paths.
-* The daemon must serve the store used by the receiving process. For example, two local containers can expose separate stores and share the receiving daemon socket. No Nix client plugin or SSH store is required. Hydra supplies no cross-host socket bridge or peer authentication. A remote bridge would have to authenticate both ends and protect the store protocol independently of gRPC.
+* The daemon must serve the store used by the receiving process. For example, two local containers can expose separate stores and share the receiving daemon socket. No Nix client plugin or SSH store is required. For separate Linux hosts use the channel below or provide equivalent protection for both connections.
 * The sender pins its gRPC host and port and the daemon socket path in the pending ACK. Keep those locators through reconciliation and observation. Earlier cache ACKs remain usable with cache settings. Switching between direct and cache configurations for a saved ACK fails.
+
+## Connect direct delivery across Linux hosts
+
+The optional HAProxy profiles carry gRPC and the stock Nix daemon protocol on separate mutually authenticated TLS connections. Set both JSON hosts to `127.0.0.1`, the listener port to `50076` and the sender port to `50077`. Give each side a private local network and socket directory. Only authorized processes may access loopback services, the raw daemon socket or the sender’s forwarded socket.
+
+Provision each host’s own certificate chain and private key in `/run/hydra/tls/identity.pem` and the trusted CA bundle in `ca.pem` there. Keep these files outside the Nix store. Assign unique peer names and protect CA issuance and both profiles. The sender checks the receiver’s DNS identity and offers a distinct ALPN identifier on each connection. The receiver checks the worker certificate’s subject common name and the negotiated identifier for each port.
+
+On the receiver, provide a dedicated stock daemon serving the listener’s store at `/run/hydra/import.sock`. Use `nix daemon` with `--force-untrusted`, the `daemon-trust-override` experimental feature and `require-sigs = true`. Configure the trusted signing keys and sign the worker closure as required by the receiving store. Restrict the daemon’s resources and access independently. The worker gains the full untrusted daemon interface, which can accept requests beyond a particular delivery order. Never forward a privileged daemon.
+
+Start the listener and daemon, then keep the following process running on the receiver. Substitute the receiving host’s address and the worker’s identity.
+
+```
+nix run .#hydra-delivery-channel -- receive /run/hydra/tls worker.example.org 192.0.2.30 5443 5444 50076 /run/hydra/import.sock
+```
+
+On the worker run the corresponding process with the receiver’s identity, the same remote address and ports, and the `directSocket` path.
+
+```
+nix run .#hydra-delivery-channel -- send /run/hydra/tls receiver.example.org 192.0.2.30 5443 5444 50077 /run/hydra/receiver.sock
+```
+
+Protect the binding between these local endpoints, peer identities, physical stores, registries and authorized order throughout recovery. The saved sender locators cannot detect a reconfigured proxy. The {ref "check-delivery-channel"}[channel test] exercises both profiles on loopback. Authenticated provisioning and history continuity remain {bpref "named-delivery-deployment-refinement"}[deployment obligations].
+
+## Save the acknowledgement and deliver
 
 Reserve one unused canonical absolute acknowledgement path per occurrence and receiver. Keep it and its `.lock`, `.new`, `.publication` and `.publication.new` companions disjoint from every other file, including through filesystem aliases. Reserve those names for existing ACKs too. Use a filesystem supporting shared and exclusive locks and atomic rename. Stop older writers before upgrading.
 

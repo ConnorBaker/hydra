@@ -167,6 +167,7 @@ def main (args : List String) : IO Unit := do
         citation.derivation, citation.output, claim.root.path, ← IO.ofExcept (NamedReceipt.encode live)⟩⟩
   let file := System.FilePath.mk (directory ++ ".order")
   Issuance.run file (some (request, report)) readers
+  if mode == "issue" then return
   let order : Order ← Command.readExact file
   if mode == "substitute" then
     let job := ["a", "b"]
