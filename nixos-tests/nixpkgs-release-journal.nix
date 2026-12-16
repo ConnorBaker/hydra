@@ -173,9 +173,14 @@ in
             "executable": iets, "args": capture_args(run),
         }, sort_keys=True, separators=(",", ":"))
 
+    offers = {}
+
+    def offer_for(run):
+        return json.dumps(offers[run["invocation"]], separators=(",", ":"))
+
     def observe(run):
         output = controller.succeed(shlex.join([
-            verifier, "verify", endpoint, run["invocation"], binding_for(run),
+            verifier, "verify", endpoint, run["invocation"], binding_for(run), offer_for(run),
         ]), timeout=rpc_timeout)
         receipt = json.loads(output)
         assert receipt["invocation"] == run["invocation"], receipt
@@ -213,6 +218,14 @@ in
         expected = preview(iets, "eval-jobs")
         alternate = preview(nix_eval_jobs)
         assert alternate == expected, (alternate, expected)
+        # Freeze the other evaluator's preview before opening the capture journal.
+        offers[run["invocation"]] = {
+            "binding": binding_for(run),
+            "jobs": [
+                {"attrPath": name, "system": run["source"]["system"], "drvPath": drv, "outputs": outputs}
+                for name, (drv, outputs) in alternate.items()
+            ],
+        }
         tarball = expected[("tarball",)][0]
         assert tarball.endswith("." + run["source"]["shortRev"] + ".drv"), tarball
         paths = [drv for drv, _ in expected.values()]
@@ -234,8 +247,7 @@ in
         receipt = observe(run)
         observed = {tuple(job["name"]): (job["drvPath"], job["outputs"]) for job in receipt["jobs"]}
         assert observed == expected, (observed, expected)
-        # The remote receipt projects names, derivations and outputs. Also
-        # check the system field on the original instantiating Iets rows.
+        # Cross-check the remote projection against the original instantiating rows.
         rows = evaluator.succeed(shlex.join([
             "${sqlite}", "-readonly", "${database}",
             "SELECT json(CAST(report AS TEXT)) FROM hydra_eval_reports "
@@ -290,11 +302,37 @@ in
         assert observe(earlier) == first
         assert observe(later) == second
 
+    with subtest("Replay requires the independent preview even when the selected names agree"):
+        offer = offers[earlier_invocation]
+        jobs = offer["jobs"]
+        command = [verifier, "verify", endpoint, earlier_invocation, binding_for(earlier)]
+        reversed_offer = dict(offer, jobs=jobs[::-1])
+        replay = controller.succeed(shlex.join([*command, json.dumps(reversed_offer)]), timeout=rpc_timeout)
+        assert json.loads(replay) == first
+        for changed in [
+            dict(offer, binding=binding_for(later)),
+            dict(offer, jobs=jobs[:-1]),
+            dict(offer, jobs=[jobs[1], *jobs[1:]]),
+            dict(offer, jobs=[dict(jobs[0], attrPath=["unexpected"]), *jobs[1:]]),
+            dict(offer, jobs=[dict(jobs[0], drvPath=jobs[1]["drvPath"]), *jobs[1:]]),
+            dict(offer, jobs=[dict(jobs[0], outputs=jobs[1]["outputs"]), *jobs[1:]]),
+        ]:
+            status, message = controller.execute(shlex.join([
+                *command, json.dumps(changed),
+            ]) + " 2>&1", timeout=rpc_timeout)
+            assert status != 0 and "release inventory mismatch" in message, message
+
     with subtest("Later-first observation coalesces rechecks and preserves exact revision demand"):
-        controller.succeed(shlex.join([
-            verifier, "verify-standing", endpoint, earlier_invocation, binding_for(earlier),
+        standing = [
+            verifier, "verify-standing", endpoint, earlier_invocation, binding_for(earlier), offer_for(earlier),
             later_invocation, binding_for(later),
-        ]), timeout=rpc_timeout)
+        ]
+        stale = dict(offers[earlier_invocation], binding=binding_for(later))
+        status, message = controller.execute(shlex.join([
+            *standing, json.dumps(stale),
+        ]) + " 2>&1", timeout=rpc_timeout)
+        assert status != 0 and "release inventory mismatch" in message, message
+        controller.succeed(shlex.join([*standing, offer_for(later)]), timeout=rpc_timeout)
 
     nix = "${pkgs.nix}/bin/nix"
     source = "http://${nodes.evaluator.networking.primaryIPAddress}:${toString cachePort}"
