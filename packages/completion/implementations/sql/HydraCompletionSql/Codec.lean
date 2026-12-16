@@ -4,6 +4,7 @@ public import HydraCompletionApi.Completion
 public import HydraCompletionApi.GrantRecovery
 public import HydraSql.Batch
 import HydraSql.Identifier
+import all Init.System.ST
 
 /-! Completion and grant codecs shared by the local SQL CLI adapters. -/
 
@@ -32,6 +33,56 @@ public def parseResolveResult : String → IO ResolveResult
   | "conflict" => pure .conflict
   | "unknown" => pure .unknown
   | _ => throw (IO.userError "unexpected completion resolution result from SQL adapter")
+
+/-- The exact scalar expected from either basic completion table. -/
+public def observationToken : Observation → String
+  | .unknown => "unknown"
+  | .pending => "pending"
+  | .terminal d => outcomeName d
+
+/-- The exact comparison token expected from either basic transaction. -/
+public def resolutionToken : ResolveResult → String
+  | .unknown => "unknown"
+  | .committed => "committed"
+  | .alreadyCommitted => "already-committed"
+  | .conflict => "conflict"
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- A failed query propagates unchanged. Absence requires a successful
+query returning the token for an unknown generation. -/
+public theorem query_failed {α : Type} {action : IO α} {query : IO String}
+    {parse : String → IO α} {s t : World} {err : IO.Error}
+    (installed : action = (query >>= parse)) (failed : query s = .error err t) :
+    action s = .error err t := by
+  rw [installed]
+  change EST.bind _ _ s = _
+  unfold EST.bind
+  rw [failed]
+
+/-- Decode the observed status at the query's actual return boundary. -/
+public theorem read_token {action : IO Observation} {query : IO String}
+    {s t : World} {seen : Observation}
+    (installed : action = (query >>= parseObservation))
+    (returned : query s = .ok (observationToken seen) t) : action s = .ok seen t := by
+  rw [installed]
+  change EST.bind _ _ s = _
+  unfold EST.bind
+  rw [returned]
+  cases seen with
+  | terminal d => cases d <;> rfl
+  | _ => rfl
+
+/-- Decode the comparison made by the successful transaction. -/
+public theorem resolve_token {action : IO ResolveResult} {query : IO String}
+    {s t : World} {receipt : ResolveResult}
+    (installed : action = (query >>= parseResolveResult))
+    (returned : query s = .ok (resolutionToken receipt) t) : action s = .ok receipt t := by
+  rw [installed]
+  change EST.bind _ _ s = _
+  unfold EST.bind
+  rw [returned]
+  cases receipt <;> rfl
 
 /-- Decode a committed authority entry, including a settled assignment. -/
 public def parseAuthorityEntry (answer : String) : IO Authorized.Entry := do

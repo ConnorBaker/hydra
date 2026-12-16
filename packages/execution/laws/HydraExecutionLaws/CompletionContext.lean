@@ -1,5 +1,6 @@
 module
 
+public import HydraCompletionApi.Store
 public import HydraExecutionLaws.BackendSubstitution
 public import HydraExecutionLaws.Persistence
 import all HydraExecutionLaws.BackendSubstitution
@@ -7,6 +8,8 @@ import all HydraExecutionLaws.InvocationHistory
 import all HydraExecutionLaws.ConcurrentGrants
 import all HydraExecutionLaws.Persistence
 import all HydraCompletionApi.Completion
+import all Init.System.ST
+import all Init.System.IO
 
 /-! Substituting evolving completion histories, including interrupted calls.
 
@@ -512,5 +515,131 @@ public theorem lost_resolution_read (history : History) (q : Key) (d : Outcome)
       rw [← eq, pending] at h
       cases h
     · cases h
+
+/-- Interrupt the caller immediately before issuing a resolution or after
+receiving its first-commit reply. Use the same error at either boundary. -/
+public def interrupt (store : Store) (k : Key) (d : Outcome) (applied : Bool)
+    (cause : IO.Error) : IO ResolveResult := do
+  if applied then
+    let reply ← store.resolve k d
+    if reply != .committed then return reply
+  throw cause
+
+/-- Read before retrying, then check a changed proposal and read again. -/
+public def retryAfterRestart (store : Store) (k : Key) (d other : Outcome) :
+    IO (Observation × ResolveResult × ResolveResult × Observation) := do
+  let before ← store.read k
+  let exactReply ← store.resolve k d
+  let changed ← store.resolve k other
+  return (before, exactReply, changed, ← store.read k)
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+/-- Interpret consecutive callbacks in one retained history. The caller
+may reopen a different handle. There is no intervening write to this key.
+Each transaction's answer belongs to its own read or comparison. -/
+public def Restart (engine : Persistence.Sql.Engine) (original reopened : Store)
+    (initial : History) (k : Key) (d other : Outcome) (applied : Bool)
+    (s u v : World) : Prop :=
+  let act := Persistence.Sql.basic engine
+  let first := act initial (.resolve k d)
+  let retained := if applied then first.2 else initial
+  let again := act retained (.resolve k d)
+  let changed := act again.2 (.resolve k other)
+  (applied = true → ∃ t result, first.1 = .resolved result ∧
+    original.resolve k d s = .ok result t) ∧
+  ∃ a b c r otherReply,
+    reopened.read k u = .ok (retained.read k) a ∧
+    again.1 = .resolved r ∧ reopened.resolve k d a = .ok r b ∧
+    changed.1 = .resolved otherReply ∧ reopened.resolve k other b = .ok otherReply c ∧
+    reopened.read k c = .ok (changed.2.read k) v
+
+/-- Either engine gives the same error and the same four observations
+for a given interruption point. Only the post-commit case needs a policy
+that allows an unanswered effect in the observed resolution/read prefix. -/
+public theorem Restart.observed {engine : Persistence.Sql.Engine} {original reopened : Store}
+    {initial : History} {k : Key} {d other : Outcome} {applied : Bool} {s u v : World}
+    (calls : Restart engine original reopened initial k d other applied s u v)
+    (pending : initial.read k = .pending) (different : other ≠ d) (cause : IO.Error) :
+    let seen := if applied then Observation.terminal d else .pending
+    let receipt := if applied then ResolveResult.alreadyCommitted else .committed
+    (∃ t, interrupt original k d applied cause s = .error cause t) ∧
+    retryAfterRestart reopened k d other u = .ok (seen, receipt, .conflict, .terminal d) v ∧
+    (∀ loss, [(.resolve k d, none), (.read k, some (.observed seen))] ∈
+      observations (attempts direct Set.univ loss) initial ↔ (applied → loss)) := by
+  intro seen receipt
+  unfold Restart at calls
+  rw [Persistence.Sql.basic_step] at calls
+  obtain ⟨first, a, b, c, r, otherReply, read, exactReply, repeated, comparison, changed, final⟩ := calls
+  have committed : initial.resolve k d = (.committed, Function.update initial k (.terminal d)) := by
+    simp [History.resolve, pending]
+  have recorded : History.read (Function.update initial k (.terminal d)) k = .terminal d := by
+    exact Function.update_self ..
+  have classification : r = receipt ∧ otherReply = .conflict ∧
+      reopened.read k u = .ok seen a ∧ reopened.read k c = .ok (.terminal d) v := by
+    cases applied <;>
+      simp [step, Prod.map, History.resolve, recorded, pending, different, receipt, seen]
+        at exactReply comparison read final ⊢ <;>
+      exact ⟨exactReply.symm, comparison.symm, read, final⟩
+  obtain ⟨rfl, rfl, initialRead, terminalRead⟩ := classification
+  refine ⟨?_, ?_, ?_⟩
+  · cases applied with
+    | false => exact ⟨s, rfl⟩
+    | true =>
+      obtain ⟨t, result, eq, call⟩ := first rfl
+      simp [step, committed] at eq
+      subst result
+      refine ⟨t, ?_⟩
+      unfold interrupt
+      simp only [↓reduceIte]
+      change EST.bind _ _ s = _
+      unfold EST.bind
+      rw [call]
+      rfl
+  · unfold retryAfterRestart
+    change EST.bind _ _ u = _
+    unfold EST.bind
+    rw [initialRead]
+    change EST.bind _ _ a = _
+    unfold EST.bind
+    rw [repeated]
+    change EST.bind _ _ b = _
+    unfold EST.bind
+    rw [changed]
+    change EST.bind _ _ c = _
+    unfold EST.bind
+    rw [terminalRead]
+    rfl
+  · intro loss
+    cases applied with
+    | true =>
+      obtain ⟨allowed, excluded⟩ := lost_resolution_read initial k d pending
+      cases loss
+      · exact ⟨fun h => (excluded h).elim, fun h => by cases h rfl⟩
+      · exact ⟨fun _ _ => rfl, fun _ => allowed⟩
+    | false =>
+      refine ⟨fun _ h => (by cases h), fun _ => ⟨initial, ?_⟩⟩
+      refine .stepL (s2 := initial) (.single ⟨Set.mem_univ _, .inl ⟨rfl, rfl⟩⟩)
+        (.stepL (s2 := initial) (.single ⟨Set.mem_univ _, .inr ⟨.inl ?_, rfl⟩⟩) (.refl _ _))
+      exact congrArg (fun o => some (Reply.observed o)) pending.symm
+
+/-- The two providers need only agree on pending status for this key.
+With consecutive effects, the four cold observations agree exactly when
+the interruption falls on the same side of the first commit. -/
+public theorem Restart.paired {x y x' y' : Store} {h h' : History} {k : Key}
+    {d other : Outcome} {left right : Bool} {s u v s' u' v' : World}
+    (one : Restart .sqlite x y h k d other left s u v)
+    (two : Restart .postgres x' y' h' k d other right s' u' v')
+    (pending : h.read k = .pending) (pending' : h'.read k = .pending)
+    (different : other ≠ d) (cause : IO.Error) :
+    (∃ t, interrupt x k d left cause s = .error cause t) ∧
+    (∃ t, interrupt x' k d right cause s' = .error cause t) ∧
+    ((∃ result, retryAfterRestart y k d other u = .ok result v ∧
+      retryAfterRestart y' k d other u' = .ok result v') ↔ left = right) := by
+  obtain ⟨lost, a, _⟩ := one.observed pending different cause
+  obtain ⟨lost', b, _⟩ := two.observed pending' different cause
+  refine ⟨lost, lost', ?_⟩
+  rw [a, b]
+  cases left <;> cases right <;> simp
 
 end Hydra.BackendSubstitution.CompletionContext

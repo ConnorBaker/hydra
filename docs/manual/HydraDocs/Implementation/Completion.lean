@@ -74,6 +74,12 @@ SQL completion
 Both command-line clients classify resolution under serialization. PostgreSQL locks the generation row. SQLite uses its write transaction.
 :::
 
+:::theorem "basic-sql-callbacks" (parent := "sql-backend") (uses := "sql-completion-adapters") (lean := "Hydra.Completion.SQLite.basicSchema, Hydra.Completion.SQLite.readStatement, Hydra.Completion.SQLite.basicResolution, Hydra.Completion.SQLite.basic_queries, Hydra.Completion.Postgres.readStatement, Hydra.Completion.Postgres.basicResolution, Hydra.Completion.Postgres.basic_queries, Hydra.Completion.Sql.observationToken, Hydra.Completion.Sql.resolutionToken, Hydra.Completion.Sql.read_token, Hydra.Completion.Sql.resolve_token, Hydra.Completion.Sql.query_failed")
+After a successful open, each basic store reads and resolves the requested generation through the specified statements. SQLite uses the path returned by initialization. PostgreSQL sends both statements to the configured writer. Successful scalar answers decode to their exact observation or comparison receipt. A client error propagates unchanged. A successful absence token decodes to an unknown generation.
+
+These equations expose the client actions. The provider must still justify transaction results, atomicity and history continuity across reopen.
+:::
+
 ## Routing writes through promotion
 
 :::theorem "promotion-route-history" (parent := "authority-promotion") (uses := "fenced-route-refinement") (lean := "Hydra.Completion.PromotionRoute.State.history_preserves, Hydra.Completion.PromotionRoute.State.begin_denotesWithdraw, Hydra.Completion.PromotionRoute.State.pending_exclusive, Hydra.Completion.PromotionRoute.State.unobserved_install_recovery, Hydra.Completion.PromotionRoute.State.install_denotesPublish")

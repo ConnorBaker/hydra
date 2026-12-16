@@ -330,10 +330,14 @@ private def reserveIn (execute : String → IO String) (table : String) (key : K
   END $$"
   discard <| execute command
 
+/-- Exact basic comparison sent through the writer transaction. -/
+public def basicResolution (key : Key) (outcome : Outcome) : String :=
+  s!"SELECT hydra_completion.resolve_request(
+    {key.request}, {key.generation}, '{Sql.outcomeName outcome}')"
+
 private def resolve (execute : String → IO String) (key : Key) (outcome : Outcome) :
     IO ResolveResult := do
-  let command := s!"SELECT hydra_completion.resolve_request(
-    {key.request}, {key.generation}, '{Sql.outcomeName outcome}')"
+  let command := basicResolution key outcome
   let result ← execute command
   Sql.parseResolveResult result
 
@@ -366,6 +370,22 @@ private def openStoreWith (execute : String → IO String) : IO Store := do
 open a store. A database error leaves the operation outcome unconfirmed. -/
 public def openStore (executable : System.FilePath) : IO Store :=
   openStoreWith (transaction executable ·)
+
+/-- Both basic operations use the configured writer client. In particular
+the basic read uses the same transaction mode as the resolution. -/
+public theorem basic_queries {exe : System.FilePath} {store : Store}
+    {s t : ST.Internal.Void IO.RealWorld} (opened : openStore exe s = .ok store t) :
+    (∀ k, store.read k = (commandTransaction { cmd := exe.toString }
+      (readStatement k) false >>= Sql.parseObservation)) ∧
+    ∀ k d, store.resolve k d = (commandTransaction { cmd := exe.toString }
+      (basicResolution k d) false >>= Sql.parseResolveResult) := by
+  unfold openStore openStoreWith at opened
+  change EST.bind _ _ s = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · cases opened
+    exact ⟨fun _ => rfl, fun _ _ => rfl⟩
+  · contradiction
 
 /-- Open a completion store behind a promotion gate. Each operation asks
 the independent routing authority for the current route. The transaction also
