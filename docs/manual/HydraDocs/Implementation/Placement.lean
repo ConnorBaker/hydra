@@ -62,6 +62,7 @@ import HydraEvaluationLinux.ManagedIets.Telemetry.Report
 import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Profiles
 import HydraEvaluation.Usage.Execution
+import HydraEvaluationSQLite.InputQuote
 import HydraFoundation.Injective
 import HydraPlacementLaws.Protocol.Placement.Advice
 import HydraPlacementSession.Protocol.Placement.Service
