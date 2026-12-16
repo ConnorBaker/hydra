@@ -36,6 +36,34 @@ public structure Scope where
 private def Scope.selected (scope : Scope) : String :=
   s!"EXISTS (SELECT 1 FROM hydra_queue_report_policy WHERE singleton = 1 AND binding = X'{Sql.encodeBlob scope.policy}')"
 
+/-- One selection on the parent request and generation named by the grant.
+The citation retains the original producer and placement. -/
+public structure Receipt where
+  name : List String
+  selection : String
+  ordinal : Nat
+  evidence : String
+  request : UInt64
+  generation : UInt64
+  deriving Lean.ToJson, Lean.FromJson, DecidableEq
+
+/-- Read only the parent inventory. The registry can be ahead after an
+interrupted page. Its history must continue through checkpoint commit. -/
+public structure Coverage where
+  fresh : Except String (Array Receipt)
+  observe : IO (Array Receipt)
+
+/-- The checkpoint could not be paired with the registration history. -/
+public inductive Unavailable where
+  | missingFrontier
+  | invalidFrontier
+  | missingReceipt
+  deriving Repr
+
+/-- Require exact keys and citations, including those from previous pages. -/
+public def covered (required observed : Array Receipt) : Except Unavailable Unit := do
+  unless required.all (fun item => decide (item ∈ observed)) do throw .missingReceipt
+
 /-- The unfinished, originally granted report obligations under one pinned
 materialization policy. -/
 public structure Journal where
@@ -48,10 +76,12 @@ public structure Journal where
   position : RecordedGrant → IO Position
   /-- Retrieve first answers for the names appearing on this page. -/
   prior : RecordedGrant → Rows → IO Rows
+  /-- Verify the checkpoint before attempting a new allocation. -/
+  verify : RecordedGrant → IO (Array Receipt) → IO Unit
   /-- Append a validated journal page and advance its frontier atomically.
   The caller supplies the exact decoded rows from the confirmed producer,
   after obtaining all corresponding registration receipts. -/
-  append : RecordedGrant → Position → Rows → Option (Journal.Terminal IetsJournal.TerminalOutcome) → IO Unit
+  append : RecordedGrant → Position → Rows → Option (Journal.Terminal IetsJournal.TerminalOutcome) → Coverage → IO Unit
   /-- Observe the attempted range in one read snapshot. A matching frontier
   can include later reports or a newly observed marker. Absence of a match
   gives no permission to overwrite any row. -/
@@ -64,6 +94,13 @@ private def schema : String := s!"
   CREATE TABLE IF NOT EXISTS hydra_queue_report_policy (
     singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
     binding BLOB NOT NULL
+  ) STRICT;
+  CREATE TABLE IF NOT EXISTS hydra_queue_report_receipts (
+    request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
+    next_ordinal TEXT NOT NULL, receipts BLOB NOT NULL,
+    PRIMARY KEY (request_id, generation, operation),
+    FOREIGN KEY (request_id, generation, operation) REFERENCES {tablePrefix}_grants
+      (request_id, generation, operation)
   ) STRICT;
   CREATE TABLE IF NOT EXISTS hydra_queue_materialized_grants (
     request_id TEXT NOT NULL,
@@ -154,6 +191,37 @@ private def position (sqlite ledger : System.FilePath) (scope : Scope) (grant : 
   let outcome ← IO.ofExcept (IetsJournal.decodeTerminal bytes)
   unless next ≤ count && outcome.validReportCount count do throw invalid
   return ⟨next, some ⟨count, outcome⟩⟩
+
+-- Absence on an older nonempty checkpoint cannot establish which keys
+-- were confirmed. An empty array is itself a durable, explicit answer.
+private def decodeReceipts (line : String) (next : Nat) : Except Unavailable (Array Receipt) := do
+  if line.isEmpty then
+    if next == 0 then return #[]
+    throw .missingFrontier
+  let [ordinal, encoded] := line.splitOn ":" | throw .invalidFrontier
+  let some bytes := Sql.decodeBlob encoded | throw .invalidFrontier
+  let some text := String.fromUTF8? bytes | throw .invalidFrontier
+  let .ok items := Lean.Json.parse text >>= Lean.fromJson? (α := Array Receipt) | throw .invalidFrontier
+  unless ordinal == toString next && (toJson items).compress == text &&
+      items.all (fun r => r.ordinal < next) do throw .invalidFrontier
+  return items
+
+private def checked {α} (result : Except Unavailable α) : IO α := do
+  match result with
+  | .ok value => return value
+  | .error reason => throw (IO.userError s!"report registration coverage unavailable ({repr reason})")
+
+private def saved (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
+    (before : Position) : IO (Array Receipt) := do
+  let line ← readGrant sqlite ledger scope grant s!"
+    SELECT next_ordinal || ':' || lower(hex(receipts))
+      FROM hydra_queue_report_receipts WHERE {key grant};"
+  checked (decodeReceipts line before.next)
+
+private def verify (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
+    (observe : IO (Array Receipt)) : IO Unit := do
+  let required ← saved sqlite ledger scope grant (← position sqlite ledger scope grant)
+  if !required.isEmpty then checked (covered required (← observe))
 
 private def nameLiteral (report : Iets.Report) : String :=
   s!"X'{Sql.encodeBlob (toJson report.name).compress.toUTF8}'"
@@ -261,7 +329,7 @@ private def interrupted (observe : IO (Option Position)) (cause : IO.Error) : IO
   | _ => throw cause
 
 private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (before : Position)
-    (rows : Rows) (terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome)) : IO Unit := do
+    (rows : Rows) (terminal : Seal) (coverage : Coverage) : IO Unit := do
   let next := before.next + rows.size
   for row in rows, i in [:rows.size] do
     unless row.ordinal == before.next + i do throw (IO.userError "nonconsecutive evaluator report page")
@@ -270,6 +338,13 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
   if let some value := terminal then
     unless next ≤ value.reportCount && value.outcome.validReportCount value.reportCount do
       throw (IO.userError "invalid evaluator terminal bound")
+  let retained ← saved sqlite ledger scope grant before
+  let fresh ← IO.ofExcept coverage.fresh
+  unless fresh.all (fun r => before.next ≤ r.ordinal && r.ordinal < next) do
+    throw (IO.userError "registration outside the attempted report page")
+  let required := retained ++ fresh
+  if !required.isEmpty then checked (covered required (← coverage.observe))
+  let receipts := Sql.encodeBlob (toJson required).compress.toUTF8
   let (count, outcome) := marker terminal
   let (oldCount, oldOutcome) := marker before.terminal
   let insert := String.join (rows.toList.map fun row => s!"
@@ -296,20 +371,24 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
         AND EXISTS (SELECT 1 FROM {tablePrefix}_grants WHERE {condition})
         AND {scope.selected}
         AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE {key grant});
-    INSERT INTO report_guard VALUES (changes());", insert, closing]
+    INSERT INTO report_guard VALUES (changes());
+    INSERT INTO hydra_queue_report_receipts VALUES
+      ('{grant.call.key.request}', '{grant.call.key.generation}', '{grant.call.operation}', '{next}', X'{receipts}')
+      ON CONFLICT (request_id, generation, operation) DO UPDATE SET
+        next_ordinal = excluded.next_ordinal, receipts = excluded.receipts;", insert, closing]
   let status ← SQLiteHistory.queryPinnedWrite scope.lineage sqlite ledger commands
   unless status == (if done then toString next else "open") do
     throw (IO.userError "the named evaluation report checkpoint conflicts with the retained history")
 
 private def append (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
-    (before : Position) (rows : Rows) (terminal : Seal) : IO Unit := do
-  match ← (writePage sqlite ledger scope grant before rows terminal).toBaseIO with
+    (before : Position) (rows : Rows) (terminal : Seal) (coverage : Coverage) : IO Unit := do
+  match ← (writePage sqlite ledger scope grant before rows terminal coverage).toBaseIO with
   | .ok () => return
   | .error cause => interrupted (readback sqlite ledger scope grant before rows terminal) cause
 
 private def handle (sqlite ledger : System.FilePath) (scope : Scope) (maximumRequest : UInt64) : Journal :=
   ⟨scope, readRound sqlite ledger scope maximumRequest, position sqlite ledger scope, prior sqlite ledger scope,
-    append sqlite ledger scope, readback sqlite ledger scope, finishUnselected sqlite ledger scope⟩
+    verify sqlite ledger scope, append sqlite ledger scope, readback sqlite ledger scope, finishUnselected sqlite ledger scope⟩
 
 /-- Use the reservation store's existing history. Never provision a replacement
 identity at the report path. Pin the policy before scanning any grants. -/
