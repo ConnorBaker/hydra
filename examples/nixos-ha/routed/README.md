@@ -150,9 +150,10 @@ nix build --no-link -L .#checks.x86_64-linux.nixos-ha-routed-source-loss
 The [driver](source_loss.py) serves the controller’s staged derivation
 from a second signed HTTP cache. Before registration it compares every
 NAR hash, size and reference with the evaluator’s local closure. It checks
-the mirror signatures advertised for the derivation and input, then tests
-wrong-key refusal on the input-addressed builder. Stock Nix can trust
-content-addressed paths without a signature.
+the mirror signatures on the derivation and input separately. Nix can
+trust content-addressed paths without signatures. For each HTTP record
+served by the pinned `nix-serve-ng`, Nix must reject the result cache’s
+key and accept the mirror’s key.
 
 The worker starts with the mirror as its only configured derivation cache.
 After registration and replay, stop the evaluator’s cache while leaving
@@ -162,8 +163,9 @@ input and output must remain absent and neither pool may have a grant.
 
 Reconciliation must produce the same report and dispatch evidence checked
 by the retained variant, including a single joined launch, its native
-receipt and both released charges. After replay, compare the staged
-worker closure with the original while the evaluator’s cache stays down.
+receipt and both released charges. Before offline replay, compare the staged
+worker closure with the original and check that the evaluator’s cache
+is still unavailable.
 The operator chooses and verifies the mirror in advance. This test covers
 a cache outage without automatic source selection or loss of the
 evaluator’s local store.

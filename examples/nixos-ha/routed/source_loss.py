@@ -6,7 +6,7 @@ inputs = "http://controller:5000"
 
 def derivation_closure(node, store):
     paths = json.loads(node.succeed(shlex.join([
-        nix, "--store", store, "path-info", "--recursive", "--json", "--json-format", "1", "--", drv,
+        "env", f"XDG_CACHE_HOME={state}/audit", nix, "--store", store, "path-info", "--recursive", "--json", "--json-format", "1", "--", drv,
     ]), timeout=deadline))
     return {path: (row["narHash"], row["narSize"], sorted(row["references"])) for path, row in paths.items()}
 
@@ -21,12 +21,14 @@ with subtest("Authorize an independent cache before starting the cold worker"):
     for path in (drv, dependency):
         info = controller.succeed(shlex.join(curl + [f"{inputs}/{narinfo(path)}"]))
         assert "Sig: mirror-1:" in info
-    # Nix accepts content-addressed inputs without signatures. Exercise
-    # explicit wrong-key refusal on the input-addressed builder in this closure.
-    verify_builder = [nix, "--store", inputs, "store", "verify", "--no-contents", "--sigs-needed", "1",
-                      "--option", "trusted-public-keys"]
-    assert "untrusted" in evaluator.fail(shlex.join(verify_builder + [output_key, "--", tools["bash"]]) + " 2>&1")
-    evaluator.succeed(shlex.join(verify_builder + [mirror_key, "--", tools["bash"]]))
+    # Some caches advertise content addresses, allowing unsigned trust.
+    # Require actual wrong-key refusal on both HTTP records from this server.
+    verify_input = [nix, "--store", inputs, "store", "verify", "--no-contents", "--sigs-needed", "1",
+                    "--option", "trusted-public-keys"]
+    for path in (drv, dependency):
+        wrong = evaluator.fail(shlex.join(verify_input + [output_key, "--", path]) + " 2>&1")
+        assert "untrusted" in wrong and path in wrong
+        evaluator.succeed(shlex.join(verify_input + [mirror_key, "--", path]))
     trust(worker, cache_keys(worker, nix, state, "mirror-base", mirror_key))
 
 
@@ -52,6 +54,9 @@ def cut_source():
             "--option", "download-attempts", "1", "--option", "extra-trusted-public-keys", input_key,
             "--from", primary, "--to", "local", drv,
         ]), timeout=deadline)
+        # Query the mirror's full advertised closure from the worker
+        # without staging the paths or warming the managed launch cache.
+        assert derivation_closure(worker, inputs) == baseline
         assert invalid(worker, drv, dependency, output) == {drv, dependency, output}
         for path in (drv, dependency, output):
             worker.succeed(f"test ! -e {path} && test ! -L {path}")
@@ -62,7 +67,7 @@ def cut_source():
 
 
 def check_staging(instance):
-    with subtest("Check the staged derivation against the original closure after replay"):
+    with subtest("Check the staged derivation against the original closure before offline replay"):
         assert evaluator_instance() == instance
         assert worker.execute(shlex.join(curl + [primary + "/nix-cache-info"]))[0] == 7
         assert derivation_closure(worker, "local") == baseline

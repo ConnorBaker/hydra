@@ -123,7 +123,9 @@ let
         "\n\n"
         (lib.optionalString sourceLoss "evaluator_id = cut_source()\n")
         (builtins.readFile ./routed-retained.py)
+        "\n\n"
         (lib.optionalString sourceLoss "check_staging(evaluator_id)\n")
+        (builtins.readFile (routed + "/retained_replay.py"))
       ];
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
