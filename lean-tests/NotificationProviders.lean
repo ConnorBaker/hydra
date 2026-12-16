@@ -408,6 +408,101 @@ private def occupied (mode history : String) (sender inbox : JournalAccess) : IO
     (← target.lookup prior.id) == some ⟨prior.binding, some blocked⟩ &&
     (← target.lookup retry.id) == some ⟨retry.binding, some retry⟩) "lost original receipt"
 
+-- A keeps a verified submission across downstream processing and B's
+-- entire sweep. B loses the reply to its first write for the middle row.
+private def delayed (mode history : String) (sender inbox : JournalAccess)
+    (alternate : IO JournalAccess) : IO Unit := do
+  let sub : Subscriber := ⟨"audit", 7⟩
+  let peer : Subscriber := ⟨sub.name, sub.generation + 1⟩
+  let early := decision history sub 0
+  let middle := decision history sub 1
+  let last := decision history sub 2
+  let rows := [early, middle, last]
+  let independent := decision history peer 1
+  let processed := {middle with binding := {middle.binding with
+    payload := {middle.binding.payload with decision := "processed"}}}
+  let opened ← sender.resume sender.pin.identity
+  let outbox := opened (outboxScope history sub)
+  let other := opened (outboxScope history peer)
+  if mode == "seed" then
+    for row in rows.reverse do
+      require ((← outbox.record row) == .recorded) "missing delayed publication"
+    require ((← other.record independent) == .recorded) "missing parallel publication"
+    return
+  let target := (← inbox.resume inbox.pin.identity) inboxScope
+  let route : Subscription := ⟨sub, inbox⟩
+  let reads ← IO.mkRef #[]
+  let deposits ← IO.mkRef #[]
+  let checks ← IO.mkRef #[]
+  let writes ← IO.mkRef #[]
+  let watched := decorate inbox fun ledger => {ledger with
+    record := fun row => do
+      let reply ← ledger.record row
+      deposits.modify (·.push (row, reply))
+      return reply
+    lookup := fun key => do
+      let entry ← ledger.lookup key
+      checks.modify (·.push (key, entry))
+      return entry}
+  let workers := {route with inbox := watched}
+  let replacement := decorate sender fun ledger => {ledger with acknowledge := fun row receipt => do
+    let reply ← ledger.acknowledge row receipt
+    writes.modify (·.push (row, receipt, reply))
+    if row == middle then throw (IO.userError "lost replacement reply")
+    return reply}
+  let first := decorate sender fun ledger => {ledger with
+    lookup := fun key => do
+      reads.modify (·.push key)
+      if key == early.id then throw (IO.userError "early read failed")
+      ledger.lookup key
+    acknowledge := fun row receipt => do
+      require (row == middle && receipt == middle && (← outbox.pending) == rows &&
+        (← deposits.get) == #[(middle, .recorded)] &&
+        (← checks.get) == #[(middle.id, some ⟨middle.binding, none⟩)])
+        "first submission did not follow verified admission"
+      require ((← target.acknowledge middle processed) == .recorded) "processing failed"
+      let [(a, .ok (.acknowledgement .recorded)), (b, .error lost),
+          (c, .ok (.acknowledgement .recorded))] ← workers.sweep replacement history
+        | throw (IO.userError "unexpected replacement sweep")
+      require ([a, b, c] == rows.map (·.id) && lost.toString == "lost replacement reply" &&
+        (← writes.get).toList == rows.map (fun r => (r, r, .recorded)) &&
+        (← outbox.pending).isEmpty && (← outbox.lookup middle.id) == some ⟨middle.binding, some middle⟩)
+        "replacement did not commit before losing its reply"
+
+      -- Even with an empty outbox, a misdirected inbox must fail the
+      -- whole sweep. Keep the pin and change only the underlying history.
+      let fallback ← alternate
+      discard <| fallback.resume fallback.pin.identity
+      let misplaced := {inbox with resume := fun pin => do
+        require (pin == inbox.pin.identity) "reopened with a different pin"
+        let .error _ ← (fallback.resume pin).toBaseIO
+          | throw (IO.userError "accepted a different inbox")
+        throw (IO.userError "inbox reopen failed")}
+      let .error outage ← ({route with inbox := misplaced}.sweep sender history).toBaseIO
+        | throw (IO.userError "inbox outage hidden by empty inventory")
+      require (outage.toString == "inbox reopen failed") "wrong journal failed"
+      let [] ← route.sweep sender history | throw (IO.userError "reopened a settled obligation")
+      ledger.acknowledge row receipt}
+  let results ← workers.sweep first history
+  -- Preserve diagnostics from checks inside the suspended callback.
+  if let [_, (_, .error cause), _] := results then throw cause
+  let [(a, .error failed), (b, .ok (.acknowledgement .replayed)), (c, .ok .alreadyAcknowledged)] :=
+    results | throw (IO.userError "delayed submission did not replay")
+  require ([a, b, c] == rows.map (·.id) && (← reads.get) == #[a, b, c] &&
+    failed.toString == "early read failed" &&
+    (← deposits.get) == #[(middle, .recorded), (early, .recorded), (middle, .replayed), (last, .recorded)] &&
+    (← checks.get) == #[(b, some ⟨middle.binding, none⟩), (a, some ⟨early.binding, none⟩),
+      (b, some ⟨middle.binding, some processed⟩), (c, some ⟨last.binding, none⟩)])
+    "wrong visit order or verification after processing"
+  let receiver ← route.receiver history
+  for row in rows do
+    require (← BuildDecisions.retained outbox receiver row) "missing retained sender receipt"
+  require ((← target.lookup b) == some ⟨middle.binding, some processed⟩ &&
+    (← target.acknowledge middle middle) == .conflict &&
+    (← target.acknowledge middle processed) == .replayed &&
+    (← other.pending) == [independent] && (← target.lookup independent.id).isNone)
+    "delayed replay changed downstream processing or crossed subscribers"
+
 private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
   let file := dir ++ "/" ++ name ++ ".identity"
   let database := dir ++ "/" ++ name ++ ".sqlite"
@@ -437,6 +532,8 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     admission mode "publisher" sender inbox
     recheck mode "publisher" sender inbox
     occupied mode "publisher" sender inbox
+    delayed mode "publisher" sender inbox
+      (journal "recover" dir psql sqlite (if pgInbox then "ps_sender" else "ss_sender") pgInbox)
     -- Equal decision observations do not make the histories interchangeable
     -- under an existing pin. Redirect just one endpoint after each run.
     for (original, recipient) in previous do
