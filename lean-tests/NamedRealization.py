@@ -1,5 +1,6 @@
 """Drive named admission and cold scheduler replay against an actual local Nix worker."""
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack, closing
 import json
 import os
@@ -33,6 +34,7 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory, 
     root = work / "store"
     store = f"local?store={root}&state={work / 'state'}&log={work / 'log'}"
     environment = os.environ | {
+        "LEAN_NUM_THREADS": "1",
         "NIX_CONF_DIR": str(work / "nix-conf"),
         "NIX_USER_CONF_FILES": "",
         "NIX_CONFIG": (
@@ -87,14 +89,15 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory, 
     one, two = work / "one.sqlite", work / "two.sqlite"
 
     def run(ledger, port=None, *, reject=False):
-        config = work / "scheduler.json"
+        config = work / f"scheduler-{threading.get_ident()}.json"
         config.write_text(json.dumps({
             "sqlite": sqlite, "ledger": str(ledger), "registrations": str(registrations),
             "pool": "build", "resourceLimits": limits, "evaluationScopes": [],
             "realizationWorkers": [{"host": "127.0.0.1", "port": port or 1, "claimant": "19"}],
         }))
         command = "reconcile" if port is None else "execute-realizations"
-        result = subprocess.run([scheduler, command, config, "--once"], timeout=15, capture_output=True)
+        result = subprocess.run([scheduler, command, config, "--once"], env=environment,
+                                timeout=15, capture_output=True)
         if reject:
             assert result.returncode > 0, result
             if isinstance(reject, str):
@@ -243,7 +246,29 @@ def fixture(scheduler, worker, sqlite, nix, nix_store, bash, system, directory, 
         else:
             run(one, primary)
         wait_for((work / "gate.ready").exists)
-        run(one, primary)
+        if helpers:
+            # Release the two outer route checks together. Both Bind handlers
+            # need the same entries lock, and its owner calls Verify again.
+            first_check = relay.connections + 1
+            checks = [threading.Event(), threading.Event()]
+
+            def synchronize(connection):
+                index = connection - first_check
+                if index in (0, 1):
+                    checks[index].set()
+                    if not checks[1 - index].wait(timeout=4):
+                        return True
+                return False
+
+            relay.drop = synchronize
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                retries = [pool.submit(run, one, primary) for _ in checks]
+                for retry in retries:
+                    retry.result()
+            assert all(check.is_set() for check in checks)
+            relay.drop = lambda _: False
+        else:
+            run(one, primary)
         assert state(one) == ("pending", 1, "claimed")
         assert not Path(output).exists()
         assert builds.read_text().splitlines() == ["build"]

@@ -551,17 +551,29 @@ private def configuredWorker
       openManagedWorker ledger journal authority
   checkLaunches worker nix scopes work
 
+-- H2 resumes a connection on the shared task pool after receiving data.
+-- Bind can hold the entries mutex while a nested authority call needs that
+-- pool. Run the blocking handler on a dedicated task so a second Bind waiting
+-- on the mutex cannot starve the first. Join before reading the next frame.
+private def workerHandler (server : _root_.Grpc.Server) : H2.StreamHandler :=
+  fun stream headers data ended sent => do
+    let handle := server.handlerFor none false stream headers data ended sent
+    unless ended do return ← handle
+    let task ← IO.asTask (prio := .dedicated) handle
+    EIO.ofExcept (← IO.wait task)
+
 private def serveWorker (host : String) (port : UInt16) (managed : Bool)
     (worker : Worker UInt64 UInt64 String Store.Realization.Bundle Decision)
     (server : _root_.Grpc.Server) : IO Unit := do
+  let listen := H2.Server.listen { host, port } (workerHandler server)
   if managed then
     let reconciliation ← IO.asTask (reconcileManaged worker) (prio := .dedicated)
     try
-      _root_.Grpc.Server.serveH2c server { host, port }
+      listen
     finally
       IO.cancel reconciliation
   else
-    _root_.Grpc.Server.serveH2c server { host, port }
+    listen
 
 -- Only the original comparison coordinates cross the CLI. Recover the
 -- complete descriptor, demand and claimant from the pinned grant inventory.
