@@ -82,14 +82,48 @@ private def prepare (nix : System.FilePath) (directory : System.FilePath) : IO U
 private def paths (xs : Array String) : Array String :=
   (Std.TreeSet.ofList xs.toList).toArray
 
--- Any reachable vertex has a simple path with fewer edges than rows.
-private def reachable (table : Table) (start : String) : Array String := Id.run do
-  let mut seen := #[start]
-  for _ in [:table.size] do
-    for address in seen do
-      if let some row := table[address]? then
-        seen := paths (seen ++ row.references)
-  return seen
+-- Hold the same indirect root and registry lock through collection and
+-- a loss of bytes. All registrations survive the gap, including the leaf.
+private def auditRetained (directory : System.FilePath) (registry : Registry)
+    (retained : Retained) (leaf : String) : IO Unit := do
+  let receipt := retained.observation
+  let #[root] := receipt.roots | throw (IO.userError "expected one retained dev root")
+  let audit := receipt.auditQueries registry.client root
+  let expected ← audit
+  require (expected.size == 4 && expected.contains leaf) "missing dependency in audited closure"
+  require (!checkRequisites receipt.table root.path (expected.filter (· != leaf)))
+    "accepted a recursive answer with a missing leaf"
+  let some row := receipt.table[leaf]? | throw (IO.userError "expected a registered leaf")
+  let extra := root.path ++ "-disconnected"
+  let disconnected := receipt.table.insert extra { row with references := #[extra] }
+  require (checkRequisites disconnected root.path expected &&
+    !checkRequisites disconnected root.path (expected.push extra))
+    "a disconnected cycle changed the selected closure"
+  let wrong := { registry.client with store := registry.client.store ++ "-other" }
+  let .error (.userError "expected the captured store selector and root") ←
+    (receipt.auditQueries wrong root).toBaseIO
+    | throw (IO.userError "audit did not refuse a different selector before querying")
+  let some name := (System.FilePath.mk leaf).fileName | throw (IO.userError "missing leaf basename")
+  let file := directory / "store/nix/store" / name
+  let saved := directory / "detached-leaf"
+  registry.withRetained "second" retained do
+    discard <| checked registry.client.executable directory #["--gc"]
+    require (paths (← audit) == paths expected) "collection changed the retained graph"
+    IO.FS.rename file saved
+    try
+      require (!(← file.pathExists) && paths (← audit) == paths expected)
+        "removing leaf bytes should leave the registered graph intact"
+      let .error (.userError failure) ←
+        (capture registry.nix registry.client receipt.scope receipt.roots (some receipt.table)).toBaseIO
+        | throw (IO.userError "verified capture accepted a missing leaf")
+      require (failure.startsWith "nix store verify --stdin exited with code " && failure.contains name)
+        s!"expected Nix verification failure for the missing leaf: {failure}"
+    finally
+      IO.FS.rename saved file
+  let .retained restored ← registry.observe retained.handle "restored-leaf"
+    | throw (IO.userError "restoring the leaf did not restore the retained observation")
+  require (sameMetadata receipt.table restored.observation.table && paths (← audit) == paths expected)
+    "restoration changed the retained graph"
 
 -- Change only the observed JSON. The direct query below still sees the
 -- actual registration. A complete decoder cannot restore an omitted edge.
@@ -132,12 +166,15 @@ private def compareQueries (directory : System.FilePath) (registry : Registry)
     let direct ← registry.client.references address
     let recursive ← registry.client.requisites address
     require (paths direct == row.references) "direct references differ from path-info"
-    require (paths recursive == reachable receipt.table address &&
-      paths recursive == reachable shortened address) "recursive query disagrees with assembled closure"
+    require (checkRequisites receipt.table address recursive &&
+      checkRequisites shortened address recursive) "recursive query disagrees with assembled closure"
+  let .error (.userError mismatch) ← (checkReferences registry.client shortened [dev]).toBaseIO
+    | throw (IO.userError "a redundant direct edge went unchecked")
+  require (mismatch == s!"Nix direct references differ for {dev}") "wrong direct-query rejection"
   let subpath := dev ++ "/nonexistent"
   require (Nix.pathName? registry.storeDir subpath).isNone "a subpath passed as a store root"
   let nestedQuery ← registry.client.requisites subpath
-  require (!nestedQuery.contains subpath && paths nestedQuery == reachable receipt.table dev)
+  require (!nestedQuery.contains subpath && checkRequisites receipt.table dev nestedQuery)
     "expected stock Nix to query the enclosing store object"
   let .error (.userError "Nix publication metadata differs from the expected exact closure") ←
     (capture registry.nix registry.client receipt.scope receipt.roots (some shortened)).toBaseIO
@@ -163,6 +200,8 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
   catch e => pure (e.toString == "Nix publication metadata differs from the expected exact closure")
   require mismatch "the first recursive query did not reject a changed dependency edge"
   let other ← registry.ensure "second" second (some "dev")
+  let some leaf := row.references.find? (·.endsWith "-b") | throw (IO.userError "missing nested leaf")
+  auditRetained directory registry other leaf
   let handles := #[first.handle, other.handle]
   let some (receipt, attachments) ← registry.observeSelectedWithAttachments handles "joint" |
     throw (IO.userError "expected a joint capture from two live bindings")
