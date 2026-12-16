@@ -505,6 +505,21 @@ In both successful cases the client compared the returned handle with the regist
 
 This single-guest run used direct fixture grants. Automatic scheduler submission, cross-host delivery, leader failover and continuous protection between observations require separate evidence.
 
+## Check one registered family through the packaged scheduler
+%%%
+tag := "check-joint-scheduler"
+%%%
+
+At `afddde37524cd054f8bc97a101870ed5fdb8edab`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with result `/nix/store/c3zsyxn5029z4zjjqb0689mx9jd2jhqg-vm-test-run-hydra-managed-nix-evidence`. The driver reported 52.61 seconds for the script and 52.90 seconds through cleanup. The scheduler case ran from 43.19 to 52.58 seconds, including setup and replay.
+
+The [compiled fixture](https://github.com/ConnorBaker/hydra/blob/afddde37524cd054f8bc97a101870ed5fdb8edab/nixos-tests/ManagedNixEvidence.lean#L168-L219) staged the evaluator grant and appended one report declaring `dev`, `out` and `extra` to the protected SQLite journal. The materializer registered the requested family at `["ci","pkg"]`. No evaluator process ran in this case.
+
+The [guest driver](https://github.com/ConnorBaker/hydra/blob/afddde37524cd054f8bc97a101870ed5fdb8edab/nixos-tests/managed-nix-evidence-script.nix#L234) checked that the realization ledger had no grants. The packaged `hydra-scheduler reconcile CONFIG --joint --once` produced one grant for operation 7 and assignment 0, holding one slot. Separate `hydra-scheduler execute-realizations CONFIG --joint --once` visits reached the packaged `hydra-realization-worker --serve-joint` over loopback gRPC under systemd. The managed helper invoked Nix 2.35.6 for `^dev,out` together.
+
+The visits returned `waiting` then `settled`. The slot was free. The saved child reference matched the successful ledger decision byte for byte. Its ordered rows named only `dev` and `out`, matched the expected paths and agreed with independent `nix path-info` reads of both NAR hashes and sizes. The driver checked the successor key against the original history, request and generation. After restarting the worker, repeating admission and execution returned `historical` with the same single released grant, reference and successor.
+
+This {bpref "joint-scheduler-visit"}[scheduler visit] used one explicit enrollment in one guest. Existing outputs could be reused. These timings give no cold-build estimate. Live evaluation, automatic discovery, cross-host execution, leader failover and continuing artifact protection remain separate obligations.
+
 ## Check local launcher profiles
 %%%
 tag := "check-launcher-profiles"

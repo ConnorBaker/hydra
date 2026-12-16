@@ -326,6 +326,8 @@ The SQLite adapter rechecks the protected registration and projects the same typ
 
 In `lean-tests/RegistrationPages.lean`, mismatched source pins, a wrong successor key, interrupted receipt persistence and a peer claiming settlement while the hold remains all fail. A controlled peer hides commit, retention and settlement replies. Repeated visits preserve the original reference and successor.
 
+The {ref "check-joint-scheduler"}[packaged scheduler check] staged a protected evaluator report. The scheduler obtained one realization grant, reached settlement through the systemd worker and recovered the same reference and successor after worker restart.
+
 *Open obligation.* The theorem concerns observations of the supplied ports. Establish correspondence to the protected histories, authenticated peer, immutable registry and live store across calls. Keep the original source, target pins and writer authority stable through each effect. A copy of the same history requires independent fencing. This single enrollment visit gives no automatic discovery, fairness, generated-chain support or remote publication.
 :::
 
