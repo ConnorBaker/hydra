@@ -91,15 +91,14 @@ public def Checkpoint.permitted (view : Checkpoint) (pin : Ledger.Roster) : Bool
       | .command _ cmd _ => pin.admits cmd
       | .report submitted canonical => eligible pin submitted && eligible pin canonical)
 
-private def load (executable database : System.FilePath) (roster : Ledger.Roster) :
-    IO Checkpoint := do
-  let key := roster.parent.id
+private def load (executable database : System.FilePath) (key table condition : String)
+    (peers : String := "") : IO Checkpoint := do
   -- Each decoded history entry must join a retained receipt. Equal counts
   -- and distinct decoded keys then exclude missing or duplicated receipts.
   -- Check the first physical report for every logical name independently.
   let line ← Hydra.Sql.SQLite.query executable database s!"
-    WITH history AS MATERIALIZED (
-      SELECT * FROM hydra_shard_history WHERE parent = {blob key}
+    WITH {peers} history AS MATERIALIZED (
+      SELECT * FROM {table} WHERE parent = {blob key}
     ), physical AS MATERIALIZED (
       SELECT * FROM hydra_shard_report_receipts WHERE parent = {blob key}
     ), firsts AS (
@@ -117,14 +116,14 @@ private def load (executable database : System.FilePath) (roster : Ledger.Roster
       LEFT JOIN hydra_shard_receipts AS r ON r.parent = h.parent AND r.operation = h.operation
       LEFT JOIN hydra_shard_reports AS c ON c.parent = h.parent AND c.name = h.name
       )))
-    WHERE {matchesRoster key (some roster)}
+    WHERE ({condition})
       AND (SELECT count(*) FROM history) =
         (SELECT count(*) FROM hydra_shard_receipts WHERE parent = {blob key}) + (SELECT count(*) FROM physical)
       AND NOT EXISTS (
         SELECT name, report FROM hydra_shard_reports WHERE parent = {blob key}
         EXCEPT SELECT h.name, h.report FROM history h JOIN firsts f ON f.first = h.sequence
       );"
-  if line.isEmpty then throw (IO.userError "different shard roster or incomplete checkpoint")
+  if line.isEmpty then throw (IO.userError "different shard binding or incomplete checkpoint")
   let #[frontier, canonical, events] ← decode (α := Array Json) line
     | throw (IO.userError "invalid shard checkpoint")
   let snapshot : Snapshot ← IO.ofExcept (fromJson? frontier)
@@ -136,8 +135,36 @@ database. Join each saved command to its result and each report to its
 immutable first citation. A missing pin is never an empty checkpoint. -/
 public def readCheckpoint (executable database : System.FilePath) (roster : Ledger.Roster) :
     IO Checkpoint := do
-  let view ← load executable database roster
+  let view ← load executable database roster.parent.id "hydra_shard_history"
+    (matchesRoster roster.parent.id (some roster))
   unless view.permitted roster do throw (IO.userError "duplicate, unfenced or ineligible shard receipt")
+  return view
+
+/-- The assignment left by the reported command receipts in this prefix. -/
+public def assignedAt (prior : List Ledger.Committed) (shard : String) : Option Assignment :=
+  (prior.foldl updateAssignment {})[shard]?
+
+/-- Recover a static partition only when order capture began at creation.
+The marker does not bind workers to authenticated journal services. -/
+public def readStaticCheckpoint (executable database : System.FilePath) (parent : Parent)
+    (scopes : Array Obligation) : IO Checkpoint := do
+  let some canonical := initialPartition scopes | throw (IO.userError "invalid static shard partition")
+  let key := blob parent.id
+  let view ← load executable database parent.id "hydra_shard_static_history" s!"
+    {matchesRoster parent.id none}
+    AND EXISTS (SELECT 1 FROM hydra_shard_static_orders m
+      JOIN hydra_shard_partitions i ON i.parent=m.parent
+      JOIN hydra_shard_parents p ON p.parent=m.parent
+      WHERE m.parent={key} AND i.scopes={blob canonical} AND p.description={blob parent})
+    AND NOT ({peerMismatch key})"
+    s!"initial_scopes(shard,scope) AS (VALUES {scopeRows canonical}),"
+  unless view.frontier.matchesInitial parent canonical &&
+      distinctKeys {} view.history.toList && fenced {} view.history.toList &&
+      view.canonical.all (fun r => decide (r.parent = parent)) &&
+      view.history.all (fun
+        | .command .. => true
+        | .report submitted first => decide (submitted.parent = parent ∧ first.parent = parent)) do
+    throw (IO.userError "invalid static shard checkpoint")
   return view
 
 end Hydra.Controller.ShardAuthority.SQLite

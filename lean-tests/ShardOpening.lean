@@ -1,4 +1,5 @@
 import HydraWeb.Jobsets.Sharded
+import HydraEvaluationShardSQLite.Delegation
 import HydraRegistrySQLite.JobsetRunRegistry
 import HydraRegistrySQLite.RealizationRegistration
 import HydraEvaluationRpc.Grpc
@@ -68,6 +69,11 @@ private def reassign (sqlite dir : System.FilePath) (receipt : DurableReceipt)
     let citation ← IO.ofExcept (ShardAuthority.Materialize.SelectedIntent.report? intent)
     require (!cut.isOk && citation.assignment.epoch == 1 && citation.ordinal == 0 &&
       (← Sharded.evaluation sqlite db registrations receipt).status == .pending) "wrong interruption point"
+    let scope := (Lean.toJson ((geometry.count, geometry.depth.toNat), chunk.val)).compress
+    let checkpoint := ShardAuthority.SQLite.readStaticCheckpoint sqlite db citation.parent #[⟨"0", scope⟩]
+    let start := (← checkpoint).history
+    require (start == #[.command "web-shard.claim.0" (.claim "0" 0 citation.assignment.worker)
+      (.assigned citation.assignment), .report citation citation]) "lost the initial claim or report"
     let reads ← calls.get
     let mut previous := id.val
     for (epoch, line) in [(1, changed), (2, job)] do
@@ -92,6 +98,11 @@ private def reassign (sqlite dir : System.FilePath) (receipt : DurableReceipt)
         let request : ShardConfig.Reassignment := ⟨receipt.attempt.invocation.toNat, 0, epoch, previous, target⟩
         let coordinate := fun route requests => (Sharded.coordinate sqlite db registrations receipt none none
           (some route) (fun _ _ => pure ()) (replacements := requests)).toBaseIO
+        let before := (← checkpoint).history
+        let worker := (ShardAuthority.JournalBinding.Identity.ofAttempt next.val attempt target.originStore source).worker
+        let assignment : ShardAuthority.SQLite.Assignment := ⟨epoch + 1, worker⟩
+        let claim := before.push (.command ("web-shard.replace." ++ (Lean.toJson request).compress)
+          (.claim "0" epoch worker) (.assigned assignment))
         let current := Hydra.Sql.SQLite.query sqlite db "SELECT epoch FROM hydra_shard_obligations"
         for wrong in [{ request with previous := "wrong" }, { request with expectedEpoch := epoch + 1 },
             { request with invocation := request.invocation + 1 },
@@ -114,10 +125,16 @@ private def reassign (sqlite dir : System.FilePath) (receipt : DurableReceipt)
           require (!result.isOk && !(← coordinate retained #[]).isOk && (← calls.get) == reads &&
             (← Sharded.evaluation sqlite db registrations receipt).status == .pending)
             "conflicting answer or fenced listener decided the parent"
+          require ((← checkpoint).history == claim.push (.command "web-shard.terminal.0"
+            (.abandon "0" citation.assignment) .refused)) "conflicting report or retry changed the order"
         else
           IO.ofExcept result
           require ((← Sharded.evaluation sqlite db registrations receipt).status == .succeeded)
             "compatible successor did not complete the parent"
+          require ((← checkpoint).history == claim ++ #[
+            .report { citation with assignment } citation,
+            .command "web-shard.terminal.0.3" (.settle "0" assignment scope worker #[]) .settled])
+            "replacement lost the physical submission or first citation"
         let #[(later, registration)] ← registrations.observe | throw (IO.userError "duplicate realization")
         require ((← IO.ofExcept (ShardAuthority.Materialize.SelectedIntent.report? later)) == citation &&
           registration == key) "replacement changed the citation or registration"

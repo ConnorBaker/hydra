@@ -225,13 +225,111 @@ private def runSql (sqlite database batch : String) : IO Unit := do
     cmd := sqlite, args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database, batch] }
   unless result.exitCode == 0 do throw (IO.userError result.stderr)
 
-private def interrupt (sqlite database : String) (action : IO α) : IO Unit := do
+private def interrupt (sqlite database : String) (action : IO α) (table := "hydra_shard_history") : IO Unit := do
   let sql := runSql sqlite database
   for failure in ["RAISE(ABORT, 'interrupted joint history')", "RAISE(IGNORE)"] do
-    sql s!"CREATE TRIGGER stop_history BEFORE INSERT ON hydra_shard_history
+    sql s!"CREATE TRIGGER stop_history BEFORE INSERT ON {table}
       BEGIN SELECT {failure}; END;"
     try fails action "committed without a history entry"
     finally sql "DROP TRIGGER stop_history;"
+
+private def staticPort (sqlite database : String) : IO Registry :=
+  openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some verifyReport)
+
+private def staticRead (sqlite database : String) : IO Checkpoint :=
+  readStaticCheckpoint ⟨sqlite⟩ ⟨database⟩ parent #[right, left]
+
+private def staticClaim : Command := .claim left.id 0 leftChild.worker
+
+private def staticPrefix : Array Ledger.Committed :=
+  #[.command "left" staticClaim (.assigned leftChild), .report leftReport leftReport]
+
+-- A marker belongs to the successful creation, not to the opener. A
+-- second unrostered handle can already exist before the partition does.
+private def seedStatic (sqlite database : String) : IO Unit := do
+  let writer ← staticPort sqlite database
+  let other ← staticPort sqlite database
+  let register := other.ensurePartition parent #[left, right]
+  interrupt sqlite database register "hydra_shard_static_orders"
+  check ((← writer.snapshot parent.id) = none) "failed order setup left a parent"
+  check ((← register) = .created) "static partition creation failed"
+  let read := staticRead sqlite database
+  check ((← read).history = #[]) "new partition did not start with an empty order"
+  let submit := writer.submit parent.id "left" staticClaim
+  interrupt sqlite database submit "hydra_shard_static_history"
+  check ((← submit) = .recorded (.assigned leftChild)) "failed history write changed the claim"
+  let publish := writer.acceptReport leftReport
+  interrupt sqlite database publish "hydra_shard_static_history"
+  interrupt sqlite database publish "hydra_shard_report_receipts"
+  check ((← writer.reports parent.id) = some #[]) "interrupted publication installed a citation"
+  check ((← publish) = .recorded leftReport) "failed history write consumed the publication"
+  let broken ← openRegistry ⟨sqlite⟩ ⟨database⟩ fun _ _ _ _ _ _ =>
+    throw (IO.userError "settlement checker unavailable")
+  fails (broken.submit parent.id "finish" (.settle left.id leftChild "left" "proof" #[]))
+    "a verifier error became a refusal"
+  check ((← read).history = staticPrefix) "unexpected initial static order"
+
+private def recoverStatic (sqlite database : String) : IO Unit := do
+  let writer ← staticPort sqlite database
+  check ((← writer.ensurePartition parent #[right, left]) = .existing) "static restart lost the order"
+  let read := staticRead sqlite database
+  check ((← read).history = staticPrefix) "reopened static order changed"
+  fails (readStaticCheckpoint ⟨sqlite⟩ ⟨database⟩ parent #[left]) "accepted a different descriptor"
+  fails (readStaticCheckpoint ⟨sqlite⟩ ⟨database⟩ { parent with input := "drift" } #[left, right])
+    "accepted another input"
+  fails (readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster) "the static order acquired a dynamic roster"
+  let replacement := assignmentFor parent left ⟨77, 5⟩ 2
+  let change := Command.claim left.id 1 replacement.worker
+  let repeated := { leftReport with assignment := replacement }
+  check ((← writer.submit parent.id "replace" change) = .recorded (.assigned replacement))
+    "static replacement did not commit"
+  check ((← writer.acceptReport repeated) = .recorded leftReport) "replacement lost the first answer"
+  check ((← writer.acceptReport { leftReport with ordinal := 1 }) = .unauthorized)
+    "stale producer submitted another report"
+  let stop := Command.abandon left.id replacement
+  check ((← writer.submit parent.id "finish" stop) = .recorded .abandoned)
+    "a verifier error consumed the operation"
+  let assignRight := Command.claim right.id 0 rightChild.worker
+  check ((← writer.submit parent.id "right" assignRight) = .recorded (.assigned rightChild))
+    "other peer was not assigned"
+  let settleRight := Command.settle right.id rightChild "right" (certificate right rightChild) #[]
+  check ((← writer.submit parent.id "settle" settleRight) = .recorded .settled)
+    "other peer did not settle"
+  let seals ← Sealing.openDecisionStore ⟨sqlite⟩ ⟨database⟩ (fun _ => pure .pending)
+  check ((← seals.seal parent) = .sealed ⟨parent, .partialFailure⟩) "static failure did not seal"
+  let late := Command.claim right.id 1 rightChild.worker
+  check ((← writer.submit parent.id "late" late) = .recorded .refused) "post-seal claim succeeded"
+  check ((← writer.submit parent.id "late" late) = .replayed .refused) "lost refusal on retry"
+  check ((← writer.submit parent.id "left" staticClaim) = .replayed (.assigned leftChild))
+    "lost the previous assignment"
+  check ((← writer.acceptReport leftReport) = .replayed leftReport) "lost the first receipt"
+  check ((← writer.acceptReport repeated) = .replayed leftReport) "lost the later receipt"
+  check ((← read).history = staticPrefix ++ #[
+      .command "replace" change (.assigned replacement), .report repeated leftReport,
+      .command "finish" stop .abandoned, .command "right" assignRight (.assigned rightChild),
+      .command "settle" settleRight .settled, .command "late" late .refused])
+    "a refusal, replacement or retry changed the static order"
+
+-- Remove just the new schema before upgrading. Neither prior receipts
+-- nor an empty legacy partition establish when order capture started.
+private def legacyStatic (sqlite database : String) : IO Unit := do
+  let empty := { parent with id := "legacy empty" }
+  let old ← staticPort sqlite database
+  for bound in [parent, empty] do
+    check ((← old.ensurePartition bound #[left, right]) = .created) "legacy setup failed"
+  check ((← old.submit parent.id "left" staticClaim) = .recorded (.assigned leftChild)) "legacy claim failed"
+  check ((← old.acceptReport leftReport) = .recorded leftReport) "legacy report failed"
+  runSql sqlite database "DROP TABLE hydra_shard_static_history; DROP TABLE hydra_shard_static_orders;"
+  let upgraded ← staticPort sqlite database
+  for bound in [parent, empty] do
+    check ((← upgraded.ensurePartition bound #[right, left]) = .existing) "legacy static open failed"
+    fails (readStaticCheckpoint ⟨sqlite⟩ ⟨database⟩ bound #[left, right]) "manufactured legacy order"
+  check ((← upgraded.submit parent.id "left" staticClaim) = .replayed (.assigned leftChild))
+    "legacy order upgrade lost the assignment"
+  check ((← upgraded.acceptReport leftReport) = .replayed leftReport) "lost legacy publication"
+  bindScope upgraded parent right rightChild
+  check ((← upgraded.acceptReport rightReport) = .recorded rightReport) "legacy continuation failed"
+  fails (staticRead sqlite database) "new receipts manufactured a legacy order"
 
 private def firstClaim : Command := .claim parent.root.id 0 oldChild.worker
 
@@ -261,6 +359,8 @@ private def legacyUpgrade (sqlite database : String) : IO Unit := do
 
 private def seed (sqlite database : String) : IO Unit := do
   legacyUpgrade sqlite (database ++ ".legacy")
+  legacyStatic sqlite (database ++ ".legacy-static")
+  seedStatic sqlite (database ++ ".static")
   let registry ← openAuthority sqlite database
   let journal ← openProducer sqlite database
   let consulted ← IO.mkRef false
@@ -515,6 +615,7 @@ private def checkHistory (sqlite database : String) : IO Unit := IO.FS.withTempD
     UPDATE {saved} SET operation={alternate} WHERE {refusal}; COMMIT;"
 
 private def recover (sqlite database : String) : IO Unit := do
+  recoverStatic sqlite (database ++ ".static")
   let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verifySettlement (checkReport := some fun _ _ =>
     throw (IO.userError "historical report replays should not consult the producer verifier")) (roster := some roster)
   let checkpoint ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster

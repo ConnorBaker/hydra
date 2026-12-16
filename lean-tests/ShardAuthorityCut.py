@@ -19,17 +19,30 @@ interrupted = False
 
 def sqlite_with_cut():
     command = [os.environ[CUT_SQLITE], *sys.argv[1:]]
-    batch = command[-1].encode()
-    commit = re.search(rb"(?i)\bCOMMIT\s*;\s*$", batch)
+    # The SQLite client ends its options with -- DATABASE [SQL].
+    from_stdin = command[-2] == "--"
+    batch = sys.stdin.buffer.read() if from_stdin else command[-1].encode()
     operation = OPERATION.encode().hex().encode()
-    if commit is None or operation not in batch.lower():
+    if operation not in batch.lower() or b"BEGIN IMMEDIATE;" not in batch:
+        if from_stdin:
+            return subprocess.run(command, input=batch).returncode
         os.execv(command[0], command)
+
+    # queryLines puts its confirmation statement after the actual commit.
+    if from_stdin:
+        marker = b"\nSELECT 'hydra-batch-finished';\n"
+        if not batch.endswith(marker):
+            raise AssertionError("missing settlement batch marker")
+        batch = batch.removesuffix(marker)
+    commit = re.search(rb"(?i)\bCOMMIT\s*;\s*$", batch)
+    if commit is None:
+        raise AssertionError("missing final settlement COMMIT")
 
     # Completing this SELECT flushes its .once file after the preceding writes.
     # Leave the connection and transaction open without sending COMMIT.
     ready = os.environ[CUT_READY].replace("\\", "\\\\").replace('"', '\\"')
     barrier = f'\n.once "{ready}"\nSELECT \'before commit\';\n'.encode()
-    with subprocess.Popen(command[:-1], stdin=subprocess.PIPE) as sqlite:
+    with subprocess.Popen(command if from_stdin else command[:-1], stdin=subprocess.PIPE) as sqlite:
         sqlite.stdin.write(batch[: commit.start()] + barrier)
         sqlite.stdin.flush()
         return sqlite.wait()
