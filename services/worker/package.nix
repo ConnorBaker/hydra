@@ -18,14 +18,20 @@ program
       postgresql_17,
       systemd,
       cacert,
+      gzip,
       nixTools ? nix,
     }:
 
     writeShellApplication rec {
       name = "hydra-realization-worker";
-      runtimeEnv.HYDRA_CLI_NAME = name;
+      runtimeEnv = {
+        HYDRA_CLI_NAME = name;
+        HYDRA_WORKER_EXECUTOR = "${builtins.placeholder "out"}/bin/${name}";
+      };
+      runtimeInputs = [ gzip ];
       inheritPath = false;
       text = ''
+        unset LEAN_GRPC_ZLIB_HELPER
         export HYDRA_WORKER_NIX=${nixTools}/bin/nix
         export HYDRA_WORKER_NIX_STORE=${nixTools}/bin/nix-store
         export HYDRA_WORKER_LOCAL_NIX=${nix}/bin/nix
@@ -70,12 +76,14 @@ program
       name = "hydra-realization-worker";
       contents = [
         pkgs.dockerTools.fakeNss
+        pkgs.gzip
         worker
       ];
       config = {
         Entrypoint = [ "/bin/hydra-realization-worker" ];
         Env = [
           "HYDRA_CLI_NAME=hydra-realization-worker"
+          "PATH=${pkgs.gzip}/bin"
           "HYDRA_WORKER_NIX=/bin/nix"
           "HYDRA_WORKER_NIX_STORE=/bin/nix-store"
           "NIX_REMOTE=daemon?real=/host/nix/store"

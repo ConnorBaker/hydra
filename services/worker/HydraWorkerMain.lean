@@ -144,6 +144,12 @@ private def absoluteTool (configured : Option String) (environment : String) : I
   unless file.isAbsolute do throw (IO.userError s!"expected an absolute path for {environment}")
   return file
 
+-- A service manager starts the executor in a fresh environment. The
+-- packaged entry point establishes the same pinned tools there.
+private def detachedWorker : IO System.FilePath := do
+  let some executable ← IO.getEnv "HYDRA_WORKER_EXECUTOR" | IO.appPath
+  absoluteTool (some executable) "HYDRA_WORKER_EXECUTOR"
+
 private def listenAddress (bind : String) : IO (String × UInt16) := do
   let [host, portText] := bind.splitOn ":" | throw (IO.userError "expected IPv4 HOST:PORT")
   let some _ := Std.Net.IPv4Addr.ofString host | throw (IO.userError "expected an IPv4 bind address")
@@ -540,7 +546,7 @@ private def configuredWorker
         | throw (IO.userError "managed Nix launch journal missing")
       let authority ← Agent.NixExecutionBoundary.openExecution
         ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-          ← IO.appPath, claimReader⟩ resolve managed.retentionDirectory.isSome
+          ← detachedWorker, claimReader⟩ resolve managed.retentionDirectory.isSome
       openManagedWorker ledger journal authority
   checkLaunches worker nix scopes work
 
@@ -659,7 +665,7 @@ private def namedResult (config : Config) (ledger : LedgerConfig) (nix nixStore 
     let authority ← Controller.NamedRealizationConsumer.attach id store journal inspect
     let boundary ← Agent.NixExecutionBoundary.openExecution
       ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-        ← IO.appPath, .sqliteNamed sqlite database⟩ resolve managed.retentionDirectory.isSome
+        ← detachedWorker, .sqliteNamed sqlite database⟩ resolve managed.retentionDirectory.isSome
     let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
     return (authority, boundary, registry)
   match action with
@@ -876,7 +882,7 @@ private def runWorker (file : String) (action : Action) : IO Unit := do
           route.claimant endpoint.host endpoint.port.toNat endpoint.timeoutMs
         let execution ← Agent.NixExecutionBoundary.openExecution
           ⟨managed.directory, nix, ← absoluteTool managed.systemdRun "HYDRA_WORKER_SYSTEMD_RUN",
-            ← IO.appPath, launch⟩ resolve true
+            ← detachedWorker, launch⟩ resolve true
         match action with
         | .retained directory file op =>
           return ← remoteNamedResult remote managed execution nix nixStore directory file op
