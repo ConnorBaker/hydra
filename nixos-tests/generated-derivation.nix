@@ -9,6 +9,10 @@ let
   reference = builtins.toFile "hydra-generated-reference" "${leaf}\n";
   template = derivation {
     name = "hydra-generated";
+    outputs = [
+      "out"
+      "dev"
+    ];
     inherit system builder;
     __contentAddressed = true;
     outputHashMode = "recursive";
@@ -17,7 +21,10 @@ let
     inherit reference;
     args = [
       "-c"
-      ''printf '%s\n%s\n' "$message" "$reference" > "$out"''
+      ''
+        printf '%s\n%s\n' "$message" "$reference" > "$out"
+        printf 'dev %s\n' "$message" > "$dev"
+      ''
     ];
   };
   # The producer determines the derivation that the next realization will see.
