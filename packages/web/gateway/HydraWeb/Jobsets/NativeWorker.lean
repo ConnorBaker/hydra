@@ -422,33 +422,44 @@ def Pool.observe (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
     let (status, result) ← pool.completed store key job output
     return (status, result.map fun completed => ⟨completed.receipt.result.path, some pool.config.name⟩)
 
-/-- Read a historical worker result and any separately verified publication
-at the configured destination. Current retention failure preserves history. -/
-def Pool.observePublication (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
-    IO (Observation × Option Realized × Option (Hydra.Jobset.Publication × Option String)) := do
+abbrev Reply := Observation × Option Realized × Option (Hydra.Jobset.Publication × Option String)
+
+/-- Keep the exact live evidence alongside the historical result until
+the gateway can check every selected sibling in the same registry. -/
+def Pool.inspect (pool : Pool) (key : Key) (job : Iets.Job) (output : String) :
+    IO (Reply × Option NativePublication.Member) := do
   let (.inr store, some publication) := (pool.store, pool.publication) | do
     let (status, result) ← pool.observe key job output
-    return (status, result, none)
+    return ((status, result, none), none)
   let (history, completed) ← pool.completed store key job output
-  let .terminal .succeeded := history | return (history, none, none)
+  let .terminal .succeeded := history | return ((history, none, none), none)
   let result := completed.map fun fact => (⟨fact.receipt.result.path, some pool.config.name⟩ : Realized)
   let current ← (do
     let some completed := completed | return none
     let observed ← NativePublication.observe publication.journal publication.destination completed
-    return observed.bind fun checked => checked.retained.observation.roots[0]?.map (·.path) :
-      IO (Option String)).toBaseIO
+    return observed.map (fun live => ⟨publication.destination, completed, live⟩) :
+      IO (Option NativePublication.Member)).toBaseIO
   let (root, message) := match current with
-    | .ok (some path) => (some path, none)
-    | .ok _ => (none, some "Current retention is unconfirmed")
+    | .ok (some member) => (some member.result.receipt.result.path, none)
+    | .ok none => (none, some "Current retention is unconfirmed")
     | .error _ => (none, some "Current retention verification failed")
-  return (history, result, some (⟨publication.destination.name, root.isSome, message⟩, root))
+  return ((history, result, some (⟨publication.destination.name, root.isSome, message⟩, root)),
+    current.toOption.join)
+
+/-- Read historical success and the current publication of one output. -/
+def Pool.observePublication (pool : Pool) (key : Key) (job : Iets.Job) (output : String) : IO Reply := do
+  return (← pool.inspect key job output).1
 
 /-- A historical reader has no launch, grant or retirement operations. -/
 structure Observer where
-  observePublication : Key → Iets.Job → String →
-    IO (Observation × Option Realized × Option (Hydra.Jobset.Publication × Option String))
+  inspect : Key → Iets.Job → String → IO (Reply × Option NativePublication.Member)
+  destination : Option NativePublication.Destination
 
-def Pool.observer (pool : Pool) : Observer := ⟨pool.observePublication⟩
+def Observer.observePublication (observer : Observer) (key : Key) (job : Iets.Job)
+    (output : String) : IO Reply := do
+  return (← observer.inspect key job output).1
+
+def Pool.observer (pool : Pool) : Observer := ⟨pool.inspect, pool.publication.map (·.destination)⟩
 
 /-- Advance the exact current held grant and re-read it before proposing a
 worker result. A committed successor or terminal decision permits seeking

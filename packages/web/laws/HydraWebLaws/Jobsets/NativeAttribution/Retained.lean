@@ -28,7 +28,7 @@ open private RemoteService RemoteService.readUnreserved RemoteService.readRun
 open private Stores.reservedPublication Stores.intents RunObservation in RemoteService.readRun
 open private Stores.worker in RemoteService.readUnreserved
 open private Pool.store Pool.publication Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config from HydraWeb.Jobsets.NativeWorker
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -144,7 +144,7 @@ theorem trigger_retained {first front : Jobset.Service} {old current : Port}
   cases raw
   cases found
   obtain ⟨row, index, queried⟩ := position pairs atIndex
-  obtain ⟨x, y, called⟩ := queried.called
+  obtain ⟨x, y, called⟩ := queried.called advertised
   obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, hd, hs, hp,
     terminal, data, lookup, active, root, handle, accepted, selection, status, label, derivation, destination,
     reported, encoded, _, _, _, _, _, _, _, agree⟩ := published worker dynamic called publication advertised

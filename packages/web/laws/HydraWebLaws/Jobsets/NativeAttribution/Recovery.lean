@@ -28,7 +28,7 @@ open private RemoteService RemoteService.readUnreserved RemoteService.readRun
 open private Stores.reservedPublication Stores.intents RunObservation in RemoteService.readRun
 open private Stores.worker in RemoteService.readUnreserved
 open private Pool.store Pool.publication Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config from HydraWeb.Jobsets.NativeWorker
 
 local notation "Token" => ST.Internal.Void IO.RealWorld

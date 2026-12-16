@@ -31,7 +31,7 @@ open private RemoteService RemoteService.readUnreserved RemoteService.readRun
 open private Stores.reservedPublication Stores.intents RunObservation in RemoteService.readRun
 open private Stores.worker in RemoteService.readUnreserved
 open private Pool.store Pool.publication Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config from HydraWeb.Jobsets.NativeWorker
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
@@ -256,7 +256,7 @@ theorem historical_publication {first front : Jobset.Service} {old current : Por
   obtain ⟨row, slot, queried⟩ := position pairs index
   refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, ?_⟩
   intro info path publication advertised
-  obtain ⟨x, y, called⟩ := queried.called
+  obtain ⟨x, y, called⟩ := queried.called advertised
   obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, d, e, f, g, decodedRow, owner, openedPub,
     terminal, decision, grant, active, roots, handle, receipt, _, status, _, _, destination, output,
     encoded, _, selected, _, _, _, _, _, agrees⟩ :=
@@ -369,8 +369,10 @@ theorem historical_fixed {store : ReservedStore} {first front : Jobset.Service} 
     exact sizes
   intro i build index
   obtain ⟨row, slot, queried⟩ := position pairs index
-  obtain ⟨x, y, called⟩ := queried.called
+  obtain ⟨x, y, raw, withheld, called, same⟩ := queried.inspected
   obtain ⟨absent, unlabelled, pathResult⟩ := fixed_path worker statusOnly fixed called
+  simp only [NativeFamily.display, absent] at same
+  subst raw
   refine ⟨row, slot, queried, fun _ _ _ => prior_eq queried, absent, ?_, ?_⟩
   · intro other
     cases found : build.outputPath with
@@ -620,7 +622,7 @@ theorem browser_commit {first front : Jobset.Service} {old current : Port}
     all, observed, v, w, served, reading, detail, rendered, inventory, ?_⟩
   intro i build info path index publication advertised
   obtain ⟨row, slot, queried⟩ := position pairs index
-  obtain ⟨x, y, called⟩ := queried.called
+  obtain ⟨x, y, called⟩ := queried.called advertised
   refine ⟨row, x, y, slot, queried, called, ?_⟩
   intro base calls prior h registered reflected origin
   have exactRow := prior_eq queried registered reflected origin

@@ -16,7 +16,7 @@ open Hydra.Agent Hydra.Completion Hydra.Controller NativeWorker Hydra.Evaluator
 open NativePublication
 local notation "Token" => ST.Internal.Void IO.RealWorld
 open private Pool.store Pool.publication Pool.completed Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config Pool.tools Pool.placement Config.expected from HydraWeb.Jobsets.NativeWorker
 
 variable {pool : Pool} {key : Key} {job : Iets.Job} {output : String} {s t : Token}
@@ -30,31 +30,34 @@ private theorem lifted {α : Type} {action : IO α} {x : α}
   cases h : action s <;> rw [h] at ok <;> cases ok
   rfl
 
-private theorem display
-    (h : pool.observePublication key job output s = .ok (status, realized, some (info, some path)) t) :
-    status = .terminal .succeeded ∧
+/-- Either a displayed path or a retained family member identifies the
+same completed winner, journal observation and exact live handle. -/
+theorem inspected_member {reply : NativeWorker.Reply} {member : Option NativePublication.Member}
+    (h : pool.inspect key job output s = .ok (reply, member) t)
+    (positive : member.isSome = true ∨ ∃ info path, reply.2.2 = some (info, some path)) :
     ∃ store publication result u current,
       Pool.store pool = .inr store ∧ Pool.publication pool = some publication ∧
       Pool.completed pool store key job output s = .ok (.terminal .succeeded, some result) u ∧
       NativePublication.observe (Publication.journal publication) (Publication.destination publication)
         result u = .ok (some current) t ∧
-      info = ⟨(Publication.destination publication).name, true, none⟩ ∧
-      realized = some ⟨path, some (Pool.config pool).name⟩ ∧
-      path = result.receipt.result.path := by
-  unfold Pool.observePublication at h
+      member = some ⟨Publication.destination publication, result, current⟩ ∧
+      reply = (.terminal .succeeded,
+        some ⟨result.receipt.result.path, some (Pool.config pool).name⟩,
+        some (⟨(Publication.destination publication).name, true, none⟩, some result.receipt.result.path)) := by
+  unfold Pool.inspect at h
   cases hs : Pool.store pool <;> cases hp : Pool.publication pool <;> simp only [hs, hp] at h
   all_goals try
     obtain ⟨⟨_,_⟩,_,_,h⟩ := Hydra.EST.bind_ok.mp h
-    cases h
+    cases h; simp at positive
   · obtain ⟨⟨history,completed⟩,u,hc,h⟩ := Hydra.EST.bind_ok.mp h
     dsimp only at h
     split at h
     · obtain ⟨current,v,hcur,h⟩ := Hydra.EST.bind_ok.mp h
       cases current with
-      | error => cases h
+      | error => cases h; simp [Except.toOption] at positive
       | ok root =>
         cases root with
-        | none => cases h
+        | none => cases h; simp [Except.toOption] at positive
         | some displayed =>
           cases h
           have obs := lifted hcur
@@ -65,10 +68,9 @@ private theorem display
             cases checked with
             | none => cases hr
             | some checked =>
-              simp only [Option.bind_some, checked.exactRoot] at hr
               cases hr
-              exact ⟨rfl, _, _, result, u, checked, rfl, rfl, hc, hobs, rfl, rfl, rfl⟩
-    · cases h
+              exact ⟨_, _, result, u, checked, rfl, rfl, hc, hobs, rfl, rfl⟩
+    · cases h; simp at positive
 
 private theorem completed {store : ReservedEvidenceStore UInt64 UInt64 String ByteArray} {result : Completed}
     (h : Pool.completed pool store key job output s = .ok (status, some result) t) :
@@ -180,7 +182,13 @@ theorem published
         Outputs.agrees evidence.outputs intent.origin.selection path = true) := by
   obtain ⟨evidence,u,history,realized,hd,hp,sel,drv,label,status⟩ :=
     native worker read publication advertised
-  obtain ⟨rfl,store,pub,result,z,current,hs,hpub,hc,ho,hi,hr,pathEq⟩ := display hp
+  unfold Pool.observePublication at hp
+  obtain ⟨⟨_, member⟩, _, inspected, done⟩ := Hydra.EST.bind_ok.mp hp
+  cases done
+  obtain ⟨store,pub,result,z,current,hs,hpub,hc,ho,_,display⟩ :=
+    inspected_member inspected (.inr ⟨_, _, rfl⟩)
+  obtain ⟨rfl, hr, hi, pathEq⟩ : history = _ ∧ realized = _ ∧ info = _ ∧ path = _ :=
+    by simpa only [Prod.mk.injEq, Option.some.injEq] using display
   obtain ⟨expected,place,chosen,offered,success⟩ := completed hc
   obtain ⟨drvEq,nameEq,profile,dir,origin,target,⟨request,outputEq⟩,encoded,claimant,operation⟩ :=
     selected dynamic chosen offered
@@ -321,6 +329,9 @@ theorem fixed_path {store : ReservedStore}
   cases hb
   change pool.observePublication _ _ _ _ = _ at hp
   unfold Pool.observePublication at hp
+  obtain ⟨⟨reply,member⟩,_,hp,done⟩ := Hydra.EST.bind_ok.mp hp
+  cases done
+  unfold Pool.inspect at hp
   simp only [statusOnly] at hp
   obtain ⟨⟨history, result⟩, w, observedAt, done⟩ := Hydra.EST.bind_ok.mp hp
   cases done
@@ -367,16 +378,17 @@ private theorem recheck {store pub result u}
     pool.observePublication key job output s = .ok (.terminal .succeeded,
       some ⟨result.receipt.result.path, some (Pool.config pool).name⟩,
       some (⟨(Publication.destination pub).name, path.isSome, message⟩, path)) checked.state := by
-  unfold Pool.observePublication
+  unfold Pool.observePublication Pool.inspect
   simp only [evidenced, installed]
+  erw [Hydra.EST.bind_apply]
   erw [Hydra.EST.bind_of_ok _ done]
   dsimp only
   let action := NativePublication.observe (Publication.journal pub) (Publication.destination pub) result
   let root := fun observed : Option (Current (Publication.destination pub) result) =>
-    observed.bind fun checked => checked.retained.observation.roots[0]?.map (·.path)
-  let current : IO (Option String) := do return root (← action)
+    observed.map fun checked => (⟨Publication.destination pub, result, checked⟩ : NativePublication.Member)
+  let current : IO (Option NativePublication.Member) := do return root (← action)
   have run : (liftM current.toBaseIO : IO _) u = .ok (current.toBaseIO u).val (current.toBaseIO u).state := rfl
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, run, ?_⟩
+  erw [Hydra.EST.bind_of_ok _ run]
   have eq : current u = match action u with
       | .ok answer v => .ok (root answer) v
       | .error err v => .error err v := by
@@ -390,13 +402,7 @@ private theorem recheck {store pub result u}
   | ok answer =>
     cases answer with
     | none => rfl
-    | some live =>
-      have found : root (some live) = some result.receipt.result.path := by
-        simp only [root, Option.bind_some, live.exactRoot]
-        rfl
-      dsimp only
-      rw [found]
-      rfl
+    | some live => rfl
 
 /-- After a checked terminal receipt, the direct gateway preserves historical
 success and the worker name even if the receiving check fails. Only a live

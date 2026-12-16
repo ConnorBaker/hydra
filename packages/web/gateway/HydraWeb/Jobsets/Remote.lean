@@ -17,6 +17,7 @@ import HydraWeb.Jobsets.IndependentRegistry
 import HydraWeb.Jobsets.IetsDurableEvaluator
 import HydraWeb.Jobsets.NativeWorker
 import HydraWeb.Jobsets.NativeAdmission
+import HydraWeb.Jobsets.NativeFamily
 import HydraWeb.Jobsets.NamedQueue
 import HydraWeb.Jobsets.NamedPublication
 import HydraWeb.Jobsets.NamedCatalog
@@ -1070,6 +1071,18 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
   let build ← service.readUnreserved observed intent key
   return { finish := fun _ => pure build }
 
+private def readNative (worker : NativeWorker.Observer) (observed : Option RunObservation)
+    (row : SelectedIntent × Key) : IO NativeFamily.Row := do
+  let (intent, key) := row
+  let evidence ← WorkEvidence.decode intent
+  let localWork := observed.bind (fun run => run.builds[buildKey key]?)
+  let job : Iets.Job := ⟨evidence.derivationPath, evidence.outputs⟩
+  let selection : Selection := ⟨intent.origin.name, intent.origin.selection⟩
+  let ((history, result, publication), member) ← worker.inspect key job selection.output
+  let build := directBuild selection job history (localWork.any (·.active))
+    (localWork.bind (·.result)) (.native result publication)
+  return ⟨intent, key, build, member⟩
+
 private def RemoteService.readRun (service : RemoteService) (receipt : DurableReceipt) :
     IO (DurableService.Displayed receipt) := do
   let observed ← service.observations.atomically do
@@ -1090,8 +1103,13 @@ private def RemoteService.readRun (service : RemoteService) (receipt : DurableRe
     | none => pure ((← service.stores.intents.observe).filter (·.1.origin.attempt == receipt.attempt))
   let started ← IO.monoMsNow
   let pending ← match service.stores.reservedPublication with
-    | none => selected.mapM fun (intent, key) =>
-      service.readBuild observed started intent key (grant.map (receipt, ·))
+    | none => match service.scheduled, service.stores.worker with
+      | none, some worker => do
+        let rows ← selected.mapM (readNative worker observed)
+        let withheld ← NativeFamily.unavailable worker.destination receipt.binding.selections rows
+        pure (rows.map fun row => { finish := fun _ => pure (NativeFamily.display withheld row.build) })
+      | _, _ => selected.mapM fun (intent, key) =>
+        service.readBuild observed started intent key (grant.map (receipt, ·))
     | some reserved => do
       let (_, store) ← service.dispatcher
       let requests ← selected.mapM fun (intent, key) => do

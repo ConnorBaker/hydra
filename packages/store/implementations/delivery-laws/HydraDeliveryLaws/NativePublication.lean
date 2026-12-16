@@ -370,4 +370,34 @@ public theorem read_publish_lineage
   obtain ⟨prior, v, found⟩ := found
   exact read_lineage read found
 
+/-- A family success comes from a single registry observation with the
+original handles. Each paired root retains its full artifact identity. -/
+public theorem Destination.family_read {destination : Destination} {members : Array Member}
+    {s t : Token} {receipt : Store.PublicationEvidence.Receipt}
+    (h : destination.observeFamily members s = .ok (some receipt) t) :
+    receipt.roots = members.map (·.result.receipt.result.artifact) ∧
+    ∃ registry tag attachments u,
+      (∀ m ∈ members, destination.targets m.result registry m.current.retained.handle.key) ∧
+      registry.observeSelectedWithAttachments (members.map (·.current.retained.handle)) tag u =
+        .ok (some (receipt, attachments)) t := by
+  unfold Destination.observeFamily at h
+  split at h
+  case isFalse => cases h
+  rename_i bound
+  obtain ⟨tag, u, _, h⟩ := Hydra.EST.bind_ok.mp h
+  obtain ⟨answer, v, read, h⟩ := Hydra.EST.bind_ok.mp h
+  rcases answer with _ | ⟨actual, attachments⟩
+  · cases h
+  dsimp only at h
+  split at h
+  case isFalse => cases h
+  rename_i roots
+  split at h
+  case isFalse => cases h
+  cases h
+  refine ⟨by simpa using roots, _, tag, attachments, u, ?_, read⟩
+  intro m mem
+  simp only [Array.all_eq_true_iff_forall_mem, Bool.and_eq_true, beq_iff_eq] at bound
+  exact ⟨rfl, (bound m mem).2.symm⟩
+
 end Hydra.Controller.NativePublication

@@ -98,6 +98,7 @@ import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraWebLaws.Jobsets.NativeAttribution.Destination
 import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.NativeAttribution.Inventory
+import HydraWebLaws.Jobsets.NativeAttribution.Family
 import HydraRegistryStorageLaws.RealizationInventory
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Start
@@ -1462,7 +1463,7 @@ This covers one selected output from the ordinary producer. {bpref "job-output-t
 :::theorem "native-receiving-display" (parent := "jobset-web-implementation") (uses := "native-retained-publication, native-advertised-artifact") (lean := "Hydra.Controller.NativePublication.read_observe_lineage, Hydra.Controller.NativePublication.changed_identity, Hydra.Web.Jobsets.NativeAttribution.observer_independent_of_client, Hydra.Web.Jobsets.NativeAttribution.receiving_display, Hydra.Web.Jobsets.NativeAttribution.changed_identity_hides_path")
 On the direct route with publication configured, changing the worker client preserves the historical observer when the opened stores, publication journal and destination, worker configuration and tools stay fixed. After decoding the selected work and recovering its terminal receipt, the gateway keeps the successful status and worker name for every outcome of the receiving check.
 
-* A live capture exposes the receipt’s path. Its sole root is the committed artifact.
+* A live capture supplies the receipt’s path to the individual result. Its sole root is the committed artifact. Multiple selected outputs of one job also require the {bpref "native-joint-history"}[family check] before display.
 * An absent observation hides the path and reports unconfirmed retention. An error hides the path and reports verification failure. A local cache cannot restore the path.
 
 *Changed identity.* Keep the exact terminal receipt. Replace the journal with one naming another ledger in the same domain. Even an ordinary absence requires the ledger names to agree, so this check fails and the gateway hides the path. Matching ledger names alone cannot establish a shared history. This display requires a successful terminal store read. Showing the path also requires the journal and receiver checks to succeed.
@@ -1483,9 +1484,19 @@ Suppose a fresh observation succeeds for the same result and destination, and it
 :::
 
 :::theorem "native-history-inventory" (parent := "jobset-web-implementation") (uses := "jobset-history-lookup, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.history, Hydra.Web.Jobsets.NativeAttribution.Seen.read_item")
-With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to `readUnreserved` at the corresponding build position. Both traversals preserve order and duplicates, even while accounting is pending.
+With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to the native observer at the corresponding build position. Projecting the individual response gives exactly the result of `readUnreserved` at the same states. The family check can withhold a path while preserving the selection and worker outcome. Both traversals preserve order and duplicates, even while accounting is pending.
 
 A faulty inventory can pair a same-attempt row with another run’s key and display that run’s path. Require each observed row’s ordinal, evidence and key to match the protected registry binding for its attempt, segmented job name and output. A matching build then uses the original intent and key, even when different jobs have identical evidence. The caller must still establish inventory completeness and show that the registry page reflects the protected trigger history.
+:::
+
+:::theorem "native-joint-history" (parent := "jobset-web-implementation") (uses := "native-history-inventory, native-receiving-display, observed-job-family, nix-store-replay") (lean := "Hydra.Web.Jobsets.NativeAttribution.family_read, Hydra.Web.Jobsets.NativeAttribution.inspected, Hydra.Web.Jobsets.NativeAttribution.inspected_member, Hydra.Web.Jobsets.NativeFamily.displayed, Hydra.Web.Jobsets.NativeFamily.observe_exact, Hydra.Web.Jobsets.NativeFamily.missing_member, Hydra.Web.Jobsets.NativeFamily.member_read, Hydra.Controller.NativePublication.Destination.family_read, Hydra.Web.Jobsets.NativeFamily.family_at_destination")
+Consider a direct native run with retained publication, no named schedule and no separate reserved publication. Fix the original protected request and faithful registration history. A visible retained path for a segmented job with several requested outputs requires one successful family observation. The selections may arrive in any order. Each row keeps its own dispatch key, output name, result and journal handle. The reader checks identical registered work evidence and ordinal, then pairs the handles with exact artifacts in inventory order.
+
+The retaining registry holds its lock through the binding checks and the recursive queries surrounding verification. Interpret the last query and the verified paths together at one physical receiver under the configured trust policy. The receiver can use the union of the closures of the selected artifacts. More precisely, if reference declarations and address resolutions agree with the receipt on reachable objects, usability holds exactly when the receiver accepts this union. Shared dependencies count once.
+
+*Missing sibling.* In `NativeWorkerGateway.py --published`, the gateway reads two outputs of one job. Losing a dependency or an indirect root, crossing the dispatch evidence, or failing only the joint query withholds both paths. Worker successes remain visible. Restoring the dependency and the dispatch evidence allows a fresh positive observation.
+
+The caller still has to authenticate the report and the assignment history. Independent worker calls do not establish one authorized realization of the whole family. Physical store continuity during verification, protection after the read, and equivalent checks for named or managed delivery remain separate obligations.
 :::
 
 :::theorem "sql-realization-inventory-reflection" (parent := "jobset-web-implementation") (uses := "native-history-inventory") (lean := "Hydra.Controller.RealizationInventory.postgres_read, Hydra.Controller.RealizationInventory.sqlite_read, Hydra.Controller.RealizationInventory.Registered.retained, Hydra.Controller.RealizationInventory.reflected, Hydra.Controller.RealizationInventory.Reflects.later")

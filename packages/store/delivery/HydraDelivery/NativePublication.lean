@@ -215,4 +215,33 @@ public def observe (journal : Journal) (destination : Destination) (result : Com
   let some reference ← journal.read result | return none
   destination.observeReference result reference
 
+/-- A current observation together with its exact winning result. Keep
+the handle and NAR identity until the complete selection is checked. -/
+public structure Member where
+  /-- The receiving policy used for this row. -/
+  destination : Destination
+  /-- The winner whose journal supplied the reference. -/
+  result : Completed
+  /-- The original live observation for this winner. -/
+  current : Current destination result
+
+/-- Confirm every retained handle under the same registry lock. Check
+roots in handle order, including aliases, and compare the earlier rows
+with the merged table up to ordering and repetition of direct edges.
+The caller must authenticate the complete selection and supply a stable
+physical store and trust policy during the receiving commands. -/
+public def Destination.observeFamily (destination : Destination) (members : Array Member) :
+    IO (Option PublicationEvidence.Receipt) := do
+  let registry := destination.data.registry
+  unless members.all (fun m => m.destination.binding == destination.binding &&
+      m.current.retained.handle.key == destination.operationKey m.result) do return none
+  let handles := members.map (·.current.retained.handle)
+  let some (receipt, _) ← registry.observeSelectedWithAttachments handles (← observation)
+    | return none
+  unless receipt.roots = members.map (·.result.receipt.result.artifact) do return none
+  unless members.all (fun m => m.current.retained.original.toList.all fun (path, row) =>
+      receipt.table[path]?.map PublicationEvidence.Metadata.normalized == some row.normalized) do
+    return none
+  return some receipt
+
 end Hydra.Controller.NativePublication

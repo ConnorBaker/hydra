@@ -24,7 +24,7 @@ open private RemoteService RemoteService.readUnreserved RemoteService.stores
   in Hydra.Web.Jobsets.openScheduledService
 open private Stores.worker RunObservation in RemoteService.readUnreserved
 open private Pool.store Pool.publication Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config from HydraWeb.Jobsets.NativeWorker
 
 /-- Locate the worker's guard in a history that issued the entire dispatch,

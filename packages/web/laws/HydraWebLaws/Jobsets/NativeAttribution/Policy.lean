@@ -18,7 +18,7 @@ open private RemoteService RemoteService.readUnreserved RemoteService.readRun Re
 open private RunObservation in RemoteService.readRun
 open private Stores.worker in RemoteService.readUnreserved
 open private Pool.store Pool.publication Publication.destination Publication.journal
-  in NativeWorker.Pool.observePublication
+  in NativeWorker.Pool.inspect
 open private Pool.config Pool.tools from HydraWeb.Jobsets.NativeWorker
 open private prior_eq from HydraWebLaws.Jobsets.NativeAttribution.Retained
 
@@ -116,7 +116,7 @@ theorem historical_proposal {service : RemoteService} {pool : Pool} {scope : Dyn
           key = prior.2 ∧ selected = prior.1 ∧ reference = bytes ∧ inputCut = none ∧ startCut = none := by
   have same := prior_eq queried registered reflected origin
   subst row
-  obtain ⟨a, b, read⟩ := queried.called
+  obtain ⟨a, b, read⟩ := queried.called advertised
   obtain ⟨evidence, store, pub, result, live, assignment, bytes, expected, _, s, t, u,
     decoded, owner, configured, _, terminal, _, captured, roots, handle, valid, _, _, _, drv, _,
     pathEq, encoded, _, _, profile, dir, source, target, _, agrees⟩ :=
