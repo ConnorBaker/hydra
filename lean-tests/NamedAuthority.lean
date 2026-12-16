@@ -125,15 +125,17 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let entered ← IO.mkRef (#[] : Array (WorkerInstance × DispatchHandle))
   let resume ← IO.mkRef false
   let executions ← IO.mkRef (#[] : Array (WorkerInstance × DispatchHandle))
-  let openBound := fun i => NamedAuthority.openWorker pin service
+  let resumeLater ← IO.mkRef false
+  let openAt := fun (call : NamedAuthority.Call) i => NamedAuthority.openWorker pin call
     (fun handle => do
       entered.modify (·.push (i, handle))
       for _ in [:12000] do
-        if ← resume.get then
+        if ← (if handle.key.generation == 0 then resume else resumeLater).get then
           executions.modify (·.push (i, handle))
           return
         IO.sleep 5
       throw (IO.userError "timed out waiting for execution")) true (.bound i)
+  let openBound := openAt service
   gate.reopen 5 old
   let prior ← openBound old
   let next ← openBound fresh
@@ -145,6 +147,12 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let job : DispatchHandle := ⟨key, dispatch⟩
   let .bound ← prior.bind job | throw (IO.userError "first worker binding")
   let .bound ← next.bind job | throw (IO.userError "second worker binding")
+  -- An independent cache and SQLite connection at the same worker instance.
+  let peer ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 4⟩]
+  let peerJournal ← Recovery.openDirectNamedSQLite sqlite db lineage scope (some 5)
+  let servePeer := NamedAuthority.serve pin inspect peer.authority peerJournal
+  let aliasWorker ← openAt servePeer fresh
+  let .bound ← aliasWorker.bind job | throw (IO.userError "alias did not bind")
   gate.reopen 5 fresh
   let .unavailable ← prior.start job | throw (IO.userError "stale worker started")
   let .unrecorded ← journal.read key dispatch | throw (IO.userError "stale contact consumed permission")
@@ -157,15 +165,18 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   uncertain (do
     let .started ← next.start job | return ()
     throw (IO.userError "lost Start reply"))
+  let last ← IO.ofExcept (WorkerInstance.parse "pod-7")
+  let latest ← openAt servePeer last
+  let laterKey : Key := ⟨2, 1⟩
+  let later : DispatchHandle := ⟨laterKey, dispatch⟩
   try
     for _ in [:1000] do
       unless (← entered.get).isEmpty do break
       IO.sleep 5
     require ((← entered.get) == #[(fresh, job)]) "wrong admitted action"
     let .claimed ← journal.read key dispatch | throw (IO.userError "lost Start did not retain its claim")
-    let last ← IO.ofExcept (WorkerInstance.parse "pod-7")
+    let .unavailable ← aliasWorker.start job | throw (IO.userError "alias reused a consumed right")
     gate.reopen 5 last
-    let latest ← openBound last
     let .unavailable ← latest.bind job | throw (IO.userError "replacement adopted a consumed direct claim")
     let .unavailable ← prior.start job | throw (IO.userError "old cache admitted a second task")
     let .existing ← next.start job | throw (IO.userError "lost Start retry lost the original task")
@@ -173,12 +184,34 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
     let .busy ← next.settle job | throw (IO.userError "paused task lost its hold")
     require ((← executions.get).isEmpty && (← ledger.held).contains (key, dispatch.assignment))
       "rebind dropped the paused execution's charge"
+    -- Same descriptor, operation, claimant and assignment. A second
+    -- generation can run concurrently only with its own charge.
+    ledger.reserve laterKey
+    let .grant (.recorded (.granted 0)) ← ledger.grant laterKey 7 ⟨5, none, descriptor⟩
+      | throw (IO.userError "missing replacement grant")
+    require ((← ledger.dispatch laterKey) == some dispatch) "replacement dispatch changed"
+    let .bound ← latest.bind later | throw (IO.userError "replacement bind")
+    let .started ← latest.start later | throw (IO.userError "replacement start")
+    for _ in [:1000] do
+      if (← entered.get).size ≥ 2 then break
+      IO.sleep 5
+    require ((← entered.get) == #[(fresh, job), (last, later)] && (← executions.get).isEmpty)
+      "expected two paused generations"
+    let holds ← peer.authority.held
+    require (holds.contains (key, 0) && holds.contains (laterKey, 0)) "missing overlapping holds"
+    let #[⟨"cpu", 4, 4⟩] ← peer.capacity | throw (IO.userError "missing overlapping charges")
+    let extra : Key := ⟨2, 2⟩
+    ledger.reserve extra
+    let .reservationRefused ← ledger.grant extra 7 ⟨5, none, descriptor⟩
+      | throw (IO.userError "overlapping executions left spare capacity")
+    let some .active ← latest.confirmQuiescence later | throw (IO.userError "premature replacement join")
+    let .busy ← latest.settle later | throw (IO.userError "released live replacement")
   finally
     resume.set true
   for _ in [:1000] do
     if let some ⟨_, some (.ok _)⟩ ← next.observe job then break
     IO.sleep 5
-  require ((← entered.get) == #[(fresh, job)] && (← executions.get) == #[(fresh, job)])
+  require ((← executions.get) == #[(fresh, job)])
     "wrong worker or duplicate execution"
   let .proposed .succeeded (.ok .committed) ← next.complete job decideSuccess
     | throw (IO.userError "completion after rebind")
@@ -188,6 +221,20 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   let some ⟨.settled, some (.ok _)⟩ ← next.observe job | throw (IO.userError "lost settled result")
   let .settled false ← next.settle job | throw (IO.userError "duplicate release")
   let .claimed ← journal.read key dispatch | throw (IO.userError "launch claim lost")
+  let #[⟨"cpu", 4, 3⟩] ← store.capacity | throw (IO.userError "wrong release amount")
+  require ((← ledger.held).contains (laterKey, 0)) "settled the wrong generation"
+  let some .active ← latest.confirmQuiescence later | throw (IO.userError "joined wrong generation")
+  let .busy ← latest.settle later | throw (IO.userError "replacement charge lost")
+  resumeLater.set true
+  for _ in [:1000] do
+    if let some ⟨_, some (.ok _)⟩ ← latest.observe later then break
+    IO.sleep 5
+  require ((← executions.get) == #[(fresh, job), (last, later)]) "wrong replacement execution"
+  let .proposed .succeeded (.ok .committed) ← latest.complete later decideSuccess
+    | throw (IO.userError "replacement completion")
+  let some .quiescent ← latest.confirmQuiescence later | throw (IO.userError "replacement join")
+  let .settled true ← latest.settle later | throw (IO.userError "replacement settlement")
+  let #[⟨"cpu", 4, 2⟩] ← store.capacity | throw (IO.userError "wrong remaining capacity")
   require ((← ledger.held) == held) "settlement affected unrelated holds"
 
 def main (args : List String) : IO Unit := do

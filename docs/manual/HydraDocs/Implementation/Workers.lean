@@ -47,6 +47,7 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRecoveryPostgres.Service
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerLaws.RemoteExecution
+import HydraWorkerLaws.RemoteExecution.Launch
 import HydraWorkerLaws.Protocol.NamedAuthority.Staging
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraWorker.ReservationScope.Core
@@ -927,8 +928,28 @@ Follow the verified cache miss through the permission reads. The restored phase 
 In `ExecutionBoundary.lean` the supervisor goes offline after recording the join. A different occurrence fails to bind. A second generation with identical dispatch fields keeps its hold while the first settles. Reattaching after release returns `settled false` through the ledger. Repeating on that cache returns the same value without another release call. Retiring the unused second generation requires no managed join.
 :::
 
-:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-run-accounting, remote-executor-retirement, operator-executor-registration, named-staged-task") (tags := "open-obligation")
+:::definition "remote-launch-history" (parent := "worker-control-implementation") (uses := "remote-execution-boundary, operator-executor-registration, authority-history-safety") (lean := "Hydra.Agent.RemoteExecution.Launch.Cut, Hydra.Agent.RemoteExecution.Launch.Issued, Hydra.Agent.RemoteExecution.Launch.Move, Hydra.Agent.RemoteExecution.Launch.Aligned")
+Count independent launches across every route of one ledger, including delayed starts. Keep the same physical identity from permission through execution. Charge its delegated work within that allocation. Serialize each new permission at a held attempt with a registered route and a protected binding. Fix the association of key and assignment to boundary, occurrence and full dispatch across recovery.
+
+Require a checked authority step per effect. A new physical action needs its own prior right and enters the active phase. Retained rights remain pending. Surviving work stays active or stopping. These conditions concern physical effects, even when submission or acknowledgment is uncertain.
+:::
+
+:::theorem "remote-launch-charges" (parent := "worker-control-implementation") (uses := "remote-launch-history, remote-run-accounting") (lean := "Hydra.Agent.RemoteExecution.Launch.Aligned.covers, Hydra.Agent.RemoteExecution.Launch.Move.aligned, Hydra.Agent.RemoteExecution.Launch.aligned, Hydra.Agent.RemoteExecution.Launch.before_start, Hydra.Agent.RemoteExecution.Launch.capacity, Hydra.Agent.RemoteExecution.Launch.aliases")
+From an empty physical inventory, every new physical action has an earlier registered issue in the history. The action passes the current assignment, hold, authorization, eligibility and input checks and consumes the permission. Two exact adoption samples at the same cut and epoch for one allocation identify the same physical occurrence and retained binding.
+
+From a safe ledger, every overlapping run or unused right has a distinct hold and every finite selection fits capacity. This includes launches sharing a logical request or descriptor.
+:::
+
+:::proof "remote-launch-charges"
+Trace the permission back to its issue in the prefix ending just before use. At issue, the held phase excludes every outstanding occurrence at that assignment. One transition issues at most one right. Starting moves that same occurrence into the live inventory. Apply the authority start guard and sum the distinct charges.
+
+In `NamedAuthority.lean`, two caches bind one grant at the same instance through independently opened SQLite handles. After a lost outer Start reply, the original cache returns `existing` and its peer refuses a second Start. Replace the instance and start a second generation with identical dispatch fields. Both controlled actions pause. With two earlier holds, the four CPU charges exclude a further grant. Settling the first generation leaves the second busy and charged until its own confirmation and settlement.
+:::
+
+:::theorem "remote-executor-correspondence" (parent := "worker-control-implementation") (uses := "remote-launch-charges, remote-executor-retirement, operator-executor-registration, named-staged-task") (tags := "open-obligation")
 *Open obligation.* Bind grant to run before Start. Arbitrate across aliases. Register routes before granting authority. Charge independent overlapping runs separately. Authenticate scoped samples covering delegated work and delayed starts. Preserve fences through replacement. Claims leave activity uncertain. Hold through drain and durable confirmation. Recover by full binding after lost replies or cleanup.
+
+Derive the {bpref "remote-launch-history"}[history] from actual effects. Prove the protected association existed before use. A retained record alone cannot date its creation. Require one serialized authority across aliases. Copies with identical pins can each issue independently. Establish registration at issue and justify the route through use. A directory update can leave earlier work running at a replaced endpoint.
 :::
 
 ### What evidence can remote adapters supply?
