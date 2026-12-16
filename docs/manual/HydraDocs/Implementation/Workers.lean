@@ -488,7 +488,7 @@ One ordinary evaluator can enroll a selected first answer with a separate manage
 
 Only the destination registers the child. After confirmation, read back the evaluator checkpoint and retain the candidate under the managed proposal. Recovery takes the original grant and a child key. It reads the checkpoint without polling the evaluator. A successful result pairs the reconstructed intent with the retained enrollment, the current registration at that key and one complete charged offer. This correspondence still requires protected histories, faithful database replies and the configured renderer.
 
-In the managed branch of `NamedAdmission.lean`, hide the registration reply while the producer is open. Seal the stream and restart PostgreSQL before retrying. Recover the same child after releasing the evaluator. Another producer history with identical raw report, ordinal and work conflicts with the first registration. A changed assignment, generation or worker audience cannot recover the child. The evaluator’s registry has no selection for that attempt and the warm pool holds no charge.
+In the managed branch of `NamedAdmission.lean`, hide the registration reply while the producer is open. Seal the stream and restart PostgreSQL before retrying. Recover the same child after releasing the evaluator. Reconstructing the same raw report, ordinal and work with a different producer history pin conflicts with the first registration. A changed assignment, generation or worker audience cannot recover the child. The evaluator’s registry has no selection for that attempt and the warm pool holds no charge.
 
 This adapter covers a positive answer at ordinal zero. Planning, worker authorization, Start and publication remain separate.
 :::
