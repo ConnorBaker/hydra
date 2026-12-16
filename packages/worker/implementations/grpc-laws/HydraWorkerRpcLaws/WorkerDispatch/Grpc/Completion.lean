@@ -14,7 +14,7 @@ namespace Hydra.Controller.WorkerDispatch.Client.Completion
 
 open Hydra.Agent Hydra.Completion
 open Hydra.Protocol.AuthorityCall (Answered Value answered_iff)
-open Hydra.Agent.Control (DispatchHandle Evidence Reply)
+open Hydra.Agent.Control (CompletionReply DispatchHandle Evidence Reply)
 open Hydra.Agent.Grpc (Request RouteAuthority)
 open Hydra.Agent.ExecutionAuthority.CompletionHistory
 open private Hydra.Agent.Grpc.encodeRequest Hydra.Agent.Grpc.decodeRequest
@@ -359,5 +359,69 @@ theorem historical {retry : Listener} {x y : Token}
   · rw [observed] at read
     cases read
     rcases before with impossible | impossible | impossible <;> cases impossible
+
+/-- Interpret a retained successful decision for one exact dispatch and
+submitted evidence. An unrecognised receipt has no attributable result. -/
+def terminalReply (h : DispatchHandle) (e : Evidence) (bytes : ByteArray) : CompletionReply :=
+  match NativeResult.read h bytes with
+  | none => .unknown
+  | some receipt =>
+    .decided (if receipt.result.evidence = e then .alreadyCommitted else .conflict)
+
+/-- At a successful terminal read, the interpreter finishes at the read's
+state. None of the fresh observation, capture or proposal runs, even when
+the final reply is a conflict or the receipt is unrecognised. -/
+theorem interpreted_terminal {u v : Token} {bytes : ByteArray} {reply : Reply}
+    (read : l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
+    Agent.Grpc.InterpretedCommand l.worker l.read l.nix h (.complete e) reply u t ↔
+      reply = .completion (terminalReply h e bytes) ∧ t = v := by
+  unfold Agent.Grpc.InterpretedCommand interpret completeEvidenced terminalReply
+  change ((l.read h.key >>= _) >>= fun r => pure (.completion r : Reply)) u =
+    .ok reply t ↔ _
+  erw [EST.bind_apply, EST.bind_apply, read]
+  cases decoded : NativeResult.read h bytes <;> simp only [decoded] <;>
+    exact ⟨fun eq => let p := EST.Out.ok.inj eq; ⟨p.1.symm, p.2.symm⟩,
+      fun pair => by rw [pair.1, pair.2]; rfl⟩
+
+/-- Historical replay identifies a valid receipt for this exact handle
+and the same submitted evidence, in both directions. -/
+theorem terminal_replay_iff {bytes : ByteArray} :
+    terminalReply h e bytes = .decided .alreadyCommitted ↔
+      ∃ receipt, NativeResult.read h bytes = some receipt ∧ receipt.result.evidence = e := by
+  unfold terminalReply
+  cases decoded : NativeResult.read h bytes with
+  | none => simp
+  | some receipt =>
+    by_cases sameEvidence : receipt.result.evidence = e <;> simp [sameEvidence]
+
+/-- A receipt checked for one exact handle cannot support a completed
+historical read at any other handle, even if its artifact still matches. -/
+theorem terminal_other_dispatch {other : DispatchHandle} {bytes : ByteArray}
+    {receipt : NativeResult.Receipt h} (decoded : NativeResult.read h bytes = some receipt)
+    (different : h ≠ other) : terminalReply other e bytes = .unknown := by
+  unfold terminalReply
+  cases checked : NativeResult.read other bytes with
+  | none => rfl
+  | some _ => exact (different (Agent.Grpc.Completion.read_unique decoded checked).1).elim
+
+/-- For an attributed response to a terminal readback, the typed endpoints
+finish one request and one classified reply. The read and its resulting
+reply determine the whole modeled local exchange independently of cache
+contents. Relating the read to a particular protected history is separate. -/
+theorem Paired.terminal_projection {bytes : ByteArray} {reply : Reply}
+    (paired : Paired l call ⟨h, .complete e⟩ scope a b s t)
+    (received : (viaGrpc call scope).send h (.complete e) a = ⟨.ok reply, b⟩)
+    (nonempty : scope.isEmpty = false)
+    (terminal : ∀ u, Permitted l scope h s u →
+      ∃ v, l.read h.key u = .ok (.terminal (.succeeded bytes)) v) :
+    (∃ u, Permitted l scope h s u ∧ l.read h.key u = .ok (.terminal (.succeeded bytes)) t) ∧
+    ∀ old : Value Request Reply,
+      Answered (fun request response =>
+        request = ⟨h, .complete e⟩ ∧ response = .completion (terminalReply h e bytes))
+        ⟨h, .complete e⟩ old [reply] reply := by
+  obtain ⟨u, permitted, run⟩ := paired.interpreted received nonempty
+  obtain ⟨v, read⟩ := terminal u permitted
+  obtain ⟨answer, rfl⟩ := (interpreted_terminal read).mp run
+  exact ⟨⟨u, permitted, read⟩, fun _ => answered_iff.mpr ⟨rfl, rfl, answer⟩⟩
 
 end Hydra.Controller.WorkerDispatch.Client.Completion
