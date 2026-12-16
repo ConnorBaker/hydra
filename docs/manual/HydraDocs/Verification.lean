@@ -501,6 +501,12 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways.x86
 nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-concurrent-gateways-writer-loss.x86_64-linux
 ```
 
+The {ref "bare-metal-nixos-ha"}[routed bare-metal fixtures] passed at `5bd69b60` on x86-64 Linux. The independent builder and evaluator tests took 127.5 s and 130.4 s respectively. Each uses eleven guests, with at most seven running at once. After settled host loss the unaffected role stays live and the original browser address recovers the saved receipts and admits fresh work. The builder test also keeps a detached execution charged across a listener restart.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-routed-builder .#checks.x86_64-linux.nixos-ha-routed-evaluator
+```
+
 The two PostgreSQL route scenarios exercise shared quota and retained publication.
 
 ```
