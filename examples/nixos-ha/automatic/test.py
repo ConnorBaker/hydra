@@ -42,17 +42,20 @@ with subtest("Three voters, one leader and one synchronous candidate"):
         node.wait_for_unit("etcd.service")
         node.wait_for_unit("patroni.service")
         node.wait_until_succeeds(api(name, "health"), timeout=timeout)
-    db1.wait_until_succeeds(
-        "patronictl list hydra-registry -f json | jq -e "
-        + shlex.quote('[.[] | select(.Role == "Sync Standby" and .State == "streaming")] | length == 1'),
-        timeout=timeout,
+    sync_member = "patronictl list hydra-registry -f json | jq -er " + shlex.quote(
+        'map(select(.Role == "Sync Standby")) | select(length == 1 and .[0].State == "streaming") | .[0].Member'
     )
+    synced = db1.wait_until_succeeds(sync_member, timeout=timeout).strip()
     leader = one(dbs, "primary")
+    assert synced in dbs and synced != leader, (leader, synced)
+    other, = set(dbs) - {leader, synced}
     until(leader, f"(SELECT count(*){streaming}) = 2")
     until(leader, "NOT pg_is_in_recovery()")
-    synced = one(dbs, "sync")
-    other, = set(dbs) - {leader, synced}
-    until(leader, f"EXISTS (SELECT{streaming} AND sync_state='sync' AND application_name='{synced}')")
+    sync_sql = f"EXISTS (SELECT{streaming} AND sync_state='sync' AND application_name='{synced}')"
+    until(leader, sync_sql)
+    # /sync uses the replica's cached DCS state, refreshed on its own HA cycle.
+    dbs[synced].wait_until_succeeds(api(synced, "sync"), timeout=timeout)
+    assert one(dbs, "sync") == synced
     dbs[leader].succeed("journalctl -u patroni | grep -F 'activated with'")
     first.wait_until_succeeds(owns, timeout=timeout)
     second.wait_until_fails(owns, timeout=timeout)
@@ -99,6 +102,8 @@ with subtest("Retain the commit independently of its lost gRPC reply"):
         dbs[name].wait_until_succeeds(check_replay, timeout=timeout)
     caller.wait_until_succeeds("test -f /run/lost-reply", timeout=timeout)
     dbs[leader].succeed("touch /var/lib/original-writer && sync")
+    assert db1.succeed(sync_member).strip() == synced
+    assert query(leader, "SELECT " + sync_sql) == "t"
     assert one(dbs, "sync") == synced
 
 with subtest("Crash only the writer and leave promotion to Patroni"):
@@ -109,6 +114,8 @@ with subtest("Crash only the writer and leave promotion to Patroni"):
     second.wait_until_succeeds("test -f /run/session-rejected", timeout=timeout)
     second.fail("test -e /run/unexpected-commit")
     dbs[synced].wait_until_succeeds(api(synced, "primary"), timeout=timeout)
+    # Patroni can hold the leader lease before PostgreSQL finishes promotion.
+    until(synced, "NOT pg_is_in_recovery()")
     assert one([synced, other], "primary") == synced
     dbs[synced].succeed("journalctl -u patroni | grep -F 'activated with'")
     dbs[synced].succeed("journalctl -u patroni | grep -F 'pre_promote script' | grep -F 'exited with 0'")
