@@ -2,11 +2,14 @@ module
 
 public import HydraQueueNix.Planning.WorkerLocality
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
+public import HydraStoreLaws.DerivationFootprint
+import all HydraStoreLaws.DerivationFootprint
 import all HydraQueueNix.DurableQueue.RealizationEligibility
 import all HydraNixExecution.LaunchScope.Preparation
 import all HydraNixExecution.LaunchScope
 import all Init.System.IO
 import all Init.System.ST
+import Std.Data.TreeMap.Lemmas
 
 /-! The worker measures and stages under the same provisioning. These
 observations do not assert unchanged contents or a particular wire cost. -/
@@ -131,5 +134,116 @@ public theorem Target.Measured.staged_start
   obtain rfl := same_selection x.selection.decoded found
   obtain ⟨_, _, j, k, ad, transfer, _⟩ := stage_trace copied
   exact ⟨_, _, j, k, ad, transfer⟩
+
+open Hydra.Store
+open Hydra.Store.PublicationEvidence (Table sameMetadata)
+
+/-- Logical NAR length of selected paths absent in the earlier inventory
+and present in the later one. Test addresses only, using closure sizes. -/
+public def registered (closure earlier later : Table) : Nat :=
+  ((closure.toList.filter fun row =>
+    earlier[row.1]?.isNone && later[row.1]?.isSome).map (·.2.narSize)).sum
+
+/-- Compare two successful measurements on the same closure. A path
+warmed between them reduces the gap, and an eviction increases it.
+The completed closure accounts for every remaining absence. -/
+public theorem registration_balance {closure plan entry : Table} {quoted fresh : Nat}
+    (planned : DerivationFootprint.missing plan closure.toList = some quoted)
+    (current : DerivationFootprint.missing entry closure.toList = some fresh) :
+    fresh = registered closure entry closure ∧
+    fresh + registered closure plan entry = quoted + registered closure entry plan := by
+  rw [((DerivationFootprint.missing_eq_some_iff ..).mp current).2,
+      ((DerivationFootprint.missing_eq_some_iff ..).mp planned).2]
+  unfold registered
+  constructor
+  · have all : ∀ row ∈ closure.toList, closure[row.1]?.isSome = true := by
+      rintro ⟨key, val⟩ mem
+      simp [Std.TreeMap.mem_toList_iff_getElem?_eq_some.mp mem]
+    congr 2
+    exact List.filter_congr fun row mem => by simp [all row mem]
+  · induction closure.toList with
+    | nil => simp
+    | cons row rest ih =>
+      cases e : entry[row.1]? <;> cases p : plan[row.1]? <;>
+        simp only [List.filter_cons, e, p, Option.isNone_none, Option.isNone_some,
+          Option.isSome_none, Option.isSome_some, Bool.and_self, Bool.false_and,
+          Bool.and_false, Bool.false_eq_true, ↓reduceIte, List.map_cons, List.sum_cons] <;> omega
+
+/-- The two tables consulted for this offer within the worker deadline.
+The scope identifies the selector, not a persistent store incarnation. -/
+public def Target.Inventory (x : Target offers policy) (nix : System.FilePath)
+    (scope : Scope) (cache : Store.Nix.Client) (cost : Nat)
+    (s t : Token) (source localRows : Table) : Prop :=
+  ∃ start a c finish,
+    (liftM IO.monoMsNow : IO Nat) s = .ok start a ∧
+    DerivationFootprint.Queried nix cache scope.target scope.storeDir
+      #[x.selection.expected.derivationPath] (start + 2000) source localRows a c ∧
+    DerivationFootprint.missing localRows source.toList = some cost ∧
+    (liftM IO.monoMsNow : IO Nat) c = .ok finish t ∧ finish < start + 2000
+
+private theorem Target.Measured.inventory
+    (measured : x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t) :
+    ∃ source localRows, x.Inventory nix scope cache bytes s t source localRows := by
+  obtain ⟨start, a, source, localRows, c, finish, began, queried, _, counted, _, ended, timely⟩ :=
+    DerivationFootprint.estimateGroup_trace measured.direct.2.2.2.2
+  exact ⟨source, localRows, start, a, c, finish, began, queried, counted, ended, timely⟩
+
+/-- Apply to the staging step of the assigned Start and a second observation
+of that same selection. Compare only if both measured closures agree with
+the verified receiver. Ordering the reads and keeping the target stable
+through the copy require independent evidence. -/
+public theorem Target.Measured.staged_inventory
+    {opened installed p q start finish pre post : Token} {fresh : Nat} {i : WorkerInstance}
+    {route : NamedAuthority.Route} {call : NamedAuthority.Call}
+    {resolveWork : String → IO ExecutionAuthority.NixSelection} {trust : Bool}
+    {observer : Option (ExecutionAuthority.NixObserver UInt64 UInt64 String)}
+    {worker configured : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle}
+    {h : Control.DispatchHandle} {assignment : Nat}
+    (measured : x.Measured nix scopes ⟨scope, .direct cache⟩ bytes s t)
+    (remeasured : x.Measured nix scopes ⟨scope, .direct cache⟩ fresh pre post)
+    (assigned : h = ⟨x.grant.val.key, ⟨x.grant.val.operation, x.grant.val.request.claimant,
+      assignment, x.grant.val.request.descriptor⟩⟩)
+    (created : openNix route call nix resolveWork trust (.bound i) observer opened = .ok worker installed)
+    (checked : checkLaunches worker nix scopes
+      (fun encoded => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret encoded) p = .ok configured q)
+    (started : configured.start h start = .ok .started finish) :
+    scope.origin.store = scope.target.store ∧
+    ∃ quoted plan current entry advertised verified a b j k z c u v,
+      x.Inventory nix scope cache bytes s t quoted plan ∧
+      x.Inventory nix scope cache fresh pre post current entry ∧
+      worker.Probed h start a b ∧
+      Delivered call a b (route, .current h) (.current true) ∧
+      DerivationReplica.Observed nix (endpoints scope cache h).1
+        x.selection.expected.derivationPath advertised
+        #["store", "verify", "--no-contents", "--stdin"] b j ∧
+      cache.copyDerivationTo nix scope.origin x.selection.expected.derivationPath j = .ok () k ∧
+      DerivationReplica.Observed nix (endpoints scope cache h).2
+        x.selection.expected.derivationPath verified #["store", "verify", "--stdin"] k z ∧
+      sameMetadata advertised verified = true ∧
+      (∃ launch : Launch scope x.selection.expected, ∃ prepared,
+        launch.prepare nix z = .ok prepared c) ∧
+      worker.Rechecked h c u ∧
+      Delivered call u v (route, .claimAt h i) (.claim .acquired) ∧
+      configured.Handoff h start u v finish ∧
+      (sameMetadata quoted verified = true → sameMetadata current verified = true →
+        fresh = registered verified entry verified ∧
+        fresh + registered verified plan entry = bytes + registered verified entry plan) := by
+  obtain ⟨quoted, plan, first⟩ := measured.inventory
+  obtain ⟨current, entry, last⟩ := remeasured.inventory
+  obtain ⟨same, _, a, b, c, u, v, probe, pending, staged, _, rechecked, claim, handoff⟩ :=
+    measured.staged_start assigned created checked started
+  obtain ⟨_, launch, receipt, prepared, z, _, found, copied, ready⟩ := staged
+  obtain rfl := same_selection x.selection.decoded found
+  obtain ⟨_, _, j, k, source, copy, target⟩ := DerivationReplica.stage_checks copied
+  refine ⟨same, quoted, plan, current, entry, receipt.advertised, receipt.destination.table,
+    a, b, j, k, z, c, u, v, first, last, probe, pending, source, copy, target, receipt.agrees,
+    ⟨launch, prepared, ready⟩, rechecked, claim, handoff, ?_⟩
+  intro stable recent
+  obtain ⟨_, _, _, _, _, _, planned, _⟩ := first
+  obtain ⟨_, _, _, _, _, _, before, _⟩ := last
+  unfold sameMetadata at stable recent
+  rw [of_decide_eq_true stable] at planned
+  rw [of_decide_eq_true recent] at before
+  exact registration_balance planned before
 
 end Hydra.Controller.Planning.WorkerLocality

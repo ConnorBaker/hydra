@@ -9,6 +9,7 @@ import HydraElasticitySQLite.WarmPool
 import HydraNixExecution.Agent
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNix.Iets.Report
+import HydraStore.DerivationFootprint
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
 
 open Hydra.Controller
@@ -66,7 +67,7 @@ private def namedJob (nix : System.FilePath) (origin : Endpoint) (system builder
 
 private def corrupt (chmod file : System.FilePath) : IO Unit := do
   discard <| checked chmod #["u+w", "--", file.toString]
-  IO.FS.writeFile file "different payload"
+  IO.FS.writeFile file "Replicated payload\n"
 
 private def attempt : Attempt := ⟨23, 7⟩
 private def input : InputObservation Nat String String := ⟨86, "replica source", "fixture invocation"⟩
@@ -275,12 +276,27 @@ private def advertised (nix root : System.FilePath) (replica cold warm dirty : E
     "staged closure differs from advertisement"
   IO.FS.rename (directory / "nar") (directory / "offline")
   discard <| DerivationReplica.stageAdvertised nix cache warm selected
-  for target in #[cold, dirty] do
+  -- Keep the route, advertisement and selected job fixed. A replacement
+  -- with the same registrations can score zero yet fail verification.
+  let estimate := DerivationFootprint.estimate nix cache.client warm.client dir job.drvPath
+  require ((← estimate) == some 0) "verified warm closure was not local"
+  let backing := root / warm.scope.destination
+  let saved := root / "saved-worker"
+  IO.FS.rename backing saved
+  IO.FS.writeFile backing "unavailable"
+  require (← estimate).isNone "inaccessible backing produced an estimate"
+  IO.FS.removeFile backing
+  IO.FS.rename (root / dirty.scope.destination) backing
+  require ((← estimate) == some 0) "replacement changed the registered closure"
+  for target in #[cold, warm] do
     let rejected ← try
       discard <| DerivationReplica.stageAdvertised nix cache target selected
       pure false
     catch _ => pure true
     require rejected "unavailable inputs or corrupt local contents produced a receipt"
+  IO.FS.rename backing (root / dirty.scope.destination)
+  IO.FS.rename saved backing
+  discard <| DerivationReplica.stageAdvertised nix cache warm selected
   require (!(← valid cold job.drvPath)) "cold worker registered an unavailable derivation"
   return cache
 
@@ -377,7 +393,7 @@ def main (args : List String) : IO Unit := do
   require (!(← valid worker drv)) "a source rejected before copy staged a derivation"
   replica.client.copyDerivationTo nix dirtyWorker.client drv
   require ((← IO.FS.readFile (root / "dirty-worker" / "nix" / "store" / dependencyBase)) ==
-    "different payload") "a successful Nix copy repaired the intended worker ablation"
+    "Replicated payload\n") "a successful Nix copy repaired the intended worker ablation"
   let .error rejectedWorker ← DerivationReplica.stage witness nix #[replica] dirtyWorker
     | throw (IO.userError "the healthy replica hid conflicting bytes already present at the worker")
   require (rejectedWorker.map (·.source) == #["replica"]) "expected the worker observation to reject"
