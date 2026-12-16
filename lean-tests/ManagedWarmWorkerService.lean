@@ -157,6 +157,125 @@ private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
   retainUsing .managedWarm tx tx c ⟨key, 3, ⟨19, none, descriptor⟩⟩ ⟨.realization intent, "local", "worker"⟩
   return (⟨key, ⟨3, 19, 0, descriptor⟩⟩, c.origin)
 
+private def schedulerConfig (postgres : Hydra.Sql.Postgres.ServiceTarget) (fleet : Config)
+    (port : UInt16) (source : Option Controller.DurableQueue.RegistrationOrigin) : Json :=
+  let destination := Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat),
+    ("claimant", toJson (19 : UInt64))]
+  let extra := match source with
+    | none => []
+    | some o => [
+        ("registry", toJson postgres), ("worker", toJson "worker"), ("admissionBatch", toJson (1 : Nat)),
+        ("evaluationOrigin", toJson o.evaluation), ("realizationOrigin", toJson o.realization)]
+  Json.mkObj (extra ++ [
+    ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
+    ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
+    ("claimants", toJson fleet.claimants), ("profile", "fixture"), ("realizationBatch", toJson (2 : Nat)),
+    ("route", destination)])
+
+private def withPoller (scheduler config : System.FilePath) (use : IO Unit) : IO Unit := do
+  let proc ← IO.Process.spawn {
+    cmd := scheduler.toString, args := #["schedule-managed-warm", config.toString]
+    env := #[("PATH", some "")] }
+  try
+    use
+    require (← proc.tryWait).isNone "managed scheduler stopped polling"
+    proc.kill (force := false)
+    await (do return (← proc.tryWait).isSome) "scheduler did not handle SIGTERM"
+    require ((← proc.wait) == 0) "managed scheduler did not shut down cleanly"
+  finally
+    if (← proc.tryWait).isNone then proc.kill
+    discard <| proc.wait
+
+-- Hold one writer's cursor past multiple polls of the other writer.
+-- A driver that starts another pass on each timer tick piles up waiters.
+private def withPausedCursor (db : Hydra.Sql.Postgres.Service) (use : IO Unit) : IO Unit := do
+  let args ← db.client
+  let locker ← IO.Process.spawn {args with
+    stdin := .piped, stdout := .piped
+    args := args.args ++ #["--no-psqlrc", "--quiet", "--set", "ON_ERROR_STOP=1", "--file", "-"]}
+  let waiting := db.transaction "SELECT count(*) FROM pg_locks
+    WHERE database = (SELECT oid FROM pg_database WHERE datname = current_database())
+      AND relation = 'hydra_resource_reserved.registration_cursor'::regclass AND NOT granted" true
+  try
+    locker.stdin.putStr "BEGIN; LOCK TABLE hydra_resource_reserved.registration_cursor;\n\\echo paused\n"
+    locker.stdin.flush
+    require ((← locker.stdout.getLine).trimAscii == "paused") "cursor did not pause"
+    await (do return (← waiting) == "1") "idle scheduler did not return to its cursor"
+    use
+    require ((← waiting) == "1") "overlapping or abandoned registration sweep"
+    locker.stdin.putStr "ROLLBACK;\n\\q\n"
+    locker.stdin.flush
+    require ((← locker.wait) == 0) "cursor did not resume"
+  finally
+    if (← locker.tryWait).isNone then locker.kill
+    discard <| locker.wait
+
+-- Identical operation, claimant and request numbers on independent
+-- histories. Only the second writer has an admitted worker.
+private def polling (psql service profile directory scheduler : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let dir := directory / "execution"
+  discard <| Boundary.openNew dir
+  let port ← unusedPort
+  let actor ← IO.ofExcept (WorkerInstance.parse "serving")
+  let stale ← IO.ofExcept (WorkerInstance.parse "stale")
+  let setup := fun (name : String) (tag : Char) => do
+    let postgres : Hydra.Sql.Postgres.ServiceTarget := ⟨name, profile⟩
+    let db := postgres.connection psql
+    let tx := db.transaction
+    let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 tag), "warm",
+      #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+    let pool ← Managed.reopen tx fleet 19
+    let (handle, origin) ← enroll tx pool fleet
+    let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+    Controller.ExecutorDirectory.Postgres.provision tx id
+    let provider ← Controller.ExecutorDirectory.Postgres.openWith tx id
+    require (← provider.update id (.realization 19) 0 (.register actor ⟨"127.0.0.1", port.toNat⟩))
+      "missing worker advertisement"
+    let path := directory / (name ++ ".json")
+    let config := schedulerConfig postgres fleet port (some origin)
+    IO.FS.writeFile path (config.setObjVal! "interval" (toJson (100 : Nat))).compress
+    return (db, fleet, pool, handle, path)
+  let (blocked, closed, idle, unused, first) ← setup "idle" 'b'
+  let (db, fleet, pool, handle, second) ← setup "active" 'c'
+  require (closed.history != fleet.history && unused == handle) "expected the same request in distinct pools"
+  let scaler ← Managed.openLedger db.transaction fleet
+  scaler.reopen 19 actor
+  let file := directory / "worker.json"
+  IO.FS.writeFile file (settings ⟨"active", profile⟩ fleet dir port "fixture-system").compress
+  let ready := await (Grpc.RouteCheck.client ⟨"127.0.0.1", port, 2000⟩ (fleet.route 19)) "missing worker route"
+  let entered := directory / "entered"
+  let revision := fun (db : Hydra.Sql.Postgres.Service) (table : String) => do
+    let text ← db.transaction s!"SELECT revision FROM hydra_resource_reserved.{table}_cursor" true
+    let some value := text.toNat? | throw (IO.userError "missing revision")
+    return value
+  withPoller scheduler first do
+    await (do return (← revision blocked "registration") ≥ 2) "closed gate prevented cursor wrap"
+    withPausedCursor blocked do
+      withWorker (startArgs service file directory stale) do
+        ready
+        withPoller scheduler second do
+          await (do return (← revision db "held") ≥ 2) "failed held visits stopped the next sweep"
+      let before ← revision db "held"
+      require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
+        (← pool.journal.read handle.key handle.dispatch) == .unrecorded && !(← entered.pathExists))
+        "failed visits changed the grant or started work"
+      withWorker (startArgs service file directory actor) do
+        ready
+        withPoller scheduler second do
+          await entered.pathExists "replacement scheduler did not launch the original grant"
+          require ((← pool.store.held) == #[(handle.key, handle.dispatch.assignment)]) "wrong active hold"
+          IO.FS.writeFile (directory / "finish-build") ""
+          await (do return (← pool.store.held).isEmpty) "continuous scheduler did not settle"
+          let .terminal (.succeeded bytes) ← pool.store.read handle.key
+            | throw (IO.userError "missing managed result")
+          require ((NativeResult.read handle bytes .named).isSome && (← revision db "held") > before &&
+            ((← IO.FS.readFile entered).splitOn "\n").length == 2) "wrong receipt, cursor or launch count"
+    let .unknown ← idle.store.authority unused.key | throw (IO.userError "crossed ledger reservation")
+    require ((← idle.store.held).isEmpty && (← Managed.admitted blocked.transaction closed 19).isNone)
+      "closed worker acquired a grant"
+  IO.println "Managed schedulers kept separate histories through a blocked poll and listener replacement"
+
 private def exercise (psql service profile directory : System.FilePath)
     (scheduler : Option System.FilePath := none) : IO Unit := do
   IO.FS.createDirAll directory
@@ -193,18 +312,8 @@ private def exercise (psql service profile directory : System.FilePath)
       (success : Bool) (expected : String) => do
     let some program := scheduler | throw (IO.userError "missing scheduler")
     let config := directory / "scheduler.json"
-    let destination := Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat),
-      ("claimant", toJson (19 : UInt64))]
-    let (command, extra) := match source with
-      | none => ("visit-managed-warm", [])
-      | some o => ("schedule-managed-warm", [
-          ("registry", toJson postgres), ("worker", toJson "worker"), ("admissionBatch", toJson (1 : Nat)),
-          ("evaluationOrigin", toJson o.evaluation), ("realizationOrigin", toJson o.realization)])
-    IO.FS.writeFile config (Json.mkObj (extra ++ [
-      ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
-      ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
-      ("claimants", toJson fleet.claimants), ("profile", "fixture"), ("realizationBatch", toJson (2 : Nat)),
-      ("route", destination)])).compress
+    let command := if source.isSome then "schedule-managed-warm" else "visit-managed-warm"
+    IO.FS.writeFile config (schedulerConfig postgres fleet port source).compress
     let result ← IO.Process.output {
       cmd := program.toString, args := #[command, config.toString, "--once"]
       env := #[("PATH", some "")] }
@@ -496,6 +605,7 @@ private def stock (file : System.FilePath) : IO Unit := do
 
 def main : List String → IO Unit
   | ["stock", file] => stock file
+  | ["poll", psql, service, profile, directory, scheduler] => polling psql service profile directory scheduler
   | [psql, service, profile, directory, scheduler] =>
     exercise psql service profile directory (some scheduler)
   | [psql, service, profile, directory] => exercise psql service profile directory

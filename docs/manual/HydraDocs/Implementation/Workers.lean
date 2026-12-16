@@ -1725,6 +1725,16 @@ Run `hydra-scheduler-postgres schedule-managed-warm CONFIG --once` after provisi
 The local planner uses the live charges and the same launch route check as the held visitor. The worker checks the derivation and system. A successful exit reports a pass, even when no grant or build finished. A failed visit can follow a committed grant and cursor updates. Repeat the command against the same histories to revisit held work.
 
 The native branch of `ManagedWarmWorkerService.lean` starts with an enrolled request and no reservation. Swapping the registration origins leaves the proposals and both cursors untouched. A stale listener refuses Start after the exact grant. The next scheduler process visits that hold at the admitted worker. The fixture checks one launch, release after join and receipt replay using simulated manager and store commands.
+
+At `e3ca8d8c` on x86-64 Linux, the packaged PostgreSQL scheduler passed `managed-warm-worker-service` with PostgreSQL 17.12. The check exercised `schedule-managed-warm CONFIG --once` and the existing-grant visitor. It used simulated Nix and manager commands.
+:::
+
+:::definition "managed-warm-scheduler-polling" (parent := "warm-pool-implementation") (uses := "managed-warm-scheduler-command")
+Omit `--once` to repeat the entire pass. Set `interval` in the configuration to a positive 32-bit unsigned delay in milliseconds, default 1000. The scheduler loads that configuration once. Each pass reopens the pinned histories and checks the current directory and admission gate. The delay starts after the pass returns, including after a logged failure. SIGTERM and SIGINT interrupt the wait or request exit after the current pass. The supervisor owns restart and forced shutdown.
+
+Use an independently supervised process per distinct ledger and registration pair. Polling can revisit an active worker after a deferred turn. A marker records consideration, so competing claimant-specific processes that share the same registration cursor can keep advancing past each other’s work. Admission errors can prevent the held visit on that turn. Progress requires finite pending inventories, returning effects, continued service and joint opportunities for capacity, authorization and execution. See {bpref "scheduler-progress"}[scheduler progress].
+
+The `poll` fixture uses two databases with the same request number and claimant. One gate stays closed. After two registration turns the fixture blocks that database’s cursor and checks for one waiting reader. The other scheduler retries a refused Start and stops. Its replacement uses the same held grant with the admitted listener and observes one launch and a named receipt. The closed history remains unreserved.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")

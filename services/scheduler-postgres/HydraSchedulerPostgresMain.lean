@@ -16,8 +16,10 @@ import HydraSqlPostgres.Service
 import HydraTransport.Grpc
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.WorkerDispatch.Grpc
+import Std.Async.Signal
+import Std.Async.Timer
 
-/-! Visit existing holds or schedule one pass on preconfigured authorities. Configuration
+/-! Visit existing holds or schedule work on preconfigured authorities. Configuration
 selects the owner and its services, never an individual job or grant. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.NamedRealizationConsumer
@@ -103,15 +105,19 @@ private structure AdmissionConfig where
   admissionBatch : Nat
   deriving FromJson
 
+private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
+  unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
+  let r := c.route
+  unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
+    throw (IO.userError "expected a managed warm IPv4 endpoint")
+
 private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
-  unless Hydra.Agent.LaunchDescriptor.validProfile c.profile do throw (IO.userError "invalid warm profile")
+  c.validate
   -- Check the configured route here. The worker checks the derivation system at launch.
   let launch : Hydra.Agent.LaunchScope.Scope :=
     ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let r := c.route
-  unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
-    throw (IO.userError "expected a managed warm IPv4 endpoint")
   let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
   let fleet : WarmPool.Postgres.Config :=
     ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
@@ -160,10 +166,39 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
   ManagedWarm.runPage owner c.realizationBatch
-  IO.println "managed warm admission and held visit finished"
+
+-- One serial driver per independently supervised history. Reopen on
+-- every pass. Neither a slow pass nor its failures enqueue timer ticks.
+open Std.Async in
+private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore : System.FilePath)
+    (interval : Nat) : IO Unit := do
+  c.validate
+  unless 0 < interval && interval < UInt32.size && 0 < c.realizationBatch &&
+      c.realizationBatch ≤ 1024 && 0 < config.admissionBatch && config.admissionBatch ≤ 256 &&
+      !config.worker.trimAscii.isEmpty do
+    throw (IO.userError "invalid managed warm worker, page bounds or positive uint32 poll interval")
+  (c.postgres.connection psql).validate
+  (config.registry.connection psql).validate
+  let terminate ← Signal.Waiter.mk .sigterm false
+  let interrupt ← Signal.Waiter.mk .sigint false
+  let stop : Array (Selectable Bool) := #[
+    .case terminate.selector fun () => pure true,
+    .case interrupt.selector fun () => pure true]
+  try
+    discard terminate.wait
+    discard interrupt.wait
+    repeat
+      if (← IO.checkCanceled) || (← (Selectable.tryOne stop).block).isSome then return
+      try runWarm c psql nixStore (some config)
+      catch cause => IO.eprintln s!"hydra-scheduler-postgres: managed warm pass: {cause}"
+      let delay ← (Selector.sleep (.ofNat interval)).block
+      if ← (Selectable.one (stop.push (.case delay fun () => pure false))).block then return
+  finally
+    terminate.stop
+    interrupt.stop
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (execute-realizations | visit-managed-warm | schedule-managed-warm) CONFIG --once"
+  "usage: hydra-scheduler-postgres (execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once]"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
@@ -171,9 +206,17 @@ def main : List String → IO UInt32
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
     runWarm config psql nixStore none
     return 0
+  | [psql, _, nixStore, "schedule-managed-warm", file] => do
+    let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+    let fields ← IO.ofExcept json.getObj?
+    let interval : Option Nat ← IO.ofExcept ((fields.get? "interval").mapM fromJson?)
+    pollWarm (← IO.ofExcept (fromJson? json)) (← IO.ofExcept (fromJson? json))
+      psql nixStore (interval.getD 1000)
+    return 0
   | [psql, _, nixStore, "schedule-managed-warm", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     runWarm (← IO.ofExcept (fromJson? json)) psql nixStore (some (← IO.ofExcept (fromJson? json)))
+    IO.println "managed warm admission and held visit finished"
     return 0
   | [psql, nix, nixStore, "execute-realizations", file, "--once"] => do
     let config ← IO.ofExcept (Json.parse (← IO.FS.readFile file) >>= fromJson?)
