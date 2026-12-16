@@ -17,6 +17,7 @@ public import HydraWorkerFilesystem.ExecutionBoundary
 public import HydraWorkerServer.Grpc.Completion
 public import HydraNixExecution.LaunchDescriptor
 public import HydraNixExecution.LaunchScope
+public import HydraNixExecution.LaunchScope.Footprint
 public import HydraNixExecution.LaunchScope.Preparation
 public import HydraNixExecution.NamedAuthority
 public import HydraNixExecution.NativeResult

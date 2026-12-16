@@ -2,6 +2,7 @@ import Grpc.Health
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.Footprint
 import HydraWorkerRpc.Grpc.Footprint.Group
+import HydraNixExecution.LaunchScope.Footprint
 import HydraNixExecution.LaunchScope.Preparation
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraNixExecution.RealizationTelemetry

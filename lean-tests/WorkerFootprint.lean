@@ -1,6 +1,6 @@
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerRpc.Grpc.Footprint.Group
-import HydraNixExecution.LaunchScope.Preparation
+import HydraNixExecution.LaunchScope.Footprint
 import HydraCompletionApi.ResourceReservation.Json
 import HydraQueueNix.Planning.WorkerLocality.Roster.Refine
 
