@@ -135,6 +135,26 @@ for my $path ('/machines', $runner) {
             'missing gateway topology does not hide the scheduler roster');
     }
     {
+        my $checks = [
+            {claimant => '18446744073709551615', response => 'answered'},
+            {claimant => '0', response => 'unconfirmed'},
+            {claimant => '7', response => 'skipped'},
+        ];
+        local $ops->{realizationChecks} = $checks;
+        like(page('/machines')->decoded_content,
+            qr{18446744073709551615</code>.*>Answered<.*>0</code>.*>Unconfirmed<.*>7</code>.*>Skipped<}s,
+            'route answers, missing replies and skipped checks stay distinct');
+        is_deeply(decode_json(page('/machines', 'application/json')->content)->{realizationChecks},
+            $checks, 'route checks preserve roster IDs');
+        for my $bad ([], [reverse @$checks], [@$checks[0,1], {claimant => '7', response => 'offline'}],
+                [@$checks[0,1], {%{$checks->[2]}, endpoint => 'private'}]) {
+            local $ops->{realizationChecks} = $bad;
+            is(page('/machines')->code, 502, 'reject mismatched or malformed checks');
+        }
+        local $ops->{realizationRoutes} = undef;
+        is(page('/machines')->code, 502, 'no check can advertise an undisclosed claimant');
+    }
+    {
         local $ops->{realizationRoutes} = ['7', '7'];
         is(page('/machines')->code, 502, 'duplicate claimant cannot masquerade as another route');
     }

@@ -243,7 +243,7 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
 * * Observation
   * What to check
 * * Machine status
-  * The evaluator route and {bpref "scheduled-roster-projection"}[scheduler worker routes]. Each worker route lists its configured claimant ID.
+  * The evaluator route and {bpref "scheduled-roster-projection"}[scheduler worker routes]. Look for *Answered* beside claimant `19` when the {bpref "scheduled-route-observation"}[worker check] succeeds.
 * * Run history
   * This example enables `remote.readGrants` in `gateway.json`. Under *Scheduling*, expand *Claimant* to inspect a {bpref "catalog-winning-grant"}[winning grant] when reported. A completed request can still hold a reservation.
 * * Shared queue capacity
@@ -253,6 +253,8 @@ Open [local/hello](http://127.0.0.1:3011/jobset/local/hello), select *Evaluate j
 :::
 
 The example enables `readSchedulerRoster` in `deployment.json`. It defaults to false and requires a bundled scheduler when enabled. The launcher supplies `remote.namedQueue.schedulerRoster` from the scheduler configuration at startup and rejects this field in `gateway.json`. Use identical resolved registry and ledger paths in both configurations. Restart the bundle to pick up route changes.
+
+The example sets `remote.namedQueue.readRouteChecks` in `gateway.json` and `enableRouteCheck` in `worker.json`. Both switches default to false. The gateway requires a disclosed scheduler roster for these checks. Each operations read, including *Queue Runner Status*, can spend up to one second on worker calls. *Machine status* reports the results. A worker can confirm its route even when the pool is full.
 
 Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, reopen a successful build. The gateway can recover the {bpref "scheduled-retained-observation"}[recorded path and steps] for its winning dispatch without a live worker reply.
 

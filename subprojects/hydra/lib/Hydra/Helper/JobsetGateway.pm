@@ -740,13 +740,25 @@ sub _scheduled_list {
 
 sub _check_realization_routes {
     my ($ops) = @_;
-    my $routes = _scheduled_list($ops, 'realizationRoutes') // return;
+    my $checks = _scheduled_list($ops, 'realizationChecks');
+    my $routes = _scheduled_list($ops, 'realizationRoutes');
+    if ($checks) {
+        die "Route checks require a matching roster\n" unless $routes && @$routes == @$checks;
+    }
+    return unless $routes;
     # Keep claimant IDs in configured order as decimal strings, independent
     # of executor labels and observed assignments.
     my %seen;
-    for my $id (@$routes) {
+    for my $i (0 .. $#$routes) {
+        my $id = $routes->[$i];
         die "Invalid realization route\n"
             unless _uint64_string($id) && !$seen{$id}++;
+        next unless $checks;
+        my $row = $checks->[$i];
+        die "Invalid realization route check\n"
+            unless _record($row, qw(claimant response)) && _uint64_string($row->{claimant})
+            && $row->{claimant} eq $id && _string($row->{response})
+            && $row->{response} =~ /\A(?:answered|unconfirmed|skipped)\z/;
     }
 }
 

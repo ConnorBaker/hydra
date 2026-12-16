@@ -325,6 +325,10 @@ with subtest("The checkout example runs both queue stages with HiGHS and serves 
     wait_settlement(0, ledger=f"{database}/ledger.sqlite")
     machines = observe("/machines", origin=base)
     assert machines["realizationRoutes"] == ["19"], machines
+    answered = '.realizationChecks == [{"claimant": "19", "response": "answered"}]'
+    machine.wait_until_succeeds(
+        fetch(base + "/machines") + " | " + shlex.join([tools["jq"], "-e", answered]), timeout=timeout,
+    )
     (evaluator,) = machines["machines"]
     assert evaluator["role"] == "evaluation" and evaluator["profiles"] == 1, evaluator
     check_capacity(machines, evaluation_held=0)

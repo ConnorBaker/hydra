@@ -1,3 +1,4 @@
+import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedObservation
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecoverySQLite.Recovery.DirectObservation
@@ -50,6 +51,8 @@ structure Config where
   readRetainedObservations : Bool := false
   /-- Publish reservation usage across the whole pool, including other jobsets. -/
   readCapacity : Bool := false
+  /-- Challenge disclosed scheduler routes on each operations read. -/
+  readRouteChecks : Bool := false
   /-- Opt in to publishing realization route IDs for this queue. -/
   schedulerRoster : Option SchedulerRoster := none
 
@@ -64,12 +67,15 @@ instance : FromJson Config where
       readActivities := ← fromJson? ((← json.getObj?).getD "readActivities" (toJson false))
       readRetainedObservations := ← fromJson? ((← json.getObj?).getD "readRetainedObservations" (toJson false))
       readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
+      readRouteChecks := ← fromJson? ((← json.getObj?).getD "readRouteChecks" (toJson false))
       schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
 
 /-- Validate the startup inventory against the effective queue configuration.
 The operator must supply the same configuration to the scheduler. -/
 def Config.checkRoster (config : Config) (database : System.FilePath) : Except String Unit := do
-  let some roster := config.schedulerRoster | return ()
+  let some roster := config.schedulerRoster | do
+    if config.readRouteChecks then throw "readRouteChecks requires a scheduler roster"
+    return ()
   let consumer := roster.consumer
   let sorted := fun (limits : Array ResourceReservation.Limit) => limits.qsort (fun x y => x.name < y.name)
   unless roster.registrations == database && consumer.ledger == config.ledger &&
@@ -109,6 +115,7 @@ structure Gateway where
   /-- Reuse the confirmed result's route for optional, read-only enrichment. -/
   activityRoute : UInt64 → Option (String × Transport.Grpc.Endpoint) := fun _ => none
   resources : IO (Option (Array PoolResource)) := pure none
+  routeChecks : IO (Option (Array RouteObservation)) := pure none
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -327,6 +334,56 @@ theorem readResources_disabled (sqlite : System.FilePath) (config : Config)
     readResources sqlite config lineage identity = pure none := by
   simp [readResources, disabled]
 
+/-- Check one scheduler route against the queue pins captured at open. -/
+def checkRoute (history scope : String) (worker : NamedRealizationConsumer.Route)
+    (remaining : Nat) : IO RouteObservation := do
+  let timeout := min remaining (min 500 (worker.timeoutMs.getD 500))
+  let answered ← Agent.Grpc.RouteCheck.client ⟨worker.host, worker.port.toUInt16, timeout⟩
+    ⟨history, scope, worker.claimant⟩
+  return ⟨worker.claimant, if answered then .answered else .unconfirmed⟩
+
+/-- An affirmative observation uses this exact worker and both original pins. -/
+theorem checkRoute_answered (history scope : String) (worker : NamedRealizationConsumer.Route)
+    (remaining : Nat) {s t : ST.Internal.Void IO.RealWorld} {row : RouteObservation}
+    (read : checkRoute history scope worker remaining s = .ok row t)
+    (answer : row.response = .answered) :
+    row.claimant = worker.claimant ∧
+      Agent.Grpc.RouteCheck.client
+        ⟨worker.host, worker.port.toUInt16, min remaining (min 500 (worker.timeoutMs.getD 500))⟩
+        ⟨history, scope, worker.claimant⟩ s = .ok true t := by
+  unfold checkRoute at read
+  obtain ⟨reply, _, call, read⟩ := EST.bind_ok.mp read
+  cases read
+  cases reply
+  · contradiction
+  · exact ⟨rfl, call⟩
+
+/-- Advance the starting point by one on each read so slow workers cannot
+permanently exclude later routes. Report in the original roster order. -/
+def readRouteChecks (config : Config) (history scope : String) (cursor : Std.Mutex Nat) :
+    IO (Option (Array RouteObservation)) := do
+  unless config.readRouteChecks do return none
+  let some roster := config.schedulerRoster | return none
+  let workers := roster.consumer.realizationWorkers
+  let start ← cursor.atomically do
+    let start ← get
+    set ((start + 1) % workers.size)
+    return start
+  let deadline := (← IO.monoMsNow) + 1000
+  let mut checks := workers.map fun w => (⟨w.claimant, .skipped⟩ : RouteObservation)
+  for offset in [:min workers.size 16] do
+    let i := (start + offset) % workers.size
+    let some worker := workers[i]? | break
+    let remaining := deadline - (← IO.monoMsNow)
+    if remaining == 0 then break
+    checks := checks.set! i (← checkRoute history scope worker remaining)
+  return some checks
+
+theorem readRouteChecks_disabled (config : Config) (history scope : String) (cursor : Std.Mutex Nat)
+    (disabled : config.readRouteChecks = false) :
+    readRouteChecks config history scope cursor = pure none := by
+  simp [readRouteChecks, disabled]
+
 /-- Open the queue's two protected histories and pin the registry to its
 configured completion authority. Jobsets share this single named ledger.
 Each deployment preserves both histories, including their identity binding. -/
@@ -358,8 +415,9 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   let evaluation := readAssignment registry config store.authority
     (selected (SQLiteRealizationRegistration.byAttempt sqlite database) encode)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
+  let cursor ← Std.Mutex.new 0
   return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
-    readResources sqlite config lineage identity⟩, lineage, identity)
+    readResources sqlite config lineage identity, readRouteChecks config lineage.identity identity cursor⟩, lineage, identity)
 
 /-- Open the scheduled observations without a batched reader. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)

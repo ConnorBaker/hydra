@@ -762,6 +762,22 @@ public theorem PoolResource.accounted (r : PoolResource) :
     r.charged + r.free = r.capacity :=
   Nat.add_sub_of_le r.within
 
+/-- Outcome of a single trusted worker route check during an operations read. -/
+public inductive RouteResponse where
+  /-- The pinned route replied within the check deadline. -/
+  | answered
+  /-- The check yielded no valid reply. The worker may still be available. -/
+  | unconfirmed
+  /-- The shared attempt or time budget was exhausted before this route was checked. -/
+  | skipped
+  deriving BEq, Repr
+
+/-- One configured scheduler claimant and the result of its route check. -/
+public structure RouteObservation where
+  claimant : UInt64
+  response : RouteResponse
+  deriving BEq, Repr
+
 /-- Configured roles, shared limits and one jobset listing. Pool usage and
 the listing are separate observations. No cross-provider snapshot is assumed. -/
 public structure Operations where
@@ -783,6 +799,8 @@ public structure Operations where
   /-- Configured scheduler realization claimants in route order, when disclosed.
   This inventory supplies no placement, availability or capacity evidence. -/
   realizationRoutes : Option (Array UInt64) := none
+  /-- Optional checks in the disclosed realization roster's order. -/
+  realizationChecks : Option (Array RouteObservation) := none
 
 /-- The evidence consulted for a cross-jobset observation. -/
 public inductive CatalogSource where

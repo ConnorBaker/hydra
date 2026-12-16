@@ -22,6 +22,7 @@ def main (args : List String) : IO Unit := do
       "{\"worker\":\"producer\",\"operation\":\"17\",\"claimant\":\"7\",\"demand\":[{\"name\":\"build\",\"units\":1}]}"))]
   let parse := fun json => fromJson? (α := NamedQueue.Config) json
   check (!(parse (config.setObjVal! "readCapacity" .null)).isOk) "null permitted as a switch"
+  check (!(parse (config.setObjVal! "readRouteChecks" .null)).isOk) "null permitted as route switch"
   let service := fun json => do
     let queue ← IO.ofExcept (parse json)
     openScheduledService #[] {
@@ -37,8 +38,12 @@ def main (args : List String) : IO Unit := do
     ("ledger", toJson ledger), ("registrations", toJson (ledger.addExtension "registry")),
     ("pool", toJson "fixture"), ("resourceLimits", toJson limits.reverse),
     ("realizationWorkers", .arr #[route "19", route "7"])]
+  let enabledChecks := readers.setObjVal! "readRouteChecks" (toJson true)
+  let .error _ ← (service enabledChecks).toBaseIO
+    | throw (IO.userError "result readers authorized route checks without a roster")
   let inspect := fun json => service (readers.setObjVal! "schedulerRoster" json)
   let status ← (← inspect roster).operations
+  check status.realizationChecks.isNone "route checks enabled by default"
   check (status.machines.isEmpty && status.resources.isNone &&
     (← IO.ofExcept ((toJson status).getObjVal? "realizationRoutes")) == toJson #["19", "7"])
     "lost scheduler route order or invented executor evidence"

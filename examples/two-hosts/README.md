@@ -98,6 +98,13 @@ nix run --offline .#hydra-realization-worker -- "$dir/worker.json" "$worker:1807
 
 ## Verify and repeat
 
+Open [Machine status](http://127.0.0.1:3003/machines). Under **Scheduler
+worker routes**, look for **Answered** beside claimant `19`. This checks
+the worker's reply against the controller's ledger and reservation scope.
+**Unconfirmed** can mean either service did not reply in time. Shared
+queue capacity describes reservations across the pool. The page has no
+measurement of CPU load on the worker.
+
 On [demo/hello](http://127.0.0.1:3003/jobset/demo/hello), click
 **Evaluate jobset** once. Refresh until the run and the `greeting` build
 show `succeeded`. Look for `claimant 19` and the worker's output path.

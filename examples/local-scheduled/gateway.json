@@ -27,7 +27,8 @@
       "resultWorkers": [{ "claimant": "19", "host": "127.0.0.1", "port": 50112, "timeoutMs": 1000 }],
       "readRetainedObservations": true,
       "readActivities": true,
-      "readCapacity": true
+      "readCapacity": true,
+      "readRouteChecks": true
     }
   }
 }

@@ -51,6 +51,15 @@ The launcher takes worker routes from [queue.json](queue.json) at
 startup. A listed route can be offline. This option defaults to `false`
 and works independently of the capacity display.
 
+The example also sets `remote.namedQueue.readRouteChecks` in
+[gateway.json](gateway.json) and `enableRouteCheck` in
+[worker.json](worker.json). Both default to `false`. Each operations
+read asks the worker to check its ledger identity, reservation scope and
+claimant. **Answered** confirms a reply during this read. A timeout, a
+mismatch or a disabled worker check can produce **Unconfirmed**.
+**Skipped** means the gateway exhausted its check budget. The check
+neither starts work nor measures host load.
+
 ## Inspect the slots
 
 Open **Machine status** or **Queue Runner Status** and find **Shared
