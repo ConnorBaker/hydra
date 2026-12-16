@@ -10,6 +10,7 @@
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  sourceLoss = loss == "source";
   coldReplay = loss == "gateways-cold-replay";
   gatewayWriterLoss = loss == "gateways-writer" || coldReplay;
   concurrent = loss == "gateways" || gatewayWriterLoss;
@@ -18,6 +19,7 @@ let
     writer = ./kubernetes-hydra-writer-loss.py;
     evaluator = ./kubernetes-hydra-evaluator-loss.py;
     builder = ./kubernetes-hydra-builder-loss.py;
+    source = ./kubernetes-hydra-source-loss.py;
   };
   # Detect a lost established connection after the database host is powered off.
   pgTimeouts = [
@@ -100,7 +102,9 @@ in
     imports = [
       node
     ]
-    ++ lib.optional (name == "kube4" || (loss == "builder" && name == "kube2")) producer.node
+    ++ lib.optional (
+      name == "kube4" || ((loss == "builder" || sourceLoss) && name == "kube2")
+    ) producer.node
     ++ lib.optional (
       builtins.elem name [
         "kube1"
@@ -108,6 +112,7 @@ in
       ]
       || (gatewayWriterLoss && name == "kube2")
     ) builder.node;
+    virtualisation.additionalPaths = lib.optional sourceLoss pkgs.curl;
     virtualisation.diskSize = lib.mkForce 20480;
     # On same-disk restart, avoid reimporting every archive before kubelet starts.
     # Each test starts with fresh disks and keeps the same offline images.
@@ -158,6 +163,11 @@ in
             items = gatewayObjects;
           };
         }
+        // lib.optionalAttrs sourceLoss {
+          inherit (producer) transferState;
+          cacheCurl = lib.getExe pkgs.curl;
+          mirrorNode = "kube2";
+        }
         // lib.optionalAttrs writerLoss {
           inherit pgTimeouts;
           bash = lib.getExe pkgs.bash;
@@ -185,9 +195,14 @@ in
       if concurrent then
         builtins.readFile ./kubernetes-concurrent-gateways.py
       else
-        builtins.replaceStrings [ "@pgTimeouts@" ] [ (lib.concatStringsSep "\\n" pgTimeouts) ] (
+        builtins.readFile ./kubernetes-hydra-setup.py
+        + "\n\n"
+        + lib.optionalString sourceLoss (builtins.readFile ./kubernetes-hydra-mirror.py)
+        + builtins.replaceStrings [ "@pgTimeouts@" ] [ (lib.concatStringsSep "\\n" pgTimeouts) ] (
           builtins.readFile ./kubernetes-hydra.py
         )
+        + "\n\n"
+        + lib.optionalString (!sourceLoss) (builtins.readFile ./kubernetes-hydra-interrupt.py)
         + builtins.readFile scenario.${loss}
     );
 }

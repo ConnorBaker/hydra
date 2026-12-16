@@ -412,6 +412,7 @@ in
   kubernetes-hydra.x86_64-linux = kubernetesHydra "writer";
   kubernetes-hydra-evaluator-loss.x86_64-linux = kubernetesHydra "evaluator";
   kubernetes-hydra-builder-loss.x86_64-linux = kubernetesHydra "builder";
+  kubernetes-hydra-source-loss.x86_64-linux = kubernetesHydra "source";
   kubernetes-concurrent-gateways.x86_64-linux = kubernetesHydra "gateways";
   kubernetes-concurrent-gateways-writer-loss.x86_64-linux = kubernetesHydra "gateways-writer";
   kubernetes-concurrent-gateways-cold-replay.x86_64-linux = kubernetesHydra "gateways-cold-replay";
