@@ -53,4 +53,4 @@ jobs:
         trap 'kill -- "-$sampler" 2>/dev/null || true; sample_resources' EXIT
         nix build -L --no-update-lock-file --out-link .lake/direct .#hydra-local-direct
         nix path-info -Sh .lake/direct
-        python3 scripts/check-local-direct.py .lake/direct/bin/hydra
+        nix shell --inputs-from . --no-update-lock-file nixpkgs#python3 nixpkgs#nix --command python3 scripts/check-local-direct.py .lake/direct/bin/hydra

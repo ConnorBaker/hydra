@@ -4,7 +4,7 @@ Run from the repository root on Linux with a running multi-user Nix installation
     mkdir -p .lake/tmp
     export TMPDIR="$PWD/.lake/tmp"
     nix build --no-update-lock-file --out-link .lake/direct .#hydra-local-direct
-    python3 scripts/check-local-direct.py .lake/direct/bin/hydra
+    nix shell --inputs-from . --no-update-lock-file nixpkgs#python3 nixpkgs#nix --command python3 scripts/check-local-direct.py .lake/direct/bin/hydra
 """
 
 import argparse
