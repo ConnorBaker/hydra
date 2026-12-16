@@ -267,6 +267,24 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 
 The full sequence passed at `a9c316ce`. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
 
+## Route a managed host worker through a Helm Service
+%%%
+tag := "check-helm-managed-host"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-host.x86_64-linux
+```
+
+At `5b17fd65` the two-guest test finished its script in 76.61 seconds. It produced `/nix/store/y0h6avdnrx52wgdrj2i55b1v2cg14al6-vm-test-run-hydra-kubernetes-managed-warm-host`.
+
+1. Helm installs a selectorless Service and one EndpointSlice for a NixOS systemd listener. The second guest probes the configured claimant through the ClusterIP and checks refusal for a different claimant. The driver matches the listener PID and invocation identity to the configured host unit.
+2. A named PostgreSQL grant already exists. Registration makes the route eligible. The closed launch gate refuses Start and leaves launch unrecorded. The fixture opens the gate, starts stock Nix and observes the charged execution and build units. A retry returns the existing start.
+3. The driver releases the build and observes the matching local join while the charge is still held. Completion commits the exact output and NAR receipt. Settlement clears the hold. The driver checks the output bytes and drains the directory entry.
+4. A stale registration is refused before a new invocation of the host supervisor registers at the same Service address. The replacement returns the original completion without another Start. The retained receipt bytes and both units’ journal cursor lists remain unchanged. The final listener stop makes its route probe fail even with the EndpointSlice still present.
+
+The same host and PostgreSQL writer serve both invocations. The fixture provisions the directory, grant and gate separately and calls the worker directly. It covers same-host supervisor replacement. Scheduler selection, replicated authority and cross-host execution recovery require separate checks.
+
 # Warming a standby before the next grant
 %%%
 tag := "warm-pressure-checks"
