@@ -1,0 +1,156 @@
+module
+
+public import HydraElasticityKubernetes.WarmPool.Readiness
+public import HydraElasticityLaws.WarmPool.Contraction
+import all HydraElasticityKubernetes.WarmPool
+import all HydraElasticityKubernetes.WarmPool.Readiness
+import all Init.System.IO
+import all Init.System.ST
+
+namespace Hydra.Controller.WarmPool.Kubernetes
+
+open Lean
+open Hydra.Agent (WorkerInstance)
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- In a serialized hot turn the Deployment observation consumed by the
+write still denotes the desired replica. The caller supplies the reference
+history from provider creation through this particular swap. -/
+public def HotCache (allocated consumed : Token) (version : String) : Prop :=
+  ∀ (last : IO.Ref (Option Observation)) (before : Observation) u v,
+    (do IO.mkRef none : IO (IO.Ref (Option Observation))) allocated = .ok last u →
+    (do last.swap none : IO (Option Observation)) consumed = .ok (some before) v →
+    before.view.version = version → before.view.desired = true
+
+/-- The merge patch requests exactly one replica and carries the Deployment
+UID and read version. No template is supplied. -/
+public def Refresh (config : Config) (target : Target) (version revision : String)
+    (reply : Json) (s t : Token) : Prop :=
+  ∃ exe args, config.client = .ok (exe, args) ∧
+    let body := Json.mkObj [
+      ("metadata", Json.mkObj [("uid", toJson target.uid), ("resourceVersion", toJson version),
+        ("labels", Json.mkObj [("hydra.io/scale-revision", toJson revision)])]),
+      ("spec", Json.mkObj [("replicas", toJson (1 : Nat))])]
+    ∃ output, IO.Process.output { cmd := exe.toString, args := args ++ #["patch", "deployment/" ++ target.name, "--type=merge", "-p",
+      body.compress] ++ #["-o", "json"] } none s = .ok output t ∧
+      output.exitCode = 0 ∧ Json.parse output.stdout = .ok reply
+
+/-- From the cached read to the saved acknowledgment for this turn.
+The activation marker stays fixed and the Deployment version changes. -/
+public def Reissued (config : Config) (history scope : String) (target : Target)
+    (version : String) (a b s t : Token) : Prop :=
+  ∃ (last : IO.Ref (Option Observation)) (pending : IO.Ref (Option (String × Observation)))
+      (before ack : Observation), ∃ bytes revision reply r u x y,
+    (do IO.mkRef none : IO (IO.Ref (Option Observation))) a = .ok last r ∧
+    (do IO.mkRef none : IO (IO.Ref (Option (String × Observation)))) r = .ok pending b ∧
+    (do last.swap none : IO (Option Observation)) s = .ok (some before) u ∧
+    before.view.version = version ∧ before.view.desired = true ∧
+    IO.getRandomBytes 16 u = .ok bytes x ∧
+    revision = (if before.activation.isSome then "active-" ++ Hydra.Hex.encode bytes
+                else Hydra.Hex.encode bytes) ∧
+    Refresh config target version revision reply x y ∧
+    inspect config history scope target reply (some revision) = .ok ack ∧
+    ack.view.version ≠ version ∧ ack.view.desired = true ∧
+    ack.activation = before.activation ∧ ack.generation ≥ before.generation ∧
+    (do pending.set (some (revision, ack)) : IO Unit) y = .ok () t
+
+variable {config : Config} {target : Target} {history scope : String}
+  {p : Provider} {a b s t : Token}
+
+/-- A hot write must consume the cached version. -/
+public theorem refresh {claimant : UInt64} {version : String}
+    (created : provider config history scope target a = .ok p b)
+    (hot : HotCache a s version)
+    (write : p.set claimant version true s = .ok () t) :
+    target.claimant = claimant ∧ Reissued config history scope target version a b s t := by
+  unfold provider at created
+  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EST.bind_ok.mp created
+  obtain ⟨configured, rfl⟩ := ofExcept_ok client
+  dsimp only [Prod.fst, Prod.snd] at rest
+  by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
+  · rw [ite_eq_left valid] at rest
+    obtain ⟨last, _, allocated, r1⟩ := EST.bind_ok.mp rest
+    obtain ⟨pending, _, saved, r2⟩ := EST.bind_ok.mp r1
+    cases r2
+    dsimp only at write
+    obtain ⟨seen, _, pop, r3⟩ := EST.bind_ok.mp write
+    cases seen with
+    | none => contradiction
+    | some before =>
+      dsimp only at r3
+      split at r3
+      · rename_i same
+        simp only [Bool.and_eq_true, beq_iff_eq] at same
+        have desired := hot last before _ _ allocated pop same.2
+        simp only [desired, Bool.not_true, Bool.true_and, Bool.false_eq_true, ↓reduceIte] at r3
+        obtain ⟨bytes, x, nonce, r4⟩ := EST.bind_ok.mp r3
+        obtain ⟨revision, z, rev, r4⟩ := EST.bind_ok.mp r4
+        obtain ⟨reply, y, patchCall, r5⟩ := EST.bind_ok.mp r4
+        obtain ⟨revEq, rfl⟩ := EST.Out.ok.inj rev
+        unfold invoke at patchCall
+        obtain ⟨output, _, ran, returned⟩ := EST.bind_ok.mp patchCall
+        have zero : output.exitCode = 0 := by
+          split at returned
+          · exact beq_iff_eq.mp (by assumption)
+          · contradiction
+        rw [ite_eq_left (beq_iff_eq.mpr zero)] at returned
+        obtain ⟨parsed, rfl⟩ := ofExcept_ok returned
+        obtain ⟨ack, _, checked, r6⟩ := EST.bind_ok.mp r5
+        obtain ⟨decoded, rfl⟩ := ofExcept_ok checked
+        split at r6
+        · rename_i valid
+          simp only [Bool.and_eq_true, bne_iff_ne, beq_iff_eq, decide_eq_true_eq] at valid
+          exact ⟨same.1, last, pending, before, ack, bytes, revision, reply, _, _, _, _, allocated,
+            saved, pop, same.2, desired, nonce, revEq.symm, ⟨exe, args, configured, output, ran, zero, parsed⟩,
+            decoded, valid.1.1.1, valid.1.1.2, valid.1.2, valid.2, r6⟩
+        · contradiction
+      · contradiction
+  · rw [ite_eq_right valid] at rest; contradiction
+
+variable {ledger : Ledger} {worker : Worker} {clock : IO Nat} {since : Option Idle}
+  {grace now : Nat} {d : Demand} {first : View} {i : WorkerInstance} {u v w : Token}
+
+/-- A charged activation after a change of Pod. Read the first and last
+inventories separately, with the versioned reissue in between. Only the
+second serving Pod is passed to the launch gate. -/
+public theorem charged_rebind {idle : Option Idle}
+    (created : provider config history scope target a = .ok p b)
+    (demand : ledger.observe worker.claimant s = .ok d u)
+    (tick : clock u = .ok now v) (read : p.observe worker.claimant v = .ok first w)
+    (charged : d.charged = true) (serving : first.serving = some i)
+    (different : d.admitted ≠ some i)
+    (hot : HotCache a w first.version)
+    (ok : reconcile ledger p grace clock worker since s = .ok (idle, .activated) t) :
+    target.claimant = worker.claimant ∧
+    ∃ doc rev list x fresh y next revision pods j,
+      Reads config target doc list rev v w ∧
+      decode config history scope target doc rev (some list) = .ok first ∧
+      Eligible config target list i ∧
+      p.set worker.claimant first.version true w = .ok () x ∧
+      Reissued config history scope target first.version a b w x ∧
+      p.observe worker.claimant x = .ok fresh y ∧
+      Reads config target next pods revision x y ∧
+      decode config history scope target next revision (some pods) = .ok fresh ∧
+      fresh.desired = true ∧ fresh.version ≠ first.version ∧
+      Eligible config target pods j ∧ fresh.serving = some j ∧
+      ledger.reopen worker.claimant j y = .ok () t := by
+  obtain ⟨key, doc, rev, list, previous, decoded, eligible⟩ := observed created read serving
+  rw [Contraction.charged_retry demand tick read charged serving different] at ok
+  obtain ⟨⟨⟩, x, write, rest⟩ := EST.bind_ok.mp ok
+  obtain ⟨fresh, y, got, rest⟩ := EST.bind_ok.mp rest
+  cases active : fresh.serving with
+  | none => simp only [active] at rest; cases rest
+  | some j =>
+    simp only [active] at rest
+    split at rest
+    · rename_i changed
+      obtain ⟨⟨⟩, _, reopen, done⟩ := EST.bind_ok.mp rest
+      cases done
+      obtain ⟨_, next, revision, pods, docs, parsed, ready⟩ := observed created got active
+      simp only [Bool.and_eq_true, bne_iff_ne] at changed
+      exact ⟨key, doc, rev, list, x, fresh, y, next, revision, pods, j,
+        previous, decoded, eligible, write, (refresh created hot write).2,
+        got, docs, parsed, changed.1, changed.2, ready, active, reopen⟩
+    · cases rest
+
+end Hydra.Controller.WarmPool.Kubernetes

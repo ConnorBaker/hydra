@@ -105,6 +105,7 @@ import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
 import HydraElasticityLaws.WarmPool.Kubernetes.Incarnation
 import HydraElasticityLaws.WarmPool.Kubernetes.Launch
+import HydraElasticityLaws.WarmPool.Kubernetes.Rebind
 import HydraElasticityKubernetes.WarmPool.Readiness
 import HydraElasticity.WarmPool.Pressure
 import HydraElasticityLaws.WarmPool.Pressure.Verified
@@ -1422,8 +1423,22 @@ Recover the reconciler’s branch and reduce it through the close. Project the r
 In `WarmPool.lean`, delay the zero request, grant new work and replace the scaler. With activation first, the stale zero fails. With zero first, the simulated provider accepts it and SQLite still reports the full charge, a closed gate and no permission. Bypassing activation and reopening directly under the current epoch admits the old executor’s serialized claim at desired zero. The fixture starts no worker process.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "warm-pool-charged-rebind" (parent := "warm-pool-implementation") (uses := "warm-pool-activation, kubernetes-activation-readiness") (lean := "Hydra.Controller.WarmPool.Contraction.charged_retry, Hydra.Controller.WarmPool.Kubernetes.HotCache, Hydra.Controller.WarmPool.Kubernetes.Refresh, Hydra.Controller.WarmPool.Kubernetes.Reissued, Hydra.Controller.WarmPool.Kubernetes.refresh, Hydra.Controller.WarmPool.Kubernetes.charged_rebind")
+A charged observation followed by a serving Pod different from the admitted instance selects a versioned request for one replica, even with expired idle advice. The equation retains errors, including a lost write reply. Reopening requires a second observation.
+
+Suppose the Kubernetes turn returns `activated`. Require that the consumed cache entry for the first version still records one desired replica. The actual merge patch names the pinned Deployment UID, first version, scale revision and one replica. It omits the template. The client checks the reply for a new version, one replica, unchanged activation marker and nondecreasing generation before saving the acknowledgment. Both observations include a Deployment read and a serving inventory. The gate call uses the second eligible Pod UID at a version different from the first.
+:::
+
+:::proof "warm-pool-charged-rebind"
+Follow the charged branch through the client’s cache swap, random bytes, patch command and acknowledgment check. Recover each Pod from its own inventory. Serialize the provider’s cache across calls, including delivery of the saved revision to the next read. The theorem checks each read separately. Kubernetes must enforce the UID and version at commit. A scaler epoch fences gate updates separately.
+
+In `WarmPool.py`, restart the installed scheduler with one optional worker and no pressure rule. With an existing claim, the simulated provider applies a patch but loses the reply. The original gate remains. A new scaler observes an interim Pod, repeats the conditional write without changing the template, then admits the replacement from the second read. Further restart reports `running`. The SQLite grant, CPU charge and launch claim remain. Without that worker’s charge, the same optional configuration reports `waiting` without a patch.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-charged-rebind, warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
+
+The {bpref "warm-pool-charged-rebind"}[charged turn] covers a charge already observed. A new grant after an idle close can still precede a delayed zero write. Excluding even a desired zero during that new hold requires ordering grants against provider commits or fencing the pending write. Another demand read alone leaves a gap.
 
 For the {bpref "warm-pool-zero-commit"}[conditional zero], align the slot history with the actual SQLite transactions and serialize gate effects through reply loss. A Deployment read and a later Pod list can straddle another writer’s scale-down. Justify readiness at use and keep all provider writers within the protocol.
 

@@ -151,7 +151,7 @@ def charged_standby(directory, scheduler, data, lean, source):
     with closing(sqlite3.connect(ledger)) as db:
         check_inventory(db, True, standby=True, claimed=True)
         assert dict(db.execute("SELECT claimant, instance FROM hydra_resource_worker_gate")) == {
-            "19": b"hot-final", "20": b"pod-builder-b-active-5",
+            "19": b"hot-final", "20": b"replacement",
         }
 
 
@@ -168,9 +168,9 @@ def reactivate(directory, scheduler, data, generation, claim=None):
     assert owners() == {"": initial, "19": initial, "20": initial}
     epoch = initial
 
-    def turn(*args, standby=claim is not None):
+    def turn(*args, standby=claim is not None, claimed=False):
         nonlocal epoch
-        single(directory, scheduler, True, *args, standby=standby)
+        single(directory, scheduler, True, *args, standby=standby, claimed=claimed)
         epoch += 1
         assert owners() == {"": epoch, "19": initial, "20": epoch}
 
@@ -203,6 +203,24 @@ def reactivate(directory, scheduler, data, generation, claim=None):
     turn("repeat", "GS", "running", instance)
     if claim:
         claim("active")
+    if generation == 5:
+        # Same optional worker, no pressure. Each invocation enrolls a new
+        # scaler. The first writer can lose its answer after applying PATCH.
+        config = directory / "config.json"
+        config.write_text(json.dumps(data | {"workers": [workers[0] | {"baseline": False}]}))
+        if claim:
+            turn("restart-lost", "GSP", None, instance, claimed=True)
+            lost = json.loads(state.read_text())
+            assert lost["metadata"]["resourceVersion"] != current["metadata"]["resourceVersion"]
+            assert lost["spec"] == current["spec"]
+            turn("restart-ready", "GSPGS", "activated", b"replacement", claimed=True)
+            rebound = json.loads(state.read_text())
+            assert rebound["metadata"]["resourceVersion"] != lost["metadata"]["resourceVersion"]
+            assert rebound["spec"] == current["spec"]
+            turn("restart-stable", "GS", "running", b"replacement", claimed=True)
+        else:
+            turn("restart-ready", "GS", "waiting", instance)
+            assert json.loads(state.read_text()) == current
 
 
 def reports(stream, trace):
@@ -415,6 +433,9 @@ def list_pods(directory, resource, flags, mode, trace, previous):
         labels[ACTIVATION] = f"active-{generation - 3}"
     identity = f"{name}-{labels.get(ACTIVATION, 'initial')}"
     uid = f"pod-{identity}"
+    if mode.startswith("restart-"):
+        assert name == "builder-b" and not growing
+        uid = "replacement" if after or mode == "restart-stable" else "interim"
     if mode == "defer":
         uid = "prior-ready"
     if mode == "inspect" and name == "builder-a" and (trace.parent / "replacement").exists():
@@ -535,9 +556,12 @@ def respond(directory, action, target, flags, mode, trace):
         replicas = 0 if contract else 1
         if target == "deployment/builder-b":
             with closing(sqlite3.connect(directory / "ledger.sqlite")) as db:
+                admitted = b"pod-builder-b-active-5" if mode.startswith("restart-") else None
                 assert db.execute("SELECT instance FROM hydra_resource_worker_gate WHERE claimant='20'").fetchone() == (
-                    None,
+                    admitted,
                 )
+                if mode.startswith("restart-"):
+                    check_inventory(db, True, standby=True, claimed=True)
         assert flags[:2] == ["--type=merge", "-p"]
         body = json.loads(flags[2])
         nonce = body["metadata"]["labels"][revision]
@@ -565,7 +589,7 @@ def respond(directory, action, target, flags, mode, trace):
             meta["generation"] += 1
         state.write_text(json.dumps(deployment))
         trace.write_text(previous + "P")
-        if mode == "lost" or (mode == "lost-down" and contract):
+        if mode in ("lost", "restart-lost") or (mode == "lost-down" and contract):
             sys.exit(3)
         if mode == "unchanged":
             meta["resourceVersion"] = version
@@ -623,7 +647,7 @@ def respond(directory, action, target, flags, mode, trace):
     print(json.dumps(deployment))
 
 
-def single(directory, scheduler, charged, mode, calls, expected=None, instance=None, *, standby=False):
+def single(directory, scheduler, charged, mode, calls, expected=None, instance=None, *, standby=False, claimed=False):
     config = directory / "config.json"
     data = json.loads(config.read_text())
     worker, = data["workers"]
@@ -644,7 +668,7 @@ def single(directory, scheduler, charged, mode, calls, expected=None, instance=N
         gates["19"] = b"hot-final"
     with closing(sqlite3.connect(data["ledger"])) as conn:
         assert dict(conn.execute("SELECT claimant, instance FROM hydra_resource_worker_gate")) == gates, mode
-        check_inventory(conn, charged, standby)
+        check_inventory(conn, charged, standby, claimed)
 
 
 def delayed_reopen(directory, scheduler, successor):

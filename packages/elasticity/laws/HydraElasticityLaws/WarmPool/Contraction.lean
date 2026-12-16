@@ -20,6 +20,35 @@ open Hydra.WorkerExecution Hydra.Agent History
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+/-- Even expired idle advice cannot select a close after the demand read
+finds a charge and a different serving instance. Keep the set call's
+error branch, including a provider write whose reply is lost. -/
+public theorem charged_retry {ledger : Ledger} {worker : Worker} {clock : IO Nat}
+    {since : Option Idle} {grace now : Nat} {d : Demand} {first : View}
+    {i : WorkerInstance} {s u v w : Token} {p : Provider}
+    (demand : ledger.observe worker.claimant s = .ok d u)
+    (tick : clock u = .ok now v) (read : p.observe worker.claimant v = .ok first w)
+    (charged : d.charged = true) (serving : first.serving = some i)
+    (different : d.admitted ≠ some i) :
+    reconcile ledger p grace clock worker since s =
+      (do
+        p.set worker.claimant first.version true
+        let fresh ← p.observe worker.claimant
+        let some instanceId := fresh.serving | return (none, .warming)
+        if fresh.desired && fresh.version != first.version then
+          ledger.reopen worker.claimant instanceId
+          return (none, .activated)
+        return (none, .warming) : IO (Option Idle × Action)) w := by
+  unfold reconcile
+  have mismatch : (d.admitted == some i) = false := beq_eq_false_iff_ne.mpr different
+  refine (EST.bind_of_ok _ demand).trans ?_
+  refine (EST.bind_of_ok _ tick).trans ?_
+  refine (EST.bind_of_ok _ read).trans ?_
+  simp only [charged, Bool.or_true,
+    ↓reduceIte, View.ready, serving, Option.isSome_some, Bool.not_true, Bool.false_or,
+    mismatch, Bool.and_false, Bool.false_eq_true]
+  rfl
+
 /-- The gate command selected after an activation write and its second read. -/
 @[expose] public def request (view fresh : View) : Option WorkerInstance :=
   if fresh.desired && fresh.version != view.version then fresh.serving else none
