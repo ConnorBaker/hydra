@@ -75,6 +75,8 @@ def connect(*, published=None):
         },
     })
     plan = queue.copy()
+    if "directoryPsql" in tools:
+        plan["executorDirectory"] = {"psql": tools["directoryPsql"]}
     if managed:
         policy = selector | {"key": "builder", "systems": [tools["system"]], "metadataStore": "file://" + published}
         plan["reportAuthority"] = "warm-transfer"

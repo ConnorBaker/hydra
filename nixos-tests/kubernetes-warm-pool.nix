@@ -6,6 +6,7 @@
   image,
   pressure ? false,
   directory ? false,
+  writerLoss ? false,
   jobset ? null,
   transfer ? false,
   locality ? transfer,
@@ -15,6 +16,7 @@ assert !directory || (!pressure && jobset == null);
 assert !pressure || jobset == null;
 assert !transfer || jobset != null;
 assert !locality || transfer;
+assert !writerLoss || (jobset != null && !transfer);
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
@@ -26,6 +28,8 @@ let
   name =
     if transfer then
       "hydra-kubernetes-warm-transfer"
+    else if writerLoss then
+      "hydra-kubernetes-warm-jobset-writer-loss"
     else if browser then
       "hydra-kubernetes-warm-jobset"
     else if directory then
@@ -103,15 +107,34 @@ let
     ${pkgs.python3}/bin/python3 ${./worker-image-bundle.py} ${image} ${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt
     ln -s ${image} "$out"
   '';
+  postgres = import ./kubernetes-postgres.nix {
+    inherit pkgs;
+    databaseHosts = [
+      "kube1"
+      "kube3"
+      "kube4"
+    ];
+  };
   cluster = import ./kubernetes/cluster.nix {
     inherit pkgs;
-    servers = [ "kube2" ];
-    agents = [
+    servers = [
+      "kube2"
+    ]
+    ++ lib.optionals writerLoss [
       "kube1"
       "kube3"
     ];
-    images = [ (if transfer then checkedImage else image) ];
-    imageRefs = [ imageRef ];
+    agents =
+      if writerLoss then
+        [ "kube4" ]
+      else
+        [
+          "kube1"
+          "kube3"
+        ];
+    images = [ (if transfer then checkedImage else image) ] ++ lib.optionals writerLoss postgres.images;
+    imageRefs = [ imageRef ] ++ lib.optionals writerLoss postgres.imageRefs;
+    imageImportSeconds = if writerLoss then 360 else 180;
   };
   common = {
     virtualisation.diskSize = lib.mkForce 20480;
@@ -126,7 +149,14 @@ let
   agent = {
     imports = [ common ];
     virtualisation = {
-      memorySize = lib.mkForce (if browser then 3072 else 2048);
+      memorySize = lib.mkForce (
+        if writerLoss then
+          4096
+        else if browser then
+          3072
+        else
+          2048
+      );
       writableStore = true;
       additionalPaths = [
         pkgs.bash
@@ -232,6 +262,12 @@ in
       ]
       ++ lib.optional transfer cachePort;
     };
+  }
+  // lib.optionalAttrs writerLoss {
+    kube4.imports = [
+      cluster.nodes.kube4
+      agent
+    ];
   };
   testScript =
     { nodes, ... }:
@@ -253,6 +289,14 @@ in
       }
       // lib.optionalAttrs (!browser) {
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
+      }
+      // lib.optionalAttrs writerLoss {
+        inherit (postgres) operatorManifest resources;
+        nodeAddresses = lib.mapAttrs (_: node: node.networking.primaryIPAddress) nodes;
+        directoryPsql = pkgs.writeShellScript "warm-directory-psql" ''
+          export PGSERVICEFILE=/run/warm-pg-service.conf PGSERVICE=directory
+          exec ${pkgs.postgresql_17}/bin/psql "$@"
+        '';
       }
       // lib.optionalAttrs directory {
         psql = "${nodes.kube2.services.postgresql.package}/bin/psql";
@@ -313,6 +357,17 @@ in
         builtins.readFile ./scheduled-cache.py + builtins.readFile ./kubernetes-warm-cache.py
       else
         "setup_cache = None\n"
+    )
+    + "start_kubernetes()\n"
+    + (
+      if writerLoss then
+        postgres.python + builtins.readFile ./kubernetes-warm-postgres.py
+      else
+        ''
+          worker_nodes = ("kube1", "kube3")
+          hosts = (kube1, kube3)
+          enroll_directory = lose_writer = enroll_standby = None
+        ''
     )
     + builtins.readFile ./kubernetes-warm-pool.py
     + (

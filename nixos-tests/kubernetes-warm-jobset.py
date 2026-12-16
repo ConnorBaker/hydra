@@ -3,7 +3,8 @@
 labels = ("job", "job", "fresh")
 sources = [source_for(tools["jobs"])] * 2 + [source_for(tools["freshJobs"])]
 profiles = ("jobs", "jobs", "fresh")
-journals = (kube1, kube3, kube1)
+primary, standby = hosts
+journals = (primary, standby, primary)
 route_index = (0, 1, 0)
 
 
@@ -27,11 +28,15 @@ def provision(guest, address):
 
 
 with subtest("Connect both journals and the two worker Services to the browser and scheduler"):
-    evaluators = [provision(guest, ip) for guest, ip in zip(hosts, [tools["agentA"], tools["agentB"]])]
+    addresses = ([tools["nodeAddresses"][node] for node in worker_nodes] if "nodeAddresses" in tools
+                 else [tools["agentA"], tools["agentB"]])
+    evaluators = [provision(guest, ip) for guest, ip in zip(hosts, addresses, strict=True)]
     assert evaluators[0]["authority"] != evaluators[1]["authority"]
-    kube1.succeed(f"mkfifo {gate} && mkfifo -m 0666 {gates}/fresh")
-    kube3.succeed(f"""printf '%s\\n' '"release"' > {gate}""")
+    primary.succeed(f"mkfifo {gate} && mkfifo -m 0666 {gates}/fresh")
+    standby.succeed(f"""printf '%s\\n' '"release"' > {gate}""")
     offers, choices = connect()
+    if enroll_directory is not None:
+        enroll_directory()
 
 
 def open_first():
@@ -47,7 +52,7 @@ with subtest("A gets a grant from its own positive report before the first evalu
         for path in (drv, output):
             code, _ = agent.execute(f"grep -Fx {quote(path)} /run/before /run/paths")
             assert code == 1, path
-    assert missing(kube1, drv, output) == {output}
+    assert missing(primary, drv, output) == {output}
     open_first()
 
 
@@ -70,8 +75,8 @@ with subtest("A single named authority outage leaves the first grant held and un
     assert snapshot() == before
     expect(0, "pending|1|")
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "0"
-    assert missing(kube1, drv, output) == {output}
-    kube1.succeed(f"test ! -s {gates}/started")
+    assert missing(primary, drv, output) == {output}
+    primary.succeed(f"test ! -s {gates}/started")
     open_first()
 
 
@@ -85,7 +90,7 @@ with subtest("The same Pod retries the saved grant after the authority reopens t
     check_routes()
     launch(0)
     check_routes()
-    assert kube1.succeed(f"cat {gates}/started") == "job\n"
+    assert primary.succeed(f"cat {gates}/started") == "job\n"
     pending = json.loads(kube2.succeed(curl("first", "-H", "Accept: application/json")))["latest"]
     assert pending["id"] == 1 and pending["evaluation"]["status"] == "pending"
     early, = pending["builds"]
@@ -93,19 +98,28 @@ with subtest("The same Pod retries the saved grant after the authority reopens t
     assert early["status"] == "pending" and "claimed launch permission" in early["message"]
     assert early["reportedPath"] is None and early["outputPath"] is None and early["worker"] is None
     open_first()
-    assert missing(kube3, drv, output) == {drv, output}
-    kube3.succeed(f"test ! -e {quote(drv)} && test ! -e {quote(output)} && test ! -s {gates}/started")
+    assert missing(standby, drv, output) == {drv, output}
+    standby.succeed(f"test ! -e {quote(drv)} && test ! -e {quote(output)} && test ! -s {gates}/started")
     assert cold()
+
+
+directory_recovery = None
+if lose_writer is not None:
+    with subtest("Recover the enrolled routes after losing the directory writer while A is charged"):
+        directory_recovery = lose_writer()
 
 
 with subtest("A remains occupied while the second evaluation supplies the same derivation to B"):
     second = submit("second")
     assert second != first
     assert materialize(1) == (drv, output)
+    if enroll_standby is not None:
+        assert directory_recovery is not None
+        enroll_standby(directory_recovery)
     grant(1)
     expect(0, "pending|1|claimed")
     assert cold() and identity(0) == baseline
-    assert missing(kube1, drv, output) == missing(kube3, drv, output) == {output}
+    assert missing(primary, drv, output) == missing(standby, drv, output) == {output}
     assert missing(kube2, drv, output) == {drv, output}
 
 
@@ -145,7 +159,7 @@ with subtest("The continuous consumer retries the same grant through B's cold Se
     expect(0, "pending|1|claimed")
     expect(1, "pending|1|")
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "1"
-    kube3.succeed(f"test ! -s {gates}/started")
+    standby.succeed(f"test ! -s {gates}/started")
 
 
 def check_unclaimed():
@@ -155,8 +169,8 @@ def check_unclaimed():
     expect(1, "pending|1|")
     assert sql("SELECT count(*) FROM hydra_resource_worker_launches") == "1"
     assert sql("SELECT count(*) FROM hydra_resource_reserved_grants") == "4"
-    assert missing(kube3, drv, output) == {output}
-    kube3.succeed(f"test ! -s {gates}/started")
+    assert missing(standby, drv, output) == {output}
+    standby.succeed(f"test ! -s {gates}/started")
 
 
 with subtest("Replace the admitted standby before it can claim the second browser grant"):
@@ -215,7 +229,7 @@ with subtest("A Ready replacement cannot start the held grant until the scaler a
     kube2.succeed(shlex.join(["systemd-run", "--unit=scaler-replacement", *scaler]))
     until(lambda: ready(1))
     assert identity(1) == elastic and standby_endpoints() == [elastic[0]]
-    kube3.wait_until_succeeds(f"grep -Fx job {gates}/started", timeout=timeout)
+    standby.wait_until_succeeds(f"grep -Fx job {gates}/started", timeout=timeout)
     expect(1, "pending|1|claimed")
     assert unit_identity() == consumer
     open_first()
@@ -224,7 +238,7 @@ with subtest("A Ready replacement cannot start the held grant until the scaler a
 
 
 with subtest("A settles while B remains charged after both journals seal"):
-    kube1.succeed(f"""printf '%s\\n' '"release"' > {gate}""", timeout=timeout)
+    primary.succeed(f"""printf '%s\\n' '"release"' > {gate}""", timeout=timeout)
 
     def sealed():
         once("execute-evaluations")
@@ -244,7 +258,7 @@ with subtest("A settles while B remains charged after both journals seal"):
         assert agent.succeed("cat " + quote(output)) == "job\n"
 
     finish(0)
-    assert missing(kube3, drv, output) == {output}
+    assert missing(standby, drv, output) == {output}
     expect(1, "pending|1|claimed")
     result(0, drv, output)
 
@@ -285,7 +299,7 @@ with subtest("A new scaler keeps the same claimed standby running beyond idle gr
     assert standby_endpoints() == [elastic[0]]
     assert snapshot() == charged
     expect(1, "pending|1|claimed")
-    assert missing(kube3, drv, output) == {output}
+    assert missing(standby, drv, output) == {output}
 
 
 with subtest("The same consumer settles B before the new scaler contracts it"):
@@ -321,8 +335,8 @@ with subtest("A fresh browser request builds on A after the standby contracts"):
     assert third not in (first, second)
     fresh_drv, fresh_output = materialize(2)
     assert fresh_drv != drv and fresh_output != output
-    assert missing(kube1, fresh_drv, fresh_output) == {fresh_output}
-    assert missing(kube3, fresh_drv, fresh_output) == {fresh_drv, fresh_output}
+    assert missing(primary, fresh_drv, fresh_output) == {fresh_output}
+    assert missing(standby, fresh_drv, fresh_output) == {fresh_drv, fresh_output}
 
     def fresh_sealed():
         once("execute-evaluations")
@@ -341,6 +355,6 @@ with subtest("A fresh browser request builds on A after the standby contracts"):
     result(0, drv, output)
     result(1, drv, output, available=False)
     result(2, fresh_drv, fresh_output)
-    assert kube1.succeed(f"cat {gates}/started").splitlines() == ["job", "fresh"]
-    assert kube3.succeed(f"cat {gates}/started").splitlines() == ["job"]
+    assert primary.succeed(f"cat {gates}/started").splitlines() == ["job", "fresh"]
+    assert standby.succeed(f"cat {gates}/started").splitlines() == ["job"]
     check_routes()

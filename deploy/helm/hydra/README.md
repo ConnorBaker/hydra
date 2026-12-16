@@ -420,12 +420,17 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-warm-directory`](../../../nixos-tests/kubernetes-warm-directory.py) | Check PostgreSQL directory refresh and explicit re-enrollment after drain. Replace a busy Pod and verify that its claim stays charged while a peer completes fresh work. | 8 GiB |
 | `kubernetes-warm-pressure` | CPU pressure prepares a standby before its grant | 8 GiB |
 | [`kubernetes-warm-jobset`](../../../nixos-tests/kubernetes-warm-jobset.py) | Two host evaluators instantiate the same derivation. Replace the standby before claim, then crash the scaler during its build. Check that the busy Pod survives idle grace and contracts after settlement. Submit a third jobset on the baseline worker. | 10 GiB |
+| [`kubernetes-warm-jobset-writer-loss`](../../../nixos-tests/kubernetes-warm-postgres.py) | Lose the synchronous PostgreSQL executor directory writer while A is building. Compare the promoted routes and the held grant. Require B to remain ineligible until explicit enrollment, then run the standby replacement and fresh job checks above. | 16 GiB |
 | [`kubernetes-warm-transfer`](../../../nixos-tests/kubernetes-warm-transfer.py) | Stage inputs from a signed cache and compare placement with `kubernetes-warm-transfer-reference`. | 10 GiB per run |
 
 The concurrent gateway tests share one evaluator. The warm tests use Helm
 only for worker Pods and their Services and configuration. Their scheduler,
 authority listeners and any evaluators run outside those Deployments.
 The fixed web lanes do not automatically send work to the warm pool.
+In the warm writer-loss test CloudNativePG replicates the executor
+directory. The browser, registrations, named SQLite ledger and scaler
+stay on `kube2`. Both evaluator journals and both worker hosts survive
+the directory writer loss.
 
 Choose a test from the table and set `scenario` to its name.
 

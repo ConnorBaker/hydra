@@ -361,6 +361,7 @@ in
   kubernetes-warm-directory.x86_64-linux = kubernetesWarm { directory = true; };
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
   kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
+  kubernetes-warm-jobset-writer-loss.x86_64-linux = kubernetesWarm (warmJobset // { writerLoss = true; });
   kubernetes-warm-transfer.x86_64-linux = kubernetesWarm (warmJobset // { transfer = true; });
   kubernetes-warm-transfer-reference.x86_64-linux = kubernetesWarm (
     warmJobset

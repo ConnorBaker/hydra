@@ -2,7 +2,6 @@
 
 from time import monotonic, sleep
 
-start_kubernetes()
 timeout = timedelta(seconds=180)
 gates = tools["gates"]
 ledger = "/var/lib/queue.sqlite"
@@ -14,7 +13,6 @@ grant_only = not browser and "collector" not in tools
 # Keep both endpoints available while the transfer test rotates the
 # publication profile and evaluates a third job with no worker slot held.
 grace = 95 if "cache" in tools else 35 if browser else 20
-hosts = (kube1, kube3)
 names = ("hydra-worker-a", "hydra-worker-b")
 claimants = ("19", "20")
 port = 20070
@@ -101,7 +99,7 @@ def pod_identity(index):
     assert pod is not None
     (worker,) = pod["status"]["containerStatuses"]
     assert worker["ready"] and worker["restartCount"] == 0
-    assert pod["spec"]["nodeName"] == ("kube1", "kube3")[index]
+    assert pod["spec"]["nodeName"] == worker_nodes[index]
     (container,) = pod["spec"]["containers"]
     assert container["image"] == tools["imageRef"] and container["imagePullPolicy"] == "Never"
     assert container["command"][0] == "/bin/hydra-realization-worker"
@@ -151,7 +149,7 @@ with subtest("Install a baseline worker and an elastic worker at zero on the sam
         if trusted is not None:
             scope["derivationCache"] = tools["cache"]
         workers.append({
-            "name": name, "warm": i == 0, "hostname": ("kube1", "kube3")[i], "port": port,
+            "name": name, "warm": i == 0, "hostname": worker_nodes[i], "port": port,
             "image": tools["imageRef"], "executable": "/bin/hydra-realization-worker", "config": {
                 "nix": "/bin/nix", "nixStore": "/bin/nix-store",
                 "namedAuthority": pins | {"warmPool": True, "host": tools["server"], "port": authority_port,
