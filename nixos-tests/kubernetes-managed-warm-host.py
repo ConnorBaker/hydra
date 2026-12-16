@@ -96,7 +96,8 @@ with subtest("Route the stock client through a single Helm host Service"):
     config_path = f"{state}/stock.json"
     write(kube1, config_path, stock | {"connectHost": address, "derivation": drv, "output": output})
     kube1.succeed(shlex.join(["systemd-run", "--unit", driver_unit, "--remain-after-exit", "--property=Type=exec",
-                              *shlex.split(settings["driver"]), "stock", config_path]), timeout=short)
+                              "--setenv=PATH=" + settings["clientPath"], *shlex.split(settings["driver"]),
+                              "stock", config_path]), timeout=short)
 
 try:
     with subtest("Check the serving instance before registration and closed-gate Start"):

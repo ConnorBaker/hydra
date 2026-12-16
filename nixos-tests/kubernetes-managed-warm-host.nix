@@ -71,6 +71,8 @@ in
         stock = host.settings // {
           inherit registration;
         };
+        # The stock Lean client advertises gzip for gRPC responses.
+        clientPath = lib.makeBinPath [ pkgs.gzip ];
         ss = "${pkgs.iproute2}/bin/ss";
         worker = lib.getExe detachedWorker;
         instantiate = "${pkgs.nix}/bin/nix-instantiate";
