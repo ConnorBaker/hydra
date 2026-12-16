@@ -119,7 +119,7 @@ The release instructions below use `examples/` relative to `deploy/helm/hydra`. 
 
 Only the primary starts by default. The failover test scales replicas and changes Service selectors explicitly. For `web.concurrent=true` verify both frontend rollouts on separate hosts. Use synthetic data with the test’s logging proxies. Neither mode autoscales or adds builder capacity.
 
-Rolling updates can overlap evaluator Pods. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "replicated-jobset-service"}[host loss].
+Keep one writer per evaluator journal. The chart requests one evaluator replica with `Recreate` to avoid overlap during managed rollouts. Allow for downtime and fence stale writers independently. To scale evaluation, provision separate authorities and journals. Tests preserve the original journal disk. PostgreSQL trigger recovery alone cannot restore reports after {bpref "replicated-jobset-service"}[host loss].
 
 ## Configure a worker release
 

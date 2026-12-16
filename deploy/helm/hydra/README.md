@@ -107,10 +107,19 @@ kubectl -n hydra rollout status deployment/hydra-evaluator
 kubectl -n hydra get services
 ```
 
-The evaluator requests one replica on one host.
-A rolling update can overlap Pods.
-The tests cover fresh installs and recovery on the original journal disk.
-Upgrades, fencing competing producers and recovery after losing that disk remain open.
+Keep one writer per evaluator journal. The Deployment requests one replica
+on one host and uses `Recreate` so a managed rollout stops the old Pod
+before starting its replacement. Plan for an interruption during rollout.
+A namespace does not isolate a host directory. After Pod deletion or
+node loss, automatic replacement can overlap the previous writer.
+Before permitting replacement writes, verify independently that the old
+writer has stopped or fence it. To scale evaluation, provision a distinct
+authority and journal for each evaluator as described below.
+
+The chart check verifies the rendered strategy and mounts. The cluster
+tests cover fresh installs and recovery on the original journal disk.
+Migration from an existing release, upgrades, fencing competing producers
+and recovery after losing that disk remain open.
 
 ### Add an independent evaluator for one jobset
 

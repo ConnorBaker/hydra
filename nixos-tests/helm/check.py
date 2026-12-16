@@ -47,20 +47,29 @@ def check_backend(resources, values, *, builders_only=False):
         }]
     if not builders_only:
         evaluator = values["evaluator"]
+        deployment = resources["Deployment", "hydra-evaluator"]
+        assert deployment["spec"]["strategy"] == {"type": "Recreate"}
         labels, spec = pod(resources, "hydra-evaluator", evaluator["hostname"], 1)
         service = resources.pop(("Service", "hydra-evaluator"))["spec"]
         assert service["selector"] == labels == {"app": "hydra-evaluator"}
         container, = spec["containers"]
-        port, = service["ports"]
-        assert port["port"] == container["readinessProbe"]["grpc"]["port"] == evaluator["port"]
-        assert container["ports"] == [{"name": port["targetPort"], "containerPort": port["port"]}]
+        port = evaluator["port"]
+        assert service["ports"] == [{
+            "name": "grpc", "port": port, "targetPort": "grpc", "appProtocol": "kubernetes.io/h2c",
+        }]
+        assert container["readinessProbe"]["grpc"]["port"] == port
+        assert container["ports"] == [{"name": "grpc", "containerPort": port}]
         assert container["image"] == evaluator["image"]
         assert container["command"] == [evaluator["executable"], "/etc/hydra/evaluator.json",
                                         f"0.0.0.0:{evaluator['port']}"]
-        paths = {v["name"]: v["hostPath"]["path"] for v in spec["volumes"]}
+        assert [e["value"] for e in container["env"] if e["name"] == "TMPDIR"] == [evaluator["state"] + "/tmp"]
+        volumes = {v["name"]: v for v in spec["volumes"]}
         mounts = {v["name"]: v for v in container["volumeMounts"]}
-        assert paths["journal"] == mounts["journal"]["mountPath"] == evaluator["state"]
-        assert not mounts["journal"]["readOnly"] and mounts["daemon"]["readOnly"] and mounts["store"]["readOnly"]
+        assert len(spec["volumes"]) == len(container["volumeMounts"]) == 3
+        for key, path in [("journal", evaluator["state"]), ("daemon", "/nix/var/nix/daemon-socket"),
+                          ("store", "/nix/store")]:
+            assert volumes[key] == {"name": key, "hostPath": {"path": path, "type": "Directory"}}
+            assert mounts[key] == {"name": key, "mountPath": path, "readOnly": key != "journal"}
     assert not resources, resources.keys()
 
 
@@ -234,8 +243,9 @@ def check(chart, directory, fixture):
     test_web = Path(directory) / "split.json"
     assert values["evaluator"]["hostname"] != "kube4"
     for port in (values["evaluator"]["port"], 50061):
-        evaluator = values["evaluator"] | {"hostname": "kube4", "port": port}
-        resources = render("peer", backend, "--set-json", "builders=[]", "--set-string", "evaluator.hostname=kube4",
+        evaluator = values["evaluator"] | {"hostname": "kube4", "port": port, "state": "/var/lib/hydra-peer"}
+        resources = render("peer", backend, "--set-json", "builders=[]", "--set-string",
+                           f"evaluator.hostname=kube4,evaluator.state={evaluator['state']}",
                            "--set", f"evaluator.port={port}", namespace="hydra-peer")
         service_port, = resources["Service", "hydra-evaluator"]["spec"]["ports"]
         check_backend(resources, {"builders": [], "evaluator": evaluator})
