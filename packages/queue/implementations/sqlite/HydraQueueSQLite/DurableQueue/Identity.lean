@@ -1,8 +1,11 @@
 module
 
+public import HydraQueue.DurableQueue.RegistrationBinding
+public import HydraCompletionSQLite.History
 import HydraWorkerRecoverySQLite.ReservationScope
 import HydraSqlSQLite.Client
 import HydraSql.Batch
+import all HydraQueueSQLite.DurableQueue.Pins.Core
 
 /-! Each enrollment role belongs to one retained SQLite registration history.
 The admission ledger binds those identities before serving grants. Relocating
@@ -63,24 +66,30 @@ public def pin (sqlite registrations : System.FilePath) (identity : String) : IO
 
 /-- Recheck after reading the enrollment. This also fences a scheduler that
 opened an empty, unpinned source before another process activated the pin. -/
-public def checkLedger (sqlite registrations : System.FilePath) (identity : Option String) : IO Unit := do
+private def checkPin (sqlite registrations : System.FilePath) (identity : Option String) : IO Bool := do
   let pinned ← Hydra.Sql.SQLite.query sqlite registrations
     "SELECT lower(hex(identity)) FROM hydra_queue_ledger_pin WHERE singleton = 1;"
   unless pinned.isEmpty || identity == some pinned do
     throw (IO.userError "the registration source requires a different named ledger")
+  return !pinned.isEmpty
+
+/-- Check the source pin without checking the ledger's registration binding. -/
+public def checkLedger (sqlite registrations : System.FilePath) (identity : Option String) : IO Unit :=
+  discard (checkPin sqlite registrations identity)
 
 /-- Bind the initialized reserved ledger and proposal journal to the two
 registration roles in this initialized source. Check and install the binding
 in one transaction on the ledger before enabling queue admission. An unbound
 ledger with previous requests or proposals needs an explicit migration. The
 deployment keeps one protected writable registration history per identity. -/
-public def bind (sqlite registrations ledger : System.FilePath) (vector := false) : IO Unit := do
+private def install (sqlite registrations ledger : System.FilePath) (vector : Bool) :
+    IO (RegistrationAuthorization × Bool) := do
   let (evaluation, realization) ← sourceIdentity sqlite registrations
   let identity ← if vector then do
       Agent.ReservationScope.openNamedSQLite sqlite ledger
       some <$> Agent.ReservationScope.readNamedSQLite sqlite ledger
     else pure none
-  checkLedger sqlite registrations identity
+  let pinned ← checkPin sqlite registrations identity
   let evaluation := Sql.encodeBlob evaluation
   let realization := Sql.encodeBlob realization
   let requests := if vector then "hydra_resource_reserved_requests" else "hydra_reserved_requests"
@@ -99,9 +108,47 @@ public def bind (sqlite registrations ledger : System.FilePath) (vector := false
     ), 'used');
     COMMIT;"
   match status with
-  | "bound" => pure ()
+  | "bound" => return (⟨⟨evaluation, realization⟩, identity⟩, pinned)
   | "different" => throw (IO.userError "the scheduler ledger belongs to a different registration authority")
   | "used" => throw (IO.userError "a used scheduler ledger has no bound registration authority")
   | _ => throw (IO.userError "unexpected scheduler ledger registration binding")
+
+/-- Bind both registration roles for a gateway or consumer. -/
+public def bind (sqlite registrations ledger : System.FilePath) (vector := false) : IO Unit :=
+  discard (install sqlite registrations ledger vector)
+
+private def decode (row : String) : IO (RegistrationOrigin × Option String) := do
+  let [evaluation, realization, scope] := row.splitOn ":"
+    | throw (IO.userError "missing scheduler registration binding")
+  unless Agent.ReservationScope.valid evaluation && Agent.ReservationScope.valid realization &&
+      evaluation != realization && (scope == "-" || Agent.ReservationScope.valid scope) do
+    throw (IO.userError "invalid scheduler registration binding")
+  return (⟨evaluation, realization⟩, if scope == "-" then none else some scope)
+
+/-- Read both role identities and the optional source pin together. -/
+public def observe (sqlite registrations : System.FilePath) : IO RegistrationSourceView := do
+  let (origin, required) ← decode (← Hydra.Sql.SQLite.query sqlite registrations Pins.source)
+  return ⟨origin, required⟩
+
+/-- Observe the reverse binding and activation under the reservation lineage guard. -/
+public def authorize (sqlite ledger : System.FilePath) (lineage : Completion.LedgerLineage)
+    (vector : Bool) : IO RegistrationAuthorization := do
+  let scope := if vector then "(SELECT lower(hex(identity)) FROM hydra_resource_worker_scope WHERE singleton = 1)"
+    else "'-'"
+  let (origin, activation) ← decode (← Completion.SQLiteHistory.queryPinned lineage sqlite ledger s!"
+    SELECT lower(hex(evaluation)) || ':' || lower(hex(realization)) || ':' || {scope}
+    FROM hydra_queue_registration_binding WHERE singleton = 1;")
+  return ⟨origin, activation⟩
+
+/-- Capture the registration origin at binding time. Each submission checks
+the source pin and observes the reverse binding under the opened store's
+lineage guard. No check here reprovisions a missing identity. -/
+public def openBinding (sqlite registrations ledger : System.FilePath) (vector : Bool)
+    (lineage : Completion.LedgerLineage) : IO RegistrationBinding := do
+  unless lineage.domain == (if vector then "hydra_resource_reserved" else "hydra_reserved") do
+    throw (IO.userError "wrong reservation namespace for scheduler binding")
+  lineage.verify
+  let (expected, pinned) ← install sqlite registrations ledger vector
+  return ⟨expected, pinned, observe sqlite registrations, authorize sqlite ledger lineage vector⟩
 
 end Hydra.Controller.DurableQueue.SQLiteIdentity

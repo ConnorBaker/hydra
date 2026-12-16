@@ -283,7 +283,7 @@ private def withdraws (index : Std.HashMap Address QueuedCall) (call : QueuedCal
     throw (IO.userError s!"withdrawal for operation {call.operation} of request {call.key.request}/{call.key.generation} differs from the exact proposal")
   return true
 
-private def authorizeSubmission (sqlite registrations : System.FilePath) (ledgerIdentity : Option String)
+private def authorizeSubmission (binding : RegistrationBinding)
     (withdrawals : Std.HashMap Address QueuedCall) (enrolled : QueuedCall → IO Bool)
     (eligibility : Option RealizationEligibility.Policy) :
     AdmissionLoop.Authorize UInt64 UInt64 String := fun call submit => do
@@ -293,7 +293,7 @@ private def authorizeSubmission (sqlite registrations : System.FilePath) (ledger
     unless ← policy.allows firstRealization call do return none
   -- A named ledger can pin an empty source after this scheduler opens.
   -- Once the enrollment exists, no new pin can be installed.
-  SQLiteIdentity.checkLedger sqlite registrations ledgerIdentity
+  binding.verify
   some <$> submit
 
 private abbrev Observation := AdmissionLoop.Observation UInt64 UInt64 String
@@ -425,10 +425,10 @@ public def run (config : Config) (once : Bool)
   let authority ← match vector with
     | none => Hydra.Completion.ReservedSQLite.openStore sqlite config.ledger config.pool config.slots.toUInt64
     | some store => pure store.authority
-  SQLiteIdentity.bind sqlite config.registrations config.ledger vector.isSome
-  let ledgerIdentity ← vector.mapM fun _ => do
-    Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
-    Hydra.Agent.ReservationScope.readNamedSQLite sqlite config.ledger
+  let some lineage := authority.lineage | throw (IO.userError "missing scheduler ledger lineage")
+  let binding ← SQLiteIdentity.openBinding sqlite config.registrations config.ledger vector.isSome lineage
+  if vector.isSome then Hydra.Agent.Recovery.prepareNamedSQLite sqlite config.ledger
+  let ledgerIdentity := binding.expected.activation
   let routes ← match directory with
     | none => pure routes
     | some guard => do
@@ -540,7 +540,7 @@ public def run (config : Config) (once : Bool)
   let enrolled := fun call =>
     if paged.isSome then boundByKey sqlite config.registrations config.evaluationScopes mode call
     else return bound (← inventory) call
-  let authorize := authorizeSubmission sqlite config.registrations ledgerIdentity
+  let authorize := authorizeSubmission binding
     (withdrawals.getD {}) enrolled config.realizationEligibility
   let waitNext : IO AdmissionLoop.Next := do
     if once then return .stop

@@ -30,7 +30,7 @@ local notation "Routes" => IO (LiveAdmission.Routes UInt64 UInt64 String)
 local notation "Log" => GrantProposalJournal.Journal UInt64 UInt64 String
 
 variable {sqlite registrations : System.FilePath} {scopes : Array String}
-    {limits : Limits} {identity : Option String} {policy : RealizationEligibility.Policy}
+    {limits : Limits} {binding : RegistrationBinding} {policy : RealizationEligibility.Policy}
     {routes : Routes} {journal : Log} {authority : Ledger} {call : Call} {s t : Token}
 
 local notation "State" => Hydra.Realization.Registration.State Journal.Attempt (List String) String ByteArray
@@ -79,7 +79,7 @@ public theorem Submitted.staged {trace : ReservationGrantTrace.Run call} {assign
     {settled} {registry : Writer} {start finish : Token} {pairs : List (SelectedIntent × Key)}
     {intent : SelectedIntent} {view : Token → State → Prop} {initial : State}
     {report : RealizationEnrollment.Citation}
-    (sent : Submitted sqlite registrations scopes limits identity (some policy) routes journal authority call
+    (sent : Submitted sqlite registrations scopes limits binding (some policy) routes journal authority call
       (.submitted trace settled) s t)
     (won : trace.result = .ok (.grant (.recorded (.granted assignment))))
     (realization : isEvaluationRequest call.key.request = false)
@@ -131,7 +131,7 @@ public theorem Submitted.staged {trace : ReservationGrantTrace.Run call} {assign
       prepared.observed.observation.derivation.system ∈ scope.systems ∧
       worker.Rechecked h c u ∧ Delivered exchange u v (route, .claimAt h i) (.claim .acquired) ∧
       Hydra.Protocol.NamedAuthority.Submitted configured h (launch.selection.run nix h observer) z u v last := by
-  obtain ⟨_, r, p, q, _, _, _, _, _, _, _, _, _, read, _, _, _, _, exactOffer, allowed, _⟩ :=
+  obtain ⟨_, r, p, q, _, _, _, _, _, _, _, _, _, _, _, read, _, _, _, _, exactOffer, allowed, _⟩ :=
     sent.receipt won realization calls member beginning sound history codec
   have range : ¬call.key.request < firstRealization := by
     simp [isEvaluationRequest, UInt64.le_iff_toNat_le] at realization

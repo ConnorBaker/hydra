@@ -7,6 +7,7 @@ public import HydraRegistryLaws.GrantRecoveryTrace
 public import HydraRegistrySQLite.RealizationRegistration
 public import HydraQueue.DurableQueue.Capacity.Placements
 import all HydraQueueSQLite.DurableQueue
+import all HydraQueueSQLite.DurableQueue.Identity
 import all HydraQueue.DurableQueue.RealizationEnrollment
 import all HydraQueue.DurableQueue.EnrollmentPlacements
 import all HydraRegistryLaws.GrantRecoveryTrace
@@ -39,23 +40,38 @@ local notation "Routes" => IO (LiveAdmission.Routes UInt64 UInt64 String)
 local notation "Log" => GrantProposalJournal.Journal UInt64 UInt64 String
 
 variable {sqlite registrations : System.FilePath} {scopes : Array String}
-    {limits : Limits} {identity : Option String} {policy : Option RealizationEligibility.Policy}
+    {limits : Limits} {binding : RegistrationBinding} {policy : Option RealizationEligibility.Policy}
     {routes : Routes} {journal : Log} {authority : Store} {call : Call} {s t : Token}
+
+/-- The scheduler's opened guard reuses the registration path for the
+source observation and the reservation path and lineage for authorization. -/
+public theorem opened {ledger : System.FilePath} {vector : Bool} {lineage : LedgerLineage}
+    (ok : SQLiteIdentity.openBinding sqlite registrations ledger vector lineage s = .ok binding t) :
+    binding.observe = SQLiteIdentity.observe sqlite registrations ∧
+    binding.authorize = SQLiteIdentity.authorize sqlite ledger lineage vector := by
+  unfold SQLiteIdentity.openBinding at ok
+  generalize (if vector then "hydra_resource_reserved" else "hydra_reserved") = domain at ok
+  split at ok
+  · obtain ⟨⟨⟩, u, _, rest⟩ := Hydra.EST.bind_ok.mp ok
+    obtain ⟨⟨_, _⟩, v, _, done⟩ := Hydra.EST.bind_ok.mp rest
+    cases done
+    exact ⟨rfl, rfl⟩
+  · cases ok
 
 /-- A submission observation in the named, paged queue with no withdrawals.
 The inner planner action uses live admission's reserve-then-grant store. -/
 public def Submitted (sqlite registrations : System.FilePath) (scopes : Array String)
-    (limits : Limits) (identity : Option String) (policy : Option RealizationEligibility.Policy)
+    (limits : Limits) (binding : RegistrationBinding) (policy : Option RealizationEligibility.Policy)
     (routes : Routes) (journal : Log) (authority : Store) (call : Call) (result : PreparedGrant.Result call)
     (s t : Token) : Prop :=
   AdmissionLoop.submit journal (reserving authority)
-    (LiveAdmission.Routes.guard routes (authorizeSubmission sqlite registrations identity {}
+    (LiveAdmission.Routes.guard routes (authorizeSubmission binding {}
       (boundByKey sqlite registrations scopes (.named limits)) policy)) call s =
         ⟨.submission call result, t⟩
 
 private theorem prepared {result : PreparedGrant.Result call}
-    (sent : Submitted sqlite registrations scopes limits identity policy routes journal authority call result s t) :
-    LiveAdmission.Routes.guard routes (authorizeSubmission sqlite registrations identity {}
+    (sent : Submitted sqlite registrations scopes limits binding policy routes journal authority call result s t) :
+    LiveAdmission.Routes.guard routes (authorizeSubmission binding {}
       (boundByKey sqlite registrations scopes (.named limits)) policy) call
       (PreparedGrant.run journal (reserving authority) call) s = .ok (some result) t := by
   unfold Submitted AdmissionLoop.submit at sent
@@ -63,7 +79,7 @@ private theorem prepared {result : PreparedGrant.Result call}
       (f >>= g) s = g (f s).val (f s).state := rfl
   rw [base] at sent
   unfold EIO.toBaseIO at sent
-  generalize LiveAdmission.Routes.guard routes (authorizeSubmission sqlite registrations identity {}
+  generalize LiveAdmission.Routes.guard routes (authorizeSubmission binding {}
       (boundByKey sqlite registrations scopes (.named limits)) policy) call
       (PreparedGrant.run journal (reserving authority) call) s = action at sent ⊢
   cases action with
@@ -71,13 +87,13 @@ private theorem prepared {result : PreparedGrant.Result call}
   | ok opt v => cases opt <;> cases sent; rfl
 
 private theorem checks {result : PreparedGrant.Result call}
-    (sent : Submitted sqlite registrations scopes limits identity policy routes journal authority call result s t) :
+    (sent : Submitted sqlite registrations scopes limits binding policy routes journal authority call result s t) :
     ∃ ready a u v w, routes s = .ok ready a ∧ ready call = true ∧
       boundByKey sqlite registrations scopes (.named limits) call a = .ok true u ∧
       (match policy with
        | none => u = v
        | some check => check.allows firstRealization call u = .ok true v) ∧
-      SQLiteIdentity.checkLedger sqlite registrations identity v = .ok () w ∧
+      binding.verify v = .ok () w ∧
       PreparedGrant.run journal (reserving authority) call w = ⟨result, t⟩ := by
   obtain ⟨ready, a, route, yes, ok⟩ := (LiveAdmission.Routes.guard_some_iff _ _ _ _ _ _ _).mp (prepared sent)
   unfold authorizeSubmission at ok
@@ -213,7 +229,7 @@ public theorem Submitted.receipt {trace : ReservationGrantTrace.Run call} {assig
     {settled} {registry : Writer} {start finish : Token} {pairs : List (SelectedIntent × Key)}
     {intent : SelectedIntent} {view : Token → State → Prop} {initial : State}
     {report : RealizationEnrollment.Citation}
-    (sent : Submitted sqlite registrations scopes limits identity policy routes journal authority call
+    (sent : Submitted sqlite registrations scopes limits binding policy routes journal authority call
       (.submitted trace settled) s t)
     (won : trace.result = .ok (.grant (.recorded (.granted assignment))))
     (realization : isEvaluationRequest call.key.request = false)
@@ -224,7 +240,7 @@ public theorem Submitted.receipt {trace : ReservationGrantTrace.Run call} {assig
     (history : Continued sqlite registrations view finish routes call s)
     (codec : ∀ text json, String.fromUTF8? intent.evidence = some text → Json.parse text = .ok json →
       RealizationEnrollment.citation json = .ok (some report)) :
-    ∃ ready a b c d e f g text json offers,
+    ∃ ready a b c source cut d e f g text json offers,
       routes s = .ok ready a ∧ ready call = true ∧
       SQLiteRealizationRegistration.byKey sqlite registrations call.key a = .ok (some intent) b ∧
       String.fromUTF8? intent.evidence = some text ∧ Json.parse text = .ok json ∧
@@ -234,12 +250,14 @@ public theorem Submitted.receipt {trace : ReservationGrantTrace.Run call} {assig
       (match policy with
        | none => b = c
        | some check => check.allows firstRealization call b = .ok true c) ∧
-      SQLiteIdentity.checkLedger sqlite registrations identity c = .ok () d ∧
+      binding.observe c = .ok source cut ∧ binding.permitted source ∧
+      binding.authorize cut = .ok binding.expected d ∧
       journal.prepare call d = .ok .pending e ∧
       authority.reserve call.key e = .ok () f ∧
       authority.grant call.key call.operation call.request f =
         .ok (.grant (.recorded (.granted assignment))) g := by
   obtain ⟨ready, a, b, c, d, route, available, check, eligible, pinned, submission⟩ := checks sent
+  obtain ⟨source, cut, observed, matchesOrigin, ledger⟩ := RegistrationBinding.verified pinned
   obtain ⟨e, f, g, pending, reserved, issued⟩ := granted submission won
   obtain ⟨other, text, json, offers, citation, read, raw, parsed, placement, decoded, offered⟩ :=
     byKey realization check
@@ -249,7 +267,7 @@ public theorem Submitted.receipt {trace : ReservationGrantTrace.Run call} {assig
   change intent = other at same
   subst other
   cases (Except.ok.inj (decoded.symm.trans (codec text json raw parsed)))
-  exact ⟨ready, a, b, c, d, e, f, g, text, json, offers, route, available, read, raw, parsed,
-    placement, decoded, offered, eligible, pinned, pending, reserved, issued⟩
+  exact ⟨ready, a, b, c, source, cut, d, e, f, g, text, json, offers, route, available, read, raw, parsed,
+    placement, decoded, offered, eligible, observed, matchesOrigin, ledger, pending, reserved, issued⟩
 
 end Hydra.Controller.DurableQueue.ReportGrant

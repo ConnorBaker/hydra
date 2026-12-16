@@ -63,6 +63,7 @@ import HydraAdmission.AdmissionLoop
 import HydraAdmission.AdmissionReport
 import HydraQueueSQLite.DurableQueue
 import HydraQueue.DurableQueue.Capacity.Observation
+import HydraQueue.DurableQueue.RegistrationBinding
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueueNix.DurableQueue.RealizationEligibility
@@ -239,7 +240,15 @@ If the batch check and authorization both succeed for the same realization call 
 
 The SQLite fixture offers `out` and `dev` for a citation selecting `dev`. Only `dev` earns a grant. An unanswered preparation for `out` stays pending on a paged retry. Direct registrations without this citation retain their own selection identities.
 
-:::theorem "registered-report-grant" (parent := "queue-admission-implementation") (uses := "named-report-append-retry, named-realization-citation-check") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Registered.receipts, Hydra.Controller.DurableQueue.ReportGrant.Submitted, Hydra.Controller.DurableQueue.ReportGrant.Continued, Hydra.Controller.DurableQueue.ReportGrant.Submitted.receipt")
+:::theorem "registration-binding-at-submission" (parent := "queue-admission-implementation") (uses := "durable-queue-admission") (lean := "Hydra.Controller.DurableQueue.RegistrationOrigin, Hydra.Controller.DurableQueue.RegistrationSourceView, Hydra.Controller.DurableQueue.RegistrationAuthorization, Hydra.Controller.DurableQueue.RegistrationBinding, Hydra.Controller.DurableQueue.RegistrationBinding.permitted, Hydra.Controller.DurableQueue.RegistrationBinding.verify, Hydra.Controller.DurableQueue.RegistrationBinding.verified, Hydra.Controller.DurableQueue.SQLiteIdentity.openBinding, Hydra.Controller.DurableQueue.SQLiteIdentity.observe, Hydra.Controller.DurableQueue.SQLiteIdentity.authorize, Hydra.Controller.DurableQueue.ReportGrant.opened")
+After matching enrollment and before preparing a proposal, the scheduler checks the evaluation and realization identities it captured at startup. Successful verification observes that pair at the source, then reads the same pair and original activation at the ledger. An existing source pin must survive. A source opened without a pin may gain one only for the scheduler’s own activation.
+
+The SQLite opener supplies the registration file for the first read and the ledger file and reservation lineage for the second. The ledger checks its lineage in the same transaction as the reverse binding and worker scope. The two files have separate reads. Protect the opened histories, append-only registrations and proposal journal through grant commit. A copy retaining all identities still needs writer fencing.
+
+In `lean-tests/DurableQueueIdentity.lean`, the original scoped queue admits its proposal. Replacing a file at the same path between planning and submission can change one registration identity, the reverse binding, the reservation lineage or the worker activation, or remove the pin. Each case prevents preparation and reservation.
+:::
+
+:::theorem "registered-report-grant" (parent := "queue-admission-implementation") (uses := "named-report-append-retry, named-realization-citation-check, registration-binding-at-submission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Registered.receipts, Hydra.Controller.DurableQueue.ReportGrant.Submitted, Hydra.Controller.DurableQueue.ReportGrant.Continued, Hydra.Controller.DurableQueue.ReportGrant.Submitted.receipt")
 The completed registration loop supplies one ordered parent receipt per due selection using the actual prior answers. It needs no checkpoint acknowledgment. Take a parent intent and its key from those receipts. Consider a submission for that realization key that reports a granted assignment in the paged named queue without withdrawals. Assume the registry reflects its replies, the lookup after the route check reads a valid continuation of that history, and the retained evidence decodes with its report citation.
 
 The scheduler reread the exact intent, including its ordinal and evidence, by key. A registered alternative supplied the proposed operation, claimant and charged descriptor, with the cited job, output and derivation. The route check passed, as did any configured eligibility check and the ledger check. Preparation returned pending, the reservation succeeded and the authority returned that assignment for the same proposal. A grant can replay a previous comparison.

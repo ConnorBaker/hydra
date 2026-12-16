@@ -115,6 +115,51 @@ private def Fixture.runningUnit (fixture : Fixture) (activate : Bool) : IO Unit 
   else
     expect (← authority.dispatch key).isSome "an unpinned unit scheduler did not admit new work"
 
+-- Change a protected history between planning and submission. All paths,
+-- request numbers and offers stay fixed.
+private def Fixture.runningNamed (fixture : Fixture) (label : String)
+    (change : Option (Bool × String)) : IO Unit := do
+  let path := fun name => fixture.directory / s!"{label}-{name}.sqlite"
+  let sqlite := fixture.sqlite
+  let source := path "registrations"
+  let ledger := path "ledger"
+  let config : DurableQueue.Config := {
+    sqlite := some sqlite, registrations := source, ledger, pool := "named", slots := 0
+    resourceLimits := some #[⟨"jobs", 1⟩], evaluationScopes := #["ci"] }
+  discard <| DurableQueue.run config true
+  let pin ← DurableQueue.Pins.read config
+  DurableQueue.SQLiteIdentity.pin sqlite source pin.scope
+  let registry ← SQLiteJobsetRunRegistry.openRegistry sqlite source
+  let data := Json.mkObj [("placements", toJson #[Json.mkObj [
+    ("id", toJson "evaluate"), ("worker", toJson "evaluator"), ("operation", toJson "1"),
+    ("claimant", toJson "1"), ("descriptor", toJson "original"),
+    ("demand", toJson #[Json.mkObj [("name", toJson "jobs"), ("units", toJson 1)]])]])]
+  let .accepted run ← registry.ensure "ci".toUTF8 "trigger".toUTF8 ByteArray.empty data.compress.toUTF8
+    | throw (IO.userError "missing named registration")
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let reads ← IO.mkRef 0
+  let routes : IO (LiveAdmission.Routes UInt64 UInt64 String) := do
+    reads.modify (· + 1)
+    if (← reads.get) == 2 then
+      if let some (onSource, sql) := change then
+        let file := if onSource then source else ledger
+        let retained := path "retained"
+        IO.FS.rename file retained
+        IO.FS.writeBinFile file (← IO.FS.readBinFile retained)
+        discard <| Hydra.Sql.SQLite.query sqlite file sql
+    return fun _ => true
+  let result ← (DurableQueue.run config true (routes := routes)).toBaseIO
+  expect ((← reads.get) >= 2) "missing submission authorization"
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger config.pool
+  if change.isSome then
+    expect (!result.isOk) "scheduler ignored a different registration or ledger history"
+    let .unprepared ← journal.lookup key 1 | throw (IO.userError "prepared across a changed binding")
+    let count ← Hydra.Sql.SQLite.query sqlite ledger "SELECT count(*) FROM hydra_resource_reserved_requests;"
+    expect (count == "0") "reserved a request after replacement"
+  else
+    expect result.isOk "an unchanged binding was refused"
+    let .settled _ (.granted 0) ← journal.lookup key 1 | throw (IO.userError "missing named assignment")
+
 def main (args : List String) : IO Unit := do
   let [scheduler, sqlite, directory] := args
     | throw (IO.userError "expected the pinned scheduler and SQLite executables and an isolated directory")
@@ -122,3 +167,13 @@ def main (args : List String) : IO Unit := do
   fixture.check
   fixture.runningUnit false
   fixture.runningUnit true
+  fixture.runningNamed "original" none
+  fixture.runningNamed "other-source" (some (true,
+    "UPDATE hydra_queue_registration_identity SET evaluation=randomblob(32);"))
+  fixture.runningNamed "other-roles" (some (false,
+    "UPDATE hydra_queue_registration_binding SET realization=randomblob(32);"))
+  fixture.runningNamed "other-ledger" (some (false,
+    "UPDATE hydra_resource_reserved_lineage SET identity=randomblob(32);"))
+  fixture.runningNamed "other-route" (some (false,
+    "UPDATE hydra_resource_worker_scope SET identity=randomblob(32);"))
+  fixture.runningNamed "lost-pin" (some (true, "DELETE FROM hydra_queue_ledger_pin;"))
