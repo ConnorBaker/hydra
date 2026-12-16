@@ -47,7 +47,7 @@ variable {nix dir : System.FilePath} {origin target : Nix.Client} {job : Iets.Jo
     {args : Array String} {capture : Option (System.FilePath × NixActivities.Observer)}
 
 private theorem returned {text : String}
-    (ok : runNix nix target args capture none s = .ok text t) :
+    (ok : runNix nix target args capture none none s = .ok text t) :
     ∃ reply, invoke (command nix target args) capture s = .ok reply t ∧
       reply.exitCode = 0 ∧ reply.stdout = text := by
   unfold runNix at ok
@@ -72,7 +72,7 @@ nonzero status. Valid-looking stdout does not override the latter. -/
       err = IO.userError s!"Nix {operation} exited with code {reply.exitCode}{details}"
 
 private theorem failed {err : IO.Error}
-    (bad : runNix nix target args capture none s = .error err t) :
+    (bad : runNix nix target args capture none none s = .error err t) :
     Failed (command nix target args) (args[0]?.getD "command") capture s t err := by
   unfold runNix at bad
   cases capture <;> dsimp only at bad
@@ -145,7 +145,7 @@ including the full target report before projecting the requested name. -/
 private theorem built {selected : DerivationEvidence.Request dir job output} {a : Token}
     (request : DerivationEvidence.request dir job output = .ok selected)
     (staged : Staged nix origin target job s a)
-    (ok : buildSelected nix origin target selected trace none a = .ok result t) :
+    (ok : buildSelected nix origin target selected trace none none a = .ok result t) :
     Built nix origin target dir job output trace s t result := by
   unfold buildSelected at ok
   obtain ⟨obs, u, got, ok⟩ := Hydra.EST.bind_ok.mp ok
@@ -230,7 +230,7 @@ variable {err : IO.Error}
 private theorem rejectedBuild {selected : DerivationEvidence.Request dir job output} {a : Token}
     (request : DerivationEvidence.request dir job output = .ok selected)
     (staged : Staged nix origin target job s a)
-    (bad : buildSelected nix origin target selected trace none a = .error err t) :
+    (bad : buildSelected nix origin target selected trace none none a = .error err t) :
     Rejected nix origin target dir job output trace s t err := by
   refine .inr ⟨selected, request, .inr ?_⟩
   unfold buildSelected at bad
