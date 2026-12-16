@@ -246,7 +246,7 @@ In `IetsInventoryLive.lean`, stock Nix reads literal constituent lists from the 
 
 In both runs, `top` names `mid` and all three named jobs agree. Changing only the member of `mid` from `leaf` to `absent` leaves the direct check successful. The transitive check rejects the missing member. SQLite replay still returns the exact bytes and ordinal of the `leaf` report read before sealing. Substituting the other expression’s command binding also fails.
 
-Falsely declaring `mid` a leaf passes. The caller must authenticate the table, the expression, the collector and the effective evaluation context. The fixture establishes no general interpretation of aggregate syntax or cross-slice agreement.
+At `4e95558da`, `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal` passed with the patched Iets collector, stock Nix 2.35.6 and SQLite. It rejected a missing dependency row and duplicate rows. A table falsely declaring `mid` a leaf still passed. The caller must independently establish the complete dependency table for the authenticated expression, collector and evaluation context. The fixture establishes no general interpretation of aggregate syntax or cross-slice agreement.
 :::
 
 :::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-inventory-launch") (tags := "open-obligation")
