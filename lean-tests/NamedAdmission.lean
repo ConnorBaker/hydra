@@ -1005,6 +1005,8 @@ private def retirementCuts (j : Job) : IO Unit := do
   reject (settle (.error (.unobserved (IO.userError "lost reply")))) "Settle unobserved"
   reject (settle (.ok (.settlement .unknown))) "retirement unconfirmed"
   reject (settle (.ok (.settlement (.settled true)))) "retained slot"
+  rejectPage (afterRetire i (.ok (.unconfirmed (some .settled))))
+  rejectPage (afterRetire i (.ok (.unconfirmed (some .quiescent))))
   let stopping : WorkerDispatch.Client := ⟨fun _ cmd => pure (match cmd with
     | .bind => .ok (.binding .bound)
     | .revoke | .confirmQuiescence => .ok (.phase (some .stopping))

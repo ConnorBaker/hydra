@@ -176,9 +176,10 @@ private def advance (j : Job) (policy : Policy) (client : WorkerDispatch.Client)
     match snapshot.localReply, completion with
     | some (.error ()), _ => throw (IO.userError "worker reported local failure without a success decision")
     | some (.ok _), some (.decided .committed)
-    | some (.ok _), some (.decided .alreadyCommitted)
+    | some (.ok _), some (.decided .alreadyCommitted) =>
+      IO.eprintln s!"managed request {j.call.key.request} pending settlement"
     | none, none =>
-      IO.eprintln s!"managed request {j.call.key.request} pending settlement ({repr snapshot.phase})"
+      IO.eprintln s!"managed request {j.call.key.request} awaiting result ({repr snapshot.phase})"
     | _, _ => throw (IO.userError "unconfirmed managed completion")
   | .ok (.unbound binding) => throw (IO.userError s!"managed Bind failed ({repr binding})")
   | .error e => throw (IO.userError (unavailable e))
@@ -191,7 +192,11 @@ public def retirement (held : Bool) (reply : Except WorkerDispatch.Error WorkerD
     Except String Bool :=
   if !held then .ok true else
   match reply with
-  | .ok (.unconfirmed (some _)) | .ok (.settlement .busy) => .ok false
+  | .ok (.unconfirmed (some .held)) | .ok (.unconfirmed (some .pending))
+  | .ok (.unconfirmed (some .active)) | .ok (.unconfirmed (some .stopping))
+  | .ok (.settlement .busy) => .ok false
+  | .ok (.unconfirmed (some .quiescent)) | .ok (.unconfirmed (some .settled)) =>
+    .error "missing worker settlement reply"
   | .ok (.unconfirmed none) | .ok (.settlement .unknown) =>
     .error "worker retirement unconfirmed"
   | .ok (.settlement (.settled _)) => .error "worker reported settlement with a retained slot"
@@ -208,13 +213,14 @@ public theorem retirement_ready {held reply} :
 
 /-- Waiting for a held slot requires an observed phase or a busy reply. -/
 public theorem retirement_wait {held reply} (wait : retirement held reply = .ok false) :
-    held = true ∧ ((∃ phase, reply = .ok (.unconfirmed (some phase))) ∨
+    held = true ∧ ((∃ phase, reply = .ok (.unconfirmed (some phase)) ∧
+      phase ≠ .quiescent ∧ phase ≠ .settled) ∨
       reply = .ok (.settlement .busy)) := by
   unfold retirement at wait
   split at wait
   · cases wait
   · refine ⟨by simpa using ‹¬(!held) = true›, ?_⟩
-    split at wait <;> first | contradiction | exact .inl ⟨_, rfl⟩ | exact .inr rfl
+    split at wait <;> first | contradiction | exact .inl ⟨_, rfl, by decide, by decide⟩ | exact .inr rfl
 
 /-- Recheck the pinned slot independently of any success, refusal or lost reply. -/
 public def afterRetire {dst : Call} (i : Input dst)
