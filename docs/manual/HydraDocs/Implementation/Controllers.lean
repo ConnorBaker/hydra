@@ -72,6 +72,7 @@ import HydraStore.VerifiedTransfer
 import HydraTransport.Grpc
 import HydraWebLocal.Http
 import HydraWebLaws.Http.Endpoint
+import HydraWebLaws.Http.Historical
 import HydraWebLaws.Http.Observation
 import HydraWebLaws.Http.ReadRecovery
 import HydraWebLocal.Jobsets
@@ -236,8 +237,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], pool usage and shared queue capacity
   * Queue order, worker liveness and actual machine load
 * * Trace dependencies
-  * Derivation and output paths when supplied
-  * Build and runtime dependency graphs and reverse links
+  * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API
+  * Transitive and dynamic build dependencies, runtime references and reverse links
 * * Obtain a result
   * {bpref "gateway-retained-publication"}[Publication and retention] when checked
   * Product downloads, channels and cache access
@@ -254,6 +255,16 @@ The local service lists jobsets, retains runs in memory and coalesces active tri
 
 The IPv4 loopback gateway returns 409 for a disabled trigger. The {ref "lean-web-deployment"}[Perl site] checks loopback access and request origin. The deployment must restrict access to authorized callers.
 :::
+
+:::theorem "jobset-declared-inputs" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-history-http-body, nix-realization-agent") (lean := "Hydra.Store.Realization.observeBuild_declaration, Hydra.Store.Realization.Bundle.selectOutput_declaration, Hydra.Web.Jobsets.ObservedRealization.inputs_exact, Hydra.Jobset.RunDetail.inputs, Hydra.Web.Http.Historical.inputKey?, Hydra.Web.Http.Historical.inputs, Hydra.Web.Http.Observation.inputs_exact, Hydra.Web.Http.Observation.inputs_returned, Hydra.Web.Http.Observation.inputs_body")
+The checked Nix report retains the entry for its derivation in the version 4 document. Selecting an output preserves that entry. When the local projection succeeds, it gives every declared source and direct input derivation with its required output names, keyed by the admitted invocation and selection.
+
+A successful non-null input reply before serialization requires a parsed key and a checked run read. The run must contain exactly one matching configured selection and one matching build. Its retained citation must agree with the requested project, jobset, epoch, invocation, segmented job name and output, and with the successful build's derivation and result paths. Given this checked read and positive projection, the installed GET handler returns the corresponding JSON bytes.
+:::
+
+Set `localBuildInputs` to `true` to retain these declarations in the process-local service without a worker pool. Retention defaults to off and stays off with a pool. Restrict access to callers authorized to see input paths. Use `GET /api/v1/jobsets/{project}/{name}/inputs/{epoch}/{id}/{selection}` with a canonical decimal run ID and a percent-encoded selection JSON object such as `{"name":["a.b"],"output":"out"}`. Ordinary build JSON stays unchanged.
+
+Empty arrays report a known empty declaration. A retained build without usable evidence, including a nested dynamic requirement, returns `inputs` set to `null`. Missing runs and missing or ambiguous builds return distinct 404 codes. The caller relies on a faithful service history, a complete authenticated derivation document and delivery of the response. A provider that omits a source from an otherwise valid document can hide that edge. These declarations alone establish no realized store references.
 
 :::theorem "direct-worker-refusal" (parent := "jobset-web-implementation") (uses := "direct-gateway-placement, jobset-web-gateway, request-resolution") (lean := "Hydra.Controller.JobsetDispatch.Pool.supports, Hydra.Controller.JobsetDispatch.Pool.dispatch_failed_iff, Hydra.Web.Jobsets.Runtime.observeBundleFrom_failed_iff, Hydra.Web.Jobsets.Config.runtime_failed_iff, Hydra.Web.Jobsets.Runtime.realize_forgets_failure")
 For a gateway configured with a successfully opened {bpref "direct-gateway-placement"}[direct pool], `observeBundleFrom` returns `failed` exactly when the selected origin reports a required system for the admitted job and output that no configured worker supports. The origin can be the default store or an explicit one.

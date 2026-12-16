@@ -249,16 +249,84 @@ private def checkOverlappingRetry (curl : System.FilePath) : IO Unit := do
     unless (← calls.get) == #[command, command] do
       throw (IO.userError "overlapping trigger requests changed the command or dispatch count")
 
+-- Revisit a retained declaration after two newer builds of the same path.
+open Hydra.Web.Jobsets in
+private def checkInputs : IO Unit := do
+  let selection : Hydra.Jobset.Selection := ⟨["a.b"], "out"⟩
+  let job : Jobset := ⟨"demo", "inputs", true, "source", #[], #[selection]⟩
+  let drv := "/nix/store/test.drv"
+  let report := r#"[{"drvPath":"/nix/store/test.drv","outputs":{"out":"/nix/store/result"}}]"#
+  let interpret := fun (inputs : String) => Hydra.Agent.interpretRealization
+    ⟨"unused", "local"⟩ "/nix/store" ⟨drv, #[("out", none)]⟩ "out"
+    (r#"{"version":4,"derivations":{"test.drv":{"version":4,"system":"test","outputs":{"out":{}},"inputs":"#
+      ++ inputs ++ "}}}") report
+  let direct ← IO.ofExcept (interpret
+    r#"{"drvs":{"tool.drv":{"outputs":["out","dev"],"dynamicOutputs":{}}},"srcs":["data"]}"#)
+  let empty ← IO.ofExcept (interpret r#"{"drvs":{},"srcs":[]}"#)
+  let dynamic ← IO.ofExcept (interpret
+    r#"{"drvs":{"tool.drv":{"outputs":[],"dynamicOutputs":{"out":{"outputs":["dev"],"dynamicOutputs":{}}}}},"srcs":[]}"#)
+  if (interpret r#"{"drvs":{}}"#).isOk then throw (IO.userError "accepted omitted sources")
+  let runtime : Runtime := {
+    retainInputs := true
+    evaluate := fun _ => {
+      interpret := fun (r, _) => (r.name, r.result)
+      run := fun emit => do
+        emit (⟨selection.name, .ok ⟨drv, #[("out", none)]⟩⟩, "")
+        return .ok () }
+    dispatch := fun _ a => pure (.ok (match a.source.id with
+      | 1 => direct | 2 => empty | _ => dynamic)) }
+  let service ← openWith #[job] runtime
+  let trigger := do
+    let .accepted id false ← service.trigger job.project job.name false none
+      | throw (IO.userError "expected fresh invocation")
+    for _ in [:200] do
+      if let some detail ← service.read job.project job.name then
+        if let some run := detail.latest then
+          if run.id == id && run.status == .succeeded then return
+      IO.sleep 10
+    throw (IO.userError "missing input run")
+  for _ in [:3] do trigger
+  let some detail ← service.read job.project job.name | throw (IO.userError "missing jobset")
+  let some epoch := detail.epoch | throw (IO.userError "missing epoch")
+  let key := fun id => (⟨job.project, job.name, epoch, id, selection⟩ : Hydra.Jobset.InputKey)
+  let first : Hydra.Jobset.DeclaredInputs := ⟨key 1, drv, "/nix/store/result",
+    #["/nix/store/data"], #[⟨"/nix/store/tool.drv", #["out", "dev"]⟩]⟩
+  let second := { first with key := key 2, sources := #[], derivations := #[] }
+  for (id, expected) in [(1, toJson first), (2, toJson second), (3, Json.null)] do
+    let (.ok, body) ← Hydra.Web.Http.Historical.inputs service job.project job.name epoch
+      (toString id) (toJson selection).compress | throw (IO.userError "inputs unavailable")
+    unless body == Json.mkObj [("inputs", expected)] do throw (IO.userError s!"wrong inputs: {body}")
+  let some row ← service.run job.project job.name epoch 1 | throw (IO.userError "missing input history")
+  let #[b] := row.run.builds | throw (IO.userError "missing input build")
+  let expected ← IO.ofExcept (Json.parse r#"{
+    "selection":{"name":["a.b"],"output":"out"},"status":"succeeded",
+    "derivationPath":"/nix/store/test.drv","outputPath":"/nix/store/result",
+    "activities":null,"message":null,"publication":null,"reportedPath":null,"timing":null,"worker":null}"#)
+  unless (toJson { b with timing := none }).compress == expected.compress do
+    throw (IO.userError "changed the ordinary build payload")
+  unless (toJson b).compress == (toJson { b with declaredInputs := none }).compress do
+    throw (IO.userError "input disclosure changed the historical build JSON")
+  let read := fun builds => ({ row with run := { row.run with builds } }).inputs (key 1)
+  for changed in [{ first with key := key 2 }, { first with derivationPath := "/other.drv" },
+      { first with outputPath := "/other" }, { first with key := { key 1 with epoch := "other" } },
+      { first with key := { key 1 with selection := ⟨["a", "b"], "out"⟩ } }] do
+    let .unavailable := read #[{ b with declaredInputs := some changed }]
+      | throw (IO.userError "crossed input provenance")
+  let .missing := read #[b, b] | throw (IO.userError "ambiguous input selection")
+
 -- Inject mismatched service replies and simulate a lost reply after
 -- registration. Check the HTTP status and full JSON body over loopback.
 private def checkCommands (curl : System.FilePath) : IO Unit := do
   let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
   let selection : Hydra.Jobset.Selection := ⟨["build"], "out"⟩
+  let declared : Hydra.Jobset.DeclaredInputs := ⟨⟨"fixture", "publication", "71", 7, selection⟩,
+    "/old.drv", "/old", #["/src"], #[⟨"/input.drv", #["dev"]⟩]⟩
   let retained : Hydra.Jobset.RunDetail := {
     project := detail.project, name := detail.name, epoch := "71", selections := #[selection]
     run := { id := 7, source := "old revision", status := .succeeded
              builds := #[{ selection, status := .succeeded, derivationPath := "/old.drv"
-                           outputPath := some "/old", publication := some ⟨"receiver", true, none⟩ }] } }
+                           declaredInputs := some declared, outputPath := some "/old"
+                           publication := some ⟨"receiver", true, none⟩ }] } }
   let pending := { retained with run := { id := 11, source := "pending revision" } }
   let uncertain := { retained with run := {
     id := 12, source := "uncertain revision", status := .unconfirmed
@@ -481,6 +549,19 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     -- The retry uses the other JSON member order. The same response can
     -- also follow a different scope, token and force.
     trigger 202 replay #["--json", r#"{"triggerId":"retry","force":true}"#]
+    let encoded := "%7B%22name%22%3A%5B%22build%22%5D%2C%22output%22%3A%22out%22"
+    let inputs := fun path => check ("fixture/publication/inputs/" ++ path)
+    let get := fun path => inputs (path ++ "/" ++ encoded ++ "%7D")
+    get "71/7" 200 (Json.mkObj [("inputs", toJson declared)]) #[]
+    get "71/12" 200 (Json.mkObj [("inputs", .null)]) #[]
+    get "71/11" 404 (Json.mkObj [("error", toJson "unknown build"), ("code", toJson "unknown_build")]) #[]
+    get "71/9" 404 (Json.mkObj [("error", toJson "unknown run"), ("code", toJson "unknown_run")]) #[]
+    get "72/7" 500 failure #[]
+    get "71/8" 500 failure #[]
+    get "71/7" 405 (Json.mkObj [("error", toJson "expected GET")]) #["--request", "POST"]
+    let invalid := Json.mkObj [("error", toJson "invalid input request"), ("code", toJson "invalid_inputs")]
+    get "71/07" 400 invalid #[]
+    inputs ("71/7/" ++ encoded ++ "%2C%22step%22%3A0%7D") 400 invalid #[]
     let history := fun suffix => check ("fixture/publication/runs/" ++ suffix)
     for row in [retained, pending, uncertain, cancelled] do
       history s!"71/{row.run.id}" 200 ((toJson row).setObjVal! "logsEnabled" true) #[]
@@ -515,6 +596,9 @@ private def checkOperations : IO Unit := do
   unless custom.topology.isNone && custom.machines.isEmpty do
     throw (IO.userError "inferred execution paths for an unreported runtime")
   let roster := { config with workers := some #[⟨"builder", "private", #["linux"], 2⟩] }
+  if (← config.runtime).retainInputs || !(← ({ config with localBuildInputs := true }).runtime).retainInputs ||
+      (← ({ roster with localBuildInputs := true }).runtime).retainInputs then
+    throw (IO.userError "input retention escaped its configured scope")
   let direct ← openService roster
   let pool ← direct.operations
   unless pool.topology == some ⟨.tool, .pool, .reference⟩ && pool.machines ==
@@ -1207,7 +1291,7 @@ def main : List String → IO Unit
   | ["--routed-publication", phase, file] => checkRoutedPublication phase file
   | ["--client", perl, library, script] => checkClient perl library script
   | [curl] =>
-    checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
+    checkPersistentHistory *> checkOverlappingRetry curl *> checkCommands curl *> checkInputs *> checkOperations *> checkDirect *> checkLocal *> checkActivities *> checkDurable *> checkEnrollment
   | ["--logs", nixStore, root] => checkLogs nixStore root
   | _ => throw (IO.userError
     "expected CURL, --client PERL LIB SCRIPT, --logs NIX-STORE ROOT or --routed-publication PHASE CONFIG")

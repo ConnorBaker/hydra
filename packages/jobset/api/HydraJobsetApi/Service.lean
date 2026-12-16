@@ -33,7 +33,17 @@ instance : ToJson Timing := ⟨fun sample =>
   Json.mkObj [("startedAtMs", toJson start), ("finishedAtMs", toJson stop),
     ("elapsedMs", toJson elapsed)]⟩
 
-deriving instance ToJson for Build
+deriving instance ToJson for InputKey
+deriving instance ToJson for InputDerivation
+deriving instance ToJson for DeclaredInputs
+
+-- Keep the existing jobset and run payloads independent of input retention.
+instance : ToJson Build := ⟨fun b => Json.mkObj [
+  ("selection", toJson b.selection), ("status", toJson b.status),
+  ("derivationPath", toJson b.derivationPath), ("outputPath", toJson b.outputPath),
+  ("message", toJson b.message), ("worker", toJson b.worker),
+  ("publication", toJson b.publication), ("reportedPath", toJson b.reportedPath),
+  ("activities", toJson b.activities), ("timing", toJson b.timing)]⟩
 
 deriving instance ToJson for Run
 

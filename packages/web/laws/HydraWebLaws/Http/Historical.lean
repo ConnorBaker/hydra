@@ -160,6 +160,106 @@ theorem historical_body_iff (service : Jobset.Service) (ctx : CancellationContex
     cases read.symm.trans accepted
     exact ⟨response, u, returned, code, data⟩
 
+/-- Positive evidence selects exactly one configured occurrence and one successful
+build, with the invocation, derivation and output retained by that build. -/
+theorem inputs_exact {detail : Jobset.RunDetail} {key : Jobset.InputKey}
+    {inputs : Jobset.DeclaredInputs} (found : detail.inputs key = .observed inputs) :
+    detail.project = key.project ∧ detail.name = key.name ∧ detail.epoch = key.epoch ∧
+    ¬key.epoch.trimAscii.isEmpty ∧ detail.run.id = key.id ∧
+    detail.selections.toList.filter (· == key.selection) = [key.selection] ∧
+    ∃ b, detail.run.builds.toList.filter (·.selection == key.selection) = [b] ∧
+      b.declaredInputs = some inputs ∧ inputs.key = key ∧
+      inputs.derivationPath = b.derivationPath ∧ (b.status == .succeeded) ∧
+      b.outputPath = some inputs.outputPath := by
+  unfold Jobset.RunDetail.inputs at found
+  split at found
+  · rename_i valid
+    obtain ⟨project, name, epoch, valid, id, selections⟩ := valid
+    split at found
+    · rename_i b one
+      split at found
+      · cases found
+      · rename_i x retained
+        split at found
+        · rename_i checked
+          cases found
+          exact ⟨project, name, epoch, valid, id, selections, b, one, retained, checked⟩
+        · cases found
+    · cases found
+  · cases found
+
+/-- A positive endpoint result requires a parsed key and a checked historical
+answer from this invocation of the gateway, before response serialization. -/
+theorem inputs_returned {encoded : String}
+    {body : Json}
+    (returned : Historical.inputs service p n epoch segment encoded s = .ok (.ok, body) t)
+    (present : body ≠ Json.mkObj [("inputs", .null)]) :
+    ∃ key answer logs inputs,
+      Historical.inputKey? p n epoch segment encoded = some key ∧
+      dispatch service (.run key.project key.name key.epoch key.id) s =
+        .ok (.observed (some (answer, logs))) t ∧
+      answer.val.inputs key = .observed inputs ∧ body = Json.mkObj [("inputs", toJson inputs)] := by
+  unfold Historical.inputs at returned
+  cases parsed : Historical.inputKey? p n epoch segment encoded with
+  | none => rw [parsed] at returned; cases returned
+  | some key =>
+    rw [parsed] at returned
+    obtain ⟨observed, u, called, result⟩ := Hydra.EST.bind_ok.mp returned
+    cases observed with
+    | unavailable => cases result
+    | observed reply =>
+      rcases reply with _ | ⟨answer, logs⟩
+      · cases result
+      cases located : answer.val.inputs key with
+      | missing => simp only [located] at result; cases result
+      | unavailable =>
+        simp only [located] at result
+        cases result
+        exact (present rfl).elim
+      | observed inputs =>
+        simp only [located] at result
+        cases result
+        exact ⟨key, answer, logs, inputs, rfl, called, located, rfl⟩
+
+/-- The installed GET for a parsed key and a positive checked answer emits
+the exact declaration selected from the same service call. -/
+theorem inputs_body (ctx : CancellationContext) {encoded : String} {key : Jobset.InputKey}
+    {answer} {logs : Bool} {inputs : Jobset.DeclaredInputs}
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v1", "jobsets", p, n, "inputs", epoch, segment, encoded])
+    (parsed : Historical.inputKey? p n epoch segment encoded = some key)
+    (called : dispatch service (.run key.project key.name key.epoch key.id) s =
+      .ok (.observed (some (answer, logs))) t)
+    (found : answer.val.inputs key = .observed inputs) :
+    service.run key.project key.name key.epoch key.id s = .ok (some answer.val) t ∧
+    ∃ response u, handleRequest service req ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = .ok ∧ Std.Http.Body.Full.data response.body =
+        (Json.mkObj [("inputs", toJson inputs)]).compress.toUTF8 := by
+  have done : Historical.inputs service p n epoch segment encoded s =
+      .ok (.ok, Json.mkObj [("inputs", toJson inputs)]) t := by
+    simp only [Historical.inputs, parsed]
+    erw [Hydra.EST.bind_of_ok _ called]
+    simp only [found]
+    rfl
+  have routedInputs : route service req = (do
+      let (status, payload) ← EAsync.lift (Historical.inputs service p n epoch segment encoded)
+      jsonResponse status payload) := by
+    delta route
+    rw [target]
+    dsimp only
+    rw [parts, method]
+    rfl
+  obtain ⟨response, u, rendered, code, data⟩ := jsonDone .ok
+    (Json.mkObj [("inputs", toJson inputs)]) ctx t
+  refine ⟨((run_iff _).mp called).1, response, u, ?_, code, data⟩
+  unfold handleRequest
+  change (tryCatch (route service req) _) ctx s = _
+  apply catchOk
+  rw [routedInputs]
+  erw [bindIO done]
+  exact rendered
+
 open private trigger in route
 open private hasJsonBody in trigger
 open private unavailable in instHandlerGateway
