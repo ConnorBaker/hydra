@@ -19,7 +19,7 @@ namespace Hydra.Controller.NamedDelivery.Command
 
 open Lean Store
 
-/-- Sender-local routing, worker registry and niks3 executable. -/
+/-- Sender-local routing, worker registry and exactly one publication route. -/
 public structure Sender where
   host : String
   port : Nat
@@ -27,7 +27,8 @@ public structure Sender where
   deadlineMs : Nat
   receiver : String
   directory : String
-  publisher : String
+  publisher? : Option String := none
+  directSocket? : Option String := none
   deriving FromJson, ToJson
 
 /-- The receiver alone configures its registry, store access and cache. -/
@@ -37,8 +38,24 @@ public structure Listener where
   maxBytes : Nat
   receiver : String
   directory : String
-  cache : String
+  cache? : Option String := none
+  preStaged? : Option Bool := none
   deriving FromJson, ToJson
+
+/-- A single canonical absolute socket name. Do not interpret store options,
+escaped bytes, remote authorities or relative path components. -/
+public def validSocket (path : String) : Bool :=
+  path.startsWith "/" && ((path.splitOn "/").drop 1).all fun part =>
+    !["", ".", ".."].contains part && part.toList.all fun c =>
+      c.isAlphanum || "-._".toList.contains c
+
+private def Sender.route (config : Sender) : IO (Option DirectRoute) := do
+  match config.publisher?, config.directSocket? with
+  | some _, none => return none
+  | none, some socket =>
+    unless validSocket socket do throw (IO.userError "invalid named delivery socket")
+    return some ⟨config.host, config.port, socket⟩
+  | _, _ => throw (IO.userError "expected exactly one named delivery publisher or socket")
 
 private def localClaim (order : Order) : IO NamedReceipt.Claim := do
   let claim ← IO.ofExcept order.check
@@ -60,7 +77,9 @@ public def sender (file orderFile : System.FilePath) : IO (Sender × Order) := d
   let config : Sender ← readExact file
   unless 0 < config.deadlineMs do throw (IO.userError "expected a positive delivery deadline")
   let order : Order ← readExact orderFile
-  discard <| checkRoute order config.host config.receiver config.port config.maxBytes
+  let claim ← checkRoute order config.host config.receiver config.port config.maxBytes
+  unless claim.source.directory == config.directory do
+    throw (IO.userError "unexpected named delivery source directory")
   return (config, order)
 
 /-- A caller cannot supply the receiving registry path over the wire. -/
@@ -68,36 +87,63 @@ public def listener (file orderFile : System.FilePath) : IO (Listener × Order) 
   let config : Listener ← readExact file
   let order : Order ← readExact orderFile
   discard <| checkRoute order config.host config.receiver config.port config.maxBytes
-  unless config.directory == order.directory && !config.cache.contains '\x00' do
-    throw (IO.userError "unexpected receiving directory or cache")
+  unless config.directory == order.directory do throw (IO.userError "unexpected receiving directory")
+  match config.cache?, config.preStaged? with
+  | some cache, none =>
+    unless !cache.isEmpty && !cache.contains '\x00' do throw (IO.userError "invalid receiving cache")
+  | none, some true => pure ()
+  | _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
   return (config, order)
 
-/-- Check live source protection and the entire worker receipt before pushing
-the selected path. Calling this requires local publisher configuration. -/
-public def publish (config : Sender) (nix nixStore : System.FilePath) (order : Order) : IO Unit := do
+/-- A pre-staged receiver has no source locator. Installation always follows
+this callback with local capture of the entire expected closure. -/
+public def Listener.transfer (config : Listener) (nix : System.FilePath) (client : Nix.Client)
+    (resolve : String → IO Nix.Client) : IO NamedReceipt.Transfer := do
+  match config.cache?, config.preStaged? with
+  | some cache, none => return NamedReceipt.cacheTransfer nix (← resolve cache) client
+  | none, some true => return fun _ _ _ => pure ()
+  | _, _ => throw (IO.userError "expected exactly one receiving cache or pre-staged input")
+
+/-- Resolve the exact source before publication. The worker chooses its
+local store independently of the sender configuration and delivery order. -/
+public def publishFrom (config : Sender) (nix : System.FilePath) (client : Nix.Client)
+    (order : Order) : IO Unit := do
   let claim ← localClaim order
   let directory := System.FilePath.mk config.directory
-  let publisher := System.FilePath.mk config.publisher
-  unless publisher.isAbsolute && !config.publisher.contains '\x00' && directory.isAbsolute &&
-      !config.directory.contains '\x00' && claim.source.directory == config.directory do
-    throw (IO.userError "unexpected source retention directory or publisher")
-  let (registry, _) ← Retention.openLocal nix ⟨nixStore, "local"⟩ directory "local" "/nix/store"
+  unless directory.isAbsolute && !config.directory.contains '\x00' &&
+      claim.source.directory == config.directory && order.receiver == config.receiver do
+    throw (IO.userError "unexpected source retention directory or receiver")
+  let (registry, _) ← Retention.openLocal nix client directory "local" "/nix/store"
   let .retained current ← registry.observeReference order.source.toUTF8 "publish"
     | throw (IO.userError "named delivery source retention is not active")
   unless current.handle.reference == order.source.toUTF8 &&
       current.observation.roots == #[claim.root] &&
       PublicationEvidence.sameMetadata current.observation.table claim.table do
     throw (IO.userError "named delivery source differs from worker receipt")
+  if let some socket := config.directSocket? then
+    unless config.publisher?.isNone && validSocket socket do
+      throw (IO.userError "invalid named delivery socket")
+    return ← registry.withRetained claim.source.key current do
+      client.copyTo nix ⟨client.executable, "unix://" ++ socket⟩ claim.root.path
+  let some publisher := config.publisher? | throw (IO.userError "missing named delivery publisher")
+  unless (System.FilePath.mk publisher).isAbsolute && !publisher.contains '\x00' do
+    throw (IO.userError "invalid named delivery publisher")
   -- The worker wrapper clears PATH. niks3 runs the local nix by name.
   let some bin := nix.parent | throw (IO.userError "missing Nix executable directory")
   let pushed ← IO.Process.output {
-    cmd := config.publisher, args := #["push", claim.root.path]
-    env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] }
+    cmd := publisher, args := #["push", claim.root.path]
+    env := #[("NIX_REMOTE", some client.store), ("PATH", some bin.toString)] }
   unless pushed.exitCode == 0 do throw (IO.userError "named delivery cache publication failed")
 
-private def recover (order : Order) (path : System.FilePath) : IO (Option String) := do
+/-- The production worker uses its local source store on both routes. -/
+public def publish (config : Sender) (nix nixStore : System.FilePath) (order : Order) : IO Unit :=
+  publishFrom config nix ⟨nixStore, "local"⟩ order
+
+private def recover (order : Order) (path : System.FilePath) (route : Option DirectRoute) :
+    IO (Option String) := do
   let saved : Record ← readExact path
   unless saved.order == order do throw (IO.userError "named delivery order changed")
+  unless saved.directRoute? == route do throw (IO.userError "named delivery route changed")
   match saved.report with
   | none => return none
   | some report => return ← IO.ofExcept (order.checkReport report)
@@ -106,7 +152,7 @@ private def recover (order : Order) (path : System.FilePath) : IO (Option String
 -- between renames, only the same event can finish creating that ACK. Never
 -- infer the occurrence of an older ACK from equality of public orders.
 private def start (order : Order) (path : System.FilePath) (event : Option Issuance.Stored)
-    (call : Call) (stage : Publish) : IO Json :=
+    (route : Option DirectRoute) (call : Call) (stage : Publish) : IO Json :=
   withLock path do
     let existing ← regular path
     let binding := publicationPath path
@@ -118,24 +164,24 @@ private def start (order : Order) (path : System.FilePath) (event : Option Issua
     else if let some selected := event then
       if existing then throw (IO.userError "cannot attach an issuance to existing delivery state")
       save binding selected
-    let expected ← if existing then recover order path else do
-      save path (Record.mk order none)
+    let expected ← if existing then recover order path route else do
+      save path (Record.mk order none route)
       pure none
     let report ← deliver order expected call stage
-    if expected.isNone then save path (Record.mk order (some report))
+    if expected.isNone then save path (Record.mk order (some report) route)
     return report
 
 /-- Pin the order before probing. A known receipt permits only observation.
 Keep the first confirmation intact and return a fresh report on every success. -/
 public def run (order : Order) (path : System.FilePath) (observeOnly : Bool)
-    (call : Call) (stage : Publish) : IO Json := do
+    (call : Call) (stage : Publish) (route : Option DirectRoute := none) : IO Json := do
   unless path.isAbsolute && !path.toString.contains '\x00' do
     throw (IO.userError "expected an absolute named delivery state path")
   if observeOnly then
     unless ← regular path do throw (IO.userError "missing named delivery state")
-    let some reference ← recover order path | throw (IO.userError "no confirmed named delivery")
+    let some reference ← recover order path route | throw (IO.userError "no confirmed named delivery")
     return ← deliver order (some reference) call stage
-  start order path none call stage
+  start order path none route call stage
 
 /-- A protected sender configuration and an existing delivery state.
 The sender file supplies the route and publishing program. -/
@@ -173,7 +219,8 @@ public def runSender (file orderFile path : System.FilePath) (observeOnly : Bool
   unless inputs.Nodup do
     throw (IO.userError "overlapping named delivery paths")
   let (config, order) ← sender file orderFile
-  if observeOnly then return ← run order path true (call config) (stage config)
+  let route ← config.route
+  if observeOnly then return ← run order path true (call config) (stage config) route
   let event ← if ← regular binding then do
       let saved : Issuance.Stored ← readExact binding
       unless saved.order == order do throw (IO.userError "named delivery order differs from issuance")
@@ -182,7 +229,7 @@ public def runSender (file orderFile path : System.FilePath) (observeOnly : Bool
         pure (some saved)
       else pure none
     else pure none
-  start order path event (call config) (stage config)
+  start order path event route (call config) (stage config)
 
 /-- Reject duplicate or overlapping state names before opening any lock.
 The same protected sender file can appear in multiple entries. -/
@@ -252,6 +299,7 @@ private def reconcileOne (row : Entry) (call : Sender → Call) (stage : Sender 
   withLock path do
     unless ← regular path do throw (IO.userError "missing named delivery state")
     let saved : Record ← readExact path
+    unless saved.directRoute? == (← config.route) do throw (IO.userError "named delivery route changed")
     let claim ← checkRoute saved.order config.host config.receiver config.port config.maxBytes
     unless claim.source.directory == config.directory do
       throw (IO.userError "unexpected named delivery source directory")

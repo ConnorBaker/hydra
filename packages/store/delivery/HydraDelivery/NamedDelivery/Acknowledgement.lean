@@ -13,9 +13,18 @@ namespace Hydra.Controller.NamedDelivery.Command
 
 open Lean
 
+/-- Direct publication pins the configured locators as well as the logical
+receiver in the order. Authenticating their physical targets is external. -/
+public structure DirectRoute where
+  host : String
+  port : Nat
+  socket : String
+  deriving FromJson, ToJson, BEq
+
 private structure Record where
   order : Order
   report : Option Json
+  directRoute? : Option DirectRoute := none
   deriving FromJson, ToJson
 
 private def publicationPath (path : System.FilePath) : System.FilePath :=

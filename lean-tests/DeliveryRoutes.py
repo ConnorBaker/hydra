@@ -1,5 +1,6 @@
 """Compare two signed caches and a direct copy from the protected worker store."""
 import base64
+from contextlib import contextmanager
 from functools import partial
 from http.server import HTTPServer, SimpleHTTPRequestHandler
 import json
@@ -9,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import time
 
 lean, worker, receiver, nix, store, transfer, root = map(Path, sys.argv[1:-1])
 comparison = sys.argv[-1]
@@ -72,6 +74,28 @@ for address, row in closure.items():
     assert (local / url).read_bytes() == (cache / url).read_bytes()
 
 
+socket = root / "receiver.sock"
+
+
+@contextmanager
+def daemon(location):
+    command = [nix, "daemon", "--store", location, "--socket-path", socket]
+    with subprocess.Popen(command) as process:
+        try:
+            for _ in range(100):
+                if socket.is_socket():
+                    break
+                assert process.poll() is None
+                time.sleep(0.05)
+            else:
+                raise TimeoutError(location)
+            yield
+        finally:
+            process.terminate()
+            process.wait(timeout=10)
+            socket.unlink(missing_ok=True)
+
+
 def trial(label, directory, route, previous=None):
     os.environ["XDG_CACHE_HOME"] = str(root / label)
 
@@ -89,9 +113,15 @@ def trial(label, directory, route, previous=None):
     state = root / "pins.sender"
     event = root / "pins.sender.publication"
     export = root / "pins.order"
-    (root / "pins.config").write_text(json.dumps({
-        "host": "localhost", "port": 7101, "maxBytes": 65536, "deadlineMs": 1000,
-        "receiver": "receiver", "directory": str(root / "worker-pins"), "publisher": "/push"}))
+    endpoint = {"host": "localhost", "port": 7101, "maxBytes": 65536, "receiver": "receiver"}
+    sender = endpoint | {"deadlineMs": 1000, "directory": str(root / "worker-pins")}
+    listener = endpoint | {"directory": str(pins)}
+    publisher = {"directSocket": str(socket)} if route == "direct" else {"publisher": "/push"}
+    supply = {"preStaged": True} if route == "direct" else {"cache": route}
+    config_file = root / "pins.config"
+    listener_file = root / "pins.listener"
+    config_file.write_text(json.dumps(sender | publisher))
+    listener_file.write_text(json.dumps(listener | supply))
     if previous is None:
         deliver("substitute", failure="uncaught exception: named delivery issuance changed")
         deliver("reassigned", failure="uncaught exception: named delivery evidence changed")
@@ -131,7 +161,10 @@ def trial(label, directory, route, previous=None):
         deliver("preflight", export, root / "pins.order.issuance", failure="overlapping named delivery paths")
         assert not state.exists() and event.read_bytes() == pinned
     deliver("noop", failure="nix path-info --recursive")
-    assert json.loads(state.read_bytes()) == {"order": issued["order"], "report": None}
+    expected = {"order": issued["order"], "report": None}
+    if route == "direct":
+        expected["directRoute"] = {"host": sender["host"], "port": sender["port"], "socket": str(socket)}
+    assert json.loads(state.read_bytes()) == expected
     deliver("pending")
     if route != "direct":
         deliver("install", failure="is untrusted")
@@ -164,7 +197,37 @@ def trial(label, directory, route, previous=None):
         # Lose the reply after installation. A detached receiver must not
         # turn the pending state into a publication on the next probe.
         pending = state.read_bytes()
-        deliver("lost", failure="lost first confirmation")
+        if route == "direct":
+            for extra in [{}, {"preStaged": False}, {"preStaged": True, "cache": local.as_uri()}]:
+                listener_file.write_text(json.dumps(listener | extra))
+                deliver("wrong-store", failure="expected exactly one receiving cache or pre-staged input")
+            listener_file.write_text(json.dumps(listener | supply))
+            for settings, error in [
+                ({}, "expected exactly one"),
+                (publisher | {"publisher": "/push"}, "expected exactly one"),
+                (publisher | {"directory": "other"}, "unexpected named delivery source directory"),
+                ({"directSocket": str(socket) + "?root=/other"}, "invalid named delivery socket"),
+                ({"directSocket": str(socket) + ".other"}, "named delivery route changed"),
+                ({"publisher": "/push"}, "named delivery route changed"),
+            ]:
+                config_file.write_text(json.dumps(sender | settings))
+                deliver("preflight", export, state, failure=error)
+                assert state.read_bytes() == pending
+            config_file.write_text(json.dumps(sender | publisher))
+            # A socket is only a locator. Point it at a different daemon first.
+            wrong = f"local?root={root}/wrong"
+            with daemon(wrong):
+                deliver("wrong-store", failure="nix path-info --recursive")
+            run(store, "--store", wrong, "--check-validity", path, dep)
+            assert run(store, "--store", target, "--check-validity", "--print-invalid", path, dep) == path
+            assert state.read_bytes() == pending and event.read_bytes() == pinned
+            run(store, "--store", target, "--gc")
+            invalid = run(store, "--store", target, "--check-validity", "--print-invalid", path, dep)
+            assert set(invalid.split()) == set(closure)
+            with daemon(target):
+                deliver("lost", failure="lost first confirmation")
+        else:
+            deliver("lost", failure="lost first confirmation")
         installed = json.loads(next(pins.glob("*.delivery.json")).read_text())["report"]
         link, = pins.glob("*.root-0")
         link.rename(root / "detached")
@@ -177,16 +240,23 @@ def trial(label, directory, route, previous=None):
         # A successful pass over a truncated inventory says nothing about this order.
         inventory = root / "pins.inventory"
 
-        def sweep(entries, confirmed=0, skipped=0):
+        def sweep(entries, confirmed=0, skipped=0, unresolved=0):
             inventory.write_text(json.dumps({"entries": entries}))
             summary, probes = json.loads(deliver("sweep"))
-            assert summary == {"confirmed": confirmed, "skipped": skipped, "unresolved": 0}
+            assert summary == {"confirmed": confirmed, "skipped": skipped, "unresolved": unresolved}
             assert probes == confirmed
 
         sweep([])
         deliver("pending")
         assert state.read_bytes() == pending and event.read_bytes() == pinned
         rows = [{"sender": str(root / "pins.config"), "ack": str(state)}]
+        if route == "direct":
+            for changed in [{"port": 7102}, {"host": "other"}, {"directSocket": str(socket) + ".other"},
+                            {"publisher": "/push"}]:
+                config_file.write_text(json.dumps(sender | publisher | changed))
+                sweep(rows, unresolved=1)
+                assert state.read_bytes() == pending
+            config_file.write_text(json.dumps(sender | publisher))
         sweep(rows, confirmed=1)
         reply = json.loads(state.read_bytes())["report"]
         sweep(rows, skipped=1)
@@ -213,7 +283,8 @@ def trial(label, directory, route, previous=None):
     assert first["order"] == order and first["report"]["reference"] == fresh["reference"]
     if previous is not None:
         deliver("stale", root / "http-sender")
-        deliver("handoff", root / "http-sender", failure="uncaught exception: changed receiving reference")
+        conflict = "named delivery route changed" if route == "direct" else "changed receiving reference"
+        deliver("handoff", root / "http-sender", failure="uncaught exception: " + conflict)
     link, = pins.glob("*.root-0")
     link.rename(root / "detached")
     try:

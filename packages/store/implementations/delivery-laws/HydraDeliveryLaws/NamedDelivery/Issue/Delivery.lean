@@ -197,17 +197,18 @@ public theorem delivered_reads {id : NamedRealizationConsumer.Identity}
 
 /-- The restarted sender read an order comparing equal to this one and a
 specific prior report from the protected state. File provenance is external. -/
-public def ReadConfirmation (o : Order) (state : System.FilePath) (report : Json)
+public def ReadConfirmation (o : Order) (route : Option Command.DirectRoute)
+    (state : System.FilePath) (report : Json)
     (s t : World) : Prop :=
   ∃ prior : Command.Record, Command.readExact state s = .ok prior t ∧
-    (prior.order == o) = true ∧ prior.report = some report
+    (prior.order == o) = true ∧ (prior.directRoute? == route) = true ∧ prior.report = some report
 
 /-- Observing after restart uses exactly the previously confirmed reference.
 There is no unpinned delivery on this path. -/
-public theorem restart_pinned {state : System.FilePath} {call : Call} {publish : Publish}
+public theorem restart_pinned {route : Option Command.DirectRoute} {state : System.FilePath} {call : Call} {publish : Publish}
     {s t : World} {json : Json}
-    (ok : Command.run o state true call publish s = .ok json t) :
-    ∃ prior reference a b, ReadConfirmation o state prior a b ∧
+    (ok : Command.run o state true call publish route s = .ok json t) :
+    ∃ prior reference a b, ReadConfirmation o route state prior a b ∧
       o.checkReport prior = .ok reference ∧
       deliver o (some reference) call publish b = .ok json t := by
   simp only [Command.run, ↓reduceIte] at ok
@@ -223,6 +224,10 @@ public theorem restart_pinned {state : System.FilePath} {call : Call} {publish :
       obtain ⟨prior, b, read, check⟩ := EST.bind_ok.mp recovered
       split at check
       · rename_i equal
+        dsimp only at check
+        split at check
+        case isFalse => cases check
+        rename_i sameRoute
         cases report : prior.report with
         | none => rw [report] at check; cases check
         | some json =>
@@ -235,7 +240,7 @@ public theorem restart_pinned {state : System.FilePath} {call : Call} {publish :
           | ok token =>
             rw [valid] at decoded
             cases decoded
-            exact ⟨json, _, _, _, ⟨prior, read, equal, report⟩, valid, done⟩
+            exact ⟨json, _, _, _, ⟨prior, read, equal, sameRoute, report⟩, valid, done⟩
       · cases check
   · cases ok
 
@@ -245,13 +250,13 @@ its answer under the local receiver pins the original receiving reference.
 Source release inside the guard matches the worker handle and the provisioned
 store selector. A positive reply can repeat an earlier release. This does
 not grant permission to release. -/
-public theorem restart_release {state : System.FilePath} {call : Call} {publish : Publish}
+public theorem restart_release {route : Option Command.DirectRoute} {state : System.FilePath} {call : Call} {publish : Publish}
     {claim : Claim} {registry : Registry} {nix : System.FilePath} {client : Store.Nix.Client}
     {s v : World} {json : Json} {missing : IO.Error}
     (issued : assemble job output c w target source receipt = .ok o)
     (selected : o.check = .ok claim)
     (done : (do
-      let report ← Command.run o state true call publish
+      let report ← Command.run o state true call publish route
       let (_, authority) ← openLocal nix client claim.source.directory "local" "/nix/store"
       let result ← Handoff.recheck claim registry report
       registry.withRetained claim.key result.retained do
@@ -259,7 +264,7 @@ public theorem restart_release {state : System.FilePath} {call : Call} {publish 
       return report : IO Json) s = .ok json v) :
     claim.source.reference = source.toUTF8 ∧
     ∃ prior reference a b t u worker authority held result x y,
-      ReadConfirmation o state prior a b ∧
+      ReadConfirmation o route state prior a b ∧
       o.checkReport prior = .ok reference ∧ o.checkReport json = .ok reference ∧
       deliver o (some reference) call publish b = .ok json t ∧
       openLocal nix client claim.source.directory "local" "/nix/store" t = .ok (worker, authority) u ∧
@@ -312,16 +317,15 @@ attribute [local instance] Retention.lawfulArtifactBEq
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
 /-- The local source check and process result for one selected order.
-The registry lock need not cover the push. -/
+A direct copy occurs inside the source guard. The cache publisher runs after observation. -/
 public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Order)
     (s t : Token) : Prop :=
-  ∃ claim name work registry authority current u v bin pushed,
+  ∃ claim name work registry authority current u v,
     order.check = .ok claim ∧
     Agent.LaunchDescriptor.NamedCapacity.interpret order.descriptor = .ok (name, work) ∧
     work.targetStore = some "local" ∧ work.storeDir = some "/nix/store" ∧
     claim.source.directory = config.directory ∧
-    (System.FilePath.mk config.publisher).isAbsolute = true ∧
-    config.publisher.contains '\x00' = false ∧
+    order.receiver = config.receiver ∧
     (System.FilePath.mk config.directory).isAbsolute = true ∧
     config.directory.contains '\x00' = false ∧
     Retention.openLocal nix ⟨nixStore, "local"⟩ ⟨config.directory⟩ "local" "/nix/store" s =
@@ -330,17 +334,23 @@ public def Pushed (config : Sender) (nix nixStore : System.FilePath) (order : Or
     current.handle.reference = order.source.toUTF8 ∧
     current.observation.roots = #[claim.root] ∧
     (∀ path : String, current.observation.table[path]? = claim.table[path]?) ∧
+    ((∃ socket, config.directSocket? = some socket ∧ config.publisher? = none ∧
+      validSocket socket = true ∧ current.handle.key = claim.source.key ∧
+      Retention.Guarded registry claim.source.key current
+        (Nix.Client.copyTo ⟨nixStore, "local"⟩ nix ⟨nixStore, "unix://" ++ socket⟩ claim.root.path) v t) ∨
+    (∃ publisher bin pushed, config.directSocket? = none ∧ config.publisher? = some publisher ∧
+    (System.FilePath.mk publisher).isAbsolute = true ∧ publisher.contains '\x00' = false ∧
     nix.parent = some bin ∧
     (IO.Process.output {
-      cmd := config.publisher, args := #["push", claim.root.path]
+      cmd := publisher, args := #["push", claim.root.path]
       env := #[("NIX_REMOTE", some "local"), ("PATH", some bin.toString)] } : IO IO.Process.Output)
-        v = .ok pushed t ∧ pushed.exitCode = 0
+        v = .ok pushed t ∧ pushed.exitCode = 0))
 
 variable {config : Sender} {nix nixStore : System.FilePath} {order : Order} {s t : Token}
 
 public theorem publish_checked (ok : publish config nix nixStore order s = .ok () t) :
     Pushed config nix nixStore order s t := by
-  unfold publish at ok
+  unfold publish publishFrom at ok
   obtain ⟨claim, start, localOk, rest⟩ := EST.bind_ok.mp ok
   unfold localClaim at localOk
   obtain ⟨selected, _, decoded, localOk⟩ := EST.bind_ok.mp localOk
@@ -372,20 +382,40 @@ public theorem publish_checked (ok : publish config nix nixStore order s = .ok (
     split at rest
     case isFalse => cases rest
     rename_i matched
-    cases parent : nix.parent with
-    | none => rw [parent] at rest; cases rest
-    | some bin =>
-      rw [parent] at rest
-      obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp rest
+    simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched
+    refine ⟨_, _, _, _, _, _, u, v, checked, interpreted, localStore.1,
+      localStore.2, valid.1.2, valid.2, valid.1.1.1, valid.1.1.2, opened, observed,
+      matched.1.1, matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2, ?_⟩
+    cases socket : config.directSocket? with
+    | some path =>
+      rw [socket] at rest
+      dsimp only at rest
       split at rest
       case isFalse => cases rest
-      rename_i exited
-      cases rest
-      simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at valid matched exited
-      exact ⟨_, _, _, _, _, _, u, v, bin, pushed, checked, interpreted, localStore.1,
-        localStore.2, valid.2, valid.1.1.1.1,
-        valid.1.1.1.2, valid.1.1.2, valid.1.2, opened, observed, matched.1.1,
-        matched.1.2, fun _ => PublicationEvidence.sameMetadata_lookup matched.2, parent, ran, exited⟩
+      rename_i direct
+      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at direct
+      exact .inl ⟨path, rfl, direct.1, direct.2, Retention.Registry.withRetained_guarded rest⟩
+    | none =>
+      rw [socket] at rest
+      cases tool : config.publisher? with
+      | none => rw [tool] at rest; cases rest
+      | some publisher =>
+        rw [tool] at rest
+        dsimp only at rest
+        split at rest
+        case isFalse => cases rest
+        rename_i executable
+        cases parent : nix.parent with
+        | none => rw [parent] at rest; cases rest
+        | some bin =>
+          rw [parent] at rest
+          obtain ⟨pushed, _, ran, rest⟩ := EST.bind_ok.mp rest
+          split at rest
+          case isFalse => cases rest
+          rename_i exited
+          cases rest
+          simp only [Bool.and_eq_true, beq_iff_eq, Bool.not_eq_true'] at executable exited
+          exact .inr ⟨publisher, bin, pushed, rfl, rfl, executable.1, executable.2, rfl, ran, exited⟩
 
 open Protocol.NamedDelivery in
 /-- With no saved reference, the worker resolves the tool paths and

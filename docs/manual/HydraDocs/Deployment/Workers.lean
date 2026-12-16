@@ -438,7 +438,7 @@ nix run .#hydra-realization-worker -- --recheck-received \
 
 Recheck validates the report against worker evidence and registry directory, then observes that reference locally. A changed nonempty tag can pass. Authenticate original replies separately. Protect registry, root and store together. These checks leave completion and worker roots unchanged. They establish neither continuous retention nor independence from worker failure.
 
-# Delivering one retained output with niks3
+# Delivering one retained output
 %%%
 tag := "named-delivery-deployment"
 %%%
@@ -448,7 +448,7 @@ Choose {ref "named-receipt-deployment"}[manual import] or one {bpref "named-deli
 ## Provision one order
 
 * Protect {ref "named-retention-deployment"}[worker registry], root and bytes through confirmation. Both hosts need local `/nix/store` and persistent registries with locking and atomic rename. Permit receiving imports and indirect roots.
-* Trust the signed niks3 cache’s public key at the receiver. Install the publisher by absolute path on the worker with store read access and exclusive upload credentials. The package supplies Nix. Wrappers must locate other helpers.
+* For cache delivery, trust the signed niks3 cache’s public key at the receiver. Install the publisher by absolute path on the worker with store read access and exclusive upload credentials. The package supplies Nix. Wrappers must locate other helpers.
 * Protect cleartext gRPC against interception and authenticate both peers externally. The {bpref "named-delivery-echo"}[echo] correlates replies. Receiver name and directory cannot authenticate hosts.
 
 ## Issuing an order for a scheduled job
@@ -526,7 +526,7 @@ A trusted issuer must bind the receipt to job, revision and output. Supply the s
 
 ## Start the receiver and deliver
 
-Provision identical authenticated `order.json` independently on both hosts. Preserve it through retries. Use matching checkouts and substitute addresses and paths. Save `listener.json` beside the receiver order with the cache read URL.
+Provision identical authenticated `order.json` independently on both hosts. Preserve it through retries. Use matching checkouts and substitute addresses and paths. The examples below use a cache. For direct delivery, change both configurations as described below before starting the listener. Save `listener.json` beside the receiver order.
 
 ```
 {"host":"192.0.2.30","port":50076,"maxBytes":4194304,
@@ -547,6 +547,12 @@ Wait for listener bind. No health probe is available. Save `sender.json` beside 
  "publisher":"/run/current-system/sw/bin/niks3"}
 ```
 
+*Direct delivery.* In `sender.json` replace the `publisher` field with `"directSocket":"/run/hydra/receiver.sock"`. In `listener.json` replace the `cache` field with `"preStaged":true`. Omit both `NIKS3` exports. Keep the logical receiver, its registry directory and the protected order unchanged. Each endpoint accepts exactly one mode.
+
+* Make the receiving store’s stock Nix daemon socket available to the worker at that absolute path. Use canonical components containing letters, digits, underscores, hyphens or dots. Protect the socket and its parent directories against replacement. Grant only the required store access and configure Nix trust for the imported paths.
+* The daemon must serve the store used by the receiving process. For example, two local containers can expose separate stores and share the receiving daemon socket. No Nix client plugin or SSH store is required. Hydra supplies no cross-host socket bridge or peer authentication. A remote bridge would have to authenticate both ends and protect the store protocol independently of gRPC.
+* The sender pins its gRPC host and port and the daemon socket path in the pending ACK. Keep those locators through reconciliation and observation. Earlier cache ACKs remain usable with cache settings. Switching between direct and cache configurations for a saved ACK fails.
+
 Reserve one unused canonical absolute acknowledgement path per occurrence and receiver. Keep it and its `.lock`, `.new`, `.publication` and `.publication.new` companions disjoint from every other file, including through filesystem aliases. Reserve those names for existing ACKs too. Use a filesystem supporting shared and exclusive locks and atomic rename. Stop older writers before upgrading.
 
 For a new {bpref "named-delivery-issuance"}[issuance], keep `order.json.issuance` beside the export. The {bpref "named-publication-index"}[sender] copies this protected event before the first pending ACK. It contains the registered launch and worker observation. Restrict access to trusted readers. An existing ACK without this association stays unindexed. Never attach an event manually or reuse the ACK for another occurrence.
@@ -558,7 +564,7 @@ export NIKS3_AUTH_TOKEN_FILE=/run/credentials/niks3-token
 nix run .#hydra-realization-worker -- --deliver-named "$d/sender.json" "$d/order.json" "$d/ack.json"
 ```
 
-The {bpref "named-delivery-controller"}[controller] saves the order and probes. Only a {bpref "named-receiver-probe"}[matching installation request] triggers live retention verification and `NIX_REMOTE=local` `niks3 push` of the selected path. After push, the receiver rechecks, imports missing paths, verifies the complete closure including reused paths and retains it. Success prints the {bpref "named-delivery-confirmation"}[confirmed report].
+The {bpref "named-delivery-controller"}[controller] saves the order and probes. Only a {bpref "named-receiver-probe"}[matching installation request] triggers live source verification. The cache route uses `NIX_REMOTE=local` and `niks3 push` before the receiver imports missing paths. The direct route runs `nix copy` for the selected root under the source registry lock. Both routes require the receiver to verify the complete closure including reused paths and retain it. Success prints the {bpref "named-delivery-confirmation"}[confirmed report].
 
 ## Recover and recheck
 

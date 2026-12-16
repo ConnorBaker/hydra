@@ -734,10 +734,10 @@ private def serveReceiver (file orderFile : System.FilePath) : IO Unit := do
   let claim ← IO.ofExcept order.check
   let nix ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX"
   let nixStore ← absoluteTool none "HYDRA_WORKER_LOCAL_NIX_STORE"
-  let source ← binaryCache nixStore "cache" config.cache
-  let (registry, _) ← Store.Retention.openLocal nix ⟨nixStore, "local"⟩ config.directory
-    claim.destination "/nix/store"
-  let call ← Store.NamedReceipt.Receiver.openCall order registry source
+  let client : Store.Nix.Client := ⟨nixStore, "local"⟩
+  let transfer ← config.transfer nix client (binaryCache nixStore "cache")
+  let (registry, _) ← Store.Retention.openLocal nix client config.directory claim.destination "/nix/store"
+  let call ← Store.NamedReceipt.Receiver.openCallWith order registry transfer
   Controller.NamedDelivery.Grpc.serve config.host config.port.toUInt16 config.maxBytes call
 
 private def deliveryCall (config : Controller.NamedDelivery.Command.Sender) :

@@ -86,7 +86,7 @@ private def recovery (first : Order) : IO Unit := IO.FS.withTempDir fun dir => d
   let file := dir / "inventory"
   let a := dir / "a"
   let b := dir / "b"
-  let sender : Sender := ⟨"localhost", 7101, 65536, 1000, first.receiver, "/work", "/push"⟩
+  let sender : Sender := ⟨"localhost", 7101, 65536, 1000, first.receiver, "/work", some "/push", none⟩
   save (dir / "one") sender
   save (dir / "two") { sender with receiver := second.receiver, port := 7102 }
   let row := fun (cfg : String) (path : System.FilePath) =>

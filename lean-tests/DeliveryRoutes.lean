@@ -105,8 +105,8 @@ private def recover (nix store target directory worker : String)
     IO.println report.compress
     return
   let route := if mode == "wire" then replay call else call
-  let observe := Command.run order state true route fun _ =>
-    throw (IO.userError "unexpected restart publication")
+  let observe := Command.runSender (directory ++ ".config") (directory ++ ".order") state true
+    (fun _ => route) (fun _ _ => throw (IO.userError "unexpected restart publication"))
   let report ← if mode == "handoff" || mode == "lost-handoff" then do
     let report ← observe
     let (_, authority) ← Retention.openLocal nix ⟨store, worker⟩ claim.source.directory "local" "/nix/store"
@@ -186,12 +186,19 @@ def main (args : List String) : IO Unit := do
     return
   let client : Nix.Client := ⟨store, target⟩
   let (registry, _) ← Retention.openLocal nix client directory claim.destination "/nix/store"
+  let (listener, provisioned) ← Command.listener (directory ++ ".listener") file
+  unless provisioned == order do throw (IO.userError "changed receiver order")
+  let configured ← listener.transfer nix client fun cache => do
+    unless cache == source && source != "direct" do throw (IO.userError "unexpected cache")
+    return ⟨store, cache⟩
   let transfers ← IO.mkRef 0
   let call ← NamedReceipt.Receiver.openCallWith order registry fun scope root table => do
     transfers.modify (· + 1)
     unless scope.destination == token && root == claim.root &&
         PublicationEvidence.sameMetadata table claim.table do
       throw (IO.userError "changed transfer request")
+    if source == "direct" && (mode == "lost" || mode == "wrong-store") then
+      return ← configured scope root table
     unless mode == "noop" do
       let some live ← active.get | throw (IO.userError "missing issued source")
       -- The receiving registry unlocks before staging. Do not nest the two locks here.
@@ -210,10 +217,8 @@ def main (args : List String) : IO Unit := do
           sender.copyTo nix client dependency
           -- Crash between closure members, or return as though staging completed.
           if mode == "interrupt" then IO.Process.exit 42
-        else if source == "direct" then
-          sender.copyTo nix client root.path
         else
-          NamedReceipt.cacheTransfer nix ⟨store, source⟩ client scope root table
+          configured scope root table
   let other ← IO.ofExcept (prepare { order with operation := "5" } none)
   let publish : Publish := fun _ => throw (IO.userError "unexpected publication")
   unless (← other.run call publish).isNone && (← transfers.get) == 0 do
@@ -226,7 +231,11 @@ def main (args : List String) : IO Unit := do
     if mode == "lost" then
       if let .confirmed _ := reply.outcome then throw (IO.userError "lost first confirmation")
     return reply
-  let result ← (send file state route (fun _ => published.modify (· + 1))).toBaseIO
+  let stage := fun (sender : Command.Sender) (selected : Order) => do
+    published.modify (· + 1)
+    if source == "direct" && (mode == "lost" || mode == "wrong-store") then
+      Command.publishFrom sender nix ⟨store, worker⟩ selected
+  let result ← (Command.runSender config file state false (fun _ => route) stage).toBaseIO
   if mode == "cut" then
     unless (← published.get) == 0 && (← transfers.get) == 0 do
       throw (IO.userError "transferred before pending ACK")
