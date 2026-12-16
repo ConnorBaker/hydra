@@ -160,6 +160,8 @@ Opt-in `kubernetes-concurrent-gateways` uses one jobset, one PostgreSQL writer a
 * *Historical success.* Verify first output after Nix exit. Delete it unrooted during descendant hold and confirm absence with valid derivation. Join still records success. Same worker rebuilds under a distinct occurrence. Bytes exist during hold while browser shows no path.
 * *Identity.* After joins require both settlements on promoted writer and second build successful in browser during open evaluation. Check both citations against journal before and after second seal. Replays preserve respective IDs, latest success and exactly two invocations.
 
+The four-guest `kubernetes-concurrent-gateways-cold-replay` variant passed at `0b8d2744`. After promotion, replace the surviving frontend before the first retry. While neither route has a ready frontend, compare the six PostgreSQL tables with their original rows and verify the same builder descendant. Require a new Pod and containers on the same host, with both local state markers absent. Retry the original token through the unchanged ingress. The new gateway must return the original run ID and retain the claimed execution. Continue through a second frontend replacement and the worker recovery checks above. This exercises direct PostgreSQL reservations. The {ref "warm-jobset-checks"}[warm worker test] uses a separate SQLite queue.
+
 ## What does each observation establish?
 %%%
 tag := "check-failure-evidence"
