@@ -98,16 +98,22 @@ public def dedicated : String := "
       AND indnkeyatts = 1 AND indpred IS NULL
       AND pg_catalog.pg_get_indexdef(indexrelid, 1, false) = '(1)')"
 
+/-- Observe the expected open route without attempting writer admission.
+On a replica this is only evidence about the replayed gate. -/
+public def activeQuery (scope : String) (route : Route) : String :=
+  s!"EXISTS (SELECT 1 FROM hydra_authority_gate.routes
+    WHERE scope = {textLiteral scope} AND {routePredicate route} AND accepting AND fenced_by IS NULL)"
+
 /-- In a writer transaction, dedicate an existing, still-open singleton
 before its first direct close. A previously sealed gate can recover its
 own closed marker. A legacy close cannot acquire a retrospective seal. -/
 public def dedicateStatement (scope : String) (route : Route) : String :=
+  let active := activeQuery scope route
   let scope := textLiteral scope
   s!"DO $$ BEGIN
     IF NOT ({dedicated}) THEN
       LOCK TABLE hydra_authority_gate.routes IN SHARE ROW EXCLUSIVE MODE;
-      IF NOT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope = {scope}
-          AND {routePredicate route} AND accepting AND fenced_by IS NULL)
+      IF NOT ({active})
         OR EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE scope <> {scope}) THEN
         RAISE EXCEPTION 'dedicated gate requires exactly one active route';
       END IF;
@@ -121,8 +127,8 @@ public def dedicateStatement (scope : String) (route : Route) : String :=
 private def provisionWith (single : Bool) (connection : Connection) (scope : String) (route : Route)
     (verifyWriter : String) : IO Bool := do
   let dedicate := dedicateStatement scope route
+  let matching := activeQuery scope route
   let scope := textLiteral scope
-  let matching := s!"scope = {scope} AND {routePredicate route} AND accepting AND fenced_by IS NULL"
   let commands := #[
     beginTxn, verifyWriter,
     "DO $$ BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(1650657654, 45754901); END $$",
@@ -131,7 +137,7 @@ private def provisionWith (single : Bool) (connection : Connection) (scope : Str
        VALUES ({scope}, {textLiteral route.writer}, {route.epoch}) ON CONFLICT DO NOTHING"]
   let commands := if single then commands.push dedicate else commands
   let output ← connection.batch (commands ++ #[
-    s!"SELECT EXISTS (SELECT 1 FROM hydra_authority_gate.routes WHERE {matching})", "COMMIT"])
+    s!"SELECT {matching}", "COMMIT"])
   return output == "t"
 
 /-- Install a scope's initial gate. The administrator is responsible for

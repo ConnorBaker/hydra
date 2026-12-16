@@ -17,6 +17,50 @@ namespace Hydra.Persistence.Failover
 open Completion ConcurrentGrants Sql
 open Completion.Promotion (VerifiedPromotion Position Route)
 
+private theorem stillKnown (rows : History) (c : Call) (k : Key)
+    (known : rows.read k ≠ .unknown) : (step rows c).2.read k ≠ .unknown := by
+  cases c with
+  | read => exact known
+  | reserve other =>
+    change (rows.reserve other).read k ≠ .unknown
+    by_cases h : k = other
+    · subst other
+      rw [History.read_reserve]
+      cases rows.read k <;> simp
+    · rwa [History.read_reserve_of_ne rows h]
+  | resolve other outcome =>
+    change (rows.resolve other outcome).2.read k ≠ .unknown
+    by_cases h : k = other
+    · subst other
+      rw [History.read_resolve]
+      cases h : rows.read k <;> simp_all
+    · rwa [History.read_resolve_of_ne rows h]
+
+/-- A read snapshot can precede the sampled protection bound, which can
+itself precede replay. Interpret positions on one verified source history.
+An applied copy preserves every exposed decision. A pending generation
+can have advanced to a terminal state but cannot disappear. -/
+public theorem read_at_applied {journal : Position → List Call}
+    {snapshot : List Call} {bound applied : Position}
+    (captured : snapshot <+: journal bound)
+    (covered : applied.Covers bound)
+    (prefixes : ∀ {x y}, Position.Covers x y → journal y <+: journal x)
+    (k : Key) :
+    (∀ outcome, (replay snapshot).read k = .terminal outcome →
+      (replay (journal applied)).read k = .terminal outcome) ∧
+    ((replay snapshot).read k ≠ .unknown →
+      (replay (journal applied)).read k ≠ .unknown) := by
+  obtain ⟨suffix, equal⟩ := captured.trans (prefixes covered)
+  simp only [← equal, replay, List.foldl_append]
+  generalize List.foldl _ History.empty snapshot = rows
+  clear equal
+  induction suffix generalizing rows with
+  | nil => exact ⟨fun _ h => h, fun h => h⟩
+  | cons c rest ih =>
+    have next := ih (step rows c).2
+    exact ⟨fun outcome h => next.1 outcome (preserves _ _ (show (k, outcome) ∈ rows.decisions from h)),
+      fun known => next.2 (stillKnown rows c k known)⟩
+
 /-- Pin an endpoint incarnation independently of the logical route. -/
 public structure Writer where
   /-- One completion authority. -/
