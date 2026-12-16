@@ -27,6 +27,7 @@ import HydraDelivery.NamedRetention
 import HydraDelivery.RetainedPublication
 import HydraDelivery.RetainedPublication.Nix
 import HydraExecutionLaws.JobPublication.Retained
+import HydraStoreLaws.DestinationReader
 import HydraStore.DerivationFootprint
 import HydraStore.DerivationReplica
 import HydraStoreLaws.DerivationReplica.Advertised
@@ -969,10 +970,24 @@ Restrict the recorded certificate to reachable objects. Follow each declared add
 In `ManagedNixHandover.lean`, give a selected output and its input separate bindings. Observe both together, then temporarily substitute an empty registration database at the same selector in the private store. The paths and historical reference remain. The joint read cannot certify them. Restoring the database restores the same observation. Releasing only the input binding then prevents another joint read even though the output’s root keeps the input registered through collection. Releasing the final root permits collection of both.
 :::
 
+:::theorem "nix-retained-destination-reader" (parent := "nix-store-backend") (uses := "joint-artifact-capabilities, retained-selection-transfer, nix-audited-selection") (lean := "Hydra.Store.Retention.ReadContext, Hydra.Store.Retention.ReadFailure, Hydra.Store.Retention.destinationReader, Hydra.Store.Retention.destinationReader_result, Hydra.Store.Retention.outgoing, Hydra.Store.Retention.destinationReader_transfer")
+The Nix {bpref "joint-artifact-capabilities"}[destination reader] takes a local registry, handles and an observation tag. It refuses another destination. It reads all the handles together and compares the exact set of resulting artifacts with the request. An unavailable joint binding and a different root set give distinct uncertain results. Neither means an object is absent. An I/O error interrupts the call.
+
+Each success gives the full receiving receipt as its revision. Its declared references, resolution and acceptance describe the recorded registrations. The reader checks canonical addresses and runs the {bpref "nix-audited-selection"}[selection audit] after the registry lock ends. Interpret the final registered identities, verification under the caller’s trust policy and all direct queries at one cut of the intended physical store. Then every certified artifact is accepted there with exactly those direct references. A coherent source receipt agreeing on all identities and reference sets establishes transfer for the requested roots.
+
+The read needs no source receipt. Its caller authenticates any source comparison and the mapping of names to artifacts. Permuting two names preserves the requested set. The registry may release a pin before the audit while the objects are still present. Protect later uses separately.
+:::
+
+:::proof "nix-retained-destination-reader"
+Recover the {bpref "retained-selection-transfer"}[joint capture] and the direct calls from the successful read. Match each saved row to a live registration by path, NAR hash and size. Its address was sent to verification. Resolve that same address in the common observation to interpret the direct answer. This supplies the outgoing edges without assuming completeness of the recursive query. Match the source rows by reference set, allowing an older enumeration order.
+
+In `StoreRetention.lean`, three handles select two artifacts. Changing only one NAR size, asking for a strict subset or releasing an alias prevents certification. Replacing the store at the same selector with one holding only the input preserves the input audit but prevents the joint read. Restoring the full store permits another certificate.
+:::
+
 ## Store assumptions still to establish
 
-:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-selection, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
-*Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-audited-requisites"}[audits], this suffices for the recursive answer on canonical paths. For a {bpref "nix-audited-selection"}[selection audit], establish one receiving cut for all direct calls. Ordinary queries and captures do not run either audit.
+:::theorem "nix-store-refinement" (parent := "nix-store-backend") (uses := "nix-store-query-closure, nix-audited-selection, nix-retained-destination-reader, nix-path-info-rows, reference-closure, nix-store-interval, nix-publication-capture, nix-cited-publication-bridge, retained-selection-transfer, managed-retained-read, named-cache-installation") (tags := "open-obligation")
+*Open obligation.* Establish complete direct references at the intended store. For successful {bpref "nix-audited-requisites"}[audits], this suffices for the recursive answer on canonical paths. For a {bpref "nix-audited-selection"}[selection audit], establish one receiving cut for all direct calls. The {bpref "nix-retained-destination-reader"}[retained destination reader] runs this audit. Ordinary queries and captures do not run either audit.
 Establish the {bpref "nix-store-query-closure"}[query premises] and {bpref "nix-store-replay"}[replay premises] for the deployed Nix process and its trust policy. Bind each selector and registry history to the intended physical store. A restored registry and matching bytes at a replacement store can preserve all the observed labels.
 
 Relate paths and all outgoing references to one store observation. The {bpref "nix-cited-publication-bridge"}[bridge] derives usability under coherence. The {bpref "managed-retained-read"}[managed read] and {bpref "named-cache-installation"}[cache installation] still need one interpretation of each receiving verification and its final registrations. Combine separate reads only under a store guarantee, such as a retained root preserving its accessible closure. Interval claims require usability throughout. Establish the {bpref "nix-store-interval"}[per-transition coverage] from real registrations and collector behavior through handoff, interruption, release and replacement. Preserve trust at every promised cut.

@@ -1,4 +1,5 @@
 import HydraNix.Nix.Path
+import HydraStore.DestinationReader
 import HydraStore.MutablePublication
 import HydraStore.Retention
 
@@ -183,7 +184,8 @@ private def compareQueries (directory : System.FilePath) (registry : Registry)
 -- Reopen with the same selector and a replacement holding just the
 -- nested input. An audit of that one root cannot stand in for the set.
 private def auditJoint (directory : System.FilePath) (registry : Registry)
-    (receipt : Receipt) (dependency : Artifact) (dev : String) : IO Unit := do
+    (receipt : Receipt) (dependency : Artifact) (dev : String)
+    (read : IO Unit) : IO Unit := do
   let client := registry.client
   let audit := receipt.auditSelection client
   audit
@@ -202,6 +204,7 @@ private def auditJoint (directory : System.FilePath) (registry : Registry)
   try
     IO.FS.rename (partialStore / "store") (directory / "store")
     try
+      rejects read "a substituted store without dev supplied a certificate"
       let single ← receipt.auditQueries client dependency
       require (paths single == paths selected.toArray) "replacement input closure changed"
       let .error (.userError failure) ← audit.toBaseIO
@@ -244,8 +247,31 @@ private def joint (nix : System.FilePath) (directory : System.FilePath)
     attachments == #[none, some "dev", some "alias"] && sameObservation receipt.table second.table &&
     receipt.table[dependency.path]? == first.original[dependency.path]? &&
     !sameMetadata receipt.table second.table) "joint capture lost selection order or historical rows"
-  auditJoint directory registry receipt dependency path
+  let context : ReadContext := ⟨registry, handles, "provider"⟩
+  let requested := (second.roots.toList ++ [dependency]).toFinset
+  let read := destinationReader.read context registry.destination requested
+  let .error (.refused .wrongDestination) ← destinationReader.read context "other" requested |
+    throw (IO.userError "certified a different destination")
+  let .error (.uncertain .differentRoots) ←
+      destinationReader.read context registry.destination second.roots.toList.toFinset |
+    throw (IO.userError "certified a strict subset of the retained selection")
+  let changedIdentity := { dependency with narSize := dependency.narSize + 1 }
+  let .error (.uncertain .differentRoots) ← destinationReader.read context registry.destination
+      (second.roots.toList ++ [changedIdentity]).toFinset |
+    throw (IO.userError "certified an artifact with a different NAR size")
+  let check := do
+    let .ok answer ← read | throw (IO.userError "missing joint destination certificate")
+    let observed := answer.view.revision
+    require (observed.scope.observation == "provider" && observed.roots == receipt.roots &&
+      observed.selector == registry.client.store && sameObservation observed.table second.table)
+      "certified another receiving observation"
+  check
+  auditJoint directory registry receipt dependency path do
+    let .ok _ ← read | throw (IO.userError "joint read refused")
+  check
   require (← authority.release aliasPin.handle) "could not release the alias"
+  let .error (.uncertain .noJointBinding) ← read |
+    throw (IO.userError "a retired alias supplied a joint destination certificate")
   require (← registry.observeSelected handles "lost-alias").isNone
     "one live address supplied a retired alias"
   let handles := #[first.handle, other.handle]
