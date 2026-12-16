@@ -172,7 +172,14 @@ private def advance (j : Job) (policy : Policy) (client : WorkerDispatch.Client)
     return true) with
   | .ok (.observed _ (some .unavailable) _) => throw (IO.userError "managed Start refused")
   | .ok (.observed none _ _) => throw (IO.userError "missing managed Observe snapshot")
-  | .ok (.observed (some _) _ _) => pure ()
+  | .ok (.observed (some snapshot) _ completion) =>
+    match snapshot.localReply, completion with
+    | some (.error ()), _ => throw (IO.userError "worker reported local failure without a success decision")
+    | some (.ok _), some (.decided .committed)
+    | some (.ok _), some (.decided .alreadyCommitted)
+    | none, none =>
+      IO.eprintln s!"managed request {j.call.key.request} pending settlement ({repr snapshot.phase})"
+    | _, _ => throw (IO.userError "unconfirmed managed completion")
   | .ok (.unbound binding) => throw (IO.userError s!"managed Bind failed ({repr binding})")
   | .error e => throw (IO.userError (unavailable e))
 
@@ -242,7 +249,9 @@ public def drive (j : Job) (policy : Policy) (transport : WorkerDispatch.ScopedT
       unless released do IO.eprintln s!"worker retirement pending for request {dst.key.request}"
       return released
     return true
-  | _ => throw (IO.userError "managed grant unavailable or unsuccessful")
+  | .terminal 0 .failed => throw (IO.userError "managed child failed, source recovery required")
+  | .terminal 0 .cancelled => throw (IO.userError "managed child cancelled, source recovery required")
+  | _ => throw (IO.userError "managed grant unavailable")
 
 
 /-- One bounded visit. A missing reply or pending visit never justifies

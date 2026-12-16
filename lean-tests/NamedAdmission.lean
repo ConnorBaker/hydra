@@ -1084,6 +1084,26 @@ private def bindSlot (source writer : Postgres.Transaction) (c : Config) (slot :
           if let some settings := slot.tools then (policy settings).prepare h)
         if let some settings := slot.tools then return ← executeChild settings job rpc handle port
         retirementCuts job
+        -- A local failure is not an authorized destination decision. No
+        -- Start, Complete or retirement should follow this observation.
+        let sent ← IO.mkRef false
+        let failed : WorkerDispatch.ScopedTransport := ⟨fun token h cmd => do
+          unless token == t.token && decide (h = handle) do return .error .scopeRejected
+          match cmd with
+          | .bind => return .ok (.binding .bound)
+          | .observe => return .ok (.observation (some ⟨.active, some (.error ())⟩))
+          | _ =>
+            sent.set true
+            return .error .launchRejected⟩
+        let localFailure : NamedRealizationConsumer.Postgres.Round :=
+          ⟨source, writer, c, t, slot.pool, ⟨fun _ => pure (), fun _ _ => false⟩, failed⟩
+        let .error cause ← (localFailure.visit ⟨call, 0⟩).toBaseIO
+          | throw (IO.userError "accepted local failure")
+        check (cause.toString.contains "worker reported local failure" && !(← sent.get) &&
+          (← store.authority call.key) == .pending (some 0) &&
+          (← origin.authority.authority call.key) == .pending (some 0) &&
+          (← store.held).contains (call.key, 0) && (← origin.authority.held).contains (call.key, 0))
+          "local failure changed a protected grant"
         -- Pending can still appear in the worker cache after cancellation.
         let stale ← IO.mkRef false
         rejectPage (bindSlot ⟨fun token h cmd => do
