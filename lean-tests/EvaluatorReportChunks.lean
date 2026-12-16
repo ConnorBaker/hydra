@@ -687,6 +687,8 @@ private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir f
   let chunks ← IO.mkRef (#[] : Array Nat)
   let seen ← IO.mkRef (#[] : Array (Journal.RecordField × Nat))
   let switch ← IO.mkRef false
+  let interrupt ← IO.mkRef true
+  let changeSeal ← IO.mkRef true
   let server := fun budget =>
     let pages := Grpc.registerBounded _root_.Grpc.Server.empty
       (SQLiteJournal.readBounded sqlite left (some id)) (some id)
@@ -697,7 +699,15 @@ private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir f
       require (key == attempt && n == 0 && limit == m && bound == budget) "wrong record request"
       seen.modify (·.push (field, off))
       let db := if (← switch.get) && field == .report && off > 0 then right else left
-      SQLiteJournal.recordChunks sqlite db (some id) key n field off limit bound) (some id) budget
+      let result ← SQLiteJournal.recordChunks sqlite db (some id) key n field off limit bound
+      if field == .outcome && off == m then
+        if ← interrupt.get then throw (IO.userError "interrupted outcome read")
+        if ← changeSeal.get then
+          let .chunk c := result | throw (IO.userError "missing outcome suffix")
+          let some stamp := c.terminal | throw (IO.userError "missing outcome stamp")
+          let changed := stamp.snapshot.set! 0 (stamp.snapshot[0]! ^^^ 1)
+          return .chunk { c with terminal := some { stamp with snapshot := changed } }
+      return result) (some id) budget
   withPeer (server metadata) fun ep => do
     let ep := { ep with timeoutMs := 120000 }
     let .ok receipt ← Grpc.readPageAtAuthority ep id attempt 0 1 metadata
@@ -725,14 +735,29 @@ private def checkRecordBudget (sqlite : String) : IO Unit := IO.FS.withTempDir f
       "reader reached the differing tail before detecting the switch"
     seen.set #[]
     switch.set false
-    let .ok receipt ← Grpc.readPageAtAuthority ep id attempt 0 1 (report.size + 1)
-      | throw (IO.userError "failed to restart at the exact server budget")
-    let .page page := receipt.value | throw (IO.userError "missing sealed page")
-    let #[row] := page.reports | throw (IO.userError "expected one retained row")
-    require (page.attempt == attempt && page.start == 0 && page.source == source && row.ordinal == 0 &&
-      row.report == report && page.terminal == some marker && (← chunks.get) == #[0, 0, 0, 0] &&
-      (← seen.get) == #[(.source, 0), (.report, 0), (.report, m), (.report, 2 * m), (.outcome, 0), (.outcome, m)])
-      "wrong record or component order after restart"
+    let reader := (Grpc.readerAtAuthority ep id (report.size + 1)).reader
+    let cursor := Remote.Cursor.initial attempt source
+    let expected : Array (Journal.RecordField × Nat) :=
+      #[(.source, 0), (.report, 0), (.report, m), (.report, 2 * m), (.outcome, 0), (.outcome, m)]
+    let .error failure ← (Remote.poll reader cursor 1).toBaseIO
+      | throw (IO.userError "interrupted outcome produced a poll result")
+    require (failure.toString.contains s!"gRPC status {_root_.Grpc.StatusCode.unavailable.toUInt32}:" &&
+      (← seen.get) == expected) "missing interruption at outcome suffix"
+    interrupt.set false
+    seen.set #[]
+    let .error conflict ← (Remote.poll reader cursor 1).toBaseIO
+      | throw (IO.userError "accepted a changed outcome identity")
+    require (conflict.toString.contains "record seal disappeared or changed" &&
+      (← seen.get) == expected) "missed changed outcome identity after fresh poll"
+    changeSeal.set false
+    seen.set #[]
+    let .ok done ← Remote.poll reader cursor 1 | throw (IO.userError "failed to restart the same poll")
+    let #[row] := done.reports | throw (IO.userError "expected one retained row")
+    require (done.cursor.attempt == attempt && done.cursor.source == source && row.ordinal == 0 &&
+      row.report == report && done.cursor.received == #[report] && done.cursor.terminal == some marker &&
+      done.cursor.outcome == some outcome && (← chunks.get) == #[0, 0, 0, 0, 0, 0] &&
+      (← seen.get) == expected) "wrong record or component order after restart"
+    IO.println "Recovered one retained report after interrupted and mismatched outcome suffixes"
 
 /-- Crossing component boundaries must retain the original record. -/
 private def checkRecordIdentity : IO Unit := do

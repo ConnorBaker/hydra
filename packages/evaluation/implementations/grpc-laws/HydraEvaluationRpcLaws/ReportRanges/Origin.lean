@@ -127,6 +127,7 @@ theorem Calls.retained {result : BytesResult}
   exact ⟨possible, digest⟩
 
 open private readRecord readRanges from HydraEvaluationRpc.Grpc.Client
+open private Remote.Cursor.completedMarker from HydraIngestion.Remote
 
 variable {p : Pull}
 
@@ -314,5 +315,63 @@ theorem Pull.covered_page
     rw [List.drop_eq_getElem_cons inside, same]
     exact List.prefix_append _ _
   · cases h : first.terminal <;> simp [h] at terminal ⊢ <;> exact terminal
+
+/-- An interrupted qualified read and the next successful component poll
+share the active cursor across an intervening IO action. Once that poll
+completes, its entire prefix and outcome agree with a later served snapshot. -/
+theorem Pull.retry_complete
+    {cursor : Remote.Cursor ByteArray ByteArray ByteArray}
+    {progress : Remote.Progress ByteArray ByteArray ByteArray}
+    {initial afterError s t u : World} {cause : IO.Error} {between : IO Unit}
+    {limit : Nat} {status : _root_.Grpc.Status}
+    {tag : Option String} {result : BytesResult} {later : Snapshot} {outcome : ByteArray}
+    (active : cursor.outcome = none) (attempt : cursor.attempt = p.attempt)
+    (ordinal : cursor.next = p.ordinal)
+    (valid : 0 < limit ∧ limit ≤ maxPageReports)
+    (cut : (readerAtAuthority p.endpoint p.id p.clientBudget).reader.readPage
+      p.attempt p.ordinal limit initial = .error cause afterError)
+    (waited : between afterError = .ok () s)
+    (budget : Returns (liftM p.endpoint.deadline : IO Nat) s p.deadline t)
+    (trace : Fallback.Exhausted p.endpoint p.deadline (some p.id) p.attempt p.ordinal limit t u)
+    (refused : Returns (readRanges p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget)
+      u (.error (0, .status status)) a)
+    (code : status.code == .resourceExhausted)
+    (ok : Returns (readRecord p.endpoint p.deadline p.attempt p.ordinal (some p.id) p.clientBudget status)
+      a (.ok (tag, result)) b)
+    (matched : p.matched)
+    (recordId : Pair → ByteArray) (outcomeId : ByteArray → ByteArray)
+    (capture : ∀ c, p.Callback c → Captured (p.Protected state) recordId outcomeId c)
+    (accepted : Remote.poll (readerAtAuthority p.endpoint p.id p.clientBudget).reader cursor limit s =
+      .ok (.ok progress) b)
+    (resumed : ProtectedReplay state cursor [])
+    (known : CoveredMarker state cursor.attempt cursor)
+    (done : progress.cursor.outcome = some outcome)
+    (served : Served state p.attempt later) :
+    Remote.poll (readerAtAuthority p.endpoint p.id p.clientBudget).reader cursor limit initial =
+      .error cause afterError ∧ progress.cursor.received.toList = later.rows ∧ later.outcome = some outcome := by
+  have interrupted : Remote.poll (readerAtAuthority p.endpoint p.id p.clientBudget).reader
+      cursor limit initial = .error cause afterError := by
+    have positive : ¬ (limit == 0) = true := by simp; omega
+    unfold Remote.poll
+    simp only [positive, active, Option.isSome_none, Bool.false_eq_true, ↓reduceIte]
+    apply EST.bind_error.mpr
+    left
+    unfold Remote.pollFresh
+    simp only [positive, attempt, ordinal]
+    exact EST.bind_error.mpr (.inl cut)
+  obtain ⟨page, raw, rfl, covered⟩ := p.covered_page valid budget trace refused code ok
+    matched recordId outcomeId capture
+  have reads : Reads state cursor initial ([] ++ progress.reports.toList) progress.cursor b := by
+    refine .step (.between (.retry .start interrupted) waited) active accepted ?_
+    intro other observed
+    rw [attempt, ordinal, page] at observed
+    cases observed
+    exact covered
+  obtain ⟨calls, _, _, protectedRows, marker⟩ := reads.replay resumed known
+  have seen : progress.cursor.terminal.isSome := by
+    cases eq : progress.cursor.terminal <;>
+      simp [Remote.Cursor.outcome, Remote.Cursor.completedMarker, eq] at done ⊢
+  rw [← attempt] at served
+  exact ⟨interrupted, replay_complete calls protectedRows done (marker seen) served⟩
 
 end Hydra.Evaluator.Grpc.RecordRange
