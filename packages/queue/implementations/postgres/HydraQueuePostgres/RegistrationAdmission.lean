@@ -27,6 +27,7 @@ public structure Expected where
   id : String
   /-- Worker named by that placement. -/
   worker : String
+  deriving DecidableEq
 
 /-- The authorized roster must include the resumed jobset, even when
 this pass reads a different source. -/
@@ -54,14 +55,26 @@ public def port (tx : Tx) (s : Scope) (read : String → IO String) (limit : Nat
 /-- Lock the exact roster and ledger authorization row for each journal
 or store transaction. The pool writer still acquires its own grant lock.
 Cursor movement uses a separate transaction and takes its own lock. -/
-public def command (s : Scope) (sql : String) : Except String String := do
+private def scopedCommand (s : Scope) (retained install : Bool) (sql : String) : Except String String := do
   let guard ← PostgresCursor.guardScope s.cursor
+  let lock := if install then "UPDATE" else "SHARE"
+  let required := if retained then "TRUE" else "FALSE"
   return s!"DO $roster$ BEGIN
     PERFORM FROM {table}.registration_cursor c, {table}.pool p
-      WHERE {guard} FOR SHARE OF c;
+      WHERE {guard} FOR {lock} OF c;
     IF NOT FOUND THEN RAISE EXCEPTION 'missing or changed scheduler authorization'; END IF;
   END $roster$;
+  DO $mode$ BEGIN
+    IF (to_regclass('{table}.proposal_enrollment') IS NOT NULL) <> {required} THEN
+      RAISE EXCEPTION 'wrong scheduler enrollment mode';
+    END IF;
+  END $mode$;
   {sql}"
+
+/-- A scheduler with externally supplied expectations can use only a
+ledger that has not switched to retained enrollment. -/
+public def command (s : Scope) (sql : String) : Except String String :=
+  scopedCommand s false false sql
 
 /-- Even observation transactions need write access for the row lock. -/
 public def ledger (tx : Tx) (s : Scope) : Tx := fun sql _ => do
@@ -118,6 +131,21 @@ public def provision (tx : Tx) (s : Scope) : IO Unit := do
   discard <| PostgresRegistration.Cursor.observe tx s
   discard <| PostgresGrantProposalJournal.openWith (ledger tx s) (journalName s)
 
+/-- Attach the authorized scheduler port to its protected caller,
+cursor and ordinary pool. The caller must assemble this same scope. -/
+private def runPort (tx guarded : Tx) (s : Scope) (limit : Nat) (service : RegistrationAdmission.Port)
+    (id : String)
+    (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
+    (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) :
+    IO AdmissionLoop.Exit := do
+  unless 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty do
+    throw (IO.userError "invalid registration page size or observation identifier")
+  s.binding.verify
+  discard <| PostgresRegistration.Cursor.observe tx s
+  let journal ← PostgresGrantProposalJournal.recoverWith guarded (journalName s)
+  let store ← ResourceReservedPostgres.openWith guarded s.pool s.limits
+  RegistrationAdmission.runOnce service journal store id planner observe
+
 /-- Run one pass against the previously provisioned ordinary pool, caller
 and cursor. Supply independent original expectations covering pending
 proposals as well as new work. Authentication of the registry reader and
@@ -126,15 +154,8 @@ public def runOnce (tx : Tx) (s : Scope) (read : String → IO String) (limit : 
     (expected : Call → Option Expected) (id : String)
     (planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan))
     (observe : Array (AdmissionLoop.Observation UInt64 UInt64 String) → IO Unit) :
-    IO AdmissionLoop.Exit := do
-  unless 0 < limit && limit ≤ 256 && !id.trimAscii.isEmpty do
-    throw (IO.userError "invalid registration page size or observation identifier")
-  s.binding.verify
-  discard <| PostgresRegistration.Cursor.observe tx s
-  let guarded := ledger tx s
-  let journal ← PostgresGrantProposalJournal.recoverWith guarded (journalName s)
-  let store ← ResourceReservedPostgres.openWith guarded s.pool s.limits
-  RegistrationAdmission.runOnce (port tx s read limit expected) journal store id planner observe
+    IO AdmissionLoop.Exit :=
+  runPort tx (ledger tx s) s limit (port tx s read limit expected) id planner observe
 
 /-- Even a stopped pass may report failed attempts. Its setup nevertheless
 reopened the original roster cursor, scoped journal and named store, and
@@ -147,7 +168,7 @@ public theorem opened {tx : Tx} {s : Scope} {read limit expected id planner obse
       ResourceReservedPostgres.openWith (ledger tx s) s.pool s.limits w = .ok store x ∧
       RegistrationAdmission.runOnce (port tx s read limit expected) journal store id planner observe x =
         .ok exit b := by
-  unfold runOnce at ok
+  unfold runOnce runPort at ok
   split at ok
   · obtain ⟨⟨⟩, u, valid, ok⟩ := EST.bind_ok.mp ok
     obtain ⟨_, _, observed, ok⟩ := EST.bind_ok.mp ok
