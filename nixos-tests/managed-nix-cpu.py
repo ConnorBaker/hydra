@@ -1,4 +1,5 @@
 """Guest-only controlled builds on three separate managed Nix boundaries."""
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -51,6 +52,7 @@ class Job:
     def __init__(self, cfg, label, port):
         self.label = label
         self.spinner_fd = None
+        self.registration = None
         self.enabled = not label.endswith("ordinary")
         root = Path(cfg["state"]) / label
         root.mkdir(mode=0o700)
@@ -142,6 +144,8 @@ class Job:
 
     def finish(self):
         self.command("finish")
+        if self.spinner_fd is not None:
+            assert select.select([self.spinner_fd], [], [], 0)[0], "joined with the busy child still alive"
         self.check_hold(joined=True)
         run(self.store, "--store", "local", "--verify-path", self.out)
         assert Path(self.out).read_text() == f"built-{self.label}\n"
@@ -175,6 +179,7 @@ class Job:
                 return found[0]
 
         self.spinner = until(responder, 5, "no unique busy child with the reply descriptor")
+        self.registration = self.marker.open()
         self.spinner_fd = os.pidfd_open(int(self.spinner))
         self.group_stat = self.path.stat()
         self.reply_stat = self.reply.stat()
@@ -187,6 +192,25 @@ class Job:
         assert os.path.samestat(self.reply_stat, self.reply.stat())
         assert os.path.samestat(self.reply_stat, os.stat(f"/proc/{self.spinner}/fd/9"))
         assert not select.select([self.spinner_fd], [], [], 0)[0]
+
+    def spinner_ticks(self):
+        # Fields 14 and 15 are the child's own user and system CPU ticks.
+        self.check_spinner()
+        fields = Path(f"/proc/{self.spinner}/stat").read_text().rsplit(")", 1)[1].split()
+        return int(fields[11]) + int(fields[12])
+
+    def check_spent(self):
+        # Pin the original open file across worker and controller replacement.
+        assert os.path.samestat(os.fstat(self.registration.fileno()), self.marker.stat())
+        try:
+            fcntl.flock(self.registration, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            pass
+        else:
+            fcntl.flock(self.registration, fcntl.LOCK_UN)
+            raise AssertionError("spent registration lost its exclusive owner")
+        self.registration.seek(0)
+        assert self.registration.read() == self.nonce + "+"
 
     def challenge(self):
         self.check_spinner()
@@ -235,6 +259,73 @@ def check_controller(identity, pidfd):
     assert current["InvocationID"] == identity["InvocationID"]
 
 
+def no_rearm(pidfd, identity, first, second, ordinary, frozen_us):
+    # Continue beyond the policy cooldown. Check cumulative frozen time as
+    # well as the instantaneous flag, including at the observation endpoints.
+    proc = Path("/proc") / identity["MainPID"]
+    jobs = first, second, ordinary
+    deltas = []
+    for _ in range(2):
+        initial_ticks = second.spinner_ticks()
+        writes = metric(proc / "io", "syscw:")
+        before = [job.cpu() for job in jobs]
+        sleep(4)
+        check_controller(identity, pidfd)
+        assert metric(proc / "io", "syscw:") > writes
+        for job, initial in zip(jobs, before, strict=True):
+            assert job.cpu() > initial and not job.frozen()
+            job.check_hold()
+        assert first.frozen_time() == ordinary.frozen_time() == 0
+        assert second.frozen_time() == frozen_us
+        second.check_spent()
+        ticks = second.spinner_ticks() - initial_ticks
+        assert ticks > 0, ticks
+        deltas.append(ticks)
+        assert first.marker.read_text() == first.nonce and not ordinary.marker.exists()
+    return deltas
+
+
+def replace_services(previous, first, second, ordinary):
+    # The service handling RPCs can restart without replacing the build.
+    unit = "fixture-" + second.label + ".service"
+    old = props(unit)
+    assert old["ActiveState"] == "active" and old["InvocationID"]
+    second.check_spent()
+    second.check_spinner()
+    second.unchanged()
+    frozen_us = second.frozen_time()
+    worker_fd = os.pidfd_open(int(old["MainPID"]))
+    try:
+        assert not select.select([worker_fd], [], [], 0)[0]
+        run("systemctl", "restart", unit)
+        assert select.select([worker_fd], [], [], 0)[0]
+    finally:
+        os.close(worker_fd)
+    until(lambda: listening(second.port), 30, unit)
+    worker = props(unit)
+    assert worker["InvocationID"] and worker["InvocationID"] != old["InvocationID"]
+    second.unchanged()
+    second.check_spent()
+    second.check_spinner()
+    run("systemctl", "start", arbiter)
+    current = props(arbiter)
+    assert current["InvocationID"] and current["InvocationID"] != previous["InvocationID"]
+    controller_fd = os.pidfd_open(int(current["MainPID"]))
+    try:
+        check_controller(current, controller_fd)
+        deltas = no_rearm(controller_fd, current, first, second, ordinary, frozen_us)
+        second.unchanged()
+        assert props(unit)["InvocationID"] == worker["InvocationID"]
+    finally:
+        os.close(controller_fd)
+        run("systemctl", "stop", arbiter)
+    print("HYDRA_CPU_REPLACEMENT", json.dumps({
+        "unit": second.unit, "invocation": second.invocation, "frozenUsec": frozen_us,
+        "worker": worker["InvocationID"], "controller": current["InvocationID"],
+        "spinnerCpuTicks": deltas, "noRearmWindowSeconds": 8,
+    }), flush=True)
+
+
 def expiry(pidfd, identity, first, second, ordinary):
     # Stall the sole writer of the watchdog control pipe. Do not stop the
     # watchdog, the build supervisor, the Nix worker or a whole unit.
@@ -265,22 +356,7 @@ def expiry(pidfd, identity, first, second, ordinary):
         signal.pidfd_send_signal(pidfd, signal.SIGCONT)
     until(lambda: not stopped(), 2, "controller did not resume")
     check_controller(identity, pidfd)
-    # Continue beyond the policy cooldown. Check cumulative frozen time as
-    # well as the instantaneous flag, including at the observation endpoints.
-    jobs = first, second, ordinary
-    for _ in range(2):
-        writes = metric(proc / "io", "syscw:")
-        before = [job.cpu() for job in jobs]
-        sleep(4)
-        check_controller(identity, pidfd)
-        assert metric(proc / "io", "syscw:") > writes
-        for job, initial in zip(jobs, before, strict=True):
-            assert job.cpu() > initial and not job.frozen()
-            job.check_hold()
-        assert first.frozen_time() == ordinary.frozen_time() == 0
-        assert second.frozen_time() == frozen_us
-        assert second.marker.read_text() == second.nonce + "+"
-        assert first.marker.read_text() == first.nonce and not ordinary.marker.exists()
+    deltas = no_rearm(pidfd, identity, first, second, ordinary, frozen_us)
     prefix = f"hydra-cpu-watchdog invocation={second.invocation} "
     expected = prefix + "reason=deadline requested=1 release=cleared age_ms="
     log = run("journalctl", "--boot", "--no-pager", "-o", "cat", "--grep=^" + prefix)
@@ -290,7 +366,7 @@ def expiry(pidfd, identity, first, second, ordinary):
     age = int(line.removeprefix(expected))
     assert 0 <= age < 500
     return {"stalledToObservedThawSeconds": resumed - stalled,
-            "noRearmWindowSeconds": 8, "proposalAgeMs": age}
+            "spinnerCpuTicks": deltas, "noRearmWindowSeconds": 8, "proposalAgeMs": age}
 
 
 def exercise(pidfd, first, second, ordinary, identity=None):
@@ -307,7 +383,7 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     until(second.frozen, 55, "no pause of the younger eligible unit")
     paused = monotonic()
     assert paused - started >= 5, "younger payload paused before sustained demand"
-    assert second.marker.read_text() == second.nonce + "+"
+    second.check_spent()
     assert first.marker.read_text() == first.nonce and not ordinary.marker.exists()
     assert not first.frozen() and not ordinary.frozen()
     second.challenge()
@@ -328,6 +404,7 @@ def exercise(pidfd, first, second, ordinary, identity=None):
     for job in jobs:
         job.check_hold()
     second.check_spinner()
+    second.check_spent()
     assert second.reply.read_bytes() == b"" and second.frozen()
     timing = loss(pidfd, second) if identity is None else expiry(pidfd, identity, *jobs)
     assert (second.path / "cgroup.freeze").read_text().strip() == "0"
@@ -361,16 +438,23 @@ def scenario(cfg, prefix):
     try:
         check_controller(identity, pidfd)
         exercise(pidfd, *jobs, identity=identity if prefix else None)
+        if not prefix:
+            replace_services(identity, *jobs)
+        jobs[1].check_spinner()
+        jobs[1].check_spent()
+        jobs[1].check_hold()
+        for job in jobs:
+            (job.gate / "release").touch(exist_ok=False)
+        for job in jobs:
+            job.finish()
+            until(lambda: not job.marker.exists(), 10, "registration remained after exit")
+            run("systemctl", "stop", "fixture-" + job.label)
     finally:
         os.close(pidfd)
         if jobs[1].spinner_fd is not None:
             os.close(jobs[1].spinner_fd)
-    for job in jobs:
-        (job.gate / "release").touch(exist_ok=False)
-    for job in jobs:
-        job.finish()
-        until(lambda: not job.marker.exists(), 10, "registration remained after exit")
-        run("systemctl", "stop", "fixture-" + job.label)
+        if jobs[1].registration is not None:
+            jobs[1].registration.close()
     print("All three original grants settled with verified outputs.")
     return jobs
 
