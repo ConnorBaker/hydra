@@ -832,8 +832,9 @@ private def checkReconnect : IO Unit := do
 
 -- Keep the real tables independent. Translate the second listener's handle
 -- only at the test boundary to simulate a collision without changing draw.
+-- Vary either the planner or the order of offers on the second listener.
 open Hydra.Scheduler.Grpc in
-private def checkRetryRoute : IO Unit := do
+private def checkRetryRoute (reorder : Bool) : IO Unit := do
   let a : Snapshot.Alternative := ⟨"a", "A", #[1]⟩
   let b : Snapshot.Alternative := ⟨"b", "B", #[1]⟩
   let input : Snapshot := ⟨"equal", #[⟨"cpu", 1, 0⟩], #[⟨"j", .evaluation, #[a, b]⟩]⟩
@@ -872,13 +873,18 @@ private def checkRetryRoute : IO Unit := do
         finishes.modify (·.push (bytes, reply.1))
         if (← finishes.get).size == 1 then drop.set true
       return reply }
-  withServer input (decorate := fun s => { s with methods := s.methods.map translate })
-      (solve := fun _ _ => pure (.ok other)) fun replacement count => do
+  let secondInput := if reorder then { input with requests := #[⟨"j", .evaluation, #[b, a]⟩] } else input
+  if reorder then
+    expect ((Upload.Client.header secondInput).encode == (Upload.Client.header input).encode &&
+      (← IO.ofExcept secondInput.plan) == other) "reordering must change first fit under the same header"
+  withServer secondInput (decorate := fun s => { s with methods := s.methods.map translate })
+      (solve := fun _ => if reorder then firstFitPlanner else fun _ => pure (.ok other))
+      fun replacement count => do
     let deadline := (← IO.monoMsNow) + 15000
     let rpc := fun addr => unaryPayloadBefore "127.0.0.1" addr deadline .default Upload.service
     let peer := rpc replacement
-    let opened ← call peer "Begin" (Upload.Client.header input).encode UploadAck.decode
-    let .ok () ← Upload.Client.sendPages peer .default opened.upload_id input
+    let opened ← call peer "Begin" (Upload.Client.header secondInput).encode UploadAck.decode
+    let .ok () ← Upload.Client.sendPages peer .default opened.upload_id secondInput
       | throw (IO.userError "second listener did not accept the snapshot")
     withServer input (decorate := fun s => { s with methods := s.methods.map interrupt })
         (cut := some drop) fun original solves => do
@@ -898,7 +904,8 @@ private def checkRetryRoute : IO Unit := do
         | throw (IO.userError "matching Finish was rejected")
       let .ok mistaken ← Upload.Read.readPlan peer pos.upload_id input extent
         | throw (IO.userError "second listener did not return its feasible plan")
-      expect (mistaken == other && mistaken != plan && (← count.get) == 1)
+      expect (mistaken == other && mistaken != plan && (← count.get) == 1 &&
+        @decide _ (acceptedOutsideFirstFit input mistaken))
         "equal receipts failed to distinguish the two service histories"
       discard <| call peer "Release" (UploadId.encode ⟨opened.upload_id⟩) UploadAck.decode
 
@@ -1140,7 +1147,8 @@ def main : IO Unit := do
   checkLifetime
   checkLargePlan
   checkReconnect
-  checkRetryRoute
+  checkRetryRoute false
+  checkRetryRoute true
   checkRetryStops
   withServer largePlacement.1 checkLargeUpload
   IO.println "positional native placement upload passed"

@@ -181,6 +181,71 @@ theorem planBefore_associated {name : String} {address : Std.Net.SocketAddressV4
   have origin := delivery.origin beginCall appends
   exact ⟨origin, registered host link (origin.exchange following) inputCodec responseCodec selectionCodec⟩
 
+/-- Both native upload clients retain the exact gap before the successful
+Finish. Given ordered handler receipts and codec fidelity on the first-fit
+listener, the caller gets the first-fit plan for its own ordered requests,
+even if the successful Finish replayed a publication. -/
+theorem Registered.first_fit {name : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {limits : Envelope.Limits} {snapshot : Snapshot}
+    {plan : Snapshot.Plan} {before after : World}
+    {gap : ByteArray → World → World → Prop}
+    (ok : Registered name address deadline limits snapshot plan before after gap) :
+    let peer : Endpoint := fun d => Grpc.unaryPayloadBefore name address d limits service
+    let call := peer deadline
+    ∃ token inputs outputs opened sealed sent startRead lastRead reply,
+      Acknowledged call "Begin" (header snapshot).encode before
+        ⟨token, snapshot.id, toString 0, toString snapshot.requests.size⟩ opened ∧
+      Appends call token snapshot 0 opened inputs sealed ∧
+      inputs.flatten = snapshot.requests.toList ∧
+      gap (hydra_scheduler_v1.UploadPosition.encode ⟨token, toString snapshot.requests.size⟩)
+        sealed sent ∧
+      callNativeBefore name address deadline limits service "Finish"
+        (hydra_scheduler_v1.UploadPosition.encode ⟨token, toString snapshot.requests.size⟩) sent =
+          .ok (.ok reply) startRead ∧
+      Read.Trace call token snapshot 0 startRead outputs lastRead ∧
+      Response.Contiguous token snapshot.id plan.selected.size 0 outputs ∧
+      plan.selected.toList = outputs.flatMap (·.rows.toList) ∧
+      (Placement.caller snapshot).MTr .ready [.request snapshot, .response plan] (.accepted plan) ∧
+      Cleanup peer deadline token lastRead after ∧
+      let events := Session.history snapshot token plan.selected.size inputs (outputs.map (·.rows.toList)) plan
+      (Session.caller snapshot).MTr .ready events (.done plan) ∧
+      ∀ host link a,
+        host.planner = firstFitPlanner →
+        Server.InputDelivery host link call token snapshot inputs before opened (Server.beforeEdit host.table a) →
+        Server.Following host link call token snapshot sent startRead reply.message plan.selected.size a →
+        (∀ part ∈ inputs, Grpc.decodeRequestBatch snapshot.resources
+          (encode snapshot part) = .ok part.toArray) →
+        (∀ first last rows,
+          Server.Computed host link token snapshot sent startRead reply.message first last rows →
+          let response := Server.ack token (Server.common snapshot) 0 rows.size
+          decodeAck response.encode = .ok response) →
+        (0 < plan.selected.size → ∀ first last candidate,
+          host.planner snapshot first = .ok (.ok candidate) last →
+          snapshot.Valid candidate → Delivery.Codec snapshot candidate) →
+        Server.InputOrigin host link call token snapshot inputs before opened (Server.beforeEdit host.table a) ∧
+        Placement.Service.Delivered Placement.Service.firstFit snapshot plan ∧
+        ∃ first last,
+          Server.Computed host link token snapshot sent startRead reply.message first last
+            (Delivery.encodeRows plan) ∧
+          host.planner snapshot first = .ok (.ok plan) last ∧
+          (Global.service (fun s p => host.planner s first = .ok (.ok p) last) snapshot plan).MTr .ready
+            events (.done plan) ∧ Global.Projects snapshot events := by
+  obtain ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply, _, beginCall,
+    appends, skipped, ran, _, _, _, _, _, _, _, trace, reconstructed, cleanup, caller, registered⟩ := ok
+  obtain ⟨contiguous, rows, _⟩ := Response.reconstruct_exact reconstructed
+  refine ⟨token, inputs, outputs, opened, sealed, sent, startRead, lastRead, reply, beginCall,
+    appends, Session.history_order caller, skipped, ran, trace, contiguous, rows,
+    Response.caller_trace reconstructed, cleanup, caller, ?_⟩
+  intro host link a reference delivery following inputCodec responseCodec selectionCodec
+  have origin := delivery.origin beginCall appends
+  obtain ⟨first, last, computed, produced, serviceTrace⟩ :=
+    registered host link (origin.exchange following) inputCodec responseCodec selectionCodec
+  refine ⟨origin, (Placement.Service.firstFit_iff ..).mpr ?_, first, last, computed, produced, serviceTrace⟩
+  rw [reference] at produced
+  unfold firstFitPlanner at produced
+  cases planned : snapshot.plan <;> rw [planned] at produced <;> cases produced
+  rfl
+
 end Client
 end Hydra.Scheduler.Grpc.Upload
 
