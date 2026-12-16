@@ -634,6 +634,12 @@ With {bpref "placement-upload-input"}[matched inputs], this gives the exact coun
 `Release` on a nonempty result can acknowledge exactly like an empty `Finish` for that snapshot. Substitution can suppress all reads when empty advice validates. The client discards the cleanup reply. Bytes alone identify neither method, invocation, generation nor cleanup success.
 :::
 
+:::theorem "placement-upload-receiving-refusal" (parent := "planner-rpc-implementation") (uses := "native-placement-routes, placement-upload-table") (lean := "Hydra.Scheduler.Grpc.Upload.Server.afterSweep, Hydra.Scheduler.Grpc.Upload.Server.afterRefusal, Hydra.Scheduler.Grpc.Upload.Server.finish_incomplete, Hydra.Scheduler.Grpc.Upload.Server.read_receiving")
+Consider a single request within the listener’s byte limit whose fields and position decode successfully. At the registered handler’s mutex visit, the handle must still be receiving after the idle sweep. If the cursor falls short, even a `Finish` naming the declared count returns `FAILED_PRECONDITION`. A `Read` returns the same status even when every request has arrived. Both replies have empty bodies. The handler commits only the sweep and returns at the first unlock.
+
+The cursor must come from the table. In the placement upload fixture, a prefix of nine requests receives the same acknowledgement before and after the tenth arrives. The first `Finish` at ten fails. After the last Append and a replay of the prefix, the same `Finish` succeeds. The fixture repeats the test at one hundred requests.
+:::
+
 :::theorem "placement-upload-finish-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-finish, placement-upload-edit-receipts, native-placement-routes") (lean := "Hydra.Scheduler.Grpc.Upload.Server.FinishReceipt, Hydra.Scheduler.Grpc.Upload.Server.finish_receipt, Hydra.Scheduler.Grpc.Upload.Server.beforeEdit, Hydra.Scheduler.Grpc.Upload.Server.FinishReceipt.replay, Hydra.Scheduler.Grpc.Upload.Server.replay_count")
 An OK invocation of the registered `Finish` handler identifies its table and the close it committed. Either close returned a stored success or the handler solved the closed pages and committed those output rows in a separate mutex visit. Other edits can intervene.
 
