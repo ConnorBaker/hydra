@@ -1,5 +1,7 @@
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryRpc.NamedDelivery.Grpc
+import HydraDeliveryRpc.NamedDelivery.Archive
+import HydraDeliveryLaws.NamedDelivery.Publication
 import HydraDeliveryLaws.NamedReceipt.Receiver
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
 import HydraFoundation.EST
@@ -265,3 +267,52 @@ theorem restart_reads {id : NamedRealizationConsumer.Identity}
     fun address => (rows address).symm.trans (entries address), verified⟩
 
 end Hydra.Controller.NamedDelivery.Grpc
+
+namespace Hydra.Controller.NamedDelivery.Archive
+
+open Hydra.Controller.NamedDelivery.Publication
+
+/-- A paired lookup returning an entry used the original sender lock,
+issuance and first confirmation. The caller separately authenticates this
+peer and supplies fidelity of the codec at this payload. Current receiver
+retention still requires a fresh Observe. -/
+theorem handled {limit resolve input output q e} {s t : ST.Internal.Void IO.RealWorld}
+    (decoded : decodeRequest limit input = some q)
+    (ok : handle limit resolve input s = .ok (output, .ok) t)
+    (accepted : decodeReply limit q output = some (some e))
+    (faithful : ∀ saved, encodeReply q saved = output → saved = some e) :
+    e.issued.request.selection = q.selection ∧ e.issued.request.receiver = q.receiver ∧
+    ∃ path, resolve q.selection q.receiver = some path ∧
+      loadAck path s = .ok (some e) t ∧ ReadAck path e s t := by
+  obtain ⟨_, selection, receiver⟩ := decodeReply_exact accepted
+  unfold handle at ok
+  rw [decoded] at ok
+  dsimp only at ok
+  cases selected : resolve q.selection q.receiver with
+  | none => rw [selected] at ok; cases ok
+  | some path =>
+    rw [selected] at ok
+    obtain ⟨value, u, read, rest⟩ := EST.bind_ok.mp ok
+    have lift : (liftM (loadAck path).toBaseIO : IO (Except IO.Error (Option Entry))) s =
+        match loadAck path s with
+        | .ok answer v => EST.Out.ok (Except.ok answer) v
+        | .error err v => EST.Out.ok (Except.error err) v := by
+      change EST.Out.ok ((loadAck path).toBaseIO s).val ((loadAck path).toBaseIO s).state = _
+      unfold EIO.toBaseIO
+      cases loadAck path s <;> rfl
+    rw [lift] at read
+    cases loaded : loadAck path s with
+    | error => rw [loaded] at read; cases read; cases rest
+    | ok saved =>
+      rw [loaded] at read
+      cases read
+      dsimp only at rest
+      split at rest
+      case isFalse => cases rest
+      split at rest
+      case isTrue => cases rest
+      cases rest
+      rw [faithful saved rfl] at loaded
+      exact ⟨selection, receiver, path, rfl, loaded, loadAck_read loaded⟩
+
+end Hydra.Controller.NamedDelivery.Archive

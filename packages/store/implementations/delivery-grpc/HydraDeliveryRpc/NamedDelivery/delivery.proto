@@ -51,3 +51,20 @@ message Reply {
   Outcome outcome = 2;
   bytes report = 3; // canonical receiving report JSON for CONFIRMED only
 }
+
+// A separate read-only peer, deployed beside the protected sender records.
+// No caller-supplied string is a local path or a receiving route.
+service PublicationArchive {
+  rpc Lookup(ArchiveRequest) returns (ArchiveReply);
+}
+
+message ArchiveRequest {
+  bytes selection = 1; // canonical Issuance.Selection JSON, including registration and trigger
+  string receiver = 2;
+  bytes challenge = 3; // 32 fresh bytes
+}
+
+message ArchiveReply {
+  ArchiveRequest request = 1; // exact echo
+  bytes event = 2; // canonical Publication.Entry JSON, or explicit JSON null for absence
+}
