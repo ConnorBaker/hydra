@@ -363,6 +363,7 @@ with subtest("The checkout example runs both queue stages with HiGHS and serves 
     retry(matching_proposal, timeout=timeout)
     machines = observe("/machines", origin=base)
     assert machines["realizationRoutes"] == ["19"], machines
+    assert machines["realizationHolds"] == [{"claimant": "19", "held": 0}], machines
     answered = '.realizationChecks == [{"claimant": "19", "response": "answered"}]'
     machine.wait_until_succeeds(
         fetch(base + "/machines") + " | " + shlex.join([tools["jq"], "-e", answered]), timeout=timeout,

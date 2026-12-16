@@ -249,7 +249,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
   * Live progress from remote workers, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
-  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], pool usage and shared queue capacity
+  * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], {bpref "scheduled-route-observation"}[named worker replies], {bpref "scheduled-proposal-view"}[proposal order], {bpref "scheduled-route-holds"}[held grants per route] and shared queue capacity
   * Global queue order, continuous worker liveness and actual machine load
 * * Trace dependencies
   * Derivation and output paths and optional {bpref "jobset-declared-inputs"}[declared direct inputs] through the local API
@@ -451,6 +451,14 @@ A gateway that returns an empty steps list on failure introduces a successful ob
 A successful remote Operations read reports the configured scheduler roster when disclosed. For a realization consumer that constructs its client map from this same configuration, the reported claimant IDs occur once each, in route order, and are exactly the keys in the map. Without a disclosed roster the field carries no observation. The gateway lists jobsets before requesting the separate pool reading from the installed queue. Without a queue it returns no pool reading.
 
 Reordering disclosed claimants distinguishes successful reads. Changing an endpoint while preserving the ordered IDs leaves this projection unchanged. Deployment must bind the gateway’s copy to the actual consumer configuration. The IDs alone establish neither placement nor worker availability.
+:::
+
+:::definition "scheduled-route-holds" (parent := "jobset-web-implementation") (uses := "scheduled-roster-projection, scheduled-pool-resources") (lean := "Hydra.Jobset.RouteHold, Hydra.Completion.ResourceReservedSQLite.scopedHeldCounts, Hydra.Web.Jobsets.NamedQueue.checkedHolds, Hydra.Web.Jobsets.NamedQueue.checkedHolds_exact, Hydra.Web.Jobsets.NamedQueue.readRouteHolds, Hydra.Web.Jobsets.NamedQueue.readRouteHolds_disabled")
+One named SQLite transaction checks the original ledger lineage, worker scope and pool. For each disclosed claimant it counts unreleased grants in the realization request interval, including superseded and terminal assignments. The request interval separates evaluator grants even when claimant IDs coincide. This assumes the queue’s protected allocation convention. A grant alone does not establish launch or execution.
+
+The gateway accepts only a complete reading in roster order. A disabled or failed read supplies no counts. A successful read includes zero for each route without holds. Capacity, route responses and these counts can come from different instants. One grant can charge several resource units.
+
+`NamedResources.lean` exercises both request boundaries, supersession, release and loss of the worker scope. In `NamedQueueGateway.py`, claimant `19` has one hold before worker dispatch and while the builder waits. Its count returns to zero after release while the evaluator still holds its grant.
 :::
 
 :::definition "scheduled-route-observation" (parent := "jobset-web-implementation") (uses := "scheduled-roster-projection, worker-route-check-exchange") (lean := "Hydra.Jobset.RouteObservation, Hydra.Jobset.RouteResponse, Hydra.Web.Jobsets.NamedQueue.checkRoute, Hydra.Web.Jobsets.NamedQueue.checkRoute_answered, Hydra.Web.Jobsets.NamedQueue.readRouteChecks, Hydra.Web.Jobsets.NamedQueue.readRouteChecks_disabled")

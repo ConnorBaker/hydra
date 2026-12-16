@@ -780,6 +780,14 @@ public structure RouteObservation where
   response : RouteResponse
   deriving BEq, Repr
 
+/-- Unreleased grants attributed to one scheduled realization route. -/
+public structure RouteHold where
+  /-- Claimant ID in the disclosed scheduler roster. -/
+  claimant : UInt64
+  /-- Held assignments, including those awaiting settlement after completion. -/
+  held : Nat
+  deriving BEq, Repr
+
 /-- Configured roles, shared limits and one jobset listing. Pool usage and
 the listing are separate observations. No cross-provider snapshot is assumed. -/
 public structure Operations where
@@ -803,6 +811,9 @@ public structure Operations where
   realizationRoutes : Option (Array UInt64) := none
   /-- Optional checks in the disclosed realization roster's order. -/
   realizationChecks : Option (Array RouteObservation) := none
+  /-- One count per disclosed realization route in order. Missing means no
+  reading. A successful reading includes routes with zero holds. -/
+  realizationHolds : Option (Array RouteHold) := none
 
 /-- The evidence consulted for a cross-jobset observation. -/
 public inductive CatalogSource where

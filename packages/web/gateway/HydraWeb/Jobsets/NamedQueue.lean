@@ -53,6 +53,8 @@ structure Config where
   readCapacity : Bool := false
   /-- Challenge disclosed scheduler routes on each operations read. -/
   readRouteChecks : Bool := false
+  /-- Disclose counts across all jobsets for each realization claimant. -/
+  readRouteHolds : Bool := false
   /-- Private observation supplied by the named scheduler launcher. -/
   proposalDirectory : Option System.FilePath := none
   /-- Opt in to publishing realization route IDs for this queue. -/
@@ -70,6 +72,7 @@ instance : FromJson Config where
       readRetainedObservations := ← fromJson? ((← json.getObj?).getD "readRetainedObservations" (toJson false))
       readCapacity := ← fromJson? ((← json.getObj?).getD "readCapacity" (toJson false))
       readRouteChecks := ← fromJson? ((← json.getObj?).getD "readRouteChecks" (toJson false))
+      readRouteHolds := ← fromJson? ((← json.getObj?).getD "readRouteHolds" (toJson false))
       proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
       schedulerRoster := ← json.getObjValAs? (Option SchedulerRoster) "schedulerRoster" }
 
@@ -77,6 +80,7 @@ instance : FromJson Config where
 The operator must supply the same configuration to the scheduler. -/
 def Config.checkRoster (config : Config) (database : System.FilePath) : Except String Unit := do
   let some roster := config.schedulerRoster | do
+    if config.readRouteHolds then throw "readRouteHolds requires a scheduler roster"
     if config.readRouteChecks then throw "readRouteChecks requires a scheduler roster"
     return ()
   let consumer := roster.consumer
@@ -119,6 +123,8 @@ structure Gateway where
   activityRoute : UInt64 → Option (String × Transport.Grpc.Endpoint) := fun _ => none
   resources : IO (Option (Array PoolResource)) := pure none
   routeChecks : IO (Option (Array RouteObservation)) := pure none
+  /-- Complete ordered reading of unreleased assignments, if supplied. -/
+  routeHolds : IO (Option (Array RouteHold)) := pure none
 
 private def parse (bytes : ByteArray) : Except String Json := do
   let some text := String.fromUTF8? bytes | throw "invalid scheduled work binding"
@@ -337,6 +343,36 @@ theorem readResources_disabled (sqlite : System.FilePath) (config : Config)
     readResources sqlite config lineage identity = pure none := by
   simp [readResources, disabled]
 
+/-- A partial or reordered reading cannot supply zeros for missing routes. -/
+def checkedHolds (routes : Array UInt64) (counts : Array (UInt64 × Nat)) :
+    Option (Array RouteHold) :=
+  let rows := counts.map fun (id, n) => RouteHold.mk id n
+  if rows.map (·.claimant) = routes then some rows else none
+
+theorem checkedHolds_exact {routes : Array UInt64} {counts : Array (UInt64 × Nat)}
+    {rows : Array RouteHold} (read : checkedHolds routes counts = some rows) :
+    rows.map (·.claimant) = routes ∧ rows.map (fun row => (row.claimant, row.held)) = counts := by
+  simp only [checkedHolds] at read
+  split at read
+  · cases read
+    exact ⟨by assumption, by simp [Array.map_map, Function.comp_def]⟩
+  · contradiction
+
+/-- Read the realization interval only. The grant remains counted until
+release even when the work is terminal or a successor has taken over. -/
+def readRouteHolds (sqlite : System.FilePath) (config : Config) (lineage : LedgerLineage)
+    (identity : String) : IO (Option (Array RouteHold)) := do
+  unless config.readRouteHolds do return none
+  let some routes := config.realizationRoutes | return none
+  let counts ← (ResourceReservedSQLite.scopedHeldCounts sqlite config.ledger lineage identity
+    config.pool DurableQueue.firstRealization DurableQueue.lastRealization routes).toBaseIO
+  return counts.toOption.bind (checkedHolds routes)
+
+theorem readRouteHolds_disabled (sqlite : System.FilePath) (config : Config)
+    (lineage : LedgerLineage) (identity : String) (disabled : config.readRouteHolds = false) :
+    readRouteHolds sqlite config lineage identity = pure none := by
+  simp [readRouteHolds, disabled]
+
 /-- Check one scheduler route against the queue pins captured at open. -/
 def checkRoute (history scope : String) (worker : NamedRealizationConsumer.Route)
     (remaining : Nat) : IO RouteObservation := do
@@ -420,7 +456,8 @@ def openSQLiteWithIdentity (sqlite database : System.FilePath) (config : Config)
   let some lineage := store.authority.lineage | throw (IO.userError "missing named queue lineage")
   let cursor ← Std.Mutex.new 0
   return (⟨enroll config, evaluation, progress store.authority launches, results, activityRoute,
-    readResources sqlite config lineage identity, readRouteChecks config lineage.identity identity cursor⟩, lineage, identity)
+    readResources sqlite config lineage identity, readRouteChecks config lineage.identity identity cursor,
+    readRouteHolds sqlite config lineage identity⟩, lineage, identity)
 
 /-- Open the scheduled observations without a batched reader. -/
 def openSQLite (sqlite database : System.FilePath) (config : Config)

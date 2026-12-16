@@ -296,6 +296,19 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         def registrations_snapshot():
             return rows(registrations, "SELECT invocation, scope, trigger, submission, binding FROM hydra_jobset_runs")
 
+        def check_holds(port, expected):
+            with closing(HTTPConnection("127.0.0.1", port, timeout=4)) as client:
+                client.request("GET", "/api/v1/operations")
+                response = client.getresponse()
+                assert response.status == 200, response.status
+                ops = json.load(response)["operations"]
+            assert ops.get("realizationChecks") is None and ops.get("resources") is None, ops
+            if expected is None:
+                assert ops.get("realizationHolds") is None, ops
+            else:
+                assert ops["realizationRoutes"] == ["19"], ops
+                assert ops["realizationHolds"] == [{"claimant": "19", "held": expected}], ops
+
         def exchange(port, path, data, expected):
             # A failed first response may still have committed the run. Never
             # retry here, since a successful replay could hide that failure.
@@ -314,6 +327,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
             return exchange(port, "trigger", {"triggerId": "browser-token", "force": force}, 409 if force else 202)
 
         stack.callback(cleanup)
+        check_holds(web, None)
         assert not registrations_snapshot()
         created = {"accepted": True, "durable": True, "replayed": False, "runId": 1}
         replay = created | {"replayed": True}
@@ -333,6 +347,9 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         scheduled["evaluationPlacement"]["operation"] = "999"
         scheduled["resultWorkers"] = [queue["realizationWorkers"][0] | {"timeoutMs": 1000}]
         scheduled["readActivities"] = True
+        scheduled["readRouteHolds"] = True
+        scheduled["schedulerRoster"] = {k: queue[k] for k in
+                                        ("ledger", "registrations", "pool", "resourceLimits", "realizationWorkers")}
         frontend = start(gateway, config, replacement, "replacement")
         assert registrations_snapshot() == retained
         assert trigger(replacement) == replay
@@ -349,6 +366,7 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         state = "SELECT next_ordinal, outcome IS NULL FROM hydra_eval_attempts WHERE invocation='1' AND number='0'"
         wait_for(lambda: rows(journal, state) == [("1", 1)], "early Iets report")
         once("execute-evaluations")
+        check_holds(replacement, 0)
         early = latest()
         assert early["evaluation"]["status"] == "pending" and len(early["builds"]) == 1, early
         assert early["builds"][0]["derivationPath"] == drv and not output.exists(), early
@@ -408,12 +426,14 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         assert original == evaluation_grant
         assert realization[:-1] == (request_id, "0", offer["operation"], offer["claimant"], None, "0", 1)
         assert json.loads(realization[-1]) == {"work": offer["descriptor"], "demand": offer["demand"]}
+        check_holds(replacement, 1)  # Granted before worker dispatch.
         once("execute-realizations")
         wait_for((work / "build.ready").exists, "Nix builder entered the derivation")
         assert rows(ledger, "SELECT request_id, generation, assignment, state FROM hydra_resource_worker_launches") == [
             (request_id, "0", "0", "claimed")]
         claims = "SELECT operation, slot_held FROM hydra_resource_reserved_grants ORDER BY operation"
         assert rows(ledger, claims) == [("17", 1), ("29", 1)]
+        check_holds(replacement, 1)
         claimed = latest()["builds"][0]
         assert claimed["status"] == "pending" and "claimed launch permission" in claimed["message"], claimed
         assert claimed["reportedPath"] is None and claimed["outputPath"] is None and claimed["worker"] is None
@@ -428,6 +448,8 @@ def fixture(helpers, gateway, evaluator, scheduler, worker, sqlite, iets, nix, n
         wait_for(succeeded, "charged worker completed the early output")
         assert output.read_text() == "realized"
         assert rows(journal, state) == [("1", 1)] and rows(ledger, claims) == [("17", 1), ("29", 0)]
+
+        check_holds(replacement, 0)  # The evaluator still has its separate hold.
 
         def check_result(run, observed, *, trace=False, invocation=1):
             assert run["id"] == invocation, run

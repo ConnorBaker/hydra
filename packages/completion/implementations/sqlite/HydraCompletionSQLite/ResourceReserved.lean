@@ -164,23 +164,49 @@ private def capacity (execute : String → IO String) : IO (Array Load) := do
 private def validScope (lineage : LedgerLineage) (identity : String) : Bool :=
   lineage.domain == tablePrefix && identity.utf8ByteSize == 64 && (Sql.decodeBlob identity).isSome
 
+private def scopedQuery (sqlite database : System.FilePath) (lineage : LedgerLineage)
+    (identity pool sql : String) : IO String := do
+  unless validScope lineage identity do throw (IO.userError "expected a scoped named reservation ledger")
+  let pool := Sql.encodeBlob pool.toUTF8
+  let text ← SQLiteHistory.queryPinnedLines lineage sqlite database s!"
+    BEGIN;
+    SELECT EXISTS (SELECT 1 FROM {tablePrefix}_scope
+      WHERE singleton = 1 AND name = X'{pool}')
+      AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope
+      WHERE singleton = 1 AND identity = X'{identity}');
+    {sql}
+    COMMIT;"
+  let "1" :: rows := text.splitOn "\n" | throw (IO.userError "named capacity scope changed")
+  return String.intercalate "\n" rows
+
 /-- Read all limits and held charges at one cut guarded by the original
 ledger lineage, worker scope and configured pool. -/
 public def scopedCapacity (sqlite database : System.FilePath) (lineage : LedgerLineage)
-    (identity pool : String) : IO (Array Load) := do
-  unless validScope lineage identity do throw (IO.userError "expected a scoped named reservation ledger")
-  let pool := Sql.encodeBlob pool.toUTF8
-  capacity fun sql => do
-    let text ← SQLiteHistory.queryPinned lineage sqlite database s!"
-      BEGIN;
-      SELECT EXISTS (SELECT 1 FROM {tablePrefix}_scope
-        WHERE singleton = 1 AND name = X'{pool}')
-        AND EXISTS (SELECT 1 FROM hydra_resource_worker_scope
-        WHERE singleton = 1 AND identity = X'{identity}');
-      {sql}
-      COMMIT;"
-    let "1" :: rows := text.splitOn "\n" | throw (IO.userError "named capacity scope changed")
-    return String.intercalate "\n" rows
+    (identity pool : String) : IO (Array Load) :=
+  capacity (scopedQuery sqlite database lineage identity pool)
+
+/-- Count grants still held in the inclusive request interval, once per
+assignment irrespective of demand or current winner. Preserve the supplied
+claimant order, including zeros, under the same guards as capacity. -/
+public def scopedHeldCounts (sqlite database : System.FilePath) (lineage : LedgerLineage)
+    (identity pool : String) (first last : UInt64) (claimants : Array UInt64) :
+    IO (Array (UInt64 × Nat)) := do
+  unless first ≤ last do throw (IO.userError "invalid reservation request interval")
+  let lo := toString first
+  let hi := toString last
+  let roster := (Lean.toJson (claimants.map toString)).compress
+  let rows ← scopedQuery sqlite database lineage identity pool s!"
+    WITH held AS (
+      SELECT claimant, count(*) AS n FROM {tablePrefix}_grants
+      WHERE slot_held = 1
+        AND (length(request_id), request_id) >= ({lo.length}, '{lo}')
+        AND (length(request_id), request_id) <= ({hi.length}, '{hi}')
+      GROUP BY claimant)
+    SELECT json_array(r.value, coalesce(h.n, 0))
+    FROM json_each('{roster}') AS r LEFT JOIN held AS h ON h.claimant = r.value
+    ORDER BY r.key;"
+  if rows.isEmpty then return #[]
+  (rows.splitOn "\n").toArray.mapM fun row => IO.ofExcept (Json.parse row >>= fromJson?)
 
 -- Read only the winner in the same pinned transaction as its decision.
 -- Historical charges can outlive a replacement or a terminal outcome.

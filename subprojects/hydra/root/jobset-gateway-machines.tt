@@ -93,19 +93,35 @@
         <p>Answered means the worker confirmed its configured route during this request.
           An unconfirmed check can mean a timeout or an unsupported check. Skipped routes exceeded the check budget.
           These checks do not measure load or available slots.</p>
+      [% ELSE %]
+        <p>The gateway did not report whether these workers responded.</p>
+      [% END %]
+      [% IF inventory.realizationHolds.defined %]
+        <p>Held grants count unreleased assignments across the queue, including completed work awaiting release.
+          The count is sampled separately from route checks and pool capacity. It does not measure host load.</p>
+      [% END %]
+      [% IF inventory.realizationChecks.defined || inventory.realizationHolds.defined %]
         <table class="table table-sm table-striped">
-          <thead><tr><th>Claimant</th><th>Route check</th></tr></thead>
+          <thead><tr>
+            <th>Claimant</th>
+            [% IF inventory.realizationChecks.defined %]<th>Route check</th>[% END %]
+            [% IF inventory.realizationHolds.defined %]<th>Held grants</th>[% END %]
+          </tr></thead>
           <tbody id="scheduler-worker-routes">
-            [% FOREACH check IN inventory.realizationChecks %]
+            [% FOREACH claimant IN inventory.realizationRoutes %]
+              [% i = loop.index %]
               <tr>
-                <td><code>[% HTML.escape(check.claimant) %]</code></td>
-                <td>[% IF check.response == 'answered' %]Answered[% ELSIF check.response == 'skipped' %]Skipped[% ELSE %]Unconfirmed[% END %]</td>
+                <td><code>[% HTML.escape(claimant) %]</code></td>
+                [% IF inventory.realizationChecks.defined %]
+                  [% check = inventory.realizationChecks.$i %]
+                  <td>[% IF check.response == 'answered' %]Answered[% ELSIF check.response == 'skipped' %]Skipped[% ELSE %]Unconfirmed[% END %]</td>
+                [% END %]
+                [% IF inventory.realizationHolds.defined %]<td>[% inventory.realizationHolds.$i.held %]</td>[% END %]
               </tr>
             [% END %]
           </tbody>
         </table>
       [% ELSE %]
-      <p>The gateway did not report whether these workers responded.</p>
       <ul class="gateway-results list-inline text-break" id="scheduler-worker-routes">
         [% FOREACH claimant IN inventory.realizationRoutes %]
           <li class="list-inline-item"><code>[% HTML.escape(claimant) %]</code></li>

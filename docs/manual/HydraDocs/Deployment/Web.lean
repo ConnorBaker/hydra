@@ -256,6 +256,8 @@ The example sets `readProposals` in `deployment.json`. It defaults to false and 
 
 The example enables `readSchedulerRoster` in `deployment.json`. It defaults to false and requires a bundled scheduler when enabled. The launcher supplies `remote.namedQueue.schedulerRoster` from the scheduler configuration at startup and rejects this field in `gateway.json`. Use identical resolved registry and ledger paths in both configurations. Restart the bundle to pick up route changes.
 
+The example enables `remote.namedQueue.readRouteHolds` in `gateway.json`. It defaults to false and requires the disclosed roster. *Machine status* shows {bpref "scheduled-route-holds"}[held grants] per claimant, including completed assignments awaiting release. Zero means the ledger reported none for that claimant. An absent column means no reading is available. Enable this only for viewers authorized to see counts across all jobsets sharing the queue.
+
 The example sets `remote.namedQueue.readRouteChecks` in `gateway.json` and `enableRouteCheck` in `worker.json`. Both switches default to false. The gateway requires a disclosed scheduler roster for these checks. Each operations read, including *Queue Runner Status*, can spend up to one second on worker calls. *Machine status* reports the results. A worker can confirm its route even when the pool is full.
 
 Wait for work to settle before Ctrl+C. Interruption can leave a slot charged. Keep inputs and profiles stable and preserve the three databases in `_out/local-scheduled` together. After restart, reopen a successful build. The gateway can recover the {bpref "scheduled-retained-observation"}[recorded path and steps] for its winning dispatch without a live worker reply.

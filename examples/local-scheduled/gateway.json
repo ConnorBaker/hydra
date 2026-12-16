@@ -28,6 +28,7 @@
       "readRetainedObservations": true,
       "readActivities": true,
       "readCapacity": true,
+      "readRouteHolds": true,
       "readRouteChecks": true
     }
   }

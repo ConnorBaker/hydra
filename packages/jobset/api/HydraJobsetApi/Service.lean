@@ -123,6 +123,7 @@ instance : ToJson PoolResource := ⟨fun r => Json.mkObj [
 
 deriving instance ToJson for RouteResponse
 deriving instance ToJson for RouteObservation
+deriving instance ToJson for RouteHold
 deriving instance ToJson for Operations
 
 deriving instance ToJson for CatalogSource

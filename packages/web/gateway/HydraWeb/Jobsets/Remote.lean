@@ -1380,6 +1380,7 @@ private def RemoteService.operations (service : RemoteService) (evaluators : Arr
     realizationSlots := remote.reservations.map (·.slots)
     realizationRoutes := remote.namedQueue.bind (·.realizationRoutes)
     realizationChecks := ← service.scheduled.elim (pure none) (·.routeChecks)
+    realizationHolds := ← service.scheduled.elim (pure none) (·.routeHolds)
     resources := ← service.scheduled.elim (pure none) (·.resources) }
 
 /-- The roster is a configuration projection. The optional pool reading
@@ -1388,9 +1389,10 @@ theorem RemoteService.operations_queue {service : RemoteService} {evaluators : A
     {s t : ST.Internal.Void IO.RealWorld} {status : Operations}
     (read : service.operations evaluators s = .ok status t) :
     status.realizationRoutes = service.remote.namedQueue.bind (·.realizationRoutes) ∧
-      ∃ a b c, service.list a = .ok status.jobsets b ∧
+      ∃ a b c d, service.list a = .ok status.jobsets b ∧
         (service.scheduled.elim (pure none) (·.routeChecks)) b = .ok status.realizationChecks c ∧
-        (service.scheduled.elim (pure none) (·.resources)) c = .ok status.resources t := by
+        (service.scheduled.elim (pure none) (·.routeHolds)) c = .ok status.realizationHolds d ∧
+        (service.scheduled.elim (pure none) (·.resources)) d = .ok status.resources t := by
   unfold operations at read
   cases hw : service.remote.realizationWorker
   case' none =>
@@ -1403,9 +1405,10 @@ theorem RemoteService.operations_queue {service : RemoteService} {evaluators : A
     obtain ⟨⟨_, _⟩, a, _, read⟩ := EST.bind_ok.mp read
     obtain ⟨_, b, listed, read⟩ := EST.bind_ok.mp read
     obtain ⟨_, c, checked, read⟩ := EST.bind_ok.mp read
+    obtain ⟨_, d, holds, read⟩ := EST.bind_ok.mp read
     obtain ⟨_, _, resources, read⟩ := EST.bind_ok.mp read
     cases read
-    exact ⟨rfl, a, b, c, listed, checked, resources⟩
+    exact ⟨rfl, a, b, c, d, listed, checked, holds, resources⟩
 
 /-- For a consumer using the disclosed configuration, the displayed IDs
 are in route order, without duplicates, and exactly index its client map. -/

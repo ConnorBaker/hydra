@@ -126,6 +126,7 @@ for my $path ('/machines', $runner) {
         'separate gateway, scheduler and shared capacity observations');
     my @ids = $routes =~ m{<li class="list-inline-item"><code>([0-9]+)</code></li>}g;
     is_deeply(\@ids, $ops->{realizationRoutes}, 'realization claimant IDs once in configured order');
+    unlike($routes, qr/Held grants/, 'unknown holds do not appear as zero');
     my $payload = page('/machines', 'application/json')->content;
     like($payload, qr/"realizationRoutes":\["18446744073709551615","0","7"\]/, 'claimant IDs remain decimal strings');
     is(scalar @{decode_json($payload)->{machines}}, 1, 'the evaluator is the only gateway route');
@@ -133,6 +134,26 @@ for my $path ('/machines', $runner) {
         local $ops->{topology} = undef;
         like(page('/machines')->decoded_content, qr{did not report evaluator routes.*18446744073709551615}s,
             'missing gateway topology does not hide the scheduler roster');
+    }
+    {
+        my $holds = [
+            {claimant => '18446744073709551615', held => 2},
+            {claimant => '0', held => 0},
+            {claimant => '7', held => 1},
+        ];
+        local $ops->{realizationHolds} = $holds;
+        like(page('/machines')->decoded_content,
+            qr{Held grants</th>.*>18446744073709551615</code>.*>2</td>.*>0</code>.*>0</td>.*>7</code>.*>1</td>}s,
+            'one hold count per route without probing workers');
+        is_deeply(decode_json(page('/machines', 'application/json')->content)->{realizationHolds},
+            $holds, 'hold counts preserve roster IDs and include zeros');
+        for my $bad ([], [reverse @$holds], [@$holds[0,1], {claimant => '7', held => -1}],
+                [@$holds[0,1], {claimant => '7', held => '1'}], [@$holds[0,1], {%{$holds->[2]}, label => 'private'}]) {
+            local $ops->{realizationHolds} = $bad;
+            is(page('/machines')->code, 502, 'reject mismatched or malformed holds');
+        }
+        local $ops->{realizationRoutes} = undef;
+        is(page('/machines')->code, 502, 'holds cannot advertise an undisclosed claimant');
     }
     {
         my $checks = [
@@ -146,6 +167,10 @@ for my $path ('/machines', $runner) {
             'route answers, missing replies and skipped checks stay distinct');
         is_deeply(decode_json(page('/machines', 'application/json')->content)->{realizationChecks},
             $checks, 'route checks preserve roster IDs');
+        {
+            local $ops->{realizationHolds} = [map { +{claimant => $_, held => 0} } @{$ops->{realizationRoutes}}];
+            like(page('/machines')->decoded_content, qr{>Answered</td>\s*<td>0</td>}s, 'confirmed zero with route answer');
+        }
         for my $bad ([], [reverse @$checks], [@$checks[0,1], {claimant => '7', response => 'offline'}],
                 [@$checks[0,1], {%{$checks->[2]}, endpoint => 'private'}]) {
             local $ops->{realizationChecks} = $bad;

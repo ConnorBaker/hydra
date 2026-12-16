@@ -759,9 +759,13 @@ sub _scheduled_list {
 sub _check_realization_routes {
     my ($ops) = @_;
     my $checks = _scheduled_list($ops, 'realizationChecks');
+    my $holds = _scheduled_list($ops, 'realizationHolds');
     my $routes = _scheduled_list($ops, 'realizationRoutes');
     if ($checks) {
         die "Route checks require a matching roster\n" unless $routes && @$routes == @$checks;
+    }
+    if ($holds) {
+        die "Route holds require a matching roster\n" unless $routes && @$routes == @$holds;
     }
     return unless $routes;
     # Keep claimant IDs in configured order as decimal strings, independent
@@ -771,6 +775,12 @@ sub _check_realization_routes {
         my $id = $routes->[$i];
         die "Invalid realization route\n"
             unless _uint64_string($id) && !$seen{$id}++;
+        if ($holds) {
+            my $row = $holds->[$i];
+            die "Invalid realization hold count\n"
+                unless _record($row, qw(claimant held)) && _uint64_string($row->{claimant})
+                && $row->{claimant} eq $id && _nat($row->{held}) && $row->{held} <= 9223372036854775807;
+        }
         next unless $checks;
         my $row = $checks->[$i];
         die "Invalid realization route check\n"
