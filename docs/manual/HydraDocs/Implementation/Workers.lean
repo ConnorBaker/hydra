@@ -508,6 +508,12 @@ The packaged command supplies gzip for compressed gRPC replies without inheritin
 
 At revision `bff4d6906a1067a1875c3e4ba84a43204f357485` the guest passed in 32.99 seconds through cleanup. Run `nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler`.
 
+The one-host replay check starts a fresh installed `--once` process for each visit after the worker binds the child. Each process uses the same saved configuration and original worker endpoint. In this run the scheduler requested Start, reported active work and later confirmed completion while settlement was pending. A database trigger refused the exact named release before it took effect. The fixture read back the committed source success with its charge still held. It independently checked the worker’s result, retirement and drain evidence for the same occurrence and verified that the worker slot was free.
+
+The fixture then stopped the worker, verified its endpoint was unavailable and removed the trigger. A replacement scheduler recovered the success and released the charge offline. The saved cursor wrapped to the unrelated held request. The fixture checked the scoped marker and revision after initial dispatch and after each subsequent visit.
+
+At revision `73325ce314e7c89d4a1513b1fef465bfd9297a90` the guest passed in 45.37 seconds through cleanup. Run `nix build -L --no-link .#checks.x86_64-linux.postgres-named-child-scheduler-replay`.
+
 Deployment still requires authenticated services, stable histories and whole-occurrence quiescence. Automatic failover remains open.
 :::
 
