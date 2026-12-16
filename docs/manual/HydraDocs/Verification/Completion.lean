@@ -291,6 +291,8 @@ The driver observed the original charge during the build and again after the loc
 
 The script took 15.76 seconds. Cleanup finished at 15.95 seconds. The result was `/nix/store/pd98f3pcaasfmhhngkrvvydis6z7m7cl-vm-test-run-hydra-managed-warm-worker-stock`.
 
+At `b73d6386`, the {bpref "managed-warm-writer-handoff-check"}[managed warm handoff] passed on three x86-64 NixOS guests with PostgreSQL 17.12 and stock Nix. The client decoded and discarded the first successful Start reply. The driver crashed the writer after the paused standby received the claim’s WAL. The fixture’s guard refused promotion until replay applied the exact consumption for the held grant. The original supervisor, executor and build stayed live. The promoted writer returned `alreadyClaimed` and refused premature admission of another actor. Retrying Start returned `existing`. The driver matched the original local join to the retained quiescence evidence, verified the output bytes and the receipt’s NAR metadata, and observed release of the hold. A cold supervisor on the same host got `unavailable` on Start and replayed the exact completion receipt. Both managed units’ journal cursors stayed unchanged on that visit. The script took 34.51 seconds and cleanup finished at 34.82 seconds. The result was `/nix/store/a66wyg8zqa59xbsaid0050qzb027cc42-vm-test-run-hydra-managed-warm-worker-promotion`.
+
 ## Route a managed host worker through a Helm Service
 %%%
 tag := "check-helm-managed-host"
