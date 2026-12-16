@@ -373,4 +373,144 @@ public theorem projected {Client Local Public P Fault : Type*} {x : A} {y : B}
       have allowed := legal_iff.mpr ⟨owned, log, explains left right same owned explanation⟩
       exact .stepL (.single ⟨next, allowed⟩) ih
 
+/-- Route by the full generation key. Each shard has its own state.
+The same owner function selects the authoritative read and receives the write. -/
+@[expose] public def routed {Shard : Type*} [DecidableEq Shard] (owner : Key → Shard)
+    (a : Adapter A) : Adapter (Shard → A) where
+  view states q := a.view (states (owner q)) q
+  apply states c :=
+    let i := owner (key c)
+    let result := a.apply (states i) c
+    (result.1, Function.update states i result.2)
+
+/-- A shard may change any local copies it does not own. The product
+still implements the single history because the routed view ignores those copies. -/
+public theorem routed_correct {Shard : Type*} [DecidableEq Shard] (owner : Key → Shard)
+    (localCorrect : ∀ i, Correct a {q | q ∈ scope ∧ owner q = i}) :
+    Correct (routed owner a) scope := by
+  intro states c owned
+  let i := owner (key c)
+  have localKey : key c ∈ {q | q ∈ scope ∧ owner q = i} := ⟨owned, rfl⟩
+  have agree : Set.EqOn (a.view (states i)) ((routed owner a).view states)
+      {q | q ∈ scope ∧ owner q = i} := by
+    intro q h
+    simp only [routed, h.2]
+  obtain ⟨reply, next⟩ := localCorrect i (states i) c localKey
+  obtain ⟨answer, after⟩ := locality agree localKey
+  refine ⟨reply.trans answer, ?_⟩
+  intro q hq
+  by_cases atOwner : owner q = i
+  · have eq := (next.trans after) (show q ∈ {q | q ∈ scope ∧ owner q = i} from ⟨hq, atOwner⟩)
+    simpa only [routed, ← show owner (key c) = i from rfl, atOwner, Function.update_self] using eq
+  · have ne : q ≠ key c := fun h => atOwner (congrArg owner h)
+    change a.view (Function.update states i (a.apply (states i) c).2 (owner q)) q = _
+    rw [Function.update_of_ne atOwner]
+    symm
+    cases c with
+    | read => rfl
+    | reserve => exact History.read_reserve_of_ne _ ne
+    | resolve => exact History.read_resolve_of_ne _ ne _
+
+/-- A serial attempt exposes its exact request and either its reply or
+the absence of one. Loss before execution is always possible. Loss after
+execution is an independent policy choice. Only private maintenance may
+stutter without exposing an attempt. -/
+@[expose] public def attempts (a : Adapter A) (scope : Set Key) (loseAfter : Bool) :
+    LTS A (Option (Call × Option Reply)) where
+  Tr x e y := match e with
+    | none => Set.EqOn (a.view x) (a.view y) scope
+    | some (c, result) => key c ∈ scope ∧
+      ((result = none ∧ y = x) ∨
+       ((result = some (a.apply x c).1 ∨ (loseAfter = true ∧ result = none)) ∧
+        y = (a.apply x c).2))
+
+/-- A private change needs no matching operation. A lost answer after
+execution still requires matching the changed state at the next call. -/
+public theorem attempts_refine {x : A} {y : B} {loss allowed : Bool}
+    (left : Correct a scope) (right : Correct b scope)
+    (same : Set.EqOn (a.view x) (b.view y) scope) (coverage : loss → allowed) :
+    observations (attempts a scope loss) x ⊆ observations (attempts b scope allowed) y := by
+  refine observations_subset_of_simulation
+    (relates := fun p q => Set.EqOn (a.view p) (b.view q) scope) ?_ same
+  apply LTS.IsSimulation.isSimulation_saturate_left
+  intro p q eq label t transition
+  cases label with
+  | none =>
+    change Set.EqOn (a.view p) (a.view t) scope at transition
+    exact ⟨q, .refl, transition.symm.trans eq⟩
+  | some event =>
+    obtain ⟨call, result⟩ := event
+    obtain ⟨owned, effect⟩ := transition
+    rcases effect with ⟨lostAnswer, rfl⟩ | ⟨sent, rfl⟩
+    · exact ⟨q, .single ⟨owned, .inl ⟨lostAnswer, rfl⟩⟩, eq⟩
+    obtain ⟨ra, sa⟩ := left p call owned
+    obtain ⟨rb, sb⟩ := right q call owned
+    obtain ⟨r, s⟩ := locality eq owned
+    refine ⟨(b.apply q call).2, .single ⟨owned, .inr ⟨?_, rfl⟩⟩, sa.trans (s.trans sb.symm)⟩
+    exact sent.imp (fun e => e.trans (congrArg some (ra.trans (r.trans rb.symm))))
+      (fun h => ⟨coverage h.1, h.2⟩)
+
+/-- Each generation is read from its fixed owner. Other shards may
+contain stale rows. The client matches the whole attempt before projection. -/
+public theorem routed_writes_substitution {Shard Client Local Public : Type*} [DecidableEq Shard]
+    (owner : Key → Shard) (rows : Shard → List (Key × Observation)) (history : History)
+    (same : ∀ q ∈ scope, latest (rows (owner q)) q = history q)
+    (client : LTS Client (Option ((Call × Option Reply) ⊕ Local))) (c : Client)
+    (publish : (Call × Option Reply) ⊕ Local → Option Public) :
+    (List.filterMap publish) '' observations
+      (connect client (attempts (routed owner writes) scope true)) (c, rows) =
+    (List.filterMap publish) '' observations
+      (connect client (attempts direct scope true)) (c, history) := by
+  have correct : Correct (routed owner writes) scope :=
+    routed_correct owner (fun _ => writes_correct _)
+  have agreement : Set.EqOn ((routed owner writes).view rows) (direct.view history) scope :=
+    fun {q} h => same q h
+  apply Set.Subset.antisymm <;> apply projected_observations_connect_mono
+  · exact attempts_refine correct (direct_correct _) agreement id
+  · exact attempts_refine (direct_correct _) correct agreement.symm id
+
+private theorem direct_quiet {x y : History} {loss : Bool}
+    (tr : (attempts direct Set.univ loss).τSTr x y) : x = y := by
+  induction tr with
+  | refl => rfl
+  | tail _ h ih =>
+    change Set.EqOn _ _ Set.univ at h
+    exact ih.trans (funext fun q => h (Set.mem_univ q))
+
+/-- Allowing only loss before execution rules out a later terminal read,
+even with arbitrary private steps before and between the two attempts. -/
+public theorem lost_resolution_read (history : History) (q : Key) (d : Outcome)
+    (pending : history.read q = .pending) :
+    let events : List (Call × Option Reply) :=
+      [(.resolve q d, none), (.read q, some (.observed (.terminal d)))]
+    events ∈ observations (attempts direct Set.univ true) history ∧
+      events ∉ observations (attempts direct Set.univ false) history := by
+  let updated := (history.resolve q d).2
+  have terminal : updated.read q = .terminal d := by
+    simp only [updated, History.read_resolve, pending]
+  constructor
+  · refine ⟨updated, .stepL (s2 := updated)
+      (.single ⟨Set.mem_univ _, .inr ⟨.inr ⟨rfl, rfl⟩, rfl⟩⟩)
+      (.stepL (s2 := updated) (.single ⟨Set.mem_univ _, .inr ⟨.inl ?_, rfl⟩⟩) (.refl _ _))⟩
+    exact congrArg (fun o => some (Reply.observed o)) terminal.symm
+  · rintro ⟨finish, tr⟩
+    obtain ⟨mid, first, rest⟩ := (observes_cons _ _ _ _ _).mp tr
+    obtain ⟨x, y, before, ⟨_, effect⟩, after⟩ := (visible_step_iff _ _ _ _).mp first
+    have unchanged : y = x := by
+      rcases effect with ⟨_, eq⟩ | ⟨h | ⟨h, _⟩, _⟩
+      · exact eq
+      · cases h
+      · cases h
+    obtain ⟨_, second, _⟩ := (observes_cons _ _ _ _ _).mp rest
+    obtain ⟨z, _, quiet, ⟨_, result⟩, _⟩ := (visible_step_iff _ _ _ _).mp second
+    have eq : history = z :=
+      (direct_quiet before).trans (unchanged.symm.trans
+        ((direct_quiet after).trans (direct_quiet quiet)))
+    rcases result with ⟨h, _⟩ | ⟨h | ⟨h, _⟩, _⟩
+    · cases h
+    · change some (Reply.observed (.terminal d)) = some (.observed (z.read q)) at h
+      rw [← eq, pending] at h
+      cases h
+    · cases h
+
 end Hydra.BackendSubstitution.CompletionContext

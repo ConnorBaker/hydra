@@ -875,6 +875,16 @@ Policies allowing and excluding unanswered effects agree on isolated fully answe
 *Provider refinement.* Start with empty history. Record each start and reply, preserve history through private steps and supply a covered linearizable run per visible prefix. Each prefix may use its own explanation. Client traces remain within the alternative contract allowing unanswered effects, even after public projection. Inclusion need only hold in this direction.
 :::
 
+:::theorem "routed-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, completion-context-substitution") (lean := "Hydra.BackendSubstitution.CompletionContext.routed, Hydra.BackendSubstitution.CompletionContext.routed_correct, Hydra.BackendSubstitution.CompletionContext.attempts, Hydra.BackendSubstitution.CompletionContext.attempts_refine, Hydra.BackendSubstitution.CompletionContext.routed_writes_substitution, Hydra.BackendSubstitution.CompletionContext.lost_resolution_read")
+Fix one owner per request generation and separate state for each shard. Each shard must implement reservations, resolutions and reads on its own part of the scope. Routing every operation to the owner then implements one serial history. Other shards may retain stale copies.
+
+An attempt exposes its call and either its exact answer or a missing reply. Failure before execution leaves state unchanged. Loss after execution retains the effect. Private steps must preserve all scoped observations. From agreeing snapshots, a correct adapter admits only finite attempt traces of another correct adapter whose policy covers the same losses.
+
+With both losses allowed, newest-first write lists at the owners and one direct history give identical finite traces for every fixed client and public projection. The client synchronizes on each full attempt before projection. Starting from a pending generation, losing a resolution reply and then reading the proposed terminal outcome distinguishes this policy from mandatory rollback on loss.
+
+This model serializes whole attempts. Ownership changes, overlapping calls in the routed implementation, deployed storage faults and progress require separate evidence.
+:::
+
 :::theorem "scoped-completion-substitution" (parent := "backend-correctness") (uses := "finite-backend-substitution, recoverable-completion-store") (lean := "Hydra.BackendSubstitution.querySnapshot_observations_eq_iff, Hydra.Completion.ScopedObservations.lookup_agrees_of_record, Hydra.Completion.ScopedObservations.replace")
 At one authoritative cut, scope each entry or first-receipt query by generation. Two snapshots have identical finite query languages exactly when their available queries and answers agree. Scoped equality preserves every connected read client’s finite traces. A first receipt fixes exact replay and classification of changed claimants or parameters. An absent record differs from an unavailable query.
 
@@ -915,6 +925,6 @@ A finite history may interleave grants on those generations with releases of ind
 This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
