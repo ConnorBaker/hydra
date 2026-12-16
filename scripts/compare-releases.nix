@@ -5,6 +5,13 @@
 }:
 
 let
+  pilot = pkgs.runCommand "release-pilot" { } ''
+    mkdir "$out"
+    cp ${./compare-releases.py} "$out/compare-releases.py"
+    cp ${./release_reports.py} "$out/release_reports.py"
+    cp ${./release_pilot.py} "$out/release_pilot.py"
+    ${pkgs.python3}/bin/python3 -I ${../lean-tests/ReleasePilot.py} "$out/release_pilot.py"
+  '';
   pins = import ../nixos-tests/nixpkgs-release-inputs.nix { inherit pkgs; };
   config = pkgs.writeText "hydra-compare-releases.json" (
     builtins.toJSON {
@@ -29,6 +36,19 @@ pkgs.writeShellApplication {
   text = ''
     mkdir -p .lake/tmp
     export TMPDIR="$PWD/.lake/tmp"
+    ${pkgs.lib.optionalString (pkgs.stdenv.hostPlatform.system == "x86_64-linux") ''
+      if [[ "''${1:-}" == --pilot ]]; then
+        shift
+        export PATH=${
+          pkgs.lib.makeBinPath [
+            pkgs.nix
+            pkgs.coreutils
+          ]
+        }
+        exec ${pkgs.systemd}/bin/systemd-run --user --scope --quiet -p Delegate=yes \
+          ${pkgs.python3}/bin/python3 -I ${pilot}/release_pilot.py ${config} "$@"
+      fi
+    ''}
     exec ${pkgs.python3}/bin/python3 -I ${./compare-releases.py} "$@" --config ${config}
   '';
 }

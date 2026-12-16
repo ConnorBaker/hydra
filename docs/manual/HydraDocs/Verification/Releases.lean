@@ -192,6 +192,68 @@ On 15 December 2026, a full trial at `70dde5a9` explicitly set `SHELL` to the pi
 
 In all four ordered pairs Iets finished the traversal sooner and `nix-eval-jobs` reached the `hello` line’s final byte sooner. On the later pin with `nix-eval-jobs` first, its `hello` window was 33.226–33.237 seconds and it finished in 106.41 seconds. Iets reached the same job in 34.692–34.703 seconds and finished in 35.95 seconds. The bounds round outwards. Host load varied. The windows measure when the report became available in the raw output file. Physical build start was outside this trial.
 
+### Follow one release report through a fresh build
+
+On x86-64 Linux with a systemd user manager, delegated cgroup v2 CPU and memory controllers and unprivileged Nix sandbox builds, run the following from the repository root. Use a new private results directory. Allow several GiB for the stores and reports.
+
+```
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix run .#hydra-compare-releases -- --pilot --output .lake/release-pilot
+```
+
+This pilot runs the full later pin (`c8885d2a398f53541d10ffc942829889bb43c941`) in both orders with four workers and a 1280 memory setting. The evaluators use the same release arguments, pinned `SHELL` and `--no-instantiate` as the serial comparison. The recorded environment is the launcher input. Workers can add their own variables, such as `IETS_SESSION_ID` or `GC_DONT_GC`. Each run gets a fresh evaluator store seeded with the release source, fresh evaluator caches and a separate builder store. The driver reads the regular files in both source trees before each trial. This controls the warmup procedure. Page residency, executable pages, concurrent builds and host load can still vary.
+
+* *Selection.* Stock Nix instantiates `hello.x86_64-linux` in the host store before timing. The driver copies the derivation and prerequisites, verifies that `out` is absent and checks the same initial path inventory across trials. Only a complete report matching that name, system, derivation and output map can start a single-core local build. Substitution and remote builders are disabled. For this pinned build the local store permits retaining supplementary groups. The pilot consumes the matched report directly, without Hydra admission or scheduling.
+* *Timing.* Each clock starts just before wrapper launch. The first column of times records parsing the first complete x86-64 Linux job with a concrete `out`. This permits a path comparison. Only the selected report is checked for build readiness. Launch lies between the pre-dispatch reading and observation of the selected builder's unpack phase in its log. End records the driver's observation of wrapper exit. Polling may delay each observation.
+* *Accounting.* A fresh evaluator cgroup measures aggregate `cpu.stat` usage and `memory.peak` including worker restarts, the timeout wrapper and charged file pages. This excludes the Python consumer, builder, HTTP transfer and any outside daemon work. Missing readings stay `null`. Inspect `inputs.json`, each `status.json`, `reports.jsonl`, `build.log`, `build.json` and `comparison/summary.json`. The driver checks line digests by replay before transfer.
+
+On 16 December 2026 the pilot at base `74054e67` used the pinned provider binaries with Nix 2.35.7 for setup, build and transfer. The packaged command uses Nix 2.35.6. The run used the original collector before hardening split log reads and missing meters. Each trial recorded both meters and a complete launch marker. All six stream pairs agreed on 83,739 segmented names, including 79,331 jobs and 4,408 nonfatal diagnostics. The first matching job was `CuboCore.coreaction.x86_64-linux` in the first three trials and `zztgo.x86_64-linux` in the fourth.
+
+:::table +header
+* * Run
+  * First (s)
+  * Selected (s)
+  * Launch bounds (s)
+  * End (s)
+  * CPU (s)
+  * Peak (bytes)
+* * 1 Iets
+  * 0.510
+  * 35.837
+  * 35.836–36.012
+  * 37.144
+  * 145.092
+  * 5,414,862,848
+* * 2 `nix-eval-jobs`
+  * 1.331
+  * 34.861
+  * 34.860–35.055
+  * 127.908
+  * 487.302
+  * 5,120,856,064
+* * 3 `nix-eval-jobs`
+  * 0.670
+  * 38.614
+  * 38.614–38.933
+  * 134.667
+  * 519.223
+  * 5,134,565,376
+* * 4 Iets
+  * 0.443
+  * 39.223
+  * 39.223–39.438
+  * 40.757
+  * 160.788
+  * 5,277,700,096
+:::
+
+Bounds round outwards. Other seconds round to the nearest millisecond. In both pairs `nix-eval-jobs` reached the selected report and physical launch earlier, while Iets completed the traversal sooner.
+
+After all evaluations the driver signs a fresh file cache per build and serves it over loopback HTTP. Verification without the public key must fail. After import into a separate empty receiver and shutdown of the server, every closure path must verify against that key and match the builder by path, NAR hash, size and references. Each `transfer.json` records the closure and response bodies. Missing or repeated NAR bodies leave the compressed count unknown. Wire traffic remains unmeasured.
+
+All four builds of `/nix/store/h3xwlj5r8xj3dpx5r7fhv6gx7bikrc99-hello-2.12.3.drv` produced `/nix/store/s8pga4pj15p7yhx2ksgcy12rif9xqbrc-hello-2.12.3` with NAR hash `sha256-2h2Td+G+hr8LO5Cok5dmRRz5yQX1E8y34l+CyQDAnc8=`. Each receiver gained the same five paths totaling 38,515,480 NAR bytes from 8,165,496 compressed NAR body bytes. Other revisions, worker budgets, cold pages, multiple targets and distributed scheduling remain outside this pilot.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
