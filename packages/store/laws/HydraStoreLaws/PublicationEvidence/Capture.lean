@@ -128,4 +128,135 @@ public theorem capture_result (h : capture nix client scope roots expected s = .
   obtain ⟨a, b, c, _⟩ := capture_calls h
   exact ⟨a, b, c⟩
 
+open Lean
+
+/-- A decoded row preserves the reported NAR identity and every declared
+direct reference, including unresolved references. -/
+@[expose] public def Reported (dir : System.FilePath) (raw : Json) (row : Metadata) : Prop :=
+  raw.getObjValAs? String "storeDir" = .ok dir.toString ∧
+  raw.getObjValAs? Nat "version" = .ok 2 ∧
+  raw.getObjValAs? String "narHash" = .ok row.narHash ∧
+  raw.getObjValAs? Nat "narSize" = .ok row.narSize ∧
+  ∃ refs : Array String, raw.getObjValAs? (Array String) "references" = .ok refs ∧
+    ∀ path, path ∈ row.references ↔ ∃ name ∈ refs, (dir / name).toString = path
+
+private theorem ok_bind {α β : Type} {x : Except String α} {f : α → Except String β} {y}
+    (ok : (x >>= f) = .ok y) : ∃ a, x = .ok a ∧ f a = .ok y := by
+  cases x with
+  | error => cases ok
+  | ok a => exact ⟨a, rfl, ok⟩
+
+private theorem rows_ok {dir : System.FilePath} {xs : Array (String × Json)}
+    {f : String × Json → Table → Except String (ForInStep Table)}
+    {initial out : Table} (ok : forIn xs initial f = .ok out)
+    (step : ∀ x acc result, f x acc = .ok result →
+      ∃ row, Reported dir x.2 row ∧ result = .yield (acc.insert (dir / x.1).toString row))
+    (path : String) :
+    match xs.toList.reverse.find? (fun x => (dir / x.1).toString == path) with
+    | none => out[path]? = initial[path]?
+    | some x => ∃ row, out[path]? = some row ∧ Reported dir x.2 row := by
+  rw [← Array.forIn_toList] at ok
+  generalize xs.toList = l at *
+  induction l generalizing initial with
+  | nil =>
+    rw [List.forIn_nil] at ok
+    cases ok
+    rfl
+  | cons x l ih =>
+    rw [List.forIn_cons] at ok
+    obtain ⟨result, first, rest⟩ := ok_bind ok
+    obtain ⟨row, decoded, rfl⟩ := step x initial result first
+    have tail := ih rest
+    rw [List.reverse_cons, List.find?_append]
+    cases h : l.reverse.find? (fun x => (dir / x.1).toString == path) with
+    | some y => rw [h] at tail; exact tail
+    | none =>
+      rw [h] at tail
+      simp only [Std.TreeMap.getElem?_insert] at tail
+      by_cases e : (dir / x.1).toString = path
+      · simp [e] at tail ⊢
+        exact ⟨row, tail, decoded⟩
+      · simpa [e] using tail
+
+/-- Which row the decoder uses at each address, relative to the parsed
+object. A last match specifies insertion semantics without assuming that
+different basenames necessarily expand to different addresses. -/
+@[expose] public def Decoded (dir : System.FilePath) (raw : String) (table : Table) : Prop :=
+  ∃ doc obj info, Json.parse raw = .ok doc ∧ doc.getObjVal? "info" = .ok obj ∧
+    obj.getObj? = .ok info ∧ ∀ path : String,
+      match info.toArray.toList.reverse.find? (fun x => (dir / x.1).toString == path) with
+      | none => table[path]? = none
+      | some x => ∃ row, table[path]? = some row ∧ Reported dir x.2 row
+
+/-- Success of the installed decoder entails exact direct reference
+membership, not just reachability or internal closure. -/
+public theorem readMetadata_rows {dir : System.FilePath} {raw : String} {table : Table}
+    (ok : readMetadata dir raw = .ok table) : Decoded dir raw table := by
+  unfold readMetadata at ok
+  obtain ⟨doc, parsed, ok⟩ := ok_bind ok
+  obtain ⟨obj, selected, ok⟩ := ok_bind ok
+  obtain ⟨info, rows, ok⟩ := ok_bind ok
+  obtain ⟨out, loop, done⟩ := ok_bind ok
+  cases done
+  refine ⟨doc, obj, info, parsed, selected, rows, ?_⟩
+  intro path
+  have h := rows_ok (dir := dir) loop ?_ path
+  · simp only [Std.TreeMap.getElem?_emptyc] at h
+    cases found : info.toArray.toList.reverse.find? (fun x => (dir / x.1).toString == path) <;>
+      rw [found] at h <;> exact h
+  rintro ⟨name, rawRow⟩ acc result step
+  obtain ⟨store, declared, step⟩ := ok_bind step
+  obtain ⟨version, format, step⟩ := ok_bind step
+  split at step
+  case isFalse => cases step
+  rename_i directory
+  obtain ⟨hash, hashed, step⟩ := ok_bind step
+  obtain ⟨size, sized, step⟩ := ok_bind step
+  obtain ⟨refs, addresses, step⟩ := ok_bind step
+  split at step
+  case isFalse => cases step
+  cases step
+  simp only [Bool.and_eq_true, beq_iff_eq] at directory
+  obtain ⟨⟨rfl, _⟩, rfl⟩ := directory
+  refine ⟨_, ?_, rfl⟩
+  refine ⟨declared, format, hashed, sized, refs, addresses, ?_⟩
+  intro target
+  simp [Metadata.normalized, Std.TreeSet.mem_ofList]
+
+private theorem Decoded.transfer {dir : System.FilePath} {raw : String} {first second : Table}
+    (decoded : Decoded dir raw first) (same : sameObservation first second = true) :
+    Decoded dir raw second := by
+  obtain ⟨doc, obj, info, parsed, selected, rows, all⟩ := decoded
+  refine ⟨doc, obj, info, parsed, selected, rows, ?_⟩
+  intro path
+  specialize all path
+  have eq := (sameObservation_iff _ _).mp same path
+  split at all
+  · simpa [all] using eq
+  obtain ⟨a, ha, store, version, hash, size, refs, addresses, edges⟩ := all
+  rw [ha] at eq
+  cases hb : second[path]? with
+  | none => simp [hb] at eq
+  | some b =>
+    simp only [hb, Option.map_some, Option.some.injEq] at eq
+    obtain ⟨hashEq, sizeEq, edgesEq⟩ := (Metadata.normalized_eq_iff a b).mp eq
+    exact ⟨b, rfl, store, version, hashEq ▸ hash, sizeEq ▸ size, refs, addresses,
+      fun target => (edgesEq target).symm.trans (edges target)⟩
+
+/-- Both path-info responses of a successful publication capture describe
+the receipt, even when it preserves a caller's different reference order. -/
+public theorem capture_rows (h : capture nix client scope roots expected s = .ok receipt t) :
+    let args := #["path-info", "--recursive", "--json", "--json-format", "2", "--"] ++
+      roots.map Artifact.path
+    ∃ u v before stdout after,
+      Command nix client args none before s u ∧ Decoded scope.storeDir before receipt.table ∧
+      Command nix client #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      Command nix client args none after v t ∧ Decoded scope.storeDir after receipt.table := by
+  obtain ⟨_, _, _, _, u, v, stdout, _, _, ⟨before, first, initial⟩, same, verify,
+    ⟨after, last, final⟩, agree⟩ := capture_calls h
+  exact ⟨u, v, before, stdout, after, first, (readMetadata_rows initial).transfer same, verify,
+    last, (readMetadata_rows final).transfer ((sameObservation_iff _ _).mpr fun path =>
+      ((sameObservation_iff _ _).mp agree path).symm)⟩
+
 end Hydra.Store.PublicationEvidence
