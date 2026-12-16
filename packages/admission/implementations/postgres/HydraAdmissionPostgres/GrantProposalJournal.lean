@@ -124,6 +124,15 @@ private def settle (execute : Transaction) (scope : UInt64) (call : Call)
   | "unknown" => return .unknown
   | _ => throw (IO.userError "invalid PostgreSQL grant settlement")
 
+private def operations (execute : Transaction) (id : UInt64) :
+    GrantProposalJournal.Journal UInt64 UInt64 String :=
+  {
+    prepare := prepare execute id
+    lookup := lookup execute id
+    pending := pending execute id
+    settle := settle execute id
+  }
+
 /-- Reopen one caller scope on the same protected writer and history. Route
 every operation through a READ COMMITTED transaction. Keep the scope bound
 to the same grant authority and operation identities across callers and
@@ -133,12 +142,24 @@ public def openWith (execute : Transaction) (scope : String) :
     IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
   let name ← Sql.encodeDispatchDescriptor scope
   let id ← Sql.decodeUInt64 (← execute (initializeScope name) false)
-  return {
-    prepare := prepare execute id
-    lookup := lookup execute id
-    pending := pending execute id
-    settle := settle execute id
-  }
+  return operations execute id
+
+/-- Attach to an existing caller scope without initializing missing state.
+A transaction checks and locks that same name and surrogate on every
+operation. The deployment protects the journal against rollback or forks. -/
+public def recoverWith (execute : Transaction) (scope : String) :
+    IO (GrantProposalJournal.Journal UInt64 UInt64 String) := do
+  let name ← Sql.encodeDispatchDescriptor scope
+  let id ← Sql.decodeUInt64 (← execute s!"SELECT id FROM hydra_grant_proposals.scopes
+    WHERE name = decode('{name}', 'hex')" true)
+  let checked : Transaction := fun sql _ => execute s!"
+    DO $caller$ BEGIN
+      PERFORM FROM hydra_grant_proposals.scopes
+        WHERE id = {id} AND name = decode('{name}', 'hex') FOR SHARE;
+      IF NOT FOUND THEN RAISE EXCEPTION 'changed proposal scope'; END IF;
+    END $caller$;
+    {sql}" false
+  return operations checked id
 
 /-- Use the PostgreSQL writer selected by libpq's ambient configuration. -/
 public def openJournal (executable : System.FilePath) (scope : String) :

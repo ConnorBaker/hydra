@@ -5,6 +5,10 @@ name           = "hydra-lib-queue-postgres"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-admission-postgres"
+path = "../../../admission/implementations/postgres"
+
+[[require]]
 name = "hydra-lib-completion-postgres"
 path = "../../../completion/implementations/postgres"
 

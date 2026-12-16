@@ -4,7 +4,7 @@ public import HydraAdmission.LiveAdmission
 public import HydraQueueSQLite.DurableQueue.Config
 public import HydraQueue.DurableQueue.PinnedRoutes
 public import HydraQueue.DurableQueue.RequestRange
-public import HydraQueue.DurableQueue.RegistrationPage
+public import HydraQueue.DurableQueue.RegistrationAdmission
 public import HydraQueueNix.DurableQueue.RealizationEligibility
 public import HydraQueue.DurableQueue.RealizationEnrollment
 public import HydraQueueSQLite.DurableQueue.Capacity
@@ -190,21 +190,6 @@ private def realizationPlacements (mode : Capacity.Mode) (intent : RealizationHa
 
 private def bound (inventory : Inventory) (call : QueuedCall) : Bool :=
   inventory.work.any fun work => work.key == call.key && hasExactOffer work.placements call
-
-private def advancePage (page : RegistrationPage) (snapshot : Snapshot) (remote : Bool)
-    (reportedEnd : Option String) : IO Unit := do
-  let ready := snapshot.requests.map (·.id)
-  let count ← if !remote || ready.isEmpty then pure ready.size else do
-    let some i := reportedEnd.bind (fun last => ready.findIdx? (· == last))
-      | throw (IO.userError "remote planner did not report the considered registration prefix")
-    pure (i + 1)
-  let unconsidered := Std.HashSet.ofList (ready.extract count).toList
-  let mut after := (0 : UInt64)
-  for row in page.work do
-    if unconsidered.contains (Planning.requestId row.key) then break
-    after := row.key.request
-  let marker := page.position.advance after
-  discard <| page.cursor.advance (toJson marker).compress
 
 private def boundByKey (sqlite database : System.FilePath) (scopes : Array String) (mode : Capacity.Mode)
     (call : QueuedCall) : IO Bool := do
