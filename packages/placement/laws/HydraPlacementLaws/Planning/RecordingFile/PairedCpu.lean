@@ -278,4 +278,91 @@ public theorem HeldInput.overlap {elapsed delta width used slots : Nat}
   · rw [total, Nat.add_mul]
     exact Nat.add_le_add bound ((held.1 res.held).mp le_rfl)
 
+/-- Replay every alternative of the actual planner input, including losing
+offers. Compare complete snapshots and charges, not just labels. This
+diagnostic repeats projection per alternative on bounded, retained inputs. -/
+public def auditCpu (cfg : Config) (rows : Array Recording) (now : Nat) (mode : Coverage)
+    (hard : Snapshot) (inc : Snapshot.Plan) (acquired : Nat) (input : Snapshot) : Bool :=
+  decide (0 < input.requests.size) && input.requests.all fun job =>
+    decide (0 < job.alternatives.size) && job.alternatives.all fun alt =>
+      (retainedCpu? cfg rows now mode hard inc acquired job.id alt.id).any fun r =>
+        decide (r.projection = input ∧ r.alternative = alt) &&
+          (Array.range cfg.grid.slots).all (identifiesCpu cfg alt.machine)
+
+/-- Neither empty input nor an unchecked losing offer counts as evidence. -/
+public theorem auditCpu_iff {now acquired : Nat} {mode : Coverage} {hard input : Snapshot}
+    {inc : Snapshot.Plan} :
+    auditCpu cfg rows now mode hard inc acquired input = true ↔
+      0 < input.requests.size ∧ ∀ job ∈ input.requests,
+        0 < job.alternatives.size ∧ ∀ alt ∈ job.alternatives, ∃ r,
+          retainedCpu? cfg rows now mode hard inc acquired job.id alt.id = some r ∧
+          (r.projection = input ∧ r.alternative = alt) ∧
+          ∀ i < cfg.grid.slots, identifiesCpu cfg alt.machine i = true := by
+  simp only [auditCpu, Bool.and_eq_true, decide_eq_true_eq, Array.all_eq_true,
+    Option.any_eq_true, Array.forall_mem_iff_forall_getElem]
+  simp only [Array.size_range, Array.getElem_range]
+
+private theorem selected_fits {input : Snapshot} {plan : Snapshot.Plan} {pick : Snapshot.Selection}
+    (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList)
+    {j n : Nat} (valid : j < input.resources.size) (value : pick.alternative.charges[j]? = some n) :
+    n ≤ input.resources[j].limit - input.resources[j].held := by
+  let cost := fun x : Snapshot.Selection =>
+    x.alternative.charges[j]?.getD (input.resources[j].limit + 1)
+  have mem : n ∈ plan.selected.toList.map cost :=
+    List.mem_map.mpr ⟨pick, selected, by simp [cost, value]⟩
+  have fits : input.resources[j].held + (plan.selected.toList.map cost).sum ≤
+      input.resources[j].limit := input.validate_capacity plan accepted ⟨j, valid⟩
+  have le := List.le_sum_of_mem mem
+  omega
+
+/-- For any selected placement, the measured CPU of its entire historical
+prefix fits the integrated spare capacity on that worker. Each slot uses
+the held load recovered from the files and the exact selected charge at
+the same resource index. No assertion about unmeasured or future work. -/
+public theorem RetainedRates.selected_cpu {mode : Coverage} {hard input : Snapshot}
+    {inc plan : Snapshot.Plan} {pick : Snapshot.Selection}
+    (grid : MeteredGrid raw paths policies pairs cut cfg)
+    (files : Reads (policies.toList.map (·.sample)) s pairs.toList t)
+    (rates : RetainedRates cfg rows cut mode hard inc cut input)
+    (checked : auditCpu cfg rows cut mode hard inc cut input = true)
+    (accepted : input.validate plan = .ok ()) (selected : pick ∈ plan.selected.toList) :
+    ∃ r scope used, ∃ rate spare : Nat → Nat,
+      retainedCpu? cfg rows cut mode hard inc cut pick.requestId pick.alternative.id = some r ∧
+      r.alternative = pick.alternative ∧
+      r.recording.profile.scope = some scope ∧
+      r.recording.profile.cpuFor scope .elapsed r.offer.selection.execution r.offer.selection.kind
+        r.offer.selection.worker r.offer.selection.workKey = some used ∧
+      used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec ∧
+      (∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec) ≤
+        ∑ i ∈ Finset.range cfg.grid.slots, spare i * cfg.grid.slotUsec ∧
+      ∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
+        input.resources[j].name = PhaseTelemetry.name pick.alternative.machine .cpuMilli i ∧
+        pick.alternative.charges[j]? = some (rate i) ∧
+        spare i = input.resources[j].limit - input.resources[j].held ∧
+        ∃ elapsed delta, HeldInput policies pairs s t pick.alternative.machine cut i
+          cfg.grid.slotUsec input.resources[j] elapsed delta := by
+  obtain ⟨job, listed, id, _, member⟩ := (input.validate_selections plan accepted).2.2 pick selected
+  obtain ⟨r, ok, ⟨_, exactAlt⟩, names⟩ :=
+    ((auditCpu_iff.mp checked).2 job (by simpa using listed)).2 pick.alternative (by simpa using member)
+  rw [id] at ok
+  obtain ⟨_, _, scope, used, rate, observed, cpu, bound, cells⟩ :=
+    rates.paired grid files ok
+  rw [exactAlt] at cells
+  have existsSpare (i : Nat) : ∃ room, i < cfg.grid.slots → rate i ≤ room ∧
+      ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
+        input.resources[j].name = PhaseTelemetry.name pick.alternative.machine .cpuMilli i ∧
+        pick.alternative.charges[j]? = some (rate i) ∧
+        room = input.resources[j].limit - input.resources[j].held ∧
+        ∃ elapsed delta, HeldInput policies pairs s t pick.alternative.machine cut i
+          cfg.grid.slotUsec input.resources[j] elapsed delta := by
+    by_cases hi : i < cfg.grid.slots
+    · obtain ⟨j, after, valid, name, charge, _, held⟩ := cells i hi (names i hi)
+      exact ⟨_, fun _ => ⟨selected_fits accepted selected valid charge, j, after, valid,
+        name, charge, rfl, held⟩⟩
+    · exact ⟨0, fun h => (hi h).elim⟩
+  let spare := fun i => Classical.choose (existsSpare i)
+  have fit := fun i hi => Classical.choose_spec (existsSpare i) hi
+  refine ⟨r, scope, used, rate, spare, ok, exactAlt, observed, cpu, bound, ?_, fun i hi => (fit i hi).2⟩
+  exact Finset.sum_le_sum fun i hi => Nat.mul_le_mul_right _ (fit i (Finset.mem_range.mp hi)).1
+
 end Hydra.Controller.Planning.RecordingFile

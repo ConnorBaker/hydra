@@ -1065,8 +1065,8 @@ Unfold observation on the two singleton matches. Recover the CPU increase from t
 In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu") (tags := "open-obligation")
-*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when all required alternatives pass the {bpref "recording-planner-rates"}[replay diagnostic] and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu, recording-selected-cpu") (tags := "open-obligation")
+*Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when the installation supplies the original inputs for {bpref "recording-selected-cpu"}[replay of every projected alternative], when those alternatives cover all required placements and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
 ## Checking live readings and historical forecasts
@@ -1189,6 +1189,22 @@ Follow the retained column through projection and the hard resource prefix. The 
 In `RecordingForecast.lean`, worker A’s history uses 95 CPU microseconds in each of two 100-microsecond intervals. Reusing its first interval for held load yields 950 held and 950 proposed milli-threads at both slots. The two measurements sum to 285 microseconds for a union of 190. A one-millisecond delay consumes all but 100 microseconds of the age budget and 200 of the horizon. Reducing either budget by one microsecond blocks complete comparison. A missing or decreasing counter or changed final incarnation also blocks it.
 
 The grid begins at the acquisition cut. Clock calibration, actual launch time, future demand and the physical populations still need independent evidence. Two labels can name overlapping work.
+:::
+
+:::theorem "recording-selected-cpu" (parent := "forecast-implementation") (uses := "recording-paired-cpu, snapshot-placement-validation, retained-cpu-bound, recording-grid-coverage") (lean := "Hydra.Controller.Planning.RecordingFile.auditCpu, Hydra.Controller.Planning.RecordingFile.auditCpu_iff, Hydra.Controller.Planning.RecordingFile.RetainedRates.selected_cpu")
+For a changed metered comparison, retain the original recordings, ordered live readings and acquisition cut. The CPU audit accepts exactly when the second planner input has requests, each has alternatives and every alternative passes replay. Each replay must reproduce the whole input and exact alternative, with unambiguous worker, metric and slot names. This includes the losing placements.
+
+Take any reply validated against that input. For each selected placement, the historical CPU microseconds times 1000 are bounded by the sum of the projected rates times slot width. This sum is bounded by the sum of spare milli-threads times slot width. Spare means the worker’s limit less its held load at the same resource index after the hard dimensions. Each held load comes from the metered pair at its own elapsed duration.
+
+This bound applies separately to each selected placement. It concerns the recorded prefix. The audit repeats projection per alternative on bounded inputs and does not run in the admission path.
+:::
+
+:::proof "recording-selected-cpu"
+Recover the exact offered choice from validation. Apply the audit to that alternative and recover the paired CPU cells. The validator fits the sum of all selected charges alongside the baseline. Each nonnegative charge fits separately. Multiply by the slot width and sum over the tiled prefix.
+
+In `lean-tests/RecordingForecast.lean`, both workers have two historical intervals of 95 CPU microseconds over 100 elapsed microseconds each. A holds 100 milli-threads and B holds 50 against limits of 1000. The reference planner and HiGHS both select B. Its 190 recorded CPU microseconds exactly fill the two slots of spare capacity. Append a third interval of 150 CPU microseconds to A alone. Both planners receive the same input and still select B. Complete grid coverage and replay of B still pass. The audit rejects A’s omitted tail. Removing A from the supplied snapshot also fails replay.
+
+The fixture holds the files fixed. A later read can recover different counters under the same citation. The {ref "check-cpu-arbitration"}[Linux pause test] checks an actual execution separately. Neither the test nor this audit establishes durable sample identity after producer replacement, disjoint populations or demand after launch.
 :::
 
 # Comparing worker stores
