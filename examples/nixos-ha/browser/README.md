@@ -119,3 +119,29 @@ must release their slots. Nix may reuse the greeting output.
 This covers a planned cut after settlement with the original disk retained.
 It leaves active execution loss, disk loss and replacement on another host
 open.
+
+## Reboot after the first report
+
+Run the separate five-guest check with
+
+```sh
+nix build --no-link .#checks.x86_64-linux.nixos-ha-browser-open-evaluation
+```
+
+This variant provisions two evaluation units and one build unit. On the
+first invocation a wrapper runs the pinned Iets executable and holds its
+output pipe open after Iets exits. The browser must see the early greeting
+build succeed while the journal still awaits EOF. The test verifies the
+output on the worker, syncs the disk and cuts power to that guest with
+the wrapper still alive. It retries the same form through the surviving
+frontend while both execution roles are down.
+
+After reboot the browser must recover the original receipt, read the open
+journal and show the reported build result. The test compares the journal
+authority, attempt, source and report bytes, queue cursor, grants, charges
+and worker launch history. The original producer cannot resume from this
+prefix. Its attempt stays pending and holds one evaluation unit. A new
+form must complete a separate invocation using the spare unit without
+relaunching the first producer. The store may reuse the greeting output.
+This exercises retained storage and an interrupted capture. Loss of the
+journal, a running builder or the controller requires separate evidence.

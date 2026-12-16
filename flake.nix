@@ -398,6 +398,10 @@
             hydra = self;
             executionRecovery = true;
           };
+          nixos-ha-browser-open-evaluation = import ./examples/nixos-ha/browser/test.nix {
+            hydra = self;
+            openEvaluation = true;
+          };
           nixos-ha-route-authority = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;
             managedRoute = true;
