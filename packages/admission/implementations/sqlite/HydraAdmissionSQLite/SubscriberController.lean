@@ -110,6 +110,56 @@ private def heldEdit (group : Group) (attempt : Attempt) (before after : Snapsho
                    THEN 'applied' ELSE 'miss' END
        FROM hydra_shared_groups WHERE {group.condition};"]
 
+/-- Fresh observation of the durable handoff. Absence covers both unissued
+work and ordinary leases. Neither can be prevented by this protocol. -/
+public def handoff : IO (Option Handoff) := do
+  return (← controller.group.read).handoff?
+
+/-- Opt in at the issue cut. No executable lease escapes this operation.
+Until this edit wins, another controller can still issue an ordinary lease. -/
+public def offer : IO Bool := do
+  let group := controller.group
+  let some _ ← group.prepare | return false
+  let state ← group.read
+  unless Group.mayIssue (state.ledger group.roster) state.receipts state.issued do return false
+  let after := {state with issued := true, handoff? := some .offered}
+  return (← group.query (heldEdit group controller.scope.attempt state after)) == "applied"
+
+private def compete (attempt : Attempt) (proposal : Handoff) : IO Bool := do
+  unless attempt = controller.scope.attempt do return false
+  let group := controller.group
+  let state ← group.read
+  unless state.issued do return false
+  let some original := state.handoff? | return false
+  let reasons := (state.ledger group.roster).reasons state.receipts
+  unless Handoff.choose attempt original (!reasons.isEmpty)
+      (controller.policy.preventOffered controller.scope) proposal do return false
+  let after := {state with handoff? := some proposal}
+  return (← group.query (heldEdit group attempt state after)) == "applied"
+
+/-- Only the creating producer calls the executor. A lost reply, even before
+the physical start, leaves the attempt for independent reconciliation. -/
+public def beginOffered (attempt : Attempt) : IO Bool := do
+  unless ← controller.compete attempt .begun do return false
+  controller.executor.start attempt
+  return true
+
+/-- Supervisor operation. Only close an issued offer before any producer
+won. A miss includes concurrent edits. No running process is interrupted. -/
+public def prevent (attempt : Attempt) : IO Bool :=
+  controller.compete attempt .prevented
+
+/-- Replay a durable never-start decision through resolution and release.
+No permission is issued and no executor result is manufactured. -/
+public def recoverPrevented : IO Bool := do
+  let group := controller.group
+  let state ← group.read
+  unless state.issued ∧ state.handoff? = some .prevented ∧
+      (state.ledger group.roster).reasons state.receipts = [] do return false
+  let call := group.roster.execution
+  group.pool.recoverCompleted call.key call.request.descriptor fun observed =>
+    pure (if observed == group.dispatch then some .cancelled else none)
+
 /-- Withdraw one reason only while this exact issued dispatch is pending
 and charged. A successful reply reports the remaining reasons at that cut.
 A miss includes stale snapshots and can be retried. No reply attests to
@@ -475,6 +525,134 @@ private theorem recovered_unused {group : Group} {s t : World}
   rw [eq_of_beq exactDispatch] at done
   exact ⟨_, settled done⟩
 
+/-- A guarded issue compares a live, unissued snapshot against the exact
+held grant and installs the offer without invoking the executor. -/
+public def Offered (s t : World) : Prop :=
+  let group := controller.group
+  ∃ pending u state v, group.prepare s = .ok (some pending) u ∧ group.read u = .ok state v ∧
+    state.issued = false ∧ (∃ r, r ∈ (state.ledger group.roster).reasons state.receipts) ∧
+    group.query (heldEdit group controller.scope.attempt state
+      {state with issued := true, handoff? := some .offered}) v = .ok "applied" t
+
+public theorem offer_success {s t} (ok : controller.offer s = .ok true t) :
+    controller.Offered s t := by
+  unfold offer at ok
+  obtain ⟨pending, u, prepared, rest⟩ := EST.bind_ok.mp ok
+  cases pending <;> try cases rest
+  obtain ⟨state, v, read, rest⟩ := EST.bind_ok.mp rest
+  split at rest <;> try cases rest
+  rename_i allowed
+  obtain ⟨reply, _, applied, done⟩ := EST.bind_ok.mp rest
+  change EST.Out.ok (reply == "applied") _ = _ at done
+  obtain ⟨yes, rfl⟩ := EST.Out.ok.inj done
+  obtain ⟨fresh, live⟩ := (Group.mayIssue_iff ..).mp allowed
+  exact ⟨_, u, state, v, prepared, read, fresh, live, by rw [applied, eq_of_beq yes]⟩
+
+/-- The same history-pinned comparison used by held withdrawals accepts
+the offered state and writes only the chosen handoff. The exact query
+checks the pending charge, winning grant, claim, terms and whole snapshot. -/
+public def Chosen (attempt : Attempt) (winner : Handoff) (s t : World) : Prop :=
+  let group := controller.group
+  attempt = controller.scope.attempt ∧
+  ∃ state u, group.read s = .ok state u ∧ state.issued ∧ state.handoff? = some .offered ∧
+    (winner = .begun ∨ (winner = .prevented ∧
+      (state.ledger group.roster).reasons state.receipts = [] ∧
+      controller.policy.preventOffered controller.scope)) ∧
+    group.query (heldEdit group attempt state {state with handoff? := some winner}) u =
+      .ok "applied" t
+
+private theorem compete_success {attempt winner s t}
+    (ok : controller.compete attempt winner s = .ok true t) :
+    controller.Chosen attempt winner s t := by
+  unfold compete at ok
+  split at ok <;> try cases ok
+  rename_i exactAttempt
+  obtain ⟨state, u, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> try cases rest
+  rename_i issued
+  cases prior : state.handoff? <;> rw [prior] at rest <;> try cases rest
+  dsimp only at rest
+  split at rest <;> try cases rest
+  rename_i chosen
+  obtain ⟨reply, _, applied, done⟩ := EST.bind_ok.mp rest
+  change EST.Out.ok (reply == "applied") _ = _ at done
+  obtain ⟨yes, rfl⟩ := EST.Out.ok.inj done
+  obtain ⟨rfl, allowed⟩ := (Handoff.choose_iff ..).mp chosen
+  exact ⟨exactAttempt, state, u, read, issued, prior, by simpa using allowed,
+    by rw [applied, eq_of_beq yes]⟩
+
+/-- A successful prevention is the guarded write alone. It cannot
+acknowledge an existing producer or release the reservation. -/
+public theorem prevent_success {attempt s t}
+    (ok : controller.prevent attempt s = .ok true t) :
+    controller.Chosen attempt .prevented s t :=
+  controller.compete_success ok
+
+/-- A supervisor can rely on a positive answer only for this attempt's
+guarded edit. A negative answer grants no authority to start or settle. -/
+public theorem prevent_projected (attempt : Attempt) (old : AuthorityCall.Value Attempt Bool)
+    {reply : Bool} {s t : World}
+    (ok : controller.prevent attempt s = .ok reply t) :
+    AuthorityCall.Projected (fun a b => b = true → ∃ u v, controller.Chosen a .prevented u v)
+      attempt old [.request attempt, .response reply] := by
+  apply AuthorityCall.projected_iff.mpr
+  refine ⟨reply, RequestReply.response_trace ?_⟩
+  rintro rfl
+  exact ⟨s, t, controller.prevent_success ok⟩
+
+/-- The executor ran only after the creating edit. -/
+public def Started (attempt : Attempt) (s t : World) : Prop :=
+  ∃ u, controller.Chosen attempt .begun s u ∧ controller.executor.start attempt u = .ok () t
+
+/-- A failure can lose the edit reply itself, or the executor can fail
+after winning the handoff. Neither case authorizes a second producer. -/
+public def StartError (attempt : Attempt) (s t : World) (e : IO.Error) : Prop :=
+  controller.compete attempt .begun s = .error e t ∨
+    ∃ u, controller.Chosen attempt .begun s u ∧ controller.executor.start attempt u = .error e t
+
+public theorem beginOffered_error {attempt s t e}
+    (failed : controller.beginOffered attempt s = .error e t) :
+    controller.StartError attempt s t e := by
+  unfold beginOffered at failed
+  rcases EST.bind_error.mp failed with edit | ⟨won, u, edit, rest⟩
+  · exact .inl edit
+  cases won <;> try cases rest
+  rcases EST.bind_error.mp rest with err | ⟨_, _, _, impossible⟩
+  · exact .inr ⟨u, controller.compete_success edit, err⟩
+  cases impossible
+
+/-- A positive producer reply requires both the exact creating edit and
+the matching executor call, in that order. -/
+public theorem beginOffered_success {attempt s t}
+    (ok : controller.beginOffered attempt s = .ok true t) :
+    controller.Started attempt s t := by
+  unfold beginOffered at ok
+  obtain ⟨won, u, edit, rest⟩ := EST.bind_ok.mp ok
+  cases won <;> try cases rest
+  obtain ⟨_, _, started, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact ⟨u, controller.compete_success edit, started⟩
+
+/-- Durable prevention before resolution, followed by the exact release. -/
+public def PreventedSettlement (s t : World) : Prop :=
+  ∃ state u v changed,
+    controller.group.read s = .ok state u ∧ state.issued ∧ state.handoff? = some .prevented ∧
+    (state.ledger controller.group.roster).reasons state.receipts = [] ∧
+    Settled controller.group .cancelled changed v t
+
+/-- Reconciliation for prevented work consumes durable never-start
+evidence for this issued attempt and accepts cancellation before release.
+The last release can be a replay. -/
+public theorem recoverPrevented_success {s t}
+    (ok : controller.recoverPrevented s = .ok true t) :
+    controller.PreventedSettlement s t := by
+  unfold recoverPrevented at ok
+  obtain ⟨state, u, read, rest⟩ := EST.bind_ok.mp ok
+  split at rest <;> try cases rest
+  rename_i checked
+  obtain ⟨v, changed, done⟩ := recovered_unused (group := controller.group) rest
+  exact ⟨state, u, v, changed, read, checked.1, checked.2.1, checked.2.2, done⟩
+
 /-- A successful unused cancellation starts from unissued work with
 no live demand and calls the resolver before the exact slot release. -/
 public theorem cancelUnused_success {group : Group} {s t : World}
@@ -542,7 +720,8 @@ public theorem reconcile_success {s t : World} (ok : controller.reconcile s = .o
   unfold reconcile Group.recoverCompleted at ok
   obtain ⟨state, x, read, rest⟩ := EST.bind_ok.mp ok
   split at rest <;> try cases rest
-  rename_i issued
+  rename_i checked
+  have issued := (Bool.and_eq_true _ _).mp checked |>.1
   obtain ⟨dispatch, decision, u, v, inspected, done⟩ := recovered rest
   split at inspected <;> try cases inspected
   rename_i exactDispatch

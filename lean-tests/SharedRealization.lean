@@ -34,7 +34,8 @@ private def Fixture.launch (fixture : Fixture) (mode : String) :
       fixture.sqlite.toString, fixture.directory.toString]
   }
 
-private def Fixture.waitFor (fixture : Fixture) (marker : String) (attempts := 300) : IO Unit := do
+-- A competing controller elaborates the entire fixture before it can signal.
+private def Fixture.waitFor (fixture : Fixture) (marker : String) (attempts := 1500) : IO Unit := do
   for _ in [:attempts] do
     if ← (fixture.directory / marker).pathExists then return
     IO.sleep 20
@@ -716,11 +717,108 @@ private def replaced (sqlite wrapper directory : System.FilePath) (evidence : Bo
     else Hydra.Agent.Recovery.isEnabledSQLite
   expect (!(← enabled sqlite live)) "the replacement ledger activated launch tracking"
 
+-- The original held claim and both generations survive every reopen.
+-- Run each order of Begin and prevention, including a lost producer reply.
+private def Fixture.offered (fixture : Fixture) (producer : Bool)
+    (wrapper? : Option System.FilePath := none) : IO Unit := do
+  IO.FS.createDir fixture.directory
+  let db := fixture.directory / "group.sqlite"
+  IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
+  let scope ← fixture.terms
+  let attempt := scope.attempt
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+  let starts ← IO.mkRef (0 : Nat)
+  let openGuarded := fun (executor : Executor Ended) => do
+    let permit := {policy scope with preventOffered := fun requested => decide (requested = scope)}
+    let some service ← openControllerSQLite fixture.sqlite db "closed" 1 permit executor scope .registrar
+      | throw (IO.userError "guarded admission refused")
+    return service
+  let gate ← openGuarded offline
+  let ordinary ← fixture.openService scope offline
+  let group ← openGroupSQLite fixture.sqlite db "closed" 1 latest scope.call.request.descriptor
+    (scope.members.map (·, scope.call)) (some scope.history)
+  let some stale ← group.prepare | throw (IO.userError "missing tentative grant")
+  let held := do return (← authority.held) == #[(latest, 0)]
+  expect (!(← gate.prevent attempt) && (← gate.offer) && !(← gate.offer) &&
+    (← ordinary.handoff) == some .offered && (← stale.issue).isNone)
+    "offer lost exclusivity or the tentative grant was preventable"
+  let trap ← fixture.openService scope {offline with
+    inspect := fun _ => throw (IO.userError "inspected a never-started attempt")}
+  trap.advance
+  expect (!(← group.recoverCompleted fun _ _ => pure (some .failed)) &&
+    (← gate.withdrawHeld scope .left second attempt) == some [(third, "out")] &&
+    !(← gate.prevent attempt) && (← held)) "sibling lost its hold"
+  let receipt := (second, "out")
+  expect ((← gate.request ⟨scope, .receiver, .acknowledge second "out" second⟩) &&
+    (← ordinary.withdrawHeld scope .right third attempt) == some [] &&
+    !(← ordinary.prevent attempt) && !(← gate.recoverPrevented))
+    "payment, withdrawal or unused-work permission closed an offer"
+  for other in [{attempt with history := "different"}, {attempt with key := second},
+      {attempt with dispatch := {attempt.dispatch with assignment := 1}}] do
+    expect (!(← gate.prevent other) && !(← gate.beginOffered other)) "another attempt won"
+  let issuer ← openGuarded {offline with start := fun actual => do
+    expect (actual == attempt && (← ordinary.handoff) == some .begun &&
+      !(← gate.prevent attempt) && !(← gate.recoverPrevented) && (← held))
+      "prevented an admitted producer"
+    starts.modify (· + 1)
+    throw (IO.userError "lost producer reply")}
+  if producer then
+    let .error (.userError "lost producer reply") ← (issuer.beginOffered attempt).toBaseIO
+      | throw (IO.userError "missing lost producer reply")
+  else if let some wrapper := wrapper? then
+    -- Pause a Begin after reading an empty offered snapshot. Prevention changes
+    -- only the handoff. Comparing just the demand or issuance would admit both.
+    let some staleBegin ← openControllerSQLite wrapper db "closed" 1 (policy scope) offline scope .registrar
+      | throw (IO.userError "stale controller refused")
+    let task ← IO.asTask (prio := .dedicated) (staleBegin.beginOffered attempt)
+    let some parent := fixture.directory.parent | throw (IO.userError "missing race directory")
+    try
+      ({fixture with directory := parent} : Fixture).waitFor "paused" 600
+      discard <| gate.prevent attempt
+    finally
+      IO.FS.writeFile (parent / "resume") "resume"
+    let .ok false ← IO.wait task | throw (IO.userError "a delayed Begin bypassed prevention")
+  else
+    -- Lose the successful prevention response. The winner remains observable.
+    discard <| gate.prevent attempt
+  let replacement ← openGuarded offline
+  expect (!(← issuer.beginOffered attempt) && !(← replacement.prevent attempt) &&
+    (← replacement.handoff) == some (if producer then .begun else .prevented) &&
+    (← replacement.result) == .pending && (← held) &&
+    (← starts.get) == (if producer then 1 else 0)) "winner lost on reopen or premature settlement"
+  ordinary.advance
+  if producer then
+    let observe := fun quiet => fixture.openService scope {offline with
+      inspect := fun _ => pure (some (attempt, quiet, "done"))}
+    expect (!(← replacement.recoverPrevented) && !(← (← observe false).reconcile) && (← held) &&
+      (← (← observe true).reconcile) && (← ordinary.result) == .terminal (.succeeded "done".toUTF8))
+      "producer settlement lacked evidence or was overwritten"
+  else
+    trap.advance
+    discard <| SQLiteHistory.query fixture.sqlite db "
+      CREATE TRIGGER suppress BEFORE UPDATE OF slot_held ON hydra_reserved_evidenced_grants
+      WHEN OLD.slot_held = 1 AND NEW.slot_held = 0 BEGIN SELECT RAISE(IGNORE); END;"
+    let .error _ ← replacement.recoverPrevented.toBaseIO
+      | throw (IO.userError "suppressed release acknowledged")
+    expect ((← ordinary.result) == .terminal .cancelled && (← held)) "missed terminal hold"
+    discard <| SQLiteHistory.query fixture.sqlite db "DROP TRIGGER suppress;"
+    expect (← (← fixture.openService scope offline).recoverPrevented) "release replay failed"
+  let finished ← openGuarded offline
+  expect ((← finished.handoff) == some (if producer then .begun else .prevented) &&
+    !(← finished.beginOffered attempt) && !(← finished.prevent attempt) &&
+    (← finished.subscribers) == ([], [receipt]) && (← authority.held).isEmpty)
+    "terminal reopen lost provenance, receipt or release"
+
 def main (args : List String) : IO Unit := do
   if let ["issue-race", order, sqlite, wrapper, directory] := args then
     let fixture : Fixture := ⟨"", "", sqlite, directory⟩
     if order == "sealed" || order == "rollback" then
-      return ← fixture.cancelRace wrapper (order == "rollback")
+      fixture.cancelRace wrapper (order == "rollback")
+      if order == "sealed" then
+        IO.FS.removeFile (fixture.directory / "paused")
+        IO.FS.removeFile (fixture.directory / "resume")
+        {fixture with directory := fixture.directory / "delayed"}.offered false (some wrapper)
+      return
     unless order == "withdrawn" || order == "issued" do throw (IO.userError "invalid race order")
     return ← fixture.issueRace wrapper (order == "issued")
   if let ["replace", kind, sqlite, wrapper, directory] := args then
@@ -731,6 +829,11 @@ def main (args : List String) : IO Unit := do
   let [mode, lean, file, sqlite, directory] := args
     | throw (IO.userError "expected mode, pinned Lean, this file, pinned SQLite, and a scratch directory")
   let fixture : Fixture := ⟨lean, file, sqlite, directory⟩
+  if mode == "exercise" || mode == "offered" then
+    for producer in [false, true] do
+      let sub := if producer then "begun" else "prevented"
+      {fixture with directory := fixture.directory / sub}.offered producer
+    if mode == "offered" then return
   if mode == "exercise" then
     fixture.exercise
     fixture.cancelBuild

@@ -1,6 +1,7 @@
 module
 
 public import HydraAuthority.SharedAdmission
+public import HydraAuthority.Prelaunch
 public import HydraSessions.AuthorityCall.Projection
 import all HydraSessions.AuthorityCall
 import all Init.System.ST
@@ -40,6 +41,9 @@ public structure Policy (Credential Receipt : Type) where
   authenticate : Request Credential Receipt → Option String
   admit : Scope → String → Bool
   interruptUnused : Scope → Bool
+  /-- Lifetime permission for this closed scope to prevent a guarded offer
+  before any producer wins. Ordinary leases cannot be prevented. -/
+  preventOffered : Scope → Bool := fun _ => false
   delivered : Scope → String → Key → String → Receipt → Bool
 
 variable {Credential Receipt : Type}
@@ -146,6 +150,52 @@ public structure Attempt where
   key : Key
   dispatch : GrantRecovery.Dispatch UInt64 UInt64 String
   deriving DecidableEq
+
+/-- An issued offer retains its launch permission inside the controller until
+one of the two contenders wins. An ordinary issued lease has no such state. -/
+public inductive Handoff where
+  | offered
+  | begun
+  | prevented
+  deriving DecidableEq, Repr
+
+namespace Handoff
+
+open Evaluation.Prelaunch
+
+/-- The controller binds one dispatch per history and generation. The only
+prelaunch outcome is cancellation. A producer may later finish normally. -/
+@[expose] public def binding (attempt : Attempt) : Handoff → Option (Winner Attempt Unit)
+  | .offered => none
+  | .begun => some (.producer attempt)
+  | .prevented => some (.stopped attempt ())
+
+/-- Only fresh creation authorizes an effect. Replay observes the retained
+winner. Permission to prevent an issued offer is separate from admission. -/
+@[expose] public def choose (attempt : Attempt) (state : Handoff) (live permit : Bool)
+    (proposal : Handoff) : Bool :=
+  match proposal with
+  | .offered => false
+  | .begun => decide ((begin (binding attempt state) attempt).1 = .created)
+  | .prevented => !live && permit &&
+      decide ((prelaunch (binding attempt state) attempt ()).1 = .created)
+
+public theorem choose_iff (attempt : Attempt) (state : Handoff) (live permit : Bool)
+    (proposal : Handoff) :
+    choose attempt state live permit proposal ↔ state = .offered ∧
+      (proposal = .begun ∨ (proposal = .prevented ∧ live = false ∧ permit)) := by
+  cases state <;> cases proposal <;> simp [choose, binding, begin, prelaunch]
+
+/-- No winner can grant a second permission, even if a command arrives
+late or the permission policy changes. -/
+public theorem exclusive {attempt : Attempt} {state next : Handoff} {live permit : Bool}
+    (won : choose attempt state live permit next) (later : Attempt) (proposal : Handoff)
+    (demand allowed : Bool) : choose later next demand allowed proposal = false := by
+  obtain ⟨_, alternatives⟩ := (choose_iff ..).mp won
+  rw [Bool.eq_false_iff, Ne, choose_iff]
+  rcases alternatives with rfl | ⟨rfl, _⟩ <;> simp
+
+end Handoff
 
 /-- Quiescence must cover delayed starts as well as currently active use.
 Accepting a result alone cannot free capacity. -/

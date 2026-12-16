@@ -1,6 +1,7 @@
 module
 
 public import HydraAdmissionSQLite.SharedRealization
+public import HydraAdmission.SharedSubscribers
 import all HydraAdmissionSQLite.SharedRealization
 public import HydraAuthority.SharedAdmission
 import all HydraAdmission.SharedRealization
@@ -24,10 +25,16 @@ private abbrev SubscriberRoster := Ledger String String UInt64 UInt64 String
 private abbrev IdPair := UInt64 × UInt64
 private def idOf (key : Key) : IdPair := (key.request, key.generation)
 
+open Hydra.Controller.SharedSubscribers (Handoff)
+
+deriving instance FromJson, ToJson for Handoff
+
 private structure Snapshot where
   withdrawn : List IdPair := []
   paid : List (IdPair × String) := []
   issued : Bool := false
+  -- Absent from legacy canonical bytes. Only an issued offer installs this field.
+  handoff? : Option Handoff := none
   deriving FromJson, ToJson
 
 private def Snapshot.encode (state : Snapshot) : String :=
@@ -209,7 +216,8 @@ Declining to attest leaves the charge in place. -/
 public def recoverCompleted (group : Group)
     (inspect : Key → GrantRecovery.Dispatch UInt64 UInt64 String →
       IO (Option (Evidenced.Decision ByteArray))) : IO Bool := do
-  unless (← group.read).issued do return false
+  let state ← group.read
+  unless state.issued && state.handoff?.all (· == .begun) do return false
   let call := group.roster.execution
   group.pool.recoverCompleted call.key call.request.descriptor fun observed => do
     unless observed == ⟨call.operation, call.request.claimant, 0, call.request.descriptor⟩ do
