@@ -20,6 +20,7 @@
   twoHostInitFor,
   evaluatorWorkerFor,
   realizationWorkerFor,
+  managedWarmWorkerPostgresFor,
   realizationWorkerImageFor,
   grpcStoreRealizationWorkerFor,
   triggerRegistryFor,
@@ -470,6 +471,16 @@ in
     arbiter = cpuArbiterFor "x86_64-linux";
     leanPrograms = leanProgramsFor "x86_64-linux";
   };
+
+  managed-warm-worker-stock = forEachSystem (
+    system:
+    import ./managed-warm-worker-postgres.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = realizationWorkerFor system;
+    }
+  );
 
   managed-nix-worker = forEachSystem (
     system:
