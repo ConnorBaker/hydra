@@ -1,3 +1,4 @@
+import HydraQueuePostgres.RegistrationAdmission
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -301,6 +302,131 @@ private def registrationTurns (tx source : Postgres.Transaction) (pin : LedgerLi
     rejectPage (page tx)
     rejectPage (PostgresRegistration.Cursor.provision tx s)
 
+-- The alternate registry database also hosts this test's separate named
+-- ledger. Its unrelated selection reproduces the same grant offer.
+private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (first : Call) : IO Unit := do
+  let store ← ResourceReservedPostgres.openWith ledger "paged" limits
+  let some pin := store.authority.lineage | throw (IO.userError "missing named ledger")
+  let origin : RegistrationOrigin := ⟨"original-runs", "original-intents"⟩
+  let guard : RegistrationBinding :=
+    ⟨⟨origin, some "route"⟩, true, pure ⟨origin, some "route"⟩, pure ⟨origin, some "route"⟩⟩
+  let s : PostgresRegistration.Cursor.Scope := ⟨pin, "paged", limits, #[], guard⟩
+  let intent : RealizationHandoff.SelectedIntent :=
+    ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, (enrollment 1 true).compress.toUTF8⟩
+  let expected (call : Call) : Option PostgresAdmission.Expected :=
+    if call = first then some ⟨.realization intent, "build", "worker"⟩ else none
+  let plan := fun (snapshot : Hydra.Scheduler.Snapshot) => pure snapshot.plan
+  let attempt := fun writer read => PostgresAdmission.runOnce writer s read 1 expected
+    "named-pass" plan (fun _ => pure ())
+  let raw := fun sql => source sql true
+  let run := fun writer read => do
+    let .stopped ← attempt writer read | throw (IO.userError "interrupted registration pass")
+  if seed then
+    PostgresRegistration.Cursor.provision ledger s
+    rejectPage (attempt ledger raw)
+    PostgresAdmission.provision ledger s
+  let journal ← PostgresGrantProposalJournal.recoverWith (PostgresAdmission.ledger ledger s)
+    (PostgresAdmission.journalName s)
+  let producerAttempt : Hydra.Evaluator.Journal.Attempt := ⟨1, 0⟩
+  let work ← IO.ofExcept (RemoteEvaluationWork.Descriptor.create producerAttempt "local" "jobs"
+    "config".toUTF8 ⟨tokenBytes⟩)
+  let descriptor ← IO.ofExcept (Binding.encode ⟨work.encode, #[⟨"cpu", 1⟩]⟩)
+  let evaluation : Call := ⟨⟨1, 0⟩, 3, ⟨4, none, descriptor⟩⟩
+  let entry := PostgresEnrollment.Entry.evaluation "project".toUTF8 "original revision".toUTF8
+    (producer "local") producerAttempt
+  let serves := fun (scope : PostgresRegistration.Cursor.Scope) =>
+    (PostgresAdmission.port ledger scope raw 1 (fun _ => some ⟨entry, "eval", "eval"⟩)).check evaluation
+  check (!(← serves s) && (← serves {s with scopes := #["project"]})) "resumed a jobset outside the roster"
+  let receipt := store.authority.lookupGrantReceipt first.key first.operation first.request
+  let pending := do
+    check (decide ((← journal.pending) = #[first])) "missing independent pending proposal"
+  let resumed := do
+    let page ← PostgresRegistration.Cursor.page ledger s raw 1
+    check (page.work.map (·.key.request) == #[firstRealization + 1]) "lost next fresh registration"
+  if seed then
+    let crossed ← IO.mkRef false
+    let grants ← IO.mkRef 0
+    let interrupt : Postgres.Transaction := fun sql ro => do
+      if sql.contains "DO $grant$" then grants.modify (· + 1)
+      let result ← ledger sql ro
+      if sql.contains "DO $$ DECLARE applied boolean; BEGIN" then
+        crossed.set true
+      return result
+    let checked ← IO.mkRef false
+    run interrupt fun sql => do
+      unless ← crossed.get do return ← raw sql
+      let result ← ledger sql true
+      if sql.contains s!"WHERE request_id = {first.key.request};" && !result.isEmpty then
+        checked.set true
+      return result
+    check (← checked.get) "missing post-reservation selection lookup"
+    check ((← crossed.get) && (← grants.get) == 0 && (← receipt).isNone)
+      "replaced registration reached the named grant"
+    pending
+    resumed
+    return
+  pending
+  resumed
+  -- Replace the ledger authorization after both checks but just before
+  -- sending the grant. The statement itself must refuse the replacement.
+  let changed ← IO.mkRef false
+  let replace : Postgres.Transaction := fun sql ro => do
+    unless sql.contains "DO $grant$" do return ← ledger sql ro
+    let saved ← ledger s!"SELECT encode(binding,'hex') FROM {pin.domain}.registration_cursor" true
+    let some bytes := Hydra.Sql.decodeBlob saved | throw (IO.userError "missing original binding")
+    discard <| ledger s!"UPDATE {pin.domain}.registration_cursor SET binding = decode('ff','hex')" false
+    changed.set true
+    try ledger sql ro
+    finally
+      discard <| ledger s!"UPDATE {pin.domain}.registration_cursor
+        SET binding = decode('{Hydra.Sql.encodeBlob bytes}', 'hex')" false
+  run replace raw
+  check ((← changed.get) && (← receipt).isNone) "unauthorized grant committed"
+  pending
+  -- Pause inside the grant transaction after it acquires the roster
+  -- lock. Sequence state is visible to the competing session before commit.
+  let signal := s!"{pin.domain}.grant_barrier"
+  discard <| ledger s!"CREATE SEQUENCE {signal}" false
+  let rendezvous := s!"DO $barrier$ BEGIN
+      PERFORM nextval('{signal}');
+      FOR i IN 1..500 LOOP
+        EXIT WHEN (SELECT last_value FROM {signal}) = 2;
+        PERFORM pg_sleep(0.02);
+      END LOOP;
+      IF (SELECT last_value FROM {signal}) <> 2 THEN RAISE EXCEPTION 'barrier timeout'; END IF;
+    END $barrier$; DO $grant$"
+  let lost : Postgres.Transaction := fun sql ro => do
+    unless sql.contains "DO $grant$" do return ← ledger sql ro
+    discard <| ledger (sql.replace "DO $grant$" rendezvous) ro
+    throw (IO.userError "lost grant reply")
+  let actor ← IO.asTask (prio := .dedicated) (run lost raw)
+  let mut ready := false
+  for _ in [:200] do
+    if (← ledger s!"SELECT is_called FROM {signal}" true) == "t" then
+      ready := true
+      break
+    IO.sleep 20
+  check ready "grant comparison did not reach barrier"
+  let switched ← ledger s!"WITH available AS (
+      SELECT id FROM {pin.domain}.registration_cursor FOR UPDATE SKIP LOCKED),
+    changed AS (
+      UPDATE {pin.domain}.registration_cursor c SET binding = decode('ff','hex')
+      FROM available a WHERE a.id = c.id RETURNING c.id)
+    SELECT count(*) FROM changed" false
+  discard <| ledger s!"SELECT nextval('{signal}')" false
+  IO.ofExcept (← IO.wait actor)
+  check (switched == "0") "submission did not retain its registration scope lock"
+  check ((← receipt) == some (.recorded (.granted 0))) "missing committed grant"
+  pending
+  run ledger raw
+  check ((← journal.pending).isEmpty && (← store.capacity).map (·.held) == #[1, 1])
+    "retry failed to settle exactly one recorded grant"
+  discard <| ledger "UPDATE hydra_grant_proposals.scopes SET name = decode('ff','hex')" false
+  rejectPage journal.pending
+  rejectPage (attempt ledger raw)
+  check ((← ledger "SELECT count(*) FROM hydra_grant_proposals.scopes" true) == "1")
+    "silently created an unprepared caller scope"
+
 def main (args : List String) : IO Unit := do
   let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
   let seed := phase == "seed"
@@ -323,6 +449,7 @@ def main (args : List String) : IO Unit := do
   pages (client original) seed first second
   let some lineage := store.authority.lineage | throw (IO.userError "missing pool ledger")
   registrationTurns execute (client original) lineage seed
+  admissionTurn (client other) (client original) seed first
   -- Another trigger history can reproduce the first offer and key even
   -- for a different job. Only the second offer changed its demand.
   check (enrolled changed first && !enrolled changed second) "unexpected enrollment match"
