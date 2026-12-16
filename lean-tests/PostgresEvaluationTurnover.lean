@@ -39,6 +39,7 @@ private def readPins (source writer : Tx) (dir : System.FilePath) (seed : Bool) 
     provisionLedger source writer c
     provisionCaller source writer c
     provisionEnrollment source writer c
+    ResourceReservedPostgres.provisionTurnoverReceipts writer c.pool c.limits c.pin.identity
   return c
 
 private def binding (id : JournalAuthority.Id) (rule : FailureRule) (producer : UInt8) : ByteArray :=
@@ -125,18 +126,20 @@ private def dispatch (source writer : Tx) (c : Config) {id : JournalAuthority.Id
 
 private def checkRollback (source writer : Tx) (c : Config) {id : JournalAuthority.Id}
     (route : Protected Unit id) (old : GrantCall) (work : Descriptor) (i : JoinedRetry.Intent)
-    (next : GrantCall) (store : ResourceReservation.Store) : IO Unit := do
+    (next : GrantCall) (store : ResourceReservation.Store) (table : String) : IO Unit := do
   let capacity ← store.capacity
   discard <| writer s!"CREATE FUNCTION public.skip_successor() RETURNS trigger LANGUAGE plpgsql AS $$
     BEGIN IF NEW.operation = {next.operation} THEN RETURN NULL; END IF; RETURN NEW; END $$;
-    CREATE TRIGGER skip_successor BEFORE INSERT ON hydra_resource_reserved.slot_grants
+    CREATE TRIGGER skip_successor BEFORE INSERT ON hydra_resource_reserved.{table}
     FOR EACH ROW EXECUTE FUNCTION public.skip_successor()" false
   try
-    unavailable (dispatch source writer c route old work i) "suppressed successor write did not abort turnover"
+    unavailable (dispatch source writer c route old work i) s!"suppressed {table} write did not abort turnover"
+    check ((← ResourceReservedPostgres.readTurnoverReceipt writer c.pool c.limits c.pin.identity
+      old i.assignment next).isNone) "rollback left a turnover receipt"
     held store old next
     check ((← store.capacity) == capacity) "rollback lost charged units"
   finally
-    discard <| writer "DROP TRIGGER skip_successor ON hydra_resource_reserved.slot_grants;
+    discard <| writer s!"DROP TRIGGER skip_successor ON hydra_resource_reserved.{table};
       DROP FUNCTION public.skip_successor()" false
 
 private def checkRival (source writer : Tx) (c : Config) {id : JournalAuthority.Id}
@@ -184,7 +187,8 @@ private def scenarios (source writer : Tx) (c : Config) (sqlite dir : System.Fil
   denied (Retry.run source writer c route IetsInventoryProfile.executionDecoder (·.quiescent false) i
     (fun _ _ => false)) "abstention supplied its own retry permission"
   held store old next
-  checkRollback source writer c route old work i next store
+  checkRollback source writer c route old work i next store "slot_grants"
+  checkRollback source writer c route old work i next store "turnover_receipts"
   checkRival source writer c route old work i target next store
 
   let otherIntent : JoinedRetry.Intent := { i with nextOperation := 44, nextAttempt := 2, nextToken := token 13 }
@@ -252,23 +256,110 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
       return answer
     unavailable (dispatch source dropReply c route old work i) "did not hide the committed transfer reply"
     check (← lost.get) "transfer did not commit before the cut"
-  else
+  won writer store old next
+  unless seed do
     let blocked := route.reader.checkPages fun _ =>
       throw (IO.userError "replay visited the original evaluator journal")
     let offline := {route with reader := blocked}
-    let .recorded 1 ← Retry.run source writer c offline IetsInventoryProfile.executionDecoder
+    let replay := Retry.run source writer c offline IetsInventoryProfile.executionDecoder
       (fun _ => throw (IO.userError "replay read physical quiescence")) i (fun _ _ => false)
-      | throw (IO.userError "cold retry did not recover the original successor receipt")
+    let .recorded 1 ← replay | throw (IO.userError "cold retry did not recover the original successor receipt")
+    let checkHistory := do
+      let some fact ← Retry.recover source writer c i | throw (IO.userError "missing typed historical transfer")
+      let report := fact.failure.failure.val
+      check (fact.successor == next && report.descriptor == work && report.terminal.reportCount == 0 &&
+        report.terminal.outcome == outcome && fact.join.unit == "hydra-iets-0123456789abcdef0123456789abcd33.service")
+        "cold transfer lost the original joined occurrence"
+    checkHistory
     let rewrite := fun (bytes : ByteArray) => do
       discard <| source s!"UPDATE hydra_jobset_run_registry.runs SET binding =
         decode('{Hydra.Sql.encodeBlob bytes}', 'hex') WHERE invocation = {old.key.request}" false
     rewrite (binding id .oneShot 33)
-    try
-      unavailable (dispatch source writer c route old work i) "historical replay read another policy"
+    try unavailable replay "historical replay read another policy"
     finally rewrite (binding id .abstain 33)
-  won writer store old next
+
+    -- Retain the exact ordinary grant rows while removing only provenance.
+    let address := s!"({next.key.request}, {next.key.generation}, {next.operation})"
+    let key := s!"(request_id, generation, operation) = {address}"
+    let table := "hydra_resource_reserved.turnover_receipts"
+    let remove := s!"DELETE FROM {table} WHERE {key}"
+    for mutation in [s!"UPDATE {table} SET evidence = evidence WHERE {key}", remove, s!"TRUNCATE {table}"] do
+      let .error _ ← (writer mutation false).toBaseIO | throw (IO.userError "mutable turnover receipt")
+    let some raw ← ResourceReservedPostgres.readTurnoverReceipt writer c.pool c.limits c.pin.identity
+        old i.assignment next | throw (IO.userError "missing fixture transfer bytes")
+    let write := fun (bytes : ByteArray) => do
+      discard <| writer s!"UPDATE {table} SET evidence = decode('{Hydra.Sql.encodeBlob bytes}', 'hex') WHERE {key}" false
+    let some text := String.fromUTF8? raw | throw (IO.userError "invalid receipt bytes")
+    let receipt ← IO.ofExcept (Json.parse text)
+    let some crossed := IetsJournal.encodeJoined ⟨work.attempt.invocation, i.nextAttempt⟩ work.source
+        "hydra-iets-0123456789abcdef0123456789abcd33.service" (IetsJournal.encodeTerminal outcome)
+      | throw (IO.userError "cannot encode crossed evaluator join")
+    let fields ← IO.ofExcept receipt.getObj?
+    discard <| writer s!"ALTER TABLE {table} DISABLE TRIGGER retain_turnover" false
+    try
+      write (Json.obj (fields.insert "joined" (toJson (Hydra.Sql.encodeBlob crossed)))).compress.toUTF8
+      try unavailable replay "turnover replay accepted a crossed occurrence"
+      finally write raw
+      discard <| writer remove false
+      try
+        won writer store old next
+        denied replay "bare exact successor grant replayed as atomic turnover"
+      finally
+        discard <| writer s!"INSERT INTO {table} (request_id, generation, operation, predecessor, evidence)
+          VALUES ({next.key.request}, {next.key.generation}, {next.operation}, {old.operation},
+            decode('{Hydra.Sql.encodeBlob raw}', 'hex'))" false
+    finally
+      discard <| writer s!"ALTER TABLE {table} ENABLE TRIGGER retain_turnover" false
+    check (← store.authority.release old.key 1) "could not release recovered successor"
+    check (!(← store.authority.held).contains (old.key, 1)) "successor remains held"
+    checkHistory
+    let .recorded 1 ← replay | throw (IO.userError "release erased historical transfer")
+
+private def postImage (tx : Tx) (atomic : Bool) : IO String := do
+  let pool := "turnover provenance comparison"
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩]
+  let store ← ResourceReservedPostgres.openWith tx pool limits
+  let some pin := store.authority.lineage | throw (IO.userError "missing independent comparison lineage")
+  let first ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"predecessor", #[⟨"cpu", 1⟩]⟩)
+  let second ← IO.ofExcept (ResourceReservation.Binding.encode ⟨"successor", #[⟨"cpu", 1⟩]⟩)
+  let old : GrantCall := ⟨⟨91, 0⟩, 41, ⟨17, none, first⟩⟩
+  let next : GrantCall := ⟨old.key, 42, ⟨17, some 0, second⟩⟩
+  let read := ResourceReservedPostgres.readTurnoverReceipt tx pool limits pin.identity old 0
+  let provision := ResourceReservedPostgres.provisionTurnoverReceipts tx pool limits pin.identity
+  let grant := fun (call : GrantCall) => store.authority.grant call.key call.operation call.request
+  store.authority.reserve old.key
+  let .grant (.recorded (.granted 0)) ← grant old | throw (IO.userError "missing comparison predecessor")
+  if atomic then
+    provision
+    check (← ResourceReservedPostgres.turnoverWhen tx pool limits pin.identity old 0 next
+      ⟨"", "TRUE"⟩ "atomic".toUTF8) "comparison turnover failed"
+    check ((← read next) == some "atomic".toUTF8) "comparison turnover lost its citation"
+    let crossed := { next with request := { next.request with descriptor := old.request.descriptor } }
+    check ((← read crossed).isNone) "different successor descriptor matched a transfer"
+    let crossed := { old with request := { old.request with descriptor := next.request.descriptor } }
+    check ((← ResourceReservedPostgres.readTurnoverReceipt tx pool limits pin.identity crossed 0 next).isNone)
+      "different predecessor descriptor matched a transfer"
+  else
+    let .grant (.recorded (.granted 1)) ← grant next | throw (IO.userError "missing ordinary comparison grant")
+    check ((← store.authority.held).size == 2) "comparison did not hold two independent charges"
+    check (← store.authority.release old.key 0) "ordinary release failed"
+    let .error _ ← (read next).toBaseIO | throw (IO.userError "unprovisioned receipt history served a reply")
+    provision
+    check ((← read next).isNone) "receipt provisioning backfilled an ordinary grant and release"
+  tx "SELECT row_to_json(r) FROM hydra_resource_reserved.recoverable_requests r;
+      SELECT row_to_json(g) FROM hydra_resource_reserved.recoverable_grants g ORDER BY operation;
+      SELECT row_to_json(s) FROM hydra_resource_reserved.slot_grants s ORDER BY operation" true
+
+private def comparePostImages (psql atomic spare : String) : IO Unit := do
+  let a ← postImage (Postgres.transactionOn {cmd := psql, args := #["-d", atomic]}) true
+  let b ← postImage (Postgres.transactionOn {cmd := psql, args := #["-d", spare]}) false
+  check (a == b && (a.splitOn "\n").length == 5) "atomic and ordinary paths did not have identical grant rows"
 
 def main (args : List String) : IO Unit := do
+  if let ["equal", psql, atomic, spare] := args then
+    comparePostImages psql atomic spare
+    IO.println "PostgreSQL evaluator turnover equal-row control passed"
+    return
   let [phase, psql, registry, sqlite, dir] := args
     | throw (IO.userError "expected PHASE PSQL REGISTRY SQLITE FIXTURE_DIRECTORY")
   check (phase == "seed" || phase == "recover") "expected seed or recover"
