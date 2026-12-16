@@ -7,6 +7,7 @@ import HydraEvaluationRpc.Grpc
 import HydraEvaluationRpc.Grpc.Start
 import HydraEvaluationLinux.ManagedIets.Observation
 import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
+import HydraEvaluationLinux.ManagedIets.Telemetry.Report
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
@@ -223,10 +224,15 @@ done
 exit 8
 "#
 
+private def meteredReport := r#"{"attrPath":["first"],"drvPath":"job.drv","outputs":{"out":null}}"#
+
 private def meteredJob := r#"
 for ((i=0; i<300; i++)); do
   files=("${!#}"/*.json)
-  if [[ -f ${files[0]} ]]; then exit 0; fi
+  if [[ -f ${files[0]} ]]; then
+    if [[ ${!#} == */samples ]]; then printf '%s\n' '"# ++ meteredReport ++ r#"'; fi
+    exit 0
+  fi
   "$tools/sleep" .02
 done
 exit 12
@@ -409,7 +415,7 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
         finally
           socket.close
     let submitted ← NamedCapacity.begin ledger endpoint call
-    let (next, _) ← grant 10 (some 0)
+    let (next, replacementWork) ← grant 10 (some 0)
     let (third, _) ← prepare 11 (some 1)
     let .reservationRefused ← ledger.authority.grant third.key third.operation third.request
       | throw (IO.userError "overlap exceeded the two available slots")
@@ -473,15 +479,20 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
     let unit := ManagedIets.commandUnit nonce
     let target : PhaseTelemetry.Target := ⟨execution, invocation, meter.worker, meter.workKey,
       ⟨"linux-cgroup-v2", unit, .resourceGroup, some .charged⟩, started⟩
-    let some (record, [_, _]) := ManagedIets.Telemetry.checked target wire raw
+    let some (record, [first, last]) := ManagedIets.Telemetry.checked target wire raw
       | throw (IO.userError "metered command recording does not replay")
     let claim : ManagedIets.ExitClaim := ⟨work.attempt, work.source, .nixEvalJobs, job, #[], samples.toString, dir, nonce⟩
     expect (record.reference == .postSpawn && record.profile.kind == .evaluation && record.profile.points.size == 1 &&
       record.profile.execution == ⟨id.val, "72/9", nonce⟩ && record.profile.citation.build == invocation &&
-      (← IO.ofExcept (raw.getObjValAs? String "unit")) == unit && (← claim.observe 0) == 0)
+      (← IO.ofExcept (raw.getObjValAs? String "unit")) == unit && (← claim.observe 1) == 0)
       "metered command identity changed"
-    expect ((← claim.completion 0 7) == (0, none) && (← claim.completion 0 0) == (0, some unit))
+    expect ((← claim.completion 1 7) == (0, none) && (← claim.completion 1 0) == (0, some unit))
       "logical command exit was confused with manager confirmation"
+    let seg : ManagedIets.Telemetry.Segment := ⟨target, first.clockUsec, last.clockUsec, 7⟩
+    let snap : ManagedIets.Telemetry.Snapshot := ⟨wire, ← IO.FS.readFile file.path⟩
+    let expected := meteredReport ++ "\n"
+    expect (← claim.reportSample handle 0 expected.toUTF8 seg samples snap).isNone
+      "sample without a joined report"
     let .ok .open ← settle | throw (IO.userError "command exit supplied a premature seal")
     expect ((← ledger.authority.held).size == 2) "sampling released a hold"
     IO.FS.writeFile (dir / "release") ""
@@ -495,10 +506,19 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
         pure e
       | _ => throw (IO.userError "wrong metered settlement")
     IO.ofExcept (← IO.wait peer)
+    let reopened ← SQLiteJournal.openProtected sqlite owner.database id
+    let sample := fun (c : ManagedIets.ExitClaim) ordinal (line : String) =>
+      c.reportSample reopened ordinal line.toUTF8 seg samples snap
+    expect ((← sample claim 0 expected).isSome == joined)
+      "report and command join did not identify the retained sample"
+    expect ((← sample claim 0 (expected.replace "first" "other")).isNone &&
+      (← sample claim 1 expected).isNone &&
+      (← sample { claim with source := replacementWork.source } 0 expected).isNone)
+      "accepted a different report, ordinal or source"
     let some live ← ledger.authority.dispatch next.key | throw (IO.userError "successor displaced")
     let held ← ledger.authority.held
     expect (evidence.descriptor == work && evidence.assignment == 0 &&
-      evidence.terminal.outcome == .completed && evidence.terminal.reportCount == 0 &&
+      evidence.terminal.outcome == .completed && evidence.terminal.reportCount == 1 &&
       live.descriptor == next.request.descriptor && live.assignment == 1 &&
       held.contains (call.key, 1) && held.contains (call.key, 0) == !joined)
       "old settlement affected the wrong hold"

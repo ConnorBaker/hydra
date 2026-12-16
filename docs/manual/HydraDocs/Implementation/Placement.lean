@@ -57,6 +57,7 @@ import HydraEvaluation.ManagedIets.Descriptor
 import HydraEvaluationLinux.ManagedIets.Detached
 import HydraEvaluationLinux.ManagedIets.Telemetry
 import HydraEvaluationLinux.ManagedIets.Telemetry.Usage
+import HydraEvaluationLinux.ManagedIets.Telemetry.Report
 import HydraEvaluation.PhaseTelemetry
 import HydraEvaluation.Usage.Execution
 import HydraFoundation.Injective
@@ -819,7 +820,17 @@ For every live key, reopen the indexed texts successfully and match the endpoint
 In `ManagedEvalJobs.lean`, the original pair reopens after replaying a journal begin. Changing either timestamp or adding whitespace to either retained text fails the corresponding check. A synthetic correction from zero to five microseconds for another owner passes interval verification but cannot reopen against the original file. Under the revised index, replaying the old delivery after restart preserves the new bill.
 :::
 
-:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay") (tags := "open-obligation")
+:::theorem "managed-report-sample" (parent := "forecast-implementation") (uses := "managed-usage-replay, managed-evaluator-completion-receipt, detached-managed-replay") (lean := "Hydra.Evaluator.ManagedIets.ExitClaim.JoinedRow, Hydra.Evaluator.ManagedIets.ExitClaim.reportSample, Hydra.Evaluator.ManagedIets.ExitClaim.sampled, Hydra.Evaluator.ManagedIets.ExitClaim.sampled_replay, Hydra.Evaluator.ManagedIets.ExitClaim.sampled_launch")
+A caller auditing an accepted positive report can request its command’s retained phase sample. Supply the original ordinal and report bytes independently. The protected journal page must bind the exact attempt, source, row and joined unit. The command exit receipt must match the terminal report count and exit status. The checked execution uses the journal authority, attempt and command nonce. The reader then reopens both pinned texts for that segment.
+
+At the same ordinal-zero read, a detached retry with valid operation tokens returns replay exactly for the original profile binding and token. A later read needs journal continuity. With the {bpref "managed-evaluation-phase-replay"}[provider evidence], all retained samples belong to one marked launch. Several reports can reference that launch. Counting its sample once per report would duplicate the charge.
+
+In `ManagedEvalJobs.lean`, the metered command exits while the manager withholds confirmation. The sample exists but the lookup fails. After a confirmed join the original row succeeds on a reopened journal. Another ordinal, changed bytes and the successor’s source fail. A logical seal without a join still permits report delivery but cannot establish this association. No admission or settlement step requires a sample.
+
+A wrapper can substitute a report without changing the count. Using that substituted row itself as the expected bytes would miss the substitution. Protect the producer stream and the retained history separately.
+:::
+
+:::theorem "managed-evaluation-phase-attachment" (parent := "forecast-implementation") (uses := "managed-evaluation-phase-replay, managed-report-sample") (tags := "open-obligation")
 *Open obligation.* Establish the physical premises of {bpref "managed-evaluation-phase-replay"}[checked interval replay] across restarts. A journal begin can precede spawn failure. An earlier producer can survive evaluator restart. Reused invocation IDs and paths can conceal replacement even with increasing counters.
 
 Protect the marker and recording and establish manager identity, cgroup membership and clock and counter semantics. Linux reads CPU, memory and the timestamp sequentially. Work delegated outside the service, including Nix daemon builds, needs separate accounting.
