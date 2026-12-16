@@ -13,6 +13,8 @@ let
     "hydra-scheduler-highs"
     "hydra-scheduler-postgres"
     "hydra-managed-admission-postgres"
+    "hydra-managed-warm-executor"
+    "hydra-managed-warm-worker-postgres"
     "hydra-local"
     "hydra-local-web"
     "hydra-local-direct"
