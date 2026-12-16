@@ -97,7 +97,8 @@ private def exercise (tx : Transaction) (worker manager nix directory : System.F
   let entered := directory / "entered"
   let release := directory / "release"
 
-  let server := NamedAuthority.ManagedAdmission.Grpc.register _root_.Grpc.Server.empty route pool.admission
+  let port ← Managed.reopenAdmission tx c 19
+  let server := NamedAuthority.ManagedAdmission.Grpc.register _root_.Grpc.Server.empty port
   serve server fun port => do
     let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", port, 2000⟩
     let launch := LaunchLedger.remoteNamed route.history route.scope route.claimant endpoint.host port.toNat endpoint.timeoutMs

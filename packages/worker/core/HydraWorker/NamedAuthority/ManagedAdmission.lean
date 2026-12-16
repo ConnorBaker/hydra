@@ -23,4 +23,19 @@ public structure ManagedAdmission where
   readLaunchableAt : Route → WorkerInstance → DispatchHandle → (occurrence : ExecutionIdentity) →
     IO (Option { observed : ExecutionIdentity // observed = occurrence })
 
+namespace ManagedAdmission
+
+/-- A dispatch whose claimant matches the selected route. -/
+public abbrev Handle (route : Route) := { handle : DispatchHandle // handle.dispatch.claimant = route.claimant }
+
+/-- The admission operations at one fixed history, scope and claimant. -/
+public structure At (route : Route) where
+  /-- Consume the pending permission for this dispatch and occurrence. -/
+  claim : WorkerInstance → Handle route → ExecutionIdentity → IO Claim
+  /-- Read the exact occurrence if its consumed permission still permits entry. -/
+  readLaunchable : WorkerInstance → Handle route → (occurrence : ExecutionIdentity) →
+    IO (Option { observed : ExecutionIdentity // observed = occurrence })
+
+end ManagedAdmission
+
 end Hydra.Agent.NamedAuthority
