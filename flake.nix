@@ -402,6 +402,7 @@
         // nixpkgs.lib.optionalAttrs (system == "x86_64-linux") {
           nixos-fleet = import ./examples/nixos-fleet/test.nix { hydra = self; };
           nixos-ha = import ./examples/nixos-ha/test.nix { hydra = self; };
+          nixos-ha-scoped-registry = import ./examples/nixos-ha/scoped.nix { hydra = self; };
           nixos-ha-patroni = import ./examples/nixos-ha/automatic/test.nix { hydra = self; };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
