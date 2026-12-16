@@ -3,6 +3,7 @@ import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraPlacementRpc.Grpc.Generated
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -131,12 +132,17 @@ private def replay (pool : Managed.Pool) (handle : DispatchHandle)
     | throw (IO.userError "replacement lost retained evidence")
   require (bytes == original && (← pool.store.held).isEmpty) "replacement changed receipt or hold"
 
+private structure HistoricalQuery where
+  reader : Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Reader
+  item : Controller.RealizationHandoff.SelectedIntent
+  call : ResourceReservedPostgres.Decision.Call
+
 -- Prepare only the registration and its expected first proposal. The
 -- command must make the original grant on this ledger, including when
 -- the subsequent Start is refused by a stale worker.
 open Hydra.Controller Hydra.Controller.DurableQueue PostgresAdmission.Identity in
 private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
-    (fleet : Controller.WarmPool.Postgres.Config) : IO (DispatchHandle × RegistrationOrigin) := do
+    (fleet : Controller.WarmPool.Postgres.Config) : IO (DispatchHandle × RegistrationOrigin × HistoricalQuery) := do
   let some pin := pool.store.lineage | throw (IO.userError "missing managed ledger")
   let c : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
   discard <| PostgresJobsetRunRegistry.openWith tx
@@ -156,8 +162,12 @@ private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
   let intent : RealizationHandoff.SelectedIntent := ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, evidence⟩
   let .registered key ← registry.ensure intent | throw (IO.userError "missing selected realization")
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand⟩)
-  retainUsing .managedWarm tx tx c ⟨key, 3, ⟨19, none, descriptor⟩⟩ ⟨.realization intent, "local", "worker"⟩
-  return (⟨key, ⟨3, 19, 0, descriptor⟩⟩, c.origin)
+  let call : ResourceReservedPostgres.Decision.Call := ⟨key, 3, ⟨19, none, descriptor⟩⟩
+  retainUsing .managedWarm tx tx c call ⟨.realization intent, "local", "worker"⟩
+  let read : Hydra.Sql.Postgres.Transaction := fun sql ro => do
+    unless ro do throw (IO.userError "write during observation")
+    tx sql true
+  return (⟨key, ⟨3, 19, 0, descriptor⟩⟩, c.origin, ⟨⟨read, read, c⟩, intent, call⟩)
 
 private def schedulerConfig (postgres : Hydra.Sql.Postgres.ServiceTarget) (fleet : Config)
     (port : UInt16) (source : Option Controller.DurableQueue.RegistrationOrigin) : Json :=
@@ -214,6 +224,7 @@ private def withPausedCursor (db : Hydra.Sql.Postgres.Service) (use : IO Unit) :
 
 -- Identical operation, claimant and request numbers on independent
 -- histories. Only the second writer has an admitted worker.
+open Controller.NamedRealizationConsumer.Postgres.ManagedObservation in
 private def polling (psql service profile directory scheduler : System.FilePath) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
@@ -228,7 +239,7 @@ private def polling (psql service profile directory scheduler : System.FilePath)
     let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 tag), "warm",
       #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
     let pool ← Managed.reopen tx fleet 19
-    let (handle, origin) ← enroll tx pool fleet
+    let (handle, origin, query) ← enroll tx pool fleet
     let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
     Controller.ExecutorDirectory.Postgres.provision tx id
     let provider ← Controller.ExecutorDirectory.Postgres.openWith tx id
@@ -237,9 +248,9 @@ private def polling (psql service profile directory scheduler : System.FilePath)
     let path := directory / (name ++ ".json")
     let config := schedulerConfig postgres fleet port (some origin)
     IO.FS.writeFile path (config.setObjVal! "interval" (toJson (100 : Nat))).compress
-    return (db, fleet, pool, handle, path)
-  let (blocked, closed, idle, unused, first) ← setup "idle" 'b'
-  let (db, fleet, pool, handle, second) ← setup "active" 'c'
+    return (db, fleet, pool, handle, path, query)
+  let (blocked, closed, idle, unused, first, ⟨other, _, _⟩) ← setup "idle" 'b'
+  let (db, fleet, pool, handle, second, ⟨reader, item, call⟩) ← setup "active" 'c'
   require (closed.history != fleet.history && unused == handle) "expected the same request in distinct pools"
   let scaler ← Managed.openLedger db.transaction fleet
   scaler.reopen 19 actor
@@ -251,6 +262,10 @@ private def polling (psql service profile directory scheduler : System.FilePath)
     let text ← db.transaction s!"SELECT revision FROM hydra_resource_reserved.{table}_cursor" true
     let some value := text.toNat? | throw (IO.userError "missing revision")
     return value
+  let decode := fun h bytes => NativeResult.read h bytes .named
+  let initial ← progress reader item call
+  require (initial.entry == .unknown && initial.winner.isNone &&
+    (← readResult decode reader item call 0).isNone) "observation created a comparison"
   withPoller scheduler first do
     await (do return (← revision blocked "registration") ≥ 2) "closed gate prevented cursor wrap"
     withPausedCursor blocked do
@@ -262,6 +277,9 @@ private def polling (psql service profile directory scheduler : System.FilePath)
       require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
         (← pool.journal.read handle.key handle.dispatch) == .unrecorded && !(← entered.pathExists))
         "failed visits changed the grant or started work"
+      let pending ← progress reader item call
+      require (pending.entry == .pending (some 0) && pending.charged == some true &&
+        (← readResult decode reader item call 0).isNone) "unstarted worker reported success"
       withWorker (startArgs service file directory actor) do
         ready
         withPoller scheduler second do
@@ -276,6 +294,29 @@ private def polling (psql service profile directory scheduler : System.FilePath)
     let .unknown ← idle.store.authority unused.key | throw (IO.userError "crossed ledger reservation")
     require ((← idle.store.held).isEmpty && (← Managed.admitted blocked.transaction closed 19).isNone)
       "closed worker acquired a grant"
+  -- The worker and both pollers are gone. The active dispatch has retired.
+  let .terminal (.succeeded bytes) ← pool.store.read handle.key
+    | throw (IO.userError "missing settled receipt")
+  require ((← pool.store.dispatch handle.key).isNone && (← pool.store.held).isEmpty)
+    "active dispatch or hold survived settlement"
+  let terminal ← progress reader item call
+  let some proof ← readResult decode reader item call 0 | throw (IO.userError "missing historical success")
+  require (terminal.entry == .terminal 0 .succeeded && terminal.charged == some false &&
+    proof.encode == bytes && proof.result.path == output && (← readResult decode reader item call 1).isNone &&
+    (← readResult decode other item call 0).isNone) "wrong historical assignment or charge"
+  let reject := fun r i c => do
+    let refused ← try
+      discard <| readResult decode r i c 0
+      pure false
+    catch _ => pure true
+    require refused "unconfirmed destination accepted"
+  reject {reader with source := other.source} item call
+  reject {reader with ledger := other.ledger} item call
+  reject reader {item with ordinal := item.ordinal + 1} call
+  reject reader item {call with operation := call.operation + 1}
+  reject {reader with source := fun _ _ => throw (IO.userError "registry offline")} item call
+  require ((← readResult decode reader item call 0).isSome &&
+    ((← IO.FS.readFile entered).splitOn "\n").length == 2) "historical checks disturbed recorded work"
   IO.println "Managed schedulers kept separate histories through a blocked poll and listener replacement"
 
 private def remote (port : UInt16) : Json :=
@@ -353,7 +394,7 @@ private def exercise (psql service profile directory : System.FilePath)
   let successor ← IO.ofExcept (WorkerInstance.parse "replacement-host-start")
   let echo : Evidence := ⟨derivation, "out", output⟩
   let (handle, origin) ← if scheduler.isSome then do
-      let (handle, origin) ← enroll tx pool fleet
+      let (handle, origin, _) ← enroll tx pool fleet
       pure (handle, some origin)
     else do pure (← proposal pool ⟨9223372036854775808, 1⟩ echo, none)
   let binding : Binding := ⟨handle.key, handle.dispatch⟩
