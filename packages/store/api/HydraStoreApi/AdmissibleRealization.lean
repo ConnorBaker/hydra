@@ -1,6 +1,8 @@
 module
 
 public import HydraStoreApi.Demand
+public import Mathlib.Data.List.Forall2
+import Mathlib.Data.Set.Finite.Lattice
 public import HydraStoreApi.Evaluation
 public import HydraStoreApi.Publication
 
@@ -79,6 +81,70 @@ public theorem restrict_admissibleResults
     (mem_restrict_admissibleResults_iff allowed asDerivation root chain facts included answer).mp
       restricted
   exact ⟨interpretation, accepted, terminal, resolved, supplies⟩
+
+/-- The selected part of one derivation’s output graph. Unselected
+outputs and observations of other derivations impose no constraints. -/
+public def Interpretation.selectedGraph (drv : Derivation) (names : Set Name)
+    (i : Interpretation Derivation Name Artifact) : Set (Name × Artifact) :=
+  {row | row.1 ∈ names ∧ i.output drv row.1 = some row.2}
+
+/-- Each observed row may have its own admitted interpretation. For more
+than one row, require that any two admitted interpretations have an admitted
+upper bound on this selection. Recover one answer in the observed order.
+An individual requested output needs no such policy restriction. -/
+public theorem joint_of_directed_outputs
+    (catalog : Set (Interpretation Derivation Name Artifact)) (drv : Derivation)
+    (names : List Name) (roots : List Artifact) (nonempty : names ≠ [])
+    (each : List.Forall₂ (fun n a => ∃ i ∈ catalog, i.output drv n = some a) names roots)
+    (combine : names.tail ≠ [] → DirectedOn
+      (fun i j => Interpretation.selectedGraph drv {n | n ∈ names} i ⊆
+        Interpretation.selectedGraph drv {n | n ∈ names} j) catalog) :
+    ∃ i ∈ catalog, ∃ answer : {n // n ∈ names} → Artifact,
+      (∀ n, i.output drv n.val = some (answer n)) ∧ roots = names.attach.map answer := by
+  classical
+  have seed : catalog.Nonempty := by
+    cases each with
+    | nil => contradiction
+    | cons h _ => obtain ⟨i, ok, _⟩ := h; exact ⟨i, ok⟩
+  have joint : ∃ i ∈ catalog, List.Forall₂ (fun n a => i.output drv n = some a) names roots := by
+    by_cases one : names.tail = []
+    · cases each with
+      | nil => contradiction
+      | cons h tail =>
+        obtain ⟨i, ok, value⟩ := h
+        cases tail
+        · exact ⟨i, ok, .cons value .nil⟩
+        · contradiction
+    let pairs := (names.zip roots).toFinset
+    let graph := Interpretation.selectedGraph (Artifact := Artifact) drv {n | n ∈ names}
+    have cover : (pairs : Set (Name × Artifact)) ⊆ ⋃ i ∈ catalog, graph i := by
+      rintro ⟨n, a⟩ member
+      have present : (n, a) ∈ names.zip roots := List.mem_toFinset.mp member
+      obtain ⟨i, ok, value⟩ := List.forall₂_zip each present
+      refine Set.mem_iUnion₂.mpr ⟨i, ok, ?_, value⟩
+      change n ∈ names
+      rw [← List.map_fst_zip each.length_eq.le]
+      exact List.mem_map.mpr ⟨_, present, rfl⟩
+    obtain ⟨i, ok, covers⟩ :=
+      DirectedOn.exists_mem_subset_of_finset_subset_biUnion seed (combine one) cover
+    exact ⟨i, ok, List.forall₂_iff_zip.mpr ⟨each.length_eq, fun h =>
+      (covers (List.mem_toFinset.mpr h)).2⟩⟩
+  obtain ⟨i, ok, witness⟩ := joint
+  have defined (n : {n // n ∈ names}) : ∃ a, i.output drv n.val = some a := by
+    obtain ⟨n, found⟩ := n
+    rw [← List.map_fst_zip each.length_eq.le] at found
+    obtain ⟨⟨_, a⟩, member, rfl⟩ := List.mem_map.mp found
+    exact ⟨a, List.forall₂_zip witness member⟩
+  choose answer output using defined
+  refine ⟨i, ok, answer, output, ?_⟩
+  have attached : List.Forall₂ (fun n a => i.output drv n.val = some a) names.attach roots :=
+    List.forall₂_map_left_iff (R := fun n a => i.output drv n = some a) (f := Subtype.val)
+      (l := names.attach) (u := roots) |>.mp (by simpa using witness)
+  apply List.ext_getElem
+  · simp [each.length_eq]
+  · intro j hj hi
+    rw [List.getElem_map]
+    exact Option.some.inj ((attached.get (by simpa using hi) hj).symm.trans (output _))
 
 /-- A family of partial observations has a common extension exactly when
 every two reports agree where both supply an output. Extension alone places
