@@ -1184,6 +1184,14 @@ A successful native publish either reads a recorded reference and checks its bin
 The recorded-reference path checks the historical binding. The capture path witnesses retention at its receiving observation. A release can succeed between the capture and journal commit. The deployment must establish physical identity across recovery and retention for any promised later use.
 :::
 
+:::theorem "native-publication-recheck" (parent := "jobset-web-implementation") (uses := "native-publication-acknowledgment, native-job-at-destination, nix-store-replay") (lean := "Hydra.Web.Jobsets.NativeAttribution.AcceptedCapture, Hydra.Web.Jobsets.NativeAttribution.publish_at_capture, Hydra.Web.Jobsets.NativeAttribution.AcceptedCapture.recheck")
+For one completed result and configured destination, a successful publish either matches the historical reference and selected root or obtains a verified receiving capture and journal acceptance of its exact reference. On the capture path, interpret the verification and final recursive query together at the receiving store. The selected artifact resolves there with a usable closure at that observation.
+
+Suppose a fresh observation succeeds for the same result and destination, and its journal returns the accepted link. The two reads recover the same decoded handle and configured store selector. Interpret each read at its own observation. If the registry preserves the bound metadata, the two reachable sets agree. With references fixed at the second view, removing accepted objects preserves usability exactly when none belongs to the first closure.
+
+*Historical replay.* In the SQLite and local Nix test in `NativePublication.lean`, changing only a dependency’s NAR size in the saved manifest let the historical command succeed while the live check failed. Changing the selected root’s NAR size failed both checks. Restoring the manifest recovered the original handle and closure. The experiment changes the saved evidence, leaving the store objects intact.
+:::
+
 :::theorem "native-history-inventory" (parent := "jobset-web-implementation") (uses := "jobset-history-lookup, protected-native-result-attribution") (lean := "Hydra.Web.Jobsets.NativeAttribution.history, Hydra.Web.Jobsets.NativeAttribution.Seen.read_item")
 With a native worker configured and scheduling and separate reserved publication disabled, the historical reader filters the observed inventory by invocation and attempt number. Each remaining row supplies its intent and key to `readUnreserved` at the corresponding build position. Both traversals preserve order and duplicates, even while accounting is pending.
 
