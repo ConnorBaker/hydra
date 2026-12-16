@@ -4,6 +4,7 @@ import json
 import os
 import runpy
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -25,7 +26,7 @@ def free_port():
 
 
 @contextmanager
-def serve(args, work, port=None):
+def serve(args, work, port=None, *, crash_on_exit=False):
     with NamedTemporaryFile(dir=work) as output, subprocess.Popen(args, cwd=work, stderr=output) as process:
         log = Path(output.name)
         try:
@@ -47,6 +48,9 @@ def serve(args, work, port=None):
             yield
             if process.poll() is not None:
                 raise RuntimeError(f"{args[0]} exited early: {log.read_text()}")
+            if crash_on_exit:
+                process.kill()
+                assert process.wait(timeout=5) == -signal.SIGKILL
         finally:
             process.terminate()
             try:
@@ -172,7 +176,12 @@ def check(binary, profile, work, evaluator_binary, worker_socket, pair, location
     producer.write_text(
         f"#!{sys.executable}\n"
         f"with open({str(launches)!r}, 'a') as out: print(1, file=out)\n"
-        f"print({json.dumps(report)!r})\n"
+        f"print({json.dumps(report)!r}, flush=True)\n"
+        "import os, time\n"
+        "deadline = time.monotonic() + 60\n"
+        f"while not os.path.exists({str(work / 'release')!r}):\n"
+        "    if time.monotonic() >= deadline: raise TimeoutError('producer gate')\n"
+        "    time.sleep(0.05)\n"
     )
     producer.chmod(0o700)
     evaluator["iets"] = gateway["tools"]["iets"] = remote["evaluator"]["iets"] = str(producer)
@@ -186,7 +195,10 @@ def check(binary, profile, work, evaluator_binary, worker_socket, pair, location
     with serve([evaluator_binary, evaluator_config, f"127.0.0.1:{port}"], work, port), \
             ingress(work, locations) as endpoints:
         remote["evaluator"]["port"] = port
-        reconcile(binary, gateway, launches, work, pair, endpoints)
+        try:
+            reconcile(binary, gateway, launches, work, pair, endpoints)
+        finally:
+            (work / "release").touch()
 
 
 class WriterPair:
@@ -270,6 +282,88 @@ class WriterPair:
         return original
 
 
+def interrupt_poller(binary, config, work, sql, wait_for, public, replay, row, target):
+    """Crash the only poller after both grants, before the evaluator seals its report."""
+    schemas = ("hydra_reserved_evaluation", "hydra_reserved_launch_completion")
+    relations = ["hydra_jobset_run_registry.runs", "hydra_realization_registration.bindings"]
+    relations.extend(f"{schema}.{table}" for schema in schemas
+                     for table in ("recoverable_requests", "recoverable_grants", "slot_grants"))
+    # Scalar subqueries reject a second registration or grant.
+    columns = ", ".join(f"(SELECT row_to_json(r) FROM {table} r)" for table in relations)
+
+    def history():
+        return json.loads(sql(f"SELECT json_build_array({columns}, "
+                              "(SELECT count(*) FROM hydra_reserved_launch_completion.launches))"))
+
+    def journal():
+        entry, = json.loads(run("sqlite3", "-readonly", "-json", "-cmd", ".timeout 5000",
+                                work / "reports.sqlite", """
+            SELECT invocation, number, ordinal, next_ordinal, hex(source) AS source, hex(report) AS report,
+                   CAST(outcome AS TEXT) AS outcome, (SELECT count(*) FROM hydra_eval_prelaunch) AS prelaunch
+            FROM hydra_eval_attempts LEFT JOIN hydra_eval_reports USING (invocation, number)
+        """))
+        return entry
+
+    def blob(value):
+        assert value.startswith("\\x")
+        return bytes.fromhex(value[2:])
+
+    def pending(request_id, request, grant, slot):
+        assert all(r["request_id"] == request_id and r["generation"] == 0 for r in (request, grant, slot))
+        assert request["state"] == "pending" and slot["held"]
+        assert request["winning_operation"] == grant["operation"] == slot["operation"] == 0
+        assert grant["assignment"] == grant["claimant"] == 0 and grant["expected"] is None
+
+    with serve([binary, "--reconcile", config], work, crash_on_exit=True):
+        wait_for("a charged build before the evaluator seal", lambda: sql(
+            "SELECT 1 FROM hydra_reserved_launch_completion.slot_grants WHERE held") == "1")
+        held = history()
+        registered, intent, evaluation, producer_grant, slot, build, grant, build_slot, launches = held
+        assert registered == row and launches == 0
+        invocation = row["invocation"]
+        assert intent["invocation"] == invocation and int(intent["attempt"]) == int(intent["ordinal"]) == 0
+        pending(invocation, evaluation, producer_grant, slot)
+        pending(intent["request_id"], build, grant, build_slot)
+        producer = json.loads(blob(row["binding"]))["producer"]
+        source = bytes(producer["journalSource"])
+        assert json.loads(blob(producer_grant["descriptor"])) == dict(
+            invocation=str(invocation), attempt="0", authority=producer["authority"],
+            profile=producer["profile"], operation=producer["operation"], profileBinding=source.decode())
+        opened = journal()
+        assert int(opened["invocation"]) == invocation and int(opened["number"]) == int(opened["ordinal"]) == 0
+        assert opened["next_ordinal"] == "1" and opened["outcome"] is None and opened["prelaunch"] == 0
+        assert bytes.fromhex(opened["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
+        job = json.loads(bytes.fromhex(opened["report"]))
+        assert job["attrPath"] == json.loads(blob(intent["name"])) == ["greeting"]
+        assert job["drvPath"] == target["derivationPath"] and job["outputs"]["out"] == target["outputPath"]
+        assert blob(intent["selection"]).decode() == target["outputName"] == "out"
+        assert json.loads(blob(intent["evidence"])) == {
+            "derivationPath": job["drvPath"], "outputs": [["out", job["outputs"]["out"]]],
+        }
+        descriptor = blob(grant["descriptor"]).decode()
+        assert descriptor.startswith("hydra-realization:1:")
+        assert json.loads(descriptor.removeprefix("hydra-realization:1:")) == {
+            **{key: value for key, value in target.items() if key != "key"},
+            "profile": target["key"], "storeDir": "/nix/store",
+        }
+
+    assert history() == held and journal() == opened
+    assert trigger(public, "lost") == replay
+    assert history() == held and journal() == opened
+    (work / "release").touch()
+    sealed = opened | {"outcome": '"completed"'}
+    wait_for("the evaluator to seal the original report without a poller", lambda: journal() == sealed)
+    assert history() == held
+
+    def recovered():
+        assert history() == [row, intent, evaluation | {"state": "succeeded"}, producer_grant,
+                             slot | {"held": False}, build, grant, build_slot, 0]
+        assert journal() == sealed
+        print("Recovered the sealed report after poller loss with the same pending, unconsumed build grant.")
+
+    return recovered
+
+
 def reconcile(binary, gateway, launches, work, pair, endpoints):
     config = work / "gateway.json"
     config.write_text(json.dumps(gateway))
@@ -347,10 +441,13 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
         assert sql("SELECT count(*) FROM hydra_reserved_evaluation.slot_grants") == "0"
         assert not launches.exists()
 
-        # No hint follows the commit. Ordinary controller startup rediscovers it.
+        # No wake-up follows either the original commit or the later evaluator seal.
+        recovered = interrupt_poller(binary, config, work, sql, wait_for, public, replay, row,
+                                     gateway["remote"]["realizationWorker"]["profiles"][0])
         with ExitStack() as first_controller, ExitStack() as duplicate:
             first_controller.enter_context(serve([binary, "--reconcile", config], work))
             held = settled([original])
+            recovered()
 
             # Duplicate activation starts a second poller for the same inventory.
             duplicate.enter_context(serve([binary, "--reconcile", config], work))
@@ -368,7 +465,7 @@ def reconcile(binary, gateway, launches, work, pair, endpoints):
         assert settled([original, second, third]) == held
 
         assert posts() == [f"POST 202 127.0.0.1:{first}"] + [
-            f"POST {code} 127.0.0.1:{replacement}" for code in (202, 409, 202, 202)
+            f"POST {code} 127.0.0.1:{replacement}" for code in (202, 409, 202, 202, 202)
         ], posts()
 
 

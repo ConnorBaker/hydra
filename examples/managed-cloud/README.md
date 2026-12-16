@@ -121,6 +121,21 @@ NixOS units, deploying an ALB or connecting to RDS.
    Check the unchanged row and absence of evaluation grants before
    restarting reconciliation. The log reports elapsed time from the
    first gateway’s shutdown through the successful replay.
+3. **Poller crash during evaluation.** The sole controller recovers the
+   committed trigger by polling. The Lean evaluator runs a scripted
+   Iets-compatible producer on loopback. It emits the greeting report
+   and waits before exiting. The check matches the open SQLite report
+   to the trigger, the selected output and the two PostgreSQL grants.
+   Once both slots are charged, it kills the controller with `SIGKILL`.
+   The same HTTP request must replay through the surviving gateway.
+   The evaluator then seals the report successfully with no controller
+   running. Both grants and charges must still match the original rows.
+4. **Recovery without a wake-up.** A replacement controller observes the
+   seal, settles the original evaluation and releases its slot. The
+   realization request must remain pending with the same winning
+   assignment and descriptor. The worker socket never listens, so the
+   check requires zero launch records. The held slot represents permission
+   to launch. It supplies no evidence of execution or quiescence.
 
 This is a cooperative cut with exclusive fixture control. The old writer
 is reachable through the last observed commit and the supervisor never
@@ -130,20 +145,15 @@ See the [database failover obligations](../../docs/manual/HydraDocs/Deployment.l
 The fixed-service configuration does not run Hydra’s routed promotion
 protocol or perform these supervisor checks in production.
 
-A controller then recovers the committed run by polling without any
-wake-up message. A duplicate controller starts against the same inventory
-before a second submission. After stopping the first controller, a third
-submission tests the surviving poller. For each invocation the check
-requires one released evaluation grant, journal report and realization
-registration. It counts producer invocations separately. With the worker
-unavailable, the same realization grant must stay charged and the launch
-table must stay empty at each checkpoint.
+A second poller joins the replacement before a fresh submission. After
+the replacement stops, the survivor handles a third submission. For each
+invocation the check requires one report, one released evaluation grant
+and one realization registration. It also counts producer invocations
+and checks the original build charge at each checkpoint.
 
-The Lean evaluator runs on loopback with an Iets-compatible test producer
-that emits the configured greeting report. No AWS calls, real Iets
-evaluation or Nix builds occur during the drill. Duplicate activation
-models two controller starts. It exercises no message broker or delivery
-acknowledgment.
+This local check uses no AWS services, message broker, real Iets
+evaluation or Nix build of the greeting. Killing the controller process
+leaves the gateway, database and execution journal available.
 
 ## Live acceptance still required
 
