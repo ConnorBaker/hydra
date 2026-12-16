@@ -415,6 +415,58 @@ public theorem live_binding {ctx : Context R} {s : Scope R} (live : Live ctx c.c
       some ⟨c.operation, c.worker, 0, c.call.request.descriptor⟩ :=
   ⟨live.1, live.2.1⟩
 
+/-- A finite retry prefix either leaves the exact call pending without
+any observed grant, or supplies a serviced grant and a subsequent or
+simultaneous observation. In the latter case every intervening cut still
+holds the charge and the pending dispatch. No later cycle is needed. -/
+public theorem Reconciles.pending_or_granted {events : ωSequence Batch} {last : Nat}
+    (steps : Reconciles states contacts c 0 last)
+    (pending : (states 0).caller = .pending c.call)
+    (fresh : (states 0).record c.call = none)
+    (tracked : Tracked states contacts events c last)
+    (current : ∀ t ≤ last, Opportunity (states t).authority c (contacts t) →
+      (states t).record c.call = none → (states t).authority.completion.authority c.key = .pending none) :
+    ((states (last+1)).caller = .pending c.call ∧
+      ∀ g u, g ≤ u → u ≤ last → Opportunity (states g).authority c (contacts g) →
+        contacts u ≠ .observed) ∨
+    ∃ g v, FirstSince 0 (fun t => Opportunity (states t).authority c (contacts t)) g ∧
+      FirstSince g (fun t => contacts t = .observed) v ∧ v ≤ last ∧
+      Admitted (states g).authority c ∧
+      (states (last+1)).caller = .settled c.call (.granted 0) ∧
+      ∀ k, g < k → k ≤ last+1 →
+        Live (states g).authority.reservation.context c.call 0 (states k).authority := by
+  by_cases hit : ∃ g, 0 ≤ g ∧ g ≤ last ∧ Opportunity (states g).authority c (contacts g)
+  · have window : Window states contacts c 0 last :=
+      ⟨fresh, steps, hit, fun t _ => current t⟩
+    obtain ⟨g, lo, hi, joint, first, granted, accepted, heard⟩ := window.outcome pending
+    by_cases settled : (states (last+1)).caller = .settled c.call (.granted 0)
+    · obtain ⟨v, after, le, seen⟩ := heard.mp settled
+      obtain ⟨u, firstSeen⟩ := firstSince_exists (p := fun t => contacts t = .observed) ⟨v, after, seen⟩
+      have early : u ≤ v := le_of_not_gt fun later => firstSeen.2.2 v after later seen
+      have waiting := (wait_until steps pending fresh lo hi first).1
+      exact .inr ⟨g, u, ⟨lo, joint, first⟩, firstSeen, early.trans le, granted, settled,
+        live_interval steps tracked hi joint.1 waiting granted⟩
+    · refine .inl ⟨accepted.2.resolve_right settled, ?_⟩
+      intro t u before le ok seen
+      have prior : g ≤ t := le_of_not_gt fun lt => first t (Nat.zero_le _) lt ok
+      exact settled (heard.mpr ⟨u, prior.trans before, le, seen⟩)
+  · refine .inl ⟨?_, fun g _ before le ok => (hit ⟨g, Nat.zero_le _, before.trans le, ok⟩).elim⟩
+    obtain ⟨waiting, absent⟩ := wait_until steps pending fresh (Nat.zero_le last) le_rfl
+      (fun t lo lt yes => hit ⟨t, lo, lt.le, yes⟩)
+    rw [(steps last (Nat.zero_le _) le_rfl).2]
+    by_cases reached : contacts last = .unavailable
+    · rw [reached]
+      exact waiting
+    have refused := (states last).authority.reservation_refusal_unchanged
+      Context.limit Context.charge authorize eligible c.key c.operation c.call.request absent
+      (Bool.eq_false_iff.mpr fun fits => hit ⟨last, Nat.zero_le _, le_rfl, reached, fits⟩)
+    simp only [Candidate.call] at refused
+    cases kind : contacts last with
+    | unavailable => contradiction
+    | lost | observed =>
+      simp [cycle, waiting, GrantProposal.State.retry, refused,
+        GrantProposal.State.advance, Candidate.call]
+
 /-- Retry history and conditional service of one exact prepared operation.
 An opportunity includes actual authorization and capacity at contact.
 No retry tick after the first observed grant is constrained. -/

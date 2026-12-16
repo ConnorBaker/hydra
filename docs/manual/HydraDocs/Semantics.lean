@@ -61,6 +61,7 @@ import HydraPlacementLaws.Admission.Dispatch
 import HydraPlacementLaws.Admission.FramedPolling
 import HydraQueueLaws.DurableQueue.HeldDecision.Persistence
 import HydraQueueLaws.DurableQueue.HeldService
+import HydraQueueLaws.DurableQueue.HeldService.Admission
 import HydraQueueLaws.NamedRealizationConsumer.Replay
 import HydraPlacement.Placement
 import HydraPlacement.Placement.Validation
@@ -1941,11 +1942,41 @@ Adding a fresh unit exceeds the full pool. A reservation refusal leaves the prop
 In the SQLite registration fixture a loopback planner selects a registered evaluation. Before the reply a second writer grants a registered realization the sole slot. The cold scheduler reports capacity refusal. Resolution alone and a release with the wrong assignment both leave the charge in place. The next process recovers the evaluation on the realization turn. Releasing just before this retry gives the grant. Releasing just after it leaves an observed refusal and the same pending call until another process retries. Both histories check the exact receipt, dispatch and single charge. The fixture drives the competing writer and release directly and makes no worker start claim.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "reopened-held-submission, pending-retry-after-release, registration-attempt-rank, one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race, managed-warm-trigger-roster") (tags := "open-obligation")
+:::theorem "maximal-grant-recovery" (parent := "planning-and-progress") (uses := "held-decision-persistence, maximal-held-service, recurring-watched-decision, grant-retry-window, watched-dispatch-decision, paged-grant-recovery-window") (lean := "Hydra.CausalAdmission.Reconciles.pending_or_granted, Hydra.Controller.HeldService.Admission.Projection, Hydra.Controller.HeldService.Admission.suffix, Hydra.Controller.HeldService.Admission.Waiting, Hydra.Controller.HeldService.Admission.Fair, Hydra.Controller.HeldService.Admission.Recovered, Hydra.Controller.HeldService.Admission.Fair.recovered, Hydra.Controller.HeldService.Admission.Recovered.dispatch")
+Start at a reached cut of a maximal execution with an unused operation and its exact pending call for a selected first-fit alternative. Project caller and authority from states, contacts and intervening events from transitions. Until the first observation at or after a serviced reservation opportunity, reconcile each retry and track independent effects after grant. Keep the generation unassigned at fresh opportunities. A reached pending caller must have an enabled transition until recovery.
+
+On an infinite execution, if the caller stays pending with no comparison, require arbitrarily late intervals with a contact inside each. Throughout each interval the initial assignment must be available and the selected placement must cover actual charges, competing load, limits, permission, compatibility and inputs. If the caller instead stays pending with the grant recorded from some point onward, require recurring observations of the exact call.
+
+The first serviced opportunity grants assignment zero. The first observation from that transition onward settles the caller. At the following cut the original receipt, pending dispatch and allocation are present together. The observation occurs before every terminal cut.
+:::
+
+:::proof "maximal-grant-recovery"
+On an infinite execution apply the selected alternative’s capacity bound at a contact inside each joint interval. This supplies the service premise for recurring retry. An earlier observed refusal cannot recover a later lost grant.
+
+For a finite execution consider reached prefixes up to and including the first observation of a grant. At each such cut either the caller remains pending with no observation of a granted operation or the observed grant remains live through that cut. In the first prefix with an observed grant the final transition must be the observation. Otherwise the caller would still be pending at the terminal cut, contradicting enabledness. Neither proof reads a contact beyond termination.
+:::
+
+:::theorem "maximal-first-fit-dispatch" (parent := "planning-and-progress") (uses := "maximal-grant-recovery, maximal-held-service, paged-first-fit-progress, recurring-watched-decision") (lean := "Hydra.Controller.HeldService.Admission.registration, Hydra.Controller.HeldService.Admission.Wins, Hydra.Controller.HeldService.Admission.first_fit")
+Watch a pending realization on one registration source. Count its winning revisions in the same maximal execution as the retries. Require a successor while pending, at most one local advance per transition and persistence until a winning page covers the row with an affordable submitted offer. If it stays pending forever, require recurring advances and one page window that maintains ordered submission on visits and enough room after predecessor allowances through the rank bound.
+
+The first winning visit satisfying those conditions selects an offered alternative by first fit. Supply the watched key and work and map the turn and alternative to the exact operation and worker. Require the next cut to contain that fresh prepared call with the retry assumptions of {bpref "maximal-grant-recovery"}[maximal grant recovery]. Then this execution reaches caller settlement with the matching pending dispatch. There is no wall-clock bound.
+:::
+
+:::proof "maximal-first-fit-dispatch"
+The rank bound gives a covering page. The maximal visit law reaches a qualifying transition. Take the earliest such transition and apply the ordered first-fit bound. Start the retry projection at the next cut. Earlier choices may have cost less than their allowance, so a selection may also have been possible earlier.
+
+Deployment must match the projection to the {bpref "validated-placement-candidates"}[captured call]. Alternative and machine names alone cannot identify the operation and claimant. A refinement can switch placements and an intervening cancellation can prevent preparation. Counting a cursor advance or a failed receipt lookup as successful preparation or observation would invalidate the argument. The {bpref "recurring-watched-decision"}[alternating one-slot example] still permits starvation without joint service. Worker contact and physical start require separate evidence.
+:::
+
+:::theorem "expired-without-start" (parent := "planning-and-progress") (uses := "standing-delivery-recovery, standing-execution-races, worker-settlement-quiescence") (lean := "Hydra.Controller.HeldService.Admission.expired_without_start")
+Record a selected, unacknowledged occurrence. If every supporting reason for the work has expired at the cut, recovery still lists that occurrence as pending. With retirement enabled, reconciling a pending worker phase and trying to start returns unavailable and quiescent. A pending journal row alone cannot establish continuing eligibility or fulfillment.
+:::
+
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "maximal-first-fit-dispatch, expired-without-start, reopened-held-submission, pending-retry-after-release, registration-attempt-rank, one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race, managed-warm-trigger-roster") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. The {bpref "registration-attempt-rank"}[fixed-cut bound] covers visits under eventual winning comparisons. For the {bpref "managed-warm-trigger-roster"}[managed roster], justify the minimum against the retained history and account for every winning cursor update, including those with lost replies. Alternating classes can still starve a job.
-* Account for competitors between observations. Show contact at the authority while capacity fits, receipt recovery and worker start. The {ref "scheduler-capacity-on-visit"}[paired fixture] varies when capacity returns relative to one bounded visit.
+* For {bpref "maximal-first-fit-dispatch"}[first fit], establish the registration window, the selected call’s actual preparation and the retry projections on each deployed execution. Account for competitors between observations. Show contact at the authority while capacity fits, receipt recovery and worker start. The {ref "scheduler-capacity-on-visit"}[paired fixture] varies when capacity returns relative to one bounded visit.
 * The {bpref "held-evaluation-service"}[held evaluation service law] derives local Start submissions from jointly serviced visits to a protected winning grant. The configured endpoint and current grant must agree. Establish remote receipt and physical start separately.
 * Give concurrent fragments a common order preserving bundles. Distinguish expiry from fulfillment. Expiry can resolve a request with no available worker. Fulfillment requires an opportunity to run.
 :::
