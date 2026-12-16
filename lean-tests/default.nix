@@ -697,6 +697,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       ${leanLibrary}/bin/hydra-lean ${./EvaluationRecovery.lean} ${leanLibrary}/bin/hydra-lean-evaluator \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.bash}/bin/bash ${leanLibrary}/bin/hydra-scheduler \
       ${./EvaluationPrelaunch.py}
+    check_lean --run ${./JoinedEvaluationRetry.lean} ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/joined-evaluation-retry"
     retention_nix_config=$'experimental-features = nix-command\nplugin-files =\nsubstitute = false\n'
     echo "Checking evaluation-side derivation publication"
     mkdir "$TMPDIR/derivation-publication"
