@@ -168,11 +168,14 @@ let
             nix-eval-jobs = nixEvalJobsFor system;
           };
       }
-    ) (nixpkgs.lib.cartesianProductOfSets {
-      pin = [ "earlier" "later" ];
-      workers = [ 4 6 ];
-      treatment = [ "cold" "warm" ];
-    })
+    ) (
+      builtins.concatMap (
+        pin:
+        builtins.concatMap (
+          workers: map (treatment: { inherit pin workers treatment; }) [ "cold" "warm" ]
+        ) [ 4 6 ]
+      ) [ "earlier" "later" ]
+    )
   );
 in
 
