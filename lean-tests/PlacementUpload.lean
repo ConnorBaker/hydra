@@ -892,7 +892,41 @@ private def checkWindow : IO Unit := do
     let empty ← IO.ofExcept (← plan { expected with requests := #[] })
     expect (empty == ⟨parent.id, #[]⟩ && (← calls.get) == 1) "empty window invoked the planner"
 
+-- Each request has the same encoded width. Only the decimal offset grows.
+open Hydra.Scheduler.Grpc in
+private def checkAppendBudget : IO Unit := do
+  let requests := (Array.range 11).map fun i =>
+    (⟨toString (i + 10), .realization, #[⟨"x", "worker", #[1]⟩]⟩ : Snapshot.Request)
+  let s : Snapshot := ⟨"s", #[⟨"cpu", 11, 0⟩], requests⟩
+  let token := String.ofList (List.replicate Upload.Client.tokenBytes 'a')
+  let some first := requests[0]? | throw (IO.userError "missing first input row")
+  let bytes := encodeRequestEntry s.resources first
+  let size := fun offset => (UploadInputPage.encode ⟨token, offset, bytes⟩).size
+  expect (size "9" + 1 == size "10") "expected one more byte at offset 10"
+  for budget in [size "9", size "10"] do
+    let methods ← IO.mkRef (#[] : Array String)
+    let wrap := fun (method : _root_.Grpc.ServiceMethod) => Id.run do
+      let .clientStream handle := method.handler | return method
+      return { method with handler := .clientStream fun messages => do
+        methods.modify (·.push method.method)
+        handle messages }
+    withServer s (decorate := fun server => { server with methods := server.methods.map wrap }) fun address calls => do
+      let limits ← IO.ofExcept (Hydra.Scheduler.Envelope.Limits.checked budget 2048)
+      let answer ← Upload.planBefore "127.0.0.1" address ((← IO.monoMsNow) + 10000) s limits
+      let prefixCalls := #["Begin"] ++ Array.replicate 10 "Append"
+      if budget == size "9" then
+        let .error (.invalidRequest "one complete placement request exceeds the upload page envelope") := answer
+          | throw (IO.userError "expected a packing refusal at offset 10")
+        expect ((← calls.get) == 0 && (← methods.get) == prefixCalls ++ #["Release"])
+          "packing refusal changed the acknowledged prefix or skipped cleanup"
+      else
+        let .ok plan := answer | throw (IO.userError "exact offset 10 budget failed")
+        expect ((← calls.get) == 1 && plan == (← IO.ofExcept s.plan) &&
+          (← methods.get) == prefixCalls ++ #["Append", "Finish", "Read", "Release"])
+          "exact offset 10 budget changed the plan or method order"
+
 def main : IO Unit := do
+  checkAppendBudget
   checkWindow
   checkUnaryReply
   checkCrossedBegin

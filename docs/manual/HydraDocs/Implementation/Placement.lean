@@ -576,6 +576,14 @@ Suppose a native `Read` receives the bytes obtained by rendering a plan at that 
 In `lean-tests/PlacementUpload.lean`, one row fits but the client rejects the five-row batch by one byte. Retrying the same cursor at the exact batch size returns the same bytes after one solve. The request carries no client reply limit.
 :::
 
+:::theorem "placement-upload-encoded-pages" (parent := "planner-rpc-implementation") (uses := "placement-upload-local-size-refusal, placement-upload-read-budget") (lean := "Hydra.Scheduler.Grpc.Upload.Client.append_size, Hydra.Scheduler.Grpc.Upload.Client.sendPages_congr, Hydra.Scheduler.Grpc.Upload.Client.PackingRefusal.encoded, Hydra.Scheduler.Grpc.Upload.Server.render_fits")
+The generated Append encoder omits an empty batch. For a nonempty batch the packing calculation gives its exact encoded page size. Two endpoints that agree on in-budget Appends yield the same sender computation, including failures. At a packing refusal even the first unsent request alone would exceed the limit at its actual offset.
+
+In `lean-tests/PlacementUpload.lean`, eleven equal-width requests cross from offset 9 to 10. With 106 bytes the client sends ten Appends and attempts Release without a solve. With 107 bytes it sends all eleven, reads the result of one solve and attempts Release.
+
+For a Read before the end of the retained plan, a successfully rendered batch fits the client’s reply limit whenever that limit covers the server’s reply budget. This holds before delivery. The exact end cursor has no next row and the outer handler checks the size of the encoded page containing only the range.
+:::
+
 :::theorem "placement-upload-read-receipt" (parent := "planner-rpc-implementation") (uses := "placement-upload-begin, placement-upload-table, placement-upload-session") (lean := "Hydra.Scheduler.Grpc.Upload.Server.read_receipt, Hydra.Scheduler.Grpc.Upload.Client.read_step")
 An OK Read at the registered path requires exactly one decoded request. The server copies the result and refreshes the entry under the table lock, then renders the copy.
 

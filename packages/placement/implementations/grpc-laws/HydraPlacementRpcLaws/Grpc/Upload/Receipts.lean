@@ -87,6 +87,32 @@ theorem Server.begin_finish_refused {wire : UploadHeader} {header : Header} {tok
 
 open private varint_grows from HydraPlacementRpcLaws.Grpc.Upload.ReceiptSize
 
+namespace Client
+
+open hydra_scheduler_v1 (UploadInputPage)
+open private encodePlanningRequest in Grpc.encodeRequestBatch
+
+/-- The first refused request, even alone in an Append at the actual new
+offset, would exceed the request limit after generated protobuf encoding. -/
+theorem PackingRefusal.encoded {rows : List Snapshot.Request} {call : Read.Call}
+    {token : String} {snapshot : Snapshot} {err : PlanError} {start : Nat} {before after : World}
+    (refused : PackingRefusal call limits token snapshot err start rows before after) :
+    ∃ pages row tail, Appends call token snapshot start before pages after ∧
+      rows = pages.flatten ++ row :: tail ∧
+      limits.requestBytes < (UploadInputPage.encode
+        ⟨token, toString (start + pages.flatten.length), Grpc.encodeRequestEntry snapshot.resources row⟩).size := by
+  obtain ⟨_, pages, row, tail, calls, order, large⟩ := refused
+  refine ⟨pages, row, tail, calls, order, ?_⟩
+  let item := encodePlanningRequest (snapshot.resources.map (·.name)) row
+  have pos : 0 < (Grpc.encodeRequestEntry snapshot.resources row).size := by
+    change 0 < (Proto.Wire.encodeBytes ByteArray.empty 1 item).size
+    simp only [Proto.Wire.encodeBytes, Bytes.Pool.pushBytes, ByteArray.size_append]
+    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
+  rw [append_size, ite_eq_right (by simp [ByteArray.isEmpty, Nat.ne_of_gt pos])]
+  exact large
+
+end Client
+
 private theorem release_le_finish (token : String) (count : Nat) :
     (UploadId.encode ⟨token⟩).size ≤ (UploadPosition.encode ⟨token, toString count⟩).size := by
   have grows (acc : ByteArray) : acc.size ≤ (Proto.Wire.encodeString acc 2 count.repr).size := by
@@ -373,6 +399,27 @@ theorem Server.render_end (token : String) (header : Header) (rows : Array ByteA
   simp [render, Delivery.pack, gather]
   rfl
 
+/-- At a live cursor, a rendered page already fits any client whose reply
+limit covers the server budget. This requires no receipt or network trace. -/
+theorem Server.render_fits {offset limit clientLimit : Nat} {token : String}
+    {header : Header} {plan : Snapshot.Plan} {range : UploadAck} {page : UploadOutputPage}
+    (compatible : limit ≤ clientLimit)
+    (inside : offset < (Delivery.encodeRows plan).size)
+    (rendered : render token limit (header, Delivery.encodeRows plan, offset) = .ok (range, page)) :
+    range = ack token header offset (Delivery.encodeRows plan).size ∧
+      page.range = range.encode ∧ 0 < page.selected.size ∧ page.encode.size ≤ clientLimit := by
+  have positive : 0 < (Delivery.encodeRows plan)[offset].size := by
+    simp only [Delivery.encodeRows, Array.getElem_map, Proto.Wire.encodeBytes,
+      Bytes.Pool.pushBytes, ByteArray.size_append]
+    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
+  have bound := Server.read_budget token header _ offset limit inside positive
+  dsimp only at bound
+  split at bound
+  case isFalse => rw [bound] at rendered; cases rendered
+  obtain ⟨bytes, ok, progress, fits⟩ := bound
+  cases rendered.symm.trans ok
+  exact ⟨rfl, rfl, progress, fits.trans compatible⟩
+
 /-- When the native caller receives the bytes computed by rendering
 this plan at this cursor, the entire batch fits both peers. Equal bytes
 alone do not establish the plan's origin or the handler invocation. -/
@@ -387,21 +434,12 @@ theorem Client.read_limits {host : String} {address : Std.Net.SocketAddressV4}
     range = Server.ack token header offset (Delivery.encodeRows plan).size ∧
       page.range = range.encode ∧ 0 < page.selected.size ∧
       page.encode.size ≤ min limit limits.replyBytes := by
-  have positive : 0 < (Delivery.encodeRows plan)[offset].size := by
-    simp only [Delivery.encodeRows, Array.getElem_map, Proto.Wire.encodeBytes,
-      Bytes.Pool.pushBytes, ByteArray.size_append]
-    exact Nat.lt_of_le_of_lt (Nat.zero_le _) ((varint_grows _ _).trans_le (Nat.le_add_right _ _))
-  have bound := Server.read_budget token header _ offset limit inside positive
-  dsimp only at bound
-  split at bound
-  case isFalse => rw [bound] at rendered; cases rendered
-  obtain ⟨bytes, ok, progress, fits⟩ := bound
-  cases rendered.symm.trans ok
+  obtain ⟨sameRange, encoded, progress, fits⟩ := Server.render_fits (le_refl _) inside rendered
   dsimp only [unaryPayloadBefore] at got
   split at got
   · cases got
   obtain ⟨reply, _, _, _, small, same⟩ := received got
   rw [same] at small
-  exact ⟨rfl, rfl, progress, le_min fits small⟩
+  exact ⟨sameRange, encoded, progress, le_min fits small⟩
 
 end Hydra.Scheduler.Grpc.Upload

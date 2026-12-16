@@ -326,6 +326,72 @@ private theorem field_size (acc : ByteArray) (field : Nat) (bytes : ByteArray) :
     Proto.Wire.encodeKey, ByteArray.size_empty] at *
   omega
 
+/-- The generated Append encoder omits an empty requests field. For any nonempty
+batch the packing calculation includes exactly the field key and length. -/
+theorem append_size (token : String) (offset : Nat) (packed : ByteArray) :
+    (UploadInputPage.encode ⟨token, toString offset, packed⟩).size =
+      overhead token offset + (if packed.isEmpty then 0 else Grpc.fieldBytes 3 packed.size) := by
+  simp only [overhead, UploadInputPage.encode, Nat.toString_eq_repr,
+    String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, ite_true, Id.run,
+    show ByteArray.empty.isEmpty = true from rfl, Bool.not_true, Bool.false_eq_true, ite_false]
+  split <;> cases packed.isEmpty <;> simp [pure, field_size]
+
+private theorem append_congr {other : Call} {packed : ByteArray}
+    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
+      call "Append" bytes = other "Append" bytes)
+    (fits : overhead token start + Grpc.fieldBytes 3 packed.size ≤ limits.requestBytes) :
+    appendPage call token snapshot start next packed = appendPage other token snapshot start next packed := by
+  have size : (UploadInputPage.encode ⟨token, toString start, packed⟩).size ≤ limits.requestBytes := by
+    rw [append_size]
+    split <;> omega
+  unfold appendPage ack
+  dsimp only
+  rw [agree _ size]
+
+private theorem send_congr {other : Call} {packed : ByteArray} (fuel : Nat)
+    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
+      call "Append" bytes = other "Append" bytes)
+    (fits : start < next →
+      overhead token start + Grpc.fieldBytes 3 packed.size ≤ limits.requestBytes) :
+    send call limits token snapshot start next (overhead token start) packed fuel =
+      send other limits token snapshot start next (overhead token start) packed fuel := by
+  induction fuel generalizing start next packed with
+  | zero =>
+    rw [send, send]
+    split
+    · exact append_congr agree (fits ‹_›)
+    · rfl
+  | succ fuel ih =>
+    rw [send, send]
+    split
+    · dsimp only
+      split
+      · apply ih
+        intro _
+        rwa [ByteArray.size_append]
+      · split
+        · rw [append_congr agree (fits ‹_›)]
+          congr 1
+          funext result
+          cases result with
+          | error => rfl
+          | ok u =>
+            cases u
+            dsimp only
+            split
+            · exact ih (fun _ => by assumption)
+            · rfl
+        · rfl
+    · rfl
+
+/-- The entire sender, including failures and the final flush, depends only on
+the endpoint's behavior on Append payloads within the configured limit. -/
+theorem sendPages_congr {other : Call}
+    (agree : ∀ bytes : ByteArray, bytes.size ≤ limits.requestBytes →
+      call "Append" bytes = other "Append" bytes) :
+    sendPages call limits token snapshot = sendPages other limits token snapshot :=
+  send_congr _ agree (by omega)
+
 private theorem string_size (acc : ByteArray) (field : Nat) (s : String) :
     (encodeString acc field s).size = acc.size + Grpc.fieldBytes field s.utf8ByteSize := by
   exact field_size acc field s.toUTF8
