@@ -641,7 +641,7 @@ public theorem observe_project (steps : Relation.ReflTransGen State.Step (.initi
     obtain ⟨valid, exact, fresh⟩ := held steps q h
     simp [Rows.observe, project, State.view, h, fresh, valid, exact]
 
-/-- Insert the operation and use the insertion count to set the pointer.
+/-- Insert the eligible operation and set its pending pointer.
 On a miss, classify the original operation before consulting the predecessor.
 An inconsistent join has no decoded reply. -/
 public def Rows.begin (r : Rows) (q : Request) : Option Begin × Rows :=
@@ -913,5 +913,237 @@ public theorem intervening_install :
     simp only [Prod.map]
     rw [begin_project installed, State.begin_replay scope saved same]
     rfl
+
+end Hydra.Completion.PromotionRoute.Decoded
+
+namespace Hydra.Completion.PromotionRoute.Decoded
+
+open Hydra.Completion.Promotion
+
+/-! A SQLite file binds each scope independently. Opening an empty schema
+starts from no bindings. Reopening a retained schema changes no rows. Work
+at the decoded statement boundary with exact blob comparisons and joins.
+A failed statement, readback or commit gives no reply. Recovery decides
+whether a call without a reply left the precommit or postcommit snapshot. -/
+
+public inductive Call where
+  | provision (scope : String) (route : Route) (position : Position)
+  | observe (scope : String)
+  | begin (request : Request)
+  | install (promotion : VerifiedPromotion)
+
+public def Call.scope : Call → String
+  | .provision key .. | .observe key => key
+  | .begin q => q.scope
+  | .install p => p.ready.request.scope
+
+public inductive Reply where
+  | provision (answer : Provision)
+  | observe (answer : View)
+  | begin (answer : Begin)
+  | install (answer : Install)
+
+/-- Both immutable initial columns survive every change of the mutable ones. -/
+public abbrev Binding (α : Type) := Option (Route × Position × α)
+
+public def encodeBinding : Binding State → Binding Rows
+  | none => none
+  | some (route, pos, s) => some (route, pos, project s)
+
+public def Reachable (key : String) : Binding State → Prop
+  | none => True
+  | some (route, pos, s) => Relation.ReflTransGen State.Step (.initial key route pos) s
+
+/-- Sequential specification including absent scopes and reprovisioning. -/
+public def ledger (call : Call) (before : Binding State) : Reply × Binding State :=
+  match call with
+  | .provision key route pos =>
+    if key.isEmpty || route.writer.isEmpty || pos.lineage.isEmpty then (.provision .invalid, before)
+    else match before with
+      | none => (.provision .created, some (route, pos, .initial key route pos))
+      | some (initial, cut, _) =>
+        (.provision (if route = initial ∧ pos = cut then .existing else .conflict), before)
+  | .observe _ => (.observe (before.elim .unknown fun b => b.2.2.view), before)
+  | .begin q => match before with
+    | none => (.begin .refused, none)
+    | some (route, pos, s) => (s.begin q).map Reply.begin (fun t => some (route, pos, t))
+  | .install p => match before with
+    | none => (.install .refused, none)
+    | some (route, pos, s) => (s.install p).map Reply.install (fun t => some (route, pos, t))
+
+/-- A missing route has no joined operation. A malformed join gives no
+decoded answer. A successful insert fills both copies of the initial data.
+The guard checks both changed rows on reservation and installation. -/
+public def transaction (call : Call) (before : Binding Rows) : Option Reply × Binding Rows :=
+  match call with
+  | .provision key route pos =>
+    if key.isEmpty || route.writer.isEmpty || pos.lineage.isEmpty then
+      (some (.provision .invalid), before)
+    else match before with
+      | none => (some (.provision .created),
+          some (route, pos, ⟨key, route, pos, none, fun _ => none⟩))
+      | some (initial, cut, _) =>
+        if initial = route ∧ cut = pos then (some (.provision .existing), before)
+        else (some (.provision .conflict), before)
+  | .observe _ => match before with
+    | none => (some (.observe .unknown), none)
+    | some (_, _, rows) => (rows.observe.map Reply.observe, before)
+  | .begin q => match before with
+    | none => (some (.begin .refused), none)
+    | some (route, pos, rows) => (rows.begin q).map (Option.map Reply.begin)
+        (fun t => some (route, pos, t))
+  | .install p => match before with
+    | none => (some (.install .refused), none)
+    | some (route, pos, rows) => (rows.install p).map (some ∘ Reply.install)
+        (fun t => some (route, pos, t))
+
+public theorem transaction_ledger (call : Call) (before : Binding State)
+    (ok : Reachable call.scope before) :
+    transaction call (encodeBinding before) = (ledger call before).map some encodeBinding ∧
+      Reachable call.scope (ledger call before).2 := by
+  rcases before with _ | ⟨initial, cut, s⟩
+  · cases call with
+    | provision key route pos =>
+      simp only [transaction, ledger, encodeBinding, Call.scope]
+      split
+      · exact ⟨rfl, trivial⟩
+      · exact ⟨rfl, Relation.ReflTransGen.refl⟩
+    | _ => exact ⟨rfl, trivial⟩
+  change Relation.ReflTransGen State.Step _ s at ok
+  cases call with
+  | provision key route pos =>
+    simp only [transaction, ledger, encodeBinding]
+    split
+    · exact ⟨rfl, ok⟩
+    split
+    · next h => rw [ite_eq_left ⟨h.1.symm, h.2.symm⟩]; exact ⟨rfl, ok⟩
+    · next h => rw [ite_eq_right (fun g => h ⟨g.1.symm, g.2.symm⟩)]; exact ⟨rfl, ok⟩
+  | observe key =>
+    simp only [transaction, encodeBinding, observe_project ok]
+    exact ⟨rfl, ok⟩
+  | begin q =>
+    simp only [transaction, encodeBinding, begin_project ok]
+    exact ⟨rfl, ok.tail (.begin q)⟩
+  | install p =>
+    simp only [transaction, encodeBinding, install_project ok]
+    exact ⟨rfl, ok.tail (.install p)⟩
+
+public inductive Outcome where
+  | rollback
+  | lost
+  | returned
+
+/-- Use the write commit or the read snapshot, regardless of reply delay.
+For a rollback choose any point in the attempt. A lost reply can use the
+end of the observation interval as its upper bound. -/
+public structure Attempt where
+  call : Call
+  outcome : Outcome
+  invoked : Nat
+  point : Nat
+  finished : Nat
+  started : invoked ≤ point
+  bounded : point ≤ finished
+
+public abbrev File (α : Type) := String → Binding α
+
+/-- Collect answers in serialization order, retaining the state change
+even when the caller received no answer after commit. -/
+public def run (execute : Call → Binding α → Option Reply × Binding α)
+    (file : File α) : List Attempt → List (Option Reply) × File α
+  | [] => ([], file)
+  | a :: rest =>
+    let result := execute a.call (file a.call.scope)
+    let updated := Function.update file a.call.scope result.2
+    let next := run execute (match a.outcome with
+      | .rollback => file
+      | .lost | .returned => updated) rest
+    ((match a.outcome with
+      | .returned => result.1
+      | .lost | .rollback => none) :: next.1, next.2)
+
+public def sequential (call : Call) (before : Binding State) : Option Reply × Binding State :=
+  (ledger call before).map some id
+
+/-- All scopes, observed answers and the complete recovered snapshot
+agree at every finite cut, including cuts after an interrupted commit. -/
+public theorem run_ledger (file : File State) (history : List Attempt)
+    (ok : ∀ key, Reachable key (file key)) :
+    run transaction (encodeBinding ∘ file) history =
+      (run sequential file history).map id (encodeBinding ∘ ·) ∧
+    ∀ key, Reachable key ((run sequential file history).2 key) := by
+  induction history generalizing file with
+  | nil => exact ⟨rfl, ok⟩
+  | cons a rest ih =>
+    obtain ⟨step, valid⟩ := transaction_ledger a.call _ (ok a.call.scope)
+    let next := Function.update file a.call.scope (ledger a.call (file a.call.scope)).2
+    have good : ∀ key, Reachable key (next key) := by
+      intro key
+      by_cases eq : key = a.call.scope
+      · subst key
+        simpa [next] using valid
+      · simpa [next, eq] using ok key
+    have update : Function.update (encodeBinding ∘ file) a.call.scope
+        (encodeBinding (ledger a.call (file a.call.scope)).2) = encodeBinding ∘ next := by
+      funext key
+      by_cases eq : key = a.call.scope <;> simp [next, eq]
+    have changed := ih next good
+    have same := ih file ok
+    cases h : a.outcome <;>
+      simp only [run, h, Function.comp_apply, step, Prod.map, sequential, id_eq, update,
+        changed.1, same.1] <;>
+      constructor <;> first | trivial | exact same.2 | exact changed.2
+
+/-- SQLite serializes commits and snapshot acquisition. Sorting by those
+points makes the witness respect every non-overlapping pair of calls. -/
+public theorem sqlite_linearization (history : List Attempt)
+    (order : history.Pairwise fun a b => a.point ≤ b.point) :
+    (history.Pairwise fun a b => a.invoked ≤ b.finished) ∧
+    run transaction (fun _ => none) history =
+      (run sequential (fun _ => none) history).map id (encodeBinding ∘ ·) ∧
+    ∀ key, Reachable key ((run sequential (fun _ => none) history).2 key) := by
+  refine ⟨order.imp ?_, run_ledger (fun _ => none) history (fun _ => trivial)⟩
+  exact fun {a b} le => Nat.le_trans a.started (Nat.le_trans le b.bounded)
+
+
+private theorem retained_step (file : File State) (call : Call) {key : String}
+    {initial : Route} {cut : Position} {s : State}
+    (bound : file key = some (initial, cut, s)) :
+    ∃ t, Function.update file call.scope (sequential call (file call.scope)).2 key =
+      some (initial, cut, t) ∧ s.Preserves t := by
+  by_cases eq : key = call.scope
+  · subst key
+    rw [Function.update_self, bound]
+    cases call with
+    | provision key route pos =>
+      simp only [sequential, ledger]
+      split <;> exact ⟨s, rfl, .refl _⟩
+    | observe => exact ⟨s, rfl, .refl _⟩
+    | begin q => exact ⟨_, rfl, State.begin_preserves s q⟩
+    | install p => exact ⟨_, rfl, State.install_preserves s p⟩
+  · exact ⟨s, by simpa [eq] using bound, .refl _⟩
+
+/-- Restart at any committed snapshot. Reprovisioning or operating on
+another scope with the same operation name leaves the original binding
+and all earlier receipts intact. -/
+public theorem recovered_binding {file : File State} (ok : ∀ key, Reachable key (file key))
+    {key : String} {initial : Route} {cut : Position} {s : State}
+    (bound : file key = some (initial, cut, s)) (later : List Attempt) :
+    ∃ t, (run transaction (encodeBinding ∘ file) later).2 key =
+      some (initial, cut, project t) ∧ s.Preserves t := by
+  rw [(run_ledger file later ok).1]
+  suffices ∃ t, (run sequential file later).2 key = some (initial, cut, t) ∧ s.Preserves t by
+    obtain ⟨t, eq, kept⟩ := this
+    exact ⟨t, by simp [Prod.map, eq, encodeBinding], kept⟩
+  clear ok
+  induction later generalizing file s with
+  | nil => exact ⟨s, bound, .refl _⟩
+  | cons a rest ih =>
+    obtain ⟨t, updated, kept⟩ := retained_step file a.call bound
+    obtain ⟨u, after, retained⟩ := ih updated
+    cases h : a.outcome <;> simp only [run, h]
+    · exact ih bound
+    · exact ⟨u, after, kept.trans retained⟩
+    · exact ⟨u, after, kept.trans retained⟩
 
 end Hydra.Completion.PromotionRoute.Decoded

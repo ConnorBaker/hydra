@@ -224,6 +224,35 @@ private def recover (store other : Store) : IO Unit := do
   compareLargeReceipt store other
   IO.println "Promotion routes matched the Lean model across generated histories."
 
+-- A failed companion statement must never leave an orphan operation or
+-- a publication receipt pointing into a still-pending route.
+private def interruptedWrite (store : Store) (executable database : String) : IO Unit := do
+  let sql := fun statement => IO.Process.run {
+    cmd := executable
+    args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--", database, statement] }
+  let q := { first with scope := "interrupted" }
+  let p ← checked (evidence q 125)
+  let blocked {α} (event : String) (action : IO α) := do
+    for failure in ["ABORT,'injected'", "IGNORE"] do
+      discard <| sql s!"CREATE TRIGGER interrupt_write BEFORE {event}
+        BEGIN SELECT RAISE({failure}); END;"
+      let result ← action.toBaseIO
+      discard <| sql "DROP TRIGGER interrupt_write;"
+      let .error _ := result | throw (IO.userError s!"accepted {event} with RAISE({failure})")
+  let provision := store.provision q.scope q.expected q.watermark
+  blocked "INSERT ON hydra_promotion_routes" provision
+  require ((← store.observe q.scope) = .unknown) "failed provisioning changed the scope"
+  require ((← provision) = .created) "could not retry provisioning"
+  for event in ["INSERT ON hydra_promotion_operations", "UPDATE ON hydra_promotion_routes"] do
+    blocked event (store.routes.begin q)
+    require ((← store.observe q.scope) = .active q.expected q.watermark) "withdrawal leaked"
+  require ((← store.routes.begin q) = .pending) "orphan reservation blocked retry"
+  for event in ["UPDATE ON hydra_promotion_operations", "UPDATE ON hydra_promotion_routes"] do
+    blocked event (store.routes.install p)
+    require ((← store.observe q.scope) = .pending q) "partial publication changed the join"
+    require ((← store.routes.begin q) = .pending) "receipt escaped rollback"
+  require ((← store.routes.install p) = .published p.receipt) "could not retry publication"
+
 def main (args : List String) : IO Unit := do
   legacyEncoding
   let [phase, backend, executable, database] := args
@@ -235,7 +264,9 @@ def main (args : List String) : IO Unit := do
     | _ => throw (IO.userError "unknown promotion route test backend")
   let store ← openStore
   match phase with
-  | "seed" => seed store
+  | "seed" =>
+    if backend = "sqlite" then interruptedWrite store executable database
+    seed store
   | "publish" => publish store
   | "recover" => recover store (← openStore)
   | _ => throw (IO.userError "unknown promotion route test phase")

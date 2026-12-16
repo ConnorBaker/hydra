@@ -18,7 +18,8 @@ end Hydra.Sql
 namespace Hydra.Sql.SQLite
 
 private def run (executable database : System.FilePath) (commands : Array String)
-    (create : Bool) (setup : String := "") (busyMs : Nat := 5000) : IO String := do
+    (create : Bool) (setup : String := "") (busyMs : Nat := 5000)
+    (lines := false) : IO String := do
   -- SQLite 3.53.3 can continue within a single argument after a
   -- constraint error even with -bail. Keep each supplied command in a
   -- separate argument or on a fresh input line in the same shell.
@@ -29,7 +30,7 @@ private def run (executable database : System.FilePath) (commands : Array String
   let args := options ++ #["--", database.toString]
   let header := pragmas ++ setup
   let size := commands.foldl (fun n command => n + command.utf8ByteSize) header.utf8ByteSize
-  if size < 64 * 1024 then
+  if !lines && size < 64 * 1024 then
     let args := match setup.isEmpty, commands with
       | true, #[sql] => args.push (header ++ sql)
       | _, _ => args ++ #[header] ++ commands
@@ -44,20 +45,43 @@ public def query (executable database : System.FilePath) (sql : String)
     (create := false) : IO String :=
   run executable database #[sql] create
 
+/-- Force stdin even for short batches so that -bail stops before the next
+statement. Each statement must end on its own line. Require a final
+marker outside the result alphabet so EOF before COMMIT cannot make a
+precommit SELECT alone look like a completed batch. -/
+public def queryLines (executable database : System.FilePath) (sql : String)
+    (create := false) : IO String := do
+  let marker := "hydra-batch-finished"
+  let output ← run executable database #[sql ++ s!"\nSELECT '{marker}';\n"] create (lines := true)
+  if output = marker then return ""
+  unless output.endsWith ("\n" ++ marker) do
+    throw (IO.userError "SQLite batch missing completion marker")
+  return (output.dropEnd (marker.length + 1)).toString.trimAscii.toString
+
 /-- Resolve a relative database path against the process's working directory. -/
 public def absoluteDatabasePath (database : System.FilePath) : IO System.FilePath := do
   if database.isAbsolute then return database
   return (← IO.currentDir) / database
 
 /-- Create or open a database and apply its schema in DELETE journal mode. -/
-public def initializeStore (executable database : System.FilePath) (schema : String) :
+private def initializeUsing (execute : System.FilePath → System.FilePath → String → Bool → IO String)
+    (executable database : System.FilePath) (schema : String) :
     IO System.FilePath := do
   let database ← absoluteDatabasePath database
-  let journalMode ← query executable database ("PRAGMA journal_mode = DELETE;\n" ++ schema)
-    (create := true)
+  let journalMode ← execute executable database ("PRAGMA journal_mode = DELETE;\n" ++ schema) true
   unless journalMode == "delete" do
     throw (IO.userError "SQLite database requires DELETE journal mode")
   return database
+
+/-- Create or open a database and apply its schema in DELETE journal mode. -/
+public def initializeStore (executable database : System.FilePath) (schema : String) :
+    IO System.FilePath :=
+  initializeUsing @query executable database schema
+
+/-- Apply a schema with each statement terminated on its own line. -/
+public def initializeStoreLines (executable database : System.FilePath) (schema : String) :
+    IO System.FilePath :=
+  initializeUsing @queryLines executable database schema
 
 end Hydra.Sql.SQLite
 

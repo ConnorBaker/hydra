@@ -112,7 +112,7 @@ This fixture submits one job at a time with one evaluator slot. At producer entr
 * {bpref "managed-nix-publication"}[Private Nix store]. Lose staging reply before root installation and replay preparation. Active hold and independent root protect against collection. Recover lost release reply, release separate root and observe collection. Historical success retains the original reference.
 * Route authorities. Compare every reply and an independent reader's snapshot against the Lean ledger for {bpref "sqlite-promotion-route"}[SQLite] and {bpref "postgres-route-authority"}[PostgreSQL] over 18 generated histories of 20 commands each. Vary epoch and watermark sizes and reuse writer addresses across epochs.
 
-Route controls include long scope and operation identities, a receipt transaction exceeding command argument limits, process restarts with pending and published operations, competing reservations and competing installations with different valid evidence for one request. General {bpref "sqlite-promotion-route-refinement"}[SQLite] and {bpref "postgres-route-provider-refinement"}[PostgreSQL] refinements remain open.
+Route controls include long scope and operation identities, a receipt transaction exceeding command argument limits, process restarts with pending and published operations, competing reservations and competing installations with different valid evidence for one request. The {bpref "sqlite-promotion-route-refinement"}[SQLite proof] assumes one retained locking domain and faithful transactions. The {bpref "postgres-route-provider-refinement"}[PostgreSQL refinement] remains open.
 
 ## Recover a route after writer loss
 

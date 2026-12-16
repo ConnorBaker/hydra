@@ -98,7 +98,7 @@ Equal writer and epoch can mask different watermarks and reservation decisions. 
 :::
 
 :::definition "sqlite-promotion-route" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.SQLite.openStore, Hydra.Completion.PromotionRoute.pendingView_exact, Hydra.Completion.PromotionRoute.receiptView_exact")
-SQLite commits writer, watermark and receipt together. The decoder checks pending scope, operation, route and watermark, then reconstructs receipts from checked requests and evidence. Assumptions include durable synchronized storage, locking, physical fencing and replication.
+SQLite commits writer, watermark and receipt together. The decoder checks pending scope, operation, route and watermark, then reconstructs receipts from checked requests and evidence. The route ledger requires durable synchronized storage and locking. Safe promotion of data writers also requires fencing and replication.
 :::
 
 :::theorem "decoded-route-comparisons" (parent := "authority-promotion") (uses := "promotion-route-history") (lean := "Hydra.Completion.PromotionRoute.Decoded.observe_project, Hydra.Completion.PromotionRoute.Decoded.begin_project, Hydra.Completion.PromotionRoute.Decoded.install_project, Hydra.Completion.PromotionRoute.Decoded.replay_project, Hydra.Completion.PromotionRoute.Decoded.interrupted_install, Hydra.Completion.PromotionRoute.Decoded.missing_pointer")
@@ -107,12 +107,16 @@ For one provisioned scope, project a reachable route history to the mutable rout
 Immediately after an interrupted first installation, a retry of the exact reservation distinguishes the precommit snapshot from the committed one. Dropping the pending pointer alone exposes the old writer and breaks the retry.
 :::
 
-:::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "sqlite-promotion-route") (tags := "open-obligation")
-*Open obligation.* Map committed SQLite snapshots to ledger states. Linearize reservation, withdrawal, publication and receipt recovery, including lost replies, interrupted commits and covered storage failures. The {ref "verification"}[differential fixture] covers bounded histories.
+:::theorem "sqlite-promotion-route-refinement" (parent := "authority-promotion") (uses := "sqlite-promotion-route, decoded-route-comparisons") (lean := "Hydra.Completion.PromotionRoute.Decoded.transaction_ledger, Hydra.Completion.PromotionRoute.Decoded.run_ledger, Hydra.Completion.PromotionRoute.Decoded.sqlite_linearization, Hydra.Completion.PromotionRoute.Decoded.recovered_binding, Hydra.Completion.PromotionRoute.SQLite.completed_retry")
+For one retained SQLite file, every finite history of decoded transactions gives the sequential ledger’s replies and final snapshot across all scopes. Provisioning binds the initial writer and position once. Reservation withdraws that scope’s route. Publication commits its replacement with the protected position and first receipt. Reopening and retrying an exact request recovers that receipt when the reservation batch returns its completed tag and exact encoded evidence. A delayed answer describes the original snapshot.
+
+Assume the declared schema, exact key and blob comparisons, faithful SQL statement effects, complete client output and exact codecs. All clients must share one locking domain. Order each transaction once by its commit or read snapshot within its call interval, with strictly separated times for nonoverlapping calls. Covered interruptions recover either the state before commit or the entire commit, retaining every earlier commit. A cloned ledger can admit two competing reservations. Loss of durable storage, other writers bypassing the protocol and physical fencing of data writers are outside this guarantee.
 :::
 
-:::proof "sqlite-promotion-route-refinement" (uses := "decoded-route-comparisons")
-*Proof plan.* Relate schema initialization, provisioning and scope selection to the initial binding. Show that SQLite execution and decoding give the compared rows, companion writes and replies above. Establish a serialization consistent with real time, including which unobserved transactions commit, and show that recovery under each covered fault retains the protected prefix.
+:::proof "sqlite-promotion-route-refinement"
+Start with empty tables or reopen the retained rows. An insert initializes both copies of the binding with no pending operation. A retry checks the immutable columns. The locked transaction saves eligibility before writing and checks the count and contents of each required write. An ignored companion update would otherwise leave an orphan operation or an unpublished receipt. The {ref "verification"}[fixture] injects both ignored writes and statement errors. The client sends separate lines and requires a completion marker after commit.
+
+Apply the decoded comparison laws at the selected scope. Induct over the transactions, leaving all other scopes unchanged. Rollback contributes no answer or change. Reply loss hides the answer but keeps the commit. The ordered points rule out reversing disjoint calls. From any recovered snapshot the same induction preserves the initial binding, epoch and watermark bounds and all prior receipts. SQLite locking, the SQL interpreter and durable recovery supply the physical premises.
 :::
 
 :::theorem "recoverable-resolution-rows" (parent := "sql-backend") (uses := "recoverable-completion-store") (lean := "Hydra.Completion.GrantRecovery.State.assigned_iff, Hydra.Completion.GrantRecovery.resolve_project, Hydra.Completion.GrantRecovery.resolve_orders_agree, Hydra.Completion.GrantRecovery.postgres_resolve_refines, Hydra.Completion.GrantRecovery.sqlite_resolve_refines, Hydra.Completion.GrantRecovery.grant_unique, Hydra.Completion.GrantRecovery.committed_grant, Hydra.Completion.GrantRecovery.stale_even_for_same_worker, Hydra.Completion.GrantRecovery.mismatched_assignment")
