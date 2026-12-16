@@ -96,6 +96,7 @@ import HydraElasticity.WarmPool
 import HydraElasticityScheduler.WarmPool.Command
 import HydraElasticity.WarmPool.Fleet
 import HydraElasticityLaws.WarmPool.History
+import HydraElasticityLaws.WarmPool.Contraction
 import HydraElasticityLaws.WarmPool.Incarnation
 import HydraElasticity.WarmPool.Inspection
 import HydraElasticityKubernetes.WarmPool
@@ -1327,8 +1328,28 @@ History alone permits permission on an old connection, inherited names or deleti
 The shared SQL adapter runs one read-only SQLite query. Warm pool inspection uses it to check history, scope, gate schema and enrollments. Assume retained history and assigned holds. Compare each row with a later provider read. Unavailability leaves the comparison unknown. Pressure preview uses observed charges and zero watermark. Live scaling may already have consumed the interval.
 :::
 
-:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
+:::theorem "warm-pool-gate-publications" (parent := "warm-pool-implementation") (uses := "warm-pool-commit-safety, warm-pool-activation, warm-worker-launch-gate") (lean := "Hydra.Controller.WarmPool.Contraction.request, Hydra.Controller.WarmPool.Contraction.activation, Hydra.Controller.WarmPool.Contraction.GateMove, Hydra.Controller.WarmPool.Contraction.openings, Hydra.Controller.WarmPool.Contraction.SlotMove, Hydra.Controller.WarmPool.Contraction.SlotMove.step, Hydra.Controller.WarmPool.Contraction.charges")
+Order the gate commits for one claimant through the provider comparison, including effects with lost replies. Enrollment can advance the epoch while preserving the binding. A delayed reopening carries the original writer epoch and the executor selected by the second provider read. The current writer serializes its effects. In particular, none of its earlier activations can publish after its own idle close.
+
+The resulting openings satisfy the {bpref "warm-pool-history"}[history condition]. For each assignment start with no charge or worker phase. Grant takes the slot. Only permission issue requires an open gate. Keep the charge across execution, completion and revocation until release from quiescence. At every cut the slot bit then agrees with the worker phase, including a pending start.
+:::
+
+:::theorem "warm-pool-zero-commit" (parent := "warm-pool-implementation") (uses := "warm-pool-gate-publications, warm-pool-contraction, warm-pool-fleet-turn") (lean := "Hydra.Controller.WarmPool.Contraction.before_ack, Hydra.Controller.WarmPool.Contraction.Closing, Hydra.Controller.WarmPool.Contraction.submitted, Hydra.Controller.WarmPool.Contraction.Closing.result, Hydra.Controller.WarmPool.Contraction.quiet, Hydra.Controller.WarmPool.Contraction.Closing.at_commit, Hydra.Controller.WarmPool.Contraction.unsynchronized")
+A successful scale-down selects a guarded close and a conditional provider write. Given the same checks and successful close, the projected exchange can reach the zero request with only the acknowledgment left. The provider response can still be lost.
+
+Pair that request with the actual comparison at commit. Require that the read version still matches without intervening reuse and the close found no charged assignments and closed the gate atomically. Under the {bpref "warm-pool-gate-publications"}[gate and slot histories], the gate stays closed and no assignment is pending, active or stopping from close through comparison. A fresh grant can still hold a slot. Physical deletion requires {bpref "warm-pool-delayed-deletion"}[separate evidence].
+:::
+
+:::proof "warm-pool-zero-commit"
+Recover the reconciler’s branch and reduce it through the close. Project the request prefix and use the charge invariant at close. Monotone enrollment fences older issuers. A new authorized opening would require a version change. Without serialization, one writer can publish a delayed readiness result at the still-matching version and permit a start.
+
+In `WarmPool.lean`, delay the zero request, grant new work and replace the scaler. With activation first, the stale zero fails. With zero first, the simulated provider accepts it and SQLite still reports the full charge, a closed gate and no permission. Bypassing activation and reopening directly under the current epoch admits the old executor’s serialized claim at desired zero. The fixture starts no worker process.
+:::
+
+:::theorem "warm-pool-correspondence" (parent := "warm-pool-implementation") (uses := "warm-pool-zero-commit, warm-pool-inspection, warm-pool-inspection-match, warm-pool-fleet-turn, kubernetes-activation-readiness, activated-worker-claim, baseline-published-poll, warm-pool-delayed-deletion, named-replacement-bind, named-staged-start, worker-execution-refinement") (tags := "open-obligation")
 *Open obligation.* Identify inspected histories and prove read-only observation. Derive ordered histories from {bpref "warm-pool-projection"}[projected turns], SQLite enrollments, claims and provider writes across uncertainty and restart. Charge all pending permissions and attempts. Justify version, readiness and template transitions. Restrict deletion to intended old instances. Bind permission issue through use to the current worker and SQL history. Establish the {bpref "activated-worker-claim"}[retained gate and matching claim] at handoff. Cover delayed calls reaching old listeners and competing claims between {bpref "named-replacement-bind"}[replacement] permission and dispatch reads. Attribute and preserve imported or reused inputs. Account for repeated staging by superseded Pods and daemon work surviving worker loss.
+
+For the {bpref "warm-pool-zero-commit"}[conditional zero], align the slot history with the actual SQLite transactions and serialize gate effects through reply loss. A Deployment read and a later Pod list can straddle another writer’s scale-down. Justify readiness at use and keep all provider writers within the protocol.
 
 Pair concurrent turns with requests and replies. Justify pressure population, clocks and restart continuity. Match network exchanges and file reads to writes across publication failure, stale reads and lost replay state. Prove service under explicit provider, routing, retry and settlement assumptions.
 :::

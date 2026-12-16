@@ -38,7 +38,8 @@ private def deliver (service : NamedAuthority.Call) (request : ByteArray) : IO N
   require (status.code == .ok) "unconfirmed claim"
   IO.ofExcept (NamedAuthority.Grpc.decodeReply request response)
 
-private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Unit := do
+private def exercise (sqlite db : System.FilePath) (seed : Option Bool)
+    (zeroFirst := false) : IO Unit := do
   let store ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 2⟩]
   let ledger := store.authority
   let some lineage := ledger.lineage | throw (IO.userError "missing lineage")
@@ -148,6 +149,22 @@ private def exercise (sqlite db : System.FilePath) (seed : Option Bool) : IO Uni
   require ((← retiring.observe 21) == ⟨false, some first, 0⟩ && (← retiring.closeIdle 21 0))
     "replacement disabled a disjoint worker"
   require ((← retiring.observe 21) == ⟨false, none, 0⟩) "disjoint close lost"
+  if zeroFirst then
+    -- The original version still matches. Re-enrollment fenced the old
+    -- writer but kept the gate closed and the new assignment charged.
+    late
+    require (!(← view.get).desired && (← current) == ⟨true, none, 3⟩ &&
+      (← store.winnerWhileHeld queued.key queued.dispatch) == some queued.dispatch)
+      "late zero lost the charge or reopened the gate"
+    let .claim .refused ← deliver service delayedClaim | throw (IO.userError "closed gate issued permission")
+    let .permission .unrecorded ← call (.permission queued) | throw (IO.userError "closed claim took effect")
+    -- Deliberately bypass activation. Epoch validation alone accepts an
+    -- old executor without a fresh provider read, even at desired zero.
+    restarted.reopen 19 first
+    let .claim .acquired ← deliver service delayedClaim | throw (IO.userError "expected stale gate counterexample")
+    require (!(← view.get).desired && (← current) == ⟨true, some first, 3⟩)
+      "unexpected provider or charge change after direct reopen"
+    return
   let changing := { provider with set := fun c version desired => do
     provider.set c version desired
     view.modify fun v => { v with serving := some second } }
@@ -369,7 +386,9 @@ def main (args : List String) : IO Unit := do
   match args with
   | ["standby", file, phase] => standby file phase
   | ["directory", file, mode] => directoryPass file (mode == "warm")
-  | [sqlite, db] => exercise sqlite db none
+  | [sqlite, db] => do
+    exercise sqlite db none
+    exercise sqlite (System.FilePath.mk db |>.addExtension "late-zero") none true
   | [sqlite, db, "seed"] => exercise sqlite db (some true)
   | [sqlite, db, "empty"] => exercise sqlite db (some false)
   | _ => throw (IO.userError "expected SQLITE DATABASE [seed|empty]")
