@@ -127,15 +127,17 @@ os.execv({nix!r}, [{nix!r}, *args])
     cache = work / "cache"
     tool(nix, "copy", "--from", origin, "--to", f"{cache.as_uri()}?secret-key={key}", "--", drv)
     archives = {}
-    metadata = set()
-    for path, (size, _) in inputs.items():
+
+    def index_archive(path, size):
         info = cache / (Path(path).name[:32] + ".narinfo")
-        metadata.add(info.name)
         fields = dict(line.split(": ", 1) for line in info.read_text().splitlines())
         assert fields["Sig"].startswith("hydra-derivation-replica-fixture:")
         assert fields["StorePath"] == path and int(fields["NarSize"]) == size
         assert fields["URL"].startswith("nar/") and int(fields["FileSize"]) > 0
         archives[path] = (fields["URL"], int(fields["FileSize"]))
+
+    for path, (size, _) in inputs.items():
+        index_archive(path, size)
     assert len({url for url, _ in archives.values()}) == len(inputs)
     Cache = runpy.run_path(server_script)["Cache"]
     snapshot = runpy.run_path(cache_script, init_globals={"json": json})["cache_snapshot"]
@@ -145,6 +147,9 @@ os.execv({nix!r}, [{nix!r}, *args])
         threading.Thread(target=server.serve_forever, args=(0.05,), daemon=True).start()
         stack.callback(server.shutdown)
         return server
+
+    def archive_bodies(rows):
+        return [(r["url"], r["bytes"]) for r in rows if r["method"] == "GET" and r["url"].startswith("nar/")]
 
     def completed_requests(server):
         def read():
@@ -199,6 +204,7 @@ os.execv({nix!r}, [{nix!r}, *args])
 
     def trial(stack, name, expected, advice, reverse=False, seed=None, accounting=None):
         http = name.startswith("http-")
+        retry = name.startswith("http-retry-")
         delayed = name == "http-delayed-receipt"
         pair = seed is not None
         batch = jobs if pair else [paths]
@@ -250,7 +256,7 @@ os.execv({nix!r}, [{nix!r}, *args])
                     "demand": [{"name": "slot", "units": 1}],
                 })
 
-        if pair:
+        if pair and not http:
             (root / "calls").touch()
         if name == "shared-scalar":
             for invalid in ({"accounting": None}, {"accounting": "other"}, {"accountig": "perStore"}):
@@ -283,7 +289,7 @@ os.execv({nix!r}, [{nix!r}, *args])
             pins = json.loads(tool(scheduler, "named-pins", config))
             env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1", XDG_CACHE_HOME=str(root / "cache-home"))
         for route, policy in zip(queue["realizationWorkers"], queue["realizationEligibility"]["workers"], strict=True):
-            worker_nix = instrument(root, policy["footprintScope"]) if pair else nix
+            worker_nix = instrument(root, policy["footprintScope"]) if pair and not http else nix
             settings = {"nix": worker_nix, "nixStore": nix_store, "launchScopes": policy["launchScopes"],
                         "footprintScope": policy["footprintScope"]}
             capacity = {"backend": "named-sqlite", "database": str(ledger), "executable": sqlite,
@@ -295,6 +301,23 @@ os.execv({nix!r}, [{nix!r}, *args])
                 launch = dict(scope, derivationCache=f"http://127.0.0.1:{server.server_port}")
                 del launch["metadataStore"]
                 settings["launchScopes"] = [launch]
+                if retry and policy["footprintScope"] == "second":
+                    # Lose the first successful copy result before target verification.
+                    shim = root / "copy-status"
+                    copy = ["--extra-experimental-features", "nix-command", "copy", "--from",
+                            launch["derivationCache"], "--to", targets[expected], "--derivation", "--", drv]
+                    shim.write_text(f"""#!{sys.executable}
+import os, subprocess, sys
+args = sys.argv[1:]
+if args == {copy!r} and not os.path.exists({str(root / 'resume')!r}):
+    subprocess.run([{nix!r}, *args], check=True)
+    with open({str(root / 'copied')!r}, "a") as log:
+        log.write("ok")
+    sys.exit(19)
+os.execv({nix!r}, [{nix!r}, *args])
+""")
+                    shim.chmod(0o700)
+                    settings["nix"] = str(shim)
                 listener = serve(dict(pins, ledger=capacity), "--serve-named-authority")
                 settings["namedAuthority"] = dict(pins, claimant=route["claimant"], host="127.0.0.1",
                                                   port=listener, trustDirectSuccess=True)
@@ -348,7 +371,7 @@ os.execv({nix!r}, [{nix!r}, *args])
             winners.append(offer)
         assert check_grants(ledger, winners) == [("pending", 1, None)] * len(batch)
         assert [inventory(nix, target) for target in targets] == before
-        if pair:
+        if pair and not http:
             roots = [job["drvPath"] for job in batch]
             calls = (root / "calls").read_text().splitlines()
             expected_calls = [f"{label} {drv}" for drv in roots for label in ("first", "second")] if advice else []
@@ -358,17 +381,60 @@ os.execv({nix!r}, [{nix!r}, *args])
             return
 
         if http:
-            receipt, = [event for event in events if event["event"] == "admission" and event["status"] == "grantReceipt"]
-            assert plan["authority"] == name and plan["status"] == "proposed" and plan["readyRequests"] == 1
-            assert receipt["stage"] == "submission" and receipt["source"] == "authority" and receipt["assignment"] == "0"
-            assert all(receipt[k] == plan[k] for k in ("authority", "session", "pool", "sweep"))
-            assert all(receipt[k] == selected[k] for k in ("request", "generation", "operation"))
-            probes = [read_cache(server) for server in servers]
-            for rows in probes:
+            receipts = [e for e in events if e["event"] == "admission" and e["status"] == "grantReceipt"]
+            assert plan["authority"] == name and plan["status"] == "proposed" and plan["readyRequests"] == len(batch)
+            for receipt, selected in zip(receipts, plan["selections"], strict=True):
+                assert receipt["stage"] == "submission" and receipt["source"] == "authority" and receipt["assignment"] == "0"
+                assert all(receipt[k] == plan[k] for k in ("authority", "session", "pool", "sweep"))
+                assert all(receipt[k] == selected[k] for k in ("request", "generation", "operation"))
+            required = set.union(*closures) if pair else set(inputs)
+            metadata = {Path(path).name[:32] + ".narinfo" for path in required}
+            planning = [read_cache(server) for server in servers]
+            for rows in planning:
                 assert bool(rows) == bool(advice), rows
                 if advice:
                     assert all(row["url"] in metadata or row["url"] == "nix-cache-info" for row in rows), rows
                     assert {r["url"] for r in rows if r["method"] == "GET"} >= metadata, rows
+
+            # Send the actual winning proposals again, separately from planning.
+            # Check each target and the accepted grant before attributing bytes.
+            assert json.loads(tool(scheduler, "named-pins", config)) == pins
+            estimates, gaps = [], []
+            for j, policy in enumerate(queue["realizationEligibility"]["workers"] if advice else []):
+                indices = [i for i, offer in enumerate(winners) if offer["claimant"] == policy["claimant"]]
+                if not indices:
+                    estimates.append(None)
+                    gaps.append(set())
+                    continue
+                with closing(sqlite3.connect(ledger)) as db:
+                    calls = db.execute("""
+                        SELECT request_id, generation, operation, CAST(descriptor AS TEXT)
+                        FROM hydra_resource_reserved_grants
+                        WHERE claimant=? AND expected IS NULL AND assignment='0' AND slot_held=1 ORDER BY request_id
+                    """, (policy["claimant"],)).fetchall()
+                assert [r[0] for r in calls] == [str(2**63 + i) for i in indices]
+                for call in calls:
+                    descriptor = json.loads(call[3])["work"]
+                    launch = json.loads(descriptor.removeprefix("hydra-realization:1:"))
+                    assert launch["targetStore"] == launch["originStore"] == targets[j]
+                gap = set.union(*(closures[i] if pair else set(inputs) for i in indices)) - before[j].keys()
+                gaps.append(gap)
+                winner_command = [lean, "-DwarningAsError=true", "--run", probe, "--winner", str(policy["port"]),
+                                  policy["footprintScope"], policy["claimant"], json.dumps(calls)]
+                estimate = int(tool(*winner_command))
+                assert estimate == sum(source[path][0] for path in gap)
+                estimates.append(estimate)
+            probes = [read_cache(server) for server in servers]
+            for observed, prior in zip(probes, planning, strict=True):
+                assert observed[:len(prior)] == prior and not any(r["url"].startswith("nar/") for r in observed)
+            assert [inventory(nix, target) for target in targets] == before
+            accounting_bytes = {
+                "winnerMissingNarBytes": estimates,
+                "planningMetadataResponses": [len(rows) for rows in planning],
+                "planningMetadataBodyBytes": [sum(r["bytes"] for r in rows) for rows in planning],
+                "winnerProbeMetadataBodyBytes": [sum(r["bytes"] for r in rows[len(prev):])
+                                                  for rows, prev in zip(probes, planning, strict=True)],
+            }
 
         # Move the cached builder after the grant. The first worker now lacks
         # only the derivation, while the selected second worker lacks every input.
@@ -397,7 +463,7 @@ os.execv({nix!r}, [{nix!r}, *args])
             queue["realizationWorkers"] = routes
         else:
             run()
-        assert check_grants(ledger, winners) == [("pending", 1, None)]
+        assert check_grants(ledger, winners) == [("pending", 1, None)] * len(batch)
         assert [inventory(nix, target) for target in targets] == at_dispatch
 
         if http:
@@ -436,12 +502,77 @@ os.execv({nix!r}, [{nix!r}, *args])
             assert [read_cache(server) for server in servers] == probes
             cross_ports()
 
+        if retry:
+            original = check_proposal(ledger, "0")
+            failed = subprocess.run([scheduler, "execute-realizations", config, "--once"],
+                                    capture_output=True, text=True, timeout=30)
+            anchor = ":".join(original[:3])
+            assert failed.returncode == 1 and (
+                f"held realization {anchor}: unconfirmed realization worker command" in failed.stderr
+            ), failed
+            assert (root / "copied").read_text() == "ok", failed
+            assert check_grants(ledger, winners) == [("pending", 1, None)], failed
+            assert check_proposal(ledger, "0") == original
+            assert inventory(nix, targets[expected]) == inputs
+            tool(nix_store, "--store", targets[expected], "--verify-path", "--", *inputs)
+            observed = read_cache(servers[expected])
+            assert observed[:len(probes[expected])] == probes[expected]
+            failed_rows = observed[len(probes[expected]):]
+            assert sorted(archive_bodies(failed_rows)) == sorted(archives[p] for p in gaps[expected])
+            if name == "http-retry-evicted":
+                tool(nix_store, "--store", targets[expected], "--delete", "--", drv)
+            missing = {drv} if name == "http-retry-evicted" else set()
+            present = {p: data for p, data in inputs.items() if p not in missing}
+            assert inventory(nix, targets[expected]) == present
+            measured = int(tool(*winner_command))
+            assert measured == sum(inputs[p][0] for p in missing)
+            assert inventory(nix, targets[expected]) == present
+            assert check_grants(ledger, winners) == [("pending", 1, None)]
+            resumed = read_cache(servers[expected])
+            recheck = resumed[len(observed):]
+            assert resumed[:len(observed)] == observed
+            assert not any(row["url"].startswith("nar/") for row in recheck)
+            accounting_bytes.update(retryMissingNarBytes=measured,
+                                    retryProbeMetadataBodyBytes=sum(r["bytes"] for r in recheck))
+            (root / "resume").touch()
+
         def completed():
             run("execute-realizations")
-            return check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")]
+            return check_grants(ledger, winners) == [("succeeded", 0, "retired-claimed")] * len(batch)
 
         native["wait_for"](completed, "named settlement")
         responses = [read_cache(server) for server in servers]
+        if pair:
+            assert completed()
+            assert [read_cache(server) for server in servers] == responses
+            measured = []
+            for j, target in enumerate(targets):
+                selected = [job for job, offer in zip(batch, winners, strict=True) if offer["claimant"] == str(19 + j)]
+                received = inventory(nix, target)
+                assert set(received) == set(before[j]) | gaps[j] | {job["output"] for job in selected}
+                assert all(received[path] == source[path] for path in set(before[j]) | gaps[j])
+                tool(nix_store, "--store", target, "--verify-path", "--", *received)
+                for job in selected:
+                    actual = root / ("first", "second")[j] / job["output"].lstrip("/")
+                    assert actual.read_bytes() == job["label"].encode()
+                assert responses[j][:len(probes[j])] == probes[j]
+                execution = responses[j][len(probes[j]):]
+                if not selected:
+                    assert not execution
+                bodies = archive_bodies(execution)
+                assert set(bodies) == {archives[path] for path in gaps[j]}, bodies
+                common = archives[batch[0]["common"]]
+                assert bodies.count(common) == int(bool(selected)), bodies
+                measured.append({
+                    "inputNarBytes": sum(received[path][0] for path in gaps[j]),
+                    "sharedArchiveGets": bodies.count(common),
+                    "executionArchiveGets": len(bodies),
+                    "executionArchiveBodyBytes": sum(n for _, n in bodies),
+                    "executionMetadataBodyBytes": sum(r["bytes"] for r in execution if not r["url"].startswith("nar/")),
+                })
+            print(json.dumps({"trial": name, **accounting_bytes, "winners": plan["selections"], "execution": measured}))
+            return sum(n for n in estimates if n is not None)
+
         if delayed:
             assert check_proposal(ledger, None) == original
             with closing(sqlite3.connect(ledger)) as db, db:
@@ -479,19 +610,26 @@ os.execv({nix!r}, [{nix!r}, *args])
             prior = probes[expected]
             assert responses[expected][:len(prior)] == prior
             execution = responses[expected][len(prior):]
+            if retry:
+                assert check_proposal(ledger, "0") == original
+                assert responses[expected][:len(resumed)] == resumed
+                replay = responses[expected][len(resumed):]
+                assert archive_bodies(replay) == [archives[p] for p in missing]
+                execution = failed_rows + replay
+                accounting_bytes.update(
+                    failedArchiveBodyBytes=sum(n for _, n in archive_bodies(failed_rows)),
+                    retryArchiveBodyBytes=sum(n for _, n in archive_bodies(replay)))
             expected_archives = {archives[path] for path in delta}
             allowed = metadata | {"nix-cache-info"} | {url for url, _ in expected_archives}
             assert all(row["url"] in allowed for row in execution), execution
-            bodies = [(row["url"], row["bytes"]) for row in execution
-                      if row["method"] == "GET" and row["url"].startswith("nar/")]
+            bodies = archive_bodies(execution)
             # Check unique archive coverage, but count all responses including repeats.
             assert set(bodies) == expected_archives, bodies
             print(json.dumps({
                 "trial": name, "worker": offer["worker"], "assignment": receipt["assignment"],
                 "request": receipt["request"], "generation": receipt["generation"], "operation": receipt["operation"],
                 "inputNarBytes": size,
-                "planningMetadataResponses": [len(rows) for rows in probes],
-                "planningMetadataBodyBytes": [sum(r["bytes"] for r in rows) for rows in probes],
+                **accounting_bytes,
                 "executionArchiveGets": len(bodies),
                 "executionArchiveBodyBytes": sum(count for _, count in bodies),
                 "executionMetadataBodyBytes": sum(r["bytes"] for r in execution if not r["url"].startswith("nar/")),
@@ -513,7 +651,8 @@ os.execv({nix!r}, [{nix!r}, *args])
     assert inputs[drv][0] < warm < moved == warm + inputs[builder][0]
 
     for name, winner, expected_size in [("http-inline", 0, cold), ("http-locality", 1, warm),
-                                         ("http-moved-builder", 1, moved), ("http-delayed-receipt", 1, warm)]:
+                                         ("http-moved-builder", 1, moved), ("http-delayed-receipt", 1, warm),
+                                         ("http-retry-warm", 1, warm), ("http-retry-evicted", 1, warm)]:
         with ExitStack() as stack:
             assert trial(stack, name, winner, "changed" if winner else None) == expected_size
 
@@ -530,13 +669,19 @@ os.execv({nix!r}, [{nix!r}, *args])
               name = "locality-{label}";
               system = {json.dumps(system)};
               builder = builtins.storePath {json.dumps(builder)};
+              args = [ "-c" ''printf %s {label} > "$out"'' ];
             }};
           in {{ inherit common private bias; inherit (d) drvPath; output = d.outPath; }}
         """))
+        jobs[-1]["label"] = label
     roots = [job["drvPath"] for job in jobs]
     tool(nix, "--store", origin, "store", "sign", "--recursive", "--key-file", key, "--", *roots)
     closures = [set(tool(nix_store, "--store", origin, "-qR", root).splitlines()) for root in roots]
     sizes = inventory(nix, origin)
+    tool(nix, "copy", "--from", origin, "--to", f"{cache.as_uri()}?secret-key={key}", "--", *roots)
+    for path in set.union(*closures):
+        index_archive(path, sizes[path][0])
+    assert len({url for url, _ in archives.values()}) == len(archives)
 
     def score(paths):
         return sum(sizes[path][0] for path in paths)
@@ -562,6 +707,11 @@ os.execv({nix!r}, [{nix!r}, *args])
             trial(stack, world + "-scalar", 1, "changed", seed=seed, accounting=None if shared else "perOffer")
         with ExitStack() as stack:
             trial(stack, world, int(not shared), "unavailable" if shared else "changed", seed=seed, accounting="perStore")
+        if shared:
+            with ExitStack() as stack:
+                assert trial(stack, "http-shared-scalar", 1, "changed", seed=seed, accounting="perOffer") == ab
+            with ExitStack() as stack:
+                assert trial(stack, "http-shared-group", 0, "unavailable", seed=seed, accounting="perStore") == aa
         if not shared:
             with ExitStack() as stack:
                 trial(stack, "missing-group", 0, "unavailable", seed=seed, accounting="perStore")

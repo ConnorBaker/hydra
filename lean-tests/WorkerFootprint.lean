@@ -117,6 +117,32 @@ private def live (port origin target first second : String) : IO Unit := do
   let stale ← Group.client endpoint 19 "replaced" #[a, b] (← endpoint.deadline)
   IO.println (Lean.toJson [one, two, both, stale]).compress
 
+-- Re-read the registered footprint for one worker's exact winning proposals
+-- without dispatching them. These fixture grants have no prior assignment.
+private def winner (port scope claimant encoded : String) : IO Unit := do
+  let some port := port.toNat? | throw (IO.userError "invalid port")
+  let some who := claimant.toNat? | throw (IO.userError "invalid claimant")
+  unless 0 < port && port < UInt16.size && who < UInt64.size do
+    throw (IO.userError "out of range worker port or claimant")
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨"127.0.0.1", port.toUInt16, 5000⟩
+  let rows : Array (Array String) ← IO.ofExcept (Lean.Json.parse encoded >>= Lean.fromJson?)
+  let calls : Array Call ← rows.mapM fun row => do
+    let #[r, g, op, work] := row | throw (IO.userError "invalid proposal")
+    let some request := r.toNat? | throw (IO.userError "invalid request")
+    let some generation := g.toNat? | throw (IO.userError "invalid generation")
+    let some operation := op.toNat? | throw (IO.userError "invalid operation")
+    unless [request, generation, operation].all (· < UInt64.size) do
+      throw (IO.userError "out of range proposal identifier")
+    return ⟨⟨request.toUInt64, generation.toUInt64⟩, operation.toUInt64, ⟨who.toUInt64, none, work⟩⟩
+  let measure := fun name => do
+    if let #[call] := calls then
+      client endpoint who.toUInt64 name call (← endpoint.deadline)
+    else
+      Group.client endpoint who.toUInt64 name calls (← endpoint.deadline)
+  let .none ← measure (scope ++ "-replaced") | throw (IO.userError "accepted wrong store scope")
+  let some size ← measure scope | throw (IO.userError "unavailable winner footprint")
+  IO.println size
+
 -- Repeat the held consumer's Bind against a different live claimant.
 -- Keep the exact handle and scope. A transport failure is inconclusive.
 private def crossedBind (port pin key generation operation claimant assignment descriptor : String) :
@@ -256,6 +282,8 @@ private def roster : IO Unit := do
       throw (IO.userError s!"unexpected {mode} comparison: {ids advice.result.1}, {log}")
 
 def main (args : List String) : IO Unit := do
+  if let ["--winner", port, name, who, grants] := args then
+    return ← winner port name who grants
   if let ["--stage", nix, store, system, cache, target, drv, output] := args then
     return ← stage nix store system cache target drv output
   if let ["--crossed-bind", port, pin, key, generation, op, claimant, assignment, work] := args then

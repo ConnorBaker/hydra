@@ -723,7 +723,31 @@ The managed preflight probe calls the launch check in a private rooted store wit
   * Move the cached builder from the winner to the other store after registration and grant. Reconciliation retains the operation, assignment and charges. The original winner builds and settles. In the pinned fixture its new input registrations grow from 840 to 1,324,008 uncompressed NAR bytes. These counts exclude output and measure store registrations.
 :::
 
-The signed HTTP variant gives each worker its own loopback cache endpoint. Planning fetches metadata only. The granted worker’s endpoint serves 528 compressed archive body bytes with a stable cache and 600,492 after the builder moves. Each trial rechecks its original grant before dispatch. The fixture checks completed response bodies and independent destination registrations. Header and transport overhead, client receipt and cross-host traffic require separate evidence.
+The signed HTTP variant gives each worker its own loopback cache endpoint. Record planning metadata separately at both endpoints, including the cost of considering rejected offers. Before dispatch in the advice trials, read the winning descriptors from held grants. Check the claimant, worker scope, target selector and private inventory. Ask the worker for the missing input size again using those exact proposals, singly or together for a shared destination. A changed scope must give no estimate. This is a fresh observation after admission. The planner does not log its original byte samples. Count this probe separately. Neither phase fetches an archive.
+
+For one pinned run the winner reported 840 missing NAR bytes. With the builder still present its endpoint served 532 compressed archive body bytes. Moving the builder after the probe raised that count to 600,412. The inline run without advice used the first worker and fetched 600,276 archive bytes. Compare completed cache responses with signed archive metadata and independently verify the resulting paths. Counts vary with the inputs and compression. They exclude local verification reads, headers and transport overhead. Client receipt and cross-host traffic require separate evidence.
+
+In two more runs, let the real copy succeed and return an error to the worker before it can confirm staging. Require the same proposal and receipt, a held charge, no launch record and a verified input closure. Keep all inputs in one run and delete only the derivation in the other. Probe the same winning proposal again, then retry dispatch without replanning.
+
+:::table +header
+* * Winning store before retry
+  * Missing NAR bytes
+  * First copy body bytes
+  * Retry body bytes
+  * Net new input NAR bytes
+* * All inputs retained
+  * 0
+  * 532
+  * 0
+  * 840
+* * Derivation removed
+  * 712
+  * 532
+  * 396
+  * 840
+:::
+
+Only the deleted derivation transfers again. Both trials settle the original assignment and verify the same output. Count repeated archive responses even when final inventory deltas agree.
 
 In the stable HTTP locality trial, cross the two live ports after granting work to the second claimant. The held sweep reports an unconfirmed command for that grant. A separate `Bind` using the stored handle and pinned scope receives `scopeRejected` at the first listener. The same assignment retains its charge without a launch record. Neither inventory nor cache log changes. Restore the routes and the second worker completes that assignment. An earlier footprint observation cannot establish where a later command goes.
 
@@ -731,24 +755,26 @@ In another trial the authority grants the second worker assignment zero, but a S
 
 Remove the fault and restart reconciliation without locality advice. The authority supplies the same historical receipt. The journal settles, the slot stays free and no new preparation is allowed. These {bpref "scheduler-progress"}[progress checks] exercise a finite recovery schedule with a restored worker and responsive authority.
 
-Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2000 and 4160 bytes for job one, 2120 and 2000 for job two. Check inequalities since sizes vary.
+Two-job trials derive missing paths from origin closures and initial registrations. One shared missing input and separate equal-sized inputs yield identical individual scores. Example A and B scores were 2032 and 4192 bytes for job one, 2152 and 2032 for job two. Check inequalities since sizes vary.
 
 :::table +header
 * * Comparison
   * Shared input
   * Separate inputs
 * * Both on A
-  * 2984 bytes
-  * 4120 bytes
+  * 3048 bytes
+  * 4184 bytes
 * * Additive split, second on B
-  * 4000 bytes
-  * 4000 bytes
+  * 4064 bytes
+  * 4064 bytes
 * * {bpref "worker-locality-accounting"}[`perStore`]
   * Both on A
   * Split
 :::
 
-Require four individual reads and one joint read for original pair on A. Joint failure alone keeps both grants on A even without sharing. Valid veto and failed observation both give `unavailable`. Verify operations, descriptors, charges and unchanged inventories. These two-job trials stop before launch.
+Require four individual reads and one joint read for original pair on A. Joint failure alone keeps both grants on A even without sharing. Valid veto and failed observation both give `unavailable`. Verify operations, descriptors, charges and unchanged inventories. These local-origin trials stop before launch.
+
+Repeat the shared-input comparison with signed HTTP caches through settlement. With `perOffer`, each winning worker measured 2,032 missing NAR bytes and fetched the shared input once. With `perStore`, A measured 3,048 bytes for both grants together, fetched that input once and built both outputs. B served no execution request. The verified new input registrations matched each estimate. In this run the 1,016-byte registration saving reduced total compressed archive bodies from 1,176 to 1,164 bytes. Planning alone fetched 4,560 metadata body bytes per endpoint in each trial. Requests served from a worker’s local cache contribute no HTTP body bytes. A second settled sweep must leave both server logs unchanged.
 
 ## Interpret source and destination verification
 

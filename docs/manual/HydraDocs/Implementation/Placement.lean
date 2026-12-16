@@ -1362,6 +1362,8 @@ For a measured direct profile, dispatch the proposal’s key, operation, claiman
 
 Changing profiles can redirect identical descriptors. Eligibility can use independent metadata. Bind selectors to intended stores and authenticate authority. The two observations establish no ordering, common Pod, stable registration, grant, availability or transfer size.
 
+The {ref "worker-locality-checks"}[private-store comparison] remeasures winning grants before dispatch and after an interrupted staging attempt. It compares missing NAR bytes with verified input registrations and counts completed HTTP archive bodies for each destination, including replay. Losing a copied derivation can increase that count without changing the final inventory. The direct workers use fixed private stores. Managed preflight can fetch bodies even for registered inputs.
+
 :::theorem "worker-locality-correspondence" (parent := "worker-locality-implementation") (uses := "worker-locality-grouped-cost, worker-locality-roster-execution, worker-locality-accounting, worker-footprint-staging, named-realization-eligibility-correspondence, nix-store-refinement") (tags := "open-obligation")
 *Open obligation.* Establish a common observation for independently changing stores. Bind observations to actual stores and consistent derivations across origins. Restores can preserve obsolete labels. Establish distinct stores per claimant, faithful counts and stable metadata and registrations, accounting for changes through admission and launch. Measure verification, compression, shared imports, retries and substitutions on winning grants. The {ref "warm-transfer-checks"}[paired test] counts completed response bodies. Metadata can outweigh archive savings. Neither count measures total traffic.
 :::
