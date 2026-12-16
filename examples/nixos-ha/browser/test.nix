@@ -1,11 +1,24 @@
 {
   hydra,
   executionRecovery ? false,
+  openEvaluation ? false,
   system ? "x86_64-linux",
 }:
+assert !(executionRecovery && openEvaluation);
 let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
+  retainDisk = executionRecovery || openEvaluation;
+  gatedIets = pkgs.writeShellScript "browser-gated-iets" ''
+    set -eu
+    state=/var/lib/hydra-fleet/data
+    echo "$$" >> "$state/launches"
+    ${lib.getExe hydra.inputs.iets.packages.${system}.default} "$@"
+    if [[ ! -e "$state/opened" ]]; then
+      echo "$$" > "$state/opened"
+      exec ${pkgs.coreutils}/bin/sleep infinity
+    fi
+  '';
   virtualIP = "192.168.1.200";
 in
 pkgs.testers.runNixOSTest (
@@ -22,7 +35,7 @@ pkgs.testers.runNixOSTest (
         second = address "second";
         caller = address "caller";
       }
-      // lib.optionalAttrs executionRecovery {
+      // lib.optionalAttrs retainDisk {
         # Detail reads can depend on a live evaluator. Probe local HTTP instead.
         probePath = "/static/css/hydra.css";
       }
@@ -33,12 +46,18 @@ pkgs.testers.runNixOSTest (
     };
   in
   {
-    name = if executionRecovery then "hydra-nixos-ha-browser-execution" else "hydra-nixos-ha-browser";
+    name =
+      if openEvaluation then
+        "hydra-nixos-ha-browser-open-evaluation"
+      else if executionRecovery then
+        "hydra-nixos-ha-browser-execution"
+      else
+        "hydra-nixos-ha-browser";
     nodes = {
       controller = host "controller" 2304;
       worker = {
         imports = [ (host "worker" 2304) ];
-        virtualisation.writableStoreUseTmpfs = lib.mkIf executionRecovery false;
+        virtualisation.writableStoreUseTmpfs = lib.mkIf retainDisk false;
         boot.kernel.sysctl."vm.overcommit_memory" = 1;
       };
       first = host "first" 1024 // {
@@ -70,7 +89,9 @@ pkgs.testers.runNixOSTest (
       first_probe = "${nodes.first.services.keepalived.vrrpScripts.web.script}"
       second_probe = "${nodes.second.services.keepalived.vrrpScripts.web.script}"
       ${builtins.readFile ./wait_for_frontend.py}
-      ${builtins.readFile ./browser.py}
+      gated_iets = ${builtins.toJSON (if openEvaluation then toString gatedIets else "")}
+      ${builtins.readFile ./prepare.py}
+      ${builtins.readFile (if openEvaluation then ./open_evaluation.py else ./browser.py)}
     '';
   }
 )
