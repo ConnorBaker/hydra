@@ -178,11 +178,11 @@ public def Acknowledged (store : Store ByteArray ByteArray ByteArray)
     (receipt = .sealed ∨ receipt = .replayed)
 
 private theorem capture_seal {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
-    {src args telemetry provider prepare n outcome}
-    (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare) :
+    {src args telemetry provider prepare identity n outcome}
+    (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare identity) :
       IO Profiles.CaptureResult) s = .ok (.ok (.sealed n outcome)) t) :
     Acknowledged store attempt src n outcome := by
-  change BaseIO.toEIO (capture cfg store attempt src exe args telemetry provider prepare) s = _ at run
+  change BaseIO.toEIO (capture cfg store attempt src exe args telemetry provider prepare identity) s = _ at run
   unfold BaseIO.toEIO at run
   split at run
   rename_i eq
@@ -242,8 +242,8 @@ private theorem acknowledged_at {j : Store ByteArray ByteArray ByteArray} {key :
     · cases sealed
 
 private theorem captured {cfg : Configuration} {store : Store ByteArray ByteArray ByteArray}
-    {src args telemetry provider prepare}
-    (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare) :
+    {src args telemetry provider prepare identity}
+    (run : (liftM (capture cfg store attempt src exe args telemetry provider prepare identity) :
       IO Profiles.CaptureResult) s = .ok result t) :
     let observer := IO.mkRef (none : Observer) s
     let reply := (store.begin attempt src).toBaseIO observer.state

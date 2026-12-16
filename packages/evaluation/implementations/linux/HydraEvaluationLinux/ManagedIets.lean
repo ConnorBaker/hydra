@@ -1,7 +1,7 @@
 module
 
 public import HydraEvaluation.IetsJournal
-public import HydraEvaluation.ManagedIets.Descriptor
+public import HydraEvaluation.ManagedIets.JoinReceipt
 public import HydraEvaluationLinux.ManagedIets.Telemetry
 
 /-! A Linux systemd execution boundary for a local evaluator process tree.
@@ -123,6 +123,27 @@ private def Command.completion (command : Command) (reports : Nat) (manager : UI
   let code ← command.observe reports
   return (code, if manager == 0 then some command.unit else none)
 
+private def Command.joinClaim (command : Command) (identity : JournalAuthority.Id)
+    (reports : Nat) (code : UInt32) : JoinReceipt.Claim :=
+  ⟨identity, ⟨command.invocation, command.attempt⟩, ⟨command.source.map UInt8.ofNat⟩,
+    command.provider, command.unit, reports, code⟩
+
+private def Command.archiveJoin (command : Command) (identity : JournalAuthority.Id)
+    (reports : Nat) (code : UInt32) : IO Unit := do
+  let claim := command.joinClaim identity reports code
+  let file ← IO.ofExcept (claim.path command.directory)
+  let handle ← IO.FS.Handle.mk file .writeNew
+  handle.putStr claim.encode
+  handle.flush
+
+private def Command.completeAndRetain (command : Command) (reports : Nat) (manager : UInt32)
+    (identity : Option JournalAuthority.Id) : IO (UInt32 × Option String) := do
+  let outcome ← command.completion reports manager
+  if let (some id, some _) := (identity, outcome.2) then
+    try command.archiveJoin id reports outcome.1 catch cause =>
+      discard (IO.eprintln s!"could not retain managed evaluator join: {cause}").toBaseIO
+  return outcome
+
 private def Configuration.launch (config : Configuration) (command : Command)
     (telemetry : Option Telemetry.Attachment) : IO.Process.SpawnArgs :=
   let observation := telemetry.elim #[] fun attachment => #[
@@ -161,7 +182,7 @@ public theorem Provider.argv_injective {provider : Provider} {a b : Array String
 
 private def Configuration.run (config : Configuration) (provider : Provider) (attempt : Attempt) (source : ByteArray)
     (executable : String) (arguments : Array String) (telemetry : Option Telemetry.Attachment)
-    (observer : IO.Ref (Option (Task (Except IO.Error Unit)))) (emit : Iets.Report × String → IO Unit) :
+    (identity : Option JournalAuthority.Id) (observer : IO.Ref (Option (Task (Except IO.Error Unit)))) (emit : Iets.Report × String → IO Unit) :
     IO (RunResult × Option String) := do
   let some input := arguments.back?
     | return (.error (.prelaunchRejected (IO.userError "managed evaluator requires a local input")), none)
@@ -177,7 +198,7 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
     observer.set (some (← IO.asTask (prio := .dedicated)
       (Telemetry.observe attachment config.directory attempt command.nonce)))
   let pending ← Iets.runCommand (config.launch command telemetry) (fun code => do
-    let (observed, completed) ← command.completion (← reports.get) code
+    let (observed, completed) ← command.completeAndRetain (← reports.get) code identity
     joined.set completed
     return observed) fun report line => do
       emit (report, line)
@@ -187,18 +208,20 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
 /-- Commit each report through the existing journal capture path. Only a
 matching command receipt and a positive manager reply supply a joined marker.
 A matching observed command exit can still supply the logical marker by itself.
-Only the fresh capture owner prepares the input, before launching the command. -/
+Only the fresh capture owner prepares the input, before launching the command.
+For a protected capture, use the identity of the opened journal to archive the
+same confirmed join. An archive failure preserves the original terminal observation. -/
 public def capture (config : Configuration) (store : Store ByteArray ByteArray ByteArray)
     (attempt : Attempt) (source : ByteArray) (executable : String) (arguments : Array String)
     (telemetry : Option Telemetry.Attachment := none) (provider : Provider := .iets)
-    (prepare : IO Unit := pure ()) :
+    (prepare : IO Unit := pure ()) (identity : Option JournalAuthority.Id := none) :
     BaseIO (Except Capture.Error (Capture.Result (Except Iets.RunError Unit))) := do
   let observer ← IO.mkRef none
   let backend : Backend (Iets.Report × String) Iets.Job Iets.Diagnostic (RunResult × Option String) := {
     interpret := fun (report, _) => (report.name, report.result)
     run := fun emit => do
       try prepare catch cause => return (.error (.prelaunchRejected cause), none)
-      config.run provider attempt source executable arguments telemetry observer emit }
+      config.run provider attempt source executable arguments telemetry identity observer emit }
   let result ← Capture.run store attempt source backend IetsJournal.encodeReport fun (outcome, joined) => do
     let marker ← IetsJournal.observeTerminal outcome
     match joined with
