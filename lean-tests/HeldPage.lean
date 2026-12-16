@@ -69,7 +69,7 @@ example (a _b : LedgerLineage) (_g : HeldRound.Grant (.evaluation 2 #[]) a) : Tr
 open HeldRound.Postgres
 
 private def heldScope (pin : LedgerLineage) : Cursor.Scope :=
-  ⟨.realization 2 20 #[9, 11], pin, "test", limits⟩
+  {role := .realization 2 20 #[9, 11], pin, pool := "test", limits, mode := .ordinary}
 
 private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db : String)
     (newer old : Call) : IO Unit := do
@@ -95,6 +95,10 @@ private def rounds (tx : Postgres.Transaction) (pin : LedgerLineage) (phase db :
   let source ← Cursor.openSource tx s 1
   let before ← source.observe
   let (#[first], some a) ← source.read none | throw (IO.userError "missing held anchor")
+  for mode in [ResourceReservedPostgres.Mode.managed, .managedWarm] do
+    let crossed := {s with mode}
+    reject (Cursor.openSource tx crossed 1)
+    reject (IO.ofExcept (Cursor.decode crossed a))
   unless decide (first.call = newer) && first.assignment == 1 do throw (IO.userError "wrong first grant")
   let alternate ← Cursor.openSource tx other 1
   reject (alternate.read (some a))
