@@ -28,6 +28,7 @@ import HydraWorker.WorkerDispatch
 import HydraExecutionLaws.BackendContract
 import HydraExecutionLaws.BackendSubstitution
 import HydraExecutionLaws.BackendSubstitution.Ports
+import HydraExecutionLaws.BackendSubstitution.Refinement
 import HydraExecutionLaws.CompletionContext
 import HydraExecutionLaws.GrantAuthorization.Handoff
 import HydraExecutionLaws.GrantAuthorization.History
@@ -823,8 +824,24 @@ Replacement must preserve each subscriber’s pending inventory and the first ex
 
 ## Replacing a backend under a fixed client
 
-:::theorem "backend-refinement" (parent := "backend-correctness") (tags := "open-obligation")
-*Open obligation.* For deterministic operations, interpretation must commute with execution on arguments and state. For concurrent or failure-dependent operations, each covered execution must yield a permitted observable history. Specify failures, visibility and progress assumptions.
+:::theorem "backend-refinement" (parent := "backend-correctness") (uses := "service-refinement, service-cuts, finite-backend-substitution, completion-context-substitution, routed-completion-substitution") (lean := "Hydra.BackendSubstitution.Refinement.execute, Hydra.BackendSubstitution.Refinement.execute_iff, Hydra.BackendSubstitution.Refinement.Match, Hydra.BackendSubstitution.Refinement.Match.simulation, Hydra.BackendSubstitution.Refinement.admitted, Hydra.BackendSubstitution.Refinement.Match.joint, Hydra.BackendSubstitution.Refinement.Match.service, Hydra.BackendSubstitution.Refinement.Match.omega, Hydra.BackendSubstitution.Refinement.writes_execute, Hydra.BackendSubstitution.Refinement.writes_match, Hydra.BackendSubstitution.Refinement.same_state, Hydra.BackendSubstitution.Refinement.hidden_commit")
+For deterministic operations, fix interpretations of arguments, replies and state. Executing any list of interpreted arguments from the interpreted initial state gives exactly the interpreted replies in order and the interpreted final state iff this holds for each operation at every state. Singleton lists show necessity.
+
+For concurrent or failure-dependent operations, fix the actual input and relate the initial states for that input. Use a joint label for each visible event, retaining caller, invocation, arguments and exact results wherever promised. Include errors, refusals and missing replies in the label whenever callers distinguish them. Restrict implementation transitions to the faults under consideration.
+
+Supply a matching contract successor for each covered transition from related states, preserving its label and the relation. Even a private step needs a permitted private transition. A hidden commit enabling a previously impossible read cannot be simulated by a private self-loop alone.
+
+One permitted contract run then explains the entire finite trace at the same input and all cuts of its joint projection. The local successor choices also construct one infinite contract run for every infinite implementation run. The contract here admits all paths of its transition system. Additional constraints on histories require justifying those paths against the policy.
+
+For completion, interpreting newest-first writes by their latest values preserves serial execution. With reply loss the actual successor still determines the matching history. Resolving an unknown generation can return a refusal, lose its reply or give way to a private step. All three can leave identical state. The {bpref "routed-completion-substitution"}[later read] distinguishes a lost successful resolution from mandatory rollback.
+:::
+
+:::theorem "backend-response" (parent := "backend-correctness") (uses := "backend-refinement, finite-prefixes-without-stream, trace-equivalence-allows-deadlock") (lean := "Hydra.BackendSubstitution.Refinement.Response, Hydra.BackendSubstitution.Refinement.Match.terminal, Hydra.BackendSubstitution.Refinement.Match.maximal, Hydra.BackendSubstitution.Refinement.Match.recurring, Hydra.BackendSubstitution.Refinement.countdown, Hydra.BackendSubstitution.Refinement.countdown_response, Hydra.BackendSubstitution.Refinement.countdown_idle, Hydra.BackendSubstitution.Refinement.retries_without_service")
+Start with one pending obligation and identify its answering labels. While pending, require an enabled implementation step. Every step without an answer keeps the obligation pending and cannot increase a natural-number rank on the matching contract state. At a service opportunity for this obligation such a step must strictly decrease the rank.
+
+Every finite run ending in implementation deadlock must have delivered the answer. To infer that its contract witness also ends in a terminal state, require terminal implementation states to relate only to terminal contract states. On infinite implementation runs require recurring service opportunities if the answer never comes. Then an answer occurs, with no bound on intervening steps.
+
+For example, a scheduled turn spends one unit of preparation or answers when none remains. Recurring turns suffice. Private idling can continue forever even at zero remaining work. A stopped implementation can match all its steps while the contract still enables an answer. Even visible retries of a pending resolution can lose every reply before execution while success stays enabled.
 :::
 
 :::theorem "finite-backend-substitution" (parent := "backend-correctness") (lean := "Hydra.BackendSubstitution.observes_iff_erases, Hydra.BackendSubstitution.observations_connect_eq, Hydra.BackendSubstitution.projected_observations_connect_mono, Hydra.BackendSubstitution.joint_prefixes, Hydra.BackendSubstitution.protected_completion_reads, Hydra.BackendSubstitution.changed_completion_read_distinguished")
@@ -953,6 +970,6 @@ A finite history may interleave grants on those generations with releases of ind
 This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. Basic completion omits grants, guards and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
