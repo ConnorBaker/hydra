@@ -24,14 +24,17 @@ private def bytes (value : String) := s!"decode('{Sql.encodeBlob value.toUTF8}',
 private def vector (values : Array String) :=
   s!"ARRAY[{String.intercalate "," values.toList}]::bigint[]"
 
-private def charges (limits : Array Limit) (descriptor : String) : Except String String := do
+private def chargeVector (limits : Array Limit) (descriptor : String) : Except String (Array (Option Nat)) := do
   let binding ← Binding.decode descriptor
   let amounts := Std.HashMap.ofList (binding.demand.toList.map fun c => (c.name, c.units))
   let entries := limits.map fun l => amounts[l.name]?
   unless (entries.filter Option.isSome).size == amounts.size &&
       binding.demand.all (·.units ≤ maximum) do
     throw "PostgreSQL resource demand requires configured names and signed 64-bit quantities"
-  return vector (entries.map fun n => n.elim "NULL" toString)
+  return entries
+
+private def charges (limits : Array Limit) (descriptor : String) : Except String String := do
+  return vector ((← chargeVector limits descriptor).map fun n => n.elim "NULL" toString)
 
 -- Only a fresh namespace may acquire a new identity. Lock schema creation
 -- before deciding freshness, including across concurrent first opens.

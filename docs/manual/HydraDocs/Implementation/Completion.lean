@@ -7,6 +7,7 @@ import HydraCompletionSQLite.PromotionRoute
 import HydraCompletionLaws.PromotionRoute
 import HydraCompletionPostgres.Reserved
 import HydraCompletionPostgres.ResourceReserved
+import HydraCompletionPostgres.ResourceReserved.HeldPage.Pagination
 import HydraCompletionSQLite.Reserved
 import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionApi.ResourceReservation.Json
@@ -259,6 +260,14 @@ Two offers race for one I/O quota. Tests cover refusal without partial charges, 
 One PostgreSQL namespace binds a pool identity and ordered limits. A grant locks the pool before reading held totals under `READ COMMITTED`. Replay checks the original request even at full capacity. Fresh comparisons commit with the entire vector, distinguishing omitted resources from zero. Only successful comparisons hold capacity. Exact release takes the same lock.
 
 The store requires one protected writable history, trusted schema and clients, durable commits and authenticated settlement. Quantities fit nonnegative signed 64-bit integers. A descriptor fits 16384 UTF-8 bytes. Worker activation, named queue integration, transaction refinement and promotion of this history remain open.
+:::
+
+:::theorem "postgres-held-page" (parent := "sql-backend") (uses := "postgres-named-capacity-ledger") (lean := "Hydra.Completion.ResourceReservedPostgres.HeldPage.Window, Hydra.Completion.ResourceReservedPostgres.HeldPage.Position, Hydra.Completion.ResourceReservedPostgres.HeldPage.Cursor, Hydra.Completion.ResourceReservedPostgres.HeldPage.Row, Hydra.Completion.ResourceReservedPostgres.HeldPage.Row.position, Hydra.Completion.ResourceReservedPostgres.HeldPage.Position.before, Hydra.Completion.ResourceReservedPostgres.HeldPage.Window.contains, Hydra.Completion.ResourceReservedPostgres.HeldPage.Row.exact, Hydra.Completion.ResourceReservedPostgres.HeldPage.Window.binding, Hydra.Completion.ResourceReservedPostgres.HeldPage.checked, Hydra.Completion.ResourceReservedPostgres.HeldPage.Observation, Hydra.Completion.ResourceReservedPostgres.HeldPage.parse, Hydra.Completion.ResourceReservedPostgres.HeldPage.query, Hydra.Completion.ResourceReservedPostgres.HeldPage.window, Hydra.Completion.ResourceReservedPostgres.HeldPage.read, Hydra.Completion.ResourceReservedPostgres.HeldPage.checked_ok, Hydra.Completion.ResourceReservedPostgres.HeldPage.query_scope, Hydra.Completion.ResourceReservedPostgres.HeldPage.read_ok, Hydra.Completion.ResourceReservedPostgres.HeldPage.Ordered, Hydra.Completion.ResourceReservedPostgres.HeldPage.inventory, Hydra.Completion.ResourceReservedPostgres.HeldPage.mem_inventory, Hydra.Completion.ResourceReservedPostgres.HeldPage.continuation, Hydra.Completion.ResourceReservedPostgres.HeldPage.Reflects, Hydra.Completion.ResourceReservedPostgres.HeldPage.pages")
+The PostgreSQL reader observes one page of physically held grants. The same statement reads the pool binding and ledger identity even for an empty page. Each successful observation preserves the comparison inputs and assignment, checks the descriptor against the entire charge vector and keeps the cursor in its original request interval and pool. A superseded or terminal assignment remains visible until its hold settles.
+
+The reader orders request IDs numerically and breaks ties by generation and operation as decimal text, matching SQLite. The next page starts strictly after the last returned tuple. If both SQL projections give the requested prefixes of the same ordered inventory, concatenating the first two pages gives its combined prefix. Independent statement snapshots can change between pages. SQL projection, protected writer continuity and progress across changing holds remain provider obligations.
+
+`lean-tests/HeldPage.lean` compares both providers across a PostgreSQL restart. It includes maximum unsigned IDs, supersession, settlement at the cursor, crossed history and range, and malformed charges and assignment text. These observations supply no launch permission. PostgreSQL decision reads, named worker activation and queue startup remain separate work.
 :::
 
 # Evidence-bearing completion

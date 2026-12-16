@@ -1,0 +1,158 @@
+module
+
+public import HydraCompletionPostgres.ResourceReserved.HeldPage
+import all HydraCompletionPostgres.ResourceReserved.HeldPage
+import all HydraCompletionPostgres.ResourceReserved
+import all Init.System.IO
+import all Init.System.ST
+
+namespace Hydra.Completion.ResourceReservedPostgres.HeldPage
+
+local notation "Token" => ST.Internal.Void IO.RealWorld
+
+/-- A returned page retains the exact ordered calls and assignments and
+the same window. Even an empty page requires a matching ledger and pool. -/
+public theorem checked_ok {w : Window} {after : Option Position} {limit : Nat}
+    {id : String} {binding : ByteArray} {observed rows : List Row} {next : Option Cursor}
+    (ok : checked w after limit id binding observed = .ok (rows, next)) :
+    id = w.history ∧ binding = w.binding ∧ rows = observed ∧ rows.length ≤ limit ∧
+      (∀ r ∈ rows, w.contains after r ∧ r.exact w) ∧
+      rows.IsChain (fun a b => a.position.before b.position = true) ∧
+      next = rows.getLast?.map fun r => ⟨w, r.position⟩ := by
+  unfold checked at ok
+  split at ok
+  · rename_i pass
+    simp only [Bool.and_eq_true, beq_iff_eq, decide_eq_true_eq, List.all_eq_true] at pass
+    cases ok
+    exact ⟨pass.1.1.1.1, pass.1.1.1.2, rfl, pass.1.1.2, pass.1.2, pass.2, rfl⟩
+  · cases ok
+
+/-- Every successful query uses a bounded page and the original range,
+pool and history retained in any supplied cursor. -/
+public theorem query_scope {tx : Postgres.Transaction} {w : Window} {cursor : Option Cursor}
+    {limit : Nat} {s t : Token} {reply : Observation}
+    (ok : query tx w cursor limit s = .ok reply t) :
+    0 < limit ∧ limit ≤ 1024 ∧ w.minimum ≤ w.maximum ∧
+      ∀ c ∈ cursor, c.window = w ∧ w.minimum ≤ c.position.key.request ∧
+        c.position.key.request ≤ w.maximum := by
+  unfold query at ok
+  split at ok
+  · rename_i valid
+    simp only [Bool.and_eq_true, decide_eq_true_eq] at valid
+    refine ⟨valid.1.1.1.2, valid.1.1.2, valid.1.2, ?_⟩
+    intro c mem
+    obtain rfl : cursor = some c := mem
+    exact of_decide_eq_true valid.2
+  · cases ok
+
+/-- Connect a live read to the single checked reader invocation. -/
+public theorem read_ok {tx : Postgres.Transaction} {pin : LedgerLineage}
+    {pool : String} {limits : Array ResourceReservation.Limit} {lo hi : UInt64}
+    {after : Option Cursor} {n : Nat} {s t : Token} {rows : List Row} {next : Option Cursor}
+    (ok : read tx pin pool limits lo hi after n s = .ok (rows, next) t) :
+    let w := window pin pool limits lo hi
+    query tx w after n s = .ok ⟨w.history, w.binding, rows⟩ t ∧
+      rows.length ≤ n ∧ (∀ r ∈ rows, w.contains (after.map Cursor.position) r ∧ r.exact w) ∧
+      next = rows.getLast?.map fun r => ⟨w, r.position⟩ := by
+  let w := window pin pool limits lo hi
+  unfold read at ok
+  split at ok
+  · change ((query tx w after n) >>= fun obs =>
+      IO.ofExcept (checked w (after.map Cursor.position) n obs.history obs.binding obs.rows)) s =
+        .ok (rows, next) t at ok
+    generalize hr : query tx w after n s = value
+    change EST.bind _ _ _ = _ at ok
+    unfold EST.bind at ok
+    rw [hr] at ok
+    cases value with
+    | error => cases ok
+    | ok obs u =>
+      rcases obs with ⟨id, bytes, actual⟩
+      change IO.ofExcept (checked w (after.map Cursor.position) n id bytes actual) u = _ at ok
+      cases result : checked w (after.map Cursor.position) n id bytes actual with
+      | error => rw [result] at ok; cases ok
+      | ok answer =>
+        rw [result] at ok
+        cases ok
+        obtain ⟨rfl, rfl, same, size, exact, _, cursor⟩ := checked_ok result
+        subst actual
+        exact ⟨hr, size, exact, cursor⟩
+  · cases ok
+
+/-- The canonical order of all physical grant rows in one snapshot. -/
+public def Ordered (rows : List Row) : Prop :=
+  rows.Pairwise fun a b => a.position.before b.position ∧ ¬ b.position.before a.position
+
+/-- Select charged comparisons in the inclusive request interval. The
+membership test is independent of the current logical winner. -/
+public def inventory (w : Window) (held : Row → Bool) (grants : List Row) : List Row :=
+  grants.filter fun r => held r && w.contains none r
+
+public theorem mem_inventory {w : Window} {held : Row → Bool} {grants : List Row} {r : Row} :
+    r ∈ inventory w held grants ↔
+      r ∈ grants ∧ held r ∧ w.minimum ≤ r.call.key.request ∧ r.call.key.request ≤ w.maximum := by
+  simp [inventory, Window.contains]
+
+/-- Pagination on a single ordered inventory neither skips nor duplicates a
+grant. The provider must show its statement returns the indicated prefix.
+A later statement may see a different inventory after release or admission. -/
+public theorem continuation {w : Window} {held : Row → Bool} {grants : List Row}
+    (ordered : Ordered grants) (n m : Nat) {r : Row}
+    (last : ((inventory w held grants).take n).getLast? = some r) :
+    let items := inventory w held grants
+    items.take n ++ ((items.filter fun b => r.position.before b.position).take m) =
+      items.take (n + m) := by
+  let items := inventory w held grants
+  have all : Ordered items := List.Pairwise.filter _ ordered
+  obtain ⟨pre, split⟩ := List.getLast?_eq_some_iff.mp last
+  have eq : pre ++ [r] ++ items.drop n = items := by rw [← split]; exact List.take_append_drop n _
+  have sorted := all
+  unfold Ordered at sorted
+  rw [← eq] at sorted
+  obtain ⟨front, _, cross⟩ := List.pairwise_append.mp sorted
+  have earlier := (List.pairwise_append.mp front).2.2
+  have suffix : (items.filter fun b => r.position.before b.position) = items.drop n := by
+    conv => lhs; rw [← eq]
+    rw [List.filter_append, List.filter_eq_nil_iff.mpr, List.nil_append, List.filter_eq_self.mpr]
+    · exact fun b mem => (cross r (by simp) b mem).1
+    · intro a mem
+      rcases List.mem_append.mp mem with h | h
+      · exact (earlier a h r (by simp)).2
+      · obtain rfl := List.mem_singleton.mp h
+        simp [Position.before, Std.lt_irrefl]
+  change items.take n ++ _ = items.take (n + m)
+  rw [List.take_add, suffix]
+
+/-- The SQL correspondence obligation for this call. The snapshot supplies
+the original successful comparisons and the physical holds in this history.
+The SQL projection must preserve their association and ordered prefix. -/
+public def Reflects (tx : Postgres.Transaction) (w : Window) (after : Option Cursor) (n : Nat)
+    (s t : Token) (held : Row → Bool) (grants : List Row) : Prop :=
+  ∀ observed, query tx w after n s = .ok observed t →
+    observed.rows = ((inventory w held grants).filter fun r =>
+      after.all (fun c => c.position.before r.position)).take n
+
+/-- Two successful reads over the same ordered inventory return its
+combined prefix. Changing holds can invalidate a common snapshot.
+Independent statement snapshots alone do not imply both prefix equations. -/
+public theorem pages {tx : Postgres.Transaction} {pin : LedgerLineage} {pool : String}
+    {limits : Array ResourceReservation.Limit} {lo hi : UInt64} {n m : Nat} {s t u v : Token}
+    {rows rest : List Row} {cursor : Cursor} {next : Option Cursor}
+    {held : Row → Bool} {grants : List Row}
+    (ordered : Ordered grants)
+    (first : read tx pin pool limits lo hi none n s = .ok (rows, some cursor) t)
+    (second : read tx pin pool limits lo hi (some cursor) m u = .ok (rest, next) v)
+    (prefix₁ : Reflects tx (window pin pool limits lo hi) none n s t held grants)
+    (prefix₂ : Reflects tx (window pin pool limits lo hi) (some cursor) m u v held grants) :
+    rows ++ rest = (inventory (window pin pool limits lo hi) held grants).take (n + m) := by
+  obtain ⟨observed, _, _, saved⟩ := read_ok first
+  have left := prefix₁ _ observed
+  have right := prefix₂ _ (read_ok second).1
+  simp only [Option.all_none, List.filter_true] at left
+  obtain ⟨last, lastEq, rfl⟩ := Option.map_eq_some_iff.mp saved.symm
+  rw [left] at lastEq ⊢
+  simp only [Option.all_some] at right
+  rw [right]
+  exact continuation ordered n m lastEq
+
+end Hydra.Completion.ResourceReservedPostgres.HeldPage
