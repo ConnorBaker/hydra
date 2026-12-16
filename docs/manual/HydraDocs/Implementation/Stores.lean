@@ -155,10 +155,22 @@ In `ManagedNixHandover.lean`, evaluate a two-output floating derivation in an is
 A separate registry shares the target’s directory but reports that path invalid. Replaying the original document and report under its selector still succeeds. The actual worker call at that registry fails. Command attribution requires the {bpref "nix-worker-invocation"}[invocation], and the provider must still honor its store selector.
 :::
 
-:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-worker-output-agreement, nix-exact-publication-selection") (tags := "open-obligation")
+:::theorem "nix-coordinated-demand" (parent := "nix-realization-backend") (uses := "nix-worker-output-agreement, nix-generated-path-coherence, nix-exact-publication-selection") (lean := "Hydra.Store.Realization.observeBuild_outputs, Hydra.Store.Realization.Bundle.selectOutput_report, Hydra.Agent.NixInvocation.Built.report, Hydra.Agent.NixInvocation.Built.distinct, Hydra.Store.Realization.Bundle.checkDemand, Hydra.Store.Realization.Bundle.checkDemand_iff, Hydra.Agent.NixInvocation.coordinated, Hydra.Store.PublicationRefinement.Selected.coordinated")
+Starting from an empty observation table at the target, two successful direct worker calls on different output names of one job always fit. A worker selects one name but keeps the full list of paths decoded from its own successful build command.
+
+The store laws specify a future adapter that receives separate results, an independently supplied demand and one terminal build report. The installed jobset gateway checks overlapping paths from winning dispatches and optional origin attachments against a joint receiving capture. It has no terminal build report for that group. Its historical decisions remain independent of that receiving check.
+
+For the adapter contract, compare every worker result with the supplied terminal report. The check requires the same client, store directory and terminal derivation. Every requested name must have a worker selection and every selection must be requested. Each selected path and every reported path for a demanded sibling must match the terminal report. A sibling observation alone cannot fill a missing selection.
+
+Given successful direct calls for the terminal job and a checked generated chain, a passing check gives a staged worker invocation at the resolved path for each demanded name. If the names are those of the {bpref "nix-exact-publication-selection"}[joint selection], the union of worker selections gives exactly its paths. Artifact identities still come from the origin capture. This comparison neither proves a common physical execution nor grants authority over any sibling.
+
+In `ManagedNixHandover.lean` a deliberately impure floating builder reads a changing file. Replace the private store and registry behind one selector between runs. The observation table accepts the first `dev` and second `out` together. It then rejects both complete build reports. The adapter check rejects the mixed pair against either report. A third report keeps the first `dev` but changes `out`. Its projection passes for `dev` alone. Combining that projection with the first `out` fails because the third report contradicts the demanded sibling.
+:::
+
+:::theorem "nix-realization-refinement" (parent := "nix-realization-backend") (uses := "nix-generated-build-identity, realization-witness, nix-realization-acceptance, nix-coordinated-demand, nix-exact-publication-selection") (tags := "open-obligation")
 *Open obligation.* Establish provenance and admissibility of each build bundle. Justify the generated derivation lookup against the provider. Establish agreement across calls for one demand where paths remain unknown, or check them together and reject conflicts. The {bpref "nix-exact-publication-selection"}[selector] checks the chain and uses one terminal report for all requested outputs.
 
-Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. The {bpref "nix-worker-output-agreement"}[single-output check] leaves coordination across separate calls and unselected sibling outputs open.
+Pair returned actions with their actual submissions. Justify the demanded origin and target throughout staging, query and build. Show that callers combining separate outputs actually apply the {bpref "nix-coordinated-demand"}[joint comparison] or provide equivalent evidence. Bind the complete demand and its terminal report to the same authorized input and store history.
 :::
 
 # Nix artifact store adapter

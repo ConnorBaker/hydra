@@ -296,4 +296,91 @@ public theorem Built.accept_iff (ok : Built nix origin target dir job output tra
       simp [Realization.Observations.accept, agree prior known, root, client, namespaceEq, same,
         dirEq, Realization.addPath, known, List.foldlM_cons, Bind.bind, Except.bind, pure, Except.pure]
 
+/-- Every sibling checked in a worker bundle comes from this invocation’s
+own successful build stdout, interpreted using its target query. -/
+public theorem Built.report (ok : Built nix origin target dir job output trace s t result) :
+    ∃ read build u document full path,
+      Prepared nix origin target dir job output s u read ∧
+      invoke (command nix target (arguments origin target job output trace))
+        (trace.map (dir, ·)) u = .ok build t ∧ build.exitCode = 0 ∧
+      DerivationJson.parse read.stdout = .ok document ∧
+      Realization.observeBuild target dir document job.drvPath build.stdout = .ok full ∧
+      full.selectOutput? output = some (path, result) ∧ result.reportedOutputs = full.outputs := by
+  obtain ⟨read, build, u, prepared, called, zero, checked⟩ := ok
+  cases request : DerivationEvidence.request dir job output with
+  | error => simp [interpretRealization, request, Bind.bind, Except.bind] at checked
+  | ok req =>
+    cases parsed : interpretDerivation target req read.stdout with
+    | error => simp [interpretRealization, request, parsed, Bind.bind, Except.bind] at checked
+    | ok obs =>
+      simp only [interpretRealization, request, parsed, Bind.bind, Except.bind] at checked
+      obtain ⟨full, path, observed, chosen, _⟩ := interpretSelected_sound checked
+      have doc : DerivationJson.parse read.stdout = .ok obs.document := by
+        unfold interpretDerivation parseReply at parsed
+        split at parsed
+        · cases parsed
+        · rename_i document decoded
+          simp only [Bind.bind, Except.bind, Reply.check] at parsed
+          split at parsed <;> cases parsed
+          exact decoded
+      exact ⟨read, build, u, obs.document, full, path, prepared, called, zero, doc, observed, chosen,
+        (Realization.Bundle.selectOutput_report chosen).trans (Realization.observeBuild_outputs observed)⟩
+
+/-- The ordinary table always accepts two successful direct selections
+of distinct names from this job. It only sees their projections, even
+when neither underlying report would support the combined answer. -/
+public theorem Built.distinct {other : String} {observer : Trace} {a b : Token}
+    {second : Realization.Bundle}
+    (firstCall : Built nix origin target dir job output trace s t result)
+    (secondCall : Built nix origin target dir job other observer a b second)
+    (different : output ≠ other) :
+    ∃ middle final, (Realization.Observations.empty target dir).accept result = .ok middle ∧
+      middle.accept second = .ok final := by
+  have absent : ∀ name path, (Realization.Observations.empty target dir).interpretation.output
+      job.drvPath name ≠ some path := by
+    simp [Realization.Observations.empty, Realization.Observations.interpretation,
+      Hydra.Realization.Interpretation.output_eq]
+  obtain ⟨middle, accepted⟩ := (firstCall.accept_iff _).mpr
+    ⟨rfl, rfl, fun _ found => (absent _ _ found).elim⟩
+  obtain ⟨client, namespaceEq, _⟩ := Realization.Observations.accept_scope accepted
+  obtain ⟨_, _, _, path, single, _⟩ := firstCall.selection
+  have next : ∃ final, middle.accept second = .ok final := by
+    refine (secondCall.accept_iff middle).mpr ⟨client.symm, namespaceEq.symm, ?_⟩
+    intro prior known
+    rcases (Realization.Observations.accept_output_iff accepted _ _ _).mp known with old | ⟨_, member⟩
+    · exact (absent _ _ old).elim
+    · simp [single, Ne.symm different] at member
+  exact ⟨middle, next.choose, accepted, next.choose_spec⟩
+
+/-- After checking separate direct calls against a single generated
+transcript, every demanded name has a real staged invocation at its
+resolved path. The worker job here is the terminal derivation. The
+caller attributes these calls to the demand and supplies its transcript. -/
+public theorem coordinated {root : Realization.Bundle} {reports : List Realization.GeneratedReport}
+    {chain : Realization.ChainObservation} {calls : List Realization.Bundle} {names : List String}
+    (observed : Realization.observeGeneratedChain root reports = .ok chain)
+    (returned : ∀ worker ∈ calls, ∃ name observer a b,
+      realizeFrom nix origin target dir job name observer a = .ok worker b)
+    (checked : chain.terminal.checkDemand names calls = true) :
+    ∀ name ∈ names, ∃ worker ∈ calls, ∃ observer a b path,
+      Built nix origin target dir job name observer a b worker ∧
+      job.drvPath = chain.terminal.derivationPath ∧ target = chain.terminal.client ∧
+      dir = chain.terminal.storeDir ∧ worker.outputs = #[(name, path)] ∧
+      chain.observed.interpretation.resolveOutput chain.observed.asDerivation root.derivationPath
+        (reports.map Realization.GeneratedReport.outputName) name = some path := by
+  obtain ⟨agree, covered⟩ := Realization.Bundle.checkDemand_iff.mp checked
+  intro name demanded
+  obtain ⟨worker, included, found⟩ := covered name demanded
+  obtain ⟨path, read⟩ := Option.isSome_iff_exists.mp found
+  obtain ⟨output, observer, a, b, run⟩ := returned worker included
+  have invoked := realized run
+  obtain ⟨drv, client, directory, selected, single, _⟩ := invoked.selection
+  have member := Realization.Bundle.output_mem read
+  obtain ⟨same, scope, terminal, chosen, _⟩ := agree worker included
+  have exactPath := (chosen name path member).2
+  obtain ⟨rfl, rfl⟩ : name = output ∧ path = selected := by simpa [single] using member
+  exact ⟨worker, included, observer, a, b, _, invoked, drv.symm.trans terminal,
+    client.symm.trans same, directory.symm.trans scope, single,
+    Realization.observeGeneratedChain_output observed exactPath⟩
+
 end Hydra.Agent.NixInvocation
