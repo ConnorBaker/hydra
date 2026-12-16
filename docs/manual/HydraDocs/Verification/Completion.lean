@@ -355,6 +355,24 @@ A separate issuer on the builder checked the original worker’s identity and wr
 
 At `3857dc1c2`, `kubernetes-managed-warm-advertised` passed with managed Iets, the stock Nix worker and the receiver on separate guests and stores. The worker staged inputs during Start. Three scheduler passes failed in turn with the derivation advertisement hidden, the derivation archive missing and the already copied input’s advertisement removed. After each failure the evaluator and the same pending realization assignment retained their charges. There was no launch claim, local handoff or executor or build unit start. After restoration the worker completed the original assignment once. The signed cache served one successful archive body each for the derivation and generated input across all attempts. A replacement gateway showed the same result before evaluation sealed. Garbage collection ran on the builder after issuance and on both builder and receiver after delivery. Both output closures and the receiving reference survived. This run used one PostgreSQL writer and did not exercise collection during staging. The script took 157.85 seconds and cleanup finished at 158.80 seconds. The result was `/nix/store/pp67clg0clzf4fqcjjayajginlg882cd-vm-test-run-hydra-kubernetes-managed-warm-advertised`.
 
+## Lose the writer while a worker stages inputs
+%%%
+tag := "check-helm-managed-staging-promotion"
+%%%
+
+```
+nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-managed-warm-advertised-writer-loss.x86_64-linux
+```
+
+The six-guest test passed at `20b73be44` on x86-64 Linux. The {ref "check-helm-managed-host"}[live build test] at `c8e5cc022` lost its writer after the worker claimed the launch. This run lost the writer before the worker claimed the realization. Managed Iets had reported the selected output and was still waiting to seal.
+
+1. The worker copied the generated input from the signed cache while the derivation archive was missing. The driver restored that archive and hid the input’s advertisement. Even with the input valid locally, the worker could not claim the launch. Both the evaluation and realization grants stayed charged.
+2. Between scheduler and reconciler visits the driver crashed `kube3`, which hosted `hydra-db-1`. CloudNativePG promoted `hydra-db-2`. The driver checked a new write through the original database Service and matched both ledger histories, requests, grants and charges on the successor. The worker identity, directory entry and report binding also matched, as did the registration and held cursors. Within 83 seconds of the crash the same gateway Pod had replayed the trigger and the driver had verified the original registration.
+3. The missing advertisement still blocked a claim after promotion. The driver found no launch row or local decision. Neither the executor nor the build unit had started. After restoration, claimant 19 completed operation 81 on the original assignment. The driver checked one launch, one start of each managed unit, the retired claim and the released slot. The cache served one successful archive body each for the input and derivation across all attempts.
+4. A replacement gateway recovered the result before the evaluator sealed. After delivery and garbage collection on both stores, the receiver returned the same reference and closure. A busy sender lock or an unavailable receiver hid publication while the build remained successful.
+
+The evaluator journal and worker storage survived. The gateway replacement followed settlement. This run leaves simultaneous gateway loss and recovery from journal loss open. The script took 455.53 seconds and cleanup finished at 458.91 seconds. The result was `/nix/store/x61lfkdx0ca5vaagllb063mpbjx6yik8-vm-test-run-hydra-kubernetes-managed-warm-advertised-writer-loss`.
+
 ## Remove the managed gateway that acknowledged a trigger
 %%%
 tag := "check-helm-managed-gateways"
