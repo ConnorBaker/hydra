@@ -191,11 +191,19 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let scopes := Std.HashMap.emptyWithCapacity.insert "builder" profile
   let owner : InputRetention := ⟨directory, lineage.identity, "managed", boundary⟩
   let managed := owner.managed nix scopes
+  let route : NamedAuthority.Route := ⟨owner.history, owner.scope, dispatch.claimant⟩
+  let retry := InputRetention.retry directory nix profile route lineage.identity journal
+  let cursor : Recovery.ManagedCursor := ⟨key, dispatch.assignment⟩
+  let refuse := do
+    let .error err ← (retry cursor).toBaseIO | throw (IO.userError "released pending inputs")
+    require (err.toString == "input use is not confirmed closed") "wrong pending diagnosis"
   let id := managed.identity handle
   let interrupt ← IO.mkRef true
   let worker ← ExecutionAuthority.openManagedWorker store journal managed
   let worker := worker.withLaunchCheck fun h => do
     unless ← owner.preflight nix scopes h do return false
+    -- Run cleanup at the cut between successful preparation and claim.
+    refuse
     let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim preceded collection")
     collect warm
     require ((← valid warm job.drvPath) && !(← valid warm output)) "lost inputs or prebuilt output"
@@ -253,6 +261,9 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   while (← hits.get) == 0 do
     require ((← IO.monoMsNow) < entered) "missing managed entry"
     IO.sleep 50
+  refuse
+  let .claimed ← journal.retire key dispatch | throw (IO.userError "retirement lost claim")
+  refuse
   require (← managed.quiesce id handle).isNone "running occurrence released inputs"
   gate.set true
   let deadline := (← IO.monoMsNow) + 30000
@@ -287,11 +298,32 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
       require (← store.held).isEmpty "settled capacity still held"
     finally lock.unlock
   let .retained _ ← registry.observeReference ref "joined" | throw (IO.userError "inputs lost before release")
+  let .mismatch ← InputRetention.retry directory nix profile {route with claimant := 20} lineage.identity journal cursor
+    | throw (IO.userError "another claimant released inputs")
+  let .released ← retry cursor | throw (IO.userError "journal cleanup failed")
+  let .released ← registry.observeReference ref "retry" | throw (IO.userError "journal cleanup missed pin")
   for _ in [:2] do
     let some (replayed, .ok ()) ← owner.quiesce nix scopes id handle
       | throw (IO.userError "cleanup replay failed")
     require (replayed == quiet) "cleanup changed the join evidence"
   let .released ← registry.observeReference ref "retired" | throw (IO.userError "inputs still pinned")
+  -- An abandoned preparation has no physical decision. Only an existing
+  -- unused tombstone permits cleanup, even after a competing Start probe.
+  let next : Key := ⟨22, 4⟩
+  store.reserve next
+  let .grant (.recorded (.granted 0)) ← store.grant next 10 ⟨19, none, descriptor⟩
+    | throw (IO.userError "missing abandoned grant")
+  let some other ← store.dispatch next | throw (IO.userError "missing abandoned dispatch")
+  let abandoned : Control.DispatchHandle := ⟨next, other⟩
+  let whereAt : Recovery.ManagedCursor := ⟨next, other.assignment⟩
+  require (← owner.preflight nix scopes abandoned) "second preparation rejected"
+  let .error _ ← (retry whereAt).toBaseIO | throw (IO.userError "unrecorded use appeared unused")
+  let .unused ← journal.retire next other | throw (IO.userError "unused tombstone missing")
+  let .released ← retry whereAt | throw (IO.userError "unused preparation remained pinned")
+  let some reader := journal.managed | throw (IO.userError "missing occurrence journal")
+  let .refused ← reader.claim next other (managed.identity abandoned)
+    | throw (IO.userError "late launch acquired a cleaned occurrence")
+  require ((← store.held) == #[(next, 0)] && (← hits.get) == 1) "cleanup changed capacity or execution"
   collect warm
   requireAbsent warm [job.drvPath]
 
