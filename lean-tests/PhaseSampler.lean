@@ -1,4 +1,4 @@
-import HydraMetering.UsageCommit
+import HydraMetering.UsageEndpoints
 import HydraMetering.PhaseCharges
 import HydraMetering.PhaseRecording
 import HydraMetering.ProfileCharge
@@ -96,7 +96,8 @@ private def checkPeriods (source : Source) : IO Unit := do
 
 open Hydra.Usage.PhaseRecording
 open Hydra.UsageWindow in
-private def checkCommitted (source : Source) (a b : Recording) : IO Unit := do
+private def checkCommitted (source : Source) (a b : Recording)
+    (left right : CpuHistory.Span) : IO Unit := do
   -- Two segments charged at the same time. The first revision understates
   -- the first interval by one unit. The next revision also swaps owners.
   let first := a.offsetUsec
@@ -131,6 +132,35 @@ private def checkCommitted (source : Source) (a b : Recording) : IO Unit := do
   let duplicate := { history with profile := fun _ _ => some a.profile }
   expect (bills duplicate start [prior] == some (11, 11))
     "distinct keys cannot detect physical overlap"
+  let whole : CpuHistory.Span := ⟨left.first, right.last⟩
+  let spans := fun k => if k == first then left else right
+  let audit := fun (h : CpuHistory Nat Bool) c ds window parts =>
+    (h.audit c ds source window parts).map fun (_, f) => (f false, f true)
+  expect (audit history start [prior, correction, prior] whole spans == some (9, 11) &&
+    audit history cut [] whole spans == some (9, 11) &&
+    (audit history prior [] whole spans).isNone &&
+    (audit history cut [expire] whole spans).isNone)
+    "coverage must follow the corrected live segments across replay and recovery"
+  -- The same 11 + 9 bill now counts ordinal 110 twice and omits 119.
+  let shifted := { right with first.cpuUsec := some 110, last.cpuUsec := some 119 }
+  expect ((audit history cut [] whole (fun k => if k == first then left else shifted)).isNone &&
+    (audit duplicate prior [] { whole with last.cpuUsec := some 122 } (fun _ => left)).isNone)
+    "matching the outer increase alone admitted duplicate CPU"
+  let other := { source.scope with identity := source.scope.identity ++ "-other" }
+  let mixed := { history with
+    source := fun k => if k == second then { source with scope := other } else source
+    profile := fun v k =>
+      if k == second then some { b.profile with scope := some other } else history.profile v k }
+  expect (bills mixed cut [] == some (9, 11) && (audit mixed cut [] whole spans).isNone)
+    "individually valid profiles from different meter scopes passed one audit"
+  for bad in [{ whole with last.cpuUsec := none }, { whole with last.cpuUsec := some 99 },
+      { whole with last.incarnation := "other" }, { whole with last.cpuUsec := some 121 }] do
+    expect ((audit history cut [] bad spans).isNone) "invalid or incomplete outer counter"
+  let idle := { whole with last.cpuUsec := whole.first.cpuUsec }
+  expect (audit history cut [expire] idle spans == some (0, 0) &&
+    (audit history cut [expire] { idle with last.cpuUsec := none } spans).isNone &&
+    (audit history cut [expire] { idle with last.cpuUsec := some 99 } spans).isNone)
+    "an absent or reset counter cannot certify idle time"
   for bad in [{ a.profile with citation.build := "other" },
       { a.profile with points := #[⟨0, some 10, none, none⟩] },
       { a.profile with points := #[⟨10, none, none, none⟩] }] do
@@ -141,7 +171,9 @@ private def checkCommitted (source : Source) (a b : Recording) : IO Unit := do
 private def checkResume (source : Source) : IO Unit := do
   let row := fun t n => (⟨source.incarnation, t, some n, none, none⟩ : Reading)
   let initial := row 100 100
-  let rows := #[initial, row 110 111, row 110 111, row 120 120]
+  let joint := row 110 111
+  let final := row 120 120
+  let rows := #[initial, joint, joint, final]
   let i ← IO.mkRef 0
   let src := { source with clock := .elapsed, read := do
     let n ← i.get
@@ -151,7 +183,7 @@ private def checkResume (source : Source) : IO Unit := do
     | throw (IO.userError "missing initial recording")
   let some b ← collectFrom src .postSpawn 95 1 (pure ())
     | throw (IO.userError "missing resumed recording")
-  checkCommitted src a b
+  checkCommitted src a b ⟨initial, joint⟩ ⟨joint, final⟩
   let owners : Finset Nat := {7, 9}
   let prior : Allocation Nat := ⟨a, fun o => if o == 7 then 4 else 7⟩
   let next : Allocation Nat := ⟨b, fun o => if o == 7 then 7 else 2⟩
