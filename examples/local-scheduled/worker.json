@@ -18,5 +18,6 @@
     }
   ],
   "retainObservations": true,
-  "recordActivities": true
+  "recordActivities": true,
+  "enableRouteCheck": true
 }

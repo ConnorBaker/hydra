@@ -582,6 +582,7 @@ sub machines :Local Args(0) {
         my $result = {mode => $ops->{mode}, topology => $ops->{topology}, machines => \@roles};
         $result->{resources} = $ops->{resources} if exists $ops->{resources};
         $result->{realizationRoutes} = $ops->{realizationRoutes} if exists $ops->{realizationRoutes};
+        $result->{realizationChecks} = $ops->{realizationChecks} if defined $ops->{realizationChecks};
         $result->{workerActivity} = _workerActivity($ops->{jobsets});
         my %columns;
         for my $role (@roles) {

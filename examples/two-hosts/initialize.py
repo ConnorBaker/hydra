@@ -63,7 +63,8 @@ def controller(root, source, host, identity):
             "evaluator": producer,
             "profiles": [{"project": "demo", "jobset": "hello", "profile": "jobs"}],
             "registry": {"backend": "sqlite", "database": registry},
-            "namedQueue": capacity | {"evaluationPlacement": evaluation, "resultWorkers": [worker]},
+            "namedQueue": capacity | {"evaluationPlacement": evaluation, "resultWorkers": [worker],
+                                      "readRouteChecks": True, "readCapacity": True},
         },
     })
     write(root / "queue.json", capacity | {
@@ -80,7 +81,7 @@ def controller(root, source, host, identity):
     })
     write(root / "deployment.json", {
         "gateway": "gateway.json", "scheduler": "queue.json", "stateDirectory": ".",
-        "webPort": 3003, "gatewayPort": 8093,
+        "readSchedulerRoster": True, "webPort": 3003, "gatewayPort": 8093,
     })
 
 
@@ -103,6 +104,7 @@ def worker(root, host, history, scope):
     if not all(re.fullmatch("[0-9a-f]{64}", pin) for pin in (history, scope)):
         raise ValueError("expected history and scope in hexadecimal")
     write(root / "worker.json", {
+        "enableRouteCheck": True,
         "namedAuthority": {
             "host": host, "port": 18075, "claimant": "19", "history": history, "scope": scope,
             "trustDirectSuccess": True,

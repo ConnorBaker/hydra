@@ -36,7 +36,7 @@
     [% ELSE %]
       <h2>Configured executors</h2>
     [% END %]
-    <p>Each row describes a configured route. Multiple routes can share a host. The gateway does not check liveness here.</p>
+    <p>Each row describes a configured route. Multiple routes can share a host. The gateway does not check these executors for liveness.</p>
     <div class="gateway-results table-responsive">
       <table class="table table-sm table-striped gateway-records">
         <thead>
@@ -88,12 +88,30 @@
       <p>The scheduler configuration lists no worker routes.</p>
     [% ELSE %]
       <p>Each claimant ID identifies a worker route in the scheduler configuration supplied to this gateway.
-        The list does not show which jobs a worker can accept or whether it is online.</p>
+        The list does not show which jobs a worker can accept.</p>
+      [% IF inventory.realizationChecks.defined %]
+        <p>Answered means the worker confirmed its configured route during this request.
+          An unconfirmed check can mean a timeout or an unsupported check. Skipped routes exceeded the check budget.
+          These checks do not measure load or available slots.</p>
+        <table class="table table-sm table-striped">
+          <thead><tr><th>Claimant</th><th>Route check</th></tr></thead>
+          <tbody id="scheduler-worker-routes">
+            [% FOREACH check IN inventory.realizationChecks %]
+              <tr>
+                <td><code>[% HTML.escape(check.claimant) %]</code></td>
+                <td>[% IF check.response == 'answered' %]Answered[% ELSIF check.response == 'skipped' %]Skipped[% ELSE %]Unconfirmed[% END %]</td>
+              </tr>
+            [% END %]
+          </tbody>
+        </table>
+      [% ELSE %]
+      <p>The gateway did not report whether these workers responded.</p>
       <ul class="gateway-results list-inline text-break" id="scheduler-worker-routes">
         [% FOREACH claimant IN inventory.realizationRoutes %]
           <li class="list-inline-item"><code>[% HTML.escape(claimant) %]</code></li>
         [% END %]
       </ul>
+      [% END %]
     [% END %]
   [% END %]
   [% INCLUDE "jobset-gateway-resources.tt" report=inventory %]
