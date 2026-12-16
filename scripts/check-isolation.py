@@ -433,6 +433,11 @@ def check_component_imports(graph, roots, libraries):
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
             "hydra-lib-worker-rpc", "hydra-lib-nix-execution",
         ),
+        "hydra-publication-archive": (
+            "HydraDelivery.NamedDelivery.Command", "hydra-lib-delivery-postgres",
+            "hydra-lib-delivery-sqlite", "hydra-lib-worker-server", "hydra-lib-worker-rpc",
+            "hydra-lib-nix-execution", *sql,
+        ),
         "hydra-managed-warm-issuer-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
             "hydra-lib-worker-rpc", "HydraStore.DerivationFootprint",

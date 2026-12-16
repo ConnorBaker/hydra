@@ -556,6 +556,10 @@ name = "hydra-managed-warm-issuer-postgres"
 path = "services/managed-warm-issuer-postgres"
 
 [[require]]
+name = "hydra-publication-archive"
+path = "services/publication-archive"
+
+[[require]]
 name = "hydra-managed-admission-postgres"
 path = "services/managed-admission-postgres"
 
