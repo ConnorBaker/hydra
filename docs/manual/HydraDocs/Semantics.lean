@@ -1860,6 +1860,20 @@ Each block then contains an eligible winning revision with a task submission for
 In `ManagedWarmAdmission.lean`, four overlapping readers of one marker produce one advance and three losses. Four subsequent fresh rounds each lose to a competing reader and together cover four advances. Both grants recur twice in those winning pages. All challenges fail and the two original charges remain.
 :::
 
+:::theorem "reopened-held-submission" (parent := "planning-and-progress") (uses := "contended-held-submissions, postgres-held-round") (lean := "Hydra.Controller.HeldService.Round.Compared, Hydra.Controller.HeldService.Round.Interrupted, Hydra.Controller.HeldService.Round.Compared.submitted, Hydra.Controller.HeldService.Round.Interrupted.not_won, Hydra.Controller.HeldService.readback_submission")
+A lost comparison reply can follow a committed marker. Use two protected reads of the revision and exact marker on the same ledger, pool, limits, mode, role and roster. Allow enough intervening advances for one {bpref "contended-held-submissions"}[opportunity], including eligibility through misses. Require one extending grant history, the original receipt at the first cut and authentic charged rows on every page.
+
+Independently identify the actual writer for each consumed revision. Match its observed and submitted markers to consecutive cuts in this history. Include the operation and frozen upper bound. An error supplies no such attribution. Even identical submitted markers can come from competing writers, and a bare marker update need not follow any visit.
+
+An eligible page submitted a task for the original grant. Its comparison either returned a win or propagated an error through the round. In the latter case it cannot supply an acknowledged win. The exact receipt still replays at the closing cut. This gives no worker contact guarantee. Count neither poll attempts blocked in admission nor advances on another cursor.
+:::
+
+:::proof "reopened-held-submission"
+The ordered suffix and wrap reach the target position. Preserved receipts identify the complete grant behind that position. The joined tasks include its submission before verification and the comparison. The same callback cannot return both an error and a win.
+
+In `ManagedWarmAdmission.lean`, the managed page runner sees the same error before a PostgreSQL write and after commit. Reopening after the first interruption repeats the first row at revision eight. After the second it resumes at the next row from revision nine. Revision ten repeats the marker from eight but refuses the old comparison. Both grants stay charged and failed route challenges prevent any worker command.
+:::
+
 :::theorem "pending-retry-after-release" (parent := "planning-and-progress") (uses := "release-then-grant, ambiguous-grant-retry") (lean := "Hydra.GrantAuthorization.ReleaseProbe.blocked, Hydra.GrantAuthorization.ReleaseProbe.retry")
 Consider a pending call for one new unit in a full pool. Assume no recorded comparison for this operation, a successful assignment check and permission after the proposed release. The full authority refuses the reservation without changing the ledger. The caller still has the exact operation, expectation, claimant and placement for retry.
 
@@ -1872,7 +1886,7 @@ Adding a fresh unit exceeds the full pool. A reservation refusal leaves the prop
 In the SQLite registration fixture a loopback planner selects a registered evaluation. Before the reply a second writer grants a registered realization the sole slot. The cold scheduler reports capacity refusal. Resolution alone and a release with the wrong assignment both leave the charge in place. The next process recovers the evaluation on the realization turn. Releasing just before this retry gives the grant. Releasing just after it leaves an observed refusal and the same pending call until another process retries. Both histories check the exact receipt, dispatch and single charge. The fixture drives the competing writer and release directly and makes no worker start claim.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "pending-retry-after-release, one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "reopened-held-submission, pending-retry-after-release, one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
