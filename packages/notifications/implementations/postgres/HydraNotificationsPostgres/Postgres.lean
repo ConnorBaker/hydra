@@ -86,13 +86,8 @@ public def Publisher.resume (service : Service) (identity : String) (binding : B
   discard <| transaction "SELECT 1" true
   return ⟨identity, transaction⟩
 
-/-- Pin every operation, including inventory reads, to the configured
-history. The deployment must protect the schema and data, fence old writers
-and exclude rollback or divergent copies carrying the same identity. -/
-public def resume (service : Service) (identity : String) : IO History := do
-  unless identity.length == 64 && (decodeBlob identity).isSome do
-    throw (IO.userError "invalid PostgreSQL notification history identity")
-  let run := fun (command : String) => service.transaction s!"
+private def guarded (identity command : String) : String :=
+  s!"
     {writer}
     SET LOCAL row_security = off;
     LOCK TABLE hydra_notifications.entries IN ACCESS SHARE MODE;
@@ -107,7 +102,15 @@ public def resume (service : Service) (identity : String) : IO History := do
       END IF;
     END;
     $check$;
-    {command}" false
+    {command}"
+
+/-- Pin every operation, including inventory reads, to the configured
+history. The deployment must protect the schema and data, fence old writers
+and exclude rollback or divergent copies carrying the same identity. -/
+public def resume (service : Service) (identity : String) : IO History := do
+  unless identity.length == 64 && (decodeBlob identity).isSome do
+    throw (IO.userError "invalid PostgreSQL notification history identity")
+  let run := fun command => service.transaction (guarded identity command) false
   discard <| run "SELECT scope, id, destination, payload, receipt FROM hydra_notifications.entries LIMIT 0"
   return ⟨identity, run⟩
 
@@ -149,20 +152,62 @@ private def literal {α : Type} [DecidableEq α] [ToJson α] [FromJson α] (valu
 -- Take the key lock before acquiring the READ COMMITTED snapshot. The
 -- hash only schedules writers. Exact byte comparisons decide the result.
 -- This also serializes acknowledgements racing the very first insert.
-private def write (history : History) (scope id command exact : String) : IO WriteResult := do
-  match ← history.run s!"
+private def mutation (scope id command exact : String) : String :=
+  s!"
     SELECT pg_advisory_xact_lock(hashtextextended(
       encode({scope}, 'hex') || ':' || encode({id}, 'hex'), 0));
     WITH written AS ({command} RETURNING 1)
     SELECT CASE WHEN EXISTS (SELECT FROM written) THEN 'recorded' ELSE COALESCE((
       SELECT CASE WHEN {exact} THEN 'replayed' ELSE 'conflict' END
       FROM hydra_notifications.entries WHERE scope = {scope} AND id = {id}
-    ), 'unknown') END" with
+    ), 'unknown') END"
+
+private def write (history : History) (statement : String) : IO WriteResult := do
+  match ← history.run statement with
   | "recorded" => return .recorded
   | "replayed" => return .replayed
   | "conflict" => return .conflict
   | "unknown" => return .unknown
   | _ => throw invalid
+
+private def key (scope id : String) : String := s!"scope = {scope} AND id = {id}"
+
+private def binding (dest payload : String) : String :=
+  s!"destination = {dest} AND payload = {payload}"
+
+private def insertSQL (scope id dest payload : String) : String :=
+  mutation scope id s!"
+        INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
+          VALUES ({scope}, {id}, {dest}, {payload})
+          ON CONFLICT (scope, id) DO NOTHING" (binding dest payload)
+
+private def acknowledgeSQL (scope id dest payload evidence : String) : String :=
+  let matchesBinding := binding dest payload
+  mutation scope id s!"
+        UPDATE hydra_notifications.entries SET receipt = {evidence}
+          WHERE {key scope id} AND {matchesBinding} AND receipt IS NULL"
+        s!"{matchesBinding} AND receipt = {evidence}"
+
+private def lookupSQL (scope id : String) : String :=
+  s!"
+        SELECT COALESCE((
+          SELECT encode(destination, 'hex') || ':' || encode(payload, 'hex') || ':' ||
+            CASE WHEN receipt IS NULL THEN '-' ELSE encode(receipt, 'hex') END
+          FROM hydra_notifications.entries WHERE {key scope id}
+        ), 'absent');"
+
+private def pendingSQL (scope : String) : String :=
+  s!"
+        WITH pending AS (
+          SELECT id, destination, payload FROM hydra_notifications.entries
+          WHERE scope = {scope} AND receipt IS NULL
+        )
+        SELECT line FROM (
+          SELECT NULL::bytea AS id, count(*)::text AS line FROM pending
+          UNION ALL
+          SELECT id, encode(id, 'hex') || ':' || encode(destination, 'hex') || ':' ||
+            encode(payload, 'hex') FROM pending
+        ) inventory ORDER BY id NULLS FIRST"
 
 variable {Id Destination Payload Receipt : Type}
   [DecidableEq Id] [ToJson Id] [FromJson Id]
@@ -177,52 +222,24 @@ fit a PostgreSQL B-tree index entry. -/
 public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receipt]
     (history : History) (scope : String) : Store Id Destination Payload Receipt :=
   let scope := s!"decode('{encodeBlob scope.toUTF8}', 'hex')"
-  let key := fun (id : String) => s!"scope = {scope} AND id = {id}"
-  let binding := fun (dest payload : String) => s!"destination = {dest} AND payload = {payload}"
   {
     record := fun row => do
       let id ← literal row.id
       let dest ← literal row.binding.destination
       let payload ← literal row.binding.payload
-      write history scope id s!"
-        INSERT INTO hydra_notifications.entries (scope, id, destination, payload)
-          VALUES ({scope}, {id}, {dest}, {payload})
-          ON CONFLICT (scope, id) DO NOTHING" (binding dest payload)
+      write history (insertSQL scope id dest payload)
     acknowledge := fun row receipt => do
       let id ← literal row.id
-      let matchesBinding := binding (← literal row.binding.destination) (← literal row.binding.payload)
+      let dest ← literal row.binding.destination
+      let payload ← literal row.binding.payload
       let evidence ← literal receipt
-      write history scope id s!"
-        UPDATE hydra_notifications.entries SET receipt = {evidence}
-          WHERE {key id} AND {matchesBinding} AND receipt IS NULL"
-        s!"{matchesBinding} AND receipt = {evidence}"
+      write history (acknowledgeSQL scope id dest payload evidence)
     lookup := fun id => do
-      let slot := key (← literal id)
-      let answer ← history.run s!"
-        SELECT COALESCE((
-          SELECT encode(destination, 'hex') || ':' || encode(payload, 'hex') || ':' ||
-            CASE WHEN receipt IS NULL THEN '-' ELSE encode(receipt, 'hex') END
-          FROM hydra_notifications.entries WHERE {slot}
-        ), 'absent');"
+      let answer ← history.run (lookupSQL scope (← literal id))
       JournalJson.lookup invalid answer
     pending := do
-      let answer ← history.run s!"
-        WITH pending AS (
-          SELECT id, destination, payload FROM hydra_notifications.entries
-          WHERE scope = {scope} AND receipt IS NULL
-        )
-        SELECT line FROM (
-          SELECT NULL::bytea AS id, count(*)::text AS line FROM pending
-          UNION ALL
-          SELECT id, encode(id, 'hex') || ':' || encode(destination, 'hex') || ':' ||
-            encode(payload, 'hex') FROM pending
-        ) inventory ORDER BY id NULLS FIRST"
-      let count :: rows := answer.splitOn "\n" | throw invalid
-      unless count == toString rows.length do throw invalid
-      rows.mapM fun line => do
-        let [id, dest, payload] := line.splitOn ":" | throw invalid
-        return ⟨← JournalJson.decode invalid id, ← JournalJson.decode invalid dest,
-          ← JournalJson.decode invalid payload⟩
+      let answer ← history.run (pendingSQL scope)
+      JournalJson.pending invalid ":" answer
   }
 
 open scoped Hydra.Controller.Notifications.OccurrenceJson

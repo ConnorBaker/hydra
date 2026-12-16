@@ -152,12 +152,7 @@ public def History.store [DecidableEq Receipt] [ToJson Receipt] [FromJson Receip
         SELECT lower(hex(id)), lower(hex(destination)), lower(hex(payload))
           FROM hydra_notifications WHERE {pending} ORDER BY id;
         COMMIT;"
-      let count :: rows := answer.splitOn "\n" | throw invalid
-      unless count == toString rows.length do throw invalid
-      rows.mapM fun line => do
-        let [id, dest, payload] := line.splitOn "|" | throw invalid
-        return ⟨← JournalJson.decode invalid id, ← JournalJson.decode invalid dest,
-          ← JournalJson.decode invalid payload⟩
+      JournalJson.pending invalid "|" answer
   }
 
 open scoped Hydra.Controller.Notifications.OccurrenceJson

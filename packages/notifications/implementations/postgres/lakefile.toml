@@ -5,6 +5,10 @@ name           = "hydra-lib-notifications-postgres"
 warningAsError = true
 
 [[require]]
+name = "hydra-lib-foundation"
+path = "../../../foundation"
+
+[[require]]
 name = "hydra-lib-notifications"
 path = "../../core"
 
