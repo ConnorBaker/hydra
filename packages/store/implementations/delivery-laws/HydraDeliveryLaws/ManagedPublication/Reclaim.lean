@@ -544,7 +544,7 @@ private theorem report {registry : Registry} {key : String} {root : Store.Public
   dsimp only at rest
   cases h : data.type <;> rw [h] at rest <;> try cases rest
   obtain ⟨_, _, query, line⟩ := Hydra.EST.bind_ok.mp rest
-  unfold invokeStore at query
+  unfold invoke at query
   obtain ⟨result, _, call, done⟩ := Hydra.EST.bind_ok.mp query
   split at done
   case isFalse => cases done
