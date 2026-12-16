@@ -175,6 +175,21 @@ private def Destination.transfer (destination : Destination) (result : Completed
     ⟨registry.client.executable, destination.data.config.sourceStore⟩ origin registry.client receiving historical.artifact
   return copied.destination
 
+private def Destination.proposal (destination : Destination) (result : Completed) :
+    IO (Option (Evidenced.Decision ByteArray)) := do
+  let key := destination.operationKey result
+  let retention : RetainedPublication.Retention (Dispatch UInt64 UInt64 String)
+      PublicationEvidence.Receipt ByteArray (Current destination result) := {
+    prepared := fun _ _ => do
+      let some reference ← destination.data.registry.lookupReference key | return none
+      let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
+      return some reference
+    prepare := fun _ _ publication => do
+      let retained ← destination.data.registry.ensure key publication
+      return retained.handle.reference
+    observe := destination.observeReference result }
+  RetainedPublication.propose retention result.handle.key result.handle.dispatch (some <$> destination.transfer result)
+
 /-- Finish a publication or replay its previously committed link. A lost reply
 may leave a prepared root or the committed link. Replaying after a committed
 link checks its immutable binding and receiving store policy without requiring
@@ -187,18 +202,7 @@ public def publish (journal : Journal) (destination : Destination) (result : Com
     unless ← destination.data.registry.matchesReference key committed #[result.receipt.result.artifact] do
       throw (IO.userError "native publication differs from the historical retention binding")
     return true
-  let retention : RetainedPublication.Retention (Dispatch UInt64 UInt64 String)
-      PublicationEvidence.Receipt ByteArray (Current destination result) := {
-    prepared := fun _ _ => do
-      let some reference ← destination.data.registry.lookupReference key | return none
-      let _ ← destination.data.registry.resumeReference reference (← observation) (some #[result.receipt.result.artifact])
-      return some reference
-    prepare := fun _ _ publication => do
-      let retained ← destination.data.registry.ensure key publication
-      return retained.handle.reference
-    observe := destination.observeReference result }
-  let some (.succeeded reference) ←
-    RetainedPublication.propose retention result.handle.key result.handle.dispatch (some <$> destination.transfer result)
+  let some (.succeeded reference) ← destination.proposal result
     | return false
   ((box Adapter).get journal).commit result reference
 

@@ -218,11 +218,18 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
 private def commit (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   -- Recovery must use the retained preparation, even with no source.
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory false
-  let lost := (do
-    require (← publish journal destination completed) "the exact publication link did not commit"
-    throw (IO.userError "publication reply lost after commit") : IO Unit)
-  let .error (.userError "publication reply lost after commit") ← lost.toBaseIO
-    | throw (IO.userError "cold preparation recovery did not reach the guarded publication commit")
+  require (← (·.isNone) <$> journal.read completed) "expected the original missing link"
+  -- This fixture owns the only writer. A successful existence check after
+  -- ON CONFLICT DO NOTHING would give no evidence of an insertion.
+  discard <| SQLiteHistory.query sqlite (directory / "ledger.sqlite") "
+    CREATE TABLE inserted AS SELECT * FROM hydra_native_publications WHERE false;
+    CREATE TRIGGER witness AFTER INSERT ON hydra_native_publications BEGIN
+      INSERT INTO inserted VALUES (NEW.request_id, NEW.generation, NEW.native_result, NEW.retention_reference);
+    END;"
+  let .error cause ← (publish journal destination completed).toBaseIO
+    | throw (IO.userError "publication returned despite the interrupted SQLite reply")
+  require (cause.toString.contains "lost SQLite publication reply")
+    "cold preparation recovery did not reach the guarded publication commit"
 
 -- Compare the application-visible assignment and retained closure. Each
 -- receipt has already been checked locally against its own store selector.
@@ -242,6 +249,19 @@ private def recordResult (directory : System.FilePath) (completed : Completed)
 
 private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let (completed, journal, destination) ← openFixture sqlite nix nixStore directory false
+  let some ref ← journal.read completed | throw (IO.userError "missing committed link after reply loss")
+  let sql := fun command => SQLiteHistory.query sqlite (directory / "ledger.sqlite") command
+  let witness ← sql s!"
+    SELECT count(*) FROM inserted;
+    SELECT count(*) FROM inserted WHERE request_id = '{completed.handle.key.request}'
+      AND generation = '{completed.handle.key.generation}'
+      AND native_result = X'{Sql.encodeBlob completed.receipt.encode}'
+      AND retention_reference = X'{Sql.encodeBlob ref}';
+    CREATE TRIGGER forbid_retry BEFORE INSERT ON hydra_native_publications BEGIN
+      SELECT RAISE(ABORT, 'retry attempted another insertion');
+    END;"
+  require (witness == "1\n1") "retry lacked the original exact publication insertion"
+  require (← publish journal destination completed) "lost publication reply did not recover by replay"
   let some current ← observe journal destination completed
     | throw (IO.userError "cold observation did not recover current retention")
   let root := completed.receipt.result.artifact
@@ -278,7 +298,6 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
     restored.retained.observation.roots == #[root] &&
     PublicationEvidence.sameMetadata restored.retained.original current.retained.original)
     "replay changed the handle, selected artifact or retained closure"
-  let sql := fun command => SQLiteHistory.query sqlite (directory / "ledger.sqlite") command
   discard <| sql "CREATE TABLE saved AS SELECT retention_reference FROM hydra_native_publications;
     UPDATE hydra_native_publications SET retention_reference = CAST(X'20' || retention_reference AS BLOB);"
   rejected (publish journal destination completed) "noncanonical historical reference"
