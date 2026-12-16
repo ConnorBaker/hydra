@@ -503,6 +503,48 @@ private def delayed (mode history : String) (sender inbox : JournalAccess)
     (← other.pending) == [independent] && (← target.lookup independent.id).isNone)
     "delayed replay changed downstream processing or crossed subscribers"
 
+-- A wins admission and stays inside its Record callback while B verifies
+-- that admission and wins the sender acknowledgement. Both calls return.
+private def overlap (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
+  let sub : Subscriber := ⟨"audit", 9⟩
+  let row := decision history sub 0
+  let outbox := (← sender.resume sender.pin.identity) (outboxScope history sub)
+  if mode == "seed" then
+    require ((← outbox.record row) == .recorded) "missing concurrent publication"
+    return
+  let admitted ← IO.Promise.new (α := Bool)
+  let release ← IO.Promise.new (α := Unit)
+  let run := fun (first : Bool) => do
+    let seen ← IO.mkRef #[]
+    let watched := decorate inbox fun ledger => {ledger with record := fun r => do
+      let answer ← ledger.record r
+      seen.modify (·.push (r, answer))
+      if first then
+        admitted.resolve true
+        IO.wait release.result!
+      return answer}
+    let route : Subscription := ⟨sub, watched⟩
+    let [(key, .ok (.acknowledgement reply))] ← route.sweep sender history
+      | throw (IO.userError "missing concurrent acknowledgement")
+    let (deposit, ack) : WriteResult × WriteResult :=
+      if first then (.recorded, .replayed) else (.replayed, .recorded)
+    require (key == row.id && (← seen.get) == #[(row, deposit)] && reply == ack)
+      "reassigned a journal reply between workers"
+  let task ← IO.asTask (prio := .dedicated) do
+    try run true
+    finally admitted.resolve false
+  let peer ← (do
+    try
+      require (← IO.wait admitted.result!) "first sweep stopped before admission"
+      run false
+    finally release.resolve () : IO Unit).toBaseIO
+  let first ← IO.wait task
+  IO.ofExcept peer
+  IO.ofExcept first
+  let receiver ← Subscription.receiver ⟨sub, inbox⟩ history
+  require ((← outbox.pending).isEmpty && (← BuildDecisions.retained outbox receiver row))
+    "concurrent sweeps lost settlement"
+
 private def journal (mode dir psql sqlite name : String) (remote : Bool) : IO JournalAccess := do
   let file := dir ++ "/" ++ name ++ ".identity"
   let database := dir ++ "/" ++ name ++ ".sqlite"
@@ -532,6 +574,7 @@ def run (mode dir psql sqlite : String) : IO Unit := do
     admission mode "publisher" sender inbox
     recheck mode "publisher" sender inbox
     occupied mode "publisher" sender inbox
+    overlap mode "publisher" sender inbox
     delayed mode "publisher" sender inbox
       (journal "recover" dir psql sqlite (if pgInbox then "ps_sender" else "ss_sender") pgInbox)
     -- Equal decision observations do not make the histories interchangeable

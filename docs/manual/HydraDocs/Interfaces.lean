@@ -51,6 +51,7 @@ import HydraNixReportApi.Report
 import HydraPlacement.Snapshot
 import HydraStoreApi.Capabilities
 import HydraMetering.PhaseSampler
+import HydraWebLaws.Jobsets.NotificationInterleaving
 import VersoBlueprint
 import VersoManual
 
@@ -1022,6 +1023,16 @@ A finite history may interleave grants on those generations with releases of ind
 This result does not compare dispatch indexes or queries on other generations. The caller must establish that each release is safe. Deployed adapters must still justify their histories.
 :::
 
-:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, routed-dispatch-retry, scoped-completion-substitution, release-then-grant, scoped-grant-histories, publication-read-substitution, destination-substitution") (tags := "open-obligation")
+:::theorem "notification-interleaving" (parent := "backend-correctness") (uses := "backend-refinement, notification-backend-refinement") (lean := "Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Operation, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Call, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Answer, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.write, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Route, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Returned, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Trace, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Trace.refines, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.Swap, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.observe, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.substitute, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.isolated, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.split_winners, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.exclusive, Hydra.Web.Jobsets.BuildNotifications.Subscription.Interleaving.missing_admission")
+Compare two finite orders of returned inbox deposits and sender acknowledgements for one publisher and subscriber. Each caller uses a pair of SQLite or PostgreSQL clients. Supply the linearization order, continuing scoped journals, canonical codecs, SQL evidence, verification reads and unchanged other table at each write. Account for every write in this interval. This comparison excludes lost replies, outstanding calls and other mutations.
+
+Starting with the same typed journals, replay explains every tagged answer and both final journals. Swap adjacent writes by different callers when they affect different journals or different occurrence keys. Any finite sequence of these swaps preserves the final journals and each caller’s ordered requests and replies. The projection uses linearization order. It gives return order for a caller that issues one call at a time.
+
+Both orders must independently satisfy the protocol. Moving a sender acknowledgement before the only admission can preserve the storage effects while making the intermediate cut unreachable. On a shared inbox key, two isolated workers could each predict a fresh deposit. Only one can win it in a common history.
+
+The {ref "check-notification-providers"}[journal fixture] pauses the first worker after its deposit. The second worker replays that deposit and wins the acknowledgement. The first resumes and observes acknowledgement replay. All four provider pairs must preserve those replies and the exact retained receipt. Establishing the actual order and protected histories remains a deployment obligation.
+:::
+
+:::theorem "backend-substitution" (parent := "backend-correctness") (uses := "backend-refinement, backend-response, two-port-substitution, backend-contract, observation-key-soundness, completion-context-substitution, routed-completion-substitution, basic-restart-substitution, routed-dispatch-retry, scoped-completion-substitution, release-then-grant, scoped-grant-histories, notification-interleaving, publication-read-substitution, destination-substitution") (tags := "open-obligation")
 *Open obligation.* Establish trace refinement for deployed adapters and their asynchronous composition under covered faults. The {bpref "routed-dispatch-retry"}[two routed calls] assume admitted snapshots and faithful SQL fields. Establish these premises across actual writer changes and cover errors, outstanding calls and evidence receipts. A {bpref "destination-substitution"}[comparison of output replies] leaves later access open. Fixed snapshots exclude subsequent writes. Justify each operation’s histories and fault coverage. Prove promised progress on admissible maximal executions under the same environmental assumptions.
 :::
