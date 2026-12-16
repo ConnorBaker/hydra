@@ -198,9 +198,22 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         resume = directory / "independent-resume"
         gated = instrument("independent-iets", iets, ["eval-jobs", *options, source], log=observed, resume=resume)
         remote["evaluator"].update(authority="independent-evaluator", iets=gated)
+        owners = [{"project": "tools", "jobset": "other", "authority": alternate},
+                  {"project": "demo", "jobset": "jobs", "authority": authority}]
         remote["independentRegistry"] = {
+            "scopeOwners": owners,
             "authority": authority, "host": "127.0.0.1", "port": primary, "invocationRanges": ranges,
         }
+        for name, entries, diagnostic in [
+            ("null", None, "invalid scopeOwners"),
+            ("duplicate", owners + [owners[0] | {"authority": authority}], "duplicate jobset scope"),
+            ("unknown", [owners[0] | {"authority": "absent"}, owners[1]], "known registry authority"),
+            ("foreign", [owners[0] | {"authority": authority}], "outside the configured registry scope"),
+            ("unowned", owners[:1], "no scope assigned"),
+        ]:
+            invalid = deepcopy(independent)
+            invalid["remote"]["independentRegistry"]["scopeOwners"] = entries
+            refused(invalid, f"independent-{name}", diagnostic)
         bootstrap = launch(gateway, independent, invalid_web, "independent-before-provision")
         assert bootstrap.wait(timeout=8) != 0
         ledger, = one(ledger_db, "SELECT lower(hex(identity)) FROM hydra_scoped_reserved_evaluation_lineage")
@@ -209,9 +222,20 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
             "backend": "sqlite", "authority": authority, "database": str(registry_db), "executable": sqlite,
             "invocationRanges": ranges, "admissionPolicy": {"ledger": ledger, "quota": json.loads(binding)["quota"]},
         }
+        assert settings["admissionPolicy"]["quota"]["scopeOwners"] == owners[::-1]
+        owners.reverse()
         setup = directory / "independent-setup.json"
         setup.write_text(json.dumps(settings))
         subprocess.run([registry, "--initialize", setup], check=True, timeout=8)
+
+        settings["admissionPolicy"]["quota"]["scopeOwners"].reverse()
+        other = deepcopy(settings)
+        other_db = directory / "alternate.sqlite"
+        other.update(authority=alternate, database=str(other_db))
+        setup.write_text(json.dumps(other))
+        subprocess.run([registry, "--initialize", setup], check=True, timeout=8)
+        peer = launch(registry, other, f"127.0.0.1:{unrelated}", "independent-peer")
+        ready(peer, unrelated)
 
         def restart(port, stage):
             remote["independentRegistry"]["port"] = port
@@ -240,6 +264,20 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
         owner_query = "SELECT first_id, last_id, binding FROM hydra_jobset_allocation"
         assignment = one(registry_db, owner_query)
         assert assignment[:2] == (51, 60)
+        for name in ["omitted", "changed"]:
+            route = deepcopy(independent)
+            listener_config = deepcopy(settings)
+            for fields in [route["remote"]["independentRegistry"], listener_config["admissionPolicy"]["quota"]]:
+                if name == "omitted":
+                    del fields["scopeOwners"]
+                else:
+                    next(x for x in fields["scopeOwners"] if x["authority"] == alternate)["jobset"] = "changed"
+            refused(route, f"map-{name}", "cannot change its evaluator admission policy")
+            rejected = launch(registry, listener_config, f"127.0.0.1:{primary}", f"listener-{name}")
+            assert rejected.wait(timeout=8) != 0
+            assert "missing or changed SQLite trigger registration assignment" in (
+                directory / f"listener-{name}.log").read_text()
+            assert registration(registry_db) == retained and one(registry_db, owner_query) == assignment
         writer, caller = restart(primary, "recovered")
         submit(True)
         assert registration(registry_db) == retained and not rows(ledger_db)
@@ -292,8 +330,12 @@ def run(helpers, gateway, evaluator, registry, sqlite, nix_eval_jobs=None, iets=
             intact()
             # The other owner belongs to the very same range plan and pool.
             wrong = deepcopy(independent)
-            wrong["remote"]["independentRegistry"]["authority"] = alternate
+            wrong["remote"]["independentRegistry"]["port"] = unrelated
             refused(wrong, "independent-owner", "different trigger registry authority")
+            wrong["remote"]["independentRegistry"]["authority"] = alternate
+            refused(wrong, "independent-scope", "outside the configured registry scope")
+            assert not rows(other_db)
+            stop(peer)
             intact()
             stop(writer)
             intact()

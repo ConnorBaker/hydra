@@ -142,6 +142,48 @@ public theorem Allocation.reserve_disjoint {ranges : Array InvocationRange} {a b
   subst j
   exact different (leftOwner.symm.trans rightOwner)
 
+/-- A gateway scope has one registration owner. The evaluator authority is
+separate and can be shared across owners. -/
+public structure ScopeOwner where
+  project : String
+  jobset : String
+  authority : String
+  deriving FromJson, ToJson
+
+/-- Keep the complete canonical policy and the exact scope bytes selected
+for one listener together. No normalization of caller-supplied bytes. -/
+public structure ScopeOwners where
+  private mk ::
+  manifest : Lean.Json
+  scopes : Array ByteArray
+
+public def ScopeOwners.check (authority : String) (ranges : Array InvocationRange)
+    (json : Lean.Json) : Except String ScopeOwners := do
+  let owners : Array ScopeOwner ← (Lean.fromJson? json).mapError (s!"invalid scopeOwners: {·}")
+  unless toJson owners == json && !owners.isEmpty do
+    throw "expected a nonempty scopeOwners array of project, jobset and authority entries"
+  let ordered := owners.qsort fun a b =>
+    a.project < b.project || (a.project == b.project && a.jobset < b.jobset)
+  let mut previous := none
+  let mut scopes := #[]
+  for entry in ordered do
+    unless !entry.project.trimAscii.isEmpty && !entry.jobset.trimAscii.isEmpty &&
+        ranges.any (·.authority == entry.authority) do
+      throw "expected nonempty jobset scope and known registry authority in scopeOwners"
+    let scope := (entry.project, entry.jobset)
+    if previous == some scope then throw "duplicate jobset scope in scopeOwners"
+    previous := some scope
+    if entry.authority == authority then scopes := scopes.push (toJson scope).compress.toUTF8
+  if scopes.isEmpty then throw "no scope assigned to this registry authority"
+  return ⟨toJson ordered, scopes⟩
+
+/-- Add the same full plan to every owner's quota. The legacy encoding
+has no owner field. -/
+public def ScopeOwners.bind (plan : Option ScopeOwners) (quota : Lean.Json) : Lean.Json :=
+  match plan with
+  | none => quota
+  | some owners => quota.setObjVal! "scopeOwners" owners.manifest
+
 /-- The operator supplies the admission ledger identity and the complete
 canonical quota object to each listener. Gateways derive both from the
 successfully opened pool. -/
@@ -158,11 +200,15 @@ public def AdmissionPolicy.encode (policy : AdmissionPolicy) : Except String Byt
     throw "expected a lowercase 32-byte evaluation ledger identity"
   let fields ← policy.quota.getObj?
   unless !fields.isEmpty do throw "expected a nonempty evaluation quota object"
-  return (toJson policy).compress.toUTF8
+  let bytes := (toJson policy).compress.toUTF8
+  -- Older listeners treat quota fields as opaque. They must never serve a
+  -- partitioned assignment without enforcing it, even with the same JSON.
+  return if fields.contains "scopeOwners" then ⟨#[254] ++ bytes.data⟩ else bytes
 
 /-- Keep the existing encoding for standalone ranges. A qualified manifest
 starts with a non-UTF-8 octet to exclude ordinary owner names and manifests.
-The allocation is a complete JSON array, followed by the policy object. -/
+The allocation is a complete JSON array followed by the policy object,
+with an additional tag before the object for scope ownership. -/
 public structure Assignment where
   allocation : Allocation
   policy : Option ByteArray

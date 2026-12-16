@@ -68,6 +68,20 @@ private def openRegistry (config : Config) (bootstrap : Bool) : IO (JobsetRunReg
     return (registry, authority)
   | _, _, _ => throw (IO.userError "expected a SQLite database or one explicit PostgreSQL service")
 
+/-- Check the exact scope bytes before every operation, including a lookup
+of an as yet unregistered token. A foreign scope is never an empty history. -/
+private def restrictScopes (owners : JobsetRunRegistry.ScopeOwners)
+    (registry : JobsetRunRegistry.Grpc.ByteRegistry) : JobsetRunRegistry.Grpc.ByteRegistry :=
+  let check : ByteArray → IO Unit := fun scope => do
+    unless owners.scopes.contains scope do
+      throw (IO.userError "jobset scope belongs to another trigger registry")
+  { registry with
+    ensure := fun scope key submission candidate => check scope *> registry.ensure scope key submission candidate
+    lookup := fun scope key => check scope *> registry.lookup scope key
+    latest := fun scope => check scope *> registry.latest scope
+    inventory := fun scope => check scope *> registry.inventory scope
+    page := fun scope after limit => check scope *> registry.page scope after limit }
+
 private def serve (file bind : String) (bootstrap := false) : IO Unit := do
   let (host, number) ← if bind.startsWith "[" then do
       let [host, number] := (bind.drop 1).toString.splitOn "]:" | throw (IO.userError usage)
@@ -90,13 +104,27 @@ private def serve (file bind : String) (bootstrap := false) : IO Unit := do
   let config : Config ← IO.ofExcept (fromJson? (.obj (fields.insertIfNew "backend" (toJson "sqlite"))))
   if fields.contains "admissionPolicy" && config.admissionPolicy.isNone then
     throw (IO.userError "expected a registration admission policy")
+  if let some policy := fields.get? "admissionPolicy" then
+    for (field, _) in (← IO.ofExcept policy.getObj?).toList do
+      unless #["ledger", "quota"].contains field do
+        throw (IO.userError s!"unknown trigger admission policy setting {field}")
   if fields.contains "invocationRanges" && config.invocationRanges.isNone then
     throw (IO.userError "expected a nonempty invocationRanges array")
   unless !config.authority.trimAscii.isEmpty && config.authority.utf8ByteSize ≤ 1024 do
     throw (IO.userError "expected a nonempty logical trigger registry authority of at most 1024 UTF-8 bytes")
   if config.colocatedGateway.getD false && !JobsetRunRegistry.ColocatedSQLite.localAddress host then
     throw (IO.userError "a colocated gateway trigger listener requires a loopback bind address")
+  -- The scope filter and the protected assignment come from one policy.
+  let (config, owners) ← match config.admissionPolicy, config.invocationRanges with
+    | some policy, some ranges => do
+      let quota ← IO.ofExcept policy.quota.getObj?
+      let owners ← IO.ofExcept <| (quota.get? "scopeOwners").mapM
+        (JobsetRunRegistry.ScopeOwners.check config.authority ranges)
+      let policy := { policy with quota := JobsetRunRegistry.ScopeOwners.bind owners policy.quota }
+      pure ({ config with admissionPolicy := some policy }, owners)
+    | _, _ => pure (config, none)
   let (registry, authority) ← openRegistry config bootstrap
+  let registry := owners.elim registry (restrictScopes · registry)
   if bootstrap then return
   let listener := JobsetRunRegistry.Grpc.register (Grpc.Health.register Grpc.Server.empty)
     authority registry
