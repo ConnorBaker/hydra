@@ -11,8 +11,23 @@ let
     leanRuntime.interpreterFor [
       "lean-tests/ManagedWarmWorkerService.lean"
       "lean-tests/ManagedWarmAdmission.lean"
+      "lean-tests/NamedAdmission.lean"
     ]
   );
+  producer = pkgs.writeShellScript "managed-web-report-producer" ''
+    printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":null}}'
+    for arg in "$@"; do
+      case "$arg" in
+        */release.nix)
+          for ((i=0; i<1200; i++)); do
+            if test -f "$arg"; then exit 0; fi
+            ${pkgs.coreutils}/bin/sleep 0.1
+          done
+          ;;
+      esac
+    done
+    exit 1
+  '';
   supervisor = pkgs.writeShellScript "managed-warm-fixture-systemd-run" ''
     while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
     test "$#" -gt 1 || exit 30
@@ -123,5 +138,23 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} poll \
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
+  pg=${postgres}/bin
+  "$pg/psql" -c 'CREATE ROLE web_reader LOGIN; ALTER ROLE web_reader SET default_transaction_read_only=on'
+  for name in source ledger managed; do
+    "$pg/createdb" "$name"
+    "$pg/psql" -d "$name" -c '
+      ALTER DEFAULT PRIVILEGES GRANT USAGE ON SCHEMAS TO web_reader;
+      ALTER DEFAULT PRIVILEGES GRANT SELECT ON TABLES TO web_reader'
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/web.conf"
+    printf '[%s_ro]\nhost=%s\nport=%s\nuser=web_reader\ndbname=%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$name" >> "$TMPDIR/web.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 150s \
+    ${lean} -DwarningAsError=true --run ${./NamedAdmission.lean} managed-http \
+      "$pg/psql" "$TMPDIR/web.conf" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/http" \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer} \
+      ${pkgs.lib.getExe leanRuntime.programs.hydra-web-gateway} ${pkgs.lib.getExe pkgs.curl} \
+      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe worker}
   touch "$out"
 ''

@@ -3,6 +3,7 @@ module
 public import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 public import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import all HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import all HydraCompletionPostgres.ResourceReserved
 import HydraRegistryPostgres.RealizationRegistration
 import HydraFoundation.EST
 import all Init.System.IO
@@ -61,6 +62,25 @@ private def Reader.link (r : Reader) : ManagedWarm.Link :=
 private def Reader.tx (r : Reader) :=
   let e := r.evaluator.bound
   PostgresAdmission.Identity.ledger e.writer (PostgresAdmission.Identity.scope e.source e.writer e.config)
+
+/-- Before accepting submissions, check the installed transfer on the
+original evaluator ledger. No report or grant needs to exist yet. Both
+authorities must keep their bindings immutable while this reader serves. -/
+public def Reader.verifyPolicy (r : Reader) : IO Unit := do
+  let e := r.evaluator.bound
+  (PostgresAdmission.Identity.scope e.source e.writer e.config).binding.verify
+  r.link.target.binding.verify
+  let table := ResourceReservedPostgres.table
+  let expected := Hydra.Sql.encodeBlob r.link.policy.policy
+  let answer ← r.tx s!"SELECT CASE WHEN b.policy = decode('{expected}', 'hex')
+      THEN 'matched' ELSE 'changed' END
+    FROM {table}.pool p JOIN {table}.report_policy b
+      ON b.singleton AND b.lineage = p.lineage AND b.binding = p.binding
+    WHERE p.singleton" true
+  match answer with
+  | "matched" => pure ()
+  | "changed" => throw (IO.userError "scheduled transfer policy differs")
+  | _ => throw (IO.userError "unconfirmed scheduled transfer policy")
 
 /-- The destination reader has only the two guarded read callbacks. -/
 public def Reader.results (r : Reader) : ManagedObservation.Reader :=

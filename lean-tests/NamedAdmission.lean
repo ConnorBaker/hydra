@@ -1,3 +1,7 @@
+import HydraDirectoryPostgres.ExecutorDirectory
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraSqlPostgres.Service
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
 import HydraNixExecution.LaunchScope
@@ -1385,11 +1389,236 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
     visit source refuse wait
     check (!(← attempted.get)) "settled grant was submitted again"
 
+structure ManagedTools where
+  psql : System.FilePath
+  services : System.FilePath
+  gateway : System.FilePath
+  curl : System.FilePath
+  scheduler : System.FilePath
+  worker : System.FilePath
+
+private def freePort : IO UInt16 := do
+  let socket ← TCP.Socket.Server.mk
+  try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    return (← socket.getSockName).port
+  finally socket.close
+
+private def withProcess (args : IO.Process.SpawnArgs) (body : IO α) : IO α := do
+  let child ← IO.Process.spawn args
+  try body finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+private def eventually (observe : IO Bool) (message : String) : IO Unit := do
+  for _ in [:500] do
+    if ← observe then return
+    IO.sleep 50
+  throw (IO.userError message)
+
+private def ManagedTools.service (tools : ManagedTools) (name : String) :=
+  toJson (⟨name, tools.services⟩ : Hydra.Sql.Postgres.ServiceTarget)
+
+private def ManagedTools.history (tools : ManagedTools) (registry ledger : String) (c : Config) :=
+  Json.mkObj [("registry", tools.service registry), ("ledger", tools.service ledger),
+    ("evaluationOrigin", toJson c.origin.evaluation), ("realizationOrigin", toJson c.origin.realization),
+    ("ledgerHistory", toJson c.pin.identity), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+
+open NamedEvaluationMaterialization.Postgres in
+private def withManagedWork (tools : ManagedTools) (directory : System.FilePath)
+    (fleet : WarmPool.Postgres.Config) (link : ManagedWarm.Link)
+    (observe : IO Unit) : IO Unit := do
+  let tx := link.destination.writer
+  let cfg := link.destination.config
+  let actor ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse "managed-gateway-fixture")
+  let port ← freePort
+  let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  ExecutorDirectory.Postgres.provision tx id
+  let provider ← ExecutorDirectory.Postgres.openWith tx id
+  check (← provider.update id (.realization 19) 0 (.register actor ⟨"127.0.0.1", port.toNat⟩))
+    "missing managed worker advertisement"
+  let scaler ← WarmPool.Postgres.Managed.openLedger tx fleet
+  scaler.reopen 19 actor
+  HeldRound.Postgres.Cursor.provision tx cfg.pin fleet.pool fleet.limits
+    #[NamedRealizationConsumer.Postgres.ManagedWarm.role 19] .managedWarm
+  let dir := directory / "execution"
+  discard <| Hydra.Agent.ExecutionBoundary.Boundary.openNew dir
+  let config := directory / "worker.json"
+  let base := [("postgres", tools.service "managed"), ("history", toJson fleet.history),
+    ("wireHistory", toJson fleet.wireHistory), ("pool", toJson fleet.pool),
+    ("scope", toJson fleet.scope), ("resourceLimits", toJson fleet.limits), ("claimants", toJson fleet.claimants)]
+  IO.FS.writeFile config (Json.mkObj (base ++ [
+    ("claimant", toJson (19 : UInt64)), ("host", "127.0.0.1"), ("port", toJson port.toNat), ("directory", toJson dir),
+    ("launchScopes", .arr #[.mkObj [("key", "ci"), ("systems", toJson #["fixture-system"])]])])).compress
+  let schedule := directory / "schedule.json"
+  IO.FS.writeFile schedule (Json.mkObj (base ++ [
+    ("registry", tools.service "managed"), ("worker", "builder"),
+    ("evaluationOrigin", toJson cfg.origin.evaluation), ("realizationOrigin", toJson cfg.origin.realization),
+    ("profile", "ci"), ("admissionBatch", toJson 1), ("realizationBatch", toJson 2),
+    ("interval", toJson 100), ("route", .mkObj [("host", "127.0.0.1"),
+      ("port", toJson port.toNat), ("claimant", toJson (19 : UInt64))])])).compress
+  withProcess {
+    cmd := tools.worker.toString, args := #[config.toString],
+    env := #[("HYDRA_WORKER_INSTANCE", some actor.text),
+      ("HYDRA_WARM_WORKER_FIXTURE", some directory.toString)]} do
+    withProcess {cmd := tools.scheduler.toString, args := #["schedule-managed-warm", schedule.toString]} do
+      eventually (directory / "entered").pathExists "scheduled worker did not start"
+      IO.FS.writeFile (directory / "finish-build") ""
+      observe
+
+open NamedEvaluationMaterialization.Postgres in
+private def managedHttp (tools : ManagedTools) (directory : System.FilePath)
+    (fleet : WarmPool.Postgres.Config) (link : ManagedWarm.Link)
+    (id : JournalAuthority.Id) (address : Hydra.Evaluator.Grpc.Endpoint)
+    (exe : String) : IO Unit := do
+  let e := link.evaluator
+  let d := link.destination
+  let path := directory / "gateway.json"
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
+  let config := Json.mkObj [("evaluator", tools.history "source_ro" "ledger_ro" e.config),
+    ("destination", tools.history "managed_ro" "managed_ro" d.config),
+    ("wireHistory", toJson fleet.wireHistory), ("scope", toJson fleet.scope),
+    ("evaluationPlacement", toJson placement), ("rule", toJson link.rule)]
+  let job := Json.mkObj [("project", "project"), ("name", "scheduled"),
+    ("source", toJson (profile directory).source),
+    ("selections", .arr #[.mkObj [("name", toJson #["early"]), ("output", "out")]])]
+  let remote := Json.mkObj [
+    ("managedWarmQueue", config),
+    ("registry", .mkObj [("backend", "postgres"), ("postgres", tools.service "source"),
+      ("executable", toJson tools.psql)]),
+    ("evaluator", .mkObj [("authority", toJson id.val), ("host", toJson address.host),
+      ("port", toJson address.port.toNat), ("iets", toJson exe)]),
+    ("profiles", .arr #[.mkObj [("project", "project"), ("jobset", "scheduled"), ("profile", "consumer")]])]
+  let configure := fun settings =>
+    IO.FS.writeFile path (Json.mkObj [("jobsets", .arr #[job]), ("remote", settings)]).compress
+  let port ← freePort
+  let gateway : IO.Process.SpawnArgs := {cmd := tools.gateway.toString, args := #[path.toString, toString port]}
+  let changed := {link.rule with originStore := "changed"}
+  for wrong in [config.setObjVal! "wireHistory" (toJson fleet.scope),
+      config.setObjVal! "rule" (toJson changed)] do
+    configure (remote.setObjVal! "managedWarmQueue" wrong)
+    let proc ← IO.Process.spawn {gateway with stderr := .piped}
+    try
+      eventually (do return (← proc.tryWait).isSome) "gateway accepted a changed transfer policy"
+      let diagnostic ← proc.stderr.readToEnd
+      check ((← proc.wait) != 0 && diagnostic.contains "scheduled transfer policy differs")
+        s!"unexpected policy check: {diagnostic}"
+    finally
+      if (← proc.tryWait).isNone then proc.kill
+      discard proc.wait
+  configure remote
+  let url := s!"http://127.0.0.1:{port}/api/v1/jobsets/project/scheduled"
+  let request := fun (suffix : String) (force : Option Bool) (token : String) => do
+    let args := match force with
+      | none => #[]
+      | some f => #["--json", (Json.mkObj [("force", toJson f), ("triggerId", toJson token)]).compress]
+    IO.Process.output {cmd := tools.curl.toString, args := #["-q", "-s", "--max-time", "10", "-w", "\n%{http_code}",
+      url ++ suffix] ++ args}
+  let http := fun (suffix : String) (force : Option Bool) (status : String) => do
+    let result ← request suffix force "managed-web"
+    let [body, code] := result.stdout.trimAscii.toString.splitOn "\n"
+      | throw (IO.userError s!"missing HTTP response: {result.stdout}")
+    check (code == status) s!"unexpected HTTP {code} for {suffix}: {body}"
+    IO.ofExcept (Json.parse body)
+  let ready := eventually (do return (← request "" none "managed-web").exitCode == 0) "managed gateway did not listen"
+  let lookup := do
+    let registry ← Scheduled.registry e
+    let scope := (toJson ("project", "scheduled")).compress
+    let some run ← registry.lookup scope.toUTF8 "managed-web".toUTF8
+      | throw (IO.userError "HTTP trigger not registered")
+    return (⟨scope, "managed-web".toUTF8, run⟩ : Scheduled.Trigger)
+  let retained := do
+    let trigger ← lookup
+    let some raw := String.fromUTF8? trigger.run.binding | throw (IO.userError "invalid launch bytes")
+    let launch : Hydra.Web.Jobsets.LaunchBinding ← IO.ofExcept (Json.parse raw >>= Lean.fromJson?)
+    let some epoch := launch.producer.historyEpoch | throw (IO.userError "missing run epoch")
+    return (trigger, epoch, s!"/runs/{epoch}/{trigger.run.attempt.invocation}")
+  let shown := fun (suffix epoch : String) => do
+    let page ← http suffix none "200"
+    check ((page.getObjValAs? String "epoch").toOption == some epoch) "changed public history"
+    IO.ofExcept (page.getObjVal? "run")
+  let successful := fun (suffix epoch : String) (sealed : Bool) => do
+    let run ← shown suffix epoch
+    let #[build] ← IO.ofExcept (run.getObjValAs? (Array Json) "builds") | return false
+    let status ← IO.ofExcept (run.getObjValAs? String "status")
+    let phase ← IO.ofExcept (run.getObjVal? "evaluation" >>= (·.getObjValAs? String "status"))
+    unless (build.getObjValAs? String "status").toOption == some "succeeded" do return false
+    check ((build.getObjValAs? String "outputPath").toOption == some "/nix/store/00000000000000000000000000000000-expected" &&
+      (build.getObjValAs? String "worker").toOption == some "claimant 19" &&
+      (build.getObjVal? "publication").toOption == some .null) s!"unexpected named receipt: {build.compress}"
+    if sealed then return status == "succeeded"
+    check (phase == "pending" && status != "succeeded") "early result required a seal"
+    return true
+  let endpoint := Protected.grpc id 4 address
+  let visit := fun finished => NamedEvaluationConsumer.Postgres.runOnce e.source e.writer e.config
+    #[Endpoint.bound endpoint] IetsInventoryProfile.executionDecoder (fun _ => pure finished) 8
+  let pool ← WarmPool.Postgres.Managed.reopen d.writer fleet 19
+  let submit := fun replay => do
+    let response ← http "/trigger" (some true) "202"
+    check ((response.getObjValAs? Bool "replayed").toOption == some replay) "wrong trigger replay"
+    IO.ofExcept (response.getObjValAs? Nat "runId")
+  let (original, epoch, runPath) ← withProcess gateway do
+    ready
+    let n ← submit false
+    let (trigger, epoch, runPath) ← retained
+    check (n == trigger.run.attempt.invocation.toNat && (← submit true) == n) "HTTP invocation changed"
+    discard <| http "/trigger" (some false) "409"
+    discard <| http s!"/runs/1/{n}" none "404"
+    let initial ← shown runPath epoch
+    check ((initial.getObjValAs? (Array Json) "builds").toOption == some #[] &&
+      (← Scheduled.observe link trigger endpoint).isNone) "gateway initiated admission"
+    discard <| Scheduled.enroll link trigger endpoint
+    let .stopped ← runOnce e.source e.writer e.config 8 "evaluation" (fun frame => pure frame.plan)
+        (fun _ => pure ()) | throw (IO.userError "failed external evaluator admission")
+    visit false
+    let some grant ← Scheduled.observe link trigger endpoint | throw (IO.userError "missing evaluator grant")
+    let work ← IO.ofExcept grant.work
+    let page := Remote.pollFresh (IetsJournal.reader endpoint.reader.reader) work.attempt work.source 0 none 1
+    eventually (do
+      let .ok first ← page | return false
+      return first.reports.size == 1 && first.terminal.isNone) "missing open evaluator report"
+    let (_, call) ← Scheduled.deliver link (NamedPlacement.encodeOffer d.config.limits) trigger endpoint
+    let pending ← shown runPath epoch
+    let #[build] ← IO.ofExcept (pending.getObjValAs? (Array Json) "builds")
+      | throw (IO.userError "registered selection missing from GET")
+    check ((build.getObjValAs? String "status").toOption == some "pending" &&
+      (← pool.store.authority call.key) == .unknown) "GET granted a pending selection"
+    withManagedWork tools directory fleet link do
+      eventually (successful runPath epoch false) "GET missed pre-seal worker result"
+      eventually (do return (← pool.store.held).isEmpty) "managed worker remained charged"
+    let .ok before ← page | throw (IO.userError "missing observed evaluator")
+    check before.terminal.isNone "worker result arrived only after seal"
+    IO.FS.writeFile (directory / "release.nix") "ready"
+    eventually (do
+      let .ok final ← page | return false
+      return final.terminal.isSome) "missing evaluator seal"
+    visit true
+    return (trigger, epoch, runPath)
+  -- Keep only the read credentials on the replacement. A fresh submission
+  -- must not reach any alternative authority.
+  let registry ← IO.ofExcept (remote.getObjVal? "registry")
+  configure (remote.setObjVal! "registry" (registry.setObjVal! "postgres" (tools.service "absent")))
+  withProcess gateway do
+    ready
+    let trigger ← lookup
+    check (trigger.run.attempt == original.run.attempt && trigger.run.request == original.run.request &&
+      trigger.run.binding == original.run.binding &&
+      (← submit true) == original.run.attempt.invocation.toNat) "cold gateway duplicated trigger"
+    let denied ← request "/trigger" (some true) "disallowed"
+    let source ← Scheduled.registry link.evaluator
+    check (denied.stdout.endsWith "\n500" &&
+      (← source.lookup trigger.scope.toUTF8 "disallowed".toUTF8).isNone) "gateway bypassed offline writer"
+    eventually (successful runPath epoch true) "settled result lost after gateway replacement"
+    check (((← IO.FS.readFile (directory / "entered")).splitOn "\n").length == 2 &&
+      (← PostgresRealizationRegistration.byAttemptUsing (read e.source e.config) trigger.run.attempt).isEmpty)
+      "repeated launch or ordinary realization"
+  IO.println "HTTP Force reached a named managed result before evaluator seal and survived gateway replacement"
+
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
 open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
-    (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
+    (sqlite directory evaluator : System.FilePath) (exe : String) (http : Option ManagedTools := none) : IO Unit := do
   let scope := ("project", "scheduled")
   let encoded := (toJson scope).compress
   let c ← fixedIdentity target source ledger seed encoded
@@ -1424,6 +1653,11 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     if seed then
       install link
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
+    if let some tools := http then
+      try
+        return ← managedHttp tools directory fleet link id address exe
+      finally
+        IO.FS.writeFile (directory / "release.nix") "ready"
     let registry ← Scheduled.registry link.evaluator
     let job : Hydra.Web.Jobsets.Jobset := {
       project := scope.1, name := scope.2, source := (profile directory).source
@@ -1581,6 +1815,10 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
 end Delivery
 
 def main (args : List String) : IO Unit := do
+  if let ["managed-http", psql, services, sqlite, directory, evaluator, exe, gateway, curl, scheduler, worker] := args then
+    let client := fun name => (Hydra.Sql.Postgres.Service.mk psql services name).transaction
+    return ← Delivery.managed (client "managed") (client "source") (client "ledger") true
+      sqlite directory evaluator exe (some ⟨psql, services, gateway, curl, scheduler, worker⟩)
   if let [phase, "managed", psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
     check (phase == "seed" || phase == "recover") "expected seed or recover"
     let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}

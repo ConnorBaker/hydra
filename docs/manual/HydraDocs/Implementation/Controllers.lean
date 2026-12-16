@@ -120,6 +120,7 @@ import HydraWeb.Jobsets.ReadDetail
 import HydraWebLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
@@ -406,6 +407,16 @@ A gateway that returns an empty steps list on failure introduces a successful ob
 A successful remote Operations read reports the configured scheduler roster when disclosed. For a realization consumer that constructs its client map from this same configuration, the reported claimant IDs occur once each, in route order, and are exactly the keys in the map. Without a disclosed roster the field carries no observation. The gateway lists jobsets before requesting the separate pool reading from the installed queue. Without a queue it returns no pool reading.
 
 Reordering disclosed claimants distinguishes successful reads. Changing an endpoint while preserving the ordered IDs leaves this projection unchanged. Deployment must bind the gateway’s copy to the actual consumer configuration. The IDs alone establish neither placement nor worker availability.
+:::
+
+:::definition "managed-warm-scheduled-gateway" (parent := "jobset-web-implementation") (uses := "postgres-scheduled-history-observation, managed-warm-historical-observation") (lean := "Hydra.Web.Jobsets.openScheduledGateway, Hydra.Controller.NamedEvaluationMaterialization.Postgres.ScheduledObservation.Reader.verifyPolicy")
+Use `remote.managedWarmQueue` in `hydra-web-gateway` for a single configured jobset, profile, protected evaluator and selected output. The gateway requires a previously installed transfer. Before serving it checks the registered histories, native pool bindings and exact report policy, including the worker wire history and scope. A changed policy rejects startup. Preserve the same protected histories and immutable key assignments throughout service.
+
+Give `remote.registry` the PostgreSQL backend, an absolute `executable` path to psql and a `postgres` service for trigger writes. In each of `managedWarmQueue.evaluator` and `managedWarmQueue.destination`, provide read-only `registry` and `ledger` services, `evaluationOrigin`, `realizationOrigin`, `ledgerHistory`, `pool` and `resourceLimits`. Each service uses `service` and an absolute `serviceFile`. The trigger writer and evaluator registration reader must reach the same authority. Set `wireHistory`, `scope`, `evaluationPlacement` and `rule` on the queue. Supply the evaluator endpoint, executable binding and profile through `remote.evaluator` and `remote.profiles`.
+
+Only fresh registration uses the writer. External controllers admit the evaluator, deliver its report and schedule the managed realization. A historical GET checks the epoch, invocation, retained launch and grant, then recovers the named receipt by key and winning assignment. The path describes the observed result. It establishes neither current availability nor publication.
+
+The `managed-http` branch of `NamedAdmission.lean` forces a jobset over HTTP. A separate scheduler and managed worker with fixture store and supervisor commands finish its child before the evaluator seals. Replace the gateway at the same address with the configured writer service absent. The original trigger replays and its historical URL still shows the result after settlement. A fresh trigger fails and leaves no registration.
 :::
 
 :::theorem "jobset-gateway-read-failure" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-checked-reply") (lean := "Hydra.Web.Http.Observation.failed_read_is_not_absence")

@@ -1,3 +1,11 @@
+import HydraAdmission.EvaluationEnrollment
+import HydraCompletionPostgres.ResourceReserved.HeldPage
+import HydraNixExecution.NativeResult
+import HydraQueueNix.NamedPlacement.Offer
+import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
+import HydraRegistryPostgres.RealizationRegistration
+import HydraSqlPostgres.Service
+import HydraWorker.ReservationScope.Core
 import HydraWebLocal.Command
 import HydraWeb.Jobsets.Notifications
 import HydraWeb.Jobsets.NamedPublication
@@ -66,6 +74,127 @@ def openConfig (json : Json) : IO Receiver := do
 
 end HydraWebGateway.NamedPublication
 
+namespace HydraWebGateway.ManagedWarm
+
+open Hydra Hydra.Controller Hydra.Completion Hydra.Web.Jobsets
+open Hydra.Controller.DurableQueue
+open Hydra.Controller.NamedEvaluationMaterialization.Postgres
+open Hydra.Controller.NamedRealizationConsumer.Postgres
+open Hydra.Sql.Postgres (ServiceTarget Transaction)
+
+private structure History where
+  registry : ServiceTarget
+  ledger : ServiceTarget
+  evaluationOrigin : String
+  realizationOrigin : String
+  ledgerHistory : String
+  pool : String
+  resourceLimits : Array ResourceReservation.Limit
+  deriving FromJson
+
+structure Config where
+  evaluator : History
+  destination : History
+  wireHistory : String
+  scope : String
+  evaluationPlacement : EvaluationEnrollment.Placement
+  rule : NamedEvaluationMaterialization.Rule
+  deriving FromJson
+
+private def History.open (h : History) (psql : System.FilePath) (scopes : Array String)
+    (mode : ResourceReservedPostgres.Mode) : IO ScheduledObservation.History := do
+  let source := (h.registry.connection psql).transaction
+  let ledger := (h.ledger.connection psql).transaction
+  let limits := h.resourceLimits.qsort (fun a b => a.name < b.name)
+  -- An empty request interval in this dedicated namespace still checks
+  -- the native UUID and the mode-specific pool header.
+  let window : ResourceReservedPostgres.HeldPage.Window := ⟨h.ledgerHistory, h.pool, limits, 0, 0, mode⟩
+  let verify := do
+    let page ← ResourceReservedPostgres.HeldPage.query ledger window none 1
+    discard <| IO.ofExcept (ResourceReservedPostgres.HeldPage.checked window none 1
+      page.history page.binding page.rows)
+  let config : PostgresAdmission.Identity.Config :=
+    ⟨⟨"hydra_resource_reserved", h.ledgerHistory, verify⟩,
+      ⟨h.evaluationOrigin, h.realizationOrigin⟩, h.pool, h.resourceLimits, scopes⟩
+  config.pin.verify
+  return ⟨(source · true), (ledger · true), config⟩
+
+private abbrev Lookup := ByteArray → ByteArray → IO (Option (JobsetRunRegistry.Run ByteArray ByteArray))
+
+private def evaluation (reader : ScheduledObservation.Reader) (lookup : Lookup)
+    (receipt : DurableReceipt) :
+    IO (Option (NamedQueue.EvaluationGrant × Array (RealizationHandoff.SelectedIntent × Key))) := do
+  let scope := (toJson receipt.scope).compress
+  let token := receipt.triggerId.toUTF8
+  let some run ← lookup scope.toUTF8 token | throw (IO.userError "missing scheduled trigger")
+  let some text := String.fromUTF8? run.binding | throw (IO.userError "invalid scheduled binding")
+  let binding : LaunchBinding ← IO.ofExcept (Json.parse text >>= fromJson?)
+  unless run.attempt == receipt.attempt && run.request == receipt.request &&
+      binding == receipt.binding && binding.producer.historyEpoch.isSome do
+    throw (IO.userError "changed scheduled registration")
+  let some (g, child) ← ScheduledObservation.inspect reader ⟨scope, token, run⟩ | return none
+  let grant : NamedQueue.EvaluationGrant := ⟨g.authority, g.call.operation, g.assignment⟩
+  let some (intent, call) := child | return some (grant, #[])
+  let (drv, outputs) ← IO.ofExcept (NamedQueue.citedReport receipt grant.authority
+    grant.operation grant.assignment intent)
+  return some (grant, #[({intent with evidence := WorkEvidence.encode drv outputs}, call.key)])
+
+/-- A fresh by-key read under the original allocator and registration identities.
+The immutable key joins the cited selection to its charged placement. -/
+private def selected (reader : ScheduledObservation.Reader) (key : Key) :
+    IO (RealizationHandoff.SelectedIntent × ResourceReservedPostgres.Decision.Call) := do
+  let r := reader.results
+  let read := PostgresAdmission.Identity.read r.source r.config
+  let some item ← PostgresRealizationRegistration.byKeyUsing
+      (PostgresRealizationRegistration.inRange read firstRealization lastRealization) key
+    | throw (IO.userError "missing scheduled realization")
+  let offer ← Early.validateOffer r.config reader.rule item
+  return (item, ⟨key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩)
+
+private def queue (reader : ScheduledObservation.Reader) (lookup : Lookup)
+    (placement : EvaluationEnrollment.Placement) : NamedQueue.Gateway where
+  enroll service := service.withField "evaluationPlacement" (toJson placement) fun json =>
+    discard (EvaluationEnrollment.Schedule.decode json)
+  evaluation := evaluation reader lookup
+  progress key := do
+    let (item, call) ← selected reader key
+    let view ← ManagedObservation.progress reader.results item call
+    return (view.entry, none)
+  results _ q := do
+    let (item, call) ← selected reader q.key
+    unless item.origin.name == q.selection.name && item.origin.selection == q.selection.output do
+      throw (IO.userError "changed scheduled output")
+    let some receipt ← ManagedObservation.readResult (fun h b => Agent.NativeResult.read h b .named)
+        reader.results item call q.assignment | return none
+    return NamedResult.recorded q (ManagedObservation.dispatch call q.assignment) receipt.result.evidence none
+
+def openService (jobs : Array Jobset) (remote : RemoteConfig) (c : Config) : IO Hydra.Jobset.Service := do
+  let .postgres (some psql) (some writable) none := remote.registry
+    | throw (IO.userError "managedWarmQueue needs an explicit PostgreSQL client and trigger service")
+  let #[job] := jobs | throw (IO.userError "expected one managed jobset")
+  let #[profile] := remote.profiles | throw (IO.userError "expected one managed profile")
+  let #[worker] := c.rule.placements | throw (IO.userError "expected one managed placement")
+  let authority ← IO.ofExcept (Evaluator.JournalAuthority.parse c.rule.authority)
+  unless profile.profile == c.rule.profile && remote.evaluator.any (·.authority == authority.val) &&
+      job.selections == #[⟨c.rule.name, c.rule.output⟩] && Agent.ReservationScope.valid c.scope &&
+      Agent.ReservationScope.valid c.wireHistory && c.evaluator.ledgerHistory != c.destination.ledgerHistory do
+    throw (IO.userError "changed managed evaluator, selection or route")
+  IO.ofExcept (EvaluationEnrollment.Schedule.validate (.single c.evaluationPlacement))
+  IO.ofExcept (NamedPlacement.validate c.destination.resourceLimits c.rule.storeDir c.rule.originStore
+    c.rule.output c.rule.placements)
+  let e ← c.evaluator.open psql #[(toJson (job.project, job.name)).compress] .ordinary
+  let d ← c.destination.open psql #[] .managedWarm
+  let reader : ScheduledObservation.Reader := ⟨e, d, authority, c.evaluationPlacement.claimant,
+    ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule, NamedPlacement.encodeOffer d.config.limits⟩
+  reader.verifyPolicy
+  let writer := writable.connection psql
+  writer.validate
+  let source : Transaction := fun sql ro => if ro then e.source sql else writer.transaction sql false
+  let registry ← Scheduled.registry ⟨source, fun sql _ => e.ledger sql, e.config⟩
+  openScheduledGateway jobs remote registry (queue reader registry.lookup c.evaluationPlacement)
+
+end HydraWebGateway.ManagedWarm
+
 private def usage := String.intercalate "\n" [
   "usage: hydra-web-gateway CONFIG [PORT] (default 8089, IPv4 loopback)",
   "       hydra-web-gateway --reconcile CONFIG (no listener)",
@@ -74,17 +203,22 @@ private def usage := String.intercalate "\n" [
   "       hydra-web-gateway --provision-postgres-notification-source CONFIG",
   "Provision the ordinary fixed PostgreSQL source without sourceIdentity, then set it to the printed value.",
   "Set remote.headlessReconciliation to true for separate reconciliation.",
+  "For an installed PostgreSQL transfer, configure remote.managedWarmQueue with explicit read services.",
   "For scheduled receiving observations, configure remote.namedPublication with remote.namedQueue.",
   "Reconciliation requires SQLite, fixed PostgreSQL or externally routed PostgreSQL, evaluator admission and a fixed reserved worker endpoint.",
   "For remote.plannedRealization configure realizationPlanner only on --reconcile."]
 
 private inductive Gateway where
+  | managed (jobs : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig)
+      (config : HydraWebGateway.ManagedWarm.Config)
   | direct (config : Jobsets.Config) (remote : Option Jobsets.RemoteConfig)
   | scheduled (jobsets : Array Jobsets.Jobset) (remote : Jobsets.RemoteConfig) (fallbackIets : Option String)
       (publication : Option HydraWebGateway.NamedPublication.Receiver)
 
 private def readConfig (config : Json) : IO Gateway := do
   let fields ← IO.ofExcept config.getObj?
+  if fields.contains "managedWarmQueue" then
+    throw (IO.userError "set managedWarmQueue inside remote")
   if fields.contains "plannedRealization" then
     throw (IO.userError "set plannedRealization inside remote")
   if fields.contains "headlessReconciliation" then
@@ -106,6 +240,11 @@ private def readConfig (config : Json) : IO Gateway := do
   if let some route := remote then
     if (fields.get? "localBuildLogs").any (· != .bool false) then
       throw (IO.userError "localBuildLogs requires a local gateway without remote")
+    if let .ok value := (config.getObjVal? "remote" >>= (·.getObjVal? "managedWarmQueue")) then
+      unless !fields.contains "workers" && !(fields.get? "realizationPlanner").any (· != .null) &&
+          route.namedQueue.isNone && publication.isNone do
+        throw (IO.userError "managedWarmQueue requires exclusive scheduler control")
+      return .managed (← IO.ofExcept (config.getObjValAs? _ "jobsets")) route (← IO.ofExcept (fromJson? value))
     if route.namedQueue.isSome then
       if fields.contains "workers" || (fields.get? "realizationPlanner").any (· != .null) then
         throw (IO.userError "namedQueue requires exclusive scheduler control")
@@ -127,6 +266,8 @@ private def reconcile (terminate interrupt : Signal.Waiter) (gateway : Gateway) 
 
 private def withService (gateway : Gateway) (serve : Jobsets.Service → IO Bool) : IO Bool := do
   match gateway with
+  | .managed jobs remote config =>
+    serve (← HydraWebGateway.ManagedWarm.openService jobs remote config)
   | .scheduled jobsets remote fallback none =>
     serve (← Jobsets.openScheduledService jobsets remote fallback)
   | .scheduled jobsets remote fallback (some publication) =>
