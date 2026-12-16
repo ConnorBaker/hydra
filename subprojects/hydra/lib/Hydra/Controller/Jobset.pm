@@ -295,8 +295,8 @@ sub gateway_run :Chained('jobsetChain') :PathPart('run') :Args(2) {
     my $run = $self->_gatewayRun($c, $epoch, $id);
     my $restart = $c->flash->{gatewayRestart};
     my $parent = $c->stash->{gatewayParent};
-    if ($restart && $restart->{target} eq $c->stash->{gatewayRunUrl}
-        && (!$parent || $parent->{url} eq $restart->{url})) {
+    if ($restart && $parent && $restart->{target} eq $c->stash->{gatewayRunUrl}
+        && $parent->{url} eq $restart->{url}) {
         $c->stash->{gatewayRestart} = $restart;
     }
     # Only this page pairs the original selections with builds from the same read.

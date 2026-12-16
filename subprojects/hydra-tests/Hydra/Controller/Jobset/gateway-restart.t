@@ -61,9 +61,10 @@ for my $fields ([restart => '123-7'], [restartId => $token], [@$form, triggerId 
     is(request(POST $url, Referer => $url, Content => $fields)->code, 400, 'invalid restart');
 }
 is_deeply(\@writes, [], 'no fallback to ordinary evaluation');
-for my $replayed ($no, $yes) {
-    # A peer without the optional parent field can still confirm the POST.
-    $parent = {epoch => '123', id => 7} if $replayed;
+for my $case ([undef, $no], [{epoch => '124', id => 7}, $yes],
+              [{epoch => '123', id => 7}, $no], [{epoch => '123', id => 7}, $yes]) {
+    my $replayed;
+    ($parent, $replayed) = @$case;
     $receipt->{replayed} = $replayed;
     my $response = request(POST $url, Referer => $url, Content => $form);
     is($response->code, 303, 'redirect to the registered run');
@@ -72,16 +73,31 @@ for my $replayed ($no, $yes) {
         {force => $no, triggerId => $token, epoch => '123', runId => 7}], 'exact parent and stable request');
     my $cookie = $response->header('Set-Cookie');
     my $page = request(GET "$url/run/456/9", Cookie => $cookie);
-    like($page->decoded_content, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'original remains linked');
-    like($page->decoded_content, qr/already registered as run 9/, 'replay identified') if $replayed;
-    if ($parent) {
+    is($page->code, 200, 'the child run remains readable');
+    if ($parent && $parent->{epoch} eq '123') {
+        like($page->decoded_content, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'confirmed parent is linked');
+        like($page->decoded_content, $replayed ? qr/already registered as run 9/ : qr/(?<!already )registered as run 9/,
+            'registration confirmed for the exact parent');
         for my $visit (GET("$url/run/456/9", Cookie => $cookie), GET("$url/run/456/9")) {
             my $html = request($visit)->decoded_content;
             like($html, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>}, 'durable link on refresh and direct visit');
             unlike($html, qr/registered as run 9/, 'registration confirmation is transient');
         }
+    } else {
+        unlike($page->decoded_content, qr/registered as run 9/, 'restart confirmation requires the same parent');
+        unlike($page->decoded_content, qr{Restart of <a href="\Q$url/run/123/7\E">run 7</a>},
+            'the saved confirmation cannot supply the parent link');
+        if ($parent) {
+            like($page->decoded_content, qr{Restart of <a href="\Q$url/run/124/7\E">run 7</a>},
+                'the historical parent from the run remains visible');
+        }
     }
 }
+my $restart = request(POST $url, Referer => $url, Content => $form);
+shift @writes;
+my $other = request(GET "$url/run/457/9", Cookie => $restart->header('Set-Cookie'));
+is($other->code, 200, 'same run number in another epoch remains readable');
+unlike($other->decoded_content, qr/registered as run 9/, 'confirmation requires the exact child');
 unlike(request(GET "$url/run/123/7")->decoded_content, qr/Restart of/, 'ordinary run has no parent');
 $receipt = {code => 'trigger_conflict'};
 is(request(POST $url, Referer => $url, Content => $form)->code, 409, 'no alternative');
