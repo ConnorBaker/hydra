@@ -240,4 +240,75 @@ public theorem descendant_held {Route Item : Type*}
   rw [History.quiet drain cut le] at present
   exact present
 
+/-- A listener recovering one joined run cannot use that join for an
+overlapping occurrence. Pair the actual ledger release with its earlier
+supervisor callback and the cut containing surviving delegated work. -/
+public theorem settle_with_peer {Output Decision Read : Type} {Route Item : Type*}
+    {worker : ExecutionAuthority.Worker UInt64 UInt64 String Output Decision}
+    {ledger : Hydra.Completion.ReservedStore UInt64 UInt64 String Decision Read}
+    {executor : SupervisedExecution.Executor UInt64 UInt64 String Output}
+    {peer : Physical} {item : Item} {effect : Nat} {last : Launch.Cut Context Physical}
+    (physical : Run → History Route Item)
+    (history : Relation.ReflTransGen (Launch.Move p bind journal registered) initial before)
+    (empty : initial.actual.outstanding = ∅) (safe : Safe p initial.ledger)
+    (both : r ∈ before.actual.outstanding ∧ peer ∈ before.actual.outstanding)
+    (route : worker.ReleasesTo ledger)
+    (done : worker.settle (bind r).handle s = .ok (.settled true) t)
+    (linked : Token → Token → Token → Token → Recovery.Quiescence → Nat → Prop)
+    (prior : ∀ u v, ledger.release (bind r).handle.key (bind r).handle.dispatch.assignment u =
+        .ok true v →
+      ∃ a b receipt cut, linked u v a b receipt cut ∧
+        executor.managed.quiesce (bind r).identity (bind r).handle a =
+          .ok (some receipt) b ∧ cut ≤ effect ∧
+        (∀ closed joined, Calls executor (bind r) a b closed joined →
+          closed.binding = joined.binding → joined.fence = closed.reference →
+          (physical closed.binding).Drain cut) ∧
+        Relation.ReflTransGen (Launch.Move p bind journal registered) before last ∧
+        Launch.Move p bind journal registered last after ∧
+        attempt (bind r) ∈ last.ledger.reservation.held ∧
+        attempt (bind r) ∉ after.ledger.reservation.held ∧
+        item ∈ ((physical (bind peer)).actual effect).outstanding ∧
+        peer ∈ after.actual.outstanding) :
+    last.ledger.phase (attempt (bind r)) = .quiescent ∧
+    attempt (bind r) ∈ before.ledger.reservation.held ∧
+    attempt (bind peer) ∈ before.ledger.reservation.held ∧
+    attempt (bind r) ≠ attempt (bind peer) ∧
+    ((physical (bind r)).actual effect).outstanding = ∅ ∧
+    attempt (bind peer) ∈ after.ledger.reservation.held ∧
+    journal (attempt (bind peer)) = some (bind peer) ∧
+    ∃ u v a b receipt cut closed joined,
+      ledger.release (bind r).handle.key (bind r).handle.dispatch.assignment u = .ok true v ∧
+      linked u v a b receipt cut ∧ cut ≤ effect ∧
+      executor.managed.quiesce (bind r).identity (bind r).handle a = .ok (some receipt) b ∧
+      Calls executor (bind r) a b closed joined ∧
+      SupervisedExecution.check (bind r) closed joined = some receipt ∧
+      ∀ fence, SupervisedExecution.check (bind peer) fence joined = none := by
+  obtain ⟨u, v, released, _⟩ :=
+    (ExecutionAuthority.Worker.settlement_effect done).released_now (Confirmed := True)
+  have call := released.at_ledger route
+  obtain ⟨a, b, receipt, cut, link, ok, le, meaning, steps, move, old, gone, present, active⟩ :=
+    prior u v call
+  have path := history.trans steps
+  have stable := Hydra.ExecutionAuthority.safe_history p (Launch.aligned path empty).2 safe
+  have phase := Hydra.ExecutionAuthority.release_requires_quiescence p move.step _ old gone stable
+  have quiet := (managed_quiet (b := bind r) ok physical cut meaning).2 effect le
+  have different : bind r ≠ bind peer := by
+    intro eq
+    rw [eq] at quiet
+    rw [quiet] at present
+    exact present
+  have distinct : attempt (bind r) ≠ attempt (bind peer) := fun eq =>
+    different (congrArg bind ((Launch.aligned history empty).1.distinct both.1 both.2 eq))
+  have held := (Launch.capacity history empty safe ∅ (by simp)).1
+  obtain ⟨kept, saved, _⟩ := descendant_held physical effect (path.tail move) empty safe
+    (fun _ => active) present
+  obtain ⟨closed, joined, calls, accepted⟩ := calls_of_quiesce (b := bind r) ok
+  refine ⟨phase, held both.1, held both.2, distinct, quiet, kept, saved,
+    u, v, a, b, receipt, cut, closed, joined, call, link, le, ok, calls, accepted, fun fence => ?_⟩
+  cases h : SupervisedExecution.check (bind peer) fence joined with
+  | none => rfl
+  | some q =>
+    exact (different ((SupervisedExecution.check_exact accepted).2.1.symm.trans
+      (SupervisedExecution.check_exact h).2.1)).elim
+
 end Hydra.Agent.NixExecutionBoundary

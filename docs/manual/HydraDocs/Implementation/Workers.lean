@@ -1088,14 +1088,22 @@ A detached executor returning `retryPendingRoute` decoded the handoff, checked i
 Once the exclusive decision succeeds, an IO error thrown by the action propagates directly without a join write by the wrapper. If the action returns a value, including a failure value, the wrapper returns it exactly when the subsequent boundary check and version-two record write succeed. The record carries the action’s optional bytes. Protect this namespace from the action itself and account separately for uncertainty during publication.
 :::
 
-:::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "managed-nix-disposition, managed-nix-child, remote-launch-charges, managed-nix-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.ManagerReply.authorized, Hydra.Agent.NixExecutionBoundary.descendant_held")
+:::theorem "managed-nix-lifetime" (parent := "worker-control-implementation") (uses := "managed-nix-disposition, managed-nix-child, remote-launch-charges, managed-nix-retirement, worker-settlement-effect, supervised-executor-checked-evidence, remote-executor-retirement") (lean := "Hydra.Agent.NixExecutionBoundary.ManagerReply.authorized, Hydra.Agent.NixExecutionBoundary.descendant_held, Hydra.Agent.NixExecutionBoundary.settle_with_peer")
 Pair the manager reply to the helper invocation and its exact child call to the first live transition for that occurrence and binding. In a {bpref "remote-launch-history"}[launch history] from empty inventory, that child has a prior registered issue, a protected grant binding and a checked start consuming its right. The child’s status and stdout agree with the reply, including nonzero status.
 
 At any cut of such a history from a safe ledger, suppose outstanding work or delayed starts in the bound physical inventory keep the occurrence outstanding. Any surviving item then witnesses a held charge and rules out a valid drain at or before this cut. For a local join, require the trusted manager to observe the entire fenced group empty. Cover delegated work and any pending starts outside that group separately.
+
+Now suppose two runs overlap and the worker reports a fresh settlement for the first. Require the worker’s release route to target the reservation ledger. Pair the resulting ledger call with an earlier accepted supervisor callback and a transition removing that hold in the same launch history. Interpret authenticated fence and join calls as a drain covering all routes by the release effect. At that effect, require a surviving item for the second binding and include its occurrence in the outstanding inventory.
+
+The first phase just before release was quiescent. At release its physical inventory is empty. The two runs had distinct held assignments at overlap, and the second still has its own hold and journal entry. No fence can make the first join pass the supervisor’s check for the second binding.
 :::
 
 :::proof "managed-nix-lifetime"
 Use the paired helper call to locate the guarded start and trace the permission back through the same ledger. Apply the charge invariant to the covered occurrence. A prior drain would force the entire physical inventory empty at the chosen cut.
+
+In `ExecutionBoundary.lean`, the controller dies after a detached executor launches two children. While the delegated child still waits, a replacement starts the same dispatch in another generation. The test observes two exact SQLite holds. After the first executor waits for both children, a fresh worker receives the first supervisor’s accepted join under a fence for the second generation. The fence reference matches, but the binding differs. Confirmation stays active. Settling the first and replaying settlement leave only the second charge. A reopened worker settles it after its own child exits successfully and the executor records the join.
+
+This fixture controls the receipt source and child list. Deployment must authenticate the supervisor, preserve the ledger and execution namespace, trace recovered evidence to the paired callback and cover all consuming descendants.
 
 *Counterexample.* Repeat the interrupted {bpref "managed-nix-child"}[child test] with an executable that exits 19. This time the test adapter returns a failure value and retained bytes immediately. After reopening, the boundary recovers those bytes and issues a join receipt. The surviving descendant still writes its marker afterward. This control omits the manager and demonstrates why the wrapper must receive a truthful whole-action join.
 :::

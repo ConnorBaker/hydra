@@ -372,6 +372,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     let joins ← IO.mkRef 0
     let alterFence ← IO.mkRef (id : SupervisedExecution.Fence UInt64 UInt64 String → _)
     let alterJoin ← IO.mkRef (id : SupervisedExecution.Join UInt64 UInt64 String → _)
+    let supplied ← IO.mkRef none
     let executor : SupervisedExecution.Executor UInt64 UInt64 String UInt32 := {
       scope := reloaded.name
       occurrence handle := (⟨handle.key, handle.dispatch⟩ : Binding).occurrence
@@ -391,7 +392,9 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
           fence == "launch-fenced") "the join query changed the fenced occurrence"
         let some terminal ← reloaded.retire ⟨received.handle.key, received.handle.dispatch⟩
           | return none
-        return some ((← alterJoin.get) ⟨received, fence, terminal.evidence⟩) }
+        let reply := (← alterJoin.get) ⟨received, fence, terminal.evidence⟩
+        supplied.set (some reply)
+        return some reply }
     let direct := executor.managed
     let adapter := { direct with recoverResult := some fun expected handle => do
       unless expected = direct.identity handle do return none
@@ -428,6 +431,43 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     require (decide ((← replacement.settle handle) = .busy)) "live delegated capacity was released"
     require ((← store.held).contains (handle.key, handle.dispatch.assignment))
       "the interrupted controller lost the capacity hold"
+
+    -- The old delegated process still runs after listener loss. Start
+    -- identical work in a second generation and keep its own child alive.
+    let alternate := { handle with key.generation := handle.key.generation + 1 }
+    store.reserve alternate.key
+    let .grant (.recorded (.granted _)) ← store.grant alternate.key handle.dispatch.operation
+        ⟨handle.dispatch.claimant, none, handle.dispatch.descriptor⟩
+      | throw (IO.userError "missing rival generation")
+    require ((← store.dispatch alternate.key) == some handle.dispatch)
+      "the alternate dispatch differed beyond generation"
+    let peer : Binding := ⟨alternate.key, alternate.dispatch⟩
+    let gate := reloaded.managed fun received => do
+      require (received == alternate) "wrong second launch"
+      let child ← fixture.launch "second"
+      let status ← child.wait
+      require (status == 0) "second child failed"
+      return status
+    let finished ← IO.Promise.new (α := Except IO.Error UInt32)
+    let second ← openManagedWorker (← fixture.store) (← fixture.journal)
+      { gate with execute := fun id h => do
+          let result ← (gate.execute id h).toBaseIO
+          finished.resolve result
+          IO.ofExcept result }
+    let .bound ← second.bind alternate | throw (IO.userError "second bind")
+    let .started ← second.start alternate | throw (IO.userError "second launch")
+    fixture.waitFor "second-started"
+    let checkOverlap := do
+      let held ← store.held
+      require (held.size == 2 && held.contains (handle.key, handle.dispatch.assignment) &&
+        held.contains (alternate.key, alternate.dispatch.assignment)) "lost one of two charges"
+      let some saved ← live.read alternate.key alternate.dispatch
+        | throw (IO.userError "second launch not journaled")
+      require (saved.identity == reloaded.identity peer && saved.identity != reloaded.identity binding &&
+        saved.quiescence.isNone && (← reloaded.observesUnjoinedAdmission peer))
+        "wrong second identity or premature join"
+    checkOverlap
+    require (← reloaded.observesUnjoinedAdmission binding) "first generation already joined"
 
     IO.FS.writeFile (fixture.root / "join-delegated") ""
     fixture.waitFor "executor-joined"
@@ -468,6 +508,26 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       "the terminal observation was saved under a different identity"
     require (decide ((saved.bind (·.quiescence)) = some expected.evidence))
       "the terminal observation was discarded before releasing capacity"
+    -- Offer the first supervisor's real join under the second fence.
+    -- Even the fence reference and the entire dispatch agree.
+    let some borrowed ← supplied.get
+      | throw (IO.userError "missing first join")
+    require (borrowed.reference == expected.evidence && borrowed.binding.identity == expected.identity &&
+      borrowed.binding.handle == handle && borrowed.fence == "launch-fenced") "wrong source join"
+    let queried ← IO.mkRef false
+    let mixed := { executor with
+      close := fun received => do
+        require (received.handle == alternate && received.identity == reloaded.identity peer &&
+          (← reloaded.observesUnjoinedAdmission peer)) "wrong second fence"
+        return some ⟨received, "launch-fenced"⟩
+      observeJoin := fun _ _ => do queried.set true; return some borrowed }
+    let recovering ← openManagedWorker (← fixture.store) (← fixture.journal) mixed.managed
+    let .bound ← recovering.bind alternate | throw (IO.userError "second reattachment")
+    let some .active ← recovering.confirmQuiescence alternate
+      | throw (IO.userError "borrowed a join from the older generation")
+    require (← queried.get) "second worker skipped the join query"
+    let .busy ← recovering.settle alternate | throw (IO.userError "crossed join released a charge")
+    checkOverlap
     managerAvailable.set false
     let some ⟨.active, _⟩ ← stale.observe handle
       | throw (IO.userError "another worker's confirmation changed the stale cache")
@@ -487,13 +547,6 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
       "replaying retained or cached confirmation called the supervisor"
     require ((← store.held).contains (handle.key, handle.dispatch.assignment))
       "confirmation alone released the recovered occurrence"
-    let alternate := { handle with key.generation := handle.key.generation + 1 }
-    store.reserve alternate.key
-    let .grant (.recorded (.granted _)) ← store.grant alternate.key handle.dispatch.operation
-        ⟨handle.dispatch.claimant, none, handle.dispatch.descriptor⟩
-      | throw (IO.userError "missing rival generation")
-    require ((← store.dispatch alternate.key) == some handle.dispatch)
-      "the alternate dispatch differed beyond generation"
     let releases ← IO.mkRef 0
     let reconnect := fun (authority : ManagedExecution UInt64 UInt64 String UInt32) => do
       let ledger ← fixture.store
@@ -522,10 +575,30 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
     require ((← releases.get) == 2) "cached negative settlement called the ledger again"
     require ((← store.held) == #[(alternate.key, alternate.dispatch.assignment)])
       "wrong generation's hold after replay"
-    let some .quiescent ← later.revoke alternate | throw (IO.userError "unused revoke")
-    let cleanup ← openManagedWorker store (← fixture.journal) wrong
-    let .bound ← cleanup.bind alternate | throw (IO.userError "unused bind")
-    let .settled true ← cleanup.settle alternate | throw (IO.userError "unused release")
+    let revived ← Boundary.reopen fixture.boundary
+    let cleanup ← openManagedWorker (← fixture.store) (← fixture.journal)
+      (revived.managed fun _ => throw (IO.userError "unexpected relaunch") : ManagedExecution UInt64 UInt64 String UInt32)
+    let .bound ← cleanup.bind alternate | throw (IO.userError "child reattachment")
+    let .unavailable ← cleanup.start alternate | throw (IO.userError "second claim reused")
+    let some .active ← cleanup.confirmQuiescence alternate | throw (IO.userError "premature join")
+    let .busy ← cleanup.settle alternate | throw (IO.userError "second child lost its charge")
+    require ((← revived.recoverResult peer).isNone && (← store.held) ==
+      #[(alternate.key, alternate.dispatch.assignment)]) "crossed result or charge"
+    IO.FS.writeFile (fixture.root / "join-second") ""
+    let .ok 0 ← IO.wait finished.result! | throw (IO.userError "second child did not join")
+    let some .quiescent ← cleanup.confirmQuiescence alternate
+      | throw (IO.userError "second join not recovered")
+    let .settled true ← cleanup.settle alternate | throw (IO.userError "second settlement")
+    let unused := { alternate with key.generation := alternate.key.generation + 1 }
+    store.reserve unused.key
+    let .grant (.recorded (.granted _)) ← store.grant unused.key unused.dispatch.operation
+        ⟨unused.dispatch.claimant, none, unused.dispatch.descriptor⟩
+      | throw (IO.userError "missing unused grant")
+    let .bound ← later.bind unused | throw (IO.userError "unused generation")
+    let some .quiescent ← later.revoke unused | throw (IO.userError "unused revoke")
+    let unusedWorker ← openManagedWorker store (← fixture.journal) wrong
+    let .bound ← unusedWorker.bind unused | throw (IO.userError "unused bind")
+    let .settled true ← unusedWorker.settle unused | throw (IO.userError "unused release")
     require (← store.held).isEmpty "settled capacity remained reserved"
     require (decide ((← boundary.retire binding) = some expected)) "terminal evidence changed"
     require ((← boundary.run binding (throw (IO.userError "fenced launch ran") : IO Unit)).isNone)
@@ -533,6 +606,7 @@ private def Fixture.exercise (fixture : Fixture) : IO Unit := do
   finally
     IO.FS.writeFile (fixture.root / "join-payload") ""
     IO.FS.writeFile (fixture.root / "join-delegated") ""
+    IO.FS.writeFile (fixture.root / "join-second") ""
     IO.FS.writeFile (fixture.root / "controller-return") ""
 
   let delayedKey : Key := ⟨2, 1⟩
@@ -636,6 +710,6 @@ def main : List String → IO Unit
     | "exercise" => fixture.exercise
     | "controller" => fixture.controller
     | "executor" => fixture.executor
-    | "payload" | "delegated" => fixture.payload mode
-    | _ => throw (IO.userError "expected exercise, controller, executor, payload, or delegated mode")
+    | "payload" | "delegated" | "second" => fixture.payload mode
+    | _ => throw (IO.userError "expected exercise, controller, executor, payload, delegated, or second mode")
   | _ => throw (IO.userError "expected MODE LEAN FIXTURE SQLITE ROOT")
