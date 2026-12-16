@@ -30,6 +30,7 @@ import HydraPlanning.Planning.Measured
 import HydraForecast.PhaseTelemetry.Advice
 import HydraPlacementLaws.Planning.Measured.Trace
 import HydraPlacementLaws.Planning.RecordingFile.RetainedCpu
+import HydraPlacementLaws.Planning.RecordingFile.PairedCpu
 import HydraPlacementLaws.Planning.RecordingFile.Trace
 import HydraPlanning.Planning.RecordingFile
 import HydraPlanning.Planning.Scope
@@ -1046,7 +1047,7 @@ Unfold observation on the two singleton matches. Recover the CPU increase from t
 In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings, recording-paired-cpu") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when all required alternatives pass the {bpref "recording-planner-rates"}[replay diagnostic] and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
@@ -1154,6 +1155,22 @@ In `lean-tests/RecordingForecast.lean`, two elapsed sources change incarnation a
 Removing all observed rows from a prepared report still lets both the covered comparison and the raw forecast reader move the job to B. The original read evidence depends on the recording route.
 
 A completion timestamp leaves the age of the first reading unknown. Counters 10 to 15 and 90 to 95 can produce the same interval. Protect publication and retain independent readings to check the physical source. A filename or citation cannot enforce a correction policy. Across replacement the {bpref "resumed-cpu-endpoints"}[accounting check] also needs a protected cursor and common meter at each join. File advice neither maintains that cursor nor requires telemetry to admit work.
+:::
+
+:::theorem "recording-paired-cpu" (parent := "forecast-implementation") (uses := "recording-planner-readings, held-cpu-inputs, metered-file-grid, scoped-cpu-accounting") (lean := "Hydra.Controller.Planning.RecordingFile.identifiesCpu, Hydra.Controller.Planning.RecordingFile.HeldInput, Hydra.Controller.Planning.RecordingFile.RetainedRates.paired, Hydra.Controller.Planning.RecordingFile.HeldInput.overlap")
+Take a changed metered file comparison and a successful CPU replay on its original inputs. For a slot, check that every matching resource name on this grid identifies the requested worker, CPU metric and slot. Replay supplies the resource’s existence. The name check alone could pass on an empty grid.
+
+At one index after the hard dimensions, recover the proposal’s CPU rate, the configured limit and the competing load in the actual planner input. Trace that load to its policy and pair in the ordered file reads. Delay from the final reading to the cut consumes both age and persistence budgets. The load is the least whole milli-thread rate covering the observed CPU increase over that pair’s duration.
+
+Given the physical increments represented by the historical recording and the live pair, their measured microseconds add to the union total exactly when the intersection costs zero. The integrated proposal rates and the held rate over its own measured duration bound the combined measurement including overlap, in milli-threads times microseconds. Count that live measurement once. Repeating its rounded rate as a prediction across slots does not repeat the measurement.
+:::
+
+:::proof "recording-paired-cpu"
+Follow the retained column through projection and the hard resource prefix. The name check identifies its coordinates. The binding and sample filters have one match each. Pair the binding with the file at its position in the original read sequence, then apply the CPU and time checks. Split the two measured totals into their union and intersection.
+
+In `RecordingForecast.lean`, worker A’s history uses 95 CPU microseconds in each of two 100-microsecond intervals. Reusing its first interval for held load yields 950 held and 950 proposed milli-threads at both slots. The two measurements sum to 285 microseconds for a union of 190. A one-millisecond delay consumes all but 100 microseconds of the age budget and 200 of the horizon. Reducing either budget by one microsecond blocks complete comparison. A missing or decreasing counter or changed final incarnation also blocks it.
+
+The grid begins at the acquisition cut. Clock calibration, actual launch time, future demand and the physical populations still need independent evidence. Two labels can name overlapping work.
 :::
 
 # Comparing worker stores

@@ -5,6 +5,7 @@ import HydraForecast.PhaseTelemetry.Advice
 import HydraForecast.RecordingForecast.Coverage
 import HydraForecast.RecordingForecast.RetainedCpu
 import HydraMetering.ProfileCharge
+import HydraPlacementLaws.Planning.RecordingFile.PairedCpu
 
 open Hydra.Scheduler Hydra.Scheduler.PhaseTelemetry
 open Hydra.Usage.PhaseRecording
@@ -258,6 +259,8 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let history ← RecordingForecast.readHistory cfg.recordings
     let initial ← IO.ofExcept hard.plan
     let audit := fun mode id => RecordingForecast.retainedCpu? cfg history 120 mode hard initial 120 "1/0" id
+    expect ((Array.range 2).all fun i => Planning.RecordingFile.identifiesCpu cfg "A" i &&
+      Planning.RecordingFile.identifiesCpu cfg "B" i) "ambiguous projected CPU name"
     if timely then
       let some busy := audit .complete "a" | throw (IO.userError "lost measured CPU")
       let some idle := audit .complete "b" | throw (IO.userError "lost measured idle")
@@ -390,6 +393,36 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "recordings" (toJson #[sourceA, sourceB])
     |>.setObjVal! "offers" (targets cut)
   let revised := { idle with profile.points := #[⟨100, some 0, none, none⟩, ⟨100, some 101, none, none⟩] }
+  -- Reuse the first measured interval of A's past recording as its
+  -- competing load. The checks cannot identify physical overlap.
+  let sharedMeter := (meter "A").setObjVal! "scope" (toJson busy.profile.scope)
+    |>.setObjVal! "incarnation" (toJson busy.profile.citation.build)
+  let shared := fun (age persist : Nat) =>
+    let policy := bindings[0]!.setObjVal! "expected" sharedMeter
+      |>.setObjVal! "maxAgeUsec" (toJson age) |>.setObjVal! "persistUsec" (toJson persist)
+    observed.setObjVal! "baseline" ((baseline.setObjVal! "slots" (toJson 2))
+      |>.setObjVal! "bindings" (toJson #[policy, bindings[1]!]))
+  let publishPair := fun (incarnation : String) (last : Option Nat) => do
+    let start : Hydra.Usage.PhaseSampler.Reading :=
+      ⟨busy.profile.citation.build, 500, some 70, none, none⟩
+    let finish : Hydra.Usage.PhaseSampler.Reading := ⟨incarnation, 600, last, none, none⟩
+    IO.FS.writeFile (file "A") (Json.mkObj [("meter", sharedMeter), ("lastAtMs", toJson (cut - 1)),
+      ("first", toJson start), ("last", toJson finish)]).compress
+  let deny := fun config => runAt cut config "B inputs" false 1 cut (some 1) (pure ())
+  publishPair "capture-A" (some 165)
+  runAt cut (shared 1100 1200) "B inputs" true 2 cut (some 3) (pure ())
+  let some predicted ← projected.get | throw (IO.userError "missing paired forecast")
+  let #[_, x, y, _, _] := predicted.resources | throw (IO.userError "wrong paired grid")
+  let #[job] := predicted.requests | throw (IO.userError "wrong paired request")
+  let #[candidate, _] := job.alternatives | throw (IO.userError "wrong paired offers")
+  expect (x.held == 950 && y.held == 950 && candidate.charges == #[1,950,950,0,0])
+    "held and proposed CPU did not count the common interval"
+  deny (shared 1099 1200)
+  deny (shared 1100 1199)
+  for (id, value) in [("capture-A", none), ("capture-A", some 69), ("replacement", some 165)] do
+    publishPair id value
+    deny (shared 1100 1200)
+  IO.FS.writeFile (file "A") (sample "A" (some 10) cut).compress
   -- Replace the file as the reader takes its cut. Only the next comparison
   -- sees the revision, although both versions have the same citation.
   runAt cut observed "B inputs" true 2 cut (some 3) (write sourceB revised)
