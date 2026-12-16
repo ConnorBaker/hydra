@@ -268,6 +268,10 @@ name = "hydra-lib-jobset-laws"
 path = "packages/jobset/laws"
 
 [[require]]
+name = "hydra-lib-jobset-sqlite"
+path = "packages/jobset/implementations/sqlite"
+
+[[require]]
 name = "hydra-lib-managed-build"
 path = "packages/nix/implementations/managed-build"
 

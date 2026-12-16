@@ -1,5 +1,6 @@
 module
 
+public import HydraJobsetApi.AttemptLogs
 public import HydraNix.Direct
 public import HydraDirect.Controller
 public import HydraDirect.JobsetDispatch
@@ -250,10 +251,11 @@ public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Real
   | .ok result => return result
   | .error failure => throw (IO.userError failure.message)
 
-private def Tools.localDispatch (tools : Tools) (progress : Option Store.Realization.Progress) :
+private def Tools.localDispatch (tools : Tools) (progress : Option Store.Realization.Progress)
+    (capture : Option (String × Agent.NixActivities.Record) := none) :
     AdmissionDispatch := fun observer admission =>
   Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩
-    tools.storeDir admission.job admission.selection.output observer progress
+    tools.storeDir admission.job admission.selection.output observer progress capture
 
 /-- Invoke Iets and realize through the configured Nix store. -/
 public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := none) : Runtime where
@@ -289,6 +291,7 @@ private structure LocalService where
   state : Std.Mutex State
   epoch : String
   progress : Option ProgressDispatch
+  archive : Option (Tools × AttemptLogs.Sink)
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
@@ -507,6 +510,40 @@ public theorem stepSnapshot_at (id selection drv rows run) (i : Nat) :
       else b := by
   simp only [stepSnapshot, Array.getElem?_map]
 
+private structure Capture where
+  tools : Tools
+  sink : AttemptLogs.Sink
+  invocation : String
+  record : IO.Ref (Option (UInt32 × Agent.NixActivities.Transcript))
+
+private def archiveWarning : BaseIO Unit := do
+  discard <| (IO.eprintln "could not retain direct jobset attempt log").toBaseIO
+
+private def LocalService.capture (service : LocalService) : BaseIO (Option Capture) := do
+  let some (tools, sink) := service.archive | return none
+  let .ok bytes ← (IO.getRandomBytes 32).toBaseIO | archiveWarning; return none
+  let n := bytes.foldl (init := 0) fun n byte => n * 256 + byte.toNat
+  return some ⟨tools, sink, toString n, ← IO.mkRef none⟩
+
+private def Capture.dispatch (c : Capture) (progress : Option Store.Realization.Progress) :
+    AdmissionDispatch :=
+  c.tools.localDispatch progress
+    (some (c.invocation, fun code transcript => c.record.set (transcript.map (code, ·))))
+
+private def Capture.retain (c : Capture) (service : LocalService) (jobset : Jobset) (id : Nat)
+    (admission : Admission) (result : Build) : IO Unit := do
+  let some (code, trace) ← c.record.get | return
+  let drv := admission.job.drvPath
+  let selection := result.selection
+  let key : LogKey := ⟨jobset.project, jobset.name, service.epoch, id, selection, some ⟨trace.ordinal, drv⟩⟩
+  let some detail ← service.run key.project key.name key.epoch key.id | return
+  unless admission.source.id == id && selection.name == admission.selection.name &&
+      selection.output == admission.selection.output && result.derivationPath == drv &&
+      (result.activities.bind (·[trace.ordinal]?)).any (·.closed) && key.resolve detail == some drv do return
+  let some text := trace.read? ⟨c.invocation, drv, selection.output⟩ trace.activityId trace.ordinal | return
+  let binding : LogBinding := ⟨key, drv, ⟨c.sink.authority, c.invocation, toString trace.activityId⟩⟩
+  c.sink.append binding code result.status text
+
 private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset) (selection : Selection)
     (admission : Admission) : IO Unit := do
   let derivationPath := admission.job.drvPath
@@ -514,12 +551,13 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
   service.updateRun index id fun run =>
     { run with builds := run.builds.push { selection, status := .running, derivationPath, timing := began.start } }
   let activities ← IO.mkRef none
-  let runtime := match service.progress with
-    | none => service.runtime
-    | some dispatch =>
-      let publish : Store.Realization.Progress := fun rows =>
-        service.updateRun index id (stepSnapshot id selection derivationPath rows)
-      { service.runtime with dispatch := dispatch publish }
+  let capture ← service.capture
+  let publish : Store.Realization.Progress := fun rows =>
+    service.updateRun index id (stepSnapshot id selection derivationPath rows)
+  let runtime := match capture, service.progress with
+    | some c, progress => { service.runtime with dispatch := c.dispatch (progress.map fun _ => publish) }
+    | none, some dispatch => { service.runtime with dispatch := dispatch publish }
+    | none, none => service.runtime
   let observation ← runtime.observeBundleFrom none admission
     (some fun rows => activities.set (some rows))
   let ended ← Stamp.now
@@ -530,6 +568,8 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
   let result := { observed with declaredInputs, activities := ← activities.get, timing := began.finish ended }
   service.updateRun index id fun run => { run with builds := run.builds.map fun build =>
     if build.selection == selection then result else build }
+  if let some c := capture then
+    if let .error _ ← (c.retain service jobset id admission result).toBaseIO then archiveWarning
 
 private def LocalService.evaluate (service : LocalService) (index : Nat) (jobset : Jobset) (run : Run) : IO Unit := do
   let source : Invocation := ⟨run.id, jobset.source, jobset.arguments⟩
@@ -631,6 +671,19 @@ private def Config.logReader (config : Config) : IO (Option LogReader) := do
   let tools := config.tools
   return some (← Store.Nix.openLogReader tools.nixStore tools.store tools.storeDir)
 
+private def openLocal (jobsets : Array Jobset) (runtime : Runtime)
+    (logReader : Option LogReader) (progress : Option ProgressDispatch)
+    (archive : Option (Tools × AttemptLogs.Sink)) : IO Service := do
+  validateJobsets jobsets
+  let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
+  let epoch ← freshEpoch false
+  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress, archive⟩
+  return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
+    service.history, service.run, service.historyPage,
+    (do return { mode := .local, topology := runtime.topology,
+                 machines := ← runtime.machines, jobsets := ← service.list }),
+    service.steps, service.jobPage, logReader.map service.log, service.catalog, none⟩
+
 /-- Open a process-local service with caller-supplied evaluation and realization.
 Accepted triggers share the active invocation while it is running. The next
 permitted trigger after observation ends creates a new invocation, even with
@@ -640,15 +693,15 @@ the ordinary runtime dispatcher. It must publish snapshots in receipt order.
 Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime)
     (logReader : Option LogReader := none) (progress : Option ProgressDispatch := none) : IO Service := do
-  validateJobsets jobsets
-  let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
-  let epoch ← freshEpoch false
-  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress⟩
-  return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
-    service.history, service.run, service.historyPage,
-    (do return { mode := .local, topology := runtime.topology,
-                 machines := ← runtime.machines, jobsets := ← service.list }),
-    service.steps, service.jobPage, logReader.map service.log, service.catalog, none⟩
+  openLocal jobsets runtime logReader progress none
+
+/-- Record only commands launched here by the direct local adapter. -/
+public def withAttemptLogs (config : Config) (sink : AttemptLogs.Sink) (use : Service → IO α) : IO α := do
+  unless config.workers.isNone && (config.tools.store == "local" || config.tools.store == "daemon") do
+    throw (IO.userError "attempt logs require direct realization in a local or daemon store")
+  Iets.withProcesses fun processes => do
+    use (← openLocal config.jobsets (← config.runtime (some processes)) (← config.logReader)
+      config.progressDispatch (some (config.tools, sink)))
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do

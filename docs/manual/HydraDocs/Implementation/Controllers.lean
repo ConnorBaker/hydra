@@ -64,6 +64,8 @@ import HydraRegistrySQLite.RealizationRegistration
 import HydraAdmissionSQLite.SharedRealization
 import HydraRegistry.StandingEvaluation
 import HydraJobsetApi.ActivityObservation
+import HydraJobsetApi.AttemptLogs
+import HydraJobsetSQLite.AttemptLogs
 import HydraJobsetApi.Service
 import HydraRegistryLaws.Protocol.JobsetRegistration.AllocationHistory
 import HydraRegistryLaws.Protocol.JobsetRegistration.Realization
@@ -492,6 +494,14 @@ A position can refer to another derivation after the trace changes. Checking the
 A checked attempt log requires a separately retained binding for the full lookup key, derivation path, provider authority, physical attempt and stream. Without that binding the check accepts neither an attempt claim nor a derivation log. Two steps can resolve to the same path. Changing the step ordinal, epoch or stream breaks the binding.
 
 The installed v1 route requests only the derivation scope. It returns `logScope` alongside the unchanged `log` object. The Perl reader treats an older response without that field as derivation scope and refuses other scopes. Attempt-specific access still requires a provider that retains and authenticates the binding and its log bytes.
+:::
+
+:::theorem "direct-attempt-logs" (parent := "jobset-web-implementation") (uses := "jobset-log-scope, nix-build-transcript") (lean := "Hydra.Jobset.AttemptLogs.checked_exact, Hydra.Jobset.AttemptLogs.Reader.readAttemptLog, Hydra.Web.Jobsets.withAttemptLogs, Hydra.Jobset.SQLite.AttemptLogs.provision, Hydra.Jobset.SQLite.AttemptLogs.sink, Hydra.Jobset.SQLite.AttemptLogs.reader")
+An accepted lookup has the requested binding, scope, key and derivation. This check assumes the reader recovered independent evidence. The direct gateway assigns a fresh attempt to one physical Nix client invocation. The stream is its decimal build activity ID. Nix can share the underlying builder work. Only the selected derivation’s closed build step qualifies. The archive keeps normalized lines, command exit and observed outcome separately. Missing logs and archive failures leave the outcome unchanged.
+
+For a direct local or daemon store without a worker pool, use `hydra-direct-gateway --init-attempt-logs SQLITE DATABASE > ARCHIVE.json` once with absolute paths in a private deployment. Protect the binary, configuration and database directory. Builder output may contain secrets. Start `hydra-direct-gateway --record-attempt-logs ARCHIVE.json CONFIG`. Save the project, jobset name, epoch, numeric run ID, segmented selection and step (zero-based ordinal and exact derivation subject) as the fields `project`, `name`, `epoch`, `id`, `selection` and `step` of `STEP.json`. Run `hydra-direct-gateway --attempt-bindings ARCHIVE.json STEP.json` and save one returned object as `BINDING.json`. Then `hydra-direct-gateway --read-attempt-log ARCHIVE.json BINDING.json` returns that observation or `null` for a miss.
+
+SQLite commits the binding and bytes together under the configured history. Reads still work after the process-local run history disappears. Retention requires the original protected database. A copy inherits its identity. This CLI adds no HTTP access or automatic pruning.
 :::
 
 :::theorem "jobset-log-exchange" (parent := "jobset-web-implementation") (uses := "jobset-gateway-endpoint, jobset-gateway-substitution, jobset-log-scope") (lean := "Hydra.Jobset.BuildLog, Hydra.Jobset.Service.logsEnabled, Hydra.Jobset.Service.log, Hydra.Protocol.JobsetGateway.logMatches, Hydra.Web.Http.Observation.log_exchange_iff, Hydra.Web.Http.Observation.log_support_visible")
