@@ -252,22 +252,10 @@ private def authorizeSubmission (binding : RegistrationBinding)
 
 private abbrev Observation := AdmissionLoop.Observation UInt64 UInt64 String
 
-private def unavailable : Observation → Option IO.Error
-  | .pendingReadFailed cause | .candidateReadFailed cause | .authorizationFailed _ cause
-  | .recovered _ (.journalReadFailed cause) | .recovered _ (.lookedUp (.error cause) _)
-  | .recovered _ (.lookedUp _ (some (.error cause)))
-  | .submission _ (.preparationUncertain cause) | .submission _ (.submitted _ (some (.error cause))) =>
-    some cause
-  | .submission _ (.submitted attempt _) =>
-    match attempt.result with
-    | .error cause => some cause
-    | .ok _ => none
-  | _ => none
-
 private def log (observations : Array Observation) (compact : Bool) : IO Bool := do
   let mut failed := false
   for observation in observations do
-    if let some cause := unavailable observation then
+    if let some cause := observation.unavailable then
       failed := true
       IO.eprintln s!"hydra-scheduler: {cause}"
     if compact then

@@ -2,6 +2,10 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
+import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraRegistryPostgres.JobsetRunRegistry
+import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraStore.PublicationEvidence
 import HydraWorkerFilesystem.ExecutionBoundary
@@ -125,6 +129,34 @@ private def replay (pool : Managed.Pool) (handle : DispatchHandle)
     | throw (IO.userError "replacement lost retained evidence")
   require (bytes == original && (← pool.store.held).isEmpty) "replacement changed receipt or hold"
 
+-- Prepare only the registration and its expected first proposal. The
+-- command must make the original grant on this ledger, including when
+-- the subsequent Start is refused by a stale worker.
+open Hydra.Controller Hydra.Controller.DurableQueue PostgresAdmission.Identity in
+private def enroll (tx : Hydra.Sql.Postgres.Transaction) (pool : Managed.Pool)
+    (fleet : Controller.WarmPool.Postgres.Config) : IO (DispatchHandle × RegistrationOrigin) := do
+  let some pin := pool.store.lineage | throw (IO.userError "missing managed ledger")
+  let c : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
+  discard <| PostgresJobsetRunRegistry.openWith tx
+  let registry ← PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  provisionSource tx c
+  provisionLedger tx tx c .managedWarm
+  provisionCaller tx tx c .managedWarm
+  provisionEnrollment tx tx c .managedWarm
+  HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits
+    #[NamedRealizationConsumer.Postgres.ManagedWarm.role 19] .managedWarm
+  let work ← IO.ofExcept (LaunchDescriptor.encode
+    ⟨"fixture", derivation, "out", some output, some "/nix/store", some "local", some "local"⟩)
+  let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let evidence := (Json.mkObj [("placements", toJson #[Json.mkObj [
+    ("id", "local"), ("worker", "worker"), ("claimant", "19"), ("operation", "3"),
+    ("descriptor", toJson work), ("demand", toJson demand)]])]).compress.toUTF8
+  let intent : RealizationHandoff.SelectedIntent := ⟨⟨⟨1, 0⟩, ["build"], "out"⟩, 0, evidence⟩
+  let .registered key ← registry.ensure intent | throw (IO.userError "missing selected realization")
+  let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, demand⟩)
+  retainUsing .managedWarm tx tx c ⟨key, 3, ⟨19, none, descriptor⟩⟩ ⟨.realization intent, "local", "worker"⟩
+  return (⟨key, ⟨3, 19, 0, descriptor⟩⟩, c.origin)
+
 private def exercise (psql service profile directory : System.FilePath)
     (scheduler : Option System.FilePath := none) : IO Unit := do
   IO.FS.createDirAll directory
@@ -141,7 +173,10 @@ private def exercise (psql service profile directory : System.FilePath)
   let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
   let successor ← IO.ofExcept (WorkerInstance.parse "replacement-host-start")
   let echo : Evidence := ⟨derivation, "out", output⟩
-  let handle ← proposal pool ⟨9223372036854775808, 1⟩ echo
+  let (handle, origin) ← if scheduler.isSome then do
+      let (handle, origin) ← enroll tx pool fleet
+      pure (handle, some origin)
+    else do pure (← proposal pool ⟨9223372036854775808, 1⟩ echo, none)
   let binding : Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
@@ -154,21 +189,28 @@ private def exercise (psql service profile directory : System.FilePath)
   let release := directory / "finish-build"
   IO.FS.writeFile file (settings postgres fleet dir port "fixture-system").compress
 
-  let visit := fun (success : Bool) (expected : String) => do
+  let invoke := fun (source : Option Controller.DurableQueue.RegistrationOrigin)
+      (success : Bool) (expected : String) => do
     let some program := scheduler | throw (IO.userError "missing scheduler")
     let config := directory / "scheduler.json"
     let destination := Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat),
       ("claimant", toJson (19 : UInt64))]
-    IO.FS.writeFile config (Json.mkObj [
+    let (command, extra) := match source with
+      | none => ("visit-managed-warm", [])
+      | some o => ("schedule-managed-warm", [
+          ("registry", toJson postgres), ("worker", toJson "worker"), ("admissionBatch", toJson (1 : Nat)),
+          ("evaluationOrigin", toJson o.evaluation), ("realizationOrigin", toJson o.realization)])
+    IO.FS.writeFile config (Json.mkObj (extra ++ [
       ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
       ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
       ("claimants", toJson fleet.claimants), ("profile", "fixture"), ("realizationBatch", toJson (2 : Nat)),
-      ("route", destination)]).compress
+      ("route", destination)])).compress
     let result ← IO.Process.output {
-      cmd := program.toString, args := #["visit-managed-warm", config.toString, "--once"]
+      cmd := program.toString, args := #[command, config.toString, "--once"]
       env := #[("PATH", some "")] }
     require ((result.exitCode == 0) == success && (if success then result.stdout else result.stderr).contains expected)
       s!"unexpected warm scheduler visit: {result.stdout} {result.stderr}"
+  let visit := invoke none
   let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
   let register := fun revision who => do
     let provider ← Controller.ExecutorDirectory.Postgres.openWith tx id
@@ -180,7 +222,22 @@ private def exercise (psql service profile directory : System.FilePath)
   scaler.reopen 19 actor
   withWorker (startArgs service file directory stale) do
     ready
-    if scheduler.isSome then visit false "no confirmed managed warm progress"
+    if let some o := origin then
+      let positions := tx "SELECT r.revision::text || ':' || h.revision::text
+        FROM hydra_resource_reserved.registration_cursor r, hydra_resource_reserved.held_cursor h" true
+      let pristine := do
+        let .unknown ← pool.store.authority handle.key | throw (IO.userError "unexpected reserve")
+        require ((← pool.store.held).isEmpty && (← positions) == "0:0" &&
+          (← tx "SELECT count(*) FROM hydra_grant_proposals.calls" true) == "0")
+          "changed proposals, holds or cursors"
+      pristine
+      invoke (some ⟨o.realization, o.evaluation⟩) false "missing or changed registration source"
+      pristine
+      invoke origin false "no confirmed managed warm progress"
+      require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
+        (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && (← positions) == "1:1")
+        "failed visit lost or changed the original grant or cursor"
+      visit false "no confirmed managed warm progress"
     require ((← call .bind) == .binding .bound) "stale listener could not bind for the negative test"
     require ((← call .start) == .start .unavailable) "stale instance started a managed action"
     require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded &&
@@ -208,7 +265,7 @@ private def exercise (psql service profile directory : System.FilePath)
         (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← entered.pathExists))
         "crossed directory actor spent the original hold"
       register 2 actor
-      visit true "1 active, 0 evidenced"
+      invoke origin true "managed warm admission and held visit finished"
     else
       require ((← call .bind) == .binding .bound) "current worker did not bind"
       require ((← call .start) == .start .started) "current worker did not claim and start"

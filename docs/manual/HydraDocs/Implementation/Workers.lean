@@ -1715,6 +1715,14 @@ The `managed-warm-worker-promotion` VM check keeps the worker and its protected 
 The driver requires a repeated claim from the original actor to report that the occurrence was already claimed without adding unit activity. Admission of another actor waits for the original build to join. After the original supervisor stops, a new systemd instance must read the retained named receipt without starting the prior occurrence. This check concerns one controlled writer loss on a retained execution boundary.
 :::
 
+:::definition "managed-warm-scheduler-command" (parent := "warm-pool-implementation") (uses := "managed-warm-registration-admission")
+Run `hydra-scheduler-postgres schedule-managed-warm CONFIG --once` after provisioning the two managed cursors, source and caller. Extend the {bpref "managed-warm-held-visitor"}[visitor configuration] with the registration service `registry`, original `evaluationOrigin` and `realizationOrigin`, registered `worker` and `admissionBatch` from 1 to 256. Here `realizationBatch` bounds one held page from 1 to 1024. This command requires an already advertised, admitted worker to make new grants. A separate controller owns scaling.
+
+The local planner uses the live charges and the same launch route check as the held visitor. The worker checks the derivation and system. A successful exit reports a pass, even when no grant or build finished. A failed visit can follow a committed grant and cursor updates. Repeat the command against the same histories to revisit held work.
+
+The native branch of `ManagedWarmWorkerService.lean` starts with an enrolled request and no reservation. Swapping the registration origins leaves the proposals and both cursors untouched. A stale listener refuses Start after the exact grant. The next scheduler process visits that hold at the admitted worker. The fixture checks one launch, release after join and receipt replay using simulated manager and store commands.
+:::
+
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
 Pin Deployment UID, ledger history, worker scope and claimant. Every merge patch carries observed `resourceVersion` and UID. Growth from zero requires observed generation, zero counts (including omitted counts) and no Pods matching the Service selector. A terminating Pod can block activation even when counts omit it.
 
