@@ -213,7 +213,7 @@ Hash lookup denotes a partial function on segmented paths. The empty table denot
 A materialized open prefix suffices. The citation checks attempt, immutable journal binding, first ordinal for the segmented name and exact accepted positive answer. Recording a compatible result preserves input provenance given a provisioned binding to source, execution context and journal authority.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage") (tags := "open-obligation")
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-finite-discovery-coverage") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 
@@ -875,6 +875,14 @@ Replay preserves exactly the terminal row count, physical ordinals and resolved 
 :::
 
 After the collector probe, run `lake env lean --run lean-tests/IetsInventoryJournal.lean SQLITE .lake/iets-inventory.sqlite3 .lake/iets-inventory` with the pinned SQLite executable.
+
+:::theorem "iets-finite-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-mixed-inventory-observations, absence-requires-coverage") (lean := "Hydra.Evaluator.IetsInventoryJournal.Projection.answer, Hydra.Evaluator.IetsInventoryJournal.Projection.answer_row, Hydra.Evaluator.IetsInventoryJournal.Projection.discovery, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover, Hydra.Evaluator.IetsInventoryJournal.Sealed.cover_sound")
+For a finite list of segmented names, first require a successful projection of the complete mixed journal. Each requested name needs an exact job row or a cited missing edge in the worker’s slice. Assume one input tree in which the requested positive rows describe real jobs, the cited slices faithfully enumerate their children and each requested job requires every edge on its path. Then the ordinary discovery lookup agrees with that tree on the requested names.
+
+The collector fixture lists the scalar `literal.dot` under `nested` without reporting a job. Its membership remains unresolved. The separate segments `literal` and `dot` encounter a missing edge on the owning slice. Removing the nested inventory in SQLite preserves two positive answers but blocks a request that also needs the missing edge. A late fatal diagnostic or unsuccessful exit blocks certification even when all requested jobs appeared earlier.
+
+The deployment still has to establish the common input and the worker observations. The collector disables aggregate rewriting in this mode. The check says nothing about unlisted dependencies or aggregate constituents.
+:::
 
 :::theorem "iets-overlapping-inventory-agreement" (parent := "shard-discovery-implementation") (uses := "iets-worker-inventory-coverage, iets-mixed-inventory-journal, scoped-membership-agreement") (lean := "Hydra.Evaluator.IetsInventory.Frame.agrees_iff_eqOn, Hydra.Evaluator.IetsInventory.Frame.pairwise_agrees_iff_exists_represents, Hydra.Controller.ShardAuthority.Sealing.replayWith, Hydra.Controller.ShardAuthority.IetsRun.Config.replayChildren")
 For one segmented branch, finite pairwise comparison checks membership on every overlap. All comparisons pass iff one child set realizes the covered slices. Frames come from complete replays checking settled producer and source. Disjoint split slices may differ. Web omissions remain unknown.

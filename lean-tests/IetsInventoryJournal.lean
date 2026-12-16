@@ -59,6 +59,21 @@ private def read {partition : Geometry} (store : Journal.Store ByteArray ByteArr
 private def checkProjection {partition : Geometry} (sealed : Sealed partition) : IO Unit := do
   let projected ← IO.ofExcept (sealed.project.mapError reprStr)
   let query := ["nested", "missing", "job"]
+  let split := ["nested", "literal", "dot"]
+  check ((sealed.cover [split]).isSome == (partition.owner split == sealed.invocation.chunk))
+    "split segments did not follow their missing edge and owning slice"
+  check ((sealed.cover [["nested", "literal.dot"]]).isNone)
+    "a listed but unreported scalar was treated as a missing edge"
+  check ((sealed.cover [["broken"]]).isNone) "a diagnostic decided job membership"
+  if partition.count == 1 then
+    let request := [["good"], ["nested", "a"], query]
+    let some covered := sealed.cover request
+      | throw (IO.userError "two jobs and a witnessed omission did not cover a finite request")
+    let some (.ok job) := covered.answer ["nested", "a"]
+      | throw (IO.userError "the covered job lost its answer")
+    check (!job.drvPath.isEmpty && (covered.omission query).isSome) "coverage lost its job or cited branch"
+    check ((sealed.cover (request ++ [["nested", "inaccessible", "unexamined"]])).isNone)
+      "a diagnostic ancestor decided a larger request"
   if partition.owner query == sealed.invocation.chunk then
     let some omitted := projected.omission query | throw (IO.userError "missing in-slice child remained unaccounted")
     check (omitted.row.producer == sealed.invocation.producer && omitted.frame.request.path == ["nested"])
@@ -165,10 +180,24 @@ private def ablate {partition : Geometry} (store : Journal.Store ByteArray ByteA
   let projected ← IO.ofExcept (missingBranch.project.mapError reprStr)
   check ((projected.omission ["nested", "missing", "job"]).isNone && (projected.reportAt ["nested", "a"]).isSome)
     "missing branch inventory inferred absence or hid a positive"
+  let jobs := [["good"], ["nested", "a"]]
+  check ((missingBranch.cover jobs).isSome &&
+      (missingBranch.cover (jobs ++ [["nested", "missing", "job"]])).isNone)
+    "removing a branch must preserve positives but block a dependent omission"
+  let late := invocation partition request.chunk 19
+  let fatal := ((namedError "[\"nested\",\"literal.dot\"]").replace "false" "true").toUTF8
+  let rows := sample.push fatal
+  record store late rows
+  let late ← read store late rows
+  let .error (.fatalDiagnostic ordinal) := late.project
+    | throw (IO.userError "a late fatal diagnostic passed structural checks")
+  check (ordinal == sample.size && (late.cover jobs).isNone)
+    "a late fatal diagnostic left the early request certified"
   let failed := invocation partition request.chunk 14
   record store failed sample (.error (.commandFailed 1 "failed producer"))
   let failed ← read store failed sample
   let .error (.unsuccessful _) := failed.project | throw (IO.userError "an unsuccessful run authorized omissions")
+  check ((failed.cover jobs).isNone) "a failed command still supplied finite coverage"
   let corrupted := invocation partition request.chunk 15
   let .error (.appendFailed 0 _) ← capture store corrupted (fun push => do
     try push "{\"kind\":\"foreign\",\"attrs\":[]}".toUTF8 catch _ => pure ()

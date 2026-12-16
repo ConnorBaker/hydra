@@ -242,4 +242,88 @@ public theorem Omission.sound {geometry : Geometry} {name : List String} (omissi
     ∃ child suffix, name = omission.frame.request.path ++ (child :: suffix) ∧ child ∉ children :=
   omission.frame.coverage_sound valid ((omission.frame.mem_coverage_iff name).mpr omission.checked)
 
+/-- The answer reported at this exact segmented name. A structural row
+cannot supply a job or a diagnostic. -/
+public def Projection.answer {geometry : Geometry} (projection : Projection geometry)
+    (name : List String) : Option (Except Iets.Diagnostic Iets.Job) := do
+  let row ← projection.reportAt name
+  let .report report := row.event | none
+  if report.name = name then some report.result else none
+
+/-- Each answer comes from a report row for the same segmented name. -/
+public theorem Projection.answer_row {geometry : Geometry} {projection : Projection geometry}
+    {name : List String} {result : Except Iets.Diagnostic Iets.Job}
+    (answered : projection.answer name = some result) :
+    ∃ row, projection.reportAt name = some row ∧ row.event = .report ⟨name, result⟩ := by
+  cases found : projection.reportAt name with
+  | none => simp [answer, found] at answered
+  | some row =>
+    refine ⟨row, rfl, ?_⟩
+    cases event : row.event with
+    | inventory frame => simp [answer, found, event] at answered
+    | report report =>
+      simp [answer, found, event] at answered
+      rw [← answered.1, ← answered.2]
+
+/-- Interpret this mixed journal in the ordinary discovery interface.
+Only a witnessed missing edge supplies negative coverage. -/
+public def Projection.discovery {geometry : Geometry} (projection : Projection geometry) :
+    Hydra.Evaluation.Discovery (List String) Iets.Job Iets.Diagnostic :=
+  ⟨projection.answer, {name | (projection.omission name).isSome}⟩
+
+/-- Require a job or an in-slice omission at every requested name.
+A named diagnostic remains observable but does not decide job membership.
+Check the complete stream before inspecting any requested name. -/
+public def Sealed.cover {geometry : Geometry} (sealed : Sealed geometry)
+    (names : List (List String)) : Option (Projection geometry) := do
+  let .ok projection := sealed.project | none
+  if names.all (fun name =>
+      match projection.answer name with
+      | some result => result.isOk
+      | none => (projection.omission name).isSome) then some projection else none
+
+/-- Agreement on a finite request requires genuine positive observations,
+faithful cited slices and the path edges of actual jobs in the same tree.
+There is no premise that all jobs were emitted. -/
+public theorem Sealed.cover_sound {geometry : Geometry} {sealed : Sealed geometry}
+    {names : List (List String)} {projection : Projection geometry}
+    (checked : sealed.cover names = some projection)
+    (actual : List String → Option Iets.Job) (children : List String → Set String)
+    (positive : ∀ name ∈ names, ∀ row job, projection.reportAt name = some row →
+      row.event = .report ⟨name, .ok job⟩ → actual name = some job)
+    (inventory : ∀ name ∈ names, ∀ omission, projection.omission name = some omission →
+      omission.frame.Represents (children omission.frame.request.path))
+    (edge : ∀ path child suffix job, path ++ child :: suffix ∈ names →
+      actual (path ++ child :: suffix) = some job → child ∈ children path) :
+    sealed.project = .ok projection ∧
+      Set.EqOn projection.discovery.lookup
+        (fun name => (actual name).elim .absent .present) {name | name ∈ names} := by
+  unfold cover at checked
+  cases projected : sealed.project with
+  | error cause => simp [projected] at checked
+  | ok view =>
+    simp [projected, List.all_eq_true] at checked
+    obtain ⟨complete, rfl⟩ := checked
+    refine ⟨rfl, ?_⟩
+    intro name requested
+    dsimp only
+    have decided := complete name requested
+    cases reported : view.answer name with
+    | some result =>
+      cases result with
+      | error diagnostic => simp [reported, Except.isOk, Except.toBool] at decided
+      | ok job =>
+        obtain ⟨row, found, event⟩ := Projection.answer_row reported
+        rw [positive name requested row job found event]
+        exact (Hydra.Evaluation.Discovery.lookup_present_iff _ _ _).mpr reported
+    | none =>
+      have cited : (view.omission name).isSome := by simpa [reported] using decided
+      obtain ⟨omission, found⟩ := Option.isSome_iff_exists.mp cited
+      obtain ⟨child, suffix, path, missing⟩ := omission.sound (inventory name requested omission found)
+      cases answer : actual name with
+      | none => exact (Hydra.Evaluation.Discovery.lookup_absent_iff _ _).mpr ⟨reported, cited⟩
+      | some job =>
+        rw [path] at answer requested
+        exact False.elim (missing (edge _ _ _ job requested answer))
+
 end Hydra.Evaluator.IetsInventoryJournal
