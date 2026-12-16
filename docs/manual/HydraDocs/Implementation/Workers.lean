@@ -89,6 +89,7 @@ import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
 import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
 import HydraQueuePostgres.NamedRealizationConsumer
 import HydraQueuePostgres.NamedRealizationConsumer.Execution
+import HydraQueuePostgres.NamedRealizationConsumer.ManagedObservation
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.NamedRealizationConsumer.Round
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -1770,6 +1771,14 @@ Omit `--once` to repeat the entire pass. Set `interval` in the configuration to 
 Use an independently supervised process per distinct ledger and registration pair. Polling can revisit an active worker after a deferred turn. A marker records consideration, so competing claimant-specific processes that share the same registration cursor can keep advancing past each other’s work. Admission errors can prevent the held visit on that turn. Progress requires finite pending inventories, returning effects, continued service and joint opportunities for capacity, authorization and execution. See {bpref "scheduler-progress"}[scheduler progress].
 
 The `poll` fixture uses two databases with the same request number and claimant. One gate stays closed. After two registration turns the fixture blocks that database’s cursor and checks for one waiting reader. The other scheduler retries a refused Start and stops. Its replacement uses the same held grant with the admitted listener and observes one launch and a named receipt. The closed history remains unreserved.
+:::
+
+:::theorem "managed-warm-historical-observation" (parent := "warm-pool-implementation") (uses := "postgres-managed-report-enrollment, postgres-named-grant-decision, managed-warm-scheduler-polling") (lean := "Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Reader, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.progress, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Confirmed, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.observed, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.winner, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.dispatch, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.readResult, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.Recorded, Hydra.Controller.NamedRealizationConsumer.Postgres.ManagedObservation.recorded")
+Supply the previously authenticated selection and comparison, the protected realization registry and its original managed ledger. Each progress read checks the retained enrollment, registration and charged placement before reading the decision. Successful completion requires that very comparison to have won assignment zero. Its charge describes the hold at the decision read.
+
+On the same continuous history, a later read of the immutable success bytes must pass the supplied decoder for the full dispatch. The decoder owns that binding. The reader needs neither an evaluator connection nor a running worker. Losing the destination registry prevents confirmation. Receipt recovery alone establishes no current store availability, worker quiescence or publication.
+
+In the `poll` branch of `ManagedWarmWorkerService.lean`, allow only read transactions for the observer. Check the absence of a decision before scheduling and the pending charge after a refused visit. Stop both schedulers and the replacement worker after settlement. With no active dispatch or hold, recover the exact named receipt. Cross the registry or ledger with an independent history carrying identical work, change the ordinal or operation, and disconnect the registry. Each attempt must fail. A different assignment yields no result.
 :::
 
 :::definition "kubernetes-warm-worker-scaling" (parent := "warm-pool-implementation") (uses := "warm-worker-launch-gate, warm-pool-idle") (lean := "Hydra.Controller.WarmPool.Kubernetes.activationRevision, Hydra.Controller.WarmPool.Kubernetes.nextActivation, Hydra.Controller.WarmPool.Kubernetes.selectedPod, Hydra.Controller.WarmPool.Kubernetes.readyCondition, Hydra.Controller.WarmPool.Kubernetes.decode, Hydra.Controller.WarmPool.Kubernetes.provider, Hydra.Controller.WarmPool.runFile")
