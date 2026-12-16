@@ -137,6 +137,7 @@ import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueueLaws.WorkerDispatch.GrantStart
 import HydraQueueLaws.WorkerDispatch.GrpcHistory
 import HydraQueueLaws.WorkerDispatch.Retirement
+import HydraQueueLaws.NamedRealizationConsumer.TerminalRetirement
 import HydraWorkerLaws.WorkerDispatch.Interval
 import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraQueueLaws.WorkerDispatch.GrpcObservation
@@ -804,12 +805,16 @@ Place the lookup and guard in one reachable completion history. The exact dispat
 A scripted client can return the same commit while the ledger stays pending. Such a trace cannot have this interpretation. The deployment must justify task scheduling, peer identity, route admission, charge observations and ledger correspondence. The proof stops at the client advance. It requires neither a successful retirement nor a return from the containing sweep.
 :::
 
-:::theorem "named-held-retirement" (parent := "queue-admission-implementation") (uses := "named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.poll, Hydra.Controller.NamedRealizationConsumer.poll_ok_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.return_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.still_current, Hydra.Controller.NamedRealizationConsumer.Service.Visit.after_commit")
+:::theorem "named-held-retirement" (parent := "queue-admission-implementation") (uses := "named-held-completion, named-hidden-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.poll, Hydra.Controller.NamedRealizationConsumer.poll_ok_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.return_iff, Hydra.Controller.NamedRealizationConsumer.Service.Visit.still_current, Hydra.Controller.NamedRealizationConsumer.Service.Visit.after_commit, Hydra.Controller.NamedRealizationConsumer.TerminalRetirement.Visit, Hydra.Controller.NamedRealizationConsumer.TerminalRetirement.continueAt, Hydra.Controller.NamedRealizationConsumer.TerminalRetirement.after_commit, Hydra.Controller.NamedRealizationConsumer.TerminalRetirement.still_stopping")
 Continue the {bpref "named-held-completion"}[ordinary completion exchange] through the SQLite task for that row. Apply the configured client lookup and both local checks to the original grant. After the active reply, read dispatch again. Observing the same assignment and full dispatch raises an error. If this read reflects the sampled successor of the served commit, no pending dispatch remains.
 
 The task returns successfully exactly when that second read succeeds with a different answer from the original dispatch and retirement on the checked client returns either `settled` with either Boolean or `unconfirmed` with a present phase. A task return alone establishes neither settlement nor a successful sweep.
 
 `NamedRealizationScope.lean` runs five SQLite sweeps with a scripted transport over one claimed handle. An invented commit leaves dispatch current and the sweep fails. A real resolution followed by an active phase succeeds with the charge held. On later visits a missing phase fails, an invented `settled false` succeeds without release, and journal retirement plus release removes the hold. Check scope, handle, command order, decision, launch journal and charge after each sweep. The script supplies worker replies without exercising a remote worker.
+
+A later visit can instead begin after a {bpref "named-hidden-completion"}[hidden commit]. With the original receipt, an exact remaining charge and a consumed launch read at the specified cuts, the named entry point recovers the same grant and continues with the checked retirement client. Retirement sends Bind, Revoke and ConfirmQuiescence on a stopping reply. Settlement requires a quiescent or settled reply.
+
+`NamedCompletionCut.lean` uses the installed scoped callback and the named SQLite authority. The named entry point reports a failed visit after the caller discards the committed reply. After reopening the ledger, changing activation after Bind prevents forwarding Revoke. A stopping reply leaves the hold charged. An explicit positive observation permits one exact release while the result remains terminal and the sibling hold stays charged. Following release the held visit refuses before sending another command.
 :::
 
 :::theorem "named-held-service" (parent := "queue-admission-implementation") (uses := "sqlite-held-pairs, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Service.recorded")
