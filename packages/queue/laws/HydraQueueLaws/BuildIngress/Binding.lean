@@ -388,16 +388,18 @@ public theorem Snapshot.Extends.keeps {early late : Snapshot} (later : early.Ext
 
 /-- Map the local transaction boundaries of this application call to
 images on one protected history. The SQL contract concerns individual
-indexed reads and writes. The write can race other clients before and
-after its own linearization point. -/
+indexed reads and writes. Each read sees a snapshot during the lookup.
+Another writer can commit after an empty SELECT but before its result
+reaches the listener. A hit persists through the remainder of the call. -/
 public def Transactions (config : Json) (scope : Scope) (service : Service)
     (id : Identity) (cut : World → Snapshot) : Prop :=
   ∀ db targets, Configured config scope service db targets →
     (∀ a b, SQLite.lookup db id a = .ok none b →
-      (cut a).Extends (cut b) ∧
-        (cut b).model.bindings (directIntent id ByteArray.empty).origin = none) ∧
+      ∃ seen : Snapshot, (cut a).Extends seen ∧ seen.Extends (cut b) ∧
+        seen.model.bindings (directIntent id ByteArray.empty).origin = none) ∧
     (∀ build key bytes a b, Indexed db id build key bytes a b →
-      (cut a).Extends (cut b) ∧ (directIntent id bytes, key) ∈ (cut b).rows) ∧
+      ∃ seen : Snapshot, (cut a).Extends seen ∧ seen.Extends (cut b) ∧
+        (directIntent id bytes, key) ∈ seen.rows) ∧
     (∀ work bytes result a b, targets.find? (·.1 == work) = some (work, bytes) →
       Ensured db id bytes result a b →
       ∃ before after : Snapshot, (cut a).Extends before ∧
@@ -413,17 +415,20 @@ public theorem SubmittedBy.retained {bytes : ByteArray} {cut : World → Snapsho
   obtain ⟨db, targets, configured, trace⟩ := submitted
   obtain ⟨miss, read, write⟩ := sql db targets configured
   rcases trace with hit | ⟨mid, attempted, absent, allowed, issued | conflict⟩
-  · obtain ⟨later, present⟩ := read _ _ _ _ _ hit
-    exact ⟨later, (Inventory.check_exact (cut b).checked _ _).mpr present⟩
+  · obtain ⟨seen, prior, later, present⟩ := read _ _ _ _ _ hit
+    exact ⟨prior.trans later, later.keeps ((Inventory.check_exact seen.checked _ _).mpr present)⟩
   · obtain ⟨rfl, called⟩ := issued
     obtain ⟨before, after, prior, committed, step, later⟩ := write _ _ _ _ _ allowed called
     have kept := (Runtime.hidden_receipt (initial := before.model) [] committed []).2
-    exact ⟨(miss _ _ absent).1.trans (prior.trans (step.trans later)), later.keeps kept⟩
+    obtain ⟨_, first, returned, _⟩ := miss _ _ absent
+    exact ⟨(first.trans returned).trans (prior.trans (step.trans later)), later.keeps kept⟩
   · obtain ⟨_, raced, hit⟩ := conflict
     obtain ⟨_, _, prior, _, step, later⟩ := write _ _ _ _ _ allowed raced
-    obtain ⟨last, present⟩ := read _ _ _ _ _ hit
-    exact ⟨(miss _ _ absent).1.trans (prior.trans (step.trans (later.trans last))),
-      (Inventory.check_exact (cut b).checked _ _).mpr present⟩
+    obtain ⟨_, first, returned, _⟩ := miss _ _ absent
+    obtain ⟨seen, next, last, present⟩ := read _ _ _ _ _ hit
+    have initial := (first.trans returned).trans (prior.trans step)
+    exact ⟨initial.trans (later.trans (next.trans last)),
+      last.keeps ((Inventory.check_exact seen.checked _ _).mpr present)⟩
 
 /-- An indexed winner may have been admitted on a different listener.
 A miss followed by a successful ensure uses exactly this listener's
@@ -466,8 +471,8 @@ public theorem ObservedBy.retained {bytes : ByteArray} {cut : World → Snapshot
     ∃ mid, (cut a).Extends (cut mid) ∧
       recorded (cut mid).model (directIntent id bytes) key := by
   obtain ⟨db, targets, mid, configured, hit⟩ := observed
-  obtain ⟨later, found⟩ := (sql db targets configured).2.1 _ _ _ _ _ hit
-  exact ⟨mid, later, (Inventory.check_exact (cut mid).checked _ _).mpr found⟩
+  obtain ⟨seen, prior, later, found⟩ := (sql db targets configured).2.1 _ _ _ _ _ hit
+  exact ⟨mid, prior.trans later, later.keeps ((Inventory.check_exact seen.checked _ _).mpr found)⟩
 
 /-- After a hidden commit, replacements must continue the same checked
 prefix. This gives both key uniqueness and replay independent of capacity. -/

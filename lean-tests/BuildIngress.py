@@ -8,6 +8,7 @@ from runpy import run_path
 from shutil import copyfile
 import subprocess
 import sys
+import time
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 
@@ -243,14 +244,59 @@ sys.exit(result.returncode)
         assert not any(path.exists() for path in (order, order.with_suffix(".json.direct"), boundary, registry))
         assert registrations() == saved
 
-    # The same authorized build under a fresh token has its own binding.
+    # Let SQLite finish an empty indexed lookup, then hold its output until
+    # another listener commits the same build with different placement bytes.
+    # Both listeners are authorized. Only the first commit chooses the offers.
+    delay = Path.cwd() / "delay-lookup"
+    missed = Path.cwd() / "missed"
+    resume = Path.cwd() / "resume"
+    reread = Path.cwd() / "reread"
+    delay.write_text(f"""#!{sys.executable}
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+args = sys.argv[1:]
+sql = sys.stdin.buffer.read() if "-readonly" in args else None
+result = subprocess.run([{tools.sqlite!r}, *args], input=sql, stdout=subprocess.PIPE)
+if result.returncode == 0 and sql and b"WHERE invocation = '0' AND attempt_number = '0'" in sql:
+    if result.stdout.strip():
+        Path({str(reread)!r}).touch()
+    else:
+        Path({str(missed)!r}).touch()
+        deadline = time.monotonic() + 20
+        while not Path({str(resume)!r}).exists():
+            if time.monotonic() > deadline:
+                raise TimeoutError("competing registration")
+            time.sleep(0.02)
+sys.stdout.buffer.write(result.stdout)
+sys.exit(result.returncode)
+""")
+    delay.chmod(0o700)
+    with start(revised, str(delay)) as slow, start(targets) as client:
+        pending = slow.Submit.future(second, timeout=35)
+        try:
+            deadline = time.monotonic() + 10
+            while not missed.exists():
+                if time.monotonic() > deadline or pending.done():
+                    raise AssertionError("expected an indexed miss before registration")
+                time.sleep(0.02)
+            assert registrations() == saved
+            created = client.Submit(second, timeout=10)
+            assert created.HasField("registered") and created.registered != key, created
+            committed = registrations()
+            assert committed != saved
+        finally:
+            resume.touch()
+        assert pending.result() == created == wire.SubmitReply(request=second, registered=created.registered)
+        assert reread.exists() and registrations() == committed
+
     # A distinct approved build has the same derivation and output but a
     # different policy. Neither fresh registration inherits the old grant.
     third = wire.SubmitRequest(identity=wire.Identity(**scope, token="run-3/out"), build=changed.build)
     assert third.build.expected_path == build.expected_path and third.build.policy != build.policy
     with start(targets) as client:
-        created = client.Submit(second, timeout=10)
-        assert created.HasField("registered") and created.registered != key, created
         alternative = client.Submit(third, timeout=10)
         assert alternative.HasField("registered") and alternative.registered not in (key, created.registered)
     with start([]) as client:
