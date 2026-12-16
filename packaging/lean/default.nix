@@ -47,6 +47,7 @@ let
     lib.optionals (!pkgs.stdenv.hostPlatform.isLinux) [
       "hydra-managed-build"
       "hydra-phase-collect"
+      "hydra-managed-warm-executor"
     ]
   );
   fromDirectory =

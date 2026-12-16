@@ -98,12 +98,19 @@ namespace Admitted
 
 /-- The original route and instance in the slim endpoint's envelope. -/
 public def Input (request payload : String) (worker : WorkerInstance)
-    (occurrence : Recovery.ExecutionIdentity) (route : Ledger) : Prop :=
+    (occurrence : Recovery.ExecutionIdentity) (route : Ledger) (binding : Binding) : Prop :=
   ∃ (json : Json) (input : AdmittedHandoff Ledger),
     Json.parse request = .ok json ∧ fromJson? json = .ok input ∧ (toJson input == json) = true ∧
     WorkerInstance.parse input.workerInstance = .ok worker ∧
     payload = (toJson input.execution).compress ∧ occurrence = input.execution.handoff.identity ∧
-    input.execution.handoff.configuration.launches = route
+    input.execution.handoff.configuration.launches = route ∧
+    binding = ⟨input.execution.handoff.handle.key, input.execution.handoff.handle.dispatch⟩
+
+/-- The route and full dispatch from the handoff decoded by the shared executor. -/
+public def PayloadInput (payload : String) (route : Ledger) (binding : Binding) : Prop :=
+  ∃ (json : Json) (handoff : Handoff Ledger),
+    Json.parse payload = .ok json ∧ handed json handoff ∧ handoff.configuration.launches = route ∧
+    binding = ⟨handoff.handle.key, handoff.handle.dispatch⟩
 
 /-- The slim invocation reads admission for its decoded route and original
 actor. The matched occurrence enters the shared local decision and writes
@@ -111,10 +118,12 @@ a protected join. -/
 public theorem completed_entry {request report : String} {s t : Token} {endpoint : AdmissionEndpoint}
     (done : execute request endpoint s = .ok (.completed report) t) :
     ∃ (payload : String) (worker : WorkerInstance) (occurrence : Recovery.ExecutionIdentity)
-      (originalRoute : Ledger) (dir : Boundary) (binding : Binding) (path : System.FilePath)
+      (originalRoute : Ledger) (originalBinding : Binding) (dir : Boundary)
+      (binding : Binding) (path : System.FilePath)
       (a b c : Token) (history scope host : String) (claimant : UInt64) (port timeoutMs : Nat)
       (observed : { observed : Recovery.ExecutionIdentity // observed = occurrence }),
-      Input request payload worker occurrence originalRoute ∧ occurrence = dir.identity binding ∧
+      Input request payload worker occurrence originalRoute originalBinding ∧ occurrence = dir.identity binding ∧
+      PayloadInput payload (.remoteNamed history scope claimant host port timeoutMs) binding ∧
       (endpoint host port.toUInt16 timeoutMs).readLaunchableAt ⟨history, scope, claimant⟩
         worker ⟨binding.key, binding.dispatch⟩ occurrence a = .ok (some observed) b ∧
       DecisionTarget dir binding b path c ∧ Linked dir binding path c ∧
@@ -128,7 +137,8 @@ public theorem completed_entry {request report : String} {s t : Token} {endpoint
   obtain ⟨worker, _, parsedWorker, done⟩ := Hydra.EST.bind_ok.mp done
   obtain ⟨config, _, binding, _, _, link, _, _, _, _, _, dir, _, _, trace, _⟩ :=
     completed_admission_using done
-  obtain ⟨_, handoff, origin, claim, path, _, e, b, c, w, derivation, _, _, _, _, _, _, _,
+  obtain ⟨jsonPayload, handoff, origin, claim, path, _, e, b, c, w, derivation,
+    parsedPayload, handedPayload, configEq, _, _, bindingEq, _,
     read, matched, decision, linked, joined⟩ := trace
   cases mode : config.launches with
   | remoteNamed history scope claimant host port timeoutMs =>
@@ -143,11 +153,14 @@ public theorem completed_entry {request report : String} {s t : Token} {endpoint
     obtain ⟨⟨observed, called⟩, same, _⟩ := admitted_readback _ _ _ queried
     have rooted : link.isSome = true := (Bool.and_eq_true_iff.mp pinned).2
     rw [rooted] at joined
-    exact ⟨_, worker, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
+    exact ⟨_, worker, _, _, _, dir, binding, path, e, b, c, history, scope, host, claimant,
       port, timeoutMs, observed,
       ⟨json, input, (decoded parsed).1, (decoded decodedInput).1, canonical,
-        (decoded parsedWorker).1, rfl, rfl, rfl⟩,
-      same.symm.trans matched, called, decision, linked,
+        (decoded parsedWorker).1, rfl, rfl, rfl, rfl⟩,
+      same.symm.trans matched,
+      ⟨jsonPayload, handoff, parsedPayload, handedPayload,
+        (congrArg ExecutionConfig.launches configEq).trans mode, bindingEq⟩,
+      called, decision, linked,
       ⟨path, b, c, w, handoff.work, derivation, decision, joined⟩⟩
 
 end Admitted
