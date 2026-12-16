@@ -282,25 +282,11 @@ The registration loop distinguishes a rejected row, a refused registration, a re
 :::
 
 :::theorem "report-materialization-runtime" (parent := "report-materialization-refinement") (uses := "ordered-registration-correspondence, report-receipt-checkpoint-counterexample, selection-from-open-prefix, ordered-runtime-retry, ordered-runtime-lost-reply, ordered-runtime-resumed, ordered-runtime-selection, open-report-pass, named-report-visit, named-first-report-receipt, named-replayed-start-delivery, named-sqlite-replay, named-report-interruption, named-report-hidden-key, named-report-append-retry, named-report-history, named-report-readback, named-report-same-checkpoint, named-report-concurrent-recovery, ordered-runtime-stop") (tags := "open-obligation")
-*Open obligation.* Relate deployed storage and concurrent visits to the {bpref "named-report-history"}[finite recovery history]. Establish one authenticated producer sequence and outcome, faithful prior and range queries, registry linearization through failover and the durable order of competing appends. Identify the actual call reached on process death and the transactions that survived. Establish delivery of external callbacks independently.
+*Open obligation.* Relate deployed storage and concurrent visits to the {bpref "named-report-history"}[finite recovery history]. Authenticate one producer sequence and outcome, justify prior and range queries against that sequence, and connect registry replies and competing appends to protected histories across replacement. For a process that dies inside a call, account for the request it reached and any effect that survived.
 
-The {bpref "named-report-stop"}[named consumer] can preserve earlier receipts through a refusal. A {bpref "named-report-range"}[matching range read] supports the {bpref "named-report-concurrent-recovery"}[prefix comparison] even if a competing writer advanced farther. {bpref "named-report-readback"}[Exclusive readback] can additionally distinguish commit from rollback before any competing successor. The {bpref "ordered-runtime-stop"}[callback trace] locates a failure after the registry reply. It does not imply that an external destination received the callback exactly once.
-
-*Established.* The {bpref "ordered-runtime-page"}[successful step] relates a proposed checkpoint to its poll, classification and ordered registrations. The {bpref "ordered-runtime-selection"}[selection rule] uses the first report for a name when it supplies the requested output. A {bpref "named-first-report-receipt"}[first unmarked page] can produce registration receipts before the consumer observes a seal.
-
-*Lost page notification.* {bpref "ordered-runtime-retry"}[Retry] from the old checkpoint with identical fresh rows, interpretation, job observations, selection and evidence functions. The same intents and keys follow if successful registrations and callbacks record each returned pair, preserve earlier bindings and those bindings survive interruption and polling.
-
-*Lost registration reply.* An {bpref "ordered-runtime-lost-reply"}[I/O error] leaves a confirmed prefix and no checkpoint. The request may have committed. A retained exact binding, possibly from an earlier occurrence, permits replay through that request without allocation.
-
-*Resumption.* Under the same functions and operation laws, a {bpref "ordered-runtime-resumed"}[successful retry] need repeat fresh rows only through the interrupted row. The poll must preserve bindings represented immediately before that call.
-
-Confirmed pairs recur in order. A binding present after the new poll fixes the interrupted request’s key without identifying who allocated it.
-
-A {bpref "open-report-pass"}[pass from zero] reconstructs checkpoints for successful single-report pulls starting on an open journal. The {bpref "named-report-visit"}[named consumer] registers due requests before appending each page. Successful classification respects page splits given fixed policy, work, ordinals and agreement on relevant prior names. A {bpref "named-report-interruption"}[retry through an interrupted row] can confirm the same parent intent. Confirming {bpref "named-report-hidden-key"}[the same key] also requires a common prior prefix and a surviving registry history containing the hidden binding.
-
-After a {bpref "named-report-append-retry"}[checkpoint append error], a successful retry at the same frontier preserves all returned receipt pairs in order if it repeats the page prefix and the registry retains the bindings.
-
-*Provider obligations.* For {bpref "named-sqlite-replay"}[durable replay], authenticate the producer and prefix, justify each first-answer query against that prefix and establish which append committed. Unique callback delivery needs independent evidence.
+* A successful visit supplies {bpref "ordered-runtime-page"}[ordered registration and checkpoint evidence]. When the {bpref "ordered-runtime-selection"}[first answer] supplies the requested output, it can create a realization receipt {bpref "named-first-report-receipt"}[before sealing]. A {bpref "named-report-stop"}[refusal] preserves confirmed earlier receipts and leaves the visit without a new checkpoint.
+* An {bpref "ordered-runtime-lost-reply"}[unanswered registration] may have committed. A {bpref "named-report-hidden-key"}[retained exact binding] fixes its key on replay. A {bpref "named-report-range"}[matching retained range] can recover the same page after a competing writer advances farther. {bpref "named-report-concurrent-recovery"}[Receipt agreement] requires a common registry continuation. A matching range establishes the caller’s observation. It can result from either writer.
+* The named scheduler uses a no-op receipt callback. For consumers with side effects, the {bpref "ordered-runtime-stop"}[callback trace] locates a failure after the registry reply. Delivery and deduplication of those effects require independent evidence.
 :::
 
 # Realization
