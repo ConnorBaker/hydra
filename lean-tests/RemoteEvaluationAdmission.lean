@@ -261,11 +261,27 @@ private def enrollStream (sqlite directory executable : System.FilePath) : IO Un
   let offer := Json.mkObj [("id", toJson "evaluate"), ("worker", toJson "evaluator"),
     ("operation", toJson "41"), ("claimant", toJson (toString claimant)), ("descriptor", toJson work.encode),
     ("demand", toJson (#[⟨"producer", 1⟩] : Array ResourceReservation.Charge))]
-  let selections := #["ready", "late", "absent"].map fun name =>
+  let selections := #["ready", "middle", "late", "absent"].map fun name =>
     Json.mkObj [("name", toJson #[name]), ("output", toJson "out")]
   let enrollment := (Json.mkObj [("placements", toJson #[offer]), ("selections", toJson selections)]).compress.toUTF8
   let .accepted _ ← registry.ensure "stream".toUTF8 "selected-reports".toUTF8 ByteArray.empty enrollment
     | throw (IO.userError "fixture could not register the streaming evaluation")
+
+-- Add direct registrations independently of the streaming selection.
+-- Reconciliation must allocate their grants from the same queue.
+private def enrollArrival (sqlite directory : System.FilePath) (operation : UInt64) : IO Unit := do
+  let registry ← SQLiteRealizationRegistration.openRegistration sqlite
+    (directory / "headless-reports" / "registrations.sqlite")
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let work ← IO.ofExcept (Hydra.Agent.LaunchDescriptor.encode
+    { profile := "build", derivationPath := s!"/nix/store/load-{operation}.drv", outputName := "out" })
+  let offer := Json.mkObj [("id", toJson "arrival"), ("worker", toJson "other-builder"),
+    ("operation", toJson (toString operation)), ("claimant", toJson "25"),
+    ("descriptor", toJson work),
+    ("demand", toJson (#[⟨"other", 1⟩] : Array ResourceReservation.Charge))]
+  let enrollment := (Json.mkObj [("placements", toJson #[offer])]).compress.toUTF8
+  let .registered _ ← registry.ensure ⟨⟨⟨99, 1⟩, [toString operation], "out"⟩, 0, enrollment⟩
+    | throw (IO.userError "could not register competing realization")
 
 def main (args : List String) : IO Unit := do
   let [mode, sqlite, location, portText, executable] := args
@@ -279,6 +295,10 @@ def main (args : List String) : IO Unit := do
     return ← named mode sqlite directory executable endpoint
   if mode.startsWith "queue-" then
     return ← queueCase mode sqlite directory executable endpoint
+  if mode.startsWith "arrival-" then
+    let some operation := (mode.dropPrefix "arrival-").toString.toNat?
+      | throw (IO.userError "expected a competing operation number")
+    return ← enrollArrival sqlite directory operation.toUInt64
   if mode == "stream-enroll" then
     return ← enrollStream sqlite directory executable
   let store ← ReservedSQLite.openStore sqlite (directory / "capacity.sqlite") "fixture evaluator pool" 1

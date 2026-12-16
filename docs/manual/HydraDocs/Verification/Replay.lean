@@ -59,7 +59,11 @@ The evaluator uses stored gzip and the controller Nix-pinned gzip. To prevent th
 tag := "check-report-backlog"
 %%%
 
-In `lean-laws`, `RemoteEvaluationAdmission.py` retains the first {bpref "named-report-checkpoint"}[terminal marker] even when a later snapshot omits it. Starting at ordinal 4, the continuous scheduler commits 15 pages of 32 reports. The fixture requires at least one inventory batch with multiple pages and at most eight pages per batch. It compares all 484 retained rows with the journal and checks the original registration key and the late selection at ordinal 483.
+In `lean-laws`, `RemoteEvaluationAdmission.py` loses the first committed realization registration reply. A fresh scheduler recovers the same key. The grant for operation 42 is already held while the producer journal is open. The consumer retains the first {bpref "named-report-checkpoint"}[terminal marker] even when a later snapshot omits it.
+
+Starting at ordinal 4, three fresh scheduler processes each commit one page of 32 reports. Before each page the fixture registers another realization against a separate resource, reconciles until its grant is held and visits one held realization in a fresh process. Operations 43, 44 and 45 arrive in order. The saved round ends at 43, so the visits are 42, 43 and 42 again. Missing worker routes expose these visits without launching a builder. All four assignments stay charged. The third page registers the selected report at ordinal 99.
+
+The continuous scheduler commits the remaining twelve pages. The fixture requires at least one inventory batch with multiple pages and at most eight pages per batch. It compares all 484 retained rows with the journal and checks the original registration key, the unchanged grant and the late selection at ordinal 483.
 
 A separate replay from identical SQLite snapshots compared 15 `--once` runs with two continuous batches of eight and seven pages. Both retained the same report bytes, offsets, intent keys and evidence, grant states and terminal marker. The number of batches can vary with the {ref "headless-admission-deployment"}[poll interval] and read latency.
 

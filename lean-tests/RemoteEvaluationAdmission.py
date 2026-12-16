@@ -416,14 +416,17 @@ def report_scenario(scheduler, phase, root, sqlite, port, launches, gate):
     settings = {
         "sqlite": sqlite, "ledger": str(ledger), "pool": "streamed evaluation", "registrations": str(registrations),
         "evaluationScopes": ["stream"], "registrationPageSize": 1, "resourceLimits": [
-            {"name": "producer", "maximum": 1}, {"name": "builder", "maximum": 1}],
+            {"name": "producer", "maximum": 1}, {"name": "builder", "maximum": 1},
+            {"name": "other", "maximum": 3}],
+        "realizationBatch": 1,
+        "realizationWorkers": [{"claimant": "26", "host": "127.0.0.1", "port": 1}],
         "evaluators": [{"authority": "fixture-evaluator-journal", "claimant": "23",
                         "host": "127.0.0.1", "port": port, "trustDirectSuccess": True}],
         "evaluationBatch": 1, "interval": 30, "materialization": {
             "reportPage": 1, "selections": [
                 {"authority": "fixture-evaluator-journal", "profile": "stream", "name": [name],
                  "output": "out", "originStore": "daemon", "storeDir": "/nix/store", "placements": [placement]}
-                for name in ("ready", "late", "absent")]},
+                for name in ("ready", "middle", "late", "absent")]},
     }
 
     def once(command, error=None):
@@ -588,6 +591,7 @@ sys.stdout.buffer.write(answer.stdout)
     assert sql(ledger, frontier) == "1", "realization waited for the interrupted checkpoint"
     assert sql(ledger, checkpoints) == "", "the producer sealed before its realization grant"
 
+    assert sql(journal, f"SELECT outcome IS NULL {producer}") == "1"
     unblock(gate)
 
     await_observation(lambda: sql(journal, f"SELECT outcome IS NOT NULL {producer}") == "1", "producer seal", timeout=45)
@@ -638,6 +642,41 @@ sys.stdout.buffer.write(answer.stdout)
     """)
     del settings["interval"], settings["materialization"]["reportPage"]
     config.write_text(json.dumps(settings))
+    # The first round ends at operation 43 even after 44 arrives. The next
+    # starts at 42 with 45 already held. Omitted routes expose visits while
+    # keeping the same assignments charged throughout the report backlog.
+    base = (1 << 63) + int(first_key)
+    cursor = """SELECT json_array(revision, json(CAST(anchor AS TEXT)))
+                FROM hydra_queue_window_cursor
+                WHERE CAST(scope AS TEXT) = '["held-realization-v2",["26"]]';"""
+    for turn, (offset, through) in enumerate(((0, 1), (1, 1), (0, 3)), 1):
+        operation = 42 + turn
+        phase(f"arrival-{operation}")
+        arrived = ("SELECT request_id, generation, assignment, slot_held "
+                   f"FROM hydra_resource_reserved_grants WHERE operation = '{operation}'")
+        # One evaluation turn per realization turn, one registration per
+        # page. The last registration ended the preceding round.
+        for _ in range(2 * (turn + 1)):
+            once("reconcile")
+            if sql(ledger, arrived):
+                break
+        assert sql(ledger, arrived) == f"{base + turn}|0|0|1", sql(ledger, arrived)
+        error = once("execute-realizations", "no route for this realization claimant")
+        visits = [line for line in error.splitlines() if line.startswith("hydra-scheduler: held realization ")]
+        key = f"{base + offset}:0:{42 + offset}"
+        assert visits == [f"hydra-scheduler: held realization {key}: no route for this realization claimant"], error
+        saved = json.loads(sql(ledger, cursor))
+        assert saved == [turn, {"after": key, "through": str(base + through)}], saved
+        assert sql(ledger, grant) == issued
+        once("execute-evaluations")
+        assert sql(ledger, frontier) == str(4 + 32 * turn)
+        assert sql(ledger, checkpoints) == ""
+        observed = sql(registrations, rows).splitlines()
+        assert len(observed) == 1 + turn + (turn == 3), observed
+    middle = observed[-1]
+    cited = json.loads(middle)["headlessReport"]
+    assert (cited["invocation"], cited["attempt"], cited["name"], cited["output"], cited["ordinal"]) == (
+        "57", "1", ["middle"], "out", "99")
     process = subprocess.Popen([scheduler, "execute-evaluations", config], stderr=subprocess.PIPE, text=True)
     try:
         # Wait for the final worker to return and the grant window to
@@ -660,7 +699,13 @@ sys.stdout.buffer.write(answer.stdout)
     assert retained == sql(journal, "SELECT ordinal, hex(report) FROM hydra_eval_reports "
                                    "WHERE invocation = '57' AND number = '1' ORDER BY ordinal")
     once("execute-evaluations")
-    early, late = sql(registrations, rows).splitlines()
+    early, *arrivals, replayed, late = sql(registrations, rows).splitlines()
+    assert [json.loads(row)["placements"][0]["operation"] for row in arrivals] == ["43", "44", "45"]
+    assert replayed == middle
+    holds = """SELECT operation, assignment, slot_held FROM hydra_resource_reserved_grants
+               WHERE claimant IN ('24', '25') ORDER BY operation"""
+    assert sql(ledger, holds).splitlines() == [f"{n}|0|1" for n in range(42, 46)]
+    assert sql(ledger, grant) == issued
     assert early == first, "cold replay changed the original intent evidence"
     assert sql(registrations, keys).splitlines()[0] == first_key
     cited = json.loads(late)["headlessReport"]
@@ -670,7 +715,8 @@ sys.stdout.buffer.write(answer.stdout)
     settings["materialization"]["selections"][0]["placements"][0]["targetStore"] = "local"
     config.write_text(json.dumps(settings))
     once("execute-evaluations", "different report selection policy")
-    print("headless report registration grants a realization before evaluator exit and replays after release")
+    print("lost registration reply recovered before evaluator exit, held visits 42/43/42 "
+          "under three arrivals and selected reports 99 and 483 recovered after release")
 
 
 def main(lean, test, evaluator, sqlite, bash, location, gateway=None, scheduler=None):
@@ -709,7 +755,11 @@ def main(lean, test, evaluator, sqlite, bash, location, gateway=None, scheduler=
         'IFS= read -r -t 45 _ <&3\n'
         'if [[ $source == stream-fixture ]]; then\n'
         '  for ((n=0; n<480; n++)); do\n'
+        '  if ((n == 96)); then\n'
+        '  printf "%s\\n" \'{"attrPath":["middle"],"drvPath":"/nix/store/fixture-middle.drv","outputs":{"out":null}}\'\n'
+        '  else\n'
         '  printf "%s\\n" \'{"attrPath":["noise"],"drvPath":"/nix/store/fixture-noise.drv","outputs":{"out":null}}\'\n'
+        '  fi\n'
         '  done\n'
         '  printf "%s\\n" \'{"attrPath":["late"],"drvPath":"/nix/store/fixture-late.drv","outputs":{"out":null}}\'\n'
         'fi\n'
