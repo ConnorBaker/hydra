@@ -370,6 +370,8 @@ The named scheduler can retain the last recorded nonempty batch from the checked
 The gateway intersects the batch with grants disclosed on the catalog page and checks the operation and claimant against the original enrollment. It counts only earlier matches when reporting each position. The web controller repeats this step after filtering. The page retains its registration order. A reference planner or HiGHS can propose a batch without establishing execution order or priority. A matching grant can come from a different reconciliation.
 
 In `JobsetRecovery.lean` two evaluations appear in reverse registration order. Hiding one leaves the other at position one. Crossing any queue pin, role, generation, request, operation or claimant loses the match. Repeated keys invalidate the batch. Correspondence depends on a trusted private directory, one publisher and the original protected histories. The token identifies a batch without authenticating its writer.
+
+The {ref "local-scheduled-checks"}[local scheduled VM] checked one visible proposal in JSON and HTML. Restart preserved both settled grants and cleared the proposal from the JSON view. This single position cannot establish relative order between two selections.
 :::
 
 :::definition "scheduled-pool-resources" (parent := "jobset-web-implementation") (uses := "jobset-service-interface") (lean := "Hydra.Jobset.PoolResource, Hydra.Jobset.PoolResource.accounted, Hydra.Web.Jobsets.NamedQueue.readResources, Hydra.Web.Jobsets.NamedQueue.readResources_disabled")

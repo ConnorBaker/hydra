@@ -398,6 +398,8 @@ At `a8ba10310` the VM script passed in 66.59 s (67.19 s through cleanup). {bpref
 
 The example took 13.54 s and the restart check took 14.34 s. Before and after restart the same build link returned identical JSON and showed claimant `19` in HTML. The VM checked the route only before restart.
 
+At `89b3f556c` the VM script passed in 101.66 s (102.20 s through cleanup). In the HiGHS greeting example, `/status?history=1` JSON matched both released grants by request, generation, operation, claimant and assignment. Exactly one row carried a {bpref "scheduled-proposal-view"}[proposal]. Its batch token, position one, operation and claimant agreed with the HTML scheduling cell. After restarting the example without submitting work, the JSON still showed both successful rows and the same grants. Neither row carried a proposal.
+
 ## Restart before evaluator dispatch
 %%%
 tag := "alpine-scheduled-replay"
