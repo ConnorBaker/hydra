@@ -85,6 +85,43 @@ private def recoverPeers (registry : Registry) : IO Unit := do
   check ((← findEntry snapshot right.id) = ⟨right, none, 0, none, none⟩)
     "replaying the partition changed the outstanding right peer"
 
+-- Preserve the descriptor while disturbing only its retained obligations.
+private def checkPartitionRows (sqlite : System.FilePath) : IO Unit := IO.FS.withTempDir fun scratch => do
+  let key := blob partitionParent.id
+  let rows := "hydra_shard_obligations"
+  let peer := s!"parent={key} AND shard={blob left.id}"
+  let damaged := fun name change => do
+    let path := scratch / name
+    let port ← openRegistry sqlite path verify
+    check ((← port.ensurePartition partitionParent partition) = .created) "missing static test parent"
+    let result ← IO.Process.output {
+      cmd := sqlite.toString, args := #["-batch", "-bail", "-init", "/dev/null", "-ifexists", "--",
+        path.toString, change] }
+    unless result.exitCode == 0 do throw (IO.userError result.stderr)
+    check ((← port.ensurePartition partitionParent partition.reverse) = .conflict)
+      s!"accepted an unchanged descriptor with {name}"
+  damaged "missing peer" s!"DELETE FROM {rows} WHERE {peer};"
+  damaged "changed scope" s!"UPDATE {rows} SET scope={blob different.scope} WHERE {peer};"
+  -- Leading whitespace preserves the decoded JSON but changes the BLOB used for lookup.
+  damaged "noncanonical key" s!"UPDATE {rows} SET shard=CAST(X'20'||shard AS BLOB) WHERE {peer};"
+  damaged "noncanonical scope" s!"UPDATE {rows} SET scope=CAST(X'20'||scope AS BLOB) WHERE {peer};"
+  damaged "false predecessor" s!"UPDATE {rows} SET predecessor={blob right.id} WHERE {peer};"
+  damaged "extra peer" s!"INSERT INTO {rows}(parent,shard,scope) VALUES ({key},{blob root.id},{blob root.scope});"
+
+  let child : Obligation := ⟨"deferred", left.scope⟩
+  let port ← openRegistry sqlite (scratch / "delegated") fun bound original assignment covered evidence children =>
+    pure (bound == partitionParent && original == left && assignment == peerAssignment &&
+      covered == "" && evidence == "defer" && children == #[child])
+  check ((← port.ensurePartition partitionParent partition) = .created) "missing delegation parent"
+  check ((← port.submit partitionParent.id "claim" (.claim left.id 0 peerAssignment.worker)) =
+    .recorded (.assigned peerAssignment)) "peer was not assigned"
+  check ((← port.submit partitionParent.id "delegate" (.settle left.id peerAssignment "" "defer" #[child])) =
+    .recorded .settled) "peer did not delegate"
+  check ((← port.ensurePartition partitionParent partition.reverse) = .existing)
+    "a successor was mistaken for an original peer"
+  let state ← observe port partitionParent
+  check ((← findEntry state child.id).predecessor = some left.id) "retry lost the successor"
+
 private def replaceDuringVerification (sqlite database : System.FilePath) : IO Unit := do
   let raced := {parent with id := "verification race"}
   let entered ← IO.Promise.new (α := Unit)
@@ -197,6 +234,7 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
   check ((← findEntry (← observe registry) child.id).terminal = some abandon)
     "failure was not visible independently of the published split"
   recoverPeers registry
+  checkPartitionRows sqlite
   IO.println "SQLite shard authority recovered the exact settlement, then assigned its retained successor"
 
 def main : List String → IO Unit

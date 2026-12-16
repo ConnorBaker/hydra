@@ -23,6 +23,45 @@ local notation "Token" => ST.Internal.Void IO.RealWorld
 
 variable {exe db : System.FilePath} {pin : Ledger.Roster} {s t u v : Token}
 
+/-- A successful static registration or retry through the installed SQLite
+port observed the exact initial peers under the requested parent. This is
+a separate snapshot after the registration transaction. -/
+public theorem static_registration {verify : CheckSettlement} {report : Option CheckReport}
+    {eligible : Option CheckClaim} {port : Registry} {parent : Parent}
+    {scopes : Array Obligation} {answer : Registration}
+    (opened : openRegistry exe db verify report eligible none s = .ok port t)
+    (called : port.ensurePartition parent scopes u = .ok answer v)
+    (accepted : answer ≠ .conflict) :
+    ∃ mid view, port.snapshot parent.id mid = .ok (some view) v ∧
+      view.parent = parent ∧ view.peers.toList.Perm scopes.toList ∧
+      (scopes.toList.map Ledger.Obligation.id).Nodup ∧ scopes.toList ≠ [] := by
+  unfold openRegistry at opened
+  obtain ⟨path, _, _, built⟩ := EST.bind_ok.mp opened
+  cases built
+  change ensurePartition exe path parent scopes u = .ok answer v at called
+  unfold ensurePartition at called
+  cases normalized : initialPartition scopes with
+  | none => rw [normalized] at called; cases called; contradiction
+  | some canonical =>
+    rw [normalized] at called
+    dsimp only at called
+    obtain ⟨result, mid, _, continued⟩ := EST.bind_ok.mp called
+    split at continued
+    · cases continued; contradiction
+    obtain ⟨observed, last, read, checked⟩ := EST.bind_ok.mp continued
+    cases observed with
+    | none => cases checked; contradiction
+    | some view =>
+      dsimp only at checked
+      split at checked
+      · rename_i checkedPeers
+        cases checked
+        obtain ⟨same, peers⟩ := (Ledger.Snapshot.matchesInitial_iff normalized).mp checkedPeers
+        obtain ⟨perm, unique, nonempty⟩ := initialPartition_exact normalized
+        exact ⟨mid, view, read, same, peers, (perm.map _).nodup_iff.mp unique,
+          fun empty => nonempty ((perm.trans (by rw [empty])).eq_nil)⟩
+      · cases checked; contradiction
+
 /-- Even an exact retry through the installed port must name an eligible
 worker on this parent and this particular obligation. -/
 public theorem roster_claim {verify : CheckSettlement} {report : Option CheckReport}
