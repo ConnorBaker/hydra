@@ -185,17 +185,21 @@ public def workerObserve : Except String (List Arrow) :=
     Empty.elim
     (Hydra.Protocol.WorkerControl.Exchange.exchange origin [.observe])
 
-/-- Concatenate the arrows of the grant and Start calls for an uninterrupted
-replacement. The controller plays the planner and caller respectively. The
-order across calls is supplied by the recovery session. -/
-public def recovery : Except String (List Arrow) := do
-  let grant ← messages
+/-- The controller plays the planner in a single reservation and grant exchange. -/
+public def reservationGrant : Except String (List Arrow) :=
+  messages
     (fun | .planner => "Controller" | .authority => "Grant authority")
     (renderExpr (fun _ => "proposal")
       (fun | .proposal _ => "proposal" | .response _ => "result")
       (fun | .reserveGrant => "reserveGrant"))
     Empty.elim
     (Hydra.Protocol.ReservationGrant.exchange Hydra.Controller.RemoteEvaluationWork.GrantCall)
+
+/-- Concatenate the arrows of the grant and Start calls for an uninterrupted
+replacement. The controller plays the planner and caller respectively. The
+order across calls is supplied by the recovery session. -/
+public def recovery : Except String (List Arrow) := do
+  let grant ← reservationGrant
   let start ← messages
     (fun | .caller => "Controller" | .evaluator => "Evaluator")
     (renderExpr (fun _ => "request")

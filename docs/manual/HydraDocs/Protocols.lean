@@ -1150,6 +1150,8 @@ If the authority retains the comparison across a cut, an exact retry returns the
 For any valid reply the projected CSLib endpoints admit a terminating synchronous call. The received proposal constrains the answer retained by the planner.
 :::
 
+{choreography_sequence HydraDocs.ChoreographyDiagramData.reservationGrant "The controller acts as planner. It sends one proposal and receives the grant authority’s result for that proposal. The local session above shows uncertainty and exact retry."}
+
 :::theorem "reserved-grant-runtime-trace" (parent := "reservation-grant-protocol") (uses := "reserved-grant-planner-session, unit-reserved-completion-store") (lean := "Hydra.Controller.ReservationGrantTrace.Run, Hydra.Controller.ReservationGrantTrace.run, Hydra.Controller.ReservationGrantTrace.Run.retry, Hydra.Controller.ReservationGrantTrace.Run.retries, Hydra.Controller.ReservationGrantTrace.Run.result, Hydra.Controller.ReservationGrantTrace.Run.events, Hydra.Controller.ReservationGrantTrace.Run.plannerTrace")
 A proposal-indexed `Run` records the latest result or I/O error. Its ordered retry history distinguishes reservation refusals from uncertain calls and preserves each earlier I/O error. Retry after refusal or error reuses its proposal and authority handle. The local trace requires an observation witness per reply. Cuts need none and leave commitment time unknown.
 :::
