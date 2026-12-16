@@ -36,7 +36,7 @@ local notation "effects" => suffix view.events labels start
 An observed refusal before a lost grant cannot settle it. -/
 def Waiting (states : ωSequence (Focus R)) (contacts : ωSequence Contact)
     (c : Candidate) (n : Nat) : Prop :=
-  ∀ g u, g ≤ u → u < n → Opportunity (states g).authority c (contacts g) →
+  ∀ g u, g ≤ u → u < n → Hydra.CausalAdmission.Opportunity (states g).authority c (contacts g) →
     contacts u ≠ .observed
 
 /-- Local assumptions after actual preparation. Deadlock exclusion applies
@@ -54,7 +54,7 @@ structure Fair (s : Snapshot) (p : Snapshot.Plan) (x : Snapshot.Selection) : Pro
   Protect the assignment comparison at genuine fresh opportunities. -/
   history : ∀ last, Reached ts states labels (start + (last+1)) → Waiting cuts calls c last →
     Reconciles cuts calls c 0 last ∧ Tracked cuts calls effects c last ∧
-    ∀ t ≤ last, Opportunity (cuts t).authority c (calls t) →
+    ∀ t ≤ last, Hydra.CausalAdmission.Opportunity (cuts t).authority c (calls t) →
       (cuts t).record c.call = none → (cuts t).authority.completion.authority c.key = .pending none
   /-- Conditional joint service, including permission, compatibility,
   usable inputs and capacity when the authority handles the call. -/
@@ -75,7 +75,7 @@ receipt, pending dispatch, reservation context and allocations are live
 at every intervening cut, including the one after observation. -/
 def Recovered : Prop :=
   ∃ g v, Reached ts states labels (start + (v+1)) ∧
-    FirstSince 0 (fun t => Opportunity (cuts t).authority c (calls t)) g ∧
+    FirstSince 0 (fun t => Hydra.CausalAdmission.Opportunity (cuts t).authority c (calls t)) g ∧
     FirstSince g (fun t => calls t = .observed) v ∧ Admitted (cuts g).authority c ∧
     (cuts (v+1)).caller = .settled c.call (.granted 0) ∧
     ∀ k, g < k → k ≤ v+1 → Live (cuts g).authority.reservation.context c.call 0 (cuts k).authority
@@ -92,7 +92,7 @@ theorem Fair.recovered {s : Snapshot} {p : Snapshot.Plan} {x : Snapshot.Selectio
     Recovered ts states labels view start c := by
   rcases run with infinite | ⟨n, reached, terminal⟩
   · have joint (waiting : ∀ t, (cuts t).caller = .pending c.call ∧ (cuts t).record c.call = none) :
-        ∃ᶠ t in atTop, Opportunity (cuts t).authority c (calls t) := by
+        ∃ᶠ t in atTop, Hydra.CausalAdmission.Opportunity (cuts t).authority c (calls t) := by
       apply frequently_atTop.mpr
       intro lower
       obtain ⟨b, later, last, budget, t, lo, hi, sent⟩ :=
