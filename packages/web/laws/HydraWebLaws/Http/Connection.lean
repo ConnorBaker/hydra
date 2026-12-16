@@ -102,12 +102,19 @@ def emit (machine : Machine) (response : Response Body.Full) (date : Option Head
 /-- The callback position is recorded at entry. Outbox batches are recorded
 only after sendAll returns. Caller reads can have different boundaries. -/
 structure Capture where
+  /-- Zero-based callback entry number on this connection. -/
   position : Nat
+  /-- Socket reads preceding this request head, in receive order. -/
   reads : List ByteArray
+  /-- Request head passed to the installed callback. -/
   line : Request.Head
+  /-- Full callback result, with its original bytes retained after draining. -/
   prepared : Response Body.Full
+  /-- HTTP date supplied to the writer at head emission. -/
   date : Option Header.Value
+  /-- Bytes in completed transport writes, in submission order. -/
   written : List ByteArray
+  /-- Bytes received by the waiting caller for this request. -/
   observed : List ByteArray
 
 def join (chunks : List ByteArray) : ByteArray := chunks.foldl (· ++ ·) .empty
