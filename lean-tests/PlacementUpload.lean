@@ -567,6 +567,60 @@ private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler)
       cut.set false
       socket.close
 
+private inductive RefusalCase where
+  | trailers | trailersOnly | withData | reset | duplicate | missing | padded
+  deriving BEq, Repr
+
+-- Exercise the owned connection, including resets translated into synthetic
+-- status trailers by the HTTP/2 client.
+private def refusalPeer (listener : TCP.Socket.Server) (trial : RefusalCase) : IO Unit := do
+  let socket ← listener.accept.block
+  try
+    let transport := H2.tcpTransportAsync socket
+    let handler : H2.StreamHandler := fun id _ _ ended _ => do
+      unless ended do return { finished := false }
+      let status := Grpc.Status.resourceExhausted "full"
+      if trial == .reset then
+        (H2.sendFramesAsync transport #[H2.Frame.rstStream id 8]).block
+        return { finished := false }
+      if trial == .trailersOnly then return { headers := Grpc.Metadata.trailersOnly status }
+      let fields := Grpc.Metadata.statusHeaders status
+      let trailers := match trial with
+        | .duplicate => fields ++ fields
+        | .missing => #[]
+        | .padded => #[⟨"grpc-status".toUTF8, "08".toUTF8⟩]
+        | _ => fields
+      let body := if trial == .withData then Grpc.Message.encodeId "refused".toUTF8 else ByteArray.empty
+      return { headers := Grpc.Metadata.http200, body, trailers }
+    (H2.serveTransportAsync transport handler).block
+  finally
+    socket.close
+
+open Hydra.Scheduler.Grpc in
+private def checkRefusal : IO Unit := do
+  let snapshot : Snapshot := ⟨"s", #[⟨"cpu", 1, 0⟩], #[]⟩
+  for trial in [RefusalCase.trailers, .trailersOnly, .withData, .reset, .duplicate, .missing, .padded] do
+    for submit in [@planRemoteBefore, @Upload.planBefore] do
+      let listener ← TCP.Socket.Server.mk
+      try
+        listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+        listener.listen 8
+        let .v4 address ← listener.getSockName | throw (IO.userError "expected IPv4")
+        let server ← IO.asTask (prio := .dedicated) (refusalPeer listener trial)
+        try
+          let answer ← submit "127.0.0.1" address ((← IO.monoMsNow) + 5000) snapshot .default
+          match trial, answer with
+          | .trailers, .error (.status status) | .trailersOnly, .error (.status status) =>
+            expect (status.code == .resourceExhausted) "canonical refusal changed code"
+          | .withData, .error (.invalidReply _) | .reset, .error (.invalidReply _)
+          | .duplicate, .error (.invalidReply _) | .missing, .error (.invalidReply _)
+          | .padded, .error (.invalidReply _) => pure ()
+          | _, _ => throw (IO.userError s!"wrong placement refusal for {repr trial}")
+        finally
+          IO.cancel server
+      finally
+        listener.close
+
 private def checkSingleRequest (address : SocketAddressV4) (deadline : Nat) (begin : UploadHeader) :
     IO Unit := do
   let data ← Grpc.Message.encodeIO begin.encode
@@ -964,6 +1018,7 @@ private def checkAppendBudget : IO Unit := do
           "exact offset 10 budget changed the plan or method order"
 
 def main : IO Unit := do
+  checkRefusal
   checkAppendBudget
   checkWindow
   checkUnaryReply

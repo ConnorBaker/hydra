@@ -4,7 +4,7 @@ import HydraFoundation.EST
 import HydraPlacementRpc.Grpc.Generated
 import HydraPlacement.Snapshot
 import HydraPlacementRpcConfig.RemotePlanner
-import HydraTransport.Grpc
+import HydraTransport.Grpc.Reply
 import Std.Data.HashSet.Basic
 
 /-! A standalone planning service over caller-supplied snapshots. Granting a
@@ -333,60 +333,29 @@ Reconstruct exact offers and validate the whole plan against the original snapsh
 def planOn (channel : Hydra.Transport.Grpc.UnaryChannel) (snapshot : Snapshot) : IO (Except PlanError Snapshot.Plan) :=
   planWith .default (fun bytes => .ok <$> channel.call service method bytes) snapshot
 
-private def responseEncoding (headers : Array Hpack.HeaderField) :
-    Except String _root_.Grpc.Compression.Algorithm := do
-  match headerValues headers "grpc-encoding" with
-  | #[] => return .identity
-  | #[value] =>
-    let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
-      | throw "unsupported planner response encoding"
-    return encoding
-  | _ => throw "multiple planner response encodings"
+/-- Evidence retained through the async deadline race. The response and
+decoder worlds are erased. This concerns framing, independently of which
+handler invocation supplied the bytes. -/
+private def Framed (limit : Nat) (result : _root_.Grpc.CallResult) : Prop :=
+  ∃ response before after,
+    Hydra.Transport.Grpc.unaryResult limit response before = .ok result after
 
-private def requireSuccessHeaders (response : H2.Response) : Except String Unit := do
-  unless headerValues response.headers ":status" == #[_root_.Grpc.Metadata.ascii "200"] &&
-      (headerValues response.trailers ":status").isEmpty do
-    throw "successful planner reply requires one HTTP status 200"
-  unless (headerValues response.headers "grpc-status").isEmpty do
-    throw "successful planner reply requires grpc-status in trailers only"
-  unless confirmedSuccess response.trailers do
-    throw "successful call requires grpc-status trailers"
-  let #[value] := headerValues response.headers "content-type"
-    | throw "successful planner reply requires one gRPC protobuf content type"
-  let some media := String.fromUTF8? value
-    | throw "planner response content type is not UTF-8"
-  let mediaType := (media.takeWhile (· != ';')).trimAscii.toString.toLower
-  unless mediaType == "application/grpc" || mediaType == "application/grpc+proto" do
-    throw "successful planner reply requires a gRPC protobuf content type"
-
-private def unaryResponse (replyBytes : Nat) (response : H2.Response) :
-    IO (Except String _root_.Grpc.CallResult) := do
-  let status := _root_.Grpc.Client.statusFromHeaders response.headers response.trailers
-  let result : _root_.Grpc.CallResult := ⟨status, ByteArray.empty, response.headers, response.trailers⟩
-  unless status.code == .ok do return .ok result
-  match requireSuccessHeaders response *> responseEncoding response.headers with
-  | .error cause => return .error cause
-  | .ok encoding =>
-    let frame := Bytes.Slice.ofByteArray response.data
-    if frame.isEmpty then return .error "successful planner reply requires one unary message"
-    let flag := frame.get! 0
-    if flag > 1 || (flag == 1 && encoding == .identity) then
-      return .error "invalid planner response compression flag"
-    let decoded ← _root_.Grpc.Message.decodeOneIO frame true encoding replyBytes
-    return do
-      let (message, trailing) ← decoded
-      unless trailing.isEmpty do throw "successful planner reply requires one unary message"
-      return { result with message }
+private def unaryResponse (limit : Nat) (response : H2.Response) :
+    IO (Except String { result : _root_.Grpc.CallResult // Framed limit result }) := do
+  match ← (MonadAttach.attach (Hydra.Transport.Grpc.unaryResult limit response)).toBaseIO with
+  | .error cause => return .error cause.toString
+  | .ok result => return .ok ⟨result.val, response, result.property⟩
 
 private def callNativeBefore (host : String) (address : Std.Net.SocketAddressV4)
     (deadline : Nat) (limits : Limits) (service method : String) (request : ByteArray) :
-    IO (Except String _root_.Grpc.CallResult) :=
-  Hydra.Transport.Grpc.withConnectionBefore address deadline
+    IO (Except String _root_.Grpc.CallResult) := do
+  let checked ← Hydra.Transport.Grpc.withConnectionBefore address deadline
     (fun connection => do
       let response ← Hydra.Transport.Grpc.boundedUnaryResponse connection limits.receiveWireBytes
         service method host request
       unaryResponse limits.replyBytes response)
     (some limits.receiveWireBytes)
+  return checked.map Subtype.val
 
 /-- Send a bounded unary protobuf payload across one owned native connection.
 Only its complete checked success envelope supplies a received payload. -/
@@ -443,6 +412,17 @@ local notation "Result" => _root_.Grpc.CallResult
 
 variable {limits : Limits} {before after : World} {s : Snapshot} {p : Snapshot.Plan}
   {call : ByteArray → IO (Except String Result)}
+
+private theorem framed {host serviceName methodName : String} {address : Std.Net.SocketAddressV4}
+    {deadline : Nat} {bytes : ByteArray} {result : Result}
+    (ok : callNativeBefore host address deadline limits serviceName methodName bytes before =
+      .ok (.ok result) after) : Framed limits.replyBytes result := by
+  obtain ⟨checked, _, _, returned⟩ := EST.bind_ok.mp ok
+  cases checked with
+  | error => cases returned
+  | ok checked =>
+    cases returned
+    exact checked.property
 
 private theorem decode_valid {bytes : ByteArray} (ok : decodeReply s bytes = .ok p) :
     s.validate p = .ok () := by
@@ -509,6 +489,76 @@ private theorem received {action : IO (Except String Result)} {bytes : ByteArray
 does not establish whether any bytes reached the planner. -/
 def attempt (host : String) (address : Std.Net.SocketAddressV4) (deadline : Nat) (limits : Limits) :=
   callNativeBefore host address deadline limits service method
+
+/-- A result of the owned Plan attempt has passed the shared unary decoder.
+Only a success can contain a message. Decoder worlds belong to the callback
+inside the deadline race. -/
+theorem attempt_frame {host : String} {address : Std.Net.SocketAddressV4} {deadline : Nat}
+    {bytes : ByteArray} {result : Result}
+    (ok : attempt host address deadline limits bytes before = .ok (.ok result) after) :
+    ∃ response u v,
+      Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
+      ((result.status.code = .ok ∧ Hydra.Transport.Grpc.Decoded limits.replyBytes response result.message u v) ∨
+        (result.status.code ≠ .ok ∧ response.data.isEmpty = true ∧ result.message = ByteArray.empty)) := by
+  obtain ⟨response, u, v, checked⟩ := framed ok
+  exact ⟨response, u, v, checked, Hydra.Transport.Grpc.unaryResult_session checked⟩
+
+/-- Every successful upload method receives one complete decoded message.
+Matching the peer and the upload generation is a separate obligation. -/
+theorem unaryPayloadBefore_frame {host serviceName methodName : String}
+    {address : Std.Net.SocketAddressV4} {deadline : Nat} {request payload : ByteArray}
+    (ok : unaryPayloadBefore host address deadline limits serviceName methodName request before =
+      .ok (.ok payload) after) :
+    request.size ≤ limits.requestBytes ∧ payload.size ≤ limits.replyBytes ∧
+    ∃ response u v result,
+      Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
+      result.status.code = .ok ∧ result.message = payload ∧
+      Hydra.Transport.Grpc.Decoded limits.replyBytes response payload u v := by
+  unfold unaryPayloadBefore at ok
+  split at ok
+  · cases ok
+  obtain ⟨result, ran, status, _, size, rfl⟩ := received ok
+  obtain ⟨response, u, v, checked⟩ := framed ran
+  have good := (Hydra.Transport.Grpc.status_ok_iff _).mp status
+  have body := (Hydra.Transport.Grpc.unaryResult_session checked).resolve_right (fun bad => bad.1 good)
+  exact ⟨Nat.le_of_not_gt (by assumption), size, response, u, v, result, checked, good, rfl, body.2⟩
+
+/-- A status surfaced by any upload method has a checked, data-free
+response witness. -/
+theorem unaryPayloadBefore_refusal {host serviceName methodName : String}
+    {address : Std.Net.SocketAddressV4} {deadline : Nat} {request : ByteArray} {status : _root_.Grpc.Status}
+    (failed : unaryPayloadBefore host address deadline limits serviceName methodName request before =
+      .ok (.error (.status status)) after) :
+    ∃ response u v result,
+      Hydra.Transport.Grpc.unaryResult limits.replyBytes response u = .ok result v ∧
+      result.status = status ∧ status.code ≠ .ok ∧ response.data.isEmpty = true ∧
+      result.message = ByteArray.empty := by
+  unfold unaryPayloadBefore at failed
+  split at failed
+  · cases failed
+  unfold receive at failed
+  obtain ⟨_, _, read, rest⟩ := EST.bind_ok.mp failed
+  let action := callNativeBefore host address deadline limits serviceName methodName request
+  change EST.Out.ok (action.toBaseIO before).val (action.toBaseIO before).state = _ at read
+  unfold EIO.toBaseIO at read
+  cases run : action before with
+  | error => rw [run] at read; cases read; cases rest
+  | ok outcome =>
+    rw [run] at read
+    cases read
+    cases outcome with
+    | error => cases rest
+    | ok result =>
+      simp only at rest
+      split at rest
+      · split at rest <;> try cases rest
+        split at rest <;> cases rest
+      · rename_i bad
+        cases rest
+        obtain ⟨response, u, v, checked⟩ := framed run
+        have empty := (Hydra.Transport.Grpc.unaryResult_session checked).resolve_left
+          fun good => bad ((Hydra.Transport.Grpc.status_ok_iff _).mpr good.1)
+        exact ⟨_, _, _, _, checked, rfl, empty⟩
 
 /-- Observations from one successful unary client call. The peer can return
 a reply unrelated to any solver run. -/

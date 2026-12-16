@@ -411,6 +411,14 @@ Preflight rejects an invalid snapshot or oversized request before the call. Afte
 Success gives a caller trace. A projected service exchange additionally requires production for that snapshot. A constant transport can replay any successful answer. If first fit chooses differently, that answer cannot represent the first-fit exchange.
 :::
 
+:::theorem "placement-owned-reply" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, unary-reply-observation") (lean := "Hydra.Scheduler.Grpc.Unary.attempt_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_frame, Hydra.Scheduler.Grpc.Unary.unaryPayloadBefore_refusal")
+Plan and the upload methods now use the same {bpref "unary-reply-observation"}[unary decoder] on each owned connection. A returned Plan result has a decoder witness at the configured reply limit. Success carries one complete message and a refusal carries no data. For upload calls, success also bounds the request and payload, and a returned status requires the same data-free failure observation. Envelopes rejected by the unary decoder become invalid replies. A connection error or receive budget failure before decoding remains a transport failure.
+
+In `lean-tests/PlacementUpload.lean`, both clients preserve a resource exhaustion status in ordinary trailers or a Trailers-Only response. They reject a failure with data, missing, duplicate or padded status fields and an HTTP/2 reset. The pinned client synthesizes cancellation trailers for that reset. Those trailers alone cannot establish service refusal.
+
+The transport awaits the stream returned by the send on the owned connection. The deadline race discards the losing result and closes the socket on exit. This gives no evidence of remote cancellation. The decoder witness identifies neither a stream nor a registration. {bpref "placement-call-origin"}[Invocation attribution] still requires separate evidence.
+:::
+
 :::theorem "queue-window-caller" (parent := "planner-rpc-implementation") (uses := "unary-placement-client, snapshot-restricted-placements, remote-queue-placement") (lean := "Hydra.Scheduler.Grpc.selectWindow, Hydra.Scheduler.Grpc.planWindowBefore, Hydra.Scheduler.Grpc.Unary.selected_filter, Hydra.Scheduler.Grpc.Unary.window_success, Hydra.Scheduler.Grpc.Unary.window_failure")
 The queue adapter filters the parent’s request array by selected IDs. It preserves order, complete offers, limits and holds. On a retry it applies the retained IDs to the current parent. Assume that parent is well formed.
 
