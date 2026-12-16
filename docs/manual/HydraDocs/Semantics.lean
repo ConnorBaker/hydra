@@ -1335,6 +1335,15 @@ A proposal succeeds iff admissible, yielding `(C, H ∪ B)`. Refusal preserves `
 Erasing evidence commutes with guarded resolution and preserves inventory. Given independently justified exact physical settlement, settlement and resolution commute in state and receipts. A conflicting reference changes neither state component. Logical completion alone cannot justify settlement.
 :::
 
+:::theorem "settled-attempt-succession" (parent := "scheduling") (uses := "reserved-evidence-settlement") (lean := "Hydra.ReservedEvidence.State.successor_before_result, Hydra.ReservedEvidence.State.result_before_successor")
+After independently justified settlement, the original assignment can still be pending. Compare a fresh, admissible grant against that assignment in the same request generation. Its only requested allocation is the next assignment’s slot.
+
+* If the authorized result commits first, the comparison records rejection and preserves the exact decision and inventory.
+* If the grant wins first, it installs the next dispatch and its slot together. The old proposal is stale.
+
+Both orders preserve prior receipts. Replaying the comparison leaves the state unchanged. The SQLite fixture in `lean-tests/ReservedEvidence.lean` exercises both orders without launching a worker. The proofs assume the old hold is absent. A caller must justify release through a join or equivalent exclusion covering delegated work. An unreachable worker supplies no such evidence. Each provider still needs to establish both the physical exclusion and the correspondence of its transactions to these comparisons.
+:::
+
 ## Concurrent grants and lost replies
 
 :::theorem "ambiguous-grant-retry" (parent := "scheduling") (uses := "atomic-reservation-and-grant") (lean := "Hydra.GrantProposal.Call, Hydra.GrantProposal.State.retry_after_unsettled_history, Hydra.GrantProposal.State.retry_recovers_record, Hydra.GrantProposal.refreshing_expected_conflicts")
