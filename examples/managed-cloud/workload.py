@@ -83,6 +83,8 @@ evaluator.wait_for_open_port(20060, addr=evaluator_ip)
 evaluator.fail("systemctl is-active hydra-cloud-worker")
 builder.wait_for_unit("multi-user.target")
 builder.fail("systemctl is-active hydra-cloud-evaluator")
+builder.succeed(f"nix-instantiate --store local --add-root {state}/greeting.drv {jobs} -A greeting")
+assert builder.succeed(f"readlink -f {state}/greeting.drv").strip() == drv
 builder.succeed(f"nix-store --check-validity {drv}")
 for host in (builder, evaluator):
     host.succeed(f"test ! -e {output}")

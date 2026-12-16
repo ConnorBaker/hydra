@@ -232,8 +232,12 @@ and `roles.builder` at `builder` in place of `roles.execution`. Allow
 the frontend to reach 20060 and 20070 on their respective hosts.
 Preserve both hosts’ state and stores and initialize the managed
 execution directory only on the builder. Omitting `builder` retains
-the original combined host. Each store has the same preinstalled
-derivation and input closure from the bundle. This check covers no
+the original combined host. By default each store has the same preinstalled
+derivation and input closure from the bundle. NixOS VM closure generation
+follows derivation references to their outputs, which would preload the
+greeting. The VM check alone sets `retainDerivation = false` and uses
+the builder’s Nix to instantiate the bundled source. It requires the
+same derivation path and an absent output before dispatch. This check covers no
 derivation transport, general remote source availability, ingress
 failover or cloud provisioning.
 

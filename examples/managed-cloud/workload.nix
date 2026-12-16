@@ -7,6 +7,9 @@ let
     writer = "writer.example.invalid";
     executor = "192.168.1.201";
     builder = "192.168.1.202";
+    # NixOS closureInfo follows every .drv to its outputs. Keep the
+    # greeting cold by instantiating the pinned source inside the builder.
+    retainDerivation = false;
   };
   roles = import ./roles.nix (settings // { inherit hydra; });
   profile = import ./. settings;
@@ -107,6 +110,7 @@ in
   };
   testScript = ''
     target = ${builtins.toJSON target}
+    jobs = "${(builtins.head profile.evaluator.profiles).source}"
     evaluator_ip = "${profile.gateway.remote.evaluator.host}"
     builder_ip = "${profile.gateway.remote.realizationWorker.host}"
     ${builtins.readFile ./workload.py}
