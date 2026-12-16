@@ -7,6 +7,7 @@ import HydraWorkerLaws.WorkerDispatch.RecoveredReport
 import HydraWorkerLaws.ExecutionAuthority.Report
 import HydraWorkerRpcLaws.Grpc.RouteCheck
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
+import HydraWorkerRpcLaws.WorkerDispatch.Grpc.CompletionRecovery
 import HydraQueueLaws.NamedEvaluationMaterialization.Visit
 import HydraNotifications.Notifications.Subscribers.Recovery
 import HydraRegistryLaws.ReconciliationTrace
@@ -1350,8 +1351,20 @@ Invert the paired call and exclude historical replay using the pending read. The
 The same call cannot explain a different result or assignment. The wire fixture rejects a crossed assignment but accepts a fabricated replay code with the original echo. Authentication, invocation pairing and the protected order of effects remain adapter obligations.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "worker-guarded-reply-session, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
-*Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Connect recovered grants and terminal reads to the installed guards through reply loss, conflicts and replacement. Establish dispatch readiness and response progress under the actual retry and service guarantees.
+:::theorem "worker-recovered-commit-retry" (parent := "protocols") (uses := "worker-guarded-reply-session, recovered-evidenced-session") (lean := "Hydra.Controller.WorkerDispatch.Client.Completion.Paired.recovered_retry, Hydra.Controller.WorkerDispatch.Client.Completion.classify_retry")
+Recover a grant by its original proposal. Suppose the scoped listener emits a checked commit for this dispatch, even if the caller loses the reply. Pair a later, delivered Complete for the same generation with a listener under the same reservation pin and activation. Place the lookup, installed guard and later read in order in one reachable history.
+
+The terminal session retains the recovered dispatch and the guard’s exact bytes. A replacement that reads the grant receipt at that cut recovers the same grant. The retry ends at the terminal read even if the cache or descriptor policy changes. If the original encoding reads back, a different dispatch receives unknown. A recognized receipt confirms matching evidence and conflicts with changed evidence. An unrecognized receipt yields unknown.
+:::
+
+:::proof "worker-recovered-commit-retry"
+Invert the original callback. A historical read cannot emit a fresh commit. Follow the captured receipt into the installed guard, preserve the grant record through resolution and classify the paired exchange at the later read. Two successful decodings must agree on the entire handle and result.
+
+The named SQLite fixture masks the checked HTTP/2 response, reopens the ledger and recovers the grant with no runnable dispatch. A cold worker confirms, conflicts on a changed echo and refuses to recognize another demand. In the negative control an independent ledger has the same handle and activation. Its cold worker returns unknown. Substituting the completed ledger’s reader yields confirmation while the independent grant stays pending. The adapter must bind the reader to the protected history.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "worker-recovered-commit-retry, failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+*Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Show that each replacement preserves the grant lookup, installed guard and read order, including unanswered effects and competing proposals. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 
 # Worker execution control

@@ -4,6 +4,7 @@ import HydraNixExecution.ExecutionAuthority
 import HydraNixExecution.LaunchDescriptor
 import HydraNixExecution.NativeResult
 import HydraWorkerRecoverySQLite.ReservationScope
+import HydraWorker.WorkerDispatch.Grant
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraWorkerServer.Grpc
 
@@ -13,6 +14,7 @@ worker captures and replays a success receipt for an actual Nix result. -/
 open Hydra.Agent Hydra.Agent.ExecutionAuthority Hydra.Completion Hydra.Store
 open Hydra.Agent.Control (DispatchHandle Command Evidence Reply)
 open Std.Async Std.Net
+open Hydra.Controller.WorkerDispatch (recover)
 
 private def require (test : Bool) (message : String) : IO Unit := do
   unless test do throw (IO.userError message)
@@ -34,19 +36,39 @@ private def withListener (server : _root_.Grpc.Server) (run : UInt16 → IO Unit
   finally
     listener.close
 
-private def withClient (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
-    (run : (Command → IO Reply) → IO Unit) : IO Unit :=
+private def withChannel (server : _root_.Grpc.Server)
+    (run : Hydra.Transport.Grpc.UnaryChannel → IO Unit) : IO Unit :=
   withListener server fun port => do
     let channel ← _root_.Grpc.Channel.connectH2c "127.0.0.1" port
     try
-      let client : Hydra.Transport.Grpc.UnaryChannel := ⟨← channel.get, channel.host⟩
-      let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc client.call scope
-      run fun command => do
-        let .ok reply ← typed.send handle command
-          | throw (IO.userError "test worker did not return a checked reply")
-        return reply
+      run ⟨← channel.get, channel.host⟩
     finally
       _root_.Grpc.Channel.close channel
+
+private def withClient (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
+    (run : (Command → IO Reply) → IO Unit) : IO Unit :=
+  withChannel server fun client => do
+    let typed := Hydra.Controller.WorkerDispatch.Client.viaGrpc client.call scope
+    run fun command => do
+      let .ok reply ← typed.send handle command
+        | throw (IO.userError "test worker did not return a checked reply")
+      return reply
+
+-- Keep the actual response outside the client. Its separate decode checks
+-- where this cut fell, without issuing a second request to the worker.
+private def loseCommit (scope : String) (server : _root_.Grpc.Server) (handle : DispatchHandle)
+    (echo : Evidence) : IO Unit :=
+  withChannel server fun client => do
+    let captured ← IO.mkRef (none : Option _root_.Grpc.CallResult)
+    let interrupted := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun service method bytes => do
+      captured.set (some (← client.call service method bytes))
+      throw (IO.userError "discard completion response")) scope
+    let .error (.unobserved _) ← interrupted.send handle (.complete echo)
+      | throw (IO.userError "lost reply was observed")
+    let some response ← captured.get | throw (IO.userError "loss preceded callback response")
+    let monitor := Hydra.Controller.WorkerDispatch.Client.viaGrpc (fun _ _ _ => pure response) scope
+    let .ok (.completion (.decided .committed)) ← monitor.send handle (.complete echo)
+      | throw (IO.userError "masked response was not a checked commit")
 
 private def awaitEvidence (call : Command → IO Reply) : IO Evidence := do
   for _ in [:300] do
@@ -55,6 +77,38 @@ private def awaitEvidence (call : Command → IO Reply) : IO Evidence := do
     | .observation (some ⟨.active, none⟩) => IO.sleep 20
     | _ => throw (IO.userError "expected an active realization with observable evidence")
   throw (IO.userError "test realization did not report evidence")
+
+-- A second authority issues the same handle under the same activation.
+-- Its own read cannot replay the result. Deliberately substituting a read
+-- from the completed history breaks that guarantee at the registration API.
+private def checkReadOrigin (sqlite database nix : System.FilePath) (scope identity : String)
+    (handle : DispatchHandle) (echo : Evidence) (foreignRead : Key → IO (Evidenced.Observation ByteArray)) :
+    IO Unit := do
+  let other ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
+  let some pin := other.lineage | throw (IO.userError "missing independent history")
+  require (pin.identity != identity) "independent history reused the original identity"
+  ReservationScope.prepareSQLite sqlite database .evidenced pin
+  discard <| SQLiteHistory.query sqlite database
+    s!"INSERT INTO hydra_native_worker_evidenced_scope VALUES (1, X'{scope}');"
+  let dispatch := handle.dispatch
+  other.reserve handle.key
+  let .grant (.recorded (.granted stamp)) ← other.grant handle.key dispatch.operation
+      ⟨dispatch.claimant, none, dispatch.descriptor⟩
+    | throw (IO.userError "independent grant failed")
+  require (stamp == dispatch.assignment) "independent dispatch mismatch"
+  let route : Hydra.Agent.Grpc.RouteAuthority :=
+    ⟨ReservationScope.observeSQLite sqlite database .evidenced, dispatch.claimant⟩
+  let worker ← openWorker other (fun _ => throw (IO.userError "unexpected launch")) (fun _ => pure false)
+  let listen := fun read =>
+    Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
+      worker read nix (fun _ => true) (some route) .named
+  withClient scope (listen other.read) handle fun call => do
+    require ((← call (.complete echo)) == .completion .unknown) "fresh history recognized a foreign result"
+  withClient scope (listen foreignRead) handle fun call => do
+    require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
+      "crossed-read control did not reproduce the misattribution"
+  let .pending ← other.read handle.key | throw (IO.userError "independent decision changed")
+  require ((← other.dispatch handle.key) == some dispatch) "independent grant disappeared"
 
 private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   IO.FS.createDirAll directory
@@ -86,6 +140,9 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   let .grant (.recorded (.granted assignment)) ← store.grant key 7 ⟨9, none, demand⟩
     | throw (IO.userError "missing held attempt for named work")
   let handle : DispatchHandle := ⟨key, ⟨7, 9, assignment, demand⟩⟩
+  let proposal : Hydra.GrantProposal.Call UInt64 UInt64 String := ⟨key, 7, ⟨9, none, demand⟩⟩
+  let .granted original ← recover store proposal | throw (IO.userError "original lookup failed")
+  require (original.handle == handle) "lookup changed the original dispatch"
   let client : Nix.Client := ⟨nixStore, source⟩
   let selection : NixSelection := ⟨client, client, "/nix/store", ⟨derivation, #[("out", none)]⟩, "out"⟩
   let worker ← openNix store nix (fun descriptor => do
@@ -93,9 +150,10 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
     let some selected := LaunchDescriptor.resolve (fun _ => some selection) inner
       | throw (IO.userError "reservation selected another derivation")
     return selected) (fun _ => pure false)
-  let server := fun executor mode =>
+  let serve := fun (authority : ReservedEvidenceStore UInt64 UInt64 String ByteArray) executor mode =>
     Hydra.Agent.Grpc.registerEvidenced (_root_.Grpc.Health.register _root_.Grpc.Server.empty)
-      executor store.read nix (fun _ => true) (some route) mode
+      executor authority.read nix (fun _ => true) (some route) mode
+  let server := serve store
   withClient scope (server worker .exact) handle fun call => do
     require ((← call .bind) == .binding .bound) "the original binding was refused"
     require ((← call .start) == .start .started) "the selected Nix derivation did not start"
@@ -106,9 +164,17 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
   withClient scope (server worker .named) handle fun call => do
     let echo ← awaitEvidence call
     observed.set (some echo)
-    require ((← call (.complete echo)) == .completion (.decided .committed))
-      "the evidenced callback did not commit a named result"
+    let .pending ← store.read key | throw (IO.userError "cached result was a terminal commit")
   let some echo ← observed.get | throw (IO.userError "missing completed echo")
+  loseCommit scope (server worker .named) original.handle echo
+  let store ← ReservedSQLite.openEvidenceStore sqlite database "named-mode" 1
+  require (store.lineage.map (·.identity) == some pin.identity && (← store.dispatch key).isNone)
+    "replacement lost the history or still advertised the completed dispatch"
+  let .granted restored ← recover store proposal | throw (IO.userError "historical lookup failed")
+  require (restored.handle == original.handle) "historical lookup changed the dispatch"
+  let .refused _ ← recover store {proposal with request.descriptor := changedDemand}
+    | throw (IO.userError "a changed demand recovered the grant")
+  let server := serve store
   let .terminal (.succeeded bytes) ← store.read key
     | throw (IO.userError "the authority did not retain terminal bytes")
   let some receipt := NativeResult.read handle bytes .named
@@ -124,7 +190,7 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
     "a terminal receipt crossed descriptor modes"
   let cold ← openWorker store (fun _ => throw (IO.userError "historical read attempted to launch"))
     (fun _ => pure false)
-  withClient scope (server cold .named) handle fun call => do
+  withClient scope (server cold .named) restored.handle fun call => do
     require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
       "the empty worker cache could not replay the named result"
     require ((← call (.complete {echo with outputName := "elsewhere"})) == .completion (.decided .conflict))
@@ -134,6 +200,7 @@ private def exercise (sqlite nix nixStore directory : System.FilePath) : IO Unit
       "a different demand replayed the original receipt"
   withClient scope (server cold .exact) handle fun call => do
     require ((← call (.complete echo)) == .completion .unknown) "exact mode accepted the historical named result"
+  checkReadOrigin sqlite (directory / "independent.sqlite") nix scope pin.identity handle echo store.read
   IO.println "Named completion retained the exact demand and replayed the checked Nix artifact"
 
 def main : List String → IO Unit
