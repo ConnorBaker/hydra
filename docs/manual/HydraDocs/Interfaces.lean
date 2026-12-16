@@ -8,6 +8,7 @@ import HydraCompletionApi.Reserved
 import HydraCompletionApi.ReservedEvidence
 import HydraCompletionApi.Store
 import HydraRegistryLaws.DecisionRecovery
+import HydraRegistryLaws.DecisionRecovery.Guarded
 import HydraAdmission.GrantProposalJournal
 import HydraRegistryLaws.GrantRecoveryTrace
 import HydraRegistryApi.JobsetRunRegistry
@@ -716,11 +717,27 @@ An unanswered grant admits two histories. A later submission returns assignment 
 Adapters must justify authentication, the order of effects, protection across failures and settlement. A {bpref "named-start-grant-interval"}[fresh Start] checks authority at acquisition. A delayed reply to an earlier acquisition may still arrive. Delivery progress needs {bpref "recurring-grant-replay"}[joint retry opportunities].
 :::
 
+:::theorem "guarded-runner-citation" (parent := "completion-contracts") (uses := "request-policy-substitution, protected-invocation-history, protected-decision-recovery, evidenced-terminal-history") (lean := "Hydra.Controller.DecisionRecovery.Guarded.Report, Hydra.Controller.DecisionRecovery.Guarded.Occurrence, Hydra.Controller.DecisionRecovery.Guarded.FromRunner, Hydra.Controller.DecisionRecovery.Guarded.Attributed, Hydra.Controller.DecisionRecovery.Guarded.proposed, Hydra.Controller.DecisionRecovery.Guarded.terminal, Hydra.Controller.DecisionRecovery.Guarded.retry, Hydra.Controller.DecisionRecovery.Guarded.evidenced, Hydra.Controller.DecisionRecovery.Guarded.crossed_poll")
+Fix an original request and a legal order explaining an ordinary journal from empty. For this generation, attribute every included resolution that returned a first-commit receipt or went unanswered to its classified runner call, indexed by invocation start. Require a dispatch poll from the preceding history, authenticated evidence for that request and dispatch, and a classifier implementing the status projection of a policy restriction for the same principal.
+
+A terminal read then identifies a first commitment in that order, even if the runner received an I/O error. Its operation, claimant, assignment and descriptor match the polled work. The callback evidence supports a decision permitted by the original policy. The evidence comes from the attributed call. The status alone cannot identify a success reference.
+
+Once protected, the winning grant and terminal outcome survive authorized replacements. Dispatch returns no work. Repeating the winning claimant and assignment confirms an agreeing outcome and conflicts on a different one. Other claimant or assignment pairs are stale.
+
+For an evidenced runner, require the classifier to return the full proposal and justify the first serialized commitment and any reply. With the poll and commitment in one grant history, the resulting read preserves the full decision, including its success reference.
+:::
+
+:::proof "guarded-runner-citation" (uses := "request-evidence-guard, invoked-grant-receipt")
+Invert the actual runner call through polling, work, classification and resolution. Locate the first commitment in the explaining order. The unchanged assignment number from poll to commitment fixes the latest grant, whose recorded descriptor survives. Apply policy restriction to the callback observation and replay the protected winner.
+
+Two stores can independently grant assignment zero to the same claimant at the same generation for different operations and descriptors. One store can accept the other’s success. A corrected reference then conflicts even though the status agrees. Adapters must justify the common history and attribution, including hidden effects. A process that disappears before returning a runner result needs separate evidence. A decision gives no guarantee of physical quiescence or capacity release.
+:::
+
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
 *Open obligation.* Authenticate worker reports for the generation and assignment. Admit only decisions allowed by outcome policy. Authority validation and commitment must form one legal transition. Order overlapping replacements and resolutions to preserve sequential meaning, observed receipts and decisions across covered failures.
 :::
 
-:::proof "guarded-outcome-refinement" (uses := "guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
+:::proof "guarded-outcome-refinement" (uses := "guarded-runner-citation, guarded-completion-preserves-decisions, worker-report-replay, worker-report-authority-cut, recovered-worker-report")
 *Proof plan.* Map committed assignments and receipts to the guarded model. For {bpref "worker-report-replay"}[ordinary proposals] returning guard receipts, justify the dispatch, decision policy and order of installed guard calls in one history. Include hidden commits after I/O errors in the concurrent recovery argument.
 :::
 
