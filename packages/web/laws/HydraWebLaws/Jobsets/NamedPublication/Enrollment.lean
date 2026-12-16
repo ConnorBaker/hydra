@@ -38,16 +38,26 @@ variable {s t : World} {cfg : NamedQueue.Config} {registry : Port} {raw : Raw}
   {store : ReservedStore} {reports : Reports} {run : DurableReceipt}
   {grant : NamedQueue.EvaluationGrant} {selected : Rows}
 
-private theorem enrollment {roster : Array GrantOffer} {u : World}
+/-- A successful enrollment lookup cannot silently substitute a later
+invocation, even if its producer binding and request are identical. -/
+theorem registered_enrollment {roster : Array GrantOffer} {u : World}
     (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
     (read : NamedQueue.registeredOffers registry cfg run s = .ok roster t) :
-    NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
+    raw.attempt = run.attempt ∧ NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧ t = u := by
   unfold NamedQueue.registeredOffers at read
   obtain ⟨_, _, lookup, read⟩ := Hydra.EST.bind_ok.mp read
   cases hit.symm.trans lookup
   obtain ⟨_, _, parsed, read⟩ := Hydra.EST.bind_ok.mp read
   obtain ⟨_, _, launch, read⟩ := Hydra.EST.bind_ok.mp read
   split at read <;> try cases read
+  rename_i matchRow
+  simp only [Bool.and_eq_true] at matchRow
+  have exactAttempt (x y : Journal.Attempt) (h : (x == y) = true) : x = y := by
+    cases x
+    cases y
+    change (_ == _ && _ == _) = true at h
+    simpa using h
+  refine ⟨exactAttempt _ _ matchRow.1.1, ?_⟩
   have ok {α : Type} {x : Except String α} {y : α} {a b : World}
       (h : IO.ofExcept x a = .ok y b) : x = .ok y ∧ b = a := by
     cases x <;> cases h
@@ -82,7 +92,7 @@ private theorem assigned {u : World}
   have first := winner
   unfold NamedQueue.winner at first
   obtain ⟨roster, _, enrolled, _⟩ := Hydra.EST.bind_ok.mp first
-  obtain ⟨decode, rfl⟩ := enrollment hit enrolled
+  obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
   obtain ⟨answers, scan, picked⟩ := (winner_iff enrolled).mp winner
   exact ⟨roster, answers, v, decode, scan, picked, rows⟩
 
@@ -285,7 +295,7 @@ theorem sealed_assignment {routes : Array RemoteEvaluator} {budget : Nat}
   obtain ⟨_, _, picked, _⟩ := Hydra.EST.bind_ok.mp choice
   unfold NamedQueue.winner at picked
   obtain ⟨roster, _, enrolled, _⟩ := Hydra.EST.bind_ok.mp picked
-  obtain ⟨decode, rfl⟩ := enrollment hit enrolled
+  obtain ⟨_, decode, rfl⟩ := registered_enrollment hit enrolled
   obtain ⟨answers, v, w, scan, winner, rows, rest⟩ := ScheduledRead.protected_sealed eligible enrolled ok
   exact ⟨w, ⟨roster, answers, v, decode, scan, winner, rows⟩, rest⟩
 
@@ -346,6 +356,51 @@ local notation "Command" => Hydra.Protocol.JobsetRegistration.Service.Command
   (ByteArray × ByteArray) ByteArray ByteArray
 local notation "Response" => JobsetRunRegistry.Registration ByteArray ByteArray
 local notation "Event" => Hydra.ConcurrentGrants.Invocation Command Response
+
+/-- Recover a scheduled registration whose first caller need not have
+observed any receipt. The protected command position supplies acceptance,
+never the error itself. Later rows at other addresses cannot supply the
+recovered invocation, even to a separately opened enrollment reader. -/
+theorem protected_unanswered {replacement : DurableService}
+    {scope : Scope} {trigger : String} {force : Bool} {candidate : ByteArray}
+    {a : JobsetRunRegistry.Allocation} {prior view : List Command}
+    {before after : Hydra.AuthorityPromotion.State Command} {epoch : Nat}
+    (valid : ¬ trigger.trimAscii.isEmpty = true)
+    (accepted : (AllocationHistory.register a (AllocationHistory.recover a prior)
+      (⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩ : Command)).1 = .accepted raw)
+    (protectedCalls : prior ++ [⟨⟨(scopeBytes scope, trigger.toUTF8), forceBytes force⟩, candidate⟩]
+      <+: before.protectedLog)
+    (steps : Relation.ReflTransGen Hydra.AuthorityPromotion.State.Step before after)
+    (served : after.CanServe epoch view)
+    (opened : replacement.Uses registry)
+    (lookup : registry.lookup (scopeBytes scope) trigger.toUTF8 s =
+      .ok ((AllocationHistory.recover a view).history (scopeBytes scope, trigger.toUTF8)) t)
+    (decoded : Decodes scope trigger raw run) :
+    replacement.register scope trigger force s = .ok (.accepted run true) t ∧
+      run.attempt = raw.attempt ∧ raw.binding = candidate ∧
+      ∀ address row, address ≠ (scopeBytes scope, trigger.toUTF8) →
+        (AllocationHistory.recover a view).history address = some row →
+        row.attempt.invocation ≠ run.attempt.invocation ∧
+        ∀ (reader : Port) (cfg : NamedQueue.Config) (x y z : World) (roster : Array GrantOffer),
+          reader.lookup (scopeBytes run.scope) run.triggerId.toUTF8 x = .ok (some row) y →
+          NamedQueue.registeredOffers reader cfg run x ≠ .ok roster z := by
+  have kept := protectedCalls.trans (Hydra.AuthorityPromotion.State.served_prefix_of_steps steps served)
+  have agrees := AllocationHistory.after_register (a := a) kept
+  rw [accepted] at agrees
+  obtain ⟨saved, request, binding⟩ := agrees
+  rw [saved] at lookup
+  refine ⟨register_retained valid (retained_of_lookup opened lookup (congrArg ByteArray.data request) decoded),
+    decoded.attempt, binding, ?_⟩
+  intro address row changed later
+  have different : row.attempt.invocation ≠ run.attempt.invocation := by
+    intro eq
+    obtain ⟨_, _, pin⟩ := a.exists_reserve
+    rw [decoded.attempt] at eq
+    exact changed (AllocationHistory.same_invocation pin pin (fun _ => .inl (List.prefix_refl _))
+      later saved eq).2.1
+  refine ⟨different, ?_⟩
+  intro reader cfg x y z roster hit read
+  exact different (congrArg Journal.Attempt.invocation (registered_enrollment hit read).1)
 
 /-- Compare a successful first registration with the actual Ensure occurrence
 after its empty lookup. A racing caller may already see a replay. Retaining
