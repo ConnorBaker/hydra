@@ -9,6 +9,10 @@ name = "hydra-lib-admission-postgres"
 path = "../../../admission/implementations/postgres"
 
 [[require]]
+name = "hydra-lib-completion-api"
+path = "../../../completion/api"
+
+[[require]]
 name = "hydra-lib-completion-postgres"
 path = "../../../completion/implementations/postgres"
 
@@ -31,6 +35,10 @@ path = "../../../registry/implementations/storage/postgres"
 [[require]]
 name = "hydra-lib-sql"
 path = "../../../sql/core"
+
+[[require]]
+name = "hydra-lib-worker"
+path = "../../../worker/core"
 
 [[lean_lib]]
 globs = [ "HydraQueuePostgres.+" ]

@@ -1,3 +1,4 @@
+import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
@@ -83,7 +84,7 @@ private def readReply (endpoint : Hydra.Transport.Grpc.Endpoint) (scope : String
 -- Keep the physical join and logical completion as different observations.
 -- A successful but still pending occurrence must hold its original charge.
 private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : DispatchHandle)
-    (call : Command → IO Reply) (echo : Evidence) :
+    (call : Command → IO Reply) (echo : Evidence) (complete : Option (IO Unit) := none) :
     IO (ByteArray × NativeResult.Receipt handle .named) := do
   let binding : Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
@@ -97,8 +98,10 @@ private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : D
   let some joined ← boundary.retire binding
     | throw (IO.userError "the detached action has no retained local join")
   require (joined.identity == identity) "the local join was for another occurrence"
-  require ((← call (.complete echo)) == .completion (.decided .committed))
-    "named completion did not commit the checked receipt"
+  if let some finish := complete then finish
+  else
+    require ((← call (.complete echo)) == .completion (.decided .committed))
+      "named completion did not commit the checked receipt"
   let .terminal (.succeeded bytes) ← pool.store.read handle.key
     | throw (IO.userError "missing retained named evidence")
   let some receipt := NativeResult.read handle bytes .named
@@ -122,7 +125,8 @@ private def replay (pool : Managed.Pool) (handle : DispatchHandle)
     | throw (IO.userError "replacement lost retained evidence")
   require (bytes == original && (← pool.store.held).isEmpty) "replacement changed receipt or hold"
 
-private def exercise (psql service profile directory : System.FilePath) : IO Unit := do
+private def exercise (psql service profile directory : System.FilePath)
+    (scheduler : Option System.FilePath := none) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
   let boundary ← Boundary.openNew dir
@@ -137,7 +141,7 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
   let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
   let successor ← IO.ofExcept (WorkerInstance.parse "replacement-host-start")
   let echo : Evidence := ⟨derivation, "out", output⟩
-  let handle ← proposal pool ⟨1, 1⟩ echo
+  let handle ← proposal pool ⟨9223372036854775808, 1⟩ echo
   let binding : Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
@@ -150,9 +154,33 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
   let release := directory / "finish-build"
   IO.FS.writeFile file (settings postgres fleet dir port "fixture-system").compress
 
+  let visit := fun (success : Bool) (expected : String) => do
+    let some program := scheduler | throw (IO.userError "missing scheduler")
+    let config := directory / "scheduler.json"
+    let destination := Json.mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat),
+      ("claimant", toJson (19 : UInt64))]
+    IO.FS.writeFile config (Json.mkObj [
+      ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
+      ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
+      ("claimants", toJson fleet.claimants), ("profile", "fixture"), ("realizationBatch", toJson (2 : Nat)),
+      ("route", destination)]).compress
+    let result ← IO.Process.output {
+      cmd := program.toString, args := #["visit-managed-warm", config.toString, "--once"]
+      env := #[("PATH", some "")] }
+    require ((result.exitCode == 0) == success && (if success then result.stdout else result.stderr).contains expected)
+      s!"unexpected warm scheduler visit: {result.stdout} {result.stderr}"
+  let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
+  let register := fun revision who => do
+    let provider ← Controller.ExecutorDirectory.Postgres.openWith tx id
+    require (← provider.update id (.realization 19) revision (.register who ⟨"127.0.0.1", port.toNat⟩))
+      "warm directory comparison failed"
+  if scheduler.isSome then
+    Controller.ExecutorDirectory.Postgres.provision tx id
+    register 0 actor
   scaler.reopen 19 actor
   withWorker (startArgs service file directory stale) do
     ready
+    if scheduler.isSome then visit false "no confirmed managed warm progress"
     require ((← call .bind) == .binding .bound) "stale listener could not bind for the negative test"
     require ((← call .start) == .start .unavailable) "stale instance started a managed action"
     require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded &&
@@ -173,9 +201,19 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
       | throw (IO.userError "the detached readback route allowed an external claim")
     require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded)
       "the refused external Claim consumed the pending hold"
-    require ((← call .bind) == .binding .bound) "current worker did not bind"
-    require ((← call .start) == .start .started) "current worker did not claim and start"
+    if scheduler.isSome then
+      register 1 stale
+      visit false "unconfirmed managed warm directory route"
+      require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded &&
+        (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← entered.pathExists))
+        "crossed directory actor spent the original hold"
+      register 2 actor
+      visit true "1 active, 0 evidenced"
+    else
+      require ((← call .bind) == .binding .bound) "current worker did not bind"
+      require ((← call .start) == .start .started) "current worker did not claim and start"
     await entered.pathExists "detached entry did not reach the instrumented build"
+    if scheduler.isSome then visit true "1 active, 0 evidenced"
     let some permission ← journal.read handle.key handle.dispatch
       | throw (IO.userError "started without a protected occurrence")
     require (permission.identity == identity && permission.quiescence.isNone &&
@@ -184,6 +222,8 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
     require ((← call .start) == .start .existing) "another Start executed the same permission"
     IO.FS.writeFile release ""
     let (bytes, receipt) ← completeHeld pool boundary handle call echo
+      (scheduler.map fun _ => visit true "0 active, 1 evidenced")
+    if scheduler.isSome then visit true "0 active, 0 evidenced"
     require (receipt.result.narHash == "sha256-warm-fixture") "retained fixture evidence changed"
     IO.FS.writeBinFile (directory / "original-receipt") bytes
 
@@ -193,6 +233,18 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
     replay pool handle call echo (← IO.FS.readBinFile (directory / "original-receipt"))
   require (((← IO.FS.readFile entered).splitOn "\n").length == 2)
     "the instrumented build ran more than once"
+  if scheduler.isSome then
+    -- A successful receipt and a hold survive takeover. Neither permits
+    -- sending the old dispatch, even with identical launch bytes.
+    let prior ← proposal pool ⟨handle.key.request + 1, 1⟩ echo
+    let .grant (.recorded (.granted next)) ← pool.store.grant prior.key 4
+      ⟨20, some prior.dispatch.assignment, prior.dispatch.descriptor⟩
+      | throw (IO.userError "could not replace the unused warm assignment")
+    visit true "0 active, 0 evidenced"
+    let held ← pool.store.held
+    require (held.size == 2 && held.contains (prior.key, prior.dispatch.assignment) &&
+      held.contains (prior.key, next) && (← pool.journal.read prior.key prior.dispatch) == .unrecorded)
+      "visit changed the superseded or foreign assignment"
   IO.println "Managed warm worker ran one scoped occurrence, retained evidence, released it and replayed after replacement"
 
 private structure StockConfig where
@@ -344,5 +396,7 @@ private def stock (file : System.FilePath) : IO Unit := do
 
 def main : List String → IO Unit
   | ["stock", file] => stock file
+  | [psql, service, profile, directory, scheduler] =>
+    exercise psql service profile directory (some scheduler)
   | [psql, service, profile, directory] => exercise psql service profile directory
   | _ => throw (IO.userError "expected stock CONFIG or PostgreSQL, service, libpq profile and fixture directory")

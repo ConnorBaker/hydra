@@ -66,6 +66,7 @@ let
     mkdir -p "$out/bin"
     ln -s ${supervisor} "$out/bin/systemd-run"
   '';
+  scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   worker = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-worker-postgres.wrap {
     inherit detachedWorker;
     nix = fixtureNix;
@@ -87,7 +88,8 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     "$PGHOST" "$PGPORT" "$PGUSER" "$PGDATABASE" > "$TMPDIR/service.conf"
   if ! PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 75s \
     ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} \
-      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/service.conf" "$TMPDIR/worker"; then
+      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/service.conf" "$TMPDIR/worker" \
+      ${pkgs.lib.getExe scheduler}; then
     for log in "$TMPDIR/worker/manager.log" "$TMPDIR/worker/commands"; do
       if [ -f "$log" ]; then ${pkgs.coreutils}/bin/cat "$log"; fi
     done
