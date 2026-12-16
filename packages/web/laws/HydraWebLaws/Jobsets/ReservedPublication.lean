@@ -27,6 +27,7 @@ variable (localRoute : Stores.worker (RemoteService.stores service) = none)
   (reserved : Stores.reservedPublication (RemoteService.stores service) = some pub)
   (direct : RemoteService.dispatcher service s = .ok (r, store) u)
   (decoded : WorkEvidence.decode intent u = .ok e v)
+  (picked : selectedForShared run intent e = true)
   (live : IO.checkCanceled v = ⟨false, w⟩)
 
 include localRoute reserved in
@@ -37,7 +38,7 @@ theorem forwards :
   simp only [RemoteService.build, localRoute, reserved, Option.isSome_none, Bool.false_eq_true,
     ↓reduceIte]
 
-include localRoute reserved direct decoded live in
+include localRoute reserved direct decoded picked live in
 /-- Previously accounted work goes only to exact recovery. Missing evidence
 returns its negative reply to the caller without another realization. -/
 theorem revisit
@@ -51,6 +52,7 @@ theorem revisit
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
   erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ (SharedRefusal.lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
@@ -60,7 +62,7 @@ variable (held : (ReservedPublication.pool pub).acquire key (sharedWork store in
     .ok (.acquired lease) x)
   (active : RemoteService.noteBuild service run key (fun _ => BuildObservation.mk true none) x = ⟨(), y⟩)
 
-include localRoute reserved direct decoded live held active in
+include localRoute reserved direct decoded picked live held active in
 /-- After an unconfirmed observation the acquired caller records the diagnostic
 and finishes activity with false. There is no terminal or release step here. -/
 theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
@@ -72,6 +74,7 @@ theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent 
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
   erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ (SharedRefusal.lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
@@ -81,7 +84,7 @@ theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent 
   erw [Hydra.EST.bind_of_ok _ (SharedRefusal.lift active), SharedRefusal.through _ _ (SharedRefusal.lift seen)]
   exact ⟨rfl, _, rfl⟩
 
-include localRoute reserved direct decoded live held active in
+include localRoute reserved direct decoded picked live held active in
 /-- The terminal reply for a refusal requires acknowledgement of the failure. -/
 theorem refused (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
     ⟨.error (.failed m), z⟩) :
@@ -92,6 +95,7 @@ theorem refused (seen : r.observeBundleFrom e.originStore (selection run intent 
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
   erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ (SharedRefusal.lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
@@ -111,7 +115,7 @@ theorem refused (seen : r.observeBundleFrom e.originStore (selection run intent 
     · exact fun h => by cases h
     · rfl
 
-include localRoute reserved direct decoded live held active in
+include localRoute reserved direct decoded picked live held active in
 /-- A prepared reference alone does not settle the caller. After a successful
 proposal the exact lease must acknowledge its decision. -/
 theorem prepared {result : ObservedRealization (selection run intent e)}
@@ -126,6 +130,7 @@ theorem prepared {result : ObservedRealization (selection run intent e)}
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
   erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ (SharedRefusal.lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
@@ -149,7 +154,7 @@ theorem prepared {result : ObservedRealization (selection run intent e)}
 open private SharedResult.recovery_iff from HydraWebLaws.Jobsets.SharedResult
 open private Publication.Destination.retention from HydraWeb.Jobsets.Publication
 
-include localRoute reserved direct decoded live in
+include localRoute reserved direct decoded picked live in
 /-- A positive revisit requires the original claim and an acknowledged decision
 with a release reply. Pending work needs a recovered proposal without production.
 A terminal read reuses the original determination under writer continuity. -/
@@ -167,7 +172,7 @@ theorem confirmed
             (pure none) b = .ok (some decision) c) ∨
          (pool.read key a = .ok (.terminal decision) b ∧ b = c ∧ decision ≠ .cancelled)) ∧
         SharedResult.Settled pool key dispatch decision changed c t := by
-  rw [revisit localRoute reserved direct decoded live held]
+  rw [revisit localRoute reserved direct decoded picked live held]
   unfold Publication.Destination.recover
   rw [SharedResult.recovery_iff]
   constructor
@@ -182,5 +187,106 @@ theorem confirmed
     · exact ⟨_, b, read, proposed⟩
     · refine ⟨_, b, read, ?_⟩
       cases decision <;> first | rfl | contradiction
+
+include localRoute reserved direct decoded in
+/-- A crossed parent attempt or absent selection stops before a grant read. -/
+theorem not_selected (rejected : selectedForShared run intent e = false) :
+    RemoteService.build service run intent key s = .ok false v := by
+  rw [forwards localRoute reserved]
+  unfold RemoteService.buildReservedPublication
+  erw [Hydra.EST.bind_of_ok _ direct]
+  dsimp only
+  erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [rejected, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
+open private SharedResult.ReservedPolicy.read from HydraWeb.Jobsets.SharedResult
+
+variable {old c : Config} {bytes target destination : ByteArray}
+
+/-- Each accepted encoding decodes independently to the exact destination
+and direct policy bytes. -/
+theorem read_binding (encoded : SharedResult.reservedBinding c destination = .ok bytes) :
+    ∃ direct, SharedResult.binding c = .ok direct ∧
+      SharedResult.ReservedPolicy.read bytes = some (1, destination, direct) := by
+  unfold SharedResult.reservedBinding at encoded
+  cases h : SharedResult.binding c with
+  | error err => rw [h] at encoded; cases encoded
+  | ok direct =>
+    rw [h] at encoded
+    refine ⟨_, rfl, ?_⟩
+    dsimp only [Bind.bind, Except.bind] at encoded
+    split at encoded <;> try cases encoded
+    split at encoded <;> try cases encoded
+    split at encoded <;> cases encoded
+    assumption
+
+variable (original : SharedResult.reservedBinding old target = .ok bytes)
+  (reopened : SharedResult.reservedBinding c destination = .ok bytes)
+  {first next : Array JobsetDispatch.Worker}
+  (before : old.workers = some first) (after : c.workers = some next)
+
+include original reopened in
+/-- The destination check cannot be traded for a change of direct policy. -/
+theorem same_binding :
+    target = destination ∧ ∃ direct,
+      SharedResult.binding old = .ok direct ∧ SharedResult.binding c = .ok direct := by
+  obtain ⟨a, initial, once⟩ := read_binding original
+  obtain ⟨b, now, twice⟩ := read_binding reopened
+  rw [once] at twice
+  cases twice
+  exact ⟨rfl, _, initial, now⟩
+
+open Hydra.RequestResolution SharedRefusal
+
+include original reopened before after in
+/-- Replacements preserving this binding admit no extra refusal for the
+same requirement observation. Names, placement and slots may change. -/
+theorem noExtra (request : Request Unit SharedRefusal.Demand Nat) (s t : Token) :
+    request.NoExtra (policy next c.tools s t) request (policy first c.tools s t) := by
+  obtain ⟨_, _, initial, now⟩ := same_binding original reopened
+  exact SharedRefusal.noExtra initial now before after request s t
+
+open private SharedRefusal.acquired from HydraWebLaws.Jobsets.SharedRefusal
+open private Hydra.Controller.SharedRealization.completed from HydraWebLaws.Jobsets.SharedResult
+open private Hydra.Controller.SharedRealization.Lease.pool from HydraAdmission.SharedRealization
+open Hydra.Evaluator
+
+include localRoute reserved direct decoded picked live held active original before after in
+/-- A definitive fresh refusal cites a requirement observed at the selected
+origin and absent from the original declared support. Admissibility still
+requires the retained generation and demand. The acknowledgement uses the
+same lease and authority as acquisition. -/
+theorem retained_refusal {processes : Option Iets.Processes}
+    {planner : Option JobsetDispatch.Planner} {p q : Token}
+    (reopened : SharedResult.reservedBinding c (ReservedPublication.destination pub).binding = .ok bytes)
+    (started : c.runtime processes planner p = .ok r q) (origin : store = c.tools.store)
+    (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
+      ⟨.error (.failed m), z⟩)
+    (request : Request Unit SharedRefusal.Demand Nat) (atTime : Nat) :
+    ∃ system,
+      Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, e.originStore.getD store⟩
+        c.tools.storeDir (selection run intent e).job intent.origin.selection y = .ok system z ∧
+      first.any (·.systems.contains system) = false ∧
+      (request.propose (policy first c.tools y z)
+          (citation lease (selected run intent e store) intent.origin.attempt atTime)
+          (.failure system) = some .failed ↔
+        key = request.key ∧ selected run intent e store = request.intent) ∧
+      (RemoteService.build service run intent key s = .ok true t ↔
+        ∃ a, Acknowledged (ReservedPublication.pool pub) key lease z a ∧
+          noted service run key m true a = .ok true t) := by
+  subst store
+  obtain ⟨_, _, initial, now⟩ := same_binding original reopened
+  obtain ⟨system, read, unsupported, _⟩ := (Config.runtime_failed_iff c processes planner next
+    after r p q started _ _ none y z m).mp seen
+  rw [← (SharedResult.same_support initial now before after).2.2] at unsupported
+  obtain ⟨same, descriptor, authority⟩ := SharedRefusal.acquired held
+  have parent : intent.origin.attempt = run.attempt := of_decide_eq_true (Bool.and_eq_true_iff.mp picked).1
+  refine ⟨system, read, unsupported, ?_, ?_⟩
+  · rw [Request.propose_eq_some_iff]
+    simp only [Request.admits, citation, policy, same, descriptor, WorkerObservation.proposal, and_true]
+    exact ⟨fun h => ⟨h.1, h.2.1⟩, fun h => ⟨h.1, h.2, parent, rfl, read, unsupported⟩⟩
+  · rw [refused localRoute reserved direct decoded picked live held active seen]
+    simp only [Hydra.Controller.SharedRealization.completed, Acknowledged, authority, same]
 
 end Hydra.Web.Jobsets.ReservedPublicationRecovery

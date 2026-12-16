@@ -114,12 +114,14 @@ private def reopen (sqlite nix nixStore directory : System.FilePath) : IO Unit :
 
 open Publication (EvidencedPool)
 
-private def openReserved (sqlite nix nixStore directory : System.FilePath) :
+private def openReserved (sqlite nix nixStore directory : System.FilePath) (legacy := false) :
     IO (Tools × Publication.Destination × EvidencedPool) := do
   let (tools, config) ← openFixture sqlite nix nixStore directory
   let database := directory / "gateway.sqlite"
   let destination ← Publication.openDestination tools config
-  SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
+  let binding ← if legacy then pure destination.binding else
+    IO.ofExcept (SharedResult.reservedBinding { tools, jobsets := #[jobset] } destination.binding)
+  SQLiteMode.bind sqlite database (.reservedRetained binding)
   let pool ← SharedRealization.openEvidenceSQLite sqlite database "realization" 1
   return (tools, destination, pool)
 
@@ -163,8 +165,48 @@ private def revisit (sqlite nix nixStore directory : System.FilePath) : IO Bool 
     | throw (IO.userError "missing retained realization")
   RemoteService.build service run intent key
 
-private def recordReserved (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
-  let (tools, destination, pool) ← openReserved sqlite nix nixStore directory
+private def checkSupport (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+  IO.FS.createDirAll directory
+  let (tools, config) ← openFixture sqlite nix nixStore directory
+  let route := remote sqlite directory config jobset
+  let database := directory / "gateway.sqlite"
+  let original : Config := { tools, jobsets := #[jobset], workers := some #[
+    ⟨"first", "local", #["x86_64-linux"], 1⟩, ⟨"second", tools.store, #["aarch64-linux"], 1⟩] }
+  discard <| openDirect original route
+  let drv ← addArtifact tools
+    "(derivation { name = \"support\"; system = \"x86_64-linux\"; builder = \"/bin/sh\"; }).drvPath"
+  let path ← IO.Process.run {
+    cmd := tools.nixStore.toString
+    args := #["--store", tools.store, "-q", "--outputs", drv] }
+  let admission := { admissionFor path.trimAscii.toString with
+    job := ⟨drv, #[("out", some path.trimAscii.toString)]⟩ }
+  registerWork sqlite database jobset admission
+  let renamed := { original with workers := some #[
+    ⟨"moved", tools.store, #["aarch64-linux", "x86_64-linux", "x86_64-linux"], 3⟩] }
+  let service ← openDirect renamed route
+  let some run ← (RemoteService.durable service).latest (jobset.project, jobset.name)
+    | throw (IO.userError "missing support trigger")
+  let intents ← SQLiteRealizationRegistration.openRegistration sqlite database 0 last
+  let some (intent, _) := (← intents.observe).find? (·.2 == key)
+    | throw (IO.userError "missing supported work")
+  let required ← Hydra.Agent.requiredSystem tools.nix ⟨tools.nixStore, tools.store⟩ tools.storeDir
+    admission.job admission.selection.output
+  require (required == "x86_64-linux") "wrong requirement at original store"
+  let crossed := { intent with origin := { intent.origin with name := ["unselected"] } }
+  require (!(← RemoteService.build service run crossed key)) "unselected work was dispatched"
+  for replacement in [
+      { original with workers := some #[⟨"second", "local", #["aarch64-linux"], 1⟩] },
+      { original with workers := none },
+      { original with tools := { tools with store := "local" } }] do
+    let .error reason ← (openDirect replacement route).toBaseIO
+      | throw (IO.userError "reserved gateway reopened under a different direct policy")
+    require (reason.toString.contains "reserved-retained: different") "unexpected replacement error"
+  let pool ← SharedRealization.openEvidenceSQLite sqlite database "realization" 1
+  let .unknown ← pool.read key | throw (IO.userError "incompatible replacement touched the request")
+
+private def recordReserved (sqlite nix nixStore directory : System.FilePath) (legacy := false) : IO Unit := do
+  IO.FS.createDirAll directory
+  let (tools, destination, pool) ← openReserved sqlite nix nixStore directory legacy
   let (root, runtime) ← addFixture tools directory
   let admission := admissionFor root
   let expected := Publication.describe tools.store 0 admission
@@ -190,8 +232,13 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
     "the mismatched proposal already copied an unrelated object"
   require (!(← destination.recover pool key expected))
     "a claimed permit without a prepared result settled the attempt"
-  require (!(← revisit sqlite nix nixStore directory))
-    "recovery would cache a claimed publication before its result was prepared"
+  if legacy then
+    let .error reason ← (revisit sqlite nix nixStore directory).toBaseIO
+      | throw (IO.userError "a writer silently adopted a destination-only publication history")
+    require (reason.toString.contains "reserved-retained: different") "unexpected legacy error"
+  else
+    require (!(← revisit sqlite nix nixStore directory))
+      "recovery would cache a claimed publication before its result was prepared"
   let .ok accepted ← runtime.observeBundle admission
     | throw (IO.userError "expected the issued attempt's exact named realization")
   let some (.succeeded _) ← destination.propose lease tools.store 0 admission accepted
@@ -199,6 +246,17 @@ private def recordReserved (sqlite nix nixStore directory : System.FilePath) : I
   let .pending ← pool.read key | throw (IO.userError "preparation implicitly wrote terminal history")
   let .full ← pool.acquire other "another request"
     | throw (IO.userError "preparing retention released the original slot")
+
+-- A destination-only registry retains its original read and exact recovery
+-- operations. The replacement writer cannot assign it a new refusal policy.
+private def reopenLegacy (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
+  let (tools, destination, pool) ← openReserved sqlite nix nixStore directory true
+  let root ← IO.FS.readFile (directory / "root-path")
+  require (← destination.recover pool key (Publication.describe tools.store 0 (admissionFor root)))
+    "the legacy prepared result could not be recovered"
+  let (.terminal .succeeded, some (current, some path)) ← destination.read pool.read key
+    | throw (IO.userError "legacy completion lost its receiving evidence")
+  require (current.retained && root == path) "legacy publication evidence changed"
 
 private def checkHttp (curl : System.FilePath) (url : String) (jobset : Jobset)
     (paths : Option (Array String)) : IO Unit := do
@@ -457,6 +515,7 @@ def main : List String → IO Unit
   | ["reopen-reserved", sqlite, nix, nixStore, directory, curl] =>
     do
       let directory ← IO.FS.realPath directory
+      reopenLegacy sqlite nix nixStore (directory / "legacy")
       reopenNamed sqlite nix nixStore (directory / "agree") curl .agree
       reopenNamed sqlite nix nixStore (directory / "disjoint") curl .disjoint
       reopenNamed sqlite nix nixStore (directory / "split") curl .split
@@ -468,6 +527,8 @@ def main : List String → IO Unit
     | "record" => record sqlite nix nixStore directory
     | "reopen" => reopen sqlite nix nixStore directory
     | "record-reserved" =>
+      checkSupport sqlite nix nixStore (directory / "support")
+      recordReserved sqlite nix nixStore (directory / "legacy") true
       recordNamed sqlite nix nixStore (directory / "agree") .agree
       recordNamed sqlite nix nixStore (directory / "disjoint") .disjoint
       recordNamed sqlite nix nixStore (directory / "split") .split

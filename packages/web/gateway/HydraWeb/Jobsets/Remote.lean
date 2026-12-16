@@ -333,7 +333,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Confi
     | some declared, some configuration =>
       let destination ← Publication.openDestination tools configuration
       let pool ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
-      SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
+      let binding ← IO.ofExcept (SharedResult.reservedBinding gateway destination.binding)
+      SQLiteMode.bind sqlite database (.reservedRetained binding)
       return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none, none⟩
     | some declared, none =>
       SQLiteMode.bind sqlite database (.sharedResult (← IO.ofExcept (SharedResult.binding gateway)))
@@ -603,6 +604,7 @@ private def RemoteService.buildReservedPublication (service : RemoteService) (pu
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
   let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
+  unless selectedForShared run intent evidence do return false
   let input : Invocation := ⟨run.attempt.invocation.toNat, run.binding.source, run.binding.arguments⟩
   let admission : Admission := ⟨input, ⟨intent.origin.name, intent.origin.selection⟩,
     ⟨evidence.derivationPath, evidence.outputs⟩⟩

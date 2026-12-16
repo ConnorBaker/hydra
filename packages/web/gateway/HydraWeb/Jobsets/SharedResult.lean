@@ -65,6 +65,29 @@ public def binding (config : Config) : Except String ByteArray := do
   unless Policy.read bytes = some policy do throw "invalid direct shared policy encoding"
   return bytes
 
+private structure ReservedPolicy where
+  reservedPublication : Nat
+  destination : String
+  direct : String
+  deriving FromJson, ToJson
+
+private def ReservedPolicy.read (bytes : ByteArray) : Option (Nat × ByteArray × ByteArray) := do
+  let text ← String.fromUTF8? bytes
+  let policy : ReservedPolicy ← (Json.parse text >>= fromJson?).toOption
+  return (policy.reservedPublication, policy.destination.toUTF8, policy.direct.toUTF8)
+
+/-- Incorporate the exact destination and the same direct refusal policy as a
+shared result. Legacy destination bytes alone do not specify that policy. -/
+public def reservedBinding (config : Config) (destination : ByteArray) : Except String ByteArray := do
+  let direct ← binding config
+  let some target := String.fromUTF8? destination | throw "invalid publication destination encoding"
+  let some source := String.fromUTF8? direct | throw "invalid direct shared policy encoding"
+  let policy : ReservedPolicy := ⟨1, target, source⟩
+  let bytes := (toJson policy).compress.toUTF8
+  unless ReservedPolicy.read bytes = some (1, destination, direct) do
+    throw "invalid reserved publication policy encoding"
+  return bytes
+
 /-- Commit the selected path and actual worker scope from a checked result
 together with the terminal success of this exact held grant. -/
 public def complete (lease : Lease) (origin : String) (ordinal : Nat) (admission : Admission)
