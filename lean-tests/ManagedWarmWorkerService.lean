@@ -1,17 +1,20 @@
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
+import HydraNixExecution.NixExecutionBoundary.SystemdUnit
 import HydraSqlPostgres.Service
+import HydraStore.PublicationEvidence
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
 import HydraWorkerRpc.WorkerDispatch.Grpc
 
-/-! Drive the separate warm worker and its packaged detached entry over
-real gRPC and PostgreSQL. The service manager and Nix provider are fixtures. -/
+/-! Drive the packaged warm worker and its detached entry over gRPC and
+PostgreSQL. The stock mode uses a real guest service and Nix store. The
+default mode runs against fixtures for the manager and store commands. -/
 
-open Lean (Json toJson)
+open Lean (FromJson Json toJson)
 open Hydra Hydra.Agent Hydra.Agent.ExecutionBoundary Hydra.Completion
-open Hydra.Agent.Control (Command DispatchHandle Reply)
+open Hydra.Agent.Control (Command DispatchHandle Evidence Reply)
 open Hydra.Controller.WarmPool.Postgres
 open Hydra.Controller.WorkerDispatch (ScopedTransport)
 open Std.Async Std.Net
@@ -20,7 +23,7 @@ private def require (ok : Bool) (why : String) : IO Unit := do
   unless ok do throw (IO.userError why)
 
 private def await (check : IO Bool) (why : String) : IO Unit := do
-  for _ in [:250] do
+  for _ in [:1000] do
     if ← check then return
     IO.sleep 50
   throw (IO.userError why)
@@ -37,24 +40,24 @@ private def unusedPort : IO UInt16 := do
 private def derivation := "/nix/store/11111111111111111111111111111111-selected.drv"
 private def output := "/nix/store/00000000000000000000000000000000-expected"
 
-private def proposal (pool : Managed.Pool) : IO DispatchHandle := do
+private def proposal (pool : Managed.Pool) (key : Key) (result : Evidence) : IO DispatchHandle := do
   let work ← IO.ofExcept (LaunchDescriptor.encode
-    ⟨"fixture", derivation, "out", some output, some "/nix/store", some "local", some "local"⟩)
+    ⟨"fixture", result.derivationPath, result.outputName, some result.outputPath, some "/nix/store",
+      some "local", some "local"⟩)
   let descriptor ← IO.ofExcept (ResourceReservation.Binding.encode ⟨work, #[⟨"cpu", 1⟩]⟩)
-  let key : Key := ⟨1, 1⟩
   pool.store.reserve key
   let .grant (.recorded (.granted assignment)) ← pool.store.grant key 3 ⟨19, none, descriptor⟩
     | throw (IO.userError "missing warm reservation grant")
   return ⟨key, ⟨3, 19, assignment, descriptor⟩⟩
 
 private def settings (postgres : Hydra.Sql.Postgres.ServiceTarget) (fleet : Config)
-    (directory : System.FilePath) (port : UInt16) : Json :=
+    (directory : System.FilePath) (port : UInt16) (system : String) : Json :=
   .mkObj [
     ("postgres", toJson postgres), ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
     ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
     ("claimants", toJson fleet.claimants), ("claimant", toJson (19 : UInt64)), ("host", "0.0.0.0"),
     ("port", toJson port.toNat), ("directory", toJson directory),
-    ("launchScopes", .arr #[.mkObj [("key", "fixture"), ("systems", toJson #["fixture-system"])]])]
+    ("launchScopes", .arr #[.mkObj [("key", "fixture"), ("systems", toJson #[system])]])]
 
 private def startArgs (service file directory : System.FilePath) (actor : WorkerInstance) :
     IO.Process.SpawnArgs :=
@@ -77,6 +80,48 @@ private def readReply (endpoint : Hydra.Transport.Grpc.Endpoint) (scope : String
   | .error (.unobserved cause) => throw (IO.userError s!"warm worker {repr command}: {cause}")
   | .error _ => throw (IO.userError s!"warm worker declined {repr command}")
 
+-- Keep the physical join and logical completion as different observations.
+-- A successful but still pending occurrence must hold its original charge.
+private def completeHeld (pool : Managed.Pool) (boundary : Boundary) (handle : DispatchHandle)
+    (call : Command → IO Reply) (echo : Evidence) :
+    IO (ByteArray × NativeResult.Receipt handle .named) := do
+  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let identity := boundary.identity binding
+  let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
+  await (do
+    return (← call .observe) == .observation (some ⟨.active, some (.ok echo)⟩))
+    "the worker did not observe the checked joined output"
+  require ((← boundary.recoverResult binding).isSome &&
+    (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)])
+    "the joined result lacked its original pending hold"
+  let some joined ← boundary.retire binding
+    | throw (IO.userError "the detached action has no retained local join")
+  require (joined.identity == identity) "the local join was for another occurrence"
+  require ((← call (.complete echo)) == .completion (.decided .committed))
+    "named completion did not commit the checked receipt"
+  let .terminal (.succeeded bytes) ← pool.store.read handle.key
+    | throw (IO.userError "missing retained named evidence")
+  let some receipt := NativeResult.read handle bytes .named
+    | throw (IO.userError "retained bytes do not belong to the exact grant")
+  require (receipt.result.evidence == echo && receipt.encode == bytes)
+    "retained evidence changed"
+  await (do return (← pool.store.held).isEmpty) "worker did not reconcile the joined held occurrence"
+  let some retired ← journal.read handle.key handle.dispatch
+    | throw (IO.userError "release erased the exact claim")
+  require (retired.identity == identity &&
+    retired.quiescence == some joined.evidence) "release lacked the exact joined witness"
+  return (bytes, receipt)
+
+private def replay (pool : Managed.Pool) (handle : DispatchHandle)
+    (call : Command → IO Reply) (echo : Evidence) (original : ByteArray) : IO Unit := do
+  require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
+    "replacement failed to replay the original receipt without Bind or Start"
+  require ((← call (.complete {echo with outputName := "other"})) == .completion (.decided .conflict))
+    "replacement accepted a changed echo"
+  let .terminal (.succeeded bytes) ← pool.store.read handle.key
+    | throw (IO.userError "replacement lost retained evidence")
+  require (bytes == original && (← pool.store.held).isEmpty) "replacement changed receipt or hold"
+
 private def exercise (psql service profile directory : System.FilePath) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
@@ -91,7 +136,8 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
   let stale ← IO.ofExcept (WorkerInstance.parse "obsolete-host-start")
   let actor ← IO.ofExcept (WorkerInstance.parse "initial-host-start")
   let successor ← IO.ofExcept (WorkerInstance.parse "replacement-host-start")
-  let handle ← proposal pool
+  let echo : Evidence := ⟨derivation, "out", output⟩
+  let handle ← proposal pool ⟨1, 1⟩ echo
   let binding : Binding := ⟨handle.key, handle.dispatch⟩
   let identity := boundary.identity binding
   let some journal := pool.journal.managed | throw (IO.userError "missing warm journal")
@@ -102,7 +148,7 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
   let call := readReply endpoint route.scope handle
   let entered := directory / "entered"
   let release := directory / "finish-build"
-  IO.FS.writeFile file (settings postgres fleet dir port).compress
+  IO.FS.writeFile file (settings postgres fleet dir port "fixture-system").compress
 
   scaler.reopen 19 actor
   withWorker (startArgs service file directory stale) do
@@ -137,43 +183,166 @@ private def exercise (psql service profile directory : System.FilePath) : IO Uni
       "running occurrence lacked its exact held charge"
     require ((← call .start) == .start .existing) "another Start executed the same permission"
     IO.FS.writeFile release ""
-    let echo : Hydra.Agent.Control.Evidence := ⟨derivation, "out", output⟩
-    await (do
-      return (← call .observe) == .observation (some ⟨.active, some (.ok echo)⟩))
-      "instrumented result was not recovered through the installed worker"
-    require ((← call (.complete echo)) == .completion (.decided .committed))
-      "named completion did not commit the checked receipt"
-    let .terminal (.succeeded bytes) ← pool.store.read handle.key
-      | throw (IO.userError "missing retained named evidence")
-    let some receipt := NativeResult.read handle bytes .named
-      | throw (IO.userError "retained bytes do not belong to the exact grant")
-    require (receipt.result.evidence == echo && receipt.result.narHash == "sha256-warm-fixture" &&
-      receipt.encode == bytes) "retained evidence changed"
+    let (bytes, receipt) ← completeHeld pool boundary handle call echo
+    require (receipt.result.narHash == "sha256-warm-fixture") "retained fixture evidence changed"
     IO.FS.writeBinFile (directory / "original-receipt") bytes
-    await (do return (← pool.store.held).isEmpty) "worker did not reconcile the joined held occurrence"
-    let some retired ← journal.read handle.key handle.dispatch
-      | throw (IO.userError "release erased the exact claim")
-    let some joined ← boundary.retire binding
-      | throw (IO.userError "the detached action has no retained local join")
-    require (retired.identity == identity && joined.identity == identity &&
-      retired.quiescence == some joined.evidence) "release lacked the exact joined witness"
 
   scaler.reopen 19 successor
   withWorker (startArgs service file directory successor) do
     ready
-    let echo : Hydra.Agent.Control.Evidence := ⟨derivation, "out", output⟩
-    require ((← call (.complete echo)) == .completion (.decided .alreadyCommitted))
-      "replacement failed to replay the original receipt without Bind or Start"
-    require ((← call (.complete {echo with outputName := "other"})) == .completion (.decided .conflict))
-      "replacement accepted a changed echo"
-    let .terminal (.succeeded bytes) ← pool.store.read handle.key
-      | throw (IO.userError "replacement lost retained evidence")
-    require (bytes == (← IO.FS.readBinFile (directory / "original-receipt")) &&
-      (← pool.store.held).isEmpty) "replacement changed receipt or hold"
+    replay pool handle call echo (← IO.FS.readBinFile (directory / "original-receipt"))
   require (((← IO.FS.readFile entered).splitOn "\n").length == 2)
     "the instrumented build ran more than once"
   IO.println "Managed warm worker ran one scoped occurrence, retained evidence, released it and replayed after replacement"
 
+private structure StockConfig where
+  psql : System.FilePath
+  profile : System.FilePath
+  directory : System.FilePath
+  systemctl : System.FilePath
+  journalctl : System.FilePath
+  locateFIFO : System.FilePath
+  nix : System.FilePath
+  nixStore : System.FilePath
+  unit : String
+  port : Nat
+  connectHost : String
+  system : String
+  derivation : String
+  output : String
+  contents : String
+  registration : Option System.FilePath := none
+  deriving FromJson
+
+private def StockConfig.systemd (config : StockConfig) (args : Array String) : IO String :=
+  IO.Process.run {cmd := config.systemctl.toString, args}
+
+private def StockConfig.invocation (config : StockConfig) : IO WorkerInstance := do
+  let raw ← config.systemd #["show", "--property=InvocationID", "--value", config.unit]
+  IO.ofExcept (WorkerInstance.parse raw.trimAscii.toString)
+
+private def StockConfig.withWorker {α : Type} (config : StockConfig)
+    (run : WorkerInstance → IO α) : IO α := do
+  let requireStopped := do
+    let pid ← config.systemd #["show", "--property=MainPID", "--value", config.unit]
+    require (pid.trimAscii.toString == "0") "the previous systemd worker is still running"
+  requireStopped
+  discard <| config.systemd #["start", config.unit]
+  try
+    run (← config.invocation)
+  finally
+    discard <| config.systemd #["stop", config.unit]
+    requireStopped
+
+private def StockConfig.notify (config : StockConfig) (phase : String)
+    (workerJson : System.FilePath) (actor : WorkerInstance) : IO Unit := do
+  let some hook := config.registration | return ()
+  discard <| IO.Process.run {
+    cmd := hook.toString
+    args := #[phase, workerJson.toString, config.connectHost, actor.text]}
+
+private def StockConfig.buildGate (config : StockConfig) (build : String) : IO System.FilePath := do
+  for _ in [:300] do
+    let result ← IO.Process.output {cmd := config.locateFIFO.toString, args := #[build]}
+    if result.exitCode == 0 then return ⟨result.stdout.trimAscii.toString⟩
+    IO.sleep 100
+  throw (IO.userError "no sandbox FIFO in the exact managed build cgroup")
+
+-- The journal records the exact units across the cold read. The transient
+-- units are collected, so their later ControlGroup is immaterial.
+private def StockConfig.unitJournal (config : StockConfig)
+    (executor build : String) : IO (List String × List String) := do
+  discard <| IO.Process.run {cmd := config.journalctl.toString, args := #["--sync"]}
+  let read := fun unit => do
+    let text ← IO.Process.run {
+      cmd := config.journalctl.toString
+      args := #["--no-pager", "--quiet", "--output=json", "--unit", unit]}
+    let rows := (text.splitOn "\n").filter (!·.isEmpty)
+    rows.mapM fun row => IO.ofExcept ((Json.parse row).bind (·.getObjValAs? String "__CURSOR"))
+  return (← read executor, ← read build)
+
+private def stock (file : System.FilePath) : IO Unit := do
+  let config : StockConfig ← IO.ofExcept ((Json.parse (← IO.FS.readFile file)).bind Lean.fromJson?)
+  unless 0 < config.port && config.port < UInt16.size do
+    throw (IO.userError "expected a stock worker port in 1 through 65535")
+  let port := config.port.toUInt16
+  let dir := config.directory / "execution"
+  let boundary ← Boundary.reopen dir
+  let postgres : Hydra.Sql.Postgres.ServiceTarget := ⟨"fixture", config.profile⟩
+  let tx := (postgres.connection config.psql).transaction
+  let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
+    #[⟨"cpu", 2⟩], String.ofList (List.replicate 64 'a'), #[19, 20]⟩
+  let pool ← Managed.reopen tx fleet 19
+  let scaler ← Managed.openLedger tx fleet
+  let route := fleet.route 19
+  let echo : Evidence := ⟨config.derivation, "out", config.output⟩
+  let handle ← proposal pool ⟨9223372036854775808, 1⟩ echo
+  let binding : Binding := ⟨handle.key, handle.dispatch⟩
+  let identity := boundary.identity binding
+  let some journal := pool.journal.managed | throw (IO.userError "missing stock warm journal")
+  let executor := NixExecutionBoundary.executorUnitName identity
+  let build := NixExecutionBoundary.buildUnitName identity
+  let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨config.connectHost, port, 5000⟩
+  let ready := await (Grpc.RouteCheck.client endpoint route) "stock managed worker route did not open"
+  let call := readReply endpoint route.scope handle
+  let workerJson := config.directory / "worker.json"
+  let output := System.FilePath.mk config.output
+  IO.FS.writeFile workerJson (settings postgres fleet dir port config.system).compress
+  let selected ← IO.Process.run {
+    cmd := config.nixStore.toString
+    args := #["--store", "local", "--query", "--outputs", config.derivation]}
+  require (selected.trimAscii.toString == config.output &&
+    (← (System.FilePath.mk config.derivation).pathExists) && !(← output.pathExists))
+    "expected the staged derivation and its unrealized stock output"
+
+  let (actor, original) ← config.withWorker fun actor => do
+    ready
+    config.notify "register" workerJson actor
+    require ((← config.invocation) == actor) "the first worker instance changed during registration"
+    require ((← call .bind) == .binding .bound) "stock worker did not bind"
+    require ((← call .start) == .start .unavailable) "the closed gate accepted Start"
+    require ((← pool.journal.read handle.key handle.dispatch) == .unrecorded)
+      "closed-gate Start consumed the pending grant"
+    scaler.reopen 19 actor
+    require ((← call .start) == .start .started) "stock worker did not claim and start"
+    let gate ← config.buildGate build
+    let statuses ← config.systemd #["is-active", executor, build]
+    require (statuses.trimAscii.toString.splitOn "\n" == ["active", "active"])
+      "the exact build and executor units were not both active"
+    let some running ← journal.read handle.key handle.dispatch
+      | throw (IO.userError "the stock worker started without a protected occurrence")
+    require (running.identity == identity && running.quiescence.isNone &&
+      (← config.invocation) == actor && (← pool.readInstance handle.key handle.dispatch identity) == some actor &&
+      (← boundary.observesUnjoinedAdmission binding) &&
+      (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && !(← output.pathExists))
+      "running stock work lacked its exact actor, unjoined occurrence or held charge"
+    require ((← call .start) == .start .existing) "another Start consumed the stock permission"
+    IO.FS.writeFile gate "release\n"
+    let (original, receipt) ← completeHeld pool boundary handle call echo
+    let client : Store.Nix.Client := ⟨config.nixStore, "local"⟩
+    let (artifact, _) ← Store.PublicationEvidence.captureAt config.nix client
+      ⟨"local", "stock-warm-worker-fixture", "/nix/store"⟩ config.output
+    require (receipt.result.artifact == artifact && (← IO.FS.readFile output) == config.contents)
+      "the stock NAR or realized bytes differ from the checked receipt"
+    ready
+    require ((← config.invocation) == actor) "the first worker instance changed before drain"
+    config.notify "drain" workerJson actor
+    return (actor, original)
+
+  let observed ← config.unitJournal executor build
+  require (!observed.1.isEmpty && !observed.2.isEmpty) "the journal did not record both original managed units"
+  config.withWorker fun successor => do
+    require (successor != actor) "systemd did not supply a new supervisor instance"
+    ready
+    config.notify "replace" workerJson successor
+    require ((← config.invocation) == successor) "the successor worker instance changed during registration"
+    scaler.reopen 19 successor
+    replay pool handle call echo original
+  require ((← config.unitJournal executor build) == observed)
+    "the cold completion visit added activity to the original managed units"
+  IO.println "Stock Nix and systemd completed one managed warm occurrence and replayed it after replacement"
+
 def main : List String → IO Unit
+  | ["stock", file] => stock file
   | [psql, service, profile, directory] => exercise psql service profile directory
-  | _ => throw (IO.userError "expected PostgreSQL, service, libpq profile and fresh fixture directory")
+  | _ => throw (IO.userError "expected stock CONFIG or PostgreSQL, service, libpq profile and fixture directory")

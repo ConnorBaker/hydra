@@ -20,6 +20,7 @@
   twoHostInitFor,
   evaluatorWorkerFor,
   realizationWorkerFor,
+  managedWarmWorkerPostgresFor,
   realizationWorkerImageFor,
   grpcStoreRealizationWorkerFor,
   triggerRegistryFor,
@@ -280,6 +281,14 @@ in
     scheduler = (leanProgramsFor "x86_64-linux").hydra-scheduler;
   };
 
+  kubernetes-managed-warm-host.x86_64-linux = import ./kubernetes-managed-warm-host.nix {
+    inherit nixpkgs;
+    system = "x86_64-linux";
+    leanRuntime = leanRuntimeFor "x86_64-linux";
+    managedWorker = managedWarmWorkerPostgresFor "x86_64-linux";
+    detachedWorker = realizationWorkerFor "x86_64-linux";
+  };
+
   kubernetes-managed-builders = forEachSystem (
     system:
     import ./kubernetes-managed-builders.nix {
@@ -470,6 +479,16 @@ in
     arbiter = cpuArbiterFor "x86_64-linux";
     leanPrograms = leanProgramsFor "x86_64-linux";
   };
+
+  managed-warm-worker-stock = forEachSystem (
+    system:
+    import ./managed-warm-worker-postgres.nix {
+      inherit system nixpkgs;
+      leanRuntime = leanRuntimeFor system;
+      managedWorker = managedWarmWorkerPostgresFor system;
+      detachedWorker = realizationWorkerFor system;
+    }
+  );
 
   managed-nix-worker = forEachSystem (
     system:

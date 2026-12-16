@@ -226,6 +226,7 @@
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
           realizationWorkerImageFor = system: packages.${system}.hydra-realization-worker-image;
           realizationWorkerFor = system: packages.${system}.hydra-realization-worker;
+          managedWarmWorkerPostgresFor = system: packages.${system}.hydra-managed-warm-worker-postgres;
           grpcStoreRealizationWorkerFor = system: packages.${system}.hydra-realization-worker-grpc-store;
           triggerRegistryFor = system: backend: packages.${system}."hydra-trigger-registry-${backend}";
         };
@@ -347,6 +348,7 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
           };
           managed-nix-worker = hydraJobs.nixosTests.managed-nix-worker.${system};
+          managed-warm-worker-stock = hydraJobs.nixosTests.managed-warm-worker-stock.${system};
           managed-nix-evidence = hydraJobs.nixosTests.managed-nix-evidence.${system};
           nixpkgs-release-journal = hydraJobs.nixosTests.nixpkgs-release-journal.${system};
           postgres-headless-reconciliation = hydraJobs.nixosTests.postgres-headless-reconciliation.${system};
