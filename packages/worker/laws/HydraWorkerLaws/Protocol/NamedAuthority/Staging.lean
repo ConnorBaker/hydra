@@ -1,7 +1,7 @@
 module
 
 public import HydraWorkerLaws.ExecutionAuthority.Prelaunch
-public import HydraNixExecution.LaunchScope.Preparation
+public import HydraNixExecution.LaunchScope.InputRetention
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraNixExecution.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority
@@ -15,6 +15,7 @@ import all HydraWorker.ExecutionAuthority.Core
 import all HydraWorker.ExecutionAuthority.Completion
 import all HydraWorkerLaws.ExecutionAuthority.Prelaunch
 import all HydraNixExecution.LaunchScope.Preparation
+import all HydraNixExecution.LaunchScope.InputRetention
 import all HydraWorker.NamedAuthority.Worker
 import all Init.System.IO
 import all Init.System.ST
@@ -161,6 +162,106 @@ public theorem managed_staged_start {Decision : Type} {x y z : Token}
   obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
   obtain ⟨a, b, c, probe, ready, pending⟩ := handoff.checked
   exact ⟨a, b, c, u, v, probe, staged_preflight selected dynamic ready, pending, claim, handoff⟩
+
+/-- The guarded claim belongs to the very occurrence whose receiving
+receipt was rooted. The store must remain protected through execution. -/
+public theorem retained_start {Decision : Type} {owner : InputRetention}
+    {initial : ExecutionAuthority.Worker UInt64 UInt64 String Store.Realization.Bundle Decision}
+    {journal claims}
+    (route : initial.ManagedLaunch journal claims (owner.managed nix scopes))
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (started : (initial.withLaunchCheck (owner.preflight nix scopes)).start h s = .ok .started t) :
+    let pair := endpoints scope cache h
+    ∃ expected, ∃ launch : Launch scope expected, ∃ a b c d e f u v receipt registry authority pin prepared,
+      initial.Probed h s a b ∧ resolve scope descriptor = .ok ⟨expected, launch⟩ ∧
+      Store.DerivationReplica.stageAdvertised nix pair.1 pair.2 launch.request b = .ok receipt c ∧
+      owner.registry nix scope c = .ok (registry, authority) d ∧
+      registry.ensure (owner.boundary.occurrence h) receipt.destination (some (owner.attachment h)) d =
+        .ok pin e ∧ launch.prepare nix e = .ok prepared f ∧ initial.Rechecked h f u ∧
+      claims.claim h.key h.dispatch (owner.boundary.identity h) u = .ok .acquired v ∧
+      (initial.withLaunchCheck (owner.preflight nix scopes)).Handoff h s u v t := by
+  obtain ⟨u, v, claim, handoff⟩ := (route.withLaunchCheck _).start started
+  obtain ⟨a, b, f, probe, ready, pending⟩ := handoff.checked
+  unfold InputRetention.preflight InputRetention.work at ready
+  obtain ⟨details, x, work, rest⟩ := EST.bind_ok.mp ready
+  simp only [selected] at work
+  change EST.Out.ok descriptor b = EST.Out.ok details x at work
+  cases work
+  rw [dynamic] at rest
+  dsimp only at rest
+  obtain ⟨⟨expected, launch⟩, y, got, rest⟩ := EST.bind_ok.mp rest
+  have eq : resolve scope descriptor = .ok ⟨expected, launch⟩ ∧ b = y := by
+    change IO.ofExcept (resolve scope descriptor) b = _ at got
+    cases result : resolve scope descriptor <;> rw [result] at got <;> cases got
+    exact ⟨rfl, rfl⟩
+  obtain ⟨resolved, rfl⟩ := eq
+  obtain ⟨receipt, c, staged, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨⟨registry, authority⟩, d, opened, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨pin, e, rooted, rest⟩ := EST.bind_ok.mp rest
+  obtain ⟨prepared, _, checked, done⟩ := EST.bind_ok.mp rest
+  cases done
+  exact ⟨expected, launch, a, b, c, d, e, _, u, v, receipt, registry, authority, pin, prepared,
+    probe, resolved, staged, opened, rooted, checked, pending, claim, handoff⟩
+
+/-- Retirement for an advertised profile passes through the original
+boundary's whole-attempt check, then the exact attached release. -/
+public theorem retained_quiet {owner : InputRetention} {quiet}
+    (selected : ((·.1) <$> LaunchDescriptor.NamedCapacity.interpret h.dispatch.descriptor) =
+      .ok descriptor)
+    (dynamic : scopeFor scopes descriptor = some ⟨scope, .direct cache⟩)
+    (joined : owner.quiesce nix scopes (owner.boundary.identity h) h s =
+      .ok (some (quiet, .ok ())) t) :
+    quiet.identity = owner.boundary.identity h ∧
+    ∃ a b c registry authority reference handle,
+      owner.boundary.quiesce (owner.boundary.identity h) h s = .ok (some quiet) a ∧
+      owner.registry nix scope a = .ok (registry, authority) b ∧
+      registry.lookupReference (owner.boundary.occurrence h) b = .ok (some reference) c ∧
+      Store.Retention.Handle.decodeReference reference = .ok handle ∧
+      authority.releaseAttached handle (owner.attachment h) c = .ok true t := by
+  unfold InputRetention.quiesce InputRetention.work at joined
+  obtain ⟨outcome, a, drained, rest⟩ := EST.bind_ok.mp joined
+  cases outcome with
+  | none => cases rest
+  | some receipt =>
+    dsimp only at rest
+    split at rest
+    · rename_i same
+      simp only [BEq.rfl, Bool.true_and, beq_iff_eq] at same
+      simp only [selected, dynamic] at rest
+      obtain ⟨result, u, ran, done⟩ := EST.bind_ok.mp rest
+      cases done
+      have cleaned : owner.cleanup nix scope h a = .ok () t := by
+        change BaseIO.toEIO (owner.cleanup nix scope h).toBaseIO a = _ at ran
+        unfold BaseIO.toEIO EIO.toBaseIO at ran
+        cases eq : owner.cleanup nix scope h a <;> rw [eq] at ran <;> cases ran
+        rfl
+      unfold InputRetention.cleanup at cleaned
+      obtain ⟨⟨registry, authority⟩, b, opened, rest⟩ := EST.bind_ok.mp cleaned
+      obtain ⟨ref, c, found, rest⟩ := EST.bind_ok.mp rest
+      cases ref with
+      | none => cases rest
+      | some ref =>
+        obtain ⟨handle, d, got, rest⟩ := EST.bind_ok.mp rest
+        have eq : Store.Retention.Handle.decodeReference ref = .ok handle ∧ c = d := by
+          change IO.ofExcept (Store.Retention.Handle.decodeReference ref) c = _ at got
+          cases result : Store.Retention.Handle.decodeReference ref <;> rw [result] at got <;> cases got
+          exact ⟨rfl, rfl⟩
+        obtain ⟨decoded, rfl⟩ := eq
+        obtain ⟨result, _, released, done⟩ := EST.bind_ok.mp rest
+        cases result <;> cases done
+        exact ⟨same, a, b, _, registry, authority, ref, handle, drained, opened, found, decoded, released⟩
+    · cases rest
+
+/-- A cleanup error after a verified join is reported independently.
+The worker receives the original evidence even if diagnostic IO fails. -/
+public theorem cleanup_failed {owner : InputRetention} {quiet id} {error : IO.Error}
+    (joined : owner.quiesce nix scopes id h s = .ok (some (quiet, .error error)) t) :
+    ∃ u, (owner.managed nix scopes).quiesce id h s = .ok (some quiet) u := by
+  unfold InputRetention.managed
+  let report := IO.eprintln s!"managed inputs {id.occurrence}: {error}"
+  exact ⟨(report.toBaseIO t).state, EST.bind_ok.mpr ⟨_, _, joined, rfl⟩⟩
 
 /-- A failed advertised transfer ends this fresh Start at the failure's
 IO state, before the locked claim. It grants no authority to release. -/

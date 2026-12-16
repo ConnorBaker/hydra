@@ -7,7 +7,8 @@ import HydraWorkerServer.Grpc
 import HydraWorker.NamedAuthority.Worker
 import HydraElasticitySQLite.WarmPool
 import HydraNixExecution.Agent
-import HydraNixExecution.LaunchScope.Preparation
+import HydraNixExecution.LaunchScope.InputRetention
+import HydraWorkerFilesystem.ExecutionBoundary
 import HydraNix.Iets.Report
 import HydraStore.DerivationFootprint
 import HydraQueueLaws.ReportMaterialization.Derivation.Query
@@ -173,19 +174,30 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   let some dispatch ← store.dispatch key | throw (IO.userError "missing managed dispatch")
   let handle : Control.DispatchHandle := ⟨key, dispatch⟩
   let hits ← IO.mkRef (0 : Nat)
-  let boundary : ExecutionAuthority.ManagedExecution UInt64 UInt64 String Realization.Bundle := {
-    scope := "managed-replica"
-    occurrence := fun h => s!"{h.key.request}-{h.key.generation}-{h.dispatch.assignment}"
-    execute := fun _ assigned => do
-      hits.modify (· + 1)
-      require (assigned == handle) "changed managed handle"
-      realize nix warm.client "/nix/store" job "out"
-    quiesce := fun _ _ => pure none }
-  let worker ← ExecutionAuthority.openManagedWorker store journal boundary
+  let gate ← IO.mkRef false
+  let directory := root / "execution"
+  let physical ← ExecutionBoundary.Boundary.openNew directory
+  let boundary := physical.managed fun assigned => do
+    require (assigned == handle) "changed managed handle"
+    hits.modify (· + 1)
+    let deadline := (← IO.monoMsNow) + 30000
+    while !(← gate.get) do
+      require ((← IO.monoMsNow) < deadline) "execution gate timed out"
+      IO.sleep 50
+    realize nix warm.client "/nix/store" job "out"
   let profile : ProvisionedScope :=
     ⟨⟨"builder", warm.client, warm.client, "/nix/store", #[system]⟩, .direct cache.client⟩
-  let worker ← checkLaunches worker nix (Std.HashMap.emptyWithCapacity.insert "builder" profile)
-    (fun d => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret d)
+  let scopes := Std.HashMap.emptyWithCapacity.insert "builder" profile
+  let owner : InputRetention := ⟨directory, lineage.identity, "managed", boundary⟩
+  let managed := owner.managed nix scopes
+  let id := managed.identity handle
+  let worker ← ExecutionAuthority.openManagedWorker store journal managed
+  let worker := worker.withLaunchCheck fun h => do
+    unless ← owner.preflight nix scopes h do return false
+    let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim preceded collection")
+    collect warm
+    require ((← valid warm job.drvPath) && !(← valid warm output)) "lost inputs or prebuilt output"
+    return true
   let .bound ← worker.bind handle | throw (IO.userError "managed bind")
   let some drv := (System.FilePath.mk job.drvPath).fileName | throw (IO.userError "missing basename")
   let info := root / "binary-cache" / ((drv.take 32).toString ++ ".narinfo")
@@ -196,11 +208,24 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
   require ((← hits.get) == 0 && (← store.held) == #[(key, 0)] && (← store.dispatch key) == some dispatch &&
     (← valid warm job.drvPath) && !(← valid warm output)) "lost charge or started despite absent advertisement"
   IO.FS.rename hidden info
+  IO.FS.writeFile (directory / "inputs") "unavailable"
+  let .error _ ← (worker.start handle).toBaseIO | throw (IO.userError "launched without input registry")
+  let .unrecorded ← journal.read key dispatch | throw (IO.userError "claim before retention")
+  require ((← hits.get) == 0 && (← store.held) == #[(key, 0)]) "retention failure changed the hold"
+  IO.FS.removeFile (directory / "inputs")
   let .started ← worker.start handle | throw (IO.userError "managed retry failed")
   IO.FS.rename info hidden
   let .existing ← worker.start handle | throw (IO.userError "duplicate Start repeated preparation")
   IO.FS.rename hidden info
   let .claimed ← journal.read key dispatch | throw (IO.userError "missing managed launch")
+  let (registry, _) ← owner.registry nix profile.launch
+  let some ref ← registry.lookupReference id.occurrence | throw (IO.userError "missing input binding")
+  let entered := (← IO.monoMsNow) + 20000
+  while (← hits.get) == 0 do
+    require ((← IO.monoMsNow) < entered) "missing managed entry"
+    IO.sleep 50
+  require (← managed.quiesce id handle).isNone "running occurrence released inputs"
+  gate.set true
   let deadline := (← IO.monoMsNow) + 30000
   repeat
     if let some ⟨_, some result⟩ ← worker.observe handle then
@@ -210,6 +235,26 @@ private def managedStart (nix sqlite root : System.FilePath) (cache warm : Endpo
       break
     require ((← IO.monoMsNow) < deadline) "managed action did not finish"
     IO.sleep 50
+
+  -- A crossed authority cannot acknowledge cleanup. A missing
+  -- binding still leaves the worker's physical join valid for settlement.
+  let crossed := {owner with history := "other"}
+  let some (quiet, .error _) ← crossed.quiesce nix scopes id handle
+    | throw (IO.userError "crossed history released inputs")
+  let binding := directory / "inputs" / (id.occurrence ++ ".json")
+  IO.FS.rename binding (root / "missing")
+  let some .quiescent ← worker.confirmQuiescence handle | throw (IO.userError "join failed")
+  let .settled true ← worker.settle handle | throw (IO.userError "cleanup blocked settlement")
+  require (← store.held).isEmpty "settled capacity still held"
+  IO.FS.rename (root / "missing") binding
+  let .retained _ ← registry.observeReference ref "joined" | throw (IO.userError "inputs lost before release")
+  for _ in [:2] do
+    let some (replayed, .ok ()) ← owner.quiesce nix scopes id handle
+      | throw (IO.userError "cleanup replay failed")
+    require (replayed == quiet) "cleanup changed the join evidence"
+  let .released ← registry.observeReference ref "retired" | throw (IO.userError "inputs still pinned")
+  collect warm
+  requireAbsent warm [job.drvPath]
 
 private def transport (server : _root_.Grpc.Server) : WorkerDispatch.ScopedTransport :=
   WorkerDispatch.ScopedTransport.viaGrpc fun service method bytes => do
@@ -472,6 +517,9 @@ def main (args : List String) : IO Unit := do
       catch _ => pure true
     require rejected "fresh staging accepted a corrupt source or receiver"
 
+  -- A staging observation on its own leaves the receiving store collectable.
+  collect fresh
+  requireAbsent fresh inputs
   let cache ← advertised nix root replica (configured "cold") (configured "reuse") dirtyWorker selected
   managedStart nix sqlite root cache (configured "reuse") citation.job outputPath system
   replaceWorker nix sqlite root cache (configured "cold") citation.job outputPath system

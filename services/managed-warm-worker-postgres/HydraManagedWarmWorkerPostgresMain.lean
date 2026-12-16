@@ -1,7 +1,7 @@
 import Grpc.Health
 import HydraCompletionApi.ResourceReservation.Json
 import HydraElasticityPostgres.Managed.Worker
-import HydraNixExecution.LaunchScope.Preparation
+import HydraNixExecution.LaunchScope.InputRetention
 import HydraNixExecution.NixExecutionBoundary.Admitted
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
@@ -140,8 +140,9 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
         route.claimant detachedHost config.port 5000
       let attachment ← NixExecutionBoundary.Admitted.openExecution
         ⟨config.directory, tools.nix, tools.manager, tools.executor, launch⟩ resolve actor
-      let supervisor ← pool.openWorker actor attachment
-      let worker ← checkLaunches supervisor.worker tools.nix scopes work
+      let owner : InputRetention := ⟨config.directory, route.history, route.scope, attachment⟩
+      let supervisor ← pool.openWorker actor (owner.managed tools.nix scopes)
+      let worker := supervisor.worker.withLaunchCheck (owner.preflight tools.nix scopes)
       let authority : Grpc.RouteAuthority :=
         ⟨supervisor.verify *> pure (route.history, some route.scope), route.claimant⟩
       let base := _root_.Grpc.Health.register _root_.Grpc.Server.empty
