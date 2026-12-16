@@ -26,16 +26,21 @@ local notation "Updates" => Relation.ReflTransGen Runtime.Update
 /-- The outbox for one publisher and subscriber, and that subscriber's inbox.
 Each projection follows one history across changes of clients. -/
 public structure Cut where
+  /-- Publications and accepted acknowledgements at the outbox. -/
   sender : History
+  /-- Admissions and optional downstream receipts at the recipient. -/
   inbox : History
 
 /-- Only committed changes appear. A failed call can commit silently or
 leave no step. The inbox read licensing a submission may have happened
 earlier, before concurrent deposits or downstream processing. -/
 public inductive Step : Cut → Cut → Prop where
+  /-- Register a binding or retry publication at the sender. -/
   | publish (c : Cut) (r : Row) : Step c {c with sender := (c.sender.record r).2}
+  /-- Deposit a row or submit downstream evidence in the inbox. -/
   | recipient (c : Cut) (next : History) (change : Runtime.Update c.inbox next) :
       Step c {c with inbox := next}
+  /-- Submit evidence verified against a read from the continuing inbox. -/
   | submit (c : Cut) (r evidence : Row) {ledger : Ledger} {s t : Token} {read : History}
       (observed : ledger.lookup r.id s = .ok (read r.id) t)
       (verified : (BuildDecisions.receiver r.id.1.history r.id.2 ledger).verify r evidence s =
@@ -176,8 +181,11 @@ public theorem replacement (visit : Visit row)
       fun hit => by cases (visit.pass.retry_iff row ack read full unique).2.1.mp hit⟩,
       by simp [State.acknowledge, ack]⟩
 
+/-- Sender ledger reopened for this publisher and subscriber. -/
 public abbrev sender (v : Visit row) := v.pass.sender (outboxScope row.id.1.history row.id.2)
+/-- Recipient ledger reopened at the subscription’s pinned inbox. -/
 public abbrev inbox (v : Visit row) := v.pass.inbox inboxScope
+/-- Route guard used by the gateway for this subscription. -/
 public abbrev handler (v : Visit row) :=
   BuildDecisions.receiver row.id.1.history row.id.2 (inbox v)
 
