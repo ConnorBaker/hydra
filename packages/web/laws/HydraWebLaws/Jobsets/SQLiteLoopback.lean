@@ -121,7 +121,7 @@ private theorem across_iff {α : Type} {clients : Array Grpc.ByteRegistry} {pref
 def native (history : History) (endpoints : Array Grpc.Endpoint) : Array Grpc.ByteRegistry :=
   endpoints.map fun endpoint => Grpc.client history.authority (pure endpoint)
 
-/-- What a successful open establishes for future registration and lookup
+/-- What a successful open establishes for future registration, lookup and page
 operations. The startup probe may already have changed the preference. -/
 structure Attached (route : Route) (history : History) (registry : Grpc.ByteRegistry)
     (s t : Token) (endpoints : Array Grpc.Endpoint) (preferred : IO.Ref Nat) : Prop where
@@ -139,6 +139,10 @@ structure Attached (route : Route) (history : History) (registry : Grpc.ByteRegi
     registry.lookup scope trigger start = out ↔
       Routed (native history endpoints) preferred
         (fun client => client.lookup scope trigger) start out
+  page : ∀ scope after limit start out,
+    registry.page scope after limit start = out ↔
+      Routed (native history endpoints) preferred
+        (fun client => client.page scope after limit) start out
 
 /-- Opening the route successfully requires a routed startup lookup. -/
 theorem Route.opened {route : Route} {history : History} {registry : Grpc.ByteRegistry} {s t : Token}
@@ -159,6 +163,38 @@ theorem Route.opened {route : Route} {history : History} {registry : Grpc.ByteRe
   cases done
   exact ⟨endpoints, preferred, by simpa using configured, by simpa using named,
     ⟨u, v, reply, prepared, created, across_iff.mp called⟩,
-    fun _ _ _ _ _ _ => across_iff, fun _ _ _ _ => across_iff⟩
+    fun _ _ _ _ _ _ => across_iff, fun _ _ _ _ => across_iff, fun _ _ _ _ _ => across_iff⟩
+
+/-- A successful traversal ends at a configured slot. Preserve both
+client call boundaries and the subsequent write of the preference. -/
+theorem Attempts.selected {α : Type} {clients : Array Grpc.ByteRegistry} {preferred : IO.Ref Nat}
+    {invoke : Grpc.ByteRegistry → IO α} {i : Nat} {offsets : List Nat} {cause : IO.Error}
+    {s t : Token} {value : α} (attempts : Attempts clients preferred invoke i offsets cause s (.ok value t)) :
+    ∃ index client a b, clients[index]? = some client ∧ invoke client a = .ok value b ∧
+      ((preferred.set index : BaseIO Unit) b).state = t := by
+  generalize eq : EST.Out.ok value t = result at attempts
+  induction attempts with
+  | exhausted => cases eq
+  | retry _ _ _ ih => exact ih eq
+  | answered slot answer =>
+    cases eq
+    exact ⟨_, _, _, _, slot, answer, rfl⟩
+
+/-- Even an empty page came from a native client at a configured
+slot using the original attachment and the caller's exact cursor.
+The slot need not be the one that answered the startup probe. -/
+theorem Attached.selected_page {route : Route} {history : History} {registry : Grpc.ByteRegistry}
+    {s t a b : Token} {endpoints : Array Grpc.Endpoint} {preferred : IO.Ref Nat}
+    {scope : ByteArray} {after : UInt64} {limit : Nat} {rows : Array (ByteArray × Run ByteArray ByteArray)}
+    (attached : Attached route history registry s t endpoints preferred)
+    (returned : registry.page scope after limit a = .ok rows b) :
+    ∃ index endpoint u v, endpoints[index]? = some endpoint ∧
+      (Grpc.client history.authority (pure endpoint)).page scope after limit u = .ok rows v ∧
+      ((preferred.set index : BaseIO Unit) v).state = b := by
+  have routed := (attached.page scope after limit a _).mp returned
+  obtain ⟨index, client, u, v, slot, called, final⟩ := Attempts.selected routed
+  rw [native, Array.getElem?_map, Option.map_eq_some_iff] at slot
+  obtain ⟨ep, found, rfl⟩ := slot
+  exact ⟨index, ep, u, v, found, called, final⟩
 
 end Hydra.Controller.JobsetRunRegistry.ColocatedSQLite

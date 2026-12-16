@@ -201,6 +201,20 @@ theorem client_error {cause : IO.Error}
   unfold call
   exact EST.bind_error.mpr (.inl received)
 
+private theorem Delivered.failed {response : H2.Response}
+    (paired : Delivered authority scope after limit endpoint resolve status response s t)
+    (admitted : Admitted authority scope after limit) (bad : status.code ≠ .ok) :
+    (Grpc.client authority endpoint resolve).page scope after limit s = .error (reason response) t := by
+  obtain ⟨ep, w, bound, start, connection, a, b, selected, time, arrived, code, forward⟩ := paired
+  have forwarded := forward response b arrived
+  rw [rejected (code ▸ bad)] at forwarded
+  apply client_error
+  obtain ⟨size, named, _⟩ := admitted
+  unfold request at size
+  unfold receive
+  simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true]
+  exact EST.bind_error.mpr (.inr ⟨ep, w, selected, EST.bind_error.mpr (.inr ⟨bound, start, time, forwarded⟩)⟩)
+
 /-- Delivery of the refusal code gives the exact error, using the
 message seen in the response. No message fidelity is presumed. -/
 theorem Refusal.failed {response : H2.Response}
@@ -210,15 +224,32 @@ theorem Refusal.failed {response : H2.Response}
     callback authority registry #[request authority scope after limit] u = .ok (ByteArray.empty, status) v ∧
     (Grpc.client authority endpoint resolve).page scope after limit s = .error (reason response) t := by
   obtain ⟨sent, bad⟩ := failure.sent admitted
-  obtain ⟨ep, w, bound, start, connection, a, b, selected, time, arrived, code, forward⟩ := paired
-  have forwarded := forward response b arrived
-  rw [rejected (code ▸ bad)] at forwarded
-  refine ⟨sent, client_error ?_⟩
-  obtain ⟨size, named, _⟩ := admitted
-  unfold request at size
-  unfold receive
-  simp only [named, size, Bool.not_false, decide_true, Bool.and_self, ite_true]
-  exact EST.bind_error.mpr (.inr ⟨ep, w, selected, EST.bind_error.mpr (.inr ⟨bound, start, time, forwarded⟩)⟩)
+  exact ⟨sent, paired.failed admitted bad⟩
+
+def wrongAuthority : _root_.Grpc.Status :=
+  { code := .failedPrecondition, message := "different trigger registry authority" }
+
+/-- An admitted request delivered to a listener with a different wire
+name fails before storage. The two names can include distinct retained
+attachment identities even for one logical name and one path. -/
+theorem mismatched {listener : ByteArray}
+    (admitted : Admitted authority scope after limit) (different : authority ≠ listener) :
+    callback listener registry #[request authority scope after limit] u =
+      .ok (ByteArray.empty, wrongAuthority) u := by
+  obtain ⟨size, _, decoded⟩ := admitted
+  simp only [callback, Transport.Grpc.oneRequest_singleton, handle, not_lt.mpr size,
+    ite_false, decoded, beq_eq_false_iff_ne.mpr different, Bool.and_false, Bool.false_eq_true]
+  rfl
+
+/-- The exact error of this native client call when the mismatched
+status is delivered. A route can still try another slot. -/
+theorem replacement {listener : ByteArray} {response : H2.Response}
+    (admitted : Admitted authority scope after limit) (different : authority ≠ listener)
+    (paired : Delivered authority scope after limit endpoint resolve wrongAuthority response s t) :
+    callback listener registry #[request authority scope after limit] u =
+      .ok (ByteArray.empty, wrongAuthority) u ∧
+    (Grpc.client authority endpoint resolve).page scope after limit s = .error (reason response) t :=
+  ⟨mismatched admitted different, paired.failed admitted (by intro impossible; cases impossible)⟩
 
 /-- Without request pairing, passing a successful scoped empty body
 from another cursor through the receive boundary suffices. Width and

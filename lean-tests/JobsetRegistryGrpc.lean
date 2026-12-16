@@ -218,6 +218,60 @@ private def independentHistory (tool executable directory : System.FilePath)
   finally
     stop listener
 
+/-- Keep one opened route while the installed listener restarts on
+the same address, with the same configured authority and database path.
+All file operations happen between processes on a closed database. -/
+private def replacementProbe (sqlite executable directory : System.FilePath) : IO Unit := do
+  let database := directory / "replacement.sqlite"
+  let saved := directory / "original.sqlite"
+  let config := directory / "attached.json"
+  IO.FS.writeFile config ((configFor "sqlite" sqlite database).setObjVal! "colocatedGateway" (toJson true)).compress
+  let port ← freePort
+  let route : JobsetRunRegistry.ColocatedSQLite.Route :=
+    { authority, listeners := #[{ port := port.toNat, timeoutMs := some 5000 }] }
+  let serve {α : Type} (test : JobsetRunRegistry.ColocatedSQLite.History → RPC → IO α) : IO α := do
+    let history ← JobsetRunRegistry.ColocatedSQLite.openRegistry sqlite database authority
+    let child ← IO.Process.spawn { cmd := executable.toString, args := #[config.toString, s!"127.0.0.1:{port}"] }
+    try
+      waitFor "opening attached registry" do
+        discard (route.open history)
+        return true
+      test history (← route.open history)
+    finally
+      stop child
+  let (original, pinned, first) ← serve fun history client => do
+    let .accepted row ← client.ensure scope trigger submission binding
+      | throw (IO.userError "missing first attached receipt")
+    return (history, client, row)
+  let stale ← IO.FS.readBinFile database
+  let cursor := first.attempt.invocation
+  let next ← serve fun history _ => do
+    require (history.authority == original.authority) "reattachment changed wire identity"
+    let .accepted row ← pinned.ensure scope cutTrigger submission candidate
+      | throw (IO.userError "missing second attached receipt")
+    return row
+  let current := fun (_ : JobsetRunRegistry.ColocatedSQLite.History) (_ : RPC) => do
+    let #[(key, row)] ← pinned.page scope cursor 1
+      | throw (IO.userError "reattachment lost the continuation")
+    require (key == cutTrigger && sameRun row next) "wrong continuation after reattachment"
+  serve current
+  IO.FS.rename database saved
+  serve fun history fresh => do
+    require (history.authority != original.authority && (← fresh.page scope 0 1).isEmpty)
+      "expected a new empty history at the same path"
+    let .error cause ← (pinned.page scope cursor 1).toBaseIO
+      | throw (IO.userError "pinned route read from an independent history")
+    require (cause.toString.contains "observation unconfirmed: 9 different trigger registry authority")
+      "wrong replacement refusal"
+  IO.FS.writeBinFile database stale
+  serve fun history _ => do
+    let #[(key, row)] ← pinned.page scope 0 1
+      | throw (IO.userError "stale copy lost the original prefix")
+    require (history.authority == original.authority && key == trigger && sameRun row first &&
+      (← pinned.page scope cursor 1).isEmpty) "expected the copied attachment to admit a stale tail"
+  IO.FS.rename saved database
+  serve current
+
 private def exercise (backend : String) (tool locator executable interpreter fixture directory : System.FilePath) :
     IO Unit := do
   let firstPort ← freePort
@@ -318,6 +372,7 @@ private def exercise (backend : String) (tool locator executable interpreter fix
       stop survivor
   finally
     stop faulted
+  if backend == "sqlite" then replacementProbe tool executable directory
 
 private def volumeRows (count : Nat) (kib : Nat := 60) : Array (ByteArray × Run ByteArray ByteArray) :=
   let payload := ByteArray.mk (Array.replicate (kib * 1024) 171)
