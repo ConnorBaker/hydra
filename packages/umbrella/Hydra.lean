@@ -174,6 +174,7 @@ public import HydraDelivery.RetainedPublication
 public import HydraDelivery.RetainedPublication.Nix
 public import HydraAdmission.RetiringAdmission
 public import HydraAdmissionSQLite.SharedRealization
+public import HydraAdmissionSQLite.SubscriberController
 public import HydraEvaluationShardSQLite.IetsCoverage
 public import HydraEvaluationShardSQLite.IetsRun
 public import HydraEvaluationShards.ShardAuthority.Materialize

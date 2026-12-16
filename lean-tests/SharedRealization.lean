@@ -68,7 +68,7 @@ open Hydra.Controller.SharedSubscribers
 private def latest : Key := ⟨first.request, UInt64.ofNat (2^64 - 1)⟩
 
 private def Fixture.terms (fixture : Fixture) : IO Scope := do
-  let history ← historySQLite fixture.sqlite (fixture.directory / "group.sqlite") "closed" 1
+  let history ← IO.FS.readFile (fixture.directory / "history")
   return ⟨history, ⟨latest, 0, ⟨0, none, "build the shared output"⟩⟩,
     [⟨second, "Alice", "out"⟩, ⟨third, "Bob", "out"⟩]⟩
 
@@ -134,6 +134,7 @@ private def subscribers (fixture : Fixture) (key : Key := latest) (owner := "Bob
 
 private def Fixture.sharedBuild (fixture : Fixture) : IO Unit := do
   let db := fixture.directory / "group.sqlite"
+  IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
   let scope ← fixture.terms
   discard <| fixture.openService scope offline
   let group ← subscribers fixture
@@ -232,6 +233,7 @@ private def Fixture.subscriberStep (fixture : Fixture) (mode : String) : IO Unit
     expect ((← service.subscribers) == (unpaid, []) && (← send .receiver (.acknowledge second "out" second)))
       "withdrawal or late acknowledgment lost"
   | "second-receipt" =>
+    expect ((← service.subscribers) == (unpaid, paid)) "replacement lost the first receipt before replay"
     expect ((← send .receiver (.acknowledge second "out" second)) && (← service.subscribers) == (unpaid, paid) &&
       (← send .receiver (.acknowledge third "out" third))) "receipt replay consumed the sibling"
   | _ =>

@@ -93,6 +93,17 @@ The manual package runs the native Blueprint checker, then `scripts/check-bluepr
 
 The packaged Pages and layout checks passed at `ac4972bb`, and GitHub Actions built and deployed the same revision. The public manual displayed that full commit, and the rendered obligation index matched the 60 primary statement links. [Deployment run](https://github.com/ConnorBaker/hydra/actions/runs/49628829906)
 
+## Share a build through the SQLite controller
+%%%
+tag := "check-shared-subscribers"
+%%%
+
+Import `HydraAdmissionSQLite.SubscriberController` or `Hydra` and open `Hydra.Controller.SharedSubscribers`. Provision a dedicated pool with `historySQLite`. Save that identity with the initial grant call and complete compatible subscriber roster in a protected `Scope`. On every controller, supply the same terms, an admission credential, a `Policy` and an `Executor` to `openControllerSQLite`. A replacement must compare against the saved identity. Learning it again from the replacement database would trust a different history.
+
+Keep the returned `Service` inside the supervisor. Forward authenticated withdrawal and acknowledgement requests through `request`. Use `advance` to issue or reconcile work, `result` for the accepted decision and `subscribers` for remaining reasons and receipts. The policy authenticates commands and verifies delivery separately. The executor must establish quiescence for the exact attempt, including any delayed starts, before settlement. An uncertain start can require independent investigation.
+
+The direct `SharedRealization.lean` check passed with SQLite and a local Nix store. After a tentative claim, another process withdrew one reason. The remaining subscriber preserved one build. The first receipt survived process replacement before any replay, and retrying it left the sibling unpaid. A further replacement recovered both receipts. This check uses fixture credentials and delivery evidence. It exercises the {bpref "shared-subscriber-commands"}[typed controller]. Gateway withdrawal and the broader {bpref "shared-work-cancellation"}[cancellation obligation] remain open.
+
 ## Checking a Lean client
 %%%
 tag := "interface-client-check"
