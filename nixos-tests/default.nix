@@ -154,28 +154,54 @@ let
     );
 
   releaseCacheTests = builtins.listToAttrs (
-    map (
-      { pin, workers, treatment }:
-      {
-        name = "release-cache-${pin}-${toString workers}-${treatment}";
-        value.x86_64-linux =
-          let
-            system = "x86_64-linux";
-          in
-          import ./release-cache.nix {
-            inherit system nixpkgs pin workers treatment;
-            iets = ietsFor system;
-            nix-eval-jobs = nixEvalJobsFor system;
-          };
-      }
-    ) (
-      builtins.concatMap (
-        pin:
-        builtins.concatMap (
-          workers: map (treatment: { inherit pin workers treatment; }) [ "cold" "warm" ]
-        ) [ 4 6 ]
-      ) [ "earlier" "later" ]
-    )
+    map
+      (
+        {
+          pin,
+          workers,
+          treatment,
+        }:
+        {
+          name = "release-cache-${pin}-${toString workers}-${treatment}";
+          value.x86_64-linux =
+            let
+              system = "x86_64-linux";
+            in
+            import ./release-cache.nix {
+              inherit
+                system
+                nixpkgs
+                pin
+                workers
+                treatment
+                ;
+              iets = ietsFor system;
+              nix-eval-jobs = nixEvalJobsFor system;
+            };
+        }
+      )
+      (
+        builtins.concatMap
+          (
+            pin:
+            builtins.concatMap
+              (
+                workers:
+                map (treatment: { inherit pin workers treatment; }) [
+                  "cold"
+                  "warm"
+                ]
+              )
+              [
+                4
+                6
+              ]
+          )
+          [
+            "earlier"
+            "later"
+          ]
+      )
   );
 in
 
