@@ -201,15 +201,17 @@ private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (pa
       let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
       let feed ← Baseline.generate (pure now) raw
       let replay := feed.report
+      let files ← IO.ofExcept (raw.getObjValAs? (Array System.FilePath) "recordings")
+      let rows ← RecordingForecast.readHistory files
+      -- HeldLoad.project receives the decoded rows separately.
       let cfg : RecordingForecast.Config := {
         history := replay.history
         grid := ⟨replay.originMs, replay.slotUsec, replay.slots, replay.series, replay.clock⟩
-        recordings := ← IO.ofExcept (raw.getObjValAs? (Array System.FilePath) "recordings")
+        recordings := #[]
         cutMs := now
         offers := ← IO.ofExcept (raw.getObjValAs? (Array RecordingForecast.Offer) "offers")
         snapshotId := replay.snapshotId
         validUntilMs := replay.validUntilMs }
-      let rows ← RecordingForecast.readHistory cfg.recordings
       let audit := RecordingFile.auditCpu cfg rows now .complete hard incumbent now
       expect ((feed.checkCoverage .complete).isOk && audit forecast == !clippedA)
         "slot coverage and whole-history CPU replay disagreed"
