@@ -211,7 +211,7 @@ with subtest("Reconcile one remote report and one granted managed build into the
         FROM hydra_eval_attempts JOIN hydra_eval_reports USING (invocation, number)
     """])))
     assert int(row["invocation"]) == run["invocation"] and int(row["number"]) == int(row["ordinal"]) == 0
-    assert bytes.fromhex(row["source"]) == b"\\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
+    assert bytes.fromhex(row["source"]) == b"\0hydra.jobset-operation.v1" + bytes(producer["operation"]) + source
     assert json.loads(bytes.fromhex(row["outcome"])) == "completed"
     job = json.loads(bytes.fromhex(row["report"]))
     assert job["attrPath"] == selection["name"] and job["drvPath"] == drv and job["outputs"]["out"] == output
