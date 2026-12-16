@@ -219,12 +219,11 @@ variable {sqlite : System.FilePath} {registrations : RegistrationSource} {resolv
 lookup and preserve every decoded segmented name and output, including repeats. -/
 public def SelectionRead (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
     (requested : List (List String × String)) (s t : Token) : Prop :=
-  ∃ key run text fields selected, ∃ (entries : Array Selection),
+  ∃ key run text value, ∃ (entries : Array Selection),
     SQLiteJobsetRunRegistry.byInvocationUsing (registrations.read sqlite) grant.call.key.request s =
       .ok (some (key, run)) t ∧
     String.fromUTF8? run.binding = some text ∧
-    (Lean.Json.parse text >>= Lean.Json.getObj?) = .ok fields ∧
-    fields.get? "selections" = some selected ∧ Lean.fromJson? selected = .ok entries ∧
+    Lean.Json.parse text = .ok value ∧ Selection.read value = .ok (some entries) ∧
     requested = entries.toList.map fun entry => (entry.name, entry.output)
 
 private theorem eraseDups_length {α : Type} [BEq α] [LawfulBEq α] (ys : List α) :
@@ -309,7 +308,7 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
   have unique := distinct_selections (work := work) (ofExcept_ok check).1
   change rules = rulesFor config.selections work at filtered
   rw [← filtered] at unique
-  obtain ⟨_, _, _, _, _, entries, lookup, utf8, json, has, parsed, rfl⟩ := read
+  obtain ⟨_, _, _, _, entries, lookup, utf8, json, parsed, rfl⟩ := read
   change _ ↔ (rules.toList.map selectionKey).Perm _ ∧ _
   rw [← selections_match rules entries unique]
   unfold Checked checkSelections
@@ -320,14 +319,14 @@ public theorem checked_iff_perm {ledger pool maximum batch round a b u requested
     cases found
     obtain ⟨accepted, rfl⟩ := ofExcept_ok done
     simp only [verifySelections, utf8, json] at accepted
-    simp only [bind, Except.bind, has, parsed] at accepted
+    simp only [bind, Except.bind, parsed] at accepted
     split at accepted
     · exact ⟨by assumption, rfl⟩
     · contradiction
   · rintro ⟨ok, rfl⟩
     refine EST.bind_ok.mpr ⟨_, _, lookup, ?_⟩
     simp only [verifySelections, utf8, json]
-    simp only [bind, Except.bind, has, parsed]
+    simp only [bind, Except.bind, parsed]
     rw [ite_eq_left ok]
     rfl
 

@@ -25,17 +25,23 @@ public structure Selection where
   output : String
   deriving FromJson, BEq
 
+/-- Read the original materialization selection intent. Preserve omission
+separately from an explicitly empty selection. -/
+public def Selection.read (binding : Json) : Except String (Option (Array Selection)) := do
+  let fields ← binding.getObj?
+  (fields.get? "selections").mapM Lean.fromJson?
+
 /-- Explicit headless placements may use the pinned policy. Scheduled
 placements must retain the original selections in their own binding.
 Supply distinct name and output pairs for this authority and profile. -/
 public def verifySelections (binding : ByteArray) (rules : Array Rule) : Except String Unit := do
   let some text := String.fromUTF8? binding | throw "the retained evaluator binding is not UTF-8"
-  let fields ← Json.parse text >>= Json.getObj?
-  let some selected := fields.get? "selections" | do
+  let value ← Json.parse text
+  let some requested ← Selection.read value | do
+    let fields ← value.getObj?
     if fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" then
       throw "scheduled evaluator enrollment omitted its selections"
     return
-  let requested : Array Selection ← Lean.fromJson? selected
   unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
     throw "report policy does not match the retained evaluation selections"
 

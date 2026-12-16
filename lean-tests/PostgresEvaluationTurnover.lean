@@ -43,23 +43,47 @@ private def readPins (source writer : Tx) (dir : System.FilePath) (seed : Bool) 
     ResourceReservedPostgres.provisionTurnoverReceipts writer c.pool c.limits c.pin.identity
   return c
 
-private def binding (id : JournalAuthority.Id) (rule : FailureRule) (producer : UInt8) : ByteArray :=
-  let profile : Profiles.Profile := ⟨"headless", "fixture-only", #[], some ManagedIets.profileDescriptor⟩
+private def profile : Profiles.Profile := ⟨"headless", "fixture-only", #[], some ManagedIets.profileDescriptor⟩
+
+private def placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 2⟩, ⟨"io", 0⟩]⟩
+
+private def emptySelections : String × Json := ("selections", .arr #[])
+
+private def retryPermission := JoinedRetry.Eligibility.independentAttempt
+
+private def registration (id : JournalAuthority.Id) (producer : UInt8)
+    (policy : List (String × Json)) : ByteArray :=
   let inputs := profile.binding "/never-run"
-  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 2⟩, ⟨"io", 0⟩]⟩
-  (Json.mkObj [FailureRule.field rule,
+  (Json.mkObj (policy ++ [
     ("producer", Json.mkObj [("profile", toJson profile.key), ("authority", toJson id.val),
       ("journalSource", toJson (inputs.data.map UInt8.toNat)), ("operation", toJson ((token producer).data.map UInt8.toNat))]),
-    ("evaluationPlacement", toJson placement)]).compress.toUTF8
+    ("evaluationPlacement", toJson placement)])).compress.toUTF8
+
+private def binding (id : JournalAuthority.Id) (rule : FailureRule) (producer : UInt8) : ByteArray :=
+  registration id producer [FailureRule.field rule, retryPermission, emptySelections]
+
+-- The explicit offer includes the invocation before enrollment. The fixture
+-- knows the next value because this private registry has one serial writer.
+private def explicitBinding (source : Tx) (id : JournalAuthority.Id) (producer : UInt8) : IO ByteArray := do
+  let next ← source "SELECT CASE WHEN is_called THEN last_value + 1 ELSE last_value END
+    FROM hydra_jobset_run_registry.invocations" true
+  let some invocation := next.toNat? | throw (IO.userError "missing fixture invocation")
+  let work ← IO.ofExcept (Descriptor.create ⟨invocation.toUInt64, 0⟩ id.val profile.key
+    (profile.binding "/never-run") (token producer) true)
+  let offer := (toJson placement).setObjVal! "id" (toJson placement.worker)
+  let offer := offer.setObjVal! "descriptor" (toJson work.encode)
+  return (Json.mkObj [FailureRule.field .abstain, retryPermission, emptySelections,
+    ("placements", toJson #[offer])]).compress.toUTF8
 
 private def outcome := IetsJournal.TerminalOutcome.commandFailed 7 "fixture failure"
 
 private def openOriginal (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
-    (id : JournalAuthority.Id) (name : String) (producer : UInt8) (seed : Bool) : IO (GrantCall × Descriptor) := do
+    (id : JournalAuthority.Id) (name : String) (producer : UInt8) (seed : Bool)
+    (registered : Option ByteArray := none) : IO (GrantCall × Descriptor) := do
   let registry ← PostgresJobsetRunRegistry.recoverWith source
   let label := name.toUTF8
   if seed then
-    let .accepted _ ← registry.ensure scopeBytes label label (binding id .abstain producer)
+    let .accepted _ ← registry.ensure scopeBytes label label (registered.getD (binding id .abstain producer))
       | throw (IO.userError "could not register original evaluation")
   let some run ← registry.lookup scopeBytes label | throw (IO.userError "missing retained original")
   let entry := PostgresEnrollment.Entry.evaluation scopeBytes run.request run.binding run.attempt
@@ -230,6 +254,38 @@ private def scenarios (source writer : Tx) (c : Config) (sqlite dir : System.Fil
     (← store.authority.held).contains (obsolete.key, 0)) "losing comparison released the cancelled hold"
   check (← store.authority.release obsolete.key 0) "could not release the cancelled fixture occurrence"
 
+private def checkEligibility (source writer : Tx) (c : Config) (sqlite dir : System.FilePath)
+    {id : JournalAuthority.Id} (route : Protected Unit id) : IO Unit := do
+  let store ← ResourceReservedPostgres.reopen writer c.pool c.limits c.pin.identity
+  let abstain := FailureRule.field .abstain
+  let child := ("selections", toJson #[Json.mkObj [("name", toJson ["job"]), ("output", toJson "out")]])
+  let negatives := [
+    ("missing permission", 45, [abstain, emptySelections], "missing or invalid"),
+    ("unknown permission", 50, [abstain, emptySelections, ("evaluationRetry", .str "other")], "does not permit"),
+    ("malformed permission", 51, [abstain, emptySelections, ("evaluationRetry", .null)], "missing or invalid"),
+    ("missing selections", 46, [abstain, retryPermission], "requires explicit retained"),
+    ("nonempty selections", 47, [abstain, retryPermission, child], "has materialization selections"),
+    ("malformed selections", 48, [abstain, retryPermission, ("selections", .null)], "array"),
+    ("missing failure policy", 49, [retryPermission, emptySelections], "does not authorize abstention")]
+  for (name, producer, fields, reason) in negatives do
+    let (old, work) ← openOriginal source writer c sqlite dir id name producer true
+      (some (registration id producer fields))
+    let i := { intent old with nextOperation := 53, nextToken := token 58 }
+    let (_, next) ← successor i work
+    let .error cause ← (dispatch source writer c route old work i).toBaseIO
+      | throw (IO.userError s!"{name} permitted retry")
+    check (cause.toString.contains reason) s!"{name} failed at another boundary: {cause}"
+    held store old next
+    check (← store.authority.release old.key 0) s!"could not release fixture for {name}"
+  let explicit ← explicitBinding source id 55
+  let (old, work) ← openOriginal source writer c sqlite dir id "explicit placement" 55 true (some explicit)
+  let i := { intent old with nextOperation := 57, nextToken := token 59 }
+  let (_, next) ← successor i work
+  let .transferred 1 ← dispatch source writer c route old work i
+    | throw (IO.userError "explicit placement with retained permission did not transfer")
+  won writer store old next
+  check (← store.authority.release old.key 1) "could not release explicit-placement fixture"
+
 private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : Bool) : IO Unit := do
   IO.FS.createDirAll dir
   let c ← readPins source writer dir seed
@@ -245,6 +301,7 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
   if seed then
     NamedEvaluationConsumer.Postgres.provision source writer c #[.bound route]
     scenarios source writer c sqlite dir route
+    checkEligibility source writer c sqlite dir route
   let (old, work) ← openOriginal source writer c sqlite dir id "lost committed reply" 33 seed
   let i := { intent old with nextOperation := 51, nextToken := token 21 }
   let (target, next) ← successor i work
@@ -315,9 +372,10 @@ private def fixture (source writer : Tx) (sqlite dir : System.FilePath) (seed : 
     let rewrite := fun (bytes : ByteArray) => do
       discard <| source s!"UPDATE hydra_jobset_run_registry.runs SET binding =
         decode('{Hydra.Sql.encodeBlob bytes}', 'hex') WHERE invocation = {old.key.request}" false
-    rewrite (binding id .oneShot 33)
-    try unavailable replay "historical replay read another policy"
-    finally rewrite (binding id .abstain 33)
+    for changed in [binding id .oneShot 33, registration id 33 [FailureRule.field .abstain, emptySelections]] do
+      rewrite changed
+      try unavailable replay "historical replay accepted changed policy or permission on the same offer"
+      finally rewrite (binding id .abstain 33)
 
     -- Retain the exact ordinary grant rows while removing only provenance.
     let address := s!"({next.key.request}, {next.key.generation}, {next.operation})"
