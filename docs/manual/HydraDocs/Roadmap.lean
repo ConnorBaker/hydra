@@ -1,6 +1,7 @@
 import HydraDocs.Publishing.OpenObligations
 import HydraExecutionLaws.JobsetFlow
 import HydraExecutionLaws.JobPublication
+import HydraExecutionLaws.JobPublication.Capabilities
 import HydraExecutionLaws.JobPublication.Reads
 import VersoBlueprint
 import VersoManual
@@ -165,8 +166,24 @@ Suppose {bpref "repeated-output-omission"}[one interpretation] supplies both sel
 
 The {ref "scheduled-receiver-checks"}[receiver check] separates loss of a pin from loss of artifacts. While the bytes remain usable, a retention check can already fail. After collection, justify the fixed bindings or establish {bpref "published-output-reads"}[fresh usability] at the new observation.
 
-:::theorem "job-output-to-store" (parent := "end-to-end") (uses := "iets-derivation-correspondence, attributed-job-publication, joint-artifact-capabilities, nix-realization-refinement, nix-store-refinement, nix-verified-output-transfer, artifact-publication, native-job-at-destination") (tags := "open-obligation")
-*Open obligation.* The {bpref "native-job-at-destination"}[ordinary native route] links one selected output to a retained receiving observation under explicit history and store premises. Establish those premises in deployment. Interpret the derivation and output names under the accepted membership’s provenance. Establish one coherent realization of generated derivations and one observation of the artifacts and reference closure at the destination. Justify advertised availability across evaluation, realization and transfer systems.
+:::theorem "observed-job-family" (parent := "end-to-end") (uses := "attributed-job-publication, joint-artifact-capabilities, retained-job-transfer") (lean := "Hydra.JobPublication.publication_calls, Hydra.JobPublication.recordedDestination, Hydra.JobPublication.family_closure, Hydra.JobPublication.usable_at_cut_iff, Hydra.JobPublication.observed_family_iff")
+Fix an accepted invocation and job name. Use the historical input and job to determine the root derivation, generated output chain and complete selection of terminal names. A successful {bpref "joint-artifact-capabilities"}[publication call] identifies the realization reply and the ensuing read of the exact set of selected artifacts at the requested destination. Names may alias.
+
+Require the actual realization reply to supply an allowed interpretation for that input, job and evidence. Its successful classifications of generated artifacts must agree with the classifier for the same input and job. Interpret the destination reply at one receiving observation. For each artifact reachable from the selection in the reply, require agreement on its declared addresses and their resolutions.
+
+Then the named answer is an {bpref "attributed-job-publication"}[attributed publication] there exactly when the receiver accepts the union of the recorded closures of the selected outputs. This includes the roots. Unrelated certificate rows need no physical interpretation. For an empty selection, the chain must still resolve.
+:::
+
+:::proof "observed-job-family"
+Recover the two provider calls with the state between them. The checked interpretation supplies the terminal derivation and the artifact for each name. Restrict the certificate to objects reachable from those artifacts. Every declared address still resolves inside that set. Agreement gives a {bpref "retained-job-transfer"}[transfer] with that exact set as the receiving acceptance set. Hence the physical and recorded closures coincide. Actual acceptance of this set is necessary and sufficient. Each reachable object has a path from some selected name, even when several names share the object.
+:::
+
+:::theorem "swapped-generated-outputs" (parent := "end-to-end") (uses := "observed-job-family") (lean := "Hydra.JobPublication.swapped_generated_outputs")
+Take two derivations. One assigns two names to two distinct artifacts. The other swaps the assignments. Follow one output of the first derivation as a generated derivation. Classifying its artifact as the first or the second derivation yields the same set of selected roots. Both selections check under their respective classifiers. The first named answer is inadmissible under the second classifier even with the same interpretation. Comparing the root set at the receiver cannot recover this part of the provenance.
+:::
+
+:::theorem "job-output-to-store" (parent := "end-to-end") (uses := "iets-derivation-correspondence, observed-job-family, swapped-generated-outputs, nix-realization-refinement, nix-store-refinement, nix-verified-output-transfer, artifact-publication, native-job-at-destination") (tags := "open-obligation")
+*Open obligation.* For the {bpref "observed-job-family"}[joint capability call], bind the actual build and store contexts to the cited request and physical receiver. Establish the provider premises, including the {bpref "swapped-generated-outputs"}[classifier] and acceptance of the entire reachable set at the same cut. The {bpref "native-job-at-destination"}[ordinary native route] links one selected output to a retained receiving observation under explicit history and store premises. Establish those premises in deployment. Interpret the derivation and output names under the accepted membership’s provenance. Establish one coherent realization of generated derivations and one observation of the artifacts and reference closure at the destination. Justify advertised availability across evaluation, realization and transfer systems.
 :::
 
 :::proof "job-output-to-store" (uses := "compose-output-lookups, generated-output-publication, reference-closure-certificate, nix-cited-publication-bridge, retained-job-transfer, published-output-reads, named-receipt-handoff, native-shared-publication, scheduled-shared-publication, direct-sender-publication")

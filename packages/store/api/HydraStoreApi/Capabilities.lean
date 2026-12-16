@@ -208,6 +208,12 @@ private def observeCall {Diagnostic Result : Type}
     (call : IO (Except (Failure Diagnostic) Result)) : IO (Except (Failure Diagnostic) Result) :=
   try call catch error => pure (.error (.interrupted error))
 
+private def Request.realized? {Derivation Name Artifact : Type} (request : Request Derivation Name)
+    (view : RealizationView Derivation Name Artifact) : Option (Realized request Artifact) :=
+  match checked : request.select view with
+  | none => none
+  | some selection => some ⟨view, selection, checked⟩
+
 /-- Obtain one build view and read the full set of selected roots together. A
 missing selection prevents the read. An unsuccessful read keeps the checked
 realization intact. -/
@@ -222,11 +228,11 @@ public def observePublication
   match ← observeCall (realizer.realize buildContext request) with
   | .error cause => return .realizationFailed cause
   | .ok view =>
-    match selected : request.select view with
+    match request.realized? view with
     | none => return .incomplete view
-    | some selection =>
-      return .realized ⟨view, selection, selected⟩
-        (← observeCall (reader.read storeContext destination selection.roots))
+    | some result =>
+      return .realized result
+        (← observeCall (reader.read storeContext destination result.selection.roots))
 
 /-- A selected admissible realization and a certified destination observation
 establish usability for the very same joint set of exact roots. The caller
