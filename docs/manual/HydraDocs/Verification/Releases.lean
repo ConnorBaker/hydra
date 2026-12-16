@@ -259,6 +259,34 @@ All four builds of `/nix/store/h3xwlj5r8xj3dpx5r7fhv6gx7bikrc99-hello-2.12.3.drv
 
 The shipped pilot with Nix 2.35.6 repeated all four evaluations and builds on 16 December 2026. It reproduced the normalized streams, the five-path closures and the compressed NAR counts. In the first pair the launch windows overlapped. In the reverse pair `nix-eval-jobs` launched about 1.1–1.5 seconds earlier. Iets finished evaluation sooner in both pairs. The host ran concurrent builds and its sampled one-minute load ranged from roughly 12 to 53 with 32 visible CPUs.
 
+### Vary the release input, worker budget and source warmup
+%%%
+tag := "release-build-matrix"
+%%%
+
+Run the following on the same kind of Linux host as the {ref "release-build-pilot"}[pilot]. Use a new output directory for each cell and allow space for 32 private sets of stores. Each command runs Iets, `nix-eval-jobs`, `nix-eval-jobs`, then Iets. The default pilot selects the later pin, four workers and `read`.
+
+```
+set -e
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+package=$(nix build --no-link --print-out-paths .#hydra-compare-releases)
+for pin in earlier later; do
+  for workers in 4 6; do
+    for warmup in seeded read; do
+      "$package/bin/hydra-compare-releases" --pilot \
+        --pin "$pin" --workers "$workers" --warmup "$warmup" \
+        --output ".lake/release-matrix/$pin-$workers-$warmup"
+    done
+  done
+done
+```
+
+* *Inputs.* Each cell fixes the full release expression, memory setting of 1280 and evaluator environment apart from private directories. The driver records the cell in `inputs.json` and each `status.json`. It reconstructs the expected commands, checks the worker count and revision, and reconciles the live observations with independent stream replay before transferring the selected build.
+* *Caches.* Every run gets fresh evaluator caches and a new local store seeded with the source. Copying can itself warm both trees. The `seeded` procedure stops there. The `read` procedure additionally reads every regular file in both trees, skipping symbolic links. Inspect `filesRead` for the two file counts or the empty list. Neither procedure flushes shared caches.
+* *Residency.* Before starting the clock, the driver samples `pkgs/top-level/release.nix` and `pkgs/top-level/all-packages.nix` at both the host and private store paths. Each `pageSamples` entry records Linux resident pages or `null` for an unavailable reading. A sample covers only that file at that instant. A filesystem may cache data elsewhere, including in the ZFS adaptive replacement cache.
+* *Scope.* The direct report consumer builds only the matched `hello.x86_64-linux` and verifies its signed transfer, as in the pilot. This measures neither Hydra admission nor distributed scheduling. Agreement of completed streams leaves completeness against an independent inventory open.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
@@ -274,4 +302,4 @@ The opt-in `scheduled-evaluator-comparison-physical` and `scheduled-evaluator-co
 
 Read `scheduled-evaluator-physical` records within one guest boot. `holdsAfterIntent` samples the two requests after observing the intent. `openAfterHoldRead` comes from the next journal read. `launchWindowMs` brackets physical launch between the wrapper clock read and the first clock read by the sandboxed builder. The selected derivation log must name the expected `dev` path. `builderOrder` compares the padded launch and seal intervals. An overlap leaves the order unknown. The shared-slot check rejects evidence of dispatch before seal. The independent case records whichever order occurs. Both two-guest checks passed at `ecd02a1a`. In every separate-slot run the measured builder launch preceded seal visibility. In every shared-slot run it followed seal visibility. Each pair compared the same input snapshots and derived output paths.
 
-Agreement leaves discovery coverage uncertified. These runs exercised neither nonempty aggregate membership nor release realization. Paired scheduled tests cover paths first learned at build time.
+The two-guest capacity checks leave discovery coverage uncertified. They exercise a selected test build without aggregate membership or realization of a Nixpkgs release. Paired scheduled tests cover paths first learned at build time.
