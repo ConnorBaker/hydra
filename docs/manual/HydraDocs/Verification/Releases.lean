@@ -452,6 +452,15 @@ d5b67fda7e36bcfac7772b47f4d2e2346169bd062e10343b4b2ff8ac40adbf32
 
 Across revisions, the first Iets stream from each four-worker cold guest had the same 83,739 names, systems and diagnostic statuses. Only `ivm.x86_64-linux`, `manual`, `metrics`, `release-checks`, `tarball` and `tested` changed derivations and `out` paths. The `raw` path for `metrics` changed too. All 4,408 diagnostic texts changed in this pair.
 
+In the later four-worker warm check at `93062f1f`, both trees showed all 87,761 pages resident before each evaluator started. Selected build launch bounds, in run order and rounded outwards in seconds, were 29.436–29.558, 24.541–24.647, 27.034–27.177 and 35.382–35.564. The pilot observed unpack before it observed evaluator exit in all four runs.
+
+```
+/nix/store/2mcyyk36h5z8j49hbql7nhws95j85wnk-vm-test-run-release-cache-later-4-warm/evidence.tar.gz
+1b767b0dfedc149abdf109f52b56c864810599f2e59543063c5030968844a11d
+```
+
+All eight later four-worker streams agreed on the same 79,331 jobs and 4,408 nonfatal diagnostic statuses. The 16 cross-provider pairs differed on all diagnostic texts and on warning fields for 25 or 27 names. The 12 same-provider pairs agreed on the texts and differed on warning fields for zero, two or four names. In both orders under both treatments, the selected build launched earlier with `nix-eval-jobs` and the pilot observed earlier evaluator exit with Iets.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.
