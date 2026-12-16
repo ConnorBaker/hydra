@@ -184,6 +184,146 @@ public theorem Accepted.eligible (accepted : Accepted history (some w))
     last.clockUsec - first.clockUsec ≤ eligible + (w.limit lease l - w.checked) + lag :=
   eligible_bound split (accepted.single progress) response aligned
 
+/-- A restore either needs another attempt, confirms a clear request,
+or reports disappearance of the pinned target. -/
+public inductive Reply where
+  /-- The write or readback did not confirm release. -/
+  | retry
+  /-- The provider read back a cleared request. -/
+  | cleared
+  /-- The provider reported loss of the original object. -/
+  | gone
+
+/-- An observation of one restore attempt. The pin identifies the original
+control object throughout its lifetime, even when its name is reused. -/
+public structure Restore (Pin : Type) where
+  /-- Lifetime identity of the open control object. -/
+  pin : Pin
+  /-- Start of this restore attempt. -/
+  started : Nat
+  /-- Time the provider returned its reply. -/
+  finished : Nat
+  /-- Result of this attempt. -/
+  reply : Reply
+
+variable {Pin : Type} {pin : Pin} {steps : Nat → Option (Restore Pin)} {ready : Nat}
+
+/-- The first attempt is owed on wakeup. Only a failed restore of the
+original object obliges another try. A partial trace may leave it missing. -/
+public inductive Due (pin : Pin) (steps : Nat → Option (Restore Pin)) (ready : Nat) :
+    Nat → Nat → Prop where
+  /-- Cleanup becomes due on timeout, withdrawal or issue failure. -/
+  | first : Due pin steps ready 0 ready
+  /-- A failed attempt on the same pin starts the next retry delay. -/
+  | next {i t r} : Due pin steps ready i t → steps i = some r →
+      r.pin = pin → r.reply = .retry → Due pin steps ready (i + 1) r.finished
+
+/-- Local scheduling and provider premises. Each due operation starts
+and finishes within budget on the same object. A natural rank bounds
+how many more transient failures the provider can return. -/
+public def Progress (pin : Pin) (steps : Nat → Option (Restore Pin)) (ready : Nat)
+    (l : Limits) : Prop :=
+  ∃ rank : Nat → Nat, rank 0 ≤ l.failures ∧
+    ∀ i t, Due pin steps ready i t → ∃ r, steps i = some r ∧ r.pin = pin ∧
+      t ≤ r.started ∧ r.started ≤ t + (if i = 0 then l.wake else l.retry) ∧
+      r.started ≤ r.finished ∧ r.finished ≤ r.started + l.attempt ∧
+      (r.reply = .retry → rank (i + 1) < rank i)
+
+/-- A final reply exists even without a completed window as input. The
+watchdog needs no more controller actions once cleanup becomes due. -/
+public theorem Progress.finishes (progress : Progress pin steps ready l) :
+    ∃ i t r, Due pin steps ready i t ∧ steps i = some r ∧ r.pin = pin ∧
+      r.reply ≠ .retry ∧ i ≤ l.failures ∧
+      r.finished ≤ ready + l.wake + l.attempt + l.failures * (l.retry + l.attempt) := by
+  obtain ⟨rank, initial, run⟩ := progress
+  let limit := ready + l.wake + l.attempt + l.failures * (l.retry + l.attempt)
+  suffices loop : ∀ fuel i t, Due pin steps ready i t → rank i ≤ fuel →
+      i + fuel ≤ l.failures →
+      t + (if i = 0 then l.wake else l.retry) + l.attempt + fuel * (l.retry + l.attempt) ≤ limit →
+      ∃ j u r, Due pin steps ready j u ∧ steps j = some r ∧ r.pin = pin ∧
+        r.reply ≠ .retry ∧ j ≤ l.failures ∧ r.finished ≤ limit by
+    exact loop l.failures 0 ready .first initial (by omega) (by simp [limit])
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro i t due bound count budget
+    obtain ⟨r, step, same, _, woke, _, ended, fewer⟩ := run i t due
+    exact ⟨i, t, r, due, step, same, fun again => by have := fewer again; omega, by omega, by omega⟩
+  | succ n ih =>
+    intro i t due bound count budget
+    obtain ⟨r, step, same, _, woke, _, ended, fewer⟩ := run i t due
+    rw [Nat.succ_mul] at budget
+    by_cases again : r.reply = .retry
+    · have := fewer again
+      exact ih (i + 1) r.finished (.next due step same again) (by omega) (by omega)
+        (by simp only [Nat.succ_ne_zero, ↓reduceIte]; omega)
+    · exact ⟨i, t, r, due, step, same, again, by omega, by omega⟩
+
+/-- Clearing cuts off outstanding requests for this occurrence, whereas
+disappearance rules out continued life. These physical implications, the
+response lag and the managed inventory must all refer to the original pin.
+A replacement controller may not rearm it. -/
+public theorem Progress.resume {Attempt Occurrence : Type}
+    {binding : Binding Attempt Occurrence} {required : Set Occurrence}
+    {closed : Quiescence Attempt Occurrence → Prop}
+    {after : State Attempt Occurrence} {labels} {now lag : Nat}
+    {checked poll stop : Nat}
+    (progress : Progress pin steps ready l)
+    (issue : checked ≤ poll ∧ poll ≤ checked + l.issue)
+    (wake : poll ≤ ready ∧ ready ≤ poll + (stop - poll))
+    (trace : (session binding required closed).MTr .initial labels after)
+    (actual : Inventory Occurrence)
+    (coherent : ∀ e, after.retained.evidence = some e → e.observation.Interprets actual)
+    (coverage : actual.outstanding ⊆ required)
+    (requests : Pin → Set Nat) (paused : Nat → Set Occurrence)
+    (response : Responsive (requests pin) {t | binding.occurrence ∈ paused t} lag)
+    (provider : ∀ i t r, Due pin steps ready i t → steps i = some r → r.pin = pin →
+      (r.reply = .cleared → requests pin ⊆ Set.Iio r.finished) ∧
+      (r.reply = .gone → r.finished ≤ now → binding.occurrence ∉ actual.live))
+    (later : max (checked + l.issue) stop + l.wake + l.attempt +
+      l.failures * (l.retry + l.attempt) + lag ≤ now) :
+    binding.occurrence ∉ actual.live ∨
+      binding.occurrence ∈ actual.live ∧ binding.occurrence ∉ paused now ∧
+      after.retained.phase.holds ∧ .start .started ∉ labels := by
+  obtain ⟨i, t, r, due, step, same, terminal, _, bound⟩ := progress.finishes
+  obtain ⟨clear, gone⟩ := provider i t r due step same
+  by_cases live : binding.occurrence ∈ actual.live
+  · refine .inr ⟨live, ?_, ?_, (consumed_never_rearms trace).2⟩
+    · intro frozen
+      obtain ⟨s, outstanding, _, recent⟩ := response now frozen
+      cases reply : r.reply with
+      | retry => exact terminal reply
+      | gone => exact gone reply (by omega) live
+      | cleared =>
+        have : s < r.finished := clear reply outstanding
+        omega
+    · by_contra released
+      obtain ⟨_, _, empty, _⟩ := settlement_accounts_for_occurrences trace released actual coherent coverage
+      have held : binding.occurrence ∈ actual.outstanding := .inl live
+      rw [empty] at held
+      exact held
+  · exact .inl live
+
+/-- An arbitrarily long succession of punctual retries on the right
+object can leave cleanup unfinished. No finite failure budget fits it. -/
+public theorem retries_forever (pin : Pin) (start delay : Nat) :
+    let steps := fun i : Nat =>
+      some (Restore.mk pin (start + i * delay) (start + (i + 1) * delay) .retry)
+    (∀ i, Due pin steps start i (start + i * delay)) ∧
+    ∀ l, ¬ Progress pin steps start l := by
+  intro steps
+  constructor
+  · intro i
+    induction i with
+    | zero => simpa using (Due.first (pin := pin) (steps := steps) (ready := start))
+    | succ i ih =>
+      exact .next (r := Restore.mk pin (start + i * delay) (start + (i + 1) * delay) .retry)
+        ih rfl rfl rfl
+  · intro l progress
+    obtain ⟨_, _, _, _, step, _, terminal, _⟩ := progress.finishes
+    cases step
+    exact terminal rfl
+
 /-- A write outlasting a two-second lease can leave a freeze outstanding
 at the deadline, even if polling adds no delay and the first restore works. -/
 public theorem blocked_issue :

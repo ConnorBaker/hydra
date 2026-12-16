@@ -1305,7 +1305,19 @@ Find the first marker write in the history. The last check precedes the deadline
 The {ref "check-cpu-arbitration"}[Linux tests] distinguish request cleanup from physical response. In `subprojects/hydra-cpu-arbitration/test.py`, the clock advances 2.25 seconds inside a freeze write with the controller pipe still open. The age reported for the preceding check is zero. The next poll waits zero and cleanup clears the request. A two-second lease alone cannot bound suspension. Pipe loss can shorten the wait only once observable. The watchdog also retries failed restores with 20 ms sleeps and no fixed retry limit.
 :::
 
-:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window") (tags := "open-obligation")
+:::theorem "watchdog-restore-progress" (parent := "worker-control-implementation") (uses := "watchdog-release-window, paused-resumption") (lean := "Hydra.Usage.Pause.Watchdog.Reply, Hydra.Usage.Pause.Watchdog.Restore, Hydra.Usage.Pause.Watchdog.Due, Hydra.Usage.Pause.Watchdog.Progress, Hydra.Usage.Pause.Watchdog.Progress.finishes, Hydra.Usage.Pause.Watchdog.Progress.resume, Hydra.Usage.Pause.Watchdog.retries_forever")
+Start with a possibly incomplete restore trace on the original control object. Use the {bpref "watchdog-release-window"}[same clock and limits]. Cleanup becomes due by the later of the poll and `stop`, immediately on issue failure. Assume independent watchdog scheduling, bounded service for every due attempt and a natural rank initially at most `failures` that decreases on each retry. A clear or disappearance reply arrives by the stated limit.
+
+Assume clear ends all outstanding requests for this occurrence without rearming, each physical suspension has a request within the preceding lag, and disappearance means the bound occurrence has left the live inventory. At the limit plus lag, under the managed session and inventory premises, the occurrence is absent or it is live, unpaused and still charged with no second start in the session. This gives eligibility. CPU scheduling remains external.
+:::
+
+:::proof "watchdog-restore-progress"
+Induct on the remaining failure budget. Each retry spends one attempt and one delay. Even prompt attempts on the correct object can retry forever without a decreasing rank. On clear, a suspension after the cutoff would require a request at or after the clear. A live occurrence rules out settlement by inventory coverage.
+
+The Linux adapter test injects 130 failed writes and 2.6 seconds of simulated sleeps after replacing the path. The pinned open file alone clears. Reusing its descriptor number for the replacement redirects the clear. A false `ENODEV` reports disappearance with the original request still set. The {ref "check-cpu-arbitration"}[guest at `b053eea2`] observed the charged child answer after thaw and the spent registration survive service replacement. Those observations supply no uniform scheduling, provider or physical response bound.
+:::
+
+:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window, watchdog-restore-progress") (tags := "open-obligation")
 *Open obligation.* Tie registration and cgroup lifetime to a grant across replacement. Preserve one spent marker per invocation and exclusive control of its pinned freezer handle. Establish the {bpref "watchdog-release-window"}[runtime bounds], independent watchdog progress under controller failure and bounded physical thaw or disappearance. Include suspended work in recovery. Align meter intervals before attribution. Even a correct pause can delay peers through a store lock.
 :::
 
