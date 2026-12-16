@@ -404,6 +404,21 @@ public def Registry.ensure (registry : Registry) (key : String) (evidence : Publ
   prepareBinding registry key evidence attachment fun binding before =>
     finish registry binding.handle binding before
 
+/-- Read one immutable attachment, including after release. This is a
+snapshot only. Recheck the attachment under the release lock before use. -/
+public def Registry.tryReadSingleAttachment (registry : Registry) (key : String) :
+    IO (Option (String × Artifact)) := do
+  requireKey key
+  IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
+    unless ← lock.tryLock true do throw (IO.userError "retention registry busy")
+    try
+      let some binding ← readBinding registry key | return none
+      let some attachment := binding.attachment? | return none
+      unless binding.family?.isNone do throw (IO.userError "unexpected retention family")
+      let #[root] ← binding.roots | throw (IO.userError "expected a single retained root")
+      return some (attachment, root)
+    finally lock.unlock
+
 /-- Recover a previously prepared reference, including a released one.
 Absence means only that no binding is recorded under the key. -/
 public def Registry.lookupReference (registry : Registry) (key : String) : IO (Option ByteArray) := do

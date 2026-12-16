@@ -158,14 +158,44 @@ private def serve (tools : Tools) (file : System.FilePath) : IO Unit := do
     finally
       lock.unlock
 
+private def coordinate (text : String) : IO Nat := do
+  let some n := text.toNat? | throw (IO.userError "expected a decimal occurrence coordinate")
+  unless toString n == text do throw (IO.userError "expected a canonical occurrence coordinate")
+  return n
+
+-- A maintenance read can run alongside a supervisor. Never enroll a
+-- replacement instance, retire a permission or change a capacity hold.
+private def retryInputs (psql nix nixStore file : System.FilePath)
+    (profile request generation assignment : String) : IO Unit := do
+  let request ← coordinate request
+  let generation ← coordinate generation
+  let assignment ← coordinate assignment
+  unless request < UInt64.size && generation < UInt64.size do
+    throw (IO.userError "occurrence key exceeds UInt64")
+  let config ← Config.read file
+  let scopes ← config.scopes nixStore
+  let some selected := scopes[profile]? | throw (IO.userError "unknown managed launch profile")
+  let pool ← Controller.WarmPool.Postgres.Managed.reopen
+    (config.postgres.connection psql).transaction config.fleet config.claimant
+  let route := config.fleet.route config.claimant
+  match ← InputRetention.retry config.directory nix selected route config.history pool.journal
+      ⟨⟨request.toUInt64, generation.toUInt64⟩, assignment⟩ with
+  | .released => IO.println "input release confirmed"
+  | .busy => throw (IO.userError "input registry busy")
+  | .missing => throw (IO.userError "missing input binding")
+  | .mismatch => throw (IO.userError "input attachment mismatch")
+
 private def usage : String :=
-  "Usage: hydra-managed-warm-worker-postgres CONFIG\n" ++
+  "Usage: hydra-managed-warm-worker-postgres CONFIG [--retry-inputs PROFILE REQUEST GENERATION ASSIGNMENT]\n" ++
     "Serve one managed warm worker against its existing protected PostgreSQL pool."
 
 def main (args : List String) : IO UInt32 := do
   match args with
   | [_, _, _, _, _, "--help"] | [_, _, _, _, _, "-h"] =>
     IO.println usage
+    return 0
+  | [psql, nix, nixStore, _, _, config, "--retry-inputs", profile, request, generation, assignment] =>
+    retryInputs psql nix nixStore config profile request generation assignment
     return 0
   | [psql, nix, nixStore, manager, executor, config] =>
     serve ⟨psql, nix, nixStore, manager, executor⟩ config

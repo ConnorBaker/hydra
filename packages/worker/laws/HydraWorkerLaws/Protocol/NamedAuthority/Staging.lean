@@ -252,6 +252,98 @@ public theorem cleanup_failed {owner : InputRetention} {quiet id} {error : IO.Er
   let report := IO.eprintln s!"managed inputs {id.occurrence}: {error}"
   exact ⟨(report.toBaseIO t).state, EST.bind_ok.mpr ⟨_, _, joined, rfl⟩⟩
 
+open Hydra.Agent.Recovery (ExecutionIdentity Journal ManagedCursor)
+
+/-- Retirement excluded the occurrence permanently, or this same retired
+claim already carries the worker's positive physical disposition. -/
+public def InputClosed (journal : Journal UInt64 UInt64 String) (h : DispatchHandle)
+    (id : ExecutionIdentity) (s t : Token) : Prop :=
+  journal.read h.key h.dispatch s = .ok .retiredUnused t ∨
+  ∃ a managed permission,
+    journal.read h.key h.dispatch s = .ok .retiredClaimed a ∧
+    journal.managed = some managed ∧ managed.read h.key h.dispatch a = .ok (some permission) t ∧
+    permission.identity = id ∧ (permission.quiescence = some "whole-action-joined" ∨
+      permission.quiescence = some "prevented-before-launch")
+
+public theorem input_finished {journal : Journal UInt64 UInt64 String} {id : ExecutionIdentity}
+    (ready : InputRetention.finished journal h id s = .ok true t) :
+    InputClosed journal h id s t := by
+  unfold InputRetention.finished at ready
+  obtain ⟨status, u, read, ready⟩ := EST.bind_ok.mp ready
+  cases status <;> try cases ready
+  case retiredUnused => exact .inl read
+  cases observed : journal.managed with
+  | none => rw [observed] at ready; cases ready
+  | some managed =>
+    rw [observed] at ready
+    obtain ⟨receipt, v, closed, done⟩ := EST.bind_ok.mp ready
+    cases receipt with
+    | none => cases done
+    | some receipt =>
+      change EST.Out.ok _ v = EST.Out.ok true t at done
+      injection done with ok eq
+      subst v
+      simp only [Bool.and_eq_true, Bool.or_eq_true, beq_iff_eq] at ok
+      exact .inr ⟨u, managed, receipt, read, observed, closed, ok⟩
+
+/-- A successful maintenance call used the requested cursor and owner
+to reconstruct the exact attachment checked at release. -/
+public theorem retry_closed {journal : Journal UInt64 UInt64 String}
+    {directory : System.FilePath} {profile : ProvisionedScope} {route : Route}
+    {history : String} {cursor : ManagedCursor}
+    (released : InputRetention.retry directory nix profile route history journal cursor s = .ok .released t) :
+    ∃ h : DispatchHandle, ∃ id : ExecutionIdentity, ∃ registry authority lineage root x y a b c,
+      journal.lineage = some lineage ∧ lineage.identity = history ∧
+      Store.Retention.Registry.tryReadSingleAttachment registry id.occurrence x =
+        .ok (some (InputRetention.encode route.history route.scope id h, root)) y ∧
+      h.key = cursor.key ∧ h.dispatch.assignment = cursor.assignment ∧
+      h.dispatch.claimant = route.claimant ∧ InputClosed journal h id a b ∧
+      Store.Retention.ReleaseAuthority.tryReleaseAttached authority id.occurrence
+        (InputRetention.encode route.history route.scope id h) c = .ok .released t := by
+  unfold InputRetention.retry at released
+  cases policy : profile.cache <;> rw [policy] at released <;> try cases released
+  cases pin : journal.lineage <;> rw [pin] at released <;> try cases released
+  dsimp only at released
+  split at released
+  case isFalse => cases released
+  rename_i native
+  obtain ⟨boundary, _, _, released⟩ := EST.bind_ok.mp released
+  obtain ⟨_, _, _, released⟩ := EST.bind_ok.mp released
+  obtain ⟨present, _, _, released⟩ := EST.bind_ok.mp released
+  cases present
+  · cases released
+  obtain ⟨⟨registry, authority⟩, x, _, released⟩ := EST.bind_ok.mp released
+  obtain ⟨attachment, y, loaded, released⟩ := EST.bind_ok.mp released
+  cases attachment with
+  | none => cases released
+  | some pair =>
+    obtain ⟨bytes, root⟩ := pair
+    obtain ⟨json, _, _, released⟩ := EST.bind_ok.mp released
+    obtain ⟨operation, _, _, released⟩ := EST.bind_ok.mp released
+    obtain ⟨descriptor, _, _, released⟩ := EST.bind_ok.mp released
+    dsimp only at released
+    split at released
+    case isFalse => cases released
+    rename_i same
+    simp only [Bool.and_eq_true, beq_iff_eq] at same
+    obtain ⟨_, _, _, released⟩ := EST.bind_ok.mp released
+    obtain ⟨⟨expected, launch⟩, _, _, released⟩ := EST.bind_ok.mp released
+    dsimp only at released
+    split at released
+    case isFalse => cases released
+    obtain ⟨_, a, _, released⟩ := EST.bind_ok.mp released
+    obtain ⟨passed, b, checked, released⟩ := EST.bind_ok.mp released
+    cases passed
+    · cases released
+    obtain ⟨_, c, _, released⟩ := EST.bind_ok.mp released
+    obtain ⟨address, attached⟩ := same
+    refine ⟨_, _, registry, authority, _, root, x, y, a, b, c, rfl, beq_iff_eq.mp native,
+      ?_, rfl, rfl, rfl, input_finished checked, ?_⟩
+    · rw [address, attached]
+      exact loaded
+    · rw [address, attached]
+      exact released
+
 /-- A failed advertised transfer ends this fresh Start at the failure's
 IO state, before the locked claim. It grants no authority to release. -/
 public theorem staging_failed {Decision : Type} {x y : Token} {error : IO.Error}
