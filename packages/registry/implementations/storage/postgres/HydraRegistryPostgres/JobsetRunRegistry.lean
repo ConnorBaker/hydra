@@ -222,6 +222,12 @@ writers, durable commits, and one retained append-only history. -/
 public def openWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
   openConfigured execute none
 
+/-- Serve a previously installed dedicated namespace. Verify the allocation
+without installing tables or substituting a fresh registration history.
+The transaction port must authenticate the original writer. -/
+public def recoverWith (execute : Transaction) : IO (Registry ByteArray ByteArray ByteArray ByteArray) :=
+  openConfigured execute none false
+
 /-- Pin a checked invocation assignment on an empty registry with an unused
 sequence. Reopening requires the original owner and manifest. Independent
 registries sharing a journal must use the same assignment with one retained,

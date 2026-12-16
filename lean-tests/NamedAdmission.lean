@@ -7,7 +7,8 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
-import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraQueuePostgres.NamedEvaluationMaterialization.Scheduled
+import HydraWeb.Jobsets.Durable
 import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraEvaluation.IetsJournal.Reader
@@ -504,7 +505,7 @@ private def admissionTurn (ledger source : Postgres.Transaction) (seed : Bool) (
 -- key. Store the expected pair and ledger pin in the third database.
 open PostgresAdmission.Identity in
 private def fixedIdentity (config source alternate : Postgres.Transaction)
-    (seed : Bool) : IO PostgresAdmission.Identity.Config := do
+    (seed : Bool) (served : String := "consumer") : IO PostgresAdmission.Identity.Config := do
   let store ← ResourceReservedPostgres.openWith alternate "paired" limits
   let some pin := store.authority.lineage | throw (IO.userError "missing named authority")
   if seed then
@@ -514,7 +515,7 @@ private def fixedIdentity (config source alternate : Postgres.Transaction)
   let [id, evaluation, realization] ← (·.splitOn ":") <$> config "SELECT value FROM public.fixture_pins" true
     | throw (IO.userError "missing fixture pins")
   check (pin.identity == id) "changed independent ledger"
-  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #["consumer"]⟩
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[served]⟩
   if seed then
     for tx in [source, alternate] do
       discard <| PostgresJobsetRunRegistry.openWith tx
@@ -1385,11 +1386,12 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
 
 -- Use an independent pair of evaluator histories and a fresh managed
 -- destination. Only an immutable registration receipt crosses these writers.
-open NamedEvaluationMaterialization.Postgres.ManagedWarm in
+open NamedEvaluationMaterialization.Postgres NamedEvaluationMaterialization.Postgres.ManagedWarm in
 def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
-  let c ← fixedIdentity target source ledger seed
-  discard <| _root_.source source seed true
+  let scope := ("project", "scheduled")
+  let encoded := (toJson scope).compress
+  let c ← fixedIdentity target source ledger seed encoded
   let plan : WarmPool.Postgres.Config :=
     ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
   if seed then
@@ -1417,28 +1419,79 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
     let render := NamedPlacement.encodeOffer dest.limits
     let visit := fun done => NamedEvaluationConsumer.Postgres.runOnce source ledger c routes
       IetsInventoryProfile.executionDecoder (fun _ => pure done) 8
-    let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+    let store ← ResourceReservedPostgres.reopen ledger c.pool c.limits c.pin.identity
     if seed then
       install link
-      discard <| enrolledCall source ledger c id (profile directory) exe
       NamedEvaluationConsumer.Postgres.provision source ledger c routes
+    let registry ← Scheduled.registry link.evaluator
+    let job : Hydra.Web.Jobsets.Jobset := {
+      project := scope.1, name := scope.2, source := (profile directory).source
+      selections := #[⟨link.rule.name, link.rule.output⟩] }
+    let service ← Hydra.Web.Jobsets.openDurable #[job] registry fun _ => do
+      unless seed do throw (IO.userError "replay resolved fresh producer inputs")
+      return {profile := (profile directory).key, journalSource := (profile directory).binding exe
+              authority := some id.val, operation := some (← IO.getRandomBytes 32)
+              historyEpoch := some (← Hydra.Web.Jobsets.freshEpoch true)}
+    let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
+    let service := service.withField "evaluationPlacement" (toJson placement) fun json =>
+      discard (EvaluationEnrollment.Schedule.decode json)
+    let register := fun token => do
+      let .accepted receipt replayed ← service.register scope token false
+        | throw (IO.userError "missing scheduled jobset trigger")
+      let some run ← registry.lookup encoded.toUTF8 token.toUTF8
+        | throw (IO.userError "missing triggered run")
+      check (replayed != seed && receipt.attempt == run.attempt &&
+        receipt.request == run.request && receipt.binding.producer.historyEpoch.isSome)
+        "changed scheduled trigger"
+      return (⟨encoded, token.toUTF8, run⟩ : Scheduled.Trigger)
+    let first ← register "first"
+    let next ← register "next"
+    let .conflict ← service.register scope "first" true | throw (IO.userError "changed force replayed")
+    unless first.run.attempt != next.run.attempt do throw (IO.userError "duplicate invocation")
+    let observe := fun trigger => Scheduled.observe link trigger endpoint
+    if seed then
+      check (← observe first).isNone "invented evaluator grant"
+      let altered := (← IO.ofExcept (Json.parse (String.fromUTF8! first.run.binding))).setObjVal!
+        "evaluationPlacement" (toJson {placement with operation := 9})
+      for wrong in [{first with token := next.token}, {first with scope := "other"},
+          {first with run.request := "true".toUTF8}, {first with run.attempt := next.run.attempt},
+          {first with run.binding := altered.compress.toUTF8}] do
+        rejectPage (Scheduled.enroll link wrong endpoint)
+      let attempted ← IO.mkRef false
+      let switched : Postgres.Transaction := fun sql ro => do
+        if sql.contains "register_run(" then
+          attempted.set true
+          return ← ledger sql ro
+        source sql ro
+      let wrong ← Scheduled.registry {link.evaluator with source := switched}
+      rejectPage (wrong.ensure encoded.toUTF8 "wrong".toUTF8 first.run.request first.run.binding)
+      check (← attempted.get) "registry switch did not reach Ensure"
+      for trigger in [first, next] do
+        let call ← Scheduled.enroll link trigger endpoint
+        check (call.key == ⟨trigger.run.attempt.invocation, trigger.run.attempt.number⟩ &&
+          call.operation == placement.operation && (← observe trigger).isNone)
+          "wrong registered key or premature evaluator grant"
+      let .stopped ← runOnce source ledger c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
+        | throw (IO.userError "failed scheduled admission")
       visit false
-    let some dispatch ← store.authority.dispatch ⟨2, 0⟩ | throw (IO.userError "missing producer grant")
-    let g : NamedEvaluationMaterialization.Checkpoint.Grant :=
-      ⟨⟨⟨2, 0⟩, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩, dispatch.assignment, id.val⟩
+    let some g ← observe first | throw (IO.userError "missing first scheduled grant")
+    let some fresh ← observe next | throw (IO.userError "missing next scheduled grant")
     let work ← IO.ofExcept g.work
+    let otherWork ← IO.ofExcept fresh.work
+    check (work.attempt == first.run.attempt && otherWork.attempt == next.run.attempt &&
+      work.operation != otherWork.operation) "crossed producer operations"
     let child : Key := ⟨firstRealization, 0⟩
     let lookup := PostgresRealizationRegistration.byKeyUsing (read target dest) child
     let recoverChild := fun l grant key =>
       NamedEvaluationMaterialization.Postgres.ManagedWarm.recover l render grant endpoint key
-    let poll := fun sealed => do
+    let poll := fun (work : Descriptor) sealed => do
       for _ in [:200] do
         if let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader.reader)
             work.attempt work.source 0 none 1 then
           if page.reports.size == 1 && page.terminal.isSome == sealed then return page
         IO.sleep 20
       throw (IO.userError "unexpected evaluator page")
-    let page ← poll (!seed)
+    let page ← poll work (!seed)
     let original ← IO.ofExcept (classify link render g page)
     let crossed := {link with evaluator.config.origin := ← freshOrigin}
     let other ← IO.ofExcept (classify crossed render g page)
@@ -1458,25 +1511,34 @@ def managed (target source ledger : Postgres.Transaction) (seed : Bool)
           let answer ← target sql ro
           if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
           return answer
-        rejectPage (deliver {link with destination.source := lose} render g endpoint)
+        rejectPage (Scheduled.deliver {link with destination.source := lose} render first endpoint)
         check (decide ((← lookup) = some original)) "missing committed warm child"
         rejectPage (recoverChild link g child)
+        discard <| poll otherWork false
+        let saved ← Scheduled.deliver link render next endpoint
+        check (saved.2.key != child && saved.1.origin.attempt == next.run.attempt &&
+          decide ((← recoverChild link fresh saved.2.key) = saved)) "lost pre-seal managed enrollment"
+        rejectPage (recoverChild link g saved.2.key)
+        discard <| poll otherWork false
       finally IO.FS.writeFile (directory / "release.nix") "ready"
-      discard <| poll true
+      discard <| poll work true
+      discard <| poll otherWork true
     else
       let .conflict ← PostgresRealizationRegistration.ensureUsing target other
         | throw (IO.userError "crossed history replaced original child")
-      let saved ← deliver link render g endpoint
+      let saved ← Scheduled.deliver link render first endpoint
       check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
       visit true
       check (← store.authority.held).isEmpty "producer remained held"
-      let again ← recoverChild link g child
+      let some replayed ← observe first | throw (IO.userError "released producer lost its grant")
+      let again ← recoverChild link replayed child
       check (decide (again = saved)) "changed managed enrollment after producer release"
       rejectPage (recoverChild crossed g child)
       rejectPage (recoverChild link g {child with generation := 1})
       rejectPage (recoverChild link {g with assignment := 1} child)
       rejectPage (recoverChild {link with route.history := fleet.scope} g child)
     check ((← PostgresRealizationRegistration.byAttemptUsing (read source c) work.attempt).isEmpty &&
+      (← PostgresRealizationRegistration.byAttemptUsing (read source c) otherWork.attempt).isEmpty &&
       (← pool.store.held).isEmpty) "transfer registered an ordinary child or charged a worker"
 
 end Delivery
