@@ -7,7 +7,9 @@
   iets,
   evaluator,
   publication ? false,
+  separateEvaluator ? false,
 }:
+assert !separateEvaluator || publication;
 let
   pkgs = nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
@@ -45,6 +47,26 @@ let
     remoteProfile = "/run/hydra/pg_service.conf";
     port = 20070;
   };
+  cachePort = 50061;
+  cacheClient = {
+    nix.extraOptions = "!include /var/lib/scheduled/store-trust.conf";
+    nix.settings = {
+      require-sigs = true;
+      substituters = lib.mkForce [ ];
+      narinfo-cache-negative-ttl = 0;
+    };
+  };
+  evaluation = {
+    networking.firewall.allowedTCPPorts = [ 20060 ];
+    virtualisation.additionalPaths = [ jobs ];
+    systemd.services.scheduled-evaluator = {
+      environment.IETS_CACHE = "false";
+      serviceConfig = {
+        Type = "exec";
+        ExecStart = "${lib.getExe evaluator} /var/lib/scheduled/evaluator.json 0.0.0.0:20060";
+      };
+    };
+  };
   # Keep evaluation open after report zero, independently of the build.
   jobs = pkgs.writeText "managed-scheduled.nix" ''
     {
@@ -53,7 +75,15 @@ let
         system = "${system}";
         builder = builtins.storePath "${pkgs.bash}" + "/bin/bash";
         allowSubstitutes = false;
-        args = [ "-ec" "printf 'managed scheduled result\\n' > \"$out\"" ];
+        ${
+          if separateEvaluator then
+            ''
+              input = builtins.toFile "scheduled-transfer-input" "managed scheduled result\n";
+              args = [ "-ec" "IFS= read -r text < \"$input\"; printf '%s\\n' \"$text\" > \"$out\"" ];
+            ''
+          else
+            ''args = [ "-ec" "printf 'managed scheduled result\\n' > \"$out\"" ];''
+        }
       };
       ci.waitForVerification = assert import /var/lib/scheduled/release.nix == "release"; { };
     }
@@ -78,27 +108,31 @@ let
   };
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
-  name = "hydra-kubernetes-managed-warm-" + (if publication then "publication" else "scheduled");
+  name =
+    "hydra-kubernetes-managed-warm-"
+    + (
+      if separateEvaluator then
+        "transfer"
+      else if publication then
+        "publication"
+      else
+        "scheduled"
+    );
   nodes = {
     kube1 = {
       imports = [
         cluster.nodes.kube1
         common
         host.node
-      ];
-      networking.firewall.allowedTCPPorts = [ 20060 ];
+      ]
+      ++ lib.optional (!separateEvaluator) evaluation
+      ++ lib.optional separateEvaluator cacheClient;
+
       system.extraDependencies = lib.optionals publication [
         issuer
         pkgs.socat
       ];
-      virtualisation.additionalPaths = [ jobs ];
-      systemd.services.scheduled-evaluator = {
-        environment.IETS_CACHE = "false";
-        serviceConfig = {
-          Type = "exec";
-          ExecStart = "${lib.getExe evaluator} /var/lib/scheduled/evaluator.json 0.0.0.0:20060";
-        };
-      };
+
     };
     kube2 = {
       imports = [
@@ -153,6 +187,32 @@ in
         };
       };
     };
+  }
+  // lib.optionalAttrs separateEvaluator {
+    origin = {
+      boot.kernel.sysctl."vm.overcommit_memory" = 1;
+      imports = [
+        evaluation
+        cacheClient
+      ];
+      networking.firewall.allowedTCPPorts = [ cachePort ];
+      virtualisation = {
+        memorySize = 2048;
+        writableStore = true;
+        additionalPaths = [ pkgs.bash ];
+      };
+      nix.package = pkgs.nix;
+      nix.distributedBuilds = false;
+      nix.settings = {
+        experimental-features = [ "nix-command" ];
+        substitute = false;
+        max-jobs = 0;
+      };
+      systemd.services.scheduled-cache.serviceConfig = {
+        Type = "exec";
+        ExecStart = "${pkgs.python3}/bin/python3 ${./kubernetes-warm-http.py} --bind 0.0.0.0 --directory /var/lib/scheduled/served-cache ${toString cachePort} --log /var/lib/scheduled/http.jsonl";
+      };
+    };
   };
   testScript =
     { nodes, ... }:
@@ -165,6 +225,7 @@ in
       };
       tools = {
         inherit endpoint jobs system;
+        systemdRun = "${pkgs.systemd}/bin/systemd-run";
         inherit (host) prepareUnit;
         inherit (host.settings) unit directory profile;
         database = nodes.kube2.networking.primaryIPAddress;
@@ -193,6 +254,19 @@ in
           secret = "scheduled-gateway";
         };
       }
+      // lib.optionalAttrs separateEvaluator {
+        inherit cachePort;
+        origin = nodes.origin.networking.primaryIPAddress;
+        bash = "${pkgs.bash}";
+        stage = [
+          (lib.getExe (leanRuntime.interpreterFor [ "nixos-tests/KubernetesManagedWarmTransfer.lean" ]))
+          "-DwarningAsError=true"
+          "--run"
+          "${./KubernetesManagedWarmTransfer.lean}"
+          "${pkgs.nix}/bin/nix"
+          "${pkgs.nix}/bin/nix-store"
+        ];
+      }
       // lib.optionalAttrs publication {
         inherit chart;
         helm = "${pkgs.kubernetes-helm}/bin/helm";
@@ -215,6 +289,16 @@ in
       import shlex
       tools = json.loads(${builtins.toJSON (builtins.toJSON tools)})
     ''
+    + (
+      if separateEvaluator then
+        builtins.readFile ./scheduled-cache.py + builtins.readFile ./kubernetes-managed-warm-transfer.py
+      else
+        "transfer = None\n"
+    )
     + builtins.readFile ./kubernetes-managed-warm-scheduled.py
-    + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py);
+    + lib.optionalString publication (builtins.readFile ./kubernetes-managed-warm-publication.py)
+    + lib.optionalString separateEvaluator ''
+      transfer.absent(kube2, transfer.drv, transfer.input)
+      transfer.absent(origin, output)
+    '';
 }

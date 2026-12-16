@@ -320,6 +320,28 @@ pins the replacement gateway to the sender node. This supports pod
 replacement on that node only. Cross-node gateway recovery would require
 a shared volume with verified locking and protected histories.
 
+The [transfer variant](../../../nixos-tests/kubernetes-managed-warm-transfer.py)
+runs managed Iets on a third guest. It selects `ci.job` and exports the
+derivation and its inputs to a signed HTTP cache while evaluation is open.
+The builder and the receiver both start without that derivation, its
+generated input or its output. The evaluator and receiver disable local
+builds.
+
+Staging is an explicit operator step. The managed PostgreSQL worker expects
+a local derivation. The driver checks the first report against the original
+registration and runs [the staging helper](../../../nixos-tests/KubernetesManagedWarmTransfer.lean)
+on the builder. With the cache hidden this fails before the scheduler starts.
+No realization grant or launch exists at that point. This checks a provisioning
+failure and leaves scheduler behavior on a cache miss untested.
+
+After exposing the cache the driver compares the checked receiving closure
+with the evaluator’s metadata and checks the output declared by the staged
+derivation. It stops the cache and starts the scheduler. The original build
+must settle before evaluation seals. The managed producer releases its
+charge without trusting a direct exit. The publication test then checks
+delivery and recovery on the independent receiver. The PostgreSQL writer
+and receiver still share one guest.
+
 ## Scale reusable realization workers
 
 Start with [workers.yaml](examples/workers.yaml). Each direct worker gets
@@ -549,6 +571,7 @@ Run one at a time and allow room for images and the host in addition to guest me
 | [`kubernetes-host-directory`](../../../nixos-tests/kubernetes-host-directory.py) | Replace a systemd supervisor while keeping one Service and execution directory. Check explicit re-enrollment and refusal of ungranted work. | 8 GiB |
 | [`kubernetes-managed-warm-host`](../../../nixos-tests/kubernetes-managed-warm-host.py) | Check route enrollment, closed-gate refusal, admitted stock Nix execution and replay across supervisor replacement. | 8 GiB |
 | [`kubernetes-managed-warm-scheduled`](../../../nixos-tests/kubernetes-managed-warm-scheduled.py) | Reconcile a saved trigger, realize its first report and replace the gateway before sealing evaluation. | 8 GiB |
+| [`kubernetes-managed-warm-transfer`](../../../nixos-tests/kubernetes-managed-warm-transfer.py) | Stage a signed derivation on a cold builder, build before the remote evaluator seals and publish to a third store. | 10 GiB |
 | [`kubernetes-managed-warm-host-writer-loss`](../../../nixos-tests/kubernetes-managed-warm-writer-loss.py) | Lose the synchronous writer during a stock build. Retry through the original Service and replay completion after supervisor replacement. | 16 GiB |
 | [`kubernetes-managed-builders`](../../../nixos-tests/kubernetes-managed-builders.py) | The backend advertises two host builders without an evaluator or web release. Check separate grants and outputs. | 8 GiB |
 | [`kubernetes-hydra`](../../../nixos-tests/kubernetes-hydra-writer-loss.py) | Promote a writer, settle the held work, then rebuild and replay both submissions. | 16 GiB |

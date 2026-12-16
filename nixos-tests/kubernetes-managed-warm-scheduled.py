@@ -8,6 +8,8 @@ settings = "/run/hydra"
 state = "/var/lib/scheduled"
 endpoint = tools["endpoint"]
 worker_ip = endpoint["address"]
+evaluation_host = transfer.guest if transfer is not None else kube1
+evaluation_ip = tools["origin"] if transfer is not None else worker_ip
 unit = tools["unit"]
 dbs = ("source", "ledger", "managed")
 gateway = "hydra-managed-warm-gateway"
@@ -51,7 +53,7 @@ def pg_profile(*names):
 
 
 def journal(query):
-    return kube1.succeed(shlex.join([tools["sqlite"], "-readonly", "-cmd", ".timeout 5000",
+    return evaluation_host.succeed(shlex.join([tools["sqlite"], "-readonly", "-cmd", ".timeout 5000",
                                     state + "/reports.sqlite", query])).strip()
 
 
@@ -75,14 +77,17 @@ with subtest("Install the host worker Service and pin three empty PostgreSQL dat
               "evaluationArgs": ["--impure", "--workers", "1", "--force-recurse", "--eval-store", "daemon"]}
     producer = {"journal": state + "/reports.sqlite", "sqlite": tools["sqlite"], "iets": tools["iets"],
                 "profiles": [source | {"key": "consumer"}]}
+    if transfer is not None:
+        transfer.configure(producer)
     evaluator_file = state + "/evaluator.json"
-    kube1.succeed("mkfifo " + state + "/release.nix")
-    write(kube1, evaluator_file, producer)
-    authority = kube1.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_file])).strip()
-    write(kube1, evaluator_file, producer | {"prelaunchAuthority": authority})
-    kube1.succeed("systemctl start scheduled-evaluator " + tools["prepareUnit"])
-    kube2.wait_for_open_port(20060, addr=worker_ip, timeout=timeout)
-    pins = json.loads(bootstrap("install", authority, worker_ip))
+    evaluation_host.succeed("mkfifo " + state + "/release.nix")
+    write(evaluation_host, evaluator_file, producer)
+    authority = evaluation_host.succeed(shlex.join([tools["evaluator"], "--provision-journal", evaluator_file])).strip()
+    write(evaluation_host, evaluator_file, producer | {"prelaunchAuthority": authority})
+    evaluation_host.succeed("systemctl start scheduled-evaluator")
+    kube1.succeed("systemctl start " + tools["prepareUnit"])
+    kube2.wait_for_open_port(20060, addr=evaluation_ip, timeout=timeout)
+    pins = json.loads(bootstrap("install", authority, evaluation_ip))
     evaluator, destination = pins["evaluator"], pins["destination"]
     assert evaluator["ledgerHistory"] != destination["ledgerHistory"]
     assert pins["rule"]["authority"] == authority
@@ -149,10 +154,11 @@ def ready_gateway():
 
 
 with subtest("Install the gateway independently of the evaluator and realization controllers"):
-    evaluator_route = {"host": worker_ip, "port": 20060}
+    evaluator_route = {"host": evaluation_ip, "port": 20060}
     job = source | {"project": "demo", "name": "scheduled", "selections": [{"name": ["ci", "job"], "output": "out"}]}
+    profile = {"project": "demo", "jobset": "scheduled", "profile": "consumer"}
     remote = {"registry": {"backend": "postgres", "executable": tools["psql"], "postgres": service("source")},
-              "profiles": [{"project": "demo", "jobset": "scheduled", "profile": "consumer"}],
+              "profiles": [profile if transfer is None else profile | {"managedExecution": True}],
               "evaluator": evaluator_route | {"authority": authority, "iets": tools["iets"]},
               "managedWarmQueue": history(True)}
     write(kube2, settings + "/gateway.json", {"jobsets": [job], "remote": remote})
@@ -270,11 +276,13 @@ with subtest("Transfer the first live journal report without releasing the evalu
     report = json.loads(journal("SELECT CAST(report AS TEXT) FROM hydra_eval_reports"))
     assert report["attrPath"] == ["ci", "job"]
     output = report["outputs"]["out"]
-    kube1.succeed("test -e " + quote(report["drvPath"]) + " && test ! -e " + quote(output))
+    evaluation_host.succeed("test -e " + quote(report["drvPath"]) + " && test ! -e " + quote(output))
     pending, = observe()["builds"]
     assert pending["status"] == "pending" and grants("managed") == "0"
     assert admin("managed", "SELECT count(*) FROM hydra_realization_registration.bindings") == "1"
     assert admin("source", "SELECT count(*) FROM hydra_realization_registration.bindings") == "0"
+    if transfer is not None:
+        transfer.stage()
 
 
 def completed_run(sealed):
@@ -290,7 +298,7 @@ def completed_run(sealed):
 
 
 with subtest("Observe a settled stock Nix result through the gateway while the evaluator remains open"):
-    kube2.succeed(shlex.join(["systemd-run", "--unit=scheduled-builds", "--service-type=exec",
+    kube2.succeed(shlex.join([tools["systemdRun"], "--unit=scheduled-builds", "--service-type=exec",
                               tools["scheduler"], "schedule-managed-warm", schedule]))
     retry(lambda _: completed_run(False), timeout=timeout)
     prefix = f"{invocation}|0|0|81|19|f|succeeded|{actor}|retired-claimed|t|"
@@ -311,12 +319,17 @@ with subtest("Replace the gateway and recover the same result before sealing the
     assert reconcile()
     retry(lambda _: completed_run(False), timeout=timeout)
     assert child() == receipt and journal(attempt) == f"{invocation}|0|1|1"
-    kube1.succeed(f"""printf '%s\\n' '"release"' > {state}/release.nix""", timeout=timeout)
+    if transfer is not None:
+        transfer.preseal()
+    evaluation_host.succeed(f"""printf '%s\\n' '"release"' > {state}/release.nix""", timeout=timeout)
     retry(lambda _: journal(attempt) == f"{invocation}|0|1|0", timeout=timeout)
-    assert reconcile() and held() == charge + "t"
-    # Only this dedicated direct producer treats successful exit as quiescence.
-    write(kube2, reconcile_file, config | {"trustDirectSuccess": True})
-    assert reconcile() and held() == charge + "f"
+    if transfer is not None:
+        transfer.retire()
+    else:
+        assert reconcile() and held() == charge + "t"
+        # Only this dedicated direct producer treats successful exit as quiescence.
+        write(kube2, reconcile_file, config | {"trustDirectSuccess": True})
+        assert reconcile() and held() == charge + "f"
     retry(lambda _: completed_run(True), timeout=timeout)
     replay()
     assert child() == receipt and grants("managed") == grants("ledger") == "1"
