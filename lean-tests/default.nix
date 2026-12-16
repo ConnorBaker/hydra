@@ -489,6 +489,16 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$TMPDIR/postgres-trigger-registry/service.conf" \
       ${leanLibrary}/bin/hydra-trigger-registry ${leanLibrary}/bin/hydra-lean \
       ${./JobsetRegistryGrpc.lean} "$TMPDIR/postgres-trigger-registry"
+    for owner in east west; do
+      "$pg_bin/createdb" "trigger_$owner"
+      printf '[%s]\nhost=%s\nport=%s\ndbname=trigger_%s\nuser=%s\n' \
+        "$owner" "$PGHOST" "$PGPORT" "$owner" "$PGUSER" >> "$TMPDIR/postgres-trigger-registry/service.conf"
+    done
+    check_registry_owners() {
+      check_lean --run ${./JobsetRegistryGrpc.lean} postgres-owners "$1" "$pg_bin/psql" \
+        ${leanLibrary}/bin/hydra-trigger-registry "$TMPDIR/postgres-trigger-registry"
+    }
+    check_registry_owners seed
     echo "Checking PostgreSQL evaluation pool bootstrap, replay, and writer fencing"
     for mode in fixed routed race history; do
       "$pg_bin/createdb" "evaluation_$mode"
@@ -598,6 +608,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=grant_proposals check_lean --run ${./PostgresGrantProposalJournal.lean} recover "$pg_bin/psql"
     check_lean --run ${./PostgresLaunchRecovery.lean} recover "$pg_bin/psql"
     PGDATABASE=evaluation_prelaunch check_lean --run ${./PostgresPrelaunch.lean} recover "$pg_bin/psql"
+    check_registry_owners recover
     PGDATABASE=invocation_ranges check_lean --run ${./PostgresInvocationRanges.lean} recover \
       "$pg_bin/psql" ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/ranges.sqlite"
     PGDATABASE=realization_recovery check_lean --run ${./RealizationRegistryRecovery.lean} recover \
