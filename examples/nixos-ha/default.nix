@@ -8,6 +8,7 @@
   interface,
   authority,
   routerId ? 63,
+  localWriterProxy ? false,
 }:
 let
   inherit (hydra.inputs.nixpkgs) lib;
@@ -44,7 +45,7 @@ let
     let
       serviceFile = pkgs.writeText "hydra-registry.conf" ''
         [registry]
-        host=${primary},${standby}
+        host=${if localWriterProxy then "127.0.0.1" else "${primary},${standby}"}
         connect_timeout=2
         target_session_attrs=read-write
         dbname=hydra_registry

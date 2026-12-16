@@ -1,0 +1,89 @@
+# Automatic registry promotion on a trusted NixOS LAN
+
+This optional fleet changes the writer provider for the
+[trigger registry](../README.md). Two registry listeners still share a
+VRRP address. Each listener connects through a loopback HAProxy to the
+PostgreSQL server whose Patroni `/primary` check succeeds. Each of three
+database hosts runs PostgreSQL 17 under Patroni and one etcd voter.
+Patroni owns leader election, strict synchronous replication to one
+standby, promotion and rejoin. A required Linux software watchdog is
+configured with half the leader TTL. Losing a second database host can
+stop writes.
+
+Import one role per host into a NixOS configuration using the same
+Nixpkgs as Hydra. Supply the addresses already configured on the hosts,
+a free virtual address and a unique VRRP router ID. For example, the
+following expression returns modules named `db1`, `db2`, `db3`, `first`
+and `second` when called with the Hydra flake.
+
+```nix
+hydra: import ./examples/nixos-ha/automatic {
+  inherit hydra;
+  db1 = "10.20.0.1";
+  db2 = "10.20.0.2";
+  db3 = "10.20.0.3";
+  first = "10.20.0.4";
+  second = "10.20.0.5";
+  virtualIP = "10.20.0.6";
+  interface = "eth1";
+  routerId = 63;
+  authority = "shared-trigger-history";
+  environmentFiles = {
+    PATRONI_SUPERUSER_PASSWORD = "/run/secrets/registry-admin";
+    PATRONI_REPLICATION_PASSWORD = "/run/secrets/registry-replication";
+  };
+}
+```
+
+Start with empty database and etcd state. Bootstrap settings populate
+the initial cluster configuration only. Provision both password files
+outside the Nix store, readable by the Patroni service before it starts,
+with distinct secrets shared across the three database hosts. Keep the
+entire LAN isolated and trusted. The example uses cleartext etcd, Patroni
+and registry endpoints, and PostgreSQL trusts the listener addresses for
+the registry role. Keep clients on the registry API at the virtual address
+on port 50081. Do not mix this fleet with the manual promotion units.
+
+## Crash-stop drill
+
+Run the six-guest check from the Hydra root on x86_64 Linux.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link --impure --expr \
+  'import ./examples/nixos-ha/automatic/test.nix { hydra = builtins.getFlake (toString ./.); }'
+```
+
+The driver briefly stops the asynchronous replica's Patroni supervisor
+so it cannot resume paused replay during a negative check. The promotion
+hook must refuse a paused replica that received a restore point without
+applying it. The driver restores replay and the supervisor before the
+registration. It withholds a committed registration reply, saves the exact
+entry through the other listener and checks both replicas against the
+writer's flushed WAL position and row. Only then does it power off the
+writer VM. It requires an unavailable lookup and a broken old transaction,
+then waits for Patroni to promote the synchronous replica. No operator
+promotion command is issued.
+
+The test checks the cluster identifier, timeline fork, original row and
+receipt, a conflicting submission and a fresh registration from another
+host. It boots the former writer on its original disk, waits for replay of
+both rows and requires SQLSTATE `25006` on a write to its own address.
+
+## Limits
+
+Power loss excludes the old writer in this drill. Health checks, lease
+expiry and a software watchdog alone cannot establish physical fencing
+under partition, kernel stalls or arbitrary scheduling delays. The hook
+compares local replay with local receipt at one observation. It has no
+independent record of the old writer's protected position. The registry's
+SQL adapter selects `synchronous_commit = on` within writes even though
+the server default is `remote_apply`. A standby can have flushed a commit
+before applying it. The drill checks the applied cut separately and assumes
+intact durable storage, no cancellation of synchronous waits and no unsafe
+configuration overrides.
+
+This check covers one registry authority. General shared-writer deployment
+still needs an exclusion provider for other failure modes, coverage of all
+protected scopes and evidence for the other services and retained stores.
