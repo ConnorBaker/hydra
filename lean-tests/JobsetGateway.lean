@@ -1102,9 +1102,57 @@ private def checkLiveSteps (job : Jobset) (runtime : Runtime) (drv start noise :
         unless a.closed && a.observedElapsedMs.isSome do throw (IO.userError "missing timed stop")
       else if b.activities.isSome then throw (IO.userError "invalid suffix retained a prefix")
 
+-- Exercise a private sink on the same stderr stream as the ordinary activity
+-- observer. The selected output belongs to this request. The builder text
+-- describes the derivation as a whole.
+open Hydra.Agent.NixActivities in
+private def checkTranscripts : IO Unit := do
+  let drv := "/nix/store/00000000000000000000000000000000-parent.drv"
+  let dependency := "/nix/store/11111111111111111111111111111111-dependency.drv"
+  let target : Target := ⟨"first", drv, "out"⟩
+  let id := 9007199254740993
+  let start := fun (n : Nat) path => "@nix " ++ (Json.mkObj [("action", toJson "start"),
+    ("type", toJson 105), ("id", toJson n), ("fields", toJson #[path, "private"])]).compress
+  let stop := fun (n : Nat) => "@nix " ++
+    (Json.mkObj [("action", toJson "stop"), ("id", toJson n)]).compress
+  let line := fun (n : Nat) (text : String) => "@nix " ++
+    (Json.mkObj [("action", toJson "result"), ("type", toJson 101), ("id", toJson n),
+      ("fields", toJson #[text])]).compress
+  let replay := fun (events : Array String) => do
+    let receipts ← IO.mkRef (#[] : Array (UInt32 × Option Transcript))
+    let rows ← IO.mkRef (#[] : Array Hydra.Store.Realization.Activity)
+    let save : Record := fun code item => receipts.modify (·.push (code, item))
+    let result ← output
+      { cmd := "sh", args := #["-c", r#"printf '%s\n' "$@" >&2; exit 1"#, "trace"] ++ events }
+      "/nix/store" rows.set none (some (target, save))
+    let #[(1, captured)] ← receipts.get | throw (IO.userError "expected one failed process observation")
+    unless result.exitCode == 1 && result.stderr.isEmpty && !(toJson (← rows.get)).compress.contains "private" do
+      throw (IO.userError "log collection changed the outcome or exposed text")
+    return captured
+  let parent := start id drv
+  let child := start (id - 1) dependency
+  let body := line id "private"
+  let done := stop id
+  let some log ← replay #[child, parent, body, line (id - 1) "dependency", stop (id - 1), line id "end", done]
+    | throw (IO.userError "missing selected build transcript")
+  unless log.read? target id 1 == some "private\nend\n" && (log.read? target id 0).isNone &&
+      (log.read? target (id - 1) 1).isNone &&
+      (log.read? {target with invocation := "second"} id 1).isNone &&
+      (log.read? {target with output := "dev"} id 1).isNone &&
+      (log.read? {target with derivationPath := dependency} id 1).isNone do
+    throw (IO.userError "misaddressed transcript")
+  let edge := String.ofList (List.replicate 65532 'x') ++ "€"
+  let some exact ← replay #[parent, line id edge, done] | throw (IO.userError "lost 64 KiB transcript")
+  unless exact.text.utf8ByteSize == 65536 do throw (IO.userError "wrong byte bound")
+  for events in [#[parent, line id (edge ++ "x"), done], #[parent, done], #[parent, body],
+      #[parent, body, done, body], #[parent, body, done, parent], #[parent, body, done, start 2 drv, stop 2],
+      #[parent, body, line 2 "unknown", done], #[parent, body, done, "@nix {"]] do
+    if (← replay events).isSome then throw (IO.userError "accepted ambiguous or incomplete transcript")
+
 -- IDs above the JavaScript integer range remain distinct inside the adapter.
 -- A failed child also emits a stop. No status follows from closure.
 private def checkActivities : IO Unit := do
+  checkTranscripts
   let drv := "/nix/store/00000000000000000000000000000000-child.drv"
   let path := "/nix/store/11111111111111111111111111111111-input"
   let start := fun (id code : Nat) (subject : String) =>
