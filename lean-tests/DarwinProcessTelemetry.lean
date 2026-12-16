@@ -5,7 +5,7 @@ import HydraMeteringDarwin.ProcessTelemetry
 open Hydra.Usage Hydra.Usage.PhaseSampler
 
 private def checkConversion : IO Unit := do
-  let decode := Darwin.reading "test" 10
+  let decode := Darwin.reading "test" 10 ⟨125, 3⟩
   let some sample := decode "10 24000 18446744073709551615 1 0 125 3\n"
     | throw (IO.userError "valid reading dropped")
   unless sample.clockUsec == 1000 && sample.cpuUsec == some (2^64 / 24) &&
@@ -16,12 +16,17 @@ private def checkConversion : IO Unit := do
     if (decode invalid).isSome then throw (IO.userError s!"accepted {invalid}")
 
 private def checkIntervals : IO Unit := do
-  let read := Darwin.checkedReading "child" 10
+  let read := Darwin.checkedReading "child" 10 ⟨125, 3⟩
   let initial := "10 24000 72 0 8 125 3"
   let some before := read 0 none initial | throw (IO.userError "missing initial reading")
   unless (read 1 none initial).isNone && (read 0 (some 0) initial).isNone &&
       (read 0 (some 1) initial).isNone && (read 0 none "11 48000 96 0 9 125 3").isNone do
     throw (IO.userError "accepted failed helper, observed exit or replacement")
+  -- At 125/3 a cumulative 72 ticks means 3 µs. Reinterpreting the same
+  -- counter at 250/3 would invent 3 µs of CPU. Pin both factors exactly.
+  for factors in ["250 3", "125 2", "250 6"] do
+    if (read 0 none s!"10 48000 72 0 9 {factors}").isSome then
+      throw (IO.userError s!"accepted a changed Mach timebase {factors}")
   let sample := fun line => (read 0 none line).bind (interval before)
   unless (sample "10 24001 96 0 9 125 3").isNone do
     throw (IO.userError "accepted stalled microsecond clock")
@@ -75,12 +80,17 @@ private def checkZero : IO Unit := do
 private def live (helper worker : String) : IO Unit := do
   let child ← IO.Process.spawn { cmd := worker, stdin := .piped, stdout := .piped }
   try
-    let some start := (← child.stdout.getLine).trimAscii.toString.toNat?
-      | throw (IO.userError "no supervised start token")
-    let attach := fun token => Darwin.source helper child token ⟨"test", "1", "child"⟩ "mac" "cpu"
-    let ⟨none, .sourceUnavailable⟩ ← collect (attach (start + 1)) 1 (pure ())
+    let some [start, numer, denom] :=
+        ((← child.stdout.getLine).trimAscii.toString.splitOn " ").mapM String.toNat?
+      | throw (IO.userError "no supervised start token and timebase")
+    let base : Darwin.Timebase := ⟨numer, denom⟩
+    let attach := fun token factors =>
+      Darwin.source helper child token factors ⟨"test", "1", "child"⟩ "mac" "cpu"
+    let ⟨none, .sourceUnavailable⟩ ← collect (attach (start + 1) base) 1 (pure ())
       | throw (IO.userError "accepted another incarnation")
-    let source := attach start
+    let ⟨none, .sourceUnavailable⟩ ← collect (attach start ⟨numer + 1, denom⟩) 1 (pure ())
+      | throw (IO.userError "accepted another timebase")
+    let source := attach start base
     let ⟨some profile, .sampleLimit⟩ ← collect source 1 (do
       child.stdin.putStr "g"
       child.stdin.flush
@@ -109,7 +119,7 @@ private def live (helper worker : String) : IO Unit := do
     let roster := #[source.incarnation, departed]
     let readDescendant := do
       let result ← IO.Process.output { cmd := helper, args := #[toString pid] }
-      return Darwin.checkedReading departed birth result.exitCode none result.stdout
+      return Darwin.checkedReading departed birth base result.exitCode none result.stdout
     let some marker ← readDescendant | throw (IO.userError "missing live grandchild")
     unless pid > 0 && pid != child.pid.toNat do throw (IO.userError "invalid descendant pid")
     let terminal ← IO.mkRef (none : Option Nat)

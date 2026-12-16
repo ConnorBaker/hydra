@@ -906,8 +906,8 @@ Sum the checked increments over the roster and apply the partition law. Removing
 The provider must bind readings to the cited incarnation, meter epoch and common event. A ten-microsecond interval with a CPU increase of two can come from clocks 50 and 60 on a different process. The points alone cannot establish the claimed offset. A retired child with only a short prefix needs independent coverage for the requested window. The comparison supplies no conversion between physical footprint and charged memory.
 :::
 
-:::definition "macos-process-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.Darwin.source, Hydra.Usage.Darwin.reading")
-A supervisor supplies its child handle and an independently obtained start token on this boot. Each read checks for observed exit around a trusted libproc helper. A single `RUSAGE_INFO_V0` result must match the start token and carry no exit time. Exit can race the last observation.
+:::definition "macos-process-meter" (parent := "forecast-implementation") (uses := "phase-measurement-source") (lean := "Hydra.Usage.Darwin.Timebase, Hydra.Usage.Darwin.source, Hydra.Usage.Darwin.reading")
+A supervisor supplies its child handle, start token and Mach timebase factors obtained independently of the helper on this boot. Each read checks for observed exit around a trusted libproc helper. A single `RUSAGE_INFO_V0` result must match the start token and carry no exit time. Exit can race the last observation.
 
 For this process only, convert cumulative user and system ticks to microseconds using the Mach timebase. Sample physical footprint in bytes and leave runnable demand absent. The elapsed clock reads Mach uptime immediately after the kernel query. It includes process pauses and excludes system sleep.
 
@@ -915,15 +915,17 @@ The {ref "check-darwin-telemetry"}[native check and replay] exercise a supervise
 :::
 
 :::theorem "macos-process-reading" (parent := "forecast-implementation") (uses := "macos-process-meter, consecutive-phase-accounting") (lean := "Hydra.Usage.Darwin.checkedReading, Hydra.Usage.Darwin.checkedReading_iff, Hydra.Usage.Darwin.cpu_conversion")
-The final read check accepts exactly a successful helper with no observed child exit and seven parsed numbers matching the positive birth token, an observation at or after birth and positive timebase factors. Even valid output is discarded after an observed exit. The check cannot detect exit after the last poll.
+The final read check accepts exactly a successful helper with no observed child exit and seven parsed numbers matching the positive birth token, an observation at or after birth and the exact positive numerator and denominator supplied at attachment. Even valid output is discarded after an observed exit. The check cannot detect exit after the last poll.
 
-For nondecreasing combined CPU ticks on a common timebase, subtracting the two converted counters gives the rounded-down increase plus one microsecond exactly when the fractional parts of the initial count and increase sum to at least one. The provider must keep the timebase fixed across readings.
+For nondecreasing combined CPU ticks on a common timebase, subtracting the two converted counters gives the rounded-down increase plus one microsecond exactly when the fractional parts of the initial count and increase sum to at least one. The check pins both factors for one attachment. The provider must still establish their accuracy and continuity across attachments.
 :::
 
 :::proof "macos-process-reading"
 Split the helper result and decoded fields, then apply natural number division to the initial count plus the increment. With 24 ticks per microsecond, a rise from 71 to 72 carries one microsecond. A drop from 72 to 71 makes CPU unavailable. A drop from 73 to 72 disappears in conversion and supplies a measured zero at the sampler boundary.
 
-The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
+At 125/3 nanoseconds per tick, 72 CPU ticks represent three microseconds. Changing the factors to 250/3 would charge three more microseconds for an unchanged counter. The check rejects that reading and also rejects a different encoding of the same ratio, 250/6.
+
+The portable cases in `lean-tests/DarwinProcessTelemetry.lean` exercise these pairs, a changed timebase, stalled converted clock, failed helper, changed birth token and observed exit. They leave the physical child and libproc checks open.
 :::
 
 :::theorem "recorded-endpoint-gauges" (parent := "forecast-implementation") (uses := "native-phase-collection, aligned-recording-forecast, macos-process-reading, linux-phase-meter") (lean := "Hydra.Usage.PhaseAccounting.Collected.gauges, Hydra.Scheduler.RecordingForecast.Offer.recorded_points")
