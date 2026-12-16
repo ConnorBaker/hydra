@@ -186,9 +186,14 @@ public theorem recovered {l : Link} {render g} {id : JournalAuthority.Id} {route
   exact ⟨rfl, fresh, work, _, _, _, _, _, _, _, _, _, _, ready, formed, ran, parsed, page, selected,
     checked, rfl, saved, found, _, _, offers, exactOffer, _, _, observed, permitted, authorized⟩
 
-/-- Transfer an open first positive report. Retry uncertain registration
-on the same destination. After seal the identical registration must already
-exist. The ordinary authority never receives a child placement. -/
+/-- Check checkpoint and destination observations for the previously
+classified first row. This check alone does not register a child. -/
+public def needsAppend (l : Link) (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool :=
+  Early.needsAppendFor .managedWarm l.tx l.policy l.destination.source l.destination.config g item page
+
+/-- Transfer a first positive report. A fresh sealed transfer requires
+the entire completed singleton journal and empty checkpoint and destination
+observations. Retry uncertain registration on the same destination. -/
 public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : JournalAuthority.Id}
     (route : Protected ε id) : IO (Option (SelectedIntent × Call)) := do
   let work ← prepare l g route
@@ -198,7 +203,7 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
   let item ← IO.ofExcept (classify l render g page)
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
-  let needed ← Early.needsAppendUsing l.tx l.policy d.source d.config g item page
+  let needed ← needsAppend l g item page
   let key ← Early.confirm d.source d.config item
   if needed then append l.tx l.policy g ⟨⟨0, none⟩, page⟩
   unless (← readback l.tx l.policy g ⟨⟨0, none⟩, {page with terminal := none}⟩).isSome do
