@@ -282,6 +282,25 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
   let restart := Command.runSender cfg a one true (fun _ => wire 65536 peer)
     (fun _ _ => throw (IO.userError "restart uploaded"))
   unless (← restart) == report (received 'b') "fresh" do throw (IO.userError "stale restart")
+  -- An alternate assignment can carry exactly the same worker receipt.
+  -- Its own ACK works, but the original ACK must fail before contacting the peer.
+  let changed ← IO.ofExcept (Issue.assemble citation.job "out" citation badWinner
+    ⟨o.receiver, o.directory⟩ source o.receipt)
+  let alternate := dir / "alternate"
+  Command.save alternate changed
+  discard <| send alternate (dir / "alternate-ack") good
+  let called ← IO.mkRef false
+  let echo : Call := fun req => do
+    called.set true
+    good req
+  let replay := fun file => Command.runSender cfg file one true (fun _ => wire 65536 echo)
+    (fun _ _ => throw (IO.userError "restart uploaded"))
+  let .error _ ← (replay alternate).toBaseIO | throw (IO.userError "crossed assignment")
+  if ← called.get then throw (IO.userError "contacted peer for mismatched assignment")
+  -- A responder echoing the new challenge with the saved report can still
+  -- succeed without consulting any receiving registry.
+  unless (← replay a) == report (received 'b') "live" && (← called.get) do
+    throw (IO.userError "unexpected authentication of synthetic peer")
   -- The indexed reader additionally checks the exact occurrence beside the ACK.
   let companion := one.toString ++ ".publication"
   let original ← IO.FS.readBinFile companion
