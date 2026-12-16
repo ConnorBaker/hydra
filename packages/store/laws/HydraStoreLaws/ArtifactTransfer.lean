@@ -276,4 +276,112 @@ public theorem disconnected_requisites :
   have : true ∈ ({false} : Set Bool) := (usable_iff ..).mp subset (equal ▸ Set.mem_univ true)
   simp at this
 
+open PublicationEvidence
+
+variable {table : Table} {root : Artifact} {receipt : Receipt}
+
+/-- One successful direct command per reported path in order. The final
+argument marks exactly the world pairs of those commands. -/
+public def DirectCalls (client : Client) (table : Table) :
+    List String → World → World → (World → World → Prop) → Prop
+  | [], s, t, during => s = t ∧ ∀ a b, ¬during a b
+  | x :: xs, s, t, during => ∃ u direct rest,
+    Query client "--references" x direct s u ∧
+    (∀ y, y ∈ direct ↔ y ∈ referencesAt table x) ∧
+    DirectCalls client table xs u t rest ∧
+    ∀ a b, during a b ↔ (a = s ∧ b = u) ∨ rest a b
+
+private theorem checked_direct {xs : List String}
+    (ok : checkReferences client table xs s = .ok () t) :
+    ∃ during, DirectCalls client table xs s t during := by
+  induction xs generalizing s with
+  | nil =>
+    rw [checkReferences] at ok
+    cases ok
+    exact ⟨fun _ _ => False, rfl, fun _ _ => id⟩
+  | cons x xs ih =>
+    rw [checkReferences] at ok
+    cases entry : table[x]? <;> rw [entry] at ok
+    · cases ok
+    rename_i row
+    obtain ⟨direct, b, query, rest⟩ := EST.bind_ok.mp ok
+    split at rest
+    case isFalse => cases rest
+    rename_i same
+    obtain ⟨laterCalls, subsequent⟩ := ih rest
+    refine ⟨fun u v => (u = s ∧ v = b) ∨ laterCalls u v, b, direct, laterCalls,
+      references_iff.mp query, ?_, subsequent, fun _ _ => Iff.rfl⟩
+    simpa [referencesAt, entry] using ((Metadata.normalized_eq_iff ..).mp same).2.2
+
+/-- Every recorded row in this sequence agrees with its observed direct
+answer. Interpret those calls in one view to recover the physical edges. -/
+public theorem DirectCalls.references {xs : List String}
+    (calls : DirectCalls client table xs s t within)
+    (view : DirectObservation client dir edge within)
+    (canonical : ∀ x ∈ xs, (pathName? dir x).isSome) :
+    ∀ x ∈ xs, ∀ y, y ∈ referencesAt table x ↔ edge x y := by
+  induction xs generalizing s within with
+  | nil => simp
+  | cons x xs ih =>
+    rw [DirectCalls] at calls
+    obtain ⟨u, direct, rest, read, agree, later, during⟩ := calls
+    intro z hz y
+    rcases List.mem_cons.mp hz with rfl | tail
+    · have here := (during s u).mpr (.inl ⟨rfl, rfl⟩)
+      exact (agree y).symm.trans (view.direct (canonical z (by simp)) here read y)
+    · have next : DirectObservation client dir edge rest :=
+        ⟨fun valid here => view.direct valid ((during _ _).mpr (.inr here))⟩
+      exact ih later next (fun w hw => canonical w (List.mem_cons_of_mem _ hw)) z tail y
+
+/-- The actual recursive command and all outgoing rows for its answer
+use the receipt's store selector. -/
+public theorem auditQueries_calls
+    (ok : receipt.auditQueries client root s = .ok paths t) :
+    receipt.selector = client.store ∧ root ∈ receipt.roots ∧
+    {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt receipt.table x) {root.path} ∧
+    ∃ u during, Query client "--requisites" root.path paths s u ∧
+      DirectCalls client receipt.table paths.toList u t during := by
+  unfold Receipt.auditQueries at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i start
+  obtain ⟨answer, u, recursive, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i checked
+  obtain ⟨⟨⟩, _, direct, returned⟩ := EST.bind_ok.mp ok
+  cases returned
+  simp only [Bool.and_eq_true, beq_iff_eq, List.any_eq_true, decide_eq_true_eq,
+    exists_eq_right, Array.mem_toList_iff] at start
+  obtain ⟨during, calls⟩ := checked_direct direct
+  exact ⟨start.1, start.2, checkRequisites_sound checked, u, during, requisites_iff.mp recursive, calls⟩
+
+/-- If the direct commands in this audit have one faithful store view,
+the recursive command returns exactly its reachable addresses. The
+recursive command needs no separate provider or discovery-order law. -/
+public theorem auditQueries_closure
+    (ok : receipt.auditQueries client root s = .ok paths t)
+    (canonical : ∀ x ∈ paths, (pathName? receipt.scope.storeDir x).isSome) :
+    ∃ u during, Query client "--requisites" root.path paths s u ∧
+      DirectCalls client receipt.table paths.toList u t during ∧
+      ∀ actual, DirectObservation client receipt.scope.storeDir actual during →
+        {x | x ∈ paths} = referenceClosure actual {root.path} := by
+  obtain ⟨_, _, exactRows, u, during, query, calls⟩ := auditQueries_calls ok
+  refine ⟨u, during, query, calls, ?_⟩
+  intro actual faithful
+  rw [exactRows]
+  apply closure_of_rows
+  intro x reached y
+  rw [← exactRows] at reached
+  exact calls.references faithful (by simpa using canonical) x (by simpa using reached) y
+
+/-- Collection or even replacement between checks cannot change a
+successful answer against the same receipt. The conclusion concerns
+reports at the endpoints, with no intervening availability guarantee. -/
+public theorem auditQueries_replay {later : Array String} {u v : World}
+    (first : receipt.auditQueries client root s = .ok paths t)
+    (second : receipt.auditQueries client root u = .ok later v) :
+    {x | x ∈ paths} = {x | x ∈ later} :=
+  (auditQueries_calls first).2.2.1.trans (auditQueries_calls second).2.2.1.symm
+
 end Hydra.Store.Nix

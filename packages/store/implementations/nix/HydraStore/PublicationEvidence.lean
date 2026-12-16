@@ -215,6 +215,88 @@ public theorem Receipt.usable (receipt : Receipt) {declared : Artifact → Set S
     AddressedClosure.usable declared resolution accepted {root | root ∈ receipt.roots} :=
   checkClosure_sound receipt.checked coherent
 
+/-- The direct addresses recorded for a row. Query auditing separately
+requires a registration at every address, including at each leaf. -/
+@[expose] public def referencesAt (table : Table) (path : String) : List String :=
+  (table[path]?.map (·.references.toList)).getD []
+
+/-- Expand the recorded graph from one root, bounding the number of rounds
+by the length of the answer being checked. Early convergence is allowed. -/
+private def expandReachable (table : Table) : Nat → List String → List String
+  | 0, seen => seen
+  | n + 1, seen =>
+    let more := (Std.TreeSet.ofList (seen ++ seen.flatMap (referencesAt table))).toList
+    if more == seen then seen else expandReachable table n more
+
+/-- Check both inclusions. Every reported path must be reachable. The
+answer must also contain the root and be closed under the recorded edges.
+An internally closed but disconnected component cannot supply extra paths. -/
+public def checkRequisites (table : Table) (root : String) (paths : Array String) : Bool :=
+  let reached := expandReachable table paths.size [root]
+  decide (root ∈ paths ∧ ∀ x ∈ paths.toList,
+    x ∈ reached ∧ (table[x]?).isSome = true ∧ ∀ y ∈ referencesAt table x, y ∈ paths)
+
+open Hydra.Availability
+
+private theorem expand_sound (table : Table) (path : String) (n : Nat) (seen : List String)
+    (inside : ∀ x ∈ seen, Relation.ReflTransGen (fun x y => y ∈ referencesAt table x) path x) :
+    ∀ x ∈ expandReachable table n seen, Relation.ReflTransGen (fun x y => y ∈ referencesAt table x) path x := by
+  induction n generalizing seen with
+  | zero => exact inside
+  | succ n ih =>
+    rw [expandReachable]
+    dsimp only
+    split
+    · exact inside
+    apply ih
+    intro x member
+    simp only [Std.TreeSet.mem_toList, Std.TreeSet.mem_ofList, List.contains_iff_mem,
+      List.mem_append, List.mem_flatMap] at member
+    rcases member with old | ⟨y, prior, edge⟩
+    · exact inside x old
+    · exact (inside y prior).tail edge
+
+/-- The checked answer is exactly the closure of the recorded direct rows.
+This conclusion does not assume a discovery order from Nix. -/
+public theorem checkRequisites_sound {table : Table} {path : String} {paths : Array String}
+    (ok : checkRequisites table path paths = true) :
+    {x | x ∈ paths} = referenceClosure (fun x y => y ∈ referencesAt table x) {path} := by
+  unfold checkRequisites at ok
+  obtain ⟨first, all⟩ := of_decide_eq_true ok
+  apply Set.Subset.antisymm
+  · intro x hx
+    have inside := expand_sound table path paths.size [path] (by simp [Relation.ReflTransGen.refl])
+    exact (mem_referenceClosure ..).mpr
+      ⟨path, rfl, inside x (all x (by simpa using hx)).1⟩
+  · apply (usable_iff ..).mp
+    apply (usable_iff_exists_closed_subset ..).mpr
+    exact ⟨_, Set.singleton_subset_iff.mpr first, Set.Subset.rfl,
+      fun x y hx hy => (all x (by simpa using hx)).2.2 y hy⟩
+
+/-- Compare each direct query as a set, including empty rows. -/
+@[expose] public def checkReferences (client : Nix.Client) (table : Table) :
+    List String → IO Unit
+  | [] => pure ()
+  | path :: rest => do
+    let some row := table[path]? | throw (IO.userError s!"missing metadata for {path}")
+    let direct ← client.references path
+    unless { row with references := direct }.normalized = row.normalized do
+      throw (IO.userError s!"Nix direct references differ for {path}")
+    checkReferences client table rest
+
+/-- Opt-in replay of both query forms against a captured root. Checks
+registration reports only. Neither the selector nor these path queries
+establish physical identity, NAR availability or continuous retention. -/
+@[expose] public def Receipt.auditQueries (receipt : Receipt) (client : Nix.Client)
+    (root : Artifact) : IO (Array String) := do
+  unless receipt.selector == client.store && receipt.roots.toList.any (fun a => decide (a = root)) do
+    throw (IO.userError "expected the captured store selector and root")
+  let paths ← client.requisites root.path
+  unless checkRequisites receipt.table root.path paths do
+    throw (IO.userError "Nix requisites differ from the recorded closure")
+  checkReferences client receipt.table paths.toList
+  return paths
+
 private def invoke (nix : System.FilePath) (client : Nix.Client) (arguments : Array String)
     (input : Option String := none) : IO String := do
   let result ← IO.Process.output {
