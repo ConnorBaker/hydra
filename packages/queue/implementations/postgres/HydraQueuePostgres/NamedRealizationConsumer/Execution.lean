@@ -143,16 +143,38 @@ private def worker (j : Job) (grant : WorkerDispatch.Grant)
     | _ => pure ()
     transport.send j.target.token h command
 
+private def commandName : Control.Command → String
+  | .bind => "Bind"
+  | .start => "Start"
+  | .observe => "Observe"
+  | .revoke => "Revoke"
+  | .confirmQuiescence => "ConfirmQuiescence"
+  | .complete _ => "Complete"
+  | .settle => "Settle"
+
+private def unavailable : WorkerDispatch.Error → String
+  | .command c (.unobserved e) => s!"managed {commandName c} unobserved ({e})"
+  | .command c .launchRejected => s!"managed {commandName c} refused launch"
+  | .command c .scopeRejected => s!"managed {commandName c} refused scope"
+  | .command c (.invalidRequest _) => s!"managed {commandName c} invalid request"
+  | .unexpectedReply c _ => s!"managed {commandName c} unexpected reply"
+  | .evidencePolicy e => s!"managed evidence check failed ({e})"
+
 private def advance (j : Job) (policy : Policy) (client : WorkerDispatch.Client)
     (grant : WorkerDispatch.Grant) : IO Unit := do
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret j.call.request.descriptor)
   active j grant
   policy.prepare grant.handle
   active j grant
-  let .ok (.observed ..) ← client.advance grant (fun evidence => do
+  match ← client.advance grant (fun evidence => do
     unless agrees work evidence do return false
     active j grant
-    return true) | throw (IO.userError "unconfirmed managed command")
+    return true) with
+  | .ok (.observed _ (some .unavailable) _) => throw (IO.userError "managed Start refused")
+  | .ok (.observed none _ _) => throw (IO.userError "missing managed Observe snapshot")
+  | .ok (.observed (some _) _ _) => pure ()
+  | .ok (.unbound binding) => throw (IO.userError s!"managed Bind failed ({repr binding})")
+  | .error e => throw (IO.userError (unavailable e))
 
 /-- Drive only the worker. A positive answer permits checking for
 settlement independently of a concurrent worker-side reconciliation. -/
