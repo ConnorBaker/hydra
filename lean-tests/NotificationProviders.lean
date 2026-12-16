@@ -213,7 +213,7 @@ private def service (mode history : String) (sender inbox : JournalAccess) : IO 
   let .ok [] ← reconcile outbox receiver [other.id, item.id, other.id]
     | throw (IO.userError "stale hints reconstructed a suppressed obligation")
 
--- Identical record errors can hide different inbox histories. Reopen both
+-- Identical row errors can hide different inbox histories. Reopen both
 -- journals before asking which submission needs a first admission.
 private def admission (mode history : String) (sender inbox : JournalAccess) : IO Unit := do
   let subscriber : Subscriber := ⟨"audit", 3⟩
@@ -223,19 +223,35 @@ private def admission (mode history : String) (sender inbox : JournalAccess) : I
   let processed := {admitted with binding := {admitted.binding with
     payload := {admitted.binding.payload with decision := "processed"}}}
   let settled := decision history subscriber 2
+  let returned := decision history subscriber 3
+  let peer := decision history subscriber 4
+  let rows := [admitted, absent, returned, peer]
   let outbox := (← sender.resume sender.pin.identity) (outboxScope history subscriber)
   let target := (← inbox.resume inbox.pin.identity) inboxScope
   let route : Subscription := ⟨subscriber, inbox⟩
   let calls ← IO.mkRef (#[] : Array BuildDecisions.Row)
-  let recipient := decorate inbox fun ledger => {ledger with record := fun row => do
-    calls.modify (·.push row)
-    if mode == "seed" then
-      if row == admitted then
-        require ((← ledger.record row) == .recorded) "expected the first inbox admission"
-      throw (IO.userError "uncertain inbox admission")
-    let result ← ledger.record row
-    require (result == (if row == absent then .recorded else .replayed)) "wrong admission on retry"
-    return result}
+  let recipient := decorate inbox fun ledger => {ledger with
+    lookup := fun key => do
+      let entry ← ledger.lookup key
+      if mode == "seed" && key == returned.id then
+        require (entry == some ⟨returned.binding, none⟩ && (← target.lookup key) == entry &&
+          (← outbox.lookup key) == entry) "missing returned deposit or pending sender"
+        throw (IO.userError "uncertain inbox admission")
+      return entry
+    record := fun row => do
+      calls.modify (·.push row)
+      if mode == "seed" then
+        if row == admitted || row == returned then
+          let reply ← ledger.record row
+          require (reply == .recorded) "expected the first inbox admission"
+          if row == returned then return reply
+        let pending := some (Entry.mk row.binding (none : Option BuildDecisions.Row))
+        require ((← target.lookup row.id) == (if row == admitted then pending else none) &&
+          (← outbox.lookup row.id) == pending) "wrong first deposit cut"
+        throw (IO.userError "uncertain inbox admission")
+      let result ← ledger.record row
+      require (result == (if row == absent then .recorded else .replayed)) "wrong admission on retry"
+      return result}
   let watched := {route with inbox := recipient}
   let receiver ← watched.receiver history
   let crossed := {admitted with binding := {admitted.binding with destination := ⟨"audit", 2⟩}}
@@ -246,26 +262,37 @@ private def admission (mode history : String) (sender inbox : JournalAccess) : I
     let [(key, .ok (.acknowledgement .recorded))] ← route.sweep sender history
       | throw (IO.userError "control occurrence was not settled")
     require (key == settled.id) "settled another occurrence"
-    for row in [admitted, absent] do
+    for row in rows do
       require ((← outbox.record row) == .recorded) "missing publication"
-    let [(x, .error left), (y, .error right)] ← watched.sweep sender history
-      | throw (IO.userError "expected two uncertain admissions")
-    require (x == admitted.id && y == absent.id && left.toString == "uncertain inbox admission" &&
-      right.toString == left.toString) "wrong admission errors"
+    let errors ← watched.sweep sender history
+    require (errors.map Prod.fst == rows.map (·.id)) "wrong interrupted rows"
+    for (_, reply) in errors do
+      let .error cause := reply | throw (IO.userError "expected an uncertain admission")
+      require (cause.toString == "uncertain inbox admission") "wrong admission error"
+    -- A later matching admission can come from someone else.
+    require ((← target.lookup peer.id).isNone && (← target.record peer) == .recorded)
+      "peer did not fill an empty slot"
     require ((← target.acknowledge admitted processed) == .recorded) "missing consumer receipt"
-  require ((← outbox.pending) == [admitted, absent] && (← target.lookup absent.id).isNone &&
-    (← target.lookup admitted.id) == some ⟨admitted.binding, some processed⟩)
+  if mode == "recover" then
+    let crossed := {watched with inbox := {recipient with resume := sender.resume}}
+    reject (discard <| crossed.sweep sender history)
+  require ((← outbox.pending) == rows && (← target.lookup absent.id).isNone &&
+    (← target.lookup admitted.id) == some ⟨admitted.binding, some processed⟩ &&
+    (← target.lookup returned.id) == some ⟨returned.binding, none⟩ &&
+    (← target.lookup peer.id) == some ⟨peer.binding, none⟩)
     "uncertain admissions changed the sender or lost the original inbox receipt"
   if mode == "recover" then
-    let [(x, .ok (.acknowledgement .recorded)), (y, .ok (.acknowledgement .recorded))] ←
-      watched.sweep sender history | throw (IO.userError "expected two confirmed sender writes")
-    require (x == admitted.id && y == absent.id && (← outbox.pending).isEmpty)
+    let replies ← watched.sweep sender history
+    require (replies.map Prod.fst == rows.map (·.id) && (← outbox.pending).isEmpty)
       "wrong recovered occurrences"
-    for row in [admitted, absent] do
+    for (_, reply) in replies do
+      let .ok (.acknowledgement .recorded) := reply
+        | throw (IO.userError "expected a fresh sender receipt")
+    for row in rows do
       require (← BuildDecisions.retained outbox receiver row) "lost exact admission or sender receipt"
     require ((← target.lookup admitted.id) == some ⟨admitted.binding, some processed⟩)
       "replay reset a consumer receipt"
-  require ((← calls.get) == #[admitted, absent] && (← BuildDecisions.retained outbox receiver settled))
+  require ((← calls.get) == rows.toArray && (← BuildDecisions.retained outbox receiver settled))
     "settled occurrence was lost or attempted again"
 
 -- Stop the outer worker between its inventory and a middle lookup.
