@@ -22,8 +22,8 @@ private def reference (name dir dest : String) (id : Char) := (Json.mkObj [
 private def source := reference key "/work" "local" 'a'
 private def received := reference ("received-" ++ key) "/dest" ("received:" ++ source)
 
-private def report (ref tag : String) (depSize : Nat := 3) : Json :=
-  let root := path "pkg"
+private def report (ref tag : String) (depSize : Nat := 3) (name := "pkg") : Json :=
+  let root := path name
   let dep := path "dep"
   let a : PublicationEvidence.Metadata := ⟨"root-hash", 17, #[dep]⟩
   let b : PublicationEvidence.Metadata := ⟨"dep-hash", depSize, #[]⟩
@@ -304,7 +304,74 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
       (← IO.FS.readBinFile companion) == original do
     throw (IO.userError "changed first confirmation or historical payment")
 
+open Hydra.Web.Jobsets.NamedPublication in
+private def separateCaptures : IO Unit := IO.FS.withTempDir fun dir => do
+  -- One invocation and destination, two distinct dispatches and roots.
+  let issue := fun (name : String) (id : UInt64) (srcId dstId : Char) => do
+    let o ← order name
+    let key := s!"named-{o.history}-{id}-0"
+    let src := reference key "/work" "local" srcId
+    let dst := reference ("received-" ++ key) "/dest" ("received:" ++ src) dstId
+    let worker := report src "worker" 3 name
+    let offer : Issue.Offer := ⟨4, 7, o.descriptor⟩
+    let winner : Issue.Winner := ⟨o.history, o.scope, id, 0, 2, offer, path "pkg.drv", name,
+      path name, worker⟩
+    let citation : Issue.Citation := ⟨o.history, o.scope, id, 0, ["job"], name,
+      path "pkg.drv", none, #[offer]⟩
+    let issued ← IO.ofExcept (Issue.assemble ["job"] name citation winner
+      ⟨o.receiver, o.directory⟩ src worker)
+    let request : Issuance.Request := ⟨o.receiver, o.directory, src, o.history, o.scope,
+      ⟨"/registrations", "demo", "pkg", "trigger", "1", ["job"], name⟩⟩
+    let event : Issuance.Stored := ⟨⟨request, citation, toJson "report", issued⟩, some winner, some (toJson "launch")⟩
+    let ack := dir / name
+    Command.save (ack.toString ++ ".publication") event
+    Command.save ack (Json.mkObj [("order", toJson issued), ("report", report dst "first" 3 name)])
+    IO.FS.writeFile (ack.toString ++ ".lock") ""
+    let query : Publication.Query := ⟨request.selection, 0, citation, event.evidence,
+      Publication.handle winner, o.receiver, some winner.path, event.registration?⟩
+    return (issued, dst, query)
+  let (out, first, q) ← issue "out" 17 'a' 'b'
+  let (dev, second, r) ← issue "dev" 18 'c' 'd'
+  let paths := (({} : AckPaths).insert ("demo", "pkg", "1", ["job"], "out") (dir / "out")).insert
+    ("demo", "pkg", "1", ["job"], "dev") (dir / "dev")
+  -- This receiver holds at most one output. Retire it before replying.
+  let live ← IO.mkRef (some first)
+  let visits ← IO.mkRef (#[] : Array String)
+  let peer : Call := fun request => do
+    let .observe ref := request.action | throw (IO.userError "unexpected publication")
+    visits.modify (·.push ref)
+    unless (← live.get) == some ref do return ⟨request, .refused⟩
+    if request.order == out && ref == first then
+      live.set (some second)
+      return ⟨request, .confirmed (report ref "fresh" 3 "out")⟩
+    unless request.order == dev && ref == second do throw (IO.userError "crossed capture")
+    live.set none
+    return ⟨request, .confirmed (report ref "fresh" 3 "dev")⟩
+  let reader := indexedReader paths 65536 (fun _ => wire 65536 peer)
+  let queries := #[q, r]
+  let rows : Array Hydra.Jobset.Build := queries.map fun query =>
+    { selection := ⟨["job"], query.selection.output⟩, status := .succeeded,
+      derivationPath := path "pkg.drv", outputPath := query.workerPath, message := some "worker only" }
+  let pending : Array Pending := (queries.zip rows).map fun (query, row) =>
+    { finish := fun _ => pure row, observe := some fun deadline => do
+        let .observed root ← reader (deadline - (← IO.monoMsNow)) query | return none
+        unless some root.path == query.workerPath do return none
+        return some ⟨query.receiver, true, none⟩ }
+  let expired ← enrich 0 pending rows
+  unless toJson expired == toJson rows && (← visits.get).isEmpty do
+    throw (IO.userError "expired page contacted the receiver or changed worker history")
+  let page ← enrich 65536 pending rows
+  let expected := rows.map fun row => { row with
+    publication := some ⟨"receiver", true, none⟩, message := none }
+  unless toJson page == toJson expected &&
+      (← visits.get) == #[first, second] && (← live.get).isNone do
+    throw (IO.userError "missing separate captures")
+  let later ← enrich 65536 pending rows
+  unless (← visits.get) == #[first, second, first, second] && toJson later == toJson rows do
+    throw (IO.userError "refusal changed worker history or reused a past capture")
+
 def main : IO Unit := do
+  separateCaptures
   direct
   let o ← order "out"
   let q : Request := ⟨o, ident '0', .probe⟩

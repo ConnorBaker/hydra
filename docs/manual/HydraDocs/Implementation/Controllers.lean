@@ -917,7 +917,19 @@ Protect the registration history, epoch, ledger lineage, launch scope and issuan
 The named queue gateway fixture exercises a historical HTTP read with a real registered selection and a gRPC peer supplying synthetic retention evidence. Changing the recorded epoch, placement, assignment, trigger or ordinal prevents the receiving call. Losing the peer leaves the worker result visible.
 :::
 
-:::theorem "scheduled-publication-history" (parent := "jobset-web-implementation") (uses := "scheduled-publication-observation, jobset-history-http-body") (lean := "Hydra.Web.Jobsets.NamedPublication.Witness, Hydra.Web.Jobsets.NamedPublication.published_get, Hydra.Web.Jobsets.NamedPublication.Witness.confirmed")
+:::theorem "scheduled-publication-rows" (parent := "jobset-web-implementation") (uses := "scheduled-publication-observation") (lean := "Hydra.Web.Jobsets.NamedPublication.enrich_rows")
+Enrichment preserves the number and order of builds. Each row either stays unchanged or takes the publication returned by its own callback and clears its message. The gateway checks the clock before and after that callback. Both readings must precede the same page deadline. The selection, status, worker, paths, timing and activities stay unchanged in either case.
+
+With direct reserved publication disabled, the scheduled historical GET starts with worker rows that have no publication. This premise matters. Passing a previously enriched row back to the same function can preserve its earlier flag even if the receiver refuses a new observation.
+:::
+
+:::proof "scheduled-publication-rows"
+Follow the indexed array traversal. Every iteration appends one build. Recover the input at each output index and inspect the optional callback and the deadline checks. Only a timely positive answer changes the row.
+
+In `NamedDeliveryGrpc.lean`, the gateway reads two indexed acknowledgments for one job and invocation. A synthetic receiver holds only one of the two roots at a time and releases each before replying. Both rows show retention even though neither root remains at return. A fresh page after refusal preserves the original worker rows. An expired page skips the receiver.
+:::
+
+:::theorem "scheduled-publication-history" (parent := "jobset-web-implementation") (uses := "scheduled-publication-rows, jobset-history-http-body") (lean := "Hydra.Web.Jobsets.NamedPublication.Witness, Hydra.Web.Jobsets.NamedPublication.published_get, Hydra.Web.Jobsets.NamedPublication.Witness.confirmed")
 Pair the installed historical GET callback with its scheduled gateway and receiving observer, with direct reserved publication disabled. A 200 response identifies the encoded detail, the first receipt on the requested page, the matching invocation and epoch, and one input state for the scheduler lookup. Each published build comes from the same index in the jobs returned with that evaluator grant. This index need not equal the evaluator report ordinal.
 
 The gateway observes terminal success, decodes that intent and reads the winning worker result in sequence. The optional observer uses the same receipt, grant, intent, worker query and result. Its response passes the page deadline check. With the bound observer, the selected registration key, cited report, assignment, displayed job, derivation and worker path agree with the request to the receiving reader and its returned root.
