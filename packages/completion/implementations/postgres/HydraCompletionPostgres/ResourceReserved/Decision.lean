@@ -70,6 +70,7 @@ private def parseGrant (window : HeldPage.Window) (key : Key) (json : Json) :
   return some result
 
 private def parse (w : HeldPage.Window) (call : Call) (answer : String) : IO View := do
+  if answer.isEmpty then throw (IO.userError "missing named decision history or pool binding")
   let invalid := IO.userError "inconsistent named grant decision"
   let #[status, current, comparison, original] ← IO.ofExcept (Json.parse answer >>= Json.getArr?)
     | throw invalid
@@ -114,32 +115,32 @@ private def statement (w : HeldPage.Window) (call : Call) (descriptor : String) 
       AND p.binding = decode('{Sql.encodeBlob w.binding}', 'hex')"
 
 private def query (execute : Postgres.Transaction) (lineage : LedgerLineage)
-    (pool : String) (limits : Array Limit) (call : Call) : IO View := do
+    (pool : String) (limits : Array Limit) (call : Call) (mode : Mode) : IO View := do
   unless lineage.domain == table && lineage.identity.length == 32 &&
       (Sql.decodeBlob lineage.identity).isSome do
     throw (IO.userError "expected the named reservation ledger")
-  let w := HeldPage.window lineage pool limits call.key.request call.key.request
+  let w := HeldPage.window lineage pool limits call.key.request call.key.request mode
   let encoded ← Sql.encodeDispatchDescriptor call.request.descriptor
   parse w call (← execute (statement w call encoded) true)
 
-/-- Observe only the original named ledger and canonical pool. The caller
+/-- Observe only the original named ledger, canonical pool and selected mode. The caller
 separately establishes enrollment and registration history correspondence. -/
 public def read (execute : Postgres.Transaction) (lineage : LedgerLineage)
-    (pool : String) (limits : Array Limit) (call : Call) : IO View := do
-  let result ← query execute lineage pool limits call
+    (pool : String) (limits : Array Limit) (call : Call) (mode : Mode := .ordinary) : IO View := do
+  let result ← query execute lineage pool limits call mode
   unless consistent call result do throw (IO.userError "inconsistent named grant decision")
   return result
 
 /-- Successful point reads check assignment and comparison consistency. -/
 public theorem read_consistent {tx : Postgres.Transaction} {pin : LedgerLineage}
-    {pool : String} {limits : Array Limit} {call : Call} {result : View}
+    {pool : String} {limits : Array Limit} {call : Call} {mode : Mode} {result : View}
     {s t : ST.Internal.Void IO.RealWorld}
-    (ok : read tx pin pool limits call s = .ok result t) :
+    (ok : read tx pin pool limits call mode s = .ok result t) :
     consistent call result := by
   unfold read at ok
   change EST.bind _ _ _ = _ at ok
   unfold EST.bind at ok
-  cases h : query tx pin pool limits call s with
+  cases h : query tx pin pool limits call mode s with
   | error => rw [h] at ok; cases ok
   | ok view u =>
     rw [h] at ok

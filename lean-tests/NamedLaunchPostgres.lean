@@ -1,5 +1,6 @@
 import HydraCompletionPostgres.ResourceReserved.Launch
 import HydraCompletionPostgres.ResourceReserved.HeldPage
+import HydraCompletionPostgres.ResourceReserved.Decision
 
 open Hydra.Agent.Recovery
 open Hydra.Completion
@@ -62,13 +63,28 @@ def main (args : List String) : IO Unit := do
   let work ← IO.ofExcept (Binding.encode ⟨"job", #[⟨"memory", 5⟩, ⟨"cpu", 2⟩]⟩)
   let d : GrantRecovery.Dispatch UInt64 UInt64 String := ⟨7, 5, 0, work⟩
   let request : GrantRecovery.Request UInt64 String := ⟨5, none, work⟩
+  let call : ResourceReservedPostgres.Decision.Call := ⟨key, 7, request⟩
+  let decision := ResourceReservedPostgres.Decision.read tx pin "named" limits call .managed
+  let checkDecision (entry : Authorized.Entry) (held : Bool) := do
+    let view ← decision
+    let grant : ResourceReservedPostgres.Decision.Grant := ⟨⟨call, 0, #[some 2, some 5]⟩, held⟩
+    require (view = ⟨entry, some grant, some (.recorded (.granted 0)), some held⟩)
+      "managed grant decision changed"
   let guarded := "slot settlement requires exact launch closure"
   checkModes tx legacy
+  let plain ← ResourceReservedPostgres.openWith legacy "named" limits
+  let some plainPin := plain.authority.lineage | throw (IO.userError "missing ordinary history")
+  let missing := "missing named decision history or pool binding"
+  reject (ResourceReservedPostgres.Decision.read tx pin "named" limits call) missing
+  reject (ResourceReservedPostgres.Decision.read legacy plainPin "named" limits call .managed) missing
+  require ((← ResourceReservedPostgres.Decision.read legacy plainPin "named" limits call) =
+    ⟨.unknown, none, none, none⟩) "missing empty ordinary decision"
   reject (ResourceReservedPostgres.HeldPage.read tx pin "named" limits 42 42 none 8) "missing held page"
   if phase == "seed" then
     store.reserve key
     store.reserve other
     require ((← store.grant key 7 request) = .grant (.recorded (.granted 0))) "grant"
+    checkDecision (.pending (some 0)) true
     reject (store.release key 0) guarded
     require ((← pool.journal.claim key d) = .refused) "unmanaged claim"
     for wrong in [{d with claimant := 6}, {d with operation := 8}, {d with assignment := 1},
@@ -84,6 +100,7 @@ def main (args : List String) : IO Unit := do
     require (phase = "recover") "unknown phase"
   require ((← pool.readLaunchable key d).isNone) "terminal launch"
   require ((← store.read key) = .terminal (.succeeded result)) "missing success bytes"
+  checkDecision (.terminal 0 .succeeded) true
   require ((← pool.winnerWhileHeld key d) = some d) "missing held winner"
   require ((← pool.capacity) = #[⟨"cpu", 2, 2⟩, ⟨"memory", 7, 5⟩]) "lost charge"
   let ([row], _) ← page | throw (IO.userError "missing held page")
@@ -106,6 +123,7 @@ def main (args : List String) : IO Unit := do
   require (!(← journal.recordQuiet key d ⟨actor, "changed"⟩)) "changed drain"
   require (← store.release key 0) "release"
   require (!(← store.release key 0)) "duplicate release"
+  checkDecision (.terminal 0 .succeeded) false
   require ((← store.read key) = .terminal (.succeeded result)) "lost settled evidence"
   let ([], none) ← page | throw (IO.userError "settled page")
   require ((← store.grant other 8 request) = .grant (.recorded (.granted 0))) "retry"
