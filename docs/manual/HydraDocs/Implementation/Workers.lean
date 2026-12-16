@@ -162,6 +162,7 @@ import HydraQueueLaws.DurableQueue.EligibilityCheck
 import HydraQueueLaws.DurableQueue.EligibilityLaunch
 import HydraQueueLaws.NamedRealizationConsumer.Start
 import HydraQueueLaws.DurableQueue.RegistrationService
+import HydraQueueLaws.DurableQueue.ReportAssociation
 import HydraQueueLaws.DurableQueue.ReportGrant
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraWeb.Jobsets.NamedResult
@@ -284,6 +285,14 @@ After matching enrollment and before preparing a proposal, the scheduler checks 
 The SQLite opener supplies the registration file for the first read and the ledger file and reservation lineage for the second. The ledger checks its lineage in the same transaction as the reverse binding and worker scope. The two files have separate reads. Protect the opened histories, append-only registrations and proposal journal through grant commit. A copy retaining all identities still needs writer fencing.
 
 In `lean-tests/DurableQueueIdentity.lean`, the original scoped queue admits its proposal. Replacing a file at the same path between planning and submission can change one registration identity, the reverse binding, the reservation lineage or the worker activation, or remove the pin. Each case prevents preparation and reservation.
+:::
+
+:::theorem "report-association-eligibility" (parent := "queue-admission-implementation") (uses := "named-report-receipt-origin, named-realization-citation-check") (lean := "Hydra.Controller.DurableQueue.ReportAssociation.Producer, Hydra.Controller.DurableQueue.ReportAssociation.Lookup, Hydra.Controller.DurableQueue.ReportAssociation.Faithful, Hydra.Controller.DurableQueue.ReportAssociation.First, Hydra.Controller.DurableQueue.ReportAssociation.Eligible, Hydra.Controller.DurableQueue.ReportAssociation.eligible, Hydra.Controller.DurableQueue.ReportAssociation.crossed_assignment")
+Take one indexed registration receipt for a job’s first answer at its name. Require a positive answer and a faithful decoding of the derivation and complete output list. Supply a protected association from the realization authority’s child request and generation to the original evaluator authority, comparison and assignment. A later lookup must return that association and read a valid extension of the registry that recorded the receipt.
+
+An eligible proposal then names the same registered intent, including the original ordinal and evidence. A single offered operation, claimant and charged descriptor supplies the selected output, cited origin store and reported path constraint. Change only the evaluator assignment while keeping every byte of the intent and proposal. The work comparison still passes. The original lookup cannot confirm the changed assignment.
+
+The two authorities can use independent keys. A provider must authenticate their association and preserve the registration history. Eligibility alone neither reserves capacity nor authorizes Start.
 :::
 
 :::theorem "registered-report-grant" (parent := "queue-admission-implementation") (uses := "named-report-append-retry, named-realization-citation-check, registration-binding-at-submission") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Visit.Registered.receipts, Hydra.Controller.DurableQueue.ReportGrant.Submitted, Hydra.Controller.DurableQueue.ReportGrant.Continued, Hydra.Controller.DurableQueue.ReportGrant.Submitted.receipt")
