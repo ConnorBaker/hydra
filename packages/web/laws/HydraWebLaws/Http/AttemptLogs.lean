@@ -147,4 +147,94 @@ theorem exchange (ctx : CancellationContext) (old : Value LogBinding AttemptLogs
   erw [bindIO done]
   exact jsonDone _ _ ctx t
 
+namespace Bindings
+
+variable {key : Discovery.StepKey} {answer : Discovery.Result key}
+
+/-- The decoded address selects the callback for discovery only. -/
+theorem routed (service : Hydra.Jobset.Service) (reader : Option Reader)
+    {p n epoch id selection step : String}
+    (target : req.line.uri = .originForm path query) (method : req.line.method = .get)
+    (parts : path.segments.mapM URI.EncodedSegment.decode =
+      some #["api", "v2", "jobsets", p, n, "attempt-logs", epoch, id, selection, step])
+    (decoded : stepKey? p n epoch id selection step = some key) :
+    Server.Handler.onRequest (reader.elim (Gateway.mk service) (Gateway.withAttempts service)) req = (do
+      try respondBindings reader key
+      catch error =>
+        discard (reportFailure error).toBaseIO
+        unavailable) := by
+  have selected : route service req reader = respondBindings reader key := by
+    delta route
+    rw [target]
+    dsimp only
+    rw [parts, method]
+    change bindingsRequest reader p n epoch id selection step = _
+    rw [bindingsRequest, decoded]
+  cases reader <;> change tryCatch (route service req _) _ = _ <;> rw [selected]
+
+/-- A response carrying bindings comes from the mounted reader at the
+requested key. The list is unchanged and valid for that step. -/
+theorem found {rows : { rows : Array LogBinding // Discovery.valid key rows }}
+    (seen : Discovery.observe reader key s = .ok (.found rows) t) :
+    ∃ port, reader = some port ∧ port.bindings key.val s = .ok rows.val t := by
+  cases reader with
+  | none => cases seen
+  | some port =>
+    have run : Discovery.observe (some port) key s = match port.bindings key.val s with
+      | .error _ u => .ok .unavailable u
+      | .ok bindings u =>
+        if h : Discovery.valid key bindings then .ok (.found ⟨bindings, h⟩) u else .ok .unavailable u := by
+      simp only [Discovery.observe]
+      erw [Hydra.EST.bind_apply]
+      have h : (liftM (port.bindings key.val).toBaseIO : IO _) s =
+          .ok ((port.bindings key.val).toBaseIO s).val ((port.bindings key.val).toBaseIO s).state := rfl
+      erw [h]
+      cases call : port.bindings key.val s with
+      | error => simp only [EIO.toBaseIO, call]; rfl
+      | ok bindings u =>
+        simp only [EIO.toBaseIO, call]
+        by_cases valid : Discovery.valid key bindings
+        · rw [dite_eq_left valid, dite_eq_left valid]; rfl
+        · rw [dite_eq_right valid, dite_eq_right valid]; rfl
+    rw [run] at seen
+    cases call : port.bindings key.val s with
+    | error => rw [call] at seen; cases seen
+    | ok bindings u =>
+      rw [call] at seen
+      change (if h : Discovery.valid key bindings then .ok (.found ⟨bindings, h⟩) u
+        else .ok .unavailable u : EST.Out IO.Error IO.RealWorld (Discovery.Result key)) =
+          .ok (.found rows) t at seen
+      by_cases valid : Discovery.valid key bindings
+      · rw [dite_eq_left valid] at seen
+        cases seen
+        exact ⟨port, rfl, call⟩
+      · rw [dite_eq_right valid] at seen
+        cases seen
+
+/-- Bind a reply, including an empty list, to one exact step on this listener. -/
+def answers (reader : Option Reader) (other : Discovery.StepKey) (a : Discovery.Result key) : Prop :=
+  other = key ∧ ∃ before after, Discovery.observe reader key before = .ok a after
+
+/-- The same typed observation determines the rendered reply and both
+projected continuations. Reaching the client over HTTP is a separate step. -/
+theorem exchange (ctx : CancellationContext) (old : Value Discovery.StepKey (Discovery.Result key))
+    (seen : Discovery.observe reader key s = .ok answer t) :
+    (∃ response u, respondBindings reader key ctx s = ⟨.pure (.ok response), u⟩ ∧
+      response.line.status = (bindingsReply answer).1 ∧
+      Std.Http.Body.Full.data response.body = (bindingsReply answer).2.compress.toUTF8) ∧
+    (caller key (answers reader key)).MTr .ready [.call key, .response key answer]
+      (.answered answer) ∧
+    ∃ final, (serviceLts (answers reader)).MTr (initial key old)
+        [.com .client .service (.request key), .com .service .client (.response key answer)] final ∧
+      final.store .client () = .response key answer ∧ ∀ role, final.net role = .nil := by
+  have allowed : answers reader key answer := ⟨rfl, s, t, seen⟩
+  refine ⟨?_, .stepL ⟨.request, rfl⟩ (.stepL ⟨.response answer allowed, rfl⟩ .refl),
+    service_trace allowed old⟩
+  unfold respondBindings
+  erw [bindIO seen]
+  cases h : bindingsReply answer with
+  | mk status payload => simp only; exact jsonDone _ _ ctx t
+
+end Bindings
+
 end Hydra.Web.Http.Attempt

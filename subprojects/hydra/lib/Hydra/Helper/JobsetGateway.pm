@@ -50,12 +50,12 @@ sub valid_route_name {
 }
 
 sub _jobset_path {
-    my ($project, $name) = @_;
+    my ($project, $name, $version) = @_;
     for my $segment ($project, $name) {
         die "Invalid jobset identity\n"
             unless valid_route_name($segment);
     }
-    return '/api/v1/jobsets/' . uri_escape_utf8($project) . '/' . uri_escape_utf8($name);
+    return '/api/' . ($version // 'v1') . '/jobsets/' . uri_escape_utf8($project) . '/' . uri_escape_utf8($name);
 }
 
 sub _request {
@@ -77,7 +77,7 @@ sub _json_object {
     my $result = eval { JSON::PP->new->utf8->allow_bignum->decode($response->content) };
     die "Jobset gateway returned an invalid JSON object\n" unless ref $result eq 'HASH';
     # Each reply selects one operation result or a tagged error.
-    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log steps operations accepted code);
+    my @tags = grep { exists $result->{$_} } qw(jobset jobsets runs run job log attemptBindings steps operations accepted code);
     die "Jobset gateway returned an ambiguous reply\n"
         unless @tags == 1 && ($tags[0] eq 'code' || !exists $result->{error});
     return $result;
@@ -516,6 +516,49 @@ sub valid_log_step {
         && _string($step->{subject}) && length $step->{subject};
 }
 
+sub _same_log_key {
+    my ($key, $project, $name, $epoch, $id, $token, $step, $json) = @_;
+    return ref $key eq 'HASH' && keys %$key == 6
+        && _string($key->{project}) && $key->{project} eq $project
+        && _string($key->{name}) && $key->{name} eq $name
+        && _epoch($key->{epoch}) && $key->{epoch} eq $epoch
+        && _nat($key->{id}) && compare_ids($key->{id}, $id) == 0
+        && valid_selection($key->{selection}) && $json->encode($key->{selection}) eq $token
+        && exists $key->{step} && (defined $step
+            ? valid_log_step($key->{step}) && compare_ids($key->{step}{ordinal}, $step->{ordinal}) == 0
+                && $key->{step}{subject} eq $step->{subject}
+            : !defined $key->{step});
+}
+
+sub attempt_log_bindings {
+    my ($self, $project, $name, $epoch, $id, $selection, $step) = @_;
+    die "Invalid jobset attempt step\n"
+        unless _epoch($epoch) && defined $id && !ref $id && $id =~ /\A(?:0|[1-9][0-9]*)\z/
+        && valid_selection($selection) && valid_log_step($step) && _nonblank_string($step->{subject});
+    my $json = JSON::MaybeXS->new(utf8 => 1, canonical => 1);
+    my $token = $json->encode($selection);
+    my $path = _jobset_path($project, $name, 'v2') . "/attempt-logs/$epoch/$id/"
+        . uri_escape($token) . '/' . uri_escape($json->encode($step));
+    my $response = $self->_request('GET', $path);
+    return undef if $response->code == 501 && (_json_object($response)->{code} // '') eq 'unsupported_attempt_logs';
+    my $result = _json_reply($response)->{attemptBindings};
+    my $invalid = "Jobset gateway returned invalid attempt bindings\n";
+    my @key = ($project, $name, $epoch, $id, $token, $step, $json);
+    die $invalid unless ref $result eq 'HASH' && keys %$result == 2 && ref $result->{bindings} eq 'ARRAY'
+        && _same_log_key($result->{key}, @key);
+    my %seen;
+    for my $binding (@{$result->{bindings}}) {
+        die $invalid unless ref $binding eq 'HASH' && keys %$binding == 3
+            && _same_log_key($binding->{key}, @key)
+            && _string($binding->{derivationPath}) && $binding->{derivationPath} eq $step->{subject};
+        my $identity = $binding->{identity};
+        die $invalid unless ref $identity eq 'HASH' && keys %$identity == 3
+            && _nonblank_string($identity->{authority}) && _nonblank_string($identity->{attempt})
+            && _nonblank_string($identity->{stream}) && !$seen{$json->encode($identity)}++;
+    }
+    return $result->{bindings};
+}
+
 sub read_build_log {
     my ($self, $project, $name, $epoch, $id, $selection, $step) = @_;
     die "Invalid jobset log request\n"
@@ -542,18 +585,9 @@ sub read_build_log {
         && _string($log->{derivationPath}) && length $log->{derivationPath}
         && _string($log->{text}) && length(encode_utf8($log->{text})) <= 65536
         && is_bool($log->{truncated});
-    my $key = $log->{key};
     die "Jobset gateway returned a different log key\n"
-        unless ref $key eq 'HASH' && keys %$key == 6
-        && _string($key->{project}) && $key->{project} eq $project
-        && _string($key->{name}) && $key->{name} eq $name
-        && _epoch($key->{epoch}) && $key->{epoch} eq $epoch
-        && _nat($key->{id}) && compare_ids($key->{id}, $id) == 0
-        && valid_selection($key->{selection}) && $json->encode($key->{selection}) eq $token
-        && exists $key->{step} && (defined $step
-            ? valid_log_step($key->{step}) && compare_ids($key->{step}{ordinal}, $step->{ordinal}) == 0
-                && $key->{step}{subject} eq $step->{subject} && $log->{derivationPath} eq $step->{subject}
-            : !defined $key->{step});
+        unless _same_log_key($log->{key}, $project, $name, $epoch, $id, $token, $step, $json)
+        && (!defined $step || $log->{derivationPath} eq $step->{subject});
     return $log;
 }
 

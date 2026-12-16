@@ -320,7 +320,7 @@ private def checkInputs : IO Unit := do
 -- registration. Check the HTTP status and full JSON body over loopback.
 open Hydra.Jobset Hydra.Jobset.AttemptLogs in
 private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
-  let key : LogKey := ⟨"p", "n", "71", 9, ⟨["a.b"], "out"⟩, some ⟨1, "/step.drv"⟩⟩
+  let key : LogKey := ⟨"p", "n", "71", 9007199254740993, ⟨["a.b", "c/d"], "out"⟩, some ⟨1, "/step.drv"⟩⟩
   let a : LogBinding := ⟨key, "/step.drv", ⟨"local", "first", "9007199254740993"⟩⟩
   let b := { a with identity := { a.identity with attempt := "second" } }
   let log : BuildLog := ⟨key, a.derivationPath, "same text\n", false, "fixture"⟩
@@ -334,8 +334,13 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
     logReader := some fun _ => pure (some current) }
   let rows ← IO.mkRef (some (a, answer))
   let calls ← IO.mkRef (#[] : Array LogBinding)
+  let offered ← IO.mkRef (some #[a, b])
+  let discoveries ← IO.mkRef (#[] : Array LogKey)
   let port : Reader := {
-    bindings := fun _ => throw (IO.userError "unexpected implicit discovery")
+    bindings := fun wanted => do
+      discoveries.modify (·.push wanted)
+      let some bindings ← offered.get | throw (IO.userError "private archive diagnostics")
+      return bindings
     lookup := fun wanted => do
       calls.modify (·.push wanted)
       rows.get }
@@ -349,22 +354,49 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
             "--write-out", "%{http_code}", s!"http://127.0.0.1:{address.port}/api/{path}"] ++ args }
         unless raw == expected.compress ++ toString status do throw (IO.userError raw)
       let v2 := request "v2/jobsets/attempt-logs"
+      let selection := "%7B%22name%22%3A%5B%22a.b%22%2C%22c%2Fd%22%5D%2C%22output%22%3A%22out%22%7D"
+      let step := "%7B%22ordinal%22%3A1%2C%22subject%22%3A%22%2Fstep.drv%22%7D"
+      let discover := fun (epoch id step : String) =>
+        request s!"v2/jobsets/p/n/attempt-logs/{epoch}/{id}/{selection}/{step}"
+      let find := discover key.epoch (toString key.id) step
+      let bindings := fun expected : Array LogBinding => Json.mkObj [("attemptBindings", Json.mkObj [
+        ("key", toJson key), ("bindings", .arr (expected.map bindingJson))])]
       let read := fun b => v2 #["--json", (bindingJson b).compress]
       let failure := Json.mkObj [("error", toJson "gateway request failed")]
+      let unsupported := Json.mkObj [("error", toJson "attempt logs unavailable here"),
+        ("code", toJson "unsupported_attempt_logs")]
       v2 #[] 200 (Json.mkObj [("enabled", toJson active)])
-      request ("v1/jobsets/p/n/logs/71/9/%7B%22name%22%3A%5B%22a.b%22%5D%2C%22output%22%3A%22out%22%7D" ++
-        "/%7B%22ordinal%22%3A1%2C%22subject%22%3A%22%2Fstep.drv%22%7D") #[] 200 (toJson current)
+      request s!"v1/jobsets/p/n/logs/71/{key.id}/{selection}/{step}" #[] 200 (toJson current)
       v2 #["--data", "{}"] 415 (Json.mkObj [("error", toJson "expected an application/json body")])
       let invalid := Json.mkObj [("error", toJson "invalid attempt binding"),
         ("code", toJson "invalid_attempt_binding")]
       v2 #["--json", (toJson key).compress] 400 invalid
       read { a with key := { key with step := none } } 400 invalid
       read { a with identity := { a.identity with stream := "" } } 400 invalid
+      let invalidStep := Json.mkObj [("error", toJson "invalid attempt step"),
+        ("code", toJson "invalid_attempt_step")]
+      discover key.epoch ("0" ++ toString key.id) step #[] 400 invalidStep
+      discover key.epoch (toString key.id) "%7B%22ordinal%22%3A1%2C%22subject%22%3A%22%20%22%7D" #[] 400 invalidStep
+      find #["--request", "POST"] 405 (Json.mkObj [("error", toJson "expected GET")])
       if !active then
-        read a 501 (Json.mkObj [("error", toJson "attempt logs unavailable here"),
-          ("code", toJson "unsupported_attempt_logs")])
+        find #[] 501 unsupported
+        read a 501 unsupported
       else
-        unless (← calls.get).isEmpty do throw (IO.userError "unexpected attempt lookup")
+        unless (← discoveries.get).isEmpty do throw (IO.userError "premature discovery")
+        find #[] 200 (bindings #[a, b])
+        discover "72" (toString key.id) step #[] 500 failure
+        for crossed in [{ a with key := { key with step := some ⟨0, "/step.drv"⟩ } },
+            { a with key := { key with selection := ⟨["a", "b", "c/d"], "out"⟩ } },
+            { a with derivationPath := "/other.drv" }, { a with identity := { a.identity with stream := " " } }] do
+          offered.set (some #[b, crossed])
+          find #[] 500 failure
+        offered.set (some #[a, a])
+        find #[] 500 failure
+        offered.set (some #[])
+        find #[] 200 (bindings #[])
+        offered.set none
+        find #[] 500 failure
+        unless (← calls.get).isEmpty do throw (IO.userError "discovery performed a stream lookup")
         read a 200 (toJson answer)
         read b 500 failure
         rows.set (some (a, other))
@@ -376,6 +408,8 @@ private def checkAttemptEndpoint (curl : System.FilePath) : IO Unit := do
         rows.set (some (b, other))
         read b 200 (toJson other)
   unless (← calls.get) = #[a, b, a, a, a, b] do throw (IO.userError "unexpected attempt lookup sequence")
+  unless (← discoveries.get) = #[key, { key with epoch := "72" }] ++ Array.replicate 7 key do
+    throw (IO.userError "unexpected attempt discovery sequence")
 
 private def checkCommands (curl : System.FilePath) : IO Unit := do
   let detail : Hydra.Jobset.Detail := ⟨"fixture", "publication", true, "private-source", #[], none, none⟩
@@ -1508,10 +1542,20 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
   let bindings ← reader.bindings key
   unless bindings.size == 2 && bindings.any (· = a) && bindings.any (· = b) do
     throw (IO.userError "lost an attempt during discovery")
+  let atEpoch := fun epoch => Hydra.Web.Http.Attempt.stepKey? key.project key.name epoch
+    (toString key.id) (toJson key.selection).compress (toJson key.step).compress
+  let some stepKey := atEpoch key.epoch | throw (IO.userError "expected an explicit step")
+  let some otherEpoch := atEpoch "72" | throw (IO.userError "expected another historical step")
+  let .found discovered ← Discovery.observe (some reader) stepKey | throw (IO.userError "checked discovery failed")
+  unless discovered.val = bindings do throw (IO.userError "discovery changed the archive's order")
+  let .found empty ← Discovery.observe (some reader) otherEpoch
+    | throw (IO.userError "an empty historical key must be a successful observation")
+  unless empty.val.isEmpty do throw (IO.userError "archive supplied attempts from another epoch")
   for (binding, expected) in [(a, bytes), (b, "later\n")] do
     let request ← IO.ofExcept (parseBinding (bindingJson binding))
     let some reply ← reader.readAttemptLog request | throw (IO.userError "missing attempt")
-    unless reply.log.text == expected && !reply.log.truncated && reply.logScope = .attempt binding.identity &&
+    let .attempt identity := reply.logScope | throw (IO.userError "expected an attempt stream")
+    unless reply.log.text == expected && !reply.log.truncated && identity = binding.identity &&
         (checked a b reply).isNone && (checked binding binding { reply with logScope := .derivation }).isNone do
       throw (IO.userError "wrong attempt bytes or attribution")
   for other in [{ key with epoch := "72" }, { key with id := 10 }, { key with step := none },
@@ -1526,6 +1570,8 @@ private def checkAttemptLogs (sqlite database : System.FilePath) : IO Unit := do
   let unavailable : IO Unit := do
     if let .ok _ ← (reader.bindings key).toBaseIO then
       throw (IO.userError "reported discovery from an unknown archive")
+    let .unavailable ← Discovery.observe (some reader) stepKey
+      | throw (IO.userError "checked discovery hid an unknown archive")
     for request in [a, b] do
       let .unavailable ← observe (some reader) request
         | throw (IO.userError "reported a lookup from an unknown archive")
