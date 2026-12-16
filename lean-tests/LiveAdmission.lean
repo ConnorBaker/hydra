@@ -140,6 +140,29 @@ private def fixture {Decision Read : Type} [DecidableEq Read] (sqlite : System.F
   let .committed ← store.resolve evaluationKey 7 0 success
     | throw (IO.userError "the held evaluator did not record its outcome")
 
+  -- An authority receipt can be observed on every restart while the
+  -- caller's journal still fails to settle. A competing fresh operation
+  -- for the generation must remain blocked on each of these passes.
+  let journalSql (sql : String) : IO Unit := do
+    discard <| IO.Process.run { cmd := sqlite.toString, args := #[journalFile.toString, sql] }
+  journalSql "CREATE TRIGGER refuse_settlement BEFORE UPDATE OF receipt ON hydra_grant_proposals
+    BEGIN SELECT RAISE(ABORT, 'settlement unavailable'); END;"
+  let rival := { evaluation with operation := 101 }
+  for _ in [:2] do
+    let recovering ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
+    let authority ← openPool authorityFile "shared work" 1
+    let arrivals ← IO.mkRef (#[] : Array Call)
+    let racing := { authority with lookupGrantReceipt := fun key operation request => do
+      let receipt ← authority.lookupGrantReceipt key operation request
+      arrivals.modify (·.push rival)
+      return receipt }
+    let #[.recovered original (.lookedUp (.ok (some (.recorded (.granted 0)))) (some (.error _))),
+        .deferred fresh .pendingCall] ← AdmissionLoop.reconcile recovering racing arrivals.get unexpected
+      | throw (IO.userError "observed receipt hid failed settlement or permitted a new submission")
+    expect (decide (original = evaluation ∧ fresh = rival ∧ (← recovering.pending) = #[evaluation]))
+      "failed settlement lost the original pending operation"
+  journalSql "DROP TRIGGER refuse_settlement;"
+
   let restarted ← SQLiteGrantProposalJournal.openJournal sqlite journalFile "one ordered inventory"
   let reopened ← openPool authorityFile "shared work" 1
   let worker := { reopened with grant := fun key operation request => do
