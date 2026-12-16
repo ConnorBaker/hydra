@@ -1,5 +1,5 @@
-# Disposable output publisher on each controller. Both the uploader and
-# S3 stay on this host. The receiver reads via the niks3 proxy.
+# Disposable output publisher on each controller. A separate uploader follows
+# signed upload URLs to RustFS on the controller. The receiver reads via the niks3 proxy.
 { niks3, cachePort }:
 {
   config,
@@ -10,7 +10,7 @@
 
 let
   state = "/run/scheduled-niks3";
-  endpoint = "127.0.0.1:9000";
+  endpoint = "${config.networking.primaryIPAddress}:9000";
   bucket = "scheduled-outputs";
 in
 {
@@ -38,6 +38,7 @@ in
     '';
   };
 
+  networking.firewall.allowedTCPPorts = [ 9000 ];
   services.rustfs = {
     enable = true;
     environmentFile = "${state}/storage.env";

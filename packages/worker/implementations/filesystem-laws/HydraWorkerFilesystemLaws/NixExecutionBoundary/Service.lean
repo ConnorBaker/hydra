@@ -205,14 +205,18 @@ public def JoinedWrite (dir : Boundary) (binding : Binding) (report : String)
 can already carry quiescence. It need not confer permission to start. -/
 public def ClaimRead (ledger : LaunchLedger) (binding : Binding)
     (origin : Option (String × String)) (claim : Recovery.ManagedPermission) (s t : Token) : Prop :=
-  ledger.observeClaim ⟨binding.key, binding.dispatch⟩ origin s = .ok (.observed (some claim)) t
+  ∃ remote rooted, ledger.observeWithReader ⟨binding.key, binding.dispatch⟩ origin remote rooted s =
+    .ok (.observed (some claim)) t
 
 /-- SQLite uses the existing pinned lookup even for a delayed handoff. -/
 public theorem ClaimRead.sqlite {executable database binding origin claim s t}
     (read : ClaimRead (.sqlite executable database) binding origin claim s t) :
     ∃ u, (LaunchLedger.sqlite executable database).readClaim
       ⟨binding.key, binding.dispatch⟩ origin u = .ok (some claim) t := by
-  unfold ClaimRead LaunchLedger.observeClaim at read
+  obtain ⟨remote, rooted, read⟩ := read
+  change (LaunchLedger.sqlite executable database).observeClaim ⟨binding.key, binding.dispatch⟩ origin s =
+    .ok (.observed (some claim)) t at read
+  unfold LaunchLedger.observeClaim at read
   obtain ⟨_, u, _, read⟩ := Hydra.EST.bind_ok.mp read
   obtain ⟨_, _, got, done⟩ := Hydra.EST.bind_ok.mp read
   cases done
@@ -255,8 +259,8 @@ set_option maxHeartbeats 1200000 in
 /-- A completed invocation checked the ledger and observed the matching
 claim before its exclusive admission. The resulting manager report and
 terminal write belong to that same decoded handoff. -/
-public theorem completed_admission {request report : String} {s t : Token}
-    (ok : execute request s = .ok (.completed report) t) :
+public theorem completed_admission_with_reader {request report : String} {s t : Token}
+    {remote : RemoteReader} (ok : executeWithReader request remote s = .ok (.completed report) t) :
     ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
     ∃ observed u v a b, ∃ dir : Boundary,
       Boundary.reopen config.directory a = .ok dir b ∧
@@ -264,7 +268,7 @@ public theorem completed_admission {request report : String} {s t : Token}
       let unit := buildUnitName ⟨scope, binding.occurrence⟩
       ManagerReply config unit installable mode link observed u v ∧
         observed.exitCode = 0 ∧ observed.report = report := by
-  unfold execute at ok
+  unfold executeWithReader at ok
   obtain ⟨json, _, parsed, ok⟩ := Hydra.EST.bind_ok.mp ok
   split at ok
   case' isTrue =>
@@ -356,8 +360,21 @@ public theorem completed_admission {request report : String} {s t : Token}
         exact ⟨_, _, ⟨selected.handle.key, selected.handle.dispatch⟩, _, _, _, _, _, _, _, _, boundary,
           reopened, eq_of_beq sameScope,
           ⟨_, _, _, _, decision, _, _, _, _, _, captured.json, (decoded parsed).1, raw,
-            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, observedClaim, matched,
+            rfl, (eq_of_beq sameScope).symm, rfl, rfl, pinned, ⟨remote, _, observedClaim⟩, matched,
             decisionRead, linked_of_decide admitted, written⟩, reply, good, returned⟩
+
+/-- Without a remote reader the same admission check still applies. -/
+public theorem completed_admission {request report : String} {s t : Token}
+    (ok : execute request s = .ok (.completed report) t) :
+    ∃ config scope binding installable mode, ∃ link : Option System.FilePath,
+    ∃ observed u v a b, ∃ dir : Boundary,
+      Boundary.reopen config.directory a = .ok dir b ∧
+      dir.name = scope ∧ ClaimedJoin request config dir binding report link.isSome b t ∧
+      let unit := buildUnitName ⟨scope, binding.occurrence⟩
+      ManagerReply config unit installable mode link observed u v ∧
+        observed.exitCode = 0 ∧ observed.report = report := by
+  unfold execute at ok
+  exact completed_admission_with_reader ok
 
 /-- A completed detached execution received this exact report from a
 successful manager command for the unit derived from the request and

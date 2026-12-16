@@ -1,10 +1,10 @@
 # Run only after the alternate scheduled delivery has finished its recovery
 # checks. Use a new scoped token, signed derivation, order and sender state.
-def approved_build(host, producer, dest, client, executor):
+def approved_build(host, producer, dest, client, executor, transfer=None):
     remote = executor is not host
-    name = "direct-remote" if remote else "direct-managed"
-    marker = "echo $dev >> /headless/started; " if remote else ""
-    payload = "approved remote" if remote else "approved"
+    name = "managed-remote" if transfer else ("direct-remote" if remote else "direct-managed")
+    marker = "echo $dev >> /headless/started; " if remote and not transfer else ""
+    payload = "managed remote" if transfer else ("approved remote" if remote else "approved")
     expression = f"""
       derivation {{
         name = "{name}";
@@ -32,12 +32,14 @@ def approved_build(host, producer, dest, client, executor):
     producer.succeed(f"grep '^Sig: scheduled:' {published}/{narinfo(drv)} && systemctl start scheduled-cache")
     producer.wait_for_open_port(tools["cachePort"], timeout=timeout)
 
+    prefix = "managed-remote" if transfer else ("foreground" if remote else "direct")
+    ingress = f"{state}/{prefix}-ingress.json"
     queue_file = f"{state}/queue.json"
     queue = json.loads(host.succeed(f"cat {queue_file}"))
     pins = json.loads(host.succeed(shlex.join([tools["scheduler"], "named-pins", queue_file])))
     if remote:
         queue_file = f"{state}/foreground-queue.json"
-        queue = foreground_queue(host, producer, executor, pins, queue)
+        queue = remote_queue(host, producer, executor, pins, queue, ingress, transfer)
         configure(host, queue_file, queue)
     else:
         host.succeed("systemctl stop scheduled-delivery.timer scheduled-delivery.service scheduled-web")
@@ -47,13 +49,11 @@ def approved_build(host, producer, dest, client, executor):
     def once(command):
         return shlex.join([tools["scheduler"], command, queue_file, "--once"])
 
-    prefix = "foreground" if remote else "direct"
     scope = {"authority": "ci", **pins}
-    identity = scope | {"token": "foreground/dev" if remote else "direct-release/dev"}
+    identity = scope | {"token": f"{prefix}/dev"}
     build = {"source": name, "inputManifestSha256": digest, "storeDir": "/nix/store",
              "derivationPath": drv, "outputName": "dev", "expectedPath": dev, "policy": "release"}
     target = {"build": build, "originStore": "local", "placements": [placement]}
-    ingress = f"{state}/{prefix}-ingress.json"
     saved = f"{state}/{prefix}-submission.json"
     configure(host, ingress, scope | {"queue": queue, "targets": [target]})
     configure(host, saved, {"identity": identity, "build": build})
@@ -62,7 +62,11 @@ def approved_build(host, producer, dest, client, executor):
                              tools["ingress"], ingress, endpoint]))
     host.wait_for_open_port(18081, addr="127.0.0.1", timeout=timeout)
     submit = [tools["directClient"], endpoint, saved]
-    request = host.succeed(shlex.join([*submit, "registered"])).strip()
+    if transfer:
+        host.succeed(shlex.join([*submit, "drop"]))
+        host.succeed(f"systemctl restart {prefix}-ingress")
+        host.wait_for_open_port(18081, addr="127.0.0.1", timeout=timeout)
+    request = host.succeed(shlex.join([*submit, "recover" if transfer else "registered"])).strip()
     assert request.isdecimal() and int(request) >= 2**63
     report = host.succeed(once("reconcile"), timeout=timeout)
     if remote:
@@ -94,19 +98,26 @@ def approved_build(host, producer, dest, client, executor):
         host.succeed(shlex.join([*submit, "released", request]))
         host.succeed(once("execute-realizations"), timeout=timeout)
         assert set(selected_closure(executor, dev)) == {dev, dependency}
-        assert executor.succeed("cat /run/headless/started").splitlines() == [dev]
+        if not transfer:
+            assert executor.succeed("cat /run/headless/started").splitlines() == [dev]
         (invocation,) = executor.succeed(f"cat {state}/builds").splitlines()
         assert invocation.split()[-1] == f"{drv}^dev"
         check_absent(host, drv, dependency, dev, out)
         check_absent(dest, drv, dependency, dev, out)
-        refuse_foreground_delivery(host, executor, pins, request, ingress, identity, build)
-        executor.shutdown()
+        if transfer:
+            delivery = publish_remote(host, executor, dest, transfer, request, identity, build, out,
+                                      dependency, descriptor, submit, once)
+        else:
+            refuse_foreground_delivery(host, executor, pins, request, ingress, identity, build)
+            executor.shutdown()
         host.succeed("systemctl stop direct-authority direct-planner")
         producer.succeed("systemctl stop scheduled-cache")
     host.succeed(f"systemctl restart {prefix}-ingress")
     host.wait_for_open_port(18081, addr="127.0.0.1", timeout=timeout)
     host.succeed(shlex.join([*submit, "released", request]))
     host.succeed(f"systemctl stop {prefix}-ingress")
+    if transfer:
+        return delivery
     return request, descriptor, ingress, identity, build, out, dependency
 
 
@@ -200,13 +211,15 @@ exec /run/current-system/sw/bin/niks3 "$@"
     return Delivery(row, observe, token, root, confirmed["tag"], recheck)
 
 
-def foreground_queue(host, producer, executor, pins, queue):
+def remote_queue(host, producer, executor, pins, queue, ingress, transfer):
     # The original managed worker remains offline. Only the controller can
     # open the queue files. The executor gets its pinned authority over RPC.
     host.fail(f"systemctl is-active --quiet {builder['unit']}")
     authority = f"{state}/direct-authority.json"
     managed = json.loads(host.succeed(f"cat {boundary}/worker.json"))
-    configure(host, authority, pins | {"ledger": managed["ledger"]})
+    policy = {"receiver": transfer.sender["receiver"], "directory": f"{state}/receiver"} if transfer else None
+    delivery = {"managedIngress": ingress, "destination": policy} if transfer else {}
+    configure(host, authority, pins | {"ledger": managed["ledger"]} | delivery)
     controller_ip = tools["alternateController"]
     port = tools["authorityPort"]
     host.succeed(shlex.join(["systemd-run", "--unit=direct-authority", tools["worker"],
@@ -221,13 +234,18 @@ def foreground_queue(host, producer, executor, pins, queue):
     public = producer.succeed(f"{nix} key convert-secret-to-public < {key}").strip()
     trust = configure_trust(executor, "foreground-base", public)
     config = f"{state}/foreground-worker.json"
-    # This fixture trusts only synchronous foreground success. No managed
-    # execution boundary, retirement proof or provisional root crosses RPC.
+    if transfer:
+        executor.succeed(f"install -d -m 0700 {boundary}")
+        executor.succeed(shlex.join([tools["worker"], "--init-managed-nix", f"{boundary}/execution"]))
+        configure(executor, f"{state}/destination.json", policy)
+        executor.succeed(shlex.join(["printf", "%s", f"NIX_CONFIG={trust}"]) + f" > {state}/cache.env")
+    else:
+        executor.succeed(f"mv {state}/builds {state}/managed-builds")
     configure(executor, config, {
         "nix": tools["buildNix"], "nixStore": nix_store, "launchScopes": managed["launchScopes"],
         "namedAuthority": pins | {"host": controller_ip, "port": port, "claimant": placement["claimant"],
-                                  "trustDirectSuccess": True},
-    })
+                                  "trustDirectSuccess": not transfer},
+    } | ({"managedNix": managed["managedNix"]} if transfer else {}))
     worker = workers[0] | {"host": tools["executor"]}
     executor.succeed(shlex.join(["systemd-run", "--unit=direct-worker", f"--setenv=NIX_CONFIG={trust}",
                                  tools["worker"], config, f"{worker['host']}:{worker['port']}"]))
@@ -259,3 +277,144 @@ def refuse_foreground_delivery(host, executor, pins, request, ingress, identity,
     refused(host, [*worker, "--issue-direct", local, retained, ingress, challenge,
                    f"{state}/direct-receipt.json", order], "missing managed launch claim")
     host.succeed(f"test ! -e {order} && test ! -e {order}.direct")
+
+
+def publish_remote(host, executor, dest, transfer, request, identity, build, out, dependency, descriptor, submit, once):
+    dev, drv = build["expectedPath"], build["derivationPath"]
+    closure = selected_closure(executor, dev)
+    assert set(closure) == {dev, dependency}
+    grant = {"history": identity["history"], "scope": identity["scope"], "request": request,
+             "generation": "0", "operation": placement["operation"], "assignment": "0"}
+    registry = f"{state}/retained"
+    provisional = f"{boundary}/execution/output-{request}-0-0/result-dev"
+    assert sole_root(executor, dev) == provisional
+    admission, transcript = builder_join(executor, builder, f"{request}-0-0")
+    assert admission["descriptor"] == descriptor and admission["operation"] == placement["operation"]
+    (result,) = json.loads(json.loads(transcript)["report"])
+    assert result["drvPath"] == drv and result["outputs"] == {"dev": dev}
+    executor.succeed("systemctl stop direct-worker")
+    host.succeed("systemctl restart direct-authority")
+    executor.wait_for_open_port(tools["authorityPort"], addr=tools["alternateController"], timeout=timeout)
+    config = f"{state}/foreground-worker.json"
+    env = executor.succeed(f"cat {state}/cache.env").strip()
+    worker = ["env", env, tools["worker"]]
+    executor.succeed(shlex.join(["systemd-run", "--unit=remote-replacement", f"--setenv={env}",
+                                 tools["worker"], config, f"{tools['executor']}:{builder['port']}"]))
+    host.wait_for_open_port(builder["port"], addr=tools["executor"], timeout=timeout)
+    host.succeed(shlex.join([*submit, "released", request]))
+    host.succeed(once("reconcile"), timeout=timeout)
+    host.succeed(once("execute-realizations"), timeout=timeout)
+    (invocation,) = executor.succeed(f"cat {state}/builds").splitlines()
+    assert invocation.split()[-1] == f"{drv}^dev"
+    grant_file = f"{state}/managed-grant.json"
+    retain = [*worker, "--retain-named", config, registry, grant_file]
+    configure(executor, grant_file, grant)
+    receipt = retain_selected(executor, retain, dev, closure)
+    permanent = f"{registry}/named-{identity['history']}-{request}-0.root-0"
+    row = RetainedBuild(retain, dev, closure, receipt, {drv, out}, provisional, permanent, grant)
+    check_handover(executor, row)
+    retain_selected(executor, retain, dev, closure, row.reference)
+
+    # A second, deliberately independent enrollment selects exactly the same
+    # path and closure. Its real receipt must not authorize the first request.
+    peer = f"{state}/peer.json"
+    configure(host, peer, {"identity": identity | {"token": "peer/dev"}, "build": build})
+    retry = [*submit[:-1], peer]
+    other = host.succeed(shlex.join([*retry, "registered"])).strip()
+    assert other != request
+    host.succeed(once("reconcile"), timeout=timeout)
+    host.succeed(shlex.join([*retry, "held", other]))
+    host.wait_until_succeeds(once("execute-realizations") + " && " + shlex.join([*retry, "released", other]),
+                             timeout=timeout)
+    executor.succeed("systemctl stop remote-replacement")
+    first, second = executor.succeed(f"cat {state}/builds").splitlines()
+    assert first == invocation and second.split()[-1] == f"{drv}^dev"
+    peer_grant = f"{state}/peer-grant.json"
+    configure(executor, peer_grant, grant | {"request": other})
+    foreign = json.loads(retain_selected(executor, [*retain[:-1], peer_grant], dev, closure))
+    assert foreign["reference"] != row.reference
+    order, original, issue, sender, ack = (f"{state}/remote-{part}.json"
+                                          for part in ("order", "receipt", "issue", "sender", "ack"))
+    policy = f"{state}/destination.json"
+    target = json.loads(executor.succeed(f"cat {policy}"))
+    selection = identity | grant | target | {"build": build, "source": row.reference}
+    issue_command = [*worker, "--issue-direct", config, registry, policy, issue, original, order]
+    configure(executor, original, foreign)
+    configure(executor, issue, selection | {"source": foreign["reference"]})
+    refused(executor, issue_command, "retention reference does not match")
+    configure(executor, original, json.loads(receipt))
+    configure(executor, issue, selection | {"receiver": "unapproved"})
+    refused(executor, issue_command, "unexpected managed delivery destination")
+    executor.succeed(f"test ! -e {order} && test ! -e {order}.direct")
+    configure(executor, issue, selection)
+    executor.succeed(shlex.join(issue_command), timeout=timeout)
+    raw = executor.succeed(f"cat {order}")
+    issued = json.loads(raw)
+    assert issued["descriptor"] == descriptor and issued["receipt"] == json.loads(receipt)
+    assert all(issued[k] == value for k, value in grant.items())
+    assert json.loads(executor.succeed(f"cat {order}.direct"))["request"] == selection
+    executor.succeed(f"unlink {order}")
+    executor.succeed(shlex.join(issue_command), timeout=timeout)
+    assert executor.succeed(f"cat {order}") == raw
+    return receive_remote(host, executor, dest, transfer, row, order, issued, sender, ack, env)
+
+
+def receive_remote(host, executor, dest, transfer, row, order, issued, sender, ack, env):
+    host.succeed("systemctl start niks3.service", timeout=timeout)
+    dest.wait_until_succeeds(input_probe(transfer.source), timeout=timeout)
+    check_absent(dest, *row.closure, *row.controls)
+    configure(dest, order, issued)
+    directory = issued["directory"]
+    listener = [*transfer.listener[:-1], order]
+    listener_config = listener[-2]
+    config = json.loads(dest.succeed(f"cat {listener_config}"))
+    # The request and Need reply fit, but the final report is too large.
+    # The receiving history must already identify the original order.
+    configure(dest, listener_config, config | {"maxBytes": len(executor.succeed(f"cat {order}").encode())})
+    dest.succeed(shlex.join(["systemd-run", "--unit=remote-receiver", *listener]))
+    dest.wait_for_open_port(transfer.sender["port"], addr=transfer.address, timeout=timeout)
+    token = f"{state}/upload-token"
+    calls = f"{state}/remote-pushes"
+    publisher = f"{state}/remote-publisher"
+    script = f"""#!/bin/sh
+set -eu
+export PATH=/run/current-system/sw/bin
+echo "$*" >> {calls}
+exec /run/current-system/sw/bin/niks3 "$@"
+"""
+    executor.succeed(shlex.join(["printf", "%s", script]) + f" > {publisher} && chmod 700 {publisher}")
+    # Disposable VM-only upload credential. The CI client and receiver
+    # have neither a publisher configuration nor access to the sender state.
+    secret = host.succeed("cat /run/scheduled-niks3/token").strip()
+    executor.succeed("umask 077; " + shlex.join(["printf", "%s", secret]) + f" > {token}")
+    configure(executor, sender, transfer.sender | {"publisher": publisher})
+    deliver = ["env", env, "NIX_REMOTE=local", f"NIKS3_SERVER_URL={transfer.source}",
+               f"NIKS3_AUTH_TOKEN_FILE={token}", tools["worker"], "--deliver-named", sender, order, ack]
+    refused(executor, deliver, "delivery reply exceeds limit")
+    assert json.loads(executor.succeed(f"cat {ack}")) == {"order": issued, "report": None}
+    record = f"{directory}/received-{json.loads(row.reference)['key']}.delivery.json"
+    saved = json.loads(dest.succeed(f"cat {record}"))
+    assert saved["order"] == issued and saved["report"]
+    check_receipt(json.dumps(saved["report"]), row.output, row.closure)
+    transfer.stop_cache()
+    executor.succeed(f"unlink {token}")
+    configure(dest, listener_config, config)
+    dest.succeed("systemctl restart remote-receiver")
+    dest.wait_for_open_port(transfer.sender["port"], addr=transfer.address, timeout=timeout)
+    confirmed = json.loads(retain_selected(executor, deliver, row.output, row.closure, None))
+    assert confirmed["reference"] == saved["report"]["reference"]
+    assert json.loads(executor.succeed(f"cat {ack}")) == {"order": issued, "report": confirmed}
+    assert executor.succeed(f"cat {calls}").splitlines() == [f"push {row.output}"]
+    dest.succeed("systemctl stop remote-receiver")
+    receipt = f"{state}/remote-receipt.json"
+    expected = f"{state}/remote-confirmed.json"
+    configure(dest, receipt, json.loads(row.receipt))
+    configure(dest, expected, confirmed)
+    worker = ["/run/current-system/sw/bin/env", listener[2], tools["worker"]]
+    args = [directory, receipt, row.reference]
+    observe = [*worker, "--observe-received", *args]
+    recheck = [*worker, "--recheck-received", *args, expected]
+    root = f"{directory}/received-{json.loads(row.reference)['key']}.root-0"
+    assert sole_root(dest, row.output) == root and selected_closure(dest, row.output) == row.closure
+    check_absent(dest, *row.controls)
+    return Delivery(row, observe, confirmed["reference"], root, confirmed["tag"], recheck)

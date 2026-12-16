@@ -98,7 +98,7 @@ public theorem selection_recovery {identity assignment output}
       boundary.recoverResult = some recover ∧
       boundary.pinLedger ledger.store.authority.lineage a = .ok () b ∧
       recover identity target.handle b = .ok (some bundle) t := by
-  unfold selection at ok
+  unfold selection selectionVia at ok
   split at ok
   case isFalse =>
     obtain ⟨_, _, impossible, _⟩ := EST.bind_ok.mp ok
@@ -184,7 +184,7 @@ public theorem retain_handover
             (fun a b => ∃ c, ledger.verify a = .ok () c ∧
               OutputRoot.release directory identity output.outputName output.outputPath registry.client c =
                 .ok () b) prepared z)) := by
-  unfold retain at ok
+  unfold retain retainVia at ok
   obtain ⟨⟨identity, assignment, output⟩, u, selected, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨random, v, generated, ok⟩ := EST.bind_ok.mp ok
   obtain ⟨⟨root, evidence⟩, w, captured, ok⟩ := EST.bind_ok.mp ok

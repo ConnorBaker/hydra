@@ -142,10 +142,9 @@ public def openWorker (ledger : ReservedStore OperationId Claimant Descriptor De
   openDirectWorker ledger.lineage (fun _ => ledger.execution)
     (fun h => ledger.release h.key h.dispatch.assignment) execute (fun h _ => attestQuiescence h) launches
 
--- A managed authority may need the whole handle before projecting a
--- completion or release to narrower ledger coordinates. Keep this internal
--- until another provider can establish the same ledger and journal binding.
-private def openManagedWorkerAt (lineage : Option LedgerLineage)
+/-- Bind the same protected launch history to a provider that needs the full
+dispatch to authorize execution, completion and release. -/
+public def openManagedWorkerAt (lineage : Option LedgerLineage)
     (execution : Handle OperationId Claimant Descriptor → Execution OperationId Claimant Descriptor Decision)
     (release : Handle OperationId Claimant Descriptor → IO Bool)
     (launches : Recovery.Journal OperationId Claimant Descriptor)

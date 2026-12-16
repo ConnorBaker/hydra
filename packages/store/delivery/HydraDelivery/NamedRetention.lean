@@ -113,17 +113,14 @@ private def joined {id : Identity} (ledger : Ledger id)
   let bundle ← recoverChecked target boundary ledger.store.authority.lineage checked
   return (receipt.quiet.identity, target.assignment, bundle)
 
-/-- Recover the winning assignment and exact checked output at the original
-managed boundary, including after settlement. This lookup does not acquire
-a hold or create, repair or release any store root. -/
-public def selection {id : Identity} (ledger : Ledger id)
-    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
-    (registry : Retention.Registry) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
+private def selectionVia (id : Identity) (registry : Retention.Registry)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Realization.Bundle)) :
     IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence) := do
   unless id.domain == "hydra_resource_reserved" && id.history.length == 64 do
     throw (IO.userError "expected a named SQLite reservation history")
   let (_, work) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret call.request.descriptor)
-  let (identity, assignment, bundle) ← joined ledger boundary call
+  let (identity, assignment, bundle) ← fetch
   let some output := NativeResult.evidenceOf bundle
     | throw (IO.userError "expected a single selected output")
   unless work.derivationPath == output.derivationPath && work.outputName == output.outputName &&
@@ -133,9 +130,58 @@ public def selection {id : Identity} (ledger : Ledger id)
     throw (IO.userError "joined output or local registry does not match the named selection")
   return (identity, assignment, output)
 
+/-- Recover the winning assignment and exact checked output at the original
+managed boundary, including after settlement. This lookup does not acquire
+a hold or create, repair or release any store root. -/
+public def selection {id : Identity} (ledger : Ledger id)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (registry : Retention.Registry) (call : Hydra.GrantProposal.Call UInt64 UInt64 String) :
+    IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence) :=
+  selectionVia id registry call (joined ledger boundary call)
+
 /-- A named generation has exactly one immutable terminal assignment. -/
 public def retentionKey (id : Identity) (key : Key) : String :=
   s!"named-{id.history}-{key.request}-{key.generation}"
+
+private def retainVia (id : Identity) (registry : Retention.Registry)
+    (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
+    (reference : Option ByteArray) (handover : Option System.FilePath) (verify : IO Unit)
+    (fetch : IO (Recovery.ExecutionIdentity × Authorized.Assignment × Protocol.WorkerControl.Evidence)) :
+    IO Retention.Retained := do
+  let (identity, _, output) ← fetch
+  let key := retentionKey id call.key
+  let tag := Lean.Json.compress (Lean.toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat))
+  let (root, evidence) ← PublicationEvidence.captureAt registry.nix registry.client
+    ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath
+  verify
+  if let some directory := handover then
+    unless ← NixExecutionBoundary.OutputRoot.present directory identity output.outputName
+        output.outputPath registry.client do
+      -- Another handoff may have finished before our check. A manifest
+      -- alone cannot explain the loss of the provisional root.
+      let some bytes ← registry.lookupReference key
+        | throw (IO.userError "missing provisional root before retention")
+      unless reference.all (· == bytes) && (← registry.matchesReference key bytes #[root]) do
+        throw (IO.userError "retention reference does not match the named result")
+      let .retained current ← registry.observeReference bytes tag
+        | throw (IO.userError "missing active retention after provisional root removal")
+      verify
+      return current
+  let retained ← match reference with
+    | none => registry.ensure key evidence
+    | some bytes => do
+      unless ← registry.matchesReference key bytes #[root] do
+        throw (IO.userError "retention reference does not match the named result")
+      let .retained live ← registry.resumeReference bytes tag (some #[root])
+        | throw (IO.userError "named retention binding is missing or released")
+      pure live
+  if let some directory := handover then
+    registry.withRetained key retained do
+      verify
+      NixExecutionBoundary.OutputRoot.release directory identity output.outputName
+        output.outputPath registry.client
+  verify
+  return retained
 
 /-- Verify the live selected closure and register a recoverable indirect root.
 Retry the exact call after an uncertain reply. Supply the original reference
@@ -149,40 +195,22 @@ public def retain {id : Identity} (ledger : Ledger id)
     (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
     (registry : Retention.Registry) (call : Hydra.GrantProposal.Call UInt64 UInt64 String)
     (reference : Option ByteArray := none) (handover : Option System.FilePath := none) :
+    IO Retention.Retained :=
+  retainVia id registry call reference handover ledger.verify (selection ledger boundary registry call)
+
+/-- A trusted remote authority must return the exact retired winner. Check
+its boundary against the local journal before opening the retained result.
+Require the same protected root handover on every retry. -/
+public def retainRemote (target : Target) (receipt : Retired) (lineage : LedgerLineage)
+    (boundary : ManagedExecution UInt64 UInt64 String Realization.Bundle)
+    (registry : Retention.Registry) (directory : System.FilePath) (reference : Option ByteArray) :
     IO Retention.Retained := do
-  let (identity, _, output) ← selection ledger boundary registry call
-  let key := retentionKey id call.key
-  let tag := Lean.Json.compress (Lean.toJson ((← IO.getRandomBytes 16).data.map UInt8.toNat))
-  let (root, evidence) ← PublicationEvidence.captureAt registry.nix registry.client
-    ⟨registry.destination, tag, registry.storeDir⟩ output.outputPath
-  ledger.verify
-  if let some directory := handover then
-    unless ← NixExecutionBoundary.OutputRoot.present directory identity output.outputName
-        output.outputPath registry.client do
-      -- Another handoff may have finished before our check. A manifest
-      -- alone cannot explain the loss of the provisional root.
-      let some bytes ← registry.lookupReference key
-        | throw (IO.userError "missing provisional root before retention")
-      unless reference.all (· == bytes) && (← registry.matchesReference key bytes #[root]) do
-        throw (IO.userError "retention reference does not match the named result")
-      let .retained current ← registry.observeReference bytes tag
-        | throw (IO.userError "missing active retention after provisional root removal")
-      ledger.verify
-      return current
-  let retained ← match reference with
-    | none => registry.ensure key evidence
-    | some bytes => do
-      unless ← registry.matchesReference key bytes #[root] do
-        throw (IO.userError "retention reference does not match the named result")
-      let .retained live ← registry.resumeReference bytes tag (some #[root])
-        | throw (IO.userError "named retention binding is missing or released")
-      pure live
-  if let some directory := handover then
-    registry.withRetained key retained do
-      ledger.verify
-      NixExecutionBoundary.OutputRoot.release directory identity output.outputName
-        output.outputPath registry.client
-  ledger.verify
-  return retained
+  let some checked := checkRetired target boundary receipt
+    | throw (IO.userError "retired grant or managed execution identity changed")
+  let fetch := do
+    let bundle ← recoverChecked target boundary (some lineage) checked
+    pure (receipt.quiet.identity, target.assignment, bundle)
+  retainVia target.reservation registry target.proposal reference (some directory) lineage.verify
+    (selectionVia target.reservation registry target.proposal fetch)
 
 end Hydra.Controller.NamedRetention

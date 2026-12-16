@@ -331,27 +331,30 @@ in
     alternatecontroller = controller;
     alternateproducer = producer;
     inputcache = support.inputCache snapshots;
-    # After staging the last input, reuse the replica as a cold foreground
+    # After staging the last input, reuse the replica as a cold remote
     # worker. Only this guest can write the test derivation's start counter.
-    inputreplica = {
-      imports = [ (support.inputCache { }) ];
-    }
-    // lib.optionalAttrs (niks3 != null) {
-      virtualisation.memorySize = 1536;
-      system.extraDependencies = [
-        worker
-        logBuilder
-        pkgs.bash
-      ];
-      networking.firewall.allowedTCPPorts = [ builder.settings.port ];
-      nix.distributedBuilds = false;
-      nix.settings = {
-        sandbox = true;
-        extra-sandbox-paths = [ "/headless=/run/headless" ];
-        require-sigs = true;
-        substitute = false;
+    inputreplica =
+      { nodes, ... }:
+      {
+        imports = [ (support.inputCache { }) ];
+      }
+      // lib.optionalAttrs (niks3 != null) {
+        virtualisation.memorySize = 2048;
+        environment.systemPackages = [ nodes.alternatecontroller.services.niks3.package ];
+        system.extraDependencies = [
+          worker
+          logBuilder
+          pkgs.bash
+        ];
+        networking.firewall.allowedTCPPorts = [ builder.settings.port ];
+        nix.distributedBuilds = false;
+        nix.settings = {
+          sandbox = true;
+          extra-sandbox-paths = [ "/headless=/run/headless" ];
+          require-sigs = true;
+          substitute = false;
+        };
       };
-    };
   };
   testScript =
     { nodes, ... }:

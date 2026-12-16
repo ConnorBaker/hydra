@@ -20,9 +20,27 @@ build = wire.BuildSpec(source=b["source"], input_manifest_sha256=bytes.fromhex(b
 request = wire.SubmitRequest(identity=identity, build=build)
 with grpc.insecure_channel(endpoint) as channel:
     client = BuildIngressStub(channel)
+    if phase == "drop":
+        changed = wire.SubmitRequest(identity=identity, build=build)
+        changed.build.destination = "unapproved"
+        assert client.Submit(changed, timeout=15) == wire.SubmitReply(request=changed, rejected=wire.Marker())
+        # Discard the registration receipt. A new process must recover the key
+        # through Observe after ingress replacement, before retrying Submit.
+        client.Submit(request, timeout=15)
+        raise SystemExit(0)
+    if phase == "recover":
+        query = wire.ObserveRequest(identity=identity)
+        answer = client.Observe(query, timeout=15)
+        assert answer.query == query and answer.HasField("registered")
+        assert answer.registered.build == build
+        recovered = answer.registered.key
+        phase = "registered"
+    else:
+        recovered = None
     reply = client.Submit(request, timeout=15)
     assert reply.HasField("registered") and reply.request == request, reply
     key = reply.registered
+    assert recovered is None or recovered == key
     assert key.request >= 2**63 and key.generation == 0
     query = wire.ObserveRequest(identity=identity, expected_key=key)
     current = wire.Registration(key=key, build=build, decision=wire.Registration.UNKNOWN)

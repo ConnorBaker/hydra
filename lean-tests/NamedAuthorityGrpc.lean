@@ -1,4 +1,5 @@
 import HydraWorkerRpc.NamedAuthority.Grpc
+import HydraWorkerRpc.NamedAuthority.Managed.Codec
 
 /-! Reuse the same dispatch across invocations, including the ambiguous
 case in which the first claim committed and the worker retries. -/
@@ -97,7 +98,60 @@ private def checkBound : IO Unit := do
       throw (IO.userError "malformed instance reached authority")
   checkInterrupted cmd
 
+private def checkManaged : IO Unit := do
+  let d : Managed.Dispatch := ⟨2, 3, 4, 5, 2 ^ 80, "profile"⟩
+  let grant : Managed.Grant := ⟨2, 3, 4, toString d.assignment⟩
+  let approved : Managed.Command :=
+    .winner (.approved grant "authority" "token" "{}" "receiver" "/registry")
+  let scan : Managed.Command := .scan "scope" (some (1, 3, 1)) 2
+  -- The SQLite inventory compares canonical decimal text. "10" precedes "9".
+  let ten := ({d with request := 10}, "first")
+  let nine := ({d with request := 9}, "second")
+  let claim : Managed.Command := .claim d "scope" "occurrence"
+  let exchanges : List (Managed.Command × Managed.Result) := [
+    (.read d, .read none), (.read d, .read (some ("scope", "occurrence", none))),
+    (.read d, .read (some ("scope", "occurrence", some "evidence"))),
+    (claim, .acquired), (claim, .alreadyClaimed), (claim, .refused),
+    (.quiet d "scope" "occurrence" "evidence", .quiet true),
+    (.retire d "scope" "occurrence", .retire false), (scan, .scan #[ten, nine]),
+    (.winner (.dispatch 2 3), .winner .absent),
+    (.winner (.dispatch 2 3), .winner (.dispatch 4 d.assignment d.descriptor)),
+    (.winner (.retired grant), .winner (.retired d.descriptor d.assignment "scope" "occurrence" "evidence")),
+    (approved, .winner (.approved d.assignment false #[(4, 5, d.descriptor)] "{}"))]
+  let encode := Managed.encodeRequest (token 0) route
+  for (cmd, result) in exchanges, tag in [1:14] do
+    let request := encode cmd
+    let bytes := Managed.encodeReply request result
+    let decoded ← IO.ofExcept (Managed.decodeRequest route request)
+    let reply ← IO.ofExcept (Managed.decodeReply route request bytes)
+    let wire ← IO.ofExcept (hydra_authority_v1.ManagedReply.decode bytes)
+    unless decoded = cmd ∧ reply = result ∧ wire.outcome.toNat = tag do
+      throw (IO.userError s!"changed managed exchange {tag}")
+    for (actual, invocation) in [(route, Managed.encodeRequest (token 1) route cmd),
+        ({route with scope := route.history}, request), ({route with claimant := 6}, request)] do
+      if let .ok _ := Managed.decodeReply actual invocation bytes then
+        throw (IO.userError "managed receipt replayed across invocation or route")
+  let crossed := encode (.claim {d with descriptor := "other"} "scope" "occurrence")
+  if let .ok _ := Managed.decodeReply route crossed (Managed.encodeReply (encode claim) .acquired) then
+    throw (IO.userError "managed receipt crossed dispatches")
+  let bad : List (Managed.Command × Managed.Result) := [
+    (claim, .quiet true), (approved, .winner (.dispatch 4 d.assignment d.descriptor)),
+    (approved, .winner (.approved d.assignment false #[(4, 6, d.descriptor)] "{}")),
+    (approved, .winner (.approved 1 false #[(4, 5, d.descriptor)] "{}")),
+    (scan, .scan #[nine, ten]), (scan, .scan #[ten, ten]),
+    (scan, .scan #[({d with request := 1, assignment := 1}, "cursor")]),
+    (scan, .scan #[({d with claimant := 6}, "other")])]
+  for (cmd, result) in bad do
+    let request := encode cmd
+    if let .ok _ := Managed.decodeReply route request (Managed.encodeReply request result) then
+      throw (IO.userError "managed result disagreed with its request")
+  for malformed in [encode (.read {d with claimant := 6}), encode (.claim d "" "occurrence"),
+      encode (.scan "scope" none (2 ^ 32 + 1)), encode claim ++ ByteArray.mk #[40, 2]] do
+    if let .ok _ := Managed.decodeRequest route malformed then
+      throw (IO.userError "malformed managed request admitted")
+
 def main : IO Unit := do
+  checkManaged
   for (cmd, expected) in casesByTag, tag in [1:22] do
     discard <| checkResult cmd expected tag
   checkBound
@@ -113,4 +167,4 @@ def main : IO Unit := do
     if status.code == .ok || !bytes.isEmpty then throw (IO.userError "unconfirmed release acknowledged")
   if let .ok _ := decodeReply release (encodeReply release (.claim .acquired)) then
     throw (IO.userError "wrong operation accepted")
-  IO.println "Named authority checked all 21 result tags and rejected replay and ambiguous release"
+  IO.println "Named authority checked 21 common and 13 managed result tags, replay and ambiguous release"

@@ -1,0 +1,93 @@
+syntax = "proto3";
+
+package hydra.authority.v1;
+
+import "control.proto";
+
+// Trusted managed workers only. Use fresh 32-byte invocations on every
+// physical attempt and canonical unsigned decimals for all string IDs.
+service ManagedAuthority {
+  rpc Invoke(ManagedRequest) returns (ManagedReply);
+}
+
+enum ManagedOperation {
+  MANAGED_OPERATION_UNSPECIFIED = 0;
+  READ_MANAGED = 1;
+  CLAIM_MANAGED = 2;
+  RECORD_QUIET = 3;
+  RETIRE_UNSETTLED = 4;
+  SCAN_UNSETTLED = 5;
+  WINNER_DISPATCH = 6;
+  WINNER_RETIRED = 7;
+  WINNER_APPROVED = 8;
+}
+
+message ManagedRequest {
+  bytes invocation = 1;
+  string history = 2;
+  string scope = 3;
+  string claimant = 4;
+  ManagedOperation kind = 5;
+  hydra.worker.v1.HeldDispatch dispatch = 6;
+  string boundary = 7;
+  string occurrence = 8;
+  string evidence = 9;
+  uint32 limit = 10;
+  // Scan cursor (all three or none), or winner grant identity.
+  string request = 11;
+  string generation = 12;
+  string assignment = 13;
+  string operation = 14;
+  // Approval lookup only.
+  string authority = 15;
+  string token = 16;
+  string build = 17;
+  string receiver = 18;
+  string directory = 19;
+}
+
+enum ManagedOutcome {
+  MANAGED_OUTCOME_UNSPECIFIED = 0;
+  NO_PERMISSION = 1;
+  PERMITTED = 2;
+  QUIESCENT = 3;
+  MANAGED_ACQUIRED = 4;
+  MANAGED_ALREADY_CLAIMED = 5;
+  MANAGED_REFUSED = 6;
+  QUIET_RESULT = 7;
+  RETIRE_RESULT = 8;
+  SCAN_RESULT = 9;
+  WINNER_ABSENT = 10;
+  DISPATCH_RESULT = 11;
+  RETIRED_RESULT = 12;
+  APPROVED_RESULT = 13;
+}
+
+message ManagedRow {
+  hydra.worker.v1.HeldDispatch dispatch = 1;
+  string occurrence = 2;
+}
+
+message ManagedOffer {
+  string operation = 1;
+  string claimant = 2;
+  string descriptor = 3;
+}
+
+message ManagedReply {
+  ManagedRequest echo = 1;
+  ManagedOutcome outcome = 2;
+  string boundary = 3;
+  string occurrence = 4;
+  string evidence = 5;
+  bool accepted = 6;
+  message Rows { repeated ManagedRow entries = 1; }
+  Rows rows = 7;
+  string operation = 8;
+  string assignment = 9;
+  string descriptor = 10;
+  bool held = 11;
+  message Offers { repeated ManagedOffer entries = 1; }
+  Offers offers = 12;
+  string registration = 13;
+}

@@ -33,6 +33,7 @@ public inductive LaunchLedger where
   | sqlite (executable database : System.FilePath)
   | sqliteEvidence (executable database : System.FilePath)
   | sqliteNamed (executable database : System.FilePath)
+  | remoteNamed (history scope : String) (claimant : UInt64) (host : String) (port timeoutMs : Nat)
   | postgres (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
   | postgresEvidence (service : RecoveryPostgres.Service) (pool : String) (slots : UInt64)
   | postgresEvidenceRouted (target : RecoveryPostgres.Routing.Target) (pool : String) (slots : UInt64)
@@ -44,6 +45,10 @@ private def LaunchLedger.validate : LaunchLedger → IO Unit
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     unless executable.isAbsolute && database.isAbsolute do
       throw (IO.userError "managed SQLite requires absolute executable and database paths")
+  | .remoteNamed history scope _ host port timeoutMs => do
+    unless history.length == 64 && scope.length == 64 && !host.isEmpty &&
+        0 < port && port < UInt16.size && timeoutMs > 0 do
+      throw (IO.userError "invalid remote named launch route")
   | .postgres service _ _ | .postgresEvidence service _ _ => service.validate
   | .postgresRouted target _ _ => target.validate
   | .postgresRoutedAuthority target _ _ | .postgresEvidenceRouted target _ _ => target.validate
@@ -51,7 +56,7 @@ private def LaunchLedger.validate : LaunchLedger → IO Unit
 private def LaunchLedger.domain : LaunchLedger → Option String
   | .sqlite .. => some "hydra_reserved"
   | .sqliteEvidence .. | .postgresEvidence .. | .postgresEvidenceRouted .. => some "hydra_reserved_evidenced"
-  | .sqliteNamed .. => some "hydra_resource_reserved"
+  | .sqliteNamed .. | .remoteNamed .. => some "hydra_resource_reserved"
   | _ => none
 
 private def LaunchLedger.checkOrigin (ledger : LaunchLedger) (origin : Option (String × String)) :
@@ -67,6 +72,10 @@ private def LaunchLedger.pin (ledger : LaunchLedger) (boundary : Boundary)
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     let some expected := lineage | throw (IO.userError "missing SQLite ledger binding")
     discard <| SQLiteHistory.queryPinned expected executable database "SELECT 1;"
+  | .remoteNamed history .. =>
+    let some expected := lineage | throw (IO.userError "missing remote launch authority")
+    unless expected.identity == history do throw (IO.userError "remote launch history changed")
+    expected.verify
   | .postgresEvidence service pool slots =>
     (← RecoveryPostgres.detachedEvidence service pool slots origin).verify
   | .postgresEvidenceRouted target pool slots =>
@@ -82,6 +91,7 @@ public def LaunchLedger.readClaim (ledger : LaunchLedger) (grant : Handle UInt64
     (origin : Option (String × String) := none) : IO (Option Recovery.ManagedPermission) := do
   ledger.checkOrigin origin
   match ledger with
+  | .remoteNamed .. => throw (IO.userError "detached launch requires remote authority reader")
   | .sqlite executable database | .sqliteEvidence executable database | .sqliteNamed executable database =>
     let some (domain, identity) := origin | throw (IO.userError "missing SQLite ledger binding")
     Recovery.readManagedSQLiteAt domain identity executable database grant.key grant.dispatch
@@ -109,7 +119,7 @@ private def LaunchLedger.routedObservation? (ledger : LaunchLedger) (grant : Han
 
 private def LaunchLedger.workDescriptor (ledger : LaunchLedger) (descriptor : String) : Except String String :=
   match ledger with
-  | .sqliteNamed .. => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
+  | .sqliteNamed .. | .remoteNamed .. => (·.1) <$> LaunchDescriptor.NamedCapacity.interpret descriptor
   | _ => pure descriptor
 
 private inductive ClaimObservation where
@@ -312,11 +322,28 @@ private def Handoff.joinBuild (handoff : Handoff) (installable : String)
     throw (IO.userError "invalid managed Nix command report")
   return observed
 
+/-- Recheck a managed claim at the pinned remote route before local admission. -/
+public abbrev RemoteReader :=
+  String → String → UInt64 → String → Nat → Nat → Handle UInt64 UInt64 String →
+    IO (Option Recovery.ManagedPermission)
+
+private def LaunchLedger.observeWithReader (ledger : LaunchLedger) (grant : Handle UInt64 UInt64 String)
+    (origin : Option (String × String)) (remote : RemoteReader) (rooted : Bool) :
+    IO ClaimObservation := do
+  match ledger with
+    | .remoteNamed history scope claimant host port timeoutMs => do
+      unless origin == some ("hydra_resource_reserved", history) &&
+          grant.dispatch.claimant == claimant && rooted do
+        throw (IO.userError "remote managed launch origin changed")
+      pure (ClaimObservation.observed (← remote history scope claimant host port timeoutMs grant))
+    | ledger => ledger.observeClaim grant origin
+
 /-- Entry point for the trusted detached executor. It verifies the exact
 durable claim before entering the separate local gate. The retry disposition
 is available only before admission. Ambiguous executor or manager failure
 after admission retains the hold. -/
-public def execute (request : String) : IO ExecutionDisposition := do
+public def executeWithReader (request : String)
+    (remote : RemoteReader) : IO ExecutionDisposition := do
   let json ← IO.ofExcept (Json.parse request)
   let (handoff, nixStore) ←
     if (json.getObjVal? "handoff").isOk || (json.getObjVal? "nixStore").isOk then do
@@ -342,7 +369,8 @@ public def execute (request : String) : IO ExecutionDisposition := do
   let installable ← Agent.selectedInstallable selected.storeDir selected.job selected.output
   let request ← IO.ofExcept (Evaluator.DerivationEvidence.request
     selected.storeDir selected.job selected.output)
-  let .observed claim ← config.launches.observeClaim grant handoff.origin | return .retryPendingRoute
+  let observation ← config.launches.observeWithReader grant handoff.origin remote nixStore.isSome
+  let .observed claim := observation | return .retryPendingRoute
   let some claim := claim | throw (IO.userError "managed Nix launch permission missing or ineligible")
   unless claim.identity = boundary.identity binding do
     throw (IO.userError "managed Nix launch permission belongs to another execution boundary")
@@ -368,6 +396,11 @@ public def execute (request : String) : IO ExecutionDisposition := do
       return (.ok report, some (transcript.encode outLink.isSome)))
     | throw (IO.userError "the execution handoff was already reserved or retired")
   return .completed (← IO.ofExcept result)
+
+/-- Detached execution without any network launch reader. -/
+public def execute (request : String) : IO ExecutionDisposition :=
+  executeWithReader request fun _ _ _ _ _ _ _ =>
+    throw (IO.userError "missing managed launch authority client")
 
 private def LaunchLedger.executorOptions : LaunchLedger → Array String
   | .postgresRouted .. | .postgresRoutedAuthority .. | .postgresEvidenceRouted .. =>

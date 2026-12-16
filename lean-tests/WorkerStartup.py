@@ -110,7 +110,10 @@ def reject(settings, message, *options, instance=None):
 
 
 reject(dict(direct, ledger={}), "unexpected field ledger")
-reject(dict(direct, managedNix={"directory": str(root)}), "unexpected field managedNix")
+remote_boundary = {"directory": str(root), "retentionDirectory": str(root / "results")}
+reject(dict(direct, managedNix={"directory": str(root)}), "remote managed execution requires retention")
+reject(dict(direct, managedNix=remote_boundary, namedAuthority=dict(remote, trustDirectSuccess=True)),
+       "without warmPool or direct trust")
 reject(dict(direct, namedAuthority=dict(remote, scope="")), "64 lowercase hexadecimal")
 reject(dict(direct, namedAuthority=dict(remote, port=65536)), "port in 1 through 65535")
 reject(dict(direct, namedAuthority=dict(remote, trustDirectSucess=True)), "unexpected field")
@@ -121,6 +124,7 @@ reject(dict(pins, ledger={"trustDirectSuccess": True}), "unexpected field trustD
 warm = dict(direct, namedAuthority=dict(remote, warmPool=True))
 uid = "861bcc80-b040-403c-b980-00aa362e42ee"
 reject(warm, "requires HYDRA_WORKER_INSTANCE")
+reject(dict(warm, managedNix=remote_boundary), "without warmPool or direct trust", instance=uid)
 for bad in ("", " ", "x/y", "pod\n", "a" * 129):
     reject(warm, "invalid worker instance", instance=bad)
 for bad in (None, "true", 1):

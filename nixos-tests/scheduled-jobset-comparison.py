@@ -828,6 +828,8 @@ for host, remote, destination, name, address, client in (
             assert replay_snapshot(host, remote) == replay[-1]
             with subtest("Submit a cold approved build and replay its direct delivery with the worker offline"):
                 deliveries.append(direct_delivery(host, remote, destination, client, transfer))
+            with subtest("Recover a managed remote submission and verify its selected receiving closure"):
+                deliveries.append(approved_build(host, remote, destination, tools["executor"], inputreplica, transfer))
             with subtest("Run an approved build on a cold foreground worker and refuse managed publication"):
                 approved_build(host, remote, destination, tools["executor"], inputreplica)
             remote.shutdown()
