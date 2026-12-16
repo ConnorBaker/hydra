@@ -436,6 +436,9 @@ def check_component_imports(graph, roots, libraries):
         "hydra-managed-warm-issuer-postgres": (
             "hydra-lib-queue-sqlite", "hydra-lib-registry-sqlite", "hydra-lib-worker-server",
             "hydra-lib-worker-rpc", "HydraStore.DerivationFootprint",
+            "HydraNixExecution.NixExecutionBoundary.Core",
+            "HydraNixExecution.NixExecutionBoundary.SystemdUnit",
+            "HydraManagedBuild.NixExecutionBoundary.Build",
         ),
         "hydra-scheduler-postgres": (
             "hydra-lib-admission-rpc", "hydra-lib-evaluation-rpc",
