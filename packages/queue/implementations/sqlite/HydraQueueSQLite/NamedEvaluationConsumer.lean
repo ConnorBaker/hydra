@@ -5,7 +5,7 @@ public import HydraQueue.NamedEvaluationConsumer.Route
 public import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
-import HydraQueueSQLite.DurableQueue.Cursor
+import HydraQueueSQLite.DurableQueue.HeldRound
 import HydraAdmission.RemoteEvaluationWork.Quiescence
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -142,23 +142,16 @@ public def run (decode : ExecutionDecoder) (config : Config) (maximumEvaluation 
     NamedEvaluationMaterialization.openRounds sqlite config.ledger registrations config.pool store config.resourceLimits
       maximumEvaluation batch policy (fun authority => routes[authority]?.map Prod.snd)
   let roster := config.evaluators.map fun route => (route.authority, toString route.claimant)
-  let lineage := store.authority.lineage
-  let observe ← DurableQueue.SQLiteCursor.openEvaluationSweep sqlite config.ledger roster lineage
+  let some lineage := store.authority.lineage
+    | throw (IO.userError "missing named evaluation ledger identity")
+  let source ← DurableQueue.HeldRound.SQLite.openSource sqlite config.ledger
+    (.evaluation maximumEvaluation roster) lineage batch
   repeat
     if ← IO.checkCanceled then return
     let reportTask ← reports.mapM fun sweep => IO.asTask (prio := .dedicated) (sweep sliceMs)
-    let result ← (DurableQueue.WindowCursor.withPage observe
-      (fun after => ResourceReservedSQLite.heldRound sqlite config.ledger maximumEvaluation after
-          batch (lineage := lineage)) fun rows finish => do
-      let workers ← rows.mapM fun row => IO.asTask (prio := .dedicated) (advanceHeld decode sqlite store routes row)
-      let mut failed := false
-      for (row, worker) in rows.zip workers do
-        if let .error cause ← IO.wait worker then
-          failed := true
-          IO.eprintln s!"hydra-scheduler: held evaluation {row.anchor}: {cause}"
-      finish do
-        if failed && once then throw (IO.userError "the evaluation pass had unavailable observations")
-      : IO Unit).toBaseIO
+    let result ← (DurableQueue.HeldRound.run source
+      (fun row => advanceHeld decode sqlite store routes ⟨row.call, row.assignment⟩)
+      (pure ()) once).toBaseIO
     let reportResult ← reportTask.mapM fun task => do
       return ← IO.wait task
     if let .error cause := result then

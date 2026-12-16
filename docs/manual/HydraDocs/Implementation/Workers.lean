@@ -70,6 +70,8 @@ import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.DurableQueue.Pins
 import HydraQueueNix.DurableQueue.RealizationEligibility
 import HydraQueueSQLite.DurableQueue.Cursor
+import HydraQueueSQLite.DurableQueue.HeldRound
+import HydraQueuePostgres.HeldRound
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Cold
 import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Service
@@ -404,6 +406,14 @@ Both named consumers pin held-grant reads and cursor updates to the ledger histo
 Each round scans the role’s request range through the highest held request ID seen at the start. Pages sort request IDs numerically, then generations and operations as text. After attempting a page, even if individual calls fail, the consumer saves the last tuple and upper bound together if the cursor revision still matches. An empty suffix starts a fresh round even if the grant at the upper bound disappeared.
 
 Without that limit, a higher request arriving before each one-row pass can keep the scan from returning to the first grant. Higher IDs now wait for a later round. New grants in the remaining range can still join this one. Overlapping consumers can attempt the same page. A {bpref "held-grant-revisit"}[revisit] guarantees neither dispatch nor release.
+:::
+
+:::theorem "held-round-consideration" (parent := "queue-admission-implementation") (uses := "held-grant-rounds, postgres-held-page") (lean := "Hydra.Controller.DurableQueue.HeldRound.Role, Hydra.Controller.DurableQueue.HeldRound.Grant, Hydra.Controller.DurableQueue.HeldRound.Source, Hydra.Controller.DurableQueue.HeldRound.consider, Hydra.Controller.DurableQueue.HeldRound.run, Hydra.Controller.DurableQueue.HeldRound.run_ok, Hydra.Controller.DurableQueue.HeldRound.SQLite.grant, Hydra.Controller.DurableQueue.HeldRound.SQLite.read, Hydra.Controller.DurableQueue.HeldRound.SQLite.openSource, Hydra.Controller.DurableQueue.HeldRound.SQLite.openSource_ok, Hydra.Controller.DurableQueue.HeldRound.SQLite.read_ok, Hydra.Controller.DurableQueue.HeldRound.Postgres.grant, Hydra.Controller.DurableQueue.HeldRound.Postgres.read, Hydra.Controller.DurableQueue.HeldRound.Postgres.read_ok")
+A successful scheduler round considered the rows returned at the observed cursor and completed the caller’s check after consideration. With a marker it attempted a comparison at that revision, which may have lost. A successful one-shot round also requires consideration to report no failed visit.
+
+Both named SQLite consumers use this round. Opening supplies the roster’s observer and a read at the same ledger and role range. The read preserves the ordered calls, assignments and marker from the fixed-bound SQLite scan. The ordinary named PostgreSQL reader projects the same grant type from its checked page and returns its native continuation. In `HeldPage.lean`, an unavailable visit advances the SQLite cursor. After restart the next grant is found both before and after releasing the previous one.
+
+The source must supply faithful ordered pages, valid markers and revision checks on a protected ledger. The grant type indexes the callback by role and ledger handle. It cannot authenticate a source or authorize dispatch. The PostgreSQL reader still needs a durable roster cursor, upper bound selection and wrap policy before it can supply this round. Report sweeps run independently.
 :::
 
 :::theorem "held-grant-progress" (parent := "queue-admission-implementation") (uses := "held-grant-rounds, held-grant-revisit") (lean := "Hydra.Completion.ResourceReservedSQLite.heldUpper, Hydra.Completion.ResourceReservedSQLite.markerFields, Hydra.Completion.ResourceReservedSQLite.markerText, Hydra.Completion.ResourceReservedSQLite.held_step, Hydra.Completion.ResourceReservedSQLite.finite_anchors, Hydra.Completion.ResourceReservedSQLite.held_progress")
