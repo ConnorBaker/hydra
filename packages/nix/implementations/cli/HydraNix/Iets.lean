@@ -88,17 +88,30 @@ public def withProcesses (use : Processes → IO α) : IO α := do
   let processes : Processes := ⟨← Std.Mutex.new {}⟩
   try use processes finally processes.close
 
+/-- The process request after any verified source preparation, shared by
+ordinary report collection and the raw inventory collector. -/
+public def spawnArgs (executable : String) (args : Array String)
+    (controlled : Option IetsContext.Launch) : IO.Process.SpawnArgs where
+  toStdioConfig := evaluatorStdio
+  cmd := executable
+  args := #["eval-jobs"] ++ args
+  env := (controlled.map (·.environment)).getD #[("IETS_NIX_FALLBACK", some "never")]
+  cwd := controlled.map fun _ => ⟨"/"⟩
+  inheritEnv := controlled.isNone
+  setsid := true
+
+/-- A qualified process uses the bound environment without inheriting worker
+settings. The executable and prepared options pass through unchanged. -/
+public theorem controlled_spawn (launch : IetsContext.Launch) (prepared : Array String) :
+    let request := spawnArgs launch.executable prepared (some launch)
+    request.cmd = launch.executable ∧ request.args = #["eval-jobs"] ++ prepared ∧
+    request.inheritEnv = false ∧ request.env = launch.environment ∧ request.cwd = some ⟨"/"⟩ :=
+  ⟨rfl, rfl, rfl, rfl, rfl⟩
+
 private def withProcess (processes : Option Processes) (executable : String) (args : Array String)
     (controlled : Option IetsContext.Launch)
     (use : EvaluatorProcess → IO Unit → IO α) : IO α := do
-  let spawn : IO EvaluatorProcess := IO.Process.spawn {
-    toStdioConfig := evaluatorStdio
-    cmd := executable
-    args := #["eval-jobs"] ++ args
-    env := (controlled.map (·.environment)).getD #[("IETS_NIX_FALLBACK", some "never")]
-    cwd := controlled.map fun _ => ⟨"/"⟩
-    inheritEnv := controlled.isNone
-    setsid := true }
+  let spawn : IO EvaluatorProcess := IO.Process.spawn (spawnArgs executable args controlled)
   let some processes := processes | do
     let child ← spawn
     use child child.kill
@@ -175,8 +188,9 @@ public def run (executable : String) (args : Array String) (onReport : Report �
 terminators. The caller interprets and validates each record. A consumer
 error stops the producer through the same process lifecycle as `run`. -/
 public def runRaw (executable : String) (args : Array String) (emit : ByteArray → IO Unit)
-    (processes : Option Processes := none) : IO (Except RunError Unit) :=
-  runWith processes executable args none (fun _ => .ok ()) (fun _ line => emit line.toUTF8)
+    (processes : Option Processes := none) (controlled : Option IetsContext.Launch := none) :
+    IO (Except RunError Unit) :=
+  runWith processes executable args controlled (fun _ => .ok ()) (fun _ line => emit line.toUTF8)
 
 /-- Adapt an Iets invocation to the evaluator backend. The event retains the
 original JSONL line for observers and the parsed report for ingestion. -/

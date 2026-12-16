@@ -95,10 +95,20 @@ public def fromDescriptor (descriptor : Option Json) (source executable : String
   let count ← descriptor.getObjValAs? Nat "count"
   let depth ← descriptor.getObjValAs? Nat "depth"
   unless chunk < count && count < UInt32.size && depth < UInt32.size do throw "invalid verified Iets geometry"
-  let expected := rawArgs ++ #["--pure-eval", "--option", "allow-import-from-derivation", "false",
-    "--max-jobs", "0", "--chunks", toString count, "--chunk", toString chunk, "--chunk-depth", toString depth]
-  unless args == expected do throw "unsupported options for verified Iets evaluation"
-  return some ⟨contract, source, sourceRoot, executable, executableRoot, expected.push source,
+  let common := rawArgs ++ #["--pure-eval", "--option", "allow-import-from-derivation", "false",
+    "--max-jobs", "0"]
+  let partition := #["--chunks", toString count, "--chunk", toString chunk, "--chunk-depth", toString depth]
+  -- Mixed profiles put the partition in the descriptor. The collector prepends
+  -- it once, while ordinary profiles carry it in their evaluation arguments.
+  let command ← match descriptor.getObjVal? "branchInventory" with
+    | .ok inventory => do
+      unless (← inventory.getObjValAs? Nat "version") == 1 && args == common do
+        throw "unsupported options for verified Iets inventory"
+      pure (#["--emit-branch-inventory"] ++ partition ++ common)
+    | .error _ => do
+      unless args == common ++ partition do throw "unsupported options for verified Iets evaluation"
+      pure args
+  return some ⟨contract, source, sourceRoot, executable, executableRoot, command.push source,
     executable ++ ".hydra-no-config", scratch⟩
 
 /-- Compare the complete command reaching the process boundary with the bound launch. -/

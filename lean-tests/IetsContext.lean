@@ -68,14 +68,34 @@ private def checkContract : IO Unit := do
     "a text value in the reserved context namespace silently disabled validation"
   let ordinary ← profile { bound with context := "legacy input context".toUTF8 }
   check ((← IO.ofExcept (validate ⟨"/verified-work"⟩ bound ordinary)).isNone) "the existing profile opted in implicitly"
+  let mixed := { bound with inventoryRowLimit := some 16 }
+  let configured ← profile mixed
+  let some launch ← IO.ofExcept (validate ⟨"/verified-work"⟩ mixed configured)
+    | throw (IO.userError "the inventory profile lost its controlled launch")
+  let partition := #["--chunks", "1", "--chunk", "0", "--chunk-depth", "2"]
+  let command := #["--emit-branch-inventory"] ++ partition ++ configured.evaluationArgs.push source
+  check (launch.matches executable command && !(launch.matches executable (command.extract 1 command.size)))
+    "the controlled collector did not bind its exact inventory flag"
+  for args in [configured.evaluationArgs ++ partition, configured.evaluationArgs.erase "--force-recurse",
+      configured.evaluationArgs ++ #["--option", "allow-import-from-derivation", "true"]] do
+    check (!(validate ⟨"/verified-work"⟩ mixed { configured with evaluationArgs := args }).isOk)
+      "the controlled collector allowed its options to drift"
+  check (!(validate ⟨"relative"⟩ mixed configured).isOk) "the collector accepted a relative scratch directory"
 
 private def runNative (sqlite scratch nixStore executable source sourceNarHash evaluatorNarHash : String)
     (mode : String) : IO Unit := do
   let contract : IetsContext.Contract := ⟨nixStore, sourceNarHash, evaluatorNarHash⟩
   let bound := input contract source executable
+  let bound := if mode.startsWith "mixed" then { bound with inventoryRowLimit := some 16 } else bound
   let configured ← profile bound
   let dir : System.FilePath := ⟨scratch⟩
   let journal ← SQLiteJournal.openJournal ⟨sqlite⟩ (dir / "probe.sqlite3")
+  if mode == "mixed" then
+    let changed := { configured with evaluationArgs := configured.evaluationArgs.erase "--force-recurse" }
+    let .error _ ← (Profiles.openService journal executable #[changed] (controlledScratch := some dir)).toBaseIO
+      | throw (IO.userError "a controlled collector opened without force recursion")
+    let .error _ ← (Profiles.openService journal executable #[configured]).toBaseIO
+      | throw (IO.userError "a controlled collector opened without scratch")
   let captured ← IO.Promise.new (α := Option Profiles.CaptureResult)
   let worker ← Profiles.openService journal executable #[configured]
     (fun _ result => captured.resolve (some result)) (some dir)
@@ -83,15 +103,35 @@ private def runNative (sqlite scratch nixStore executable source sourceNarHash e
   let expected := configured.binding executable
   let .error .invalidOperation ← worker.start request (some expected)
     | throw (IO.userError "the verified worker started without attributed operation")
+  let changed ← profile { bound with inventoryRowLimit := some 17 }
+  let .error .bindingMismatch ← worker.start request (some (changed.binding executable)) bound.operation
+    | throw (IO.userError "the worker accepted a different inventory bound")
   let .ok .admitted ← worker.start request (some expected) bound.operation
     | throw (IO.userError "the verified native attempt did not begin")
   let some (some result) ← IO.wait captured.result?
     | throw (IO.userError "the controlled native read lost its completion")
+  if mode == "mixed" then
+    let some capture ← IO.ofExcept (IetsInventoryProfile.ofDescriptor configured.bindingDescriptor)
+      | throw (IO.userError "missing collector mode")
+    let invocation := capture.invocation request.attempt (Profiles.journalBinding expected bound.operation)
+    let .ok observed ← IetsInventoryJournal.replay invocation (fun producer =>
+      pure (if producer == invocation.producer then some journal.reader else none)) 1 16
+      | throw (IO.userError "mixed replay lost the attributed journal")
+    let some tree := observed.reportTree | throw (IO.userError "verified mixed capture lost the full traversal")
+    let some (.ok _) := tree.answer ["available", "job"]
+      | throw (IO.userError "controlled recursion missed the nested job")
+    let some (.error diagnostic) := tree.answer ["experiment"]
+      | throw (IO.userError "verified inventory let an external fetch through")
+    check (diagnostic.message.contains "not allowed" || diagnostic.message.contains "forbidden")
+      s!"unexpected fetch failure: {diagnostic.message}"
+    let .ok .existing ← worker.start request (some expected) bound.operation
+      | throw (IO.userError "the verified mixed attempt did not replay")
+    return
   let .page page ← (IetsJournal.reader journal.reader).readPage request.attempt 0 32
     | throw (IO.userError "the controlled native journal was unavailable")
   check (page.source == Profiles.journalBinding expected bound.operation) "journal lost its verified launch binding"
   let rejected := match mode with
-    | "wrong-nar" => some "NAR hash differs"
+    | "wrong-nar" | "mixed-wrong-nar" => some "NAR hash differs"
     | "nul" => some "contains NUL"
     | "oversize" => some "argument bound"
     | _ => none

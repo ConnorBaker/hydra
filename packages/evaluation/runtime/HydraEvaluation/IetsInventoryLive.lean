@@ -49,17 +49,22 @@ public structure Command (geometry : Geometry) where
   private chunk : Fin geometry.count
   private executable : String
   private arguments : Array String
+  private controlled : Option IetsContext.Launch
 
 /-- Compile the opt-in collector arguments without altering the caller's
 attestation or the journal binding chosen by the profile authority. -/
 public def prepareCommand {geometry : Geometry} (chunk : Fin geometry.count) (executable : System.FilePath)
-    (source : Source) (options : Array String := #[]) : Except String (Command geometry) := do
+    (source : Source) (options : Array String := #[]) (controlled : Option IetsContext.Launch := none) :
+    Except String (Command geometry) := do
   unless executable.isAbsolute && !executable.toString.contains '\x00' do
     throw "Iets inventory needs an absolute collector executable"
   checkOptions options
   let source ← source.arguments
   let args := #["--emit-branch-inventory"] ++ geometry.flags chunk ++ options ++ source
-  return ⟨chunk, executable.toString, args⟩
+  if let some launch := controlled then
+    unless launch.matches executable.toString args do
+      throw "Iets inventory command differs from the verified launch"
+  return ⟨chunk, executable.toString, args, controlled⟩
 
 /-- One exact opt-in launch and the journal identity derived from it. -/
 public structure Launch (geometry : Geometry) where
@@ -94,7 +99,7 @@ public def Command.capture {geometry : Geometry} (command : Command geometry) (s
       let count ← accepted.get
       if count == rowLimit then throw (IO.userError "Iets inventory row limit exhausted")
       append row
-      accepted.set (count + 1)) processes
+      accepted.set (count + 1)) processes command.controlled
 
 /-- Capture with the binding created for the headless launch. -/
 public def capture {geometry : Geometry} (store : Store ByteArray ByteArray ByteArray)

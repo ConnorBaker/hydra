@@ -85,10 +85,8 @@ public def openService (journal : Store ByteArray ByteArray ByteArray) (executab
       if managed.contains profile.key then
         throw (IO.userError "managed local evaluator profile requires a local-store input")
     if let some mode ← IO.ofExcept (IetsInventoryProfile.ofDescriptor profile.bindingDescriptor) then
-      unless !controlled.contains profile.key do
-        throw (IO.userError "verified launch profiles do not select mixed Iets capture")
       let command ← IO.ofExcept (IetsInventoryLive.prepareCommand mode.chunk ⟨executable⟩
-        (.file profile.source) profile.evaluationArgs)
+        (.file profile.source) profile.evaluationArgs controlled[profile.key]?)
       mixed := mixed.insert profile.key ⟨mode, command⟩
     else if profile.evaluationArgs.any (fun arg => arg == "--emit-branch-inventory" ||
         arg.startsWith "--emit-branch-inventory=") then
