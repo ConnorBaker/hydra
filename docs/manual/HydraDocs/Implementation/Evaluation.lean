@@ -1344,6 +1344,14 @@ The `managed-iets-evaluator` VM passed on `x86_64-linux` at `79bffd7f` with one 
 The {bpref "managed-evaluator-execution-boundary"}[deployment obligation] still requires authenticated handoff, preserved commits and manager coverage of every descendant. Restoring an earlier database copy with the same identity can admit another begin. A manager that waits only for the direct child can report success while a descendant remains live.
 :::
 
+:::theorem "detached-owner-seal" (parent := "evaluation-admission-implementation") (uses := "detached-owner-competition, detached-owner-begin, managed-evaluation-marker-binding") (lean := "Hydra.Evaluator.ManagedIets.Detached.Acknowledged, Hydra.Evaluator.ManagedIets.Detached.Authority.seal_acknowledged, Hydra.Evaluator.ManagedIets.Detached.Authority.sealed_competitor")
+When a detached owner returns a sealed result for a protected handoff, the same journal handle acknowledged creation under the attributed source and accepted the terminal write for that attempt and report count. The write carries the logical outcome alone or a joined encoding for that attempt and source. Either a fresh seal or a replay can supply the acknowledgement.
+
+Place that owner's begin and a rival's begin at distinct positions in one preserved transaction history for the attempt. Assume both replies follow their preceding prefixes. The sealed owner came first. If the two valid operation tokens differ, the rival returns conflict and stops after acknowledgement and cleanup, even if its request arrived first.
+
+A SQLite counterexample swaps in a copy made before begin while the producer runs. The copy has the same journal ID and attempt, another source and an identical zero-report exit 23 marker without a join. The original handle replays that seal through the admission check and capture returns sealed. The original database still has no terminal. Preserve the commits through the reader's observation and establish manager coverage separately before releasing a charge.
+:::
+
 :::definition "shared-shard-evaluator-admission" (parent := "evaluation-admission-implementation") (uses := "shared-gateway-evaluation, web-shard-orchestration") (lean := "Hydra.Web.Jobsets.Sharded.coordinate, Hydra.Web.Jobsets.EvaluationAdmission.Pool.producer, Hydra.Web.Jobsets.EvaluationAdmission.Producer.openJournal")
 Each fixed child has a separate grant keyed by invocation and attempt. Saved placement checks producer authority, token and compiled profile. Capacity refusal leaves the child pending. Exact execution evidence permits individual settlement before partition completion. Successors can replay exact sealed children without Start, before or after physical release. Parent closure still requires settlement and coverage.
 :::
