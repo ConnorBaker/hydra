@@ -46,6 +46,15 @@ and builds.
 4. On **Machine status**, check the evaluator
    route and look for `19` under **Scheduler worker routes**.
 
+The example enables `readProposals` in [deployment.json](deployment.json).
+This option defaults to `false` and requires the bundled named scheduler
+and `remote.readGrants`. In **Run history**, expand **Position** under
+**Scheduling** when a grant matches the last recorded nonempty proposal
+batch. Compare positions only within the same batch and view. Filtering
+can change the numbers. These positions describe proposal order.
+They do not predict which job starts next. Restarting the launcher
+clears the proposal display while preserving the original grants.
+
 [deployment.json](deployment.json) enables `readSchedulerRoster`.
 The launcher takes worker routes from [queue.json](queue.json) at
 startup. A listed route can be offline. This option defaults to `false`

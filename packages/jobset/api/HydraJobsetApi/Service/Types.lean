@@ -839,6 +839,14 @@ public structure GrantObservation where
   held : Bool
   deriving BEq, Repr
 
+/-- Position in one observed proposal matching this grant's route.
+The opaque batch identity permits comparison only within the same proposal. -/
+public structure ProposalObservation where
+  batch : String
+  /-- One-based position among matching selections visible on this page. -/
+  position : Nat
+  deriving BEq, Repr
+
 /-- Registration alone supplies no decision. Assignment is a separate
 observation on pending work and does not attest a live worker. -/
 public structure Work where
@@ -850,6 +858,8 @@ public structure Work where
   request : Option WorkKey := none
   /-- Optional disclosure of the winner, including after settlement. -/
   grant : Option GrantObservation := none
+  /-- Separate proposal evidence, only for a disclosed grant. -/
+  proposal : Option ProposalObservation := none
   deriving Repr
 
 /-- One admitted realization, preserving the original selection. -/
@@ -926,10 +936,13 @@ public def CatalogQuery.valid (query : CatalogQuery) : Bool :=
   0 < query.limit && query.before.all CatalogCursor.valid
 
 private def Work.valid (work : Work) : CatalogSource → Bool
-  | .direct => work.grant.isNone && work.request.isNone && work.assigned.isNone &&
+  | .direct => work.proposal.isNone && work.grant.isNone && work.request.isNone && work.assigned.isNone &&
       work.status.any (· != .cancelled)
-  | .registry => work.grant.isNone && work.request.isNone && work.assigned.isNone && work.status.isNone
-  | .scheduled => (work.assigned.isNone || work.status == some .pending) &&
+  | .registry => work.proposal.isNone && work.grant.isNone && work.request.isNone && work.assigned.isNone && work.status.isNone
+  | .scheduled => (work.proposal.all fun p =>
+        work.grant.isSome && 0 < p.position && p.position ≤ 1024 && p.batch.length == 32 &&
+        p.batch.toList.all (fun c => "0123456789abcdef".toList.contains c)) &&
+      (work.assigned.isNone || work.status == some .pending) &&
       work.status.all (fun s => s != .running && work.request.isSome) &&
       (work.grant.isNone || work.assigned == some true ||
         work.status.any fun s => [.succeeded, .failed, .cancelled].contains s)
@@ -938,15 +951,22 @@ private def Catalog.checkRows (page : Catalog) (query : CatalogQuery) : Bool := 
   unless page.runs.size ≤ query.limit &&
       query.before.all (·.scope == page.scope) do return false
   let mut previous := query.before.map (·.id)
+  let mut proposals : Array ProposalObservation := #[]
   for row in page.runs do
     unless 0 < row.handle.id && previous.all (row.handle.id < ·) &&
         !row.handle.epoch.any (·.trimAscii.isEmpty) && row.evaluation.valid page.source &&
         (page.source != .direct || row.attempt.isNone) do return false
+    if let some p := row.evaluation.proposal then proposals := proposals.push p
     for build in row.builds do
+      if let some p := build.work.proposal then proposals := proposals.push p
       unless validJob build.selection.name && validOutput build.selection.output &&
           build.work.valid page.source && (page.source != .direct || build.ordinal.isNone) do
         return false
     previous := some row.handle.id
+  if let some first := proposals[0]? then
+    unless proposals.size ≤ 1024 && proposals.all (·.batch == first.batch) &&
+        (proposals.map (·.position)).qsort (· < ·) == (Array.range proposals.size).map (· + 1) do
+      return false
   return page.next.all fun cursor =>
     page.runs.size == query.limit && cursor.scope == page.scope && some cursor.id == previous
 

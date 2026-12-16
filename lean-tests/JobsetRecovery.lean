@@ -1,3 +1,4 @@
+import HydraQueueSQLite.DurableQueue
 import HydraCompletionSQLite.Store
 import HydraWeb.Jobsets.NamedCatalog
 import HydraRegistrySQLite.JobsetRunRegistry
@@ -43,9 +44,20 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
   let key : Key := ⟨first.attempt.invocation, first.attempt.number⟩
   let #[(_, op, offer)] ← NamedQueue.registeredOffers registry config first
     | throw (IO.userError "missing evaluator enrollment")
-  store.reserve key
-  let .grant (.recorded (.granted 0)) ← store.grant key op offer
-    | throw (IO.userError "missing original grant")
+  let directory := database.addExtension "proposals"
+  IO.FS.createDir directory
+  let scheduler : DurableQueue.Config := {
+    sqlite := some sqlite, registrations := source, ledger, pool := config.pool
+    resourceLimits := some config.resourceLimits, proposalDirectory := some directory
+    evaluationScopes := #[(Lean.toJson busy).compress] }
+  -- The ordinary planner callback must work without any stdout reporting.
+  discard <| DurableQueue.run scheduler true
+  discard <| DurableQueue.run scheduler true
+  let scope : ProposalBatch.Scope := ⟨lineage.identity, identity, config.pool⟩
+  let expected : ProposalBatch.Row := ⟨true, key.request, key.generation, op, offer.claimant⟩
+  let some batch ← DurableQueue.ProposalFile.reader directory scope
+    | throw (IO.userError "missing checked proposal after an empty sweep")
+  unless batch.rows == #[expected] do throw (IO.userError "incorrect proposal binding")
   discard <| register durable waiting "other"
   let read := NamedCatalog.read sqlite source config lineage identity targets "237"
   let .page { runs := #[head], next := some next, .. } ← read ⟨none, 1⟩
@@ -78,6 +90,40 @@ private def catalog (sqlite database : System.FilePath) : IO Unit := do
         run.evaluation.grant == some ⟨op, offer.claimant, 0, held⟩ do
       throw (IO.userError "pending winner disagrees with exact reservation")
   winner true
+  let position := fun (showGrants : Bool) => do
+    let .page { runs := #[run], .. } ← NamedCatalog.read sqlite source
+        { config with proposalDirectory := some directory } lineage identity targets "237" ⟨some next, 1⟩ showGrants
+      | throw (IO.userError "missing proposal page")
+    unless showGrants == run.evaluation.grant.isSome do throw (IO.userError "proposal changed grant disclosure")
+    return run.evaluation.proposal
+  unless (← position true) == some ⟨batch.token, 1⟩ && (← position false).isNone do
+    throw (IO.userError "wrong order or disclosed a proposal without a grant")
+  let write := DurableQueue.ProposalFile.writer directory
+  for different in [{scope with activation := other}, {scope with history := ""}, {scope with pool := "other"}] do
+    write different #[expected]
+    unless (← position true).isNone do throw (IO.userError "accepted an unrelated proposal history")
+  for row in [{expected with evaluation := false}, {expected with request := key.request + 1},
+      {expected with generation := key.generation + 1}, {expected with operation := op + 1},
+      {expected with claimant := offer.claimant + 1}] do
+    write scope #[row]
+    unless (← position true).isNone do throw (IO.userError "accepted a crossed proposal")
+  write scope #[expected, expected]
+  unless (← position true).isNone do throw (IO.userError "duplicate proposal key")
+  write scope #[{expected with request := key.request + 1}, expected]
+  unless (← position true).map (·.position) == some 1 do throw (IO.userError "disclosed a hidden proposal")
+  -- A second genuine batch visits the two fresh registrations in source
+  -- order. Catalog rows arrive in the opposite order. One scope is hidden
+  -- when the gateway is configured for just the last registration.
+  discard <| DurableQueue.run { scheduler with
+    evaluationScopes := #[(Lean.toJson waiting).compress, (Lean.toJson busy).compress] } true
+  let filtered := fun visible => NamedCatalog.read sqlite source {config with proposalDirectory := some directory}
+    lineage identity visible "237" ⟨none, 3⟩ true
+  let .page allPage ← filtered targets | throw (IO.userError "missing full page")
+  unless allPage.runs.map (fun r => r.evaluation.proposal.map (·.position)) == #[some 2, some 1, none] do
+    throw (IO.userError "lost proposal order")
+  let .page onePage ← filtered #[configured busy] | throw (IO.userError "missing filtered page")
+  unless onePage.runs.map (fun r => r.evaluation.proposal.map (·.position)) == #[some 1, none] do
+    throw (IO.userError "disclosed a proposal outside the visible scopes")
   unless ← store.release key 0 do throw (IO.userError "missing grant reservation")
   winner false
   let .expired ← read ⟨some { next with scope := "238" }, 1⟩

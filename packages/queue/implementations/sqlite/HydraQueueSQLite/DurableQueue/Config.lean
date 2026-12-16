@@ -104,6 +104,8 @@ public structure Config where
   withdrawals : Option (Array Withdrawal) := none
   /-- Emit structured diagnostics to stdout under this logical authority label. -/
   reportAuthority : Option String := none
+  /-- Private directory for the last observed nonempty named proposal. -/
+  proposalDirectory : Option System.FilePath := none
   /-- Fail closed when a configured directory has no adapter. -/
   requiresDirectory : Bool := false
 
@@ -135,6 +137,7 @@ public instance : FromJson Config where
       wakeOnRegistrationChange := (← json.getObjValAs? (Option Bool) "wakeOnRegistrationChange").getD false
       withdrawals := ← (fields.get? "withdrawals").mapM fromJson?
       requiresDirectory := fields.contains "executorDirectory"
+      proposalDirectory := ← json.getObjValAs? (Option System.FilePath) "proposalDirectory"
       reportAuthority := ← json.getObjValAs? (Option String) "reportAuthority" }
 
 end Hydra.Controller.DurableQueue

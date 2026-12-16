@@ -650,7 +650,14 @@ sub valid_restart_parent {
 
 sub _catalog_work {
     my ($work, $source) = @_;
-    my $has_grant = $source eq 'scheduled' && _record($work, qw(status assigned request grant));
+    my $has_proposal = $source eq 'scheduled' && _record($work, qw(status assigned request grant proposal));
+    if ($has_proposal) {
+        my $p = $work->{proposal};
+        return 0 unless _record($p, qw(batch position))
+            && _string($p->{batch}) && $p->{batch} =~ /\A[0-9a-f]{32}\z/
+            && _nat($p->{position}) && $p->{position} > 0 && $p->{position} <= 1024;
+    }
+    my $has_grant = $has_proposal || ($source eq 'scheduled' && _record($work, qw(status assigned request grant)));
     return 0 unless $has_grant || _record($work, qw(status assigned request));
     my ($status, $assigned, $key) = @$work{qw(status assigned request)};
     if ($source eq 'direct') {
@@ -713,11 +720,22 @@ sub catalog {
         && ($page->{source} // '') =~ /\A(?:direct|scheduled|registry)\z/
         && _epoch($page->{scope}) && (!$cursor || $scope eq $page->{scope})
         && ref $page->{runs} eq 'ARRAY' && @{$page->{runs}} <= $limit;
+    my ($batch, @positions);
     for my $row (@{$page->{runs}}) {
         _check_catalog_run($row, $page->{source});
+        for my $work ($row->{evaluation}, map { $_->{work} } @{$row->{builds}}) {
+            my $proposal = $work->{proposal} // next;
+            $batch //= $proposal->{batch};
+            die $invalid unless $batch eq $proposal->{batch};
+            push @positions, $proposal->{position};
+        }
         my $id = $row->{handle}{id};
         die $invalid if defined $before && compare_ids($id, $before) >= 0;
         $before = $id;
+    }
+    my $rank = 0;
+    for my $position (sort { $a <=> $b } @positions) {
+        die $invalid unless $position == ++$rank;
     }
     my $next = $page->{next};
     die $invalid if defined $next && !(@{$page->{runs}} == $limit

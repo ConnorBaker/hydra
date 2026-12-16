@@ -163,6 +163,14 @@ def check(root):
     assert [cmd[1] for cmd in actions[5:8]] == ["reconcile", "execute-evaluations", "execute-realizations"]
 
     assert "schedulerRoster" not in snapshots["web"]["remote"]["namedQueue"]
+    assert "proposalDirectory" not in snapshots["reconcile"]
+    proposal_config = config | dict(readProposals=True)
+    reject(settings=proposal_config)
+    reject(settings=config | dict(readProposals="true"))
+    reject(gateway=remote | dict(namedQueue=named | dict(proposalDirectory="unsafe")))
+    queue["proposalDirectory"] = "unsafe"
+    reject()
+    del queue["proposalDirectory"]
     # Opting in exposes configured routes even without a local worker.
     queue["ledger"] = str(root / "ledger")
     queue["registrations"] = str(root / "registrations")
@@ -179,6 +187,15 @@ def check(root):
         assert snapshots[operation] == queue
     assert launcher["read_config"](root / "gateway") == dict(remote=absolute)
     assert not actions[4][1].exists() and not actions[5][2].exists()
+
+    private = []
+    for _ in range(2):
+        start(proposal_config, gateway=absolute | dict(readGrants=True))
+        directory = Path(snapshots["reconcile"]["proposalDirectory"])
+        assert str(directory) == snapshots["web"]["remote"]["namedQueue"]["proposalDirectory"]
+        assert directory.parent == actions[4][1].parent and not directory.exists()
+        private.append(directory)
+    assert private[0] != private[1]
 
     # The summary describes local commands only, without authority or file names.
     save("worker", dict(ledger=dict(**capacity, database="ledger", claimant="19",

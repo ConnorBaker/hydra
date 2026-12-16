@@ -113,6 +113,14 @@
                     [% END %]
                     [% IF row.grant %]
                       <div>Grant reservation [% IF row.grant.held %]held[% ELSE %]released[% END %]</div>
+                      [% IF row.proposal %]
+                        <details>
+                          <summary>Position [% row.proposal.position %] among shown proposals</summary>
+                          <div>Batch <code>[% HTML.escape(row.proposal.batch) %]</code></div>
+                          <p>The scheduler proposed this route. Compare positions only within this batch and view.
+                            It gives no queue priority or start order.</p>
+                        </details>
+                      [% END %]
                       <details>
                         <summary>Claimant [% row.grant.claimant %]</summary>
                         <div>Operation [% row.grant.operation %]</div>

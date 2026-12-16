@@ -27,6 +27,7 @@ import HydraCompletionSQLite.Reserved.Retirement
 import HydraCompletionSQLite.ResourceReserved
 import HydraSqlSQLite.Client
 import HydraAdmission.AdmissionReport
+import HydraQueueSQLite.DurableQueue.ProposalFile
 import HydraQueueSQLite.DurableQueue.Identity
 import HydraQueue.DurableQueue.EnrollmentPlacements
 import HydraAdmission.RetiringAdmission
@@ -418,7 +419,21 @@ public def run (config : Config) (once : Bool)
       | .error _ =>
         discard <| (IO.eprintln "hydra-scheduler: could not initialize diagnostics").toBaseIO
         pure none
-  let observePlanning := report.map (·.observePlanning tick.get)
+  let recorder ← match config.proposalDirectory with
+    | none => pure none
+    | some directory => do
+      let some activation := ledgerIdentity
+        | throw (IO.userError "proposalDirectory requires named reservations")
+      unless vector.isSome && directory.isAbsolute do
+        throw (IO.userError "expected a named queue and absolute proposal directory")
+      let write := ProposalFile.writer directory ⟨lineage.identity, activation, config.pool⟩
+      pure (some (← IO.mkRef (#[] : Array ProposalBatch.Row), write))
+  let diagnostics := report.map (·.observePlanning tick.get)
+  let observePlanning := match recorder with
+    | none => diagnostics
+    | some (pending, _) => some fun observed => do
+      if let some observe := diagnostics then observe observed
+      ProposalBatch.capture pending observed
   let failed ← IO.mkRef false
   let observed ← IO.mkRef (none : Option Inventory)
   let sweepPlanner ← IO.mkRef (none : Option Planner)
@@ -489,6 +504,7 @@ public def run (config : Config) (once : Bool)
   let exit ← match withdrawals with
     | none => do
       let observe := fun observations => do
+        if let some (pending, write) := recorder then ProposalBatch.flush pending write
         if let some session := report then session.finish (← tick.get) observations
         failed.set (← log observations config.reportAuthority.isNone)
       match vector with

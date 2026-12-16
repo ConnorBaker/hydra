@@ -5,6 +5,7 @@
   "worker": "worker.json",
   "scheduler": "queue.json",
   "readSchedulerRoster": true,
+  "readProposals": true,
   "planner": { "backend": "highs", "host": "127.0.0.1", "port": 50113 },
   "allowUnsettledWorker": true,
   "webPort": 3011,

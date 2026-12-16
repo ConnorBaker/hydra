@@ -78,6 +78,24 @@ unlike($html, qr/Grant reservation/, 'assignment alone supplies no reservation e
     unlike(history('&view=running')->decoded_content, qr/Grant reservation/, 'assignment does not establish execution');
     my $list = decode_json(history('&view=builds', 'application/json')->content)->{rows};
     is_deeply($list->[0]{grant}, $grant, 'grant belongs to the matching work');
+    ok(!exists $list->[0]{proposal}, 'a grant alone supplies no proposal position');
+    my $proposal = {position => 2, batch => 'a' x 32};
+    local $item->{builds}[0]{work}{proposal} = $proposal;
+    local $item->{builds}[1]{work}{proposal} = {%$proposal, position => 1};
+    like(history('&view=queue')->decoded_content,
+        qr/Position 1 among shown proposals.*Batch <code>a{32}<.*no queue priority or start order/s,
+        'hidden terminal work excluded from the position');
+    my $json = decode_json(history('&view=builds', 'application/json')->content);
+    is_deeply($json->{rows}[0]{proposal}, $proposal, 'proposal attached to matching grant');
+    is($json->{rows}[1]{proposal}{position}, 1, 'retain relative order independent of registration order');
+    is(decode_json(history('&view=queue&state=pending', 'application/json')->content)->{rows}[-1]{proposal}{position},
+        1, 'a filtered JSON read omits hidden positions');
+    for my $bad ({position => 0}, {position => 1}, {position => 3}, {batch => "b" x 32}, {position => 1025}, {batch => 'other'}, {hidden => 'private'}) {
+        local $item->{builds}[0]{work}{proposal} = {%$proposal, %$bad};
+        is(history('&view=queue')->code, 502, 'invalid proposal rejected');
+    }
+    local $item->{builds}[0]{work} = {%$pending, proposal => $proposal};
+    is(history('&view=queue')->code, 502, 'a proposal requires a grant');
 }
 
 $page->{source} = 'registry';
