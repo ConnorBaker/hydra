@@ -354,4 +354,137 @@ public theorem wrong_store
   obtain ⟨owner, _, dir, selector, _⟩ := selected_transfer observed answered
   exact different.elim (· owner) fun mismatch => mismatch.elim (· dir) (· selector)
 
+open Retention (FamilyMember FamilySource Retained)
+
+variable {key : String} {members : Array FamilyMember} {source : FamilySource}
+
+/-- The check made inside the common registry lock. Installation uses the
+selected members in request order. A retry can instead find the ordered
+references and all independent registrations of the existing family. -/
+public def FamilyCheck (registry : Retention.Registry) (key : String)
+    (members : Array FamilyMember) (tag : String) (pin : Retained) (source : FamilySource) : Prop :=
+  match source with
+  | .members => ∃ x y z attachments table, ∃ binding : Retention.Binding,
+      Retention.selectedBindings (members.map fun m => (m.registry, m.handle)) x =
+        .ok (some (members.map (·.root), attachments, table)) y ∧
+      binding.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
+      Retention.prepareLocked registry key binding table tag
+        (fun b before => Retention.finish registry b.handle b before) y = .ok pin z
+  | .existing => ∃ x y z w old,
+      Retention.readBinding registry key x = .ok (some old) y ∧
+      old.handle = pin.handle ∧
+      old.family?.map (·.map String.toUTF8) = some (members.map fun m => m.handle.reference) ∧
+      old.roots y = .ok (members.map (·.root)) z ∧
+      Retention.rootsRegistered registry old z = .ok true w
+
+private theorem installed
+    (ok : Retention.installFamily registry key members tag s = .ok (some (pin, source)) t) :
+    FamilyCheck registry key members tag pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
+  unfold Retention.installFamily at ok
+  obtain ⟨chosen, u, selected, ok⟩ := EST.bind_ok.mp ok
+  cases chosen
+  · cases ok
+  rename_i result
+  obtain ⟨roots, attachments, table⟩ := result
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i eq
+  obtain ⟨_, _, ran, done⟩ := EST.bind_ok.mp ok
+  cases done
+  obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.prepared_capture ran
+  refine ⟨⟨s, u, _, attachments, table, _, by rwa [← eq], ?_, ran⟩, _, retained_read captured⟩
+  simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
+
+private theorem checked_family
+    (ok : Retention.familyLocked registry key members tag s = .ok (some (pin, source)) t) :
+    FamilyCheck registry key members tag pin source ∧ ∃ b, VerifiedRead registry tag pin b := by
+  unfold Retention.familyLocked at ok
+  obtain ⟨retired, x, _, ok⟩ := EST.bind_ok.mp ok
+  cases retired
+  case true => cases ok
+  obtain ⟨existing, y, read, ok⟩ := EST.bind_ok.mp ok
+  cases existing
+  · exact installed ok
+  rename_i old
+  dsimp only at ok
+  split at ok
+  case isFalse => cases ok
+  rename_i same
+  obtain ⟨_, z, roots, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isFalse => cases ok
+  rename_i order
+  obtain ⟨active, w, registered, ok⟩ := EST.bind_ok.mp ok
+  cases active
+  · exact installed ok
+  obtain ⟨_, _, fresh, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨_, _, result, done⟩ := EST.bind_ok.mp ok
+  cases done
+  unfold Retention.receipt at result
+  split at result
+  case isFalse => cases result
+  cases result
+  obtain ⟨_, _, captured⟩ := NamedReceipt.Handoff.capture_scope fresh
+  refine ⟨⟨x, y, z, w, old, read, rfl, ?_, by rwa [← order], registered⟩,
+    _, retained_read captured⟩
+  rw [beq_iff_eq.mp same]
+  simp [Retention.sources, Retention.Handle.reference, Function.comp_def]
+
+/-- Successful retention uses the supplied registry and exact output
+order. The capture is fresh even when all original bindings have retired
+and only the independently registered family remains. -/
+public theorem retainFamily_read
+    (ok : registry.retainFamily key members tag s = .ok (some (pin, source)) t) :
+    members.isEmpty = false ∧ (∀ m ∈ members, m.colocated registry = true) ∧
+    pin.handle.key = key ∧ pin.handle.directory = registry.directory.toString ∧
+    pin.handle.destination = registry.destination ∧ pin.observation.roots = members.map (·.root) ∧
+    FamilyCheck registry key members tag pin source ∧
+    ∃ b, VerifiedRead registry tag pin b := by
+  unfold Retention.Registry.retainFamily at ok
+  obtain ⟨_, _, _, ok⟩ := EST.bind_ok.mp ok
+  split at ok
+  case isTrue => cases ok
+  rename_i nonempty
+  split at ok
+  case isFalse => cases ok
+  rename_i localMembers
+  obtain ⟨reply, _, locked, done⟩ := EST.bind_ok.mp ok
+  cases reply
+  · cases done
+  rename_i reply
+  obtain ⟨actual, route⟩ := reply
+  dsimp only at done
+  split at done
+  case isFalse => cases done
+  rename_i selected
+  cases done
+  obtain ⟨_, _, ran⟩ := NamedReceipt.Handoff.locked_inv locked
+  exact ⟨by simpa using nonempty, Array.all_eq_true_iff_forall_mem.mp localMembers,
+    selected.1, selected.2.1, selected.2.2.1, selected.2.2.2, checked_family ran⟩
+
+/-- Given the authenticated order of all requested names and the meaning
+of this one verification, only a common allowed realization remains. -/
+public theorem retainFamily_direct {Fact : Type*}
+    (ok : registry.retainFamily key members tag s = .ok (some (pin, source)) t)
+    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (drv : String) (names : Set String) (answer : names → Artifact)
+    (order : Array names) (covered : ∀ i, i ∈ order)
+    (aligned : members.map (·.root) = order.map answer) :
+    ∃ b, VerifiedRead registry tag pin b ∧
+      ∀ receiver, Interprets registry tag pin b receiver →
+        (answer ∈ directResults allowed (fun _ => none) drv [] names receiver facts ↔
+          ∃ interpretation ∈ allowed facts, ∀ i,
+            interpretation.output drv i.val = some (answer i)) := by
+  obtain ⟨_, _, _, _, _, roots, _, b, read⟩ := retainFamily_read ok
+  refine ⟨b, read, ?_⟩
+  intro receiver meaning
+  have exactRoots : {a | a ∈ pin.observation.roots} = Set.range answer := by
+    ext a
+    simp only [roots, aligned, Set.mem_ofPred_eq, Array.mem_map, covered, true_and, Set.mem_range]
+  have usable := pin.observation.usable (read.coherent meaning)
+  rw [exactRoots] at usable
+  rw [mem_directResults_iff, ← AddressedClosure.usable_iff_exists_closed_subset, and_iff_left usable]
+  simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq, exists_eq_left']
+
 end Hydra.Store.PublicationRefinement.Joint

@@ -290,20 +290,14 @@ private theorem finished_capture {binding : Binding} {prior : PublicationEvidenc
     exact ⟨x, y, previous⟩
 
 
-/-- A successful installation or retry observed the original binding at
-this registry. A fresh pin triggers another capture after registration.
-An existing pin can use the capture from this invocation's preparation. -/
-public theorem ensure_capture {key : String} {attachment : Option String}
-    {evidence : PublicationEvidence.Receipt} {retained : Retained}
-    (h : registry.ensure key evidence attachment s = .ok retained t) :
+private theorem prepared_capture {key : String} {binding : Binding}
+    {table : PublicationEvidence.Table} {retained : Retained}
+    (h : prepareLocked registry key binding table tag
+      (fun durable before => finish registry durable.handle durable before) s = .ok retained t) :
     ∃ x y, PublicationEvidence.capture registry.nix registry.client
-      ⟨registry.destination, evidence.scope.observation, registry.storeDir⟩
+      ⟨registry.destination, tag, registry.storeDir⟩
       retained.observation.roots (some retained.original) x = .ok retained.observation y := by
-  unfold Registry.ensure prepareBinding at h
-  obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
-  split at h
-  case isFalse => cases h
-  obtain ⟨_, _, h⟩ := locked_inv h
+  unfold prepareLocked at h
   obtain ⟨existing, _, _, h⟩ := EST.bind_ok.mp h
   split at h
   case isFalse => cases h
@@ -323,5 +317,21 @@ public theorem ensure_capture {key : String} {attachment : Option String}
     obtain ⟨_, _, selected, done⟩ := EST.bind_ok.mp h
     cases selected
     exact finished_capture done ⟨x, y, actual⟩
+
+/-- A successful installation or retry observed the original binding at
+this registry. A fresh pin triggers another capture after registration.
+An existing pin can use the capture from this invocation's preparation. -/
+public theorem ensure_capture {key : String} {attachment : Option String}
+    {evidence : PublicationEvidence.Receipt} {retained : Retained}
+    (h : registry.ensure key evidence attachment s = .ok retained t) :
+    ∃ x y, PublicationEvidence.capture registry.nix registry.client
+      ⟨registry.destination, evidence.scope.observation, registry.storeDir⟩
+      retained.observation.roots (some retained.original) x = .ok retained.observation y := by
+  unfold Registry.ensure prepareBinding at h
+  obtain ⟨_, _, _, h⟩ := EST.bind_ok.mp h
+  split at h
+  case isFalse => cases h
+  obtain ⟨_, _, h⟩ := locked_inv h
+  exact prepared_capture h
 
 end Hydra.Store.NamedReceipt.Handoff
