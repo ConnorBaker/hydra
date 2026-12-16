@@ -19,10 +19,10 @@ unary decoder. No claim is made that a network delivers this response. -/
 namespace Hydra.Controller.BuildIngress.Native
 
 open Hydra.Transport.Grpc
-open private register submission query encodeReceipt decodeRequest observation
+open private handle register submission query encodeReceipt decodeRequest observation
   from HydraQueueRpc.BuildIngress
 open private submit_route observe_route from HydraQueueLaws.BuildIngress.Grpc
-open private answered Framed.dispatch from HydraQueueLaws.BuildIngress.Served
+open private answered reply_status Framed.dispatch from HydraQueueLaws.BuildIngress.Served
 open private headerAscii findHandler from Grpc.Server
 
 local notation "World" => ST.Internal.Void IO.RealWorld
@@ -69,18 +69,24 @@ private theorem reflect_false {α : Type} {p : Prop} {x : Bool} (eq : x = false)
     Bool.rec (motive := fun y => y.Reflects p → α) l r x h = l (show false.Reflects p from eq ▸ h) := by
   subst x; rfl
 
+private def sendDefault (payload : ByteArray) (status : Grpc.Status) : IO H2.StreamResponse := do
+  let body ← if status.code != .ok && payload.isEmpty then pure ByteArray.empty
+    else Grpc.Message.encodeIO payload .gzip
+  return {
+    headers := Grpc.Metadata.http200.push (Grpc.Metadata.grpcEncoding "gzip")
+    body, trailers := Grpc.Metadata.statusHeaders status }
+
 private theorem gzip_dispatch {method route : String} {h : Grpc.Stream.ClientStreamHandler}
     (authority : String) (stream : UInt32) {data input : ByteArray} {s : World}
     (fits : data.size ≤ (register scope service).maxMsgSize + 5)
     (framed : Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray data) true .identity
         Grpc.Message.defaultMaxMsgSize s = .ok (.ok #[input]) a)
-    (ran : h #[input] a = .ok (payload, Grpc.Status.ok) b)
-    (encoded : Grpc.Message.encodeIO payload .gzip b = .ok (Gzip.frame body) c)
     (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) =
       (":path", route))
     (found : findHandler (register scope service) route = some (.clientStream h)) :
     (Grpc.Server.handlerFor (register scope service) : H2.StreamHandler) stream
-        (defaultHeaders authority method) data true false s = .ok (Gzip.response body) c := by
+        (defaultHeaders authority method) data true false s =
+      (do let (bytes, status) ← h #[input]; sendDefault bytes status : IO H2.StreamResponse) a := by
   have ct : headerAscii Grpc.Metadata.contentTypeGrpc =
       ("content-type", "application/grpc+proto") := by decide +kernel
   have auth : ∃ value, headerAscii ⟨Grpc.Metadata.ascii ":authority", Grpc.Metadata.ascii authority⟩ =
@@ -107,10 +113,11 @@ private theorem gzip_dispatch {method route : String} {h : Grpc.Stream.ClientStr
   conv => lhs; whnf
   rw [reflect_false proto]
   simp only [negotiated, found, ite_eq_right (Nat.not_lt.mpr fits)]
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, framed, ?_⟩
-  refine Hydra.EST.bind_ok.mpr ⟨#[input], a, rfl, ?_⟩
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, ran, ?_⟩
-  refine Hydra.EST.bind_ok.mpr ⟨_, _, encoded, ?_⟩
+  change (EST.bind _ _ s) = _
+  unfold EST.bind
+  change Grpc.Message.decodeAllIO (Bytes.Slice.ofByteArray data) true
+    ((Grpc.Compression.Algorithm.parse? "identity").getD .gzip) (register scope service).maxMsgSize s = _ at framed
+  rw [framed]
   rfl
 
 variable {data input : ByteArray} {s u v : World} {id : Identity} {limit : Nat}
@@ -128,7 +135,9 @@ private theorem gzip_served {method route : String} (authority : String) (stream
   have fits : data.size ≤ maxRequestBytes + 5 := frame.size ▸ Nat.add_le_add_right frame.bounded 5
   have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
     fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
-  exact gzip_dispatch authority stream cap frame.decoded ok (Gzip.encoded encoded) path found
+  rw [gzip_dispatch authority stream cap frame.decoded path found]
+  refine Hydra.EST.bind_ok.mpr ⟨_, _, ok, ?_⟩
+  exact Hydra.EST.bind_ok.mpr ⟨_, _, Gzip.encoded encoded, rfl⟩
 
 /-- The default client offer selects gzip. If this receipt survives the two codec calls,
 reading the exact server response through unaryResult recovers the invoked Submit result. -/
@@ -286,5 +295,258 @@ theorem Received.observe {expected : Option Hydra.Completion.Key} {result : Obse
   cases decoder
   simp only [Method.outcome, good, Method.decode, answer] at accepted
   exact ⟨served, (Option.some.inj accepted).symm⟩
+
+/-- The response on this owned stream is the actual completed callback's
+headers, body and trailers, with no reset. This is a delivery premise. -/
+def Received.FromCallback {method : Method} (got : Received client method input limit)
+    (scope : Scope) (service : Service) (data : ByteArray) (s c : World) : Prop :=
+  ∃ sent, streamHandler scope service got.handle.stream
+      (defaultHeaders s!"127.0.0.1:{client.port}" method.name) data true false s = .ok sent c ∧
+    got.response = Gzip.asResponse sent
+
+private theorem classify {method route : String} {sent : H2.StreamResponse} {received : H2.Response}
+    {decode : Array Proto.Wire.Field → Except String α} {operation : Identity → α → IO β}
+    {encode : ByteArray → β → IO ByteArray} {authority : String} {stream : UInt32}
+    (framed : Framed data input s a)
+    (path : headerAscii (Grpc.Metadata.path "hydra.adhoc.v1.BuildIngress" method) =
+      (":path", route))
+    (found : findHandler (register scope service) route =
+      some (.clientStream (oneRequest (handle scope decode operation encode))))
+    (callback : streamHandler scope service stream (defaultHeaders authority method) data
+      true false s = .ok sent c) (actual : received = Gzip.asResponse sent) :
+    (∃ payload b body, Ran scope service route #[input] payload Grpc.Status.ok a b ∧
+      Grpc.Compression.compressIO .gzip payload b = .ok body c ∧
+      received = Gzip.asResponse (Gzip.response body)) ∨
+    (∃ status, Ran scope service route #[input] ByteArray.empty status a c ∧
+      status.code ≠ .ok ∧ received.data = ByteArray.empty ∧
+      received.trailers = Grpc.Metadata.statusHeaders status) := by
+  subst received
+  have fits : data.size ≤ maxRequestBytes + 5 := framed.size ▸ Nat.add_le_add_right framed.bounded 5
+  have cap : data.size ≤ (register scope service).maxMsgSize + 5 :=
+    fits.trans (show maxRequestBytes + 5 ≤ Grpc.Message.defaultMaxMsgSize + 5 by decide)
+  rw [Framed.dispatch scope service stream _ framed,
+    gzip_dispatch authority stream cap framed.decoded path found] at callback
+  obtain ⟨⟨payload, status⟩, b, invoked, sentReply⟩ := Hydra.EST.bind_ok.mp callback
+  rcases reply_status invoked with rfl | ⟨bad, rfl⟩
+  · change sendDefault payload .ok b = _ at sentReply
+    unfold sendDefault at sentReply
+    obtain ⟨bytes, _, encoded, sentBytes⟩ := Hydra.EST.bind_ok.mp sentReply
+    cases sentBytes
+    unfold Grpc.Message.encodeIO at encoded
+    obtain ⟨body, _, compressed, wrapped⟩ := Hydra.EST.bind_ok.mp encoded
+    cases wrapped
+    exact .inl ⟨payload, b, body, ⟨_, found, invoked⟩, compressed, rfl⟩
+  · change sendDefault ByteArray.empty status b = _ at sentReply
+    simp only [sendDefault, bad, Bool.true_and] at sentReply
+    cases sentReply
+    exact .inr ⟨status, ⟨_, found, invoked⟩, (by intro eq; rw [eq] at bad; cases bad), rfl, rfl⟩
+
+open private headerValues from HydraTransport.Grpc
+open private success encoding readLength extract from HydraTransport.Grpc.Gzip
+
+-- The unary decoder rejects any residual slice. Even for a narrowed
+-- 32-bit size field this forces the encoded length to equal the full body.
+private theorem accepted_gzip {reply : Grpc.CallResult}
+    (checked : unaryResult limit (Gzip.asResponse (Gzip.response body)) u = .ok reply v) :
+    reply.status.code = .ok ∧
+    Grpc.Compression.decompressIO .gzip body limit u = .ok (.ok reply.message) v := by
+  have status : Grpc.Client.statusFromHeaders
+      (Gzip.asResponse (Gzip.response body)).headers
+      (Gzip.asResponse (Gzip.response body)).trailers = Grpc.Status.ok := success (body := body)
+  have valid : ((headerValues (Gzip.asResponse (Gzip.response body)).headers "grpc-status").isEmpty &&
+      headerValues (Gzip.asResponse (Gzip.response body)).trailers "grpc-status" ==
+        #[Grpc.Metadata.ascii "0"]) = true := by rfl
+  have ne : (Bytes.Slice.ofByteArray (Gzip.frame body)).isEmpty = false := by
+    simp [Bytes.Slice.isEmpty, Gzip.size]
+  simp only [unaryResult, unaryBody] at checked
+  rw [status, valid, encoding] at checked
+  obtain ⟨message, _, read, final⟩ := Hydra.EST.bind_ok.mp checked
+  cases final
+  refine ⟨rfl, ?_⟩
+  obtain ⟨_, _, enc, read⟩ := Hydra.EST.bind_ok.mp read
+  cases enc
+  simp only [Gzip.asResponse, Gzip.response, ne, Gzip.flag] at read
+  obtain ⟨_, _, decoded, read⟩ := Hydra.EST.bind_ok.mp read
+  have le : body.size.toUInt32.toNat ≤ body.size := Nat.mod_le _ _
+  unfold Grpc.Message.decodeOneIO at decoded
+  simp only [Gzip.size, Gzip.flag, readLength, ite_eq_right (show ¬5 + body.size < 5 by omega),
+    ite_eq_right (show ¬5 + body.size < 5 + body.size.toUInt32.toNat by omega)] at decoded
+  obtain ⟨out, _, decompressed, wrapped⟩ := Hydra.EST.bind_ok.mp decoded
+  cases out <;> cases wrapped <;>
+    obtain ⟨_, _, parsed, last⟩ := Hydra.EST.bind_ok.mp read <;> cases parsed
+  split at last
+  case isFalse => cases last
+  rename_i empty
+  cases last
+  have size : (Gzip.frame body).size = 5 + body.size := Gzip.size body
+  have count : body.size.toUInt32.toNat = body.size := by
+    simp only [Bytes.Slice.isEmpty, Bytes.Slice.sub, Bytes.Slice.ofByteArray, size,
+      Nat.zero_add, beq_iff_eq] at empty
+    split at empty <;> simp only [Bytes.Slice.size] at empty <;> omega
+  rw [count, extract] at decompressed
+  exact decompressed
+
+variable {method : Method}
+
+/-- Invert the installed dispatch without presuming success, payload or status. -/
+theorem Received.callback (got : Received client method input limit)
+    (framed : Framed data input s a) (delivered : got.FromCallback scope service data s c) :
+    (∃ payload b body, Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name)
+      #[input] payload Grpc.Status.ok a b ∧ Grpc.Compression.compressIO .gzip payload b = .ok body c ∧
+      got.response = Gzip.asResponse (Gzip.response body)) ∨
+    (∃ status, Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name)
+      #[input] ByteArray.empty status a c ∧ status.code ≠ .ok ∧ got.response.data = ByteArray.empty ∧
+      got.response.trailers = Grpc.Metadata.statusHeaders status) := by
+  obtain ⟨sent, called, actual⟩ := delivered
+  cases method
+  · exact classify (decode := submission) (operation := service.submit) (encode := encodeReceipt)
+      framed (by decide +kernel) rfl called actual
+  · exact classify (decode := query) (operation := service.observe) (encode := observation)
+      framed (by decide +kernel) rfl called actual
+
+private def statusBytes (code : Grpc.StatusCode) :=
+  Grpc.Metadata.ascii (toString code.toUInt32)
+
+-- Reading the decimal ASCII digits is a left inverse on the finite status codes.
+private theorem statusRead (code : Grpc.StatusCode) :
+    (statusBytes code).data.toList.foldl (fun n d => 10 * n + (d.toNat - 48)) 0 = code.toUInt32.toNat := by
+  cases code <;> decide +kernel
+
+private theorem codeInjective {left right : Grpc.StatusCode}
+    (same : statusBytes left = statusBytes right) : left = right := by
+  have back (x : Grpc.StatusCode) : Grpc.StatusCode.ofUInt32 x.toUInt32 = x := by
+    cases x <;> rfl
+  have eq := statusRead left
+  rw [same, statusRead] at eq
+  exact (back left).symm.trans ((congrArg Grpc.StatusCode.ofUInt32
+    (UInt32.toNat_inj.mp eq.symm)).trans (back right))
+
+private theorem emittedCode (status : Grpc.Status) :
+    headerValues (Grpc.Metadata.statusHeaders status) "grpc-status" = #[statusBytes status.code] := by
+  unfold Grpc.Metadata.statusHeaders
+  cases h : status.message.isEmpty <;> cases status.detailsBin <;>
+    cases status.code != .ok <;> rfl
+
+private theorem refusal_code {response : H2.Response} {emitted : Grpc.Status} {reply : Grpc.CallResult}
+    (trailers : response.trailers = Grpc.Metadata.statusHeaders emitted)
+    (checked : unaryResult limit response u = .ok reply v) (bad : reply.status.code ≠ .ok) :
+    reply.status.code = emitted.code := by
+  simp only [unaryResult] at checked
+  split at checked
+  · rename_i good
+    obtain ⟨_, _, _, final⟩ := Hydra.EST.bind_ok.mp checked
+    cases final
+    exact (bad ((status_ok_iff _).mp good)).elim
+  obtain ⟨_, _, _, done⟩ := Hydra.EST.bind_ok.mp checked
+  split at done <;> [skip; cases done]
+  rename_i valid
+  cases done
+  rw [trailers, emittedCode] at valid
+  have nonempty : (Grpc.Metadata.statusHeaders emitted).isEmpty = false := by
+    unfold Grpc.Metadata.statusHeaders
+    cases emitted.message.isEmpty <;> cases emitted.detailsBin <;>
+      cases emitted.code != .ok <;> rfl
+  simp only [nonempty, Bool.and_false, Bool.or_false, Bool.and_eq_true] at valid
+  apply codeInjective
+  have same := eq_of_beq valid.2.2
+  rw [trailers]
+  exact (congrArg (fun a => a[0]!) same).symm
+
+/-- A refusal cannot originate from the compressed application branch.
+Its code is the one emitted by the installed method. -/
+theorem Received.callback_refusal (got : Received client method input limit)
+    (framed : Framed data input s a) (delivered : got.FromCallback scope service data s c)
+    {status : Grpc.Status} (failed : got.outcome = .error status) :
+    ∃ emitted, Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name)
+      #[input] ByteArray.empty emitted a c ∧ status.code = emitted.code ∧
+      got.response.data = ByteArray.empty ∧ got.response.trailers = Grpc.Metadata.statusHeaders emitted := by
+  rcases got.callback framed delivered with sent | ⟨emitted, ran, _, empty, trailers⟩
+  case inr =>
+    obtain ⟨bad, _, _, _, reply, checked, rfl, _⟩ := got.refusal failed
+    exact ⟨emitted, ran, refusal_code trailers checked bad, empty, trailers⟩
+  obtain ⟨_, _, body, _, _, actual⟩ := sent
+  have empty := (got.refusal failed).2.1
+  rw [actual] at empty
+  change (Gzip.frame body).isEmpty = true at empty
+  have size : (Gzip.frame body).size = 5 + body.size := Gzip.size body
+  simp [ByteArray.isEmpty, size] at empty
+
+/-- A decoded application answer identifies the actual compressor input
+and decoder output for the same bytes, without assuming either call succeeds
+in advance or assuming the two messages agree. -/
+theorem Received.exchange (got : Received client method input limit)
+    (framed : Framed data input s a) (delivered : got.FromCallback scope service data s c)
+    {answer : method.Reply} (ok : got.outcome = .ok answer) :
+    ∃ payload b body message start stop,
+      Ran scope service ("/hydra.adhoc.v1.BuildIngress/" ++ method.name)
+        #[input] payload Grpc.Status.ok a b ∧
+      Grpc.Compression.compressIO .gzip payload b = .ok body c ∧
+      got.response = Gzip.asResponse (Gzip.response body) ∧
+      Grpc.Compression.decompressIO .gzip body limit start = .ok (.ok message) stop ∧
+      method.decode limit input message = some answer := by
+  obtain ⟨start, stop, reply, checked, result⟩ := got.checked
+  rw [ok] at result
+  unfold Method.outcome at result
+  split at result
+  case isFalse => cases result
+  rename_i success
+  rcases got.callback framed delivered with ⟨payload, b, body, ran, compressed, intact⟩ |
+      ⟨_, _, _, empty, _⟩
+  · rw [intact] at checked
+    refine ⟨payload, b, body, reply.message, start, stop, ran, compressed, intact,
+      (accepted_gzip checked).2, ?_⟩
+    cases h : method.decode limit input reply.message <;> rw [h] at result <;> cases result
+    rfl
+  · obtain ⟨_, encoding, trailing, decoded, _⟩ :=
+      (unaryResult_session checked).resolve_right fun bad => bad.1 ((status_ok_iff _).mp success)
+    rw [empty] at decoded
+    cases decoded
+
+/-- Safety of successful gzip reads at the two IO boundaries. No assumption
+of totality, unique compressed representation or deterministic IO. -/
+def GzipFaithful (limit : Nat) (c : World) : Prop :=
+  ∀ {payload b body message start stop},
+    Grpc.Compression.compressIO .gzip payload b = .ok body c →
+    Grpc.Compression.decompressIO .gzip body limit start = .ok (.ok message) stop →
+    message = payload
+
+/-- Invert the exact Submit invocation from a decoded answer to a paired callback. -/
+theorem Received.invoked_submit (got : Received client .submit input limit)
+    (framed : Framed data input s a) (delivered : got.FromCallback scope service data s c)
+    (faithful : GzipFaithful limit c) {result : Result} (ok : got.outcome = .ok result) :
+    ∃ id build b, decodeRequest submission input = .ok (id, build) ∧
+      Invoked scope service.submit id build result a b := by
+  obtain ⟨payload, b, _, message, _, _, ran, compressed, _, read, decoded⟩ :=
+    got.exchange framed delivered ok
+  obtain ⟨_, id, build, actual, single, _, parsed, called, encoded⟩ := submit_ok ran rfl
+  cases single
+  have same : decodeReceipt input message = some actual :=
+    decodeReceipt_iff.mpr ⟨framed.bounded, (faithful compressed read).trans encoded⟩
+  cases Option.some.inj (same.symm.trans decoded)
+  exact ⟨id, build, b, parsed, called⟩
+
+/-- For a locally representable operation, a decoded Observe result recovers
+the invoked answer. Keep the observation encoder's boundary distinct. -/
+theorem Received.invoked_observe (got : Received client .observe input limit)
+    (framed : Framed data input s a) (delivered : got.FromCallback scope service data s c)
+    (faithful : GzipFaithful limit c) (native : limit < 2^64)
+    (supported : ∀ {id expected actual mid},
+      decodeRequest query input = .ok (id, expected) →
+      Invoked scope service.observe id expected actual a mid → Observe.Representable actual)
+    {result : Observation} (ok : got.outcome = .ok result) :
+    ∃ id expected mid, decodeRequest query input = .ok (id, expected) ∧
+      Invoked scope service.observe id expected result a mid := by
+  obtain ⟨payload, _, _, message, _, _, ran, compressed, _, read, decoded⟩ :=
+    got.exchange framed delivered ok
+  obtain ⟨_, id, expected, actual, mid, single, _, parsed, called, encoded⟩ := observe_ok ran rfl
+  cases single
+  change Observe.decodeAnswer limit input message = some result at decoded
+  rw [faithful compressed read] at decoded
+  have bound : payload.size ≤ limit := by
+    by_contra! large
+    simp [Observe.decodeAnswer, guard, Nat.not_le.mpr large] at decoded
+  have same := Observe.roundtrip (supported parsed called) framed.bounded bound native encoded
+  cases Option.some.inj (same.symm.trans decoded)
+  exact ⟨id, expected, mid, parsed, called⟩
 
 end Hydra.Controller.BuildIngress.Native
