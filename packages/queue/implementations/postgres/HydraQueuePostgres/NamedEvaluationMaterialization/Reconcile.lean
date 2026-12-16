@@ -59,11 +59,12 @@ frontier, an empty destination and a compatible prior answer. The
 append is then acknowledged and the original range read back. -/
 public def Advanced (l : ManagedWarm.Link) (grant : Grant) (work : Descriptor) (before : Position)
     (page : Page) (s t : Token) : Prop :=
-    ∃ row u first v w p, page.reports.toList = [row] ∧ row.report.1.name ≠ l.rule.name ∧
+    ∃ row u first v x w p, page.reports.toList = [row] ∧ row.report.1.name ≠ l.rule.name ∧
       page.start = before.next ∧ ManagedWarm.inventory l work s = .ok #[] u ∧
       ManagedWarm.prior l grant work before row.report.1.name u = .ok first v ∧
       ManagedWarm.compatible grant work first row = .ok () ∧
-      append l.tx l.policy grant ⟨before, page⟩ v = .ok () w ∧
+      preflight l.tx l.policy grant true v = .ok () x ∧
+      append l.tx l.policy grant ⟨before, page⟩ x = .ok () w ∧
       readback l.tx l.policy grant ⟨before, page⟩ w = .ok (some p) t
 
 private theorem advanced {grant work before page}
@@ -82,12 +83,13 @@ private theorem advanced {grant work before page}
   obtain ⟨_, _, previous, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨⟩, _, compat, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨accepted, rfl⟩ := PostgresCursor.ofExcept_ok.mp compat
+  obtain ⟨⟨⟩, _, readyWriter, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨⟨⟩, _, written, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_ | p, _, read, done⟩ := Hydra.EST.bind_ok.mp ok
   · contradiction
   simp only [Option.isSome_some, ↓reduceIte] at done
   cases done
-  exact ⟨_, _, _, _, _, _, one, checked.1.1, checked.1.2, children, previous, accepted, written, read⟩
+  exact ⟨_, _, _, _, _, _, _, one, checked.1.1, checked.1.2, children, previous, accepted, readyWriter, written, read⟩
 
 /-- One visit reads a protected frontier and polls just one report.
 Only an unrelated row can advance the cursor without selecting a child. -/
@@ -140,13 +142,14 @@ public def Transferred (l : ManagedWarm.Link) (render : Render) (grant : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) (item : SelectedIntent) (child : Call)
     (s t : Token) : Prop :=
   let d := l.destination
-  ∃ work u page v offer w predecessor x y z p a,
+  ∃ work u page v offer w predecessor x b y z p a,
     ManagedWarm.prepare l grant route s = .ok work u ∧
     Visited l work grant route (some page) u v ∧
     ManagedWarm.classify l render grant page = .ok item ∧
     Early.validateOffer d.config l.rule item v = .ok offer w ∧
     ManagedWarm.appendFrom l grant item page w = .ok predecessor x ∧
-    Early.ensure d.source d.config item x = .ok (.registered child.key) y ∧
+    preflight l.tx l.policy grant predecessor.isSome x = .ok () b ∧
+    Early.ensure d.source d.config item b = .ok (.registered child.key) y ∧
     (if let some before := predecessor then append l.tx l.policy grant ⟨before, page⟩ else pure ()) y = .ok () z ∧
     readback l.tx l.policy grant ⟨⟨page.start, none⟩, {page with terminal := none}⟩ z = .ok (some p) a ∧
     child = ⟨child.key, offer.operation, ⟨offer.claimant, none, offer.descriptor⟩⟩ ∧
@@ -175,6 +178,7 @@ public theorem transfer {grant result}
   obtain ⟨selected, rfl⟩ := PostgresCursor.ofExcept_ok.mp name
   obtain ⟨_, _, valid, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨before, _, needed, ok⟩ := Hydra.EST.bind_ok.mp ok
+  obtain ⟨⟨⟩, _, readyWriter, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, receipt, ok⟩ := Hydra.EST.bind_ok.mp ok
   cases before
   case some =>
@@ -185,7 +189,7 @@ public theorem transfer {grant result}
     simp only [Option.isSome_some, ↓reduceIte] at ok
     obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
     cases done
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed,
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed, readyWriter,
       Early.confirmed receipt, saved, check, rfl, enrolled⟩
   · obtain ⟨pos, _, check, ok⟩ := Hydra.EST.bind_ok.mp ok
     cases pos
@@ -193,7 +197,7 @@ public theorem transfer {grant result}
     simp only [Option.isSome_some, ↓reduceIte] at ok
     obtain ⟨⟨⟩, _, enrolled, done⟩ := Hydra.EST.bind_ok.mp ok
     cases done
-    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed,
+    exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, ready, visited poll, selected, valid, needed, readyWriter,
       Early.confirmed receipt, rfl, check, rfl, enrolled⟩
 
 /-- Point lookup and enrollment use the exact trigger. The ordinary

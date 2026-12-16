@@ -240,6 +240,7 @@ private def advance (l : Link) (g : Grant) (work : Descriptor) (before : Positio
       (← inventory l work).isEmpty do throw (IO.userError "cannot skip a managed selection")
   let first ← prior l g work before row.report.1.name
   IO.ofExcept (compatible g work first row)
+  preflight l.tx l.policy g true
   append l.tx l.policy g ⟨before, page⟩
   unless (← readback l.tx l.policy g ⟨before, page⟩).isSome do
     throw (IO.userError "unconfirmed managed prefix")
@@ -301,6 +302,7 @@ public def deliverIfReady (l : Link) (render : Render) (g : Grant) {id : Journal
   let d := l.destination
   let offer ← Early.validateOffer d.config l.rule item
   let before ← appendFrom l g item page
+  preflight l.tx l.policy g before.isSome
   let key ← Early.confirm d.source d.config item
   if let some p := before then append l.tx l.policy g ⟨p, page⟩
   unless (← readback l.tx l.policy g ⟨⟨page.start, none⟩, {page with terminal := none}⟩).isSome do
