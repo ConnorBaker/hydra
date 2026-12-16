@@ -23,6 +23,9 @@ import HydraQueueNix.NamedPlacement.Offer
 import HydraEvaluation.IetsJournal.Reader
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluation.IetsInventoryProfile
+import HydraEvaluation.ManagedIets.Descriptor
+import HydraAdmission.RemoteEvaluationWork.Quiescence
+import HydraEvaluationSQLite.Journal
 import HydraEvaluationSQLite.JournalAuthority
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.HeldRound.Cursor
@@ -678,6 +681,71 @@ private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id
     some (.recorded (.granted 0)) && (← store.authority.dispatch crossed.key).isNone)
     "unexpected evaluator grant"
   return offer
+
+-- Use a separate registered generation so the ordinary successful evaluation
+-- and its child replay stay covered. The protected journal supplies the join.
+private def failurePolicy (source ledger : Postgres.Transaction) (c : Config)
+    (sqlite directory : System.FilePath) (exe : String) {id : JournalAuthority.Id}
+    (endpoint : Protected Hydra.Evaluator.Grpc.Start.Error id) : IO Unit := do
+  let p := { profile directory with bindingDescriptor := some ManagedIets.profileDescriptor }
+  let inputs := p.binding exe
+  let token := Array.replicate 32 (8 : UInt8)
+  let placement : EvaluationEnrollment.Placement := ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩
+  let binding := (Json.mkObj [
+    ("producer", Json.mkObj [("profile", toJson p.key), ("authority", toJson id.val),
+      ("journalSource", toJson (inputs.data.map UInt8.toNat)), ("operation", toJson (token.map UInt8.toNat))]),
+    ("evaluationPlacement", toJson placement)]).compress.toUTF8
+  let registry ← PostgresJobsetRunRegistry.openWith source
+  let scope := "consumer".toUTF8
+  let label := "one-shot failure".toUTF8
+  let .accepted run ← registry.ensure scope label label binding
+    | throw (IO.userError "missing failure registration")
+  let entry := PostgresEnrollment.Entry.evaluation scope run.request run.binding run.attempt
+  let #[choice] ← entry.offers c.limits | throw (IO.userError "missing exact failure placement")
+  let offer : Call := ⟨⟨run.attempt.invocation, run.attempt.number⟩, choice.operation,
+    ⟨choice.claimant, none, choice.descriptor⟩⟩
+  let work ← IO.ofExcept (PostgresEnrollment.evaluationWork offer)
+  check (work.profileBinding.toUTF8 == inputs && work.operation == ⟨token⟩ && work.authority == id.val)
+    "crossed managed failure binding"
+  retain source ledger c offer ⟨entry, choice.id, choice.worker⟩
+  let .stopped ← runOnce source ledger c 8 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
+    | throw (IO.userError "failed admission for failure control")
+  let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+  let some (.recorded (.granted 0)) ←
+      store.authority.lookupGrantReceipt offer.key offer.operation offer.request
+    | throw (IO.userError "missing failure control grant")
+  let journal := (← SQLiteJournal.openProtected sqlite (directory / "evaluation.sqlite") id).store
+  let .created ← journal.begin work.attempt work.source | throw (IO.userError "failure fixture did not begin")
+  let outcome := IetsJournal.TerminalOutcome.commandFailed 2 "same diagnostic"
+  let some bytes := IetsJournal.encodeJoined work.attempt work.source
+      "hydra-iets-0123456789abcdef0123456789abcdef.service" (IetsJournal.encodeTerminal outcome)
+    | throw (IO.userError "could not encode the fixture join")
+  let .sealed ← journal.seal work.attempt ⟨0, bytes⟩ | throw (IO.userError "could not seal fixture failure")
+  let route := { endpoint with start := fun _ _ _ => throw (IO.userError "sealed failure reached Start") }
+  let capacity ← store.capacity
+  let seen ← IO.mkRef (0 : Nat)
+  let compare := fun permit (evidence : Seal) => do
+    check (decide (evidence.call = offer) && evidence.assignment == 0 && evidence.descriptor == work &&
+      evidence.terminal.reportCount == 0 && evidence.terminal.outcome == outcome && evidence.joined.isSome)
+      "crossed one-shot failure evidence"
+    seen.modify (· + 1)
+    if permit then evidence.quiescent false else pure false
+  let visit := fun tx permit => NamedEvaluationConsumer.Postgres.visit tx ledger c #[.bound route]
+    IetsInventoryProfile.executionDecoder (compare permit) store ⟨offer, 0⟩
+  rejectPage (visit ledger false)
+  check ((← seen.get) == 0) "a changed registration source reached the failure classifier"
+  visit source false
+  check ((← seen.get) == 1 && (← store.authority.authority offer.key) == .pending (some 0) &&
+      (← store.authority.held).contains (offer.key, 0) && (← store.capacity) == capacity)
+    "unconfirmed quiescence changed the pending decision or released the charge"
+  visit source true
+  check ((← seen.get) == 2 && (← store.authority.authority offer.key) == .terminal 0 .failed &&
+      !(← store.authority.held).contains (offer.key, 0))
+    "the default one-shot visit did not settle the exact failure"
+  visit source true
+  check ((← seen.get) == 3 && (← store.authority.authority offer.key) == .terminal 0 .failed &&
+      !(← store.authority.held).contains (offer.key, 0))
+    "a stale charge replay changed the failure decision"
 
 private def rule (id : JournalAuthority.Id) : NamedEvaluationMaterialization.Rule :=
   { authority := id.val, profile := "consumer", name := ["early"], output := "out"
@@ -1392,6 +1460,7 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
     attempted.set false
     visit source refuse wait
     check (!(← attempted.get)) "settled grant was submitted again"
+    failurePolicy source ledger c sqlite directory exe endpoint
 
 structure ManagedTools where
   psql : System.FilePath
