@@ -611,6 +611,14 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
       "$pg_bin/psql" ${loseNamedGrant} "$TMPDIR"
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
+    echo "Checking that a cold managed reservation cannot start work or advance its held cursor"
+    "$pg_bin/createdb" cold_admission
+    mkdir "$TMPDIR/cold-admission"
+    printf '[cold]\nhost=%s\nport=%s\nuser=%s\ndbname=cold_admission\n' \
+      "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/cold-admission/service.conf"
+    check_lean --run ${./ManagedWarmColdAdmission.lean} ${leanLibrary}/bin/hydra-scheduler-postgres \
+      "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store \
+      "$TMPDIR/cold-admission/service.conf" "$TMPDIR/cold-admission"
     "$pg_bin/createdb" named_checkpoint
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} seed "$pg_bin/psql" \
       named_checkpoint_fork "$TMPDIR/named-checkpoint-pin"
