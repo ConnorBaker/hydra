@@ -24,6 +24,7 @@ import HydraExecutionLaws.JointExecution
 import HydraExecutionLaws.PlacementAuthority
 import HydraAuthority.Prelaunch
 import HydraAuthority.PreparedPlacement
+import HydraMetering.PhaseCharges
 import HydraMetering.ProviderUsage
 import HydraExecutionLaws.PublicationRetention
 import HydraExecutionLaws.PublishedRelease
@@ -1756,6 +1757,18 @@ Fix each segment’s start and stop independently of its revision and charge tim
 Agreement at the endpoints suffices for the total. A new revision can change the interior samples. A missing CPU counter or a decrease between retained readings still prevents a charge.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (uses := "usage-owner-attribution, usage-provider-conservation, usage-window-refresh, usage-committed-conservation, usage-endpoint-conservation, managed-usage-replay") (tags := "open-obligation")
-*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. For a positive segment shared across owners, justify the split with finer measurements or an allocation rule. Persist the coherent revision and delivery prefix across concurrent updates and interruption. The {bpref "managed-usage-replay"}[managed evaluator files] can support an indexed observation. The execution journal supplies no committed usage index or owner history. The {bpref "usage-committed-refresh"}[refresh proof] assumes access to that committed state and cannot validate forged cached totals.
+:::theorem "usage-cumulative-shares" (parent := "administration") (uses := "resumed-phase-history, resumed-cpu-endpoints") (lean := "Hydra.Usage.PhaseRecording.Allocation.checksShares, Hydra.Usage.PhaseRecording.Allocation.Applied.owner_bill, Hydra.Usage.PhaseRecording.Allocation.reset_rounding")
+Fix one resumed stream, roster and meter epoch. At each elapsed offset from the reference event, consult an independent cumulative CPU reading in microseconds. Fix a rule giving each listed owner’s cumulative entitlement at each CPU counter value. Check the first allocation and every returned cursor. Require both readings, a counter increase equal to the sum of shares, and an entitlement increase equal to each listed owner’s share.
+
+After any accepted history passing these additional checks, the unexpired cache charges the roster exactly the increase between the outer readings. Each listed owner pays exactly their entitlement increase between those same readings. Replaying or subdividing the interval preserves those bills whenever both histories pass with the same rule, roster and outer counter values. A rule can fail to admit a subdivision. No check constrains unlisted owners.
+:::
+
+:::proof "usage-cumulative-shares"
+Reconstruct the returned allocations by offset. Sum the counter changes once per distinct offset. Repeat the same argument on the counter composed with each owner’s entitlement function. Contiguous segments share a boundary reading. A replay adds no offset.
+
+Give the first owner half of cumulative CPU rounded up and the second half rounded down. When CPU rises from 111 to 120, the shares are 4 and 5. Rounding the nine-unit increment separately gives 5 and 4. Both pass the ordinary resume guard against the same predecessor. Only the first passes the additional check. Shifting both counters by one reverses the split while preserving total CPU, so authenticating the increase alone is insufficient.
+:::
+
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-owner-attribution, usage-provider-conservation, usage-window-refresh, usage-committed-conservation, usage-endpoint-conservation, usage-cumulative-shares, managed-usage-replay") (tags := "open-obligation")
+*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. For a positive segment shared across owners, justify the split with finer measurements or an allocation rule. The {bpref "usage-cumulative-shares"}[cumulative share check] still needs an authorized rule and authenticated absolute readings. Persist the coherent revision and delivery prefix across concurrent updates and interruption. The {bpref "managed-usage-replay"}[managed evaluator files] can support an indexed observation. The execution journal supplies no committed usage index or owner history. The {bpref "usage-committed-refresh"}[refresh proof] assumes access to that committed state and cannot validate forged cached totals.
 :::
