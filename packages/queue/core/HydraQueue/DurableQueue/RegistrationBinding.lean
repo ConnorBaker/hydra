@@ -9,20 +9,26 @@ namespace Hydra.Controller.DurableQueue
 
 /-- Independent histories own evaluation invocations and realization keys. -/
 public structure RegistrationOrigin where
+  /-- History that assigns named evaluation invocations. -/
   evaluation : String
+  /-- History that assigns keys to registered realization intents. -/
   realization : String
   deriving DecidableEq
 
 /-- A registration source may require one activated ledger. -/
 public structure RegistrationSourceView where
+  /-- Registration histories reported by the source. -/
   origin : RegistrationOrigin
+  /-- Ledger activation required by the source, when present. -/
   required : Option String
   deriving DecidableEq
 
 /-- The protected reservation history authorizes one registration origin.
 The optional activation identifies its worker route. -/
 public structure RegistrationAuthorization where
+  /-- Registration histories authorized by this ledger. -/
   origin : RegistrationOrigin
+  /-- Worker-route activation installed on the ledger, when present. -/
   activation : Option String
   deriving DecidableEq
 
@@ -30,9 +36,13 @@ public structure RegistrationAuthorization where
 observation requires a consistent read. The provider must retain both
 bindings through the submitted effects. -/
 public structure RegistrationBinding where
+  /-- Original authorization captured when the scheduler opened the ledger. -/
   expected : RegistrationAuthorization
+  /-- Whether the source required that activation at opening time. -/
   pinned : Bool
+  /-- Read the registration histories and required activation at one cut. -/
   observe : IO RegistrationSourceView
+  /-- Read the current ledger authorization at one cut. -/
   authorize : IO RegistrationAuthorization
 
 namespace RegistrationBinding
