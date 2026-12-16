@@ -1,3 +1,4 @@
+import HydraWeb.Jobsets.NamedPublication
 import HydraDelivery.NamedDelivery.Publication.Subscriber
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct.Command
@@ -267,6 +268,41 @@ private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun di
       !(delivered (fun _ _ _ => some {second with key := left}) "receiver" scope "receiver" left "out" paid) &&
       !(delivered (fun _ _ _ => some wrong) "receiver" scope "receiver" left "out" paid) do
     throw (IO.userError "publication payment crossed protected identities")
+  let paths : Hydra.Web.Jobsets.NamedPublication.AckPaths :=
+    ({} : Hydra.Web.Jobsets.NamedPublication.AckPaths).insert ("demo", "pkg", "1", ["job.b"], "out") one
+  let live ← IO.mkRef true
+  let visits ← IO.mkRef 0
+  let peer : Call := fun req => do
+    unless req.action == .observe (received 'b') do throw (IO.userError "wrong pinned operation")
+    visits.modify (· + 1)
+    unless ← live.get do return ⟨req, .refused⟩
+    return ⟨req, .confirmed (report (received 'b') "fresh")⟩
+  let read := Hydra.Web.Jobsets.NamedPublication.indexedReader paths 65536
+    (fun _ => wire 65536 peer) 65536
+  let restart := Command.runSender cfg a one true (fun _ => wire 65536 peer)
+    (fun _ _ => throw (IO.userError "restart uploaded"))
+  unless (← restart) == report (received 'b') "fresh" do throw (IO.userError "stale restart")
+  -- The indexed reader additionally checks the exact occurrence beside the ACK.
+  let companion := one.toString ++ ".publication"
+  let original ← IO.FS.readBinFile companion
+  let siblingEvent ← IO.FS.readBinFile (two.toString ++ ".publication")
+  let ack ← IO.FS.readBinFile one
+  IO.FS.removeFile companion
+  let .missing ← read first.query | throw (IO.userError "orphan ACK accepted")
+  IO.FS.writeBinFile companion siblingEvent
+  let .conflict ← read first.query | throw (IO.userError "identical ACK hid crossed issuance")
+  IO.FS.writeBinFile companion original
+  let .observed root ← read first.query | throw (IO.userError "restored read failed")
+  let .conflict ← read wrong.query | throw (IO.userError "wrong assignment reached receiver")
+  let .conflict ← read {first.query with selection := trigger} | throw (IO.userError "wrong trigger reached receiver")
+  unless some root.path == first.query.workerPath && (← visits.get) == 2 do
+    throw (IO.userError "unexpected receiver call")
+  live.set false
+  let .refused ← read first.query | throw (IO.userError "stale read after release")
+  let .error _ ← restart.toBaseIO | throw (IO.userError "restart succeeded after refusal")
+  unless (← visits.get) == 4 && accepts left paid && (← IO.FS.readBinFile one) == ack &&
+      (← IO.FS.readBinFile companion) == original do
+    throw (IO.userError "changed first confirmation or historical payment")
 
 def main : IO Unit := do
   direct

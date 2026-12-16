@@ -152,6 +152,46 @@ public def Issued (q : Query) (e : Entry) : Prop :=
     SQLite.Worker.read sqlite database q.winner.dispatch.claimant ledger boundary registry
       q.winner.key e.issued.request.source a = .ok e.winner b
 
+/-- The two actual worker reads at the successful assignment for a
+bound publication query. Subscriber state is irrelevant here. -/
+public def DispatchRead (q : Query) (path : String) : Prop :=
+  ∃ (id : NamedRealizationConsumer.Identity) (ledger : NamedRealizationConsumer.Ledger id),
+        ∃ sqlite database boundary registry lineage identity built a b c,
+      id.history = q.citation.history ∧ id.scope = q.citation.scope ∧
+      ledger.store.authority.lineage = some lineage ∧
+      ResourceReservedSQLite.successfulDispatch sqlite database lineage id.scope
+        q.winner.key a = .ok (some q.winner.dispatch) b ∧
+      NamedRetention.selection ledger boundary registry
+        ⟨q.winner.key, q.winner.dispatch.operation,
+          ⟨q.winner.dispatch.claimant, none, q.winner.dispatch.descriptor⟩⟩ b =
+        .ok (identity, q.winner.dispatch.assignment, built) c ∧
+      built.outputPath = path ∧ built.outputName = q.selection.output
+
+/-- Reconstruct the dispatch from the stored worker read and the exact
+entry comparison shared by the gateway and subscriber. -/
+public theorem Issued.dispatch {q : Query} {reference path : String}
+    (issued : Issued q event)
+    (matched : bindEntry q event = some (order, reference))
+    (pickedPath : q.workerPath = some path) :
+    DispatchRead q path := by
+  obtain ⟨_, _, _, _, _, _, _, _, history, scope, read⟩ := issued
+  obtain ⟨_, dispatch, _, built, _, _, _, _, _, _, _, pin, _, success, checked, _, _, _,
+    claimant, winner, _⟩ := SQLite.Worker.read_winner read
+  obtain ⟨_, _, _, _, _, same, known, _, _, _, assembled, _⟩ := bindEntry_iff.mp matched
+  obtain ⟨_, output, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, picked, _⟩ :=
+    Issue.attributed assembled
+  have eq : q.winner.dispatch = dispatch := by
+    rw [same, winner]
+    cases dispatch
+    simp only [handle, ← claimant]
+  rw [pickedPath] at known
+  have actual : built.outputPath = path := by
+    rw [winner] at known
+    exact (eq_of_beq known).symm
+  rw [winner] at picked
+  rw [← eq] at checked success
+  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, history, scope, pin, success, checked, actual, picked⟩
+
 /-- Link the identity saved under the ACK lock to the successful dispatch,
 the exact assignment supplied by the execution boundary and its output. -/
 public theorem issued_dispatch (bound : target.bind event = some order)
@@ -167,24 +207,8 @@ public theorem issued_dispatch (bound : target.bind event = some order)
           ⟨target.query.winner.dispatch.claimant, none, target.query.winner.dispatch.descriptor⟩⟩ b =
         .ok (identity, target.query.winner.dispatch.assignment, built) c ∧
       built.outputPath = target.root.path ∧ built.outputName = target.query.selection.output := by
-  obtain ⟨_, _, _, _, _, _, _, _, history, scope, read⟩ := issued
-  obtain ⟨_, dispatch, _, built, _, _, _, _, _, _, _, pin, _, success, checked, _, _, _,
-    claimant, winner, _⟩ := SQLite.Worker.read_winner read
   obtain ⟨matched, _, path, _⟩ := bind_iff.mp bound
-  obtain ⟨_, _, _, _, _, same, known, _, _, _, assembled, _⟩ := bindEntry_iff.mp matched
-  obtain ⟨_, output, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, picked, _⟩ :=
-    Issue.attributed assembled
-  have eq : target.query.winner.dispatch = dispatch := by
-    rw [same, winner]
-    cases dispatch
-    simp only [handle, ← claimant]
-  rw [path] at known
-  have actual : built.outputPath = target.root.path := by
-    rw [winner] at known
-    exact (eq_of_beq known).symm
-  rw [winner] at picked
-  rw [← eq] at checked success
-  exact ⟨_, _, _, _, _, _, _, _, _, _, _, _, history, scope, pin, success, checked, actual, picked⟩
+  exact issued.dispatch matched path
 
 open PublicationEvidence
 

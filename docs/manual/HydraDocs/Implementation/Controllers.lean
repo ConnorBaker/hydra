@@ -3,6 +3,7 @@ import HydraWebLaws.Jobsets.NamedResult
 import HydraWebLaws.Jobsets.NamedPublication
 import HydraWebLaws.Jobsets.NamedPublication.History
 import HydraWebLaws.Jobsets.NamedPublication.Enrollment
+import HydraWebLaws.Jobsets.NamedPublication.Receiving
 import HydraWebLaws.Jobsets.NamedPublication.Trigger
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
@@ -870,6 +871,14 @@ Use the {bpref "scheduled-publication-history"}[historical GET] with the bound o
 A published row requires a {bpref "named-publication-index-read"}[locked read] at that path. The protected event matches the full selection including the trigger and database. Its winning dispatch matches the worker result. The {bpref "named-publication-read"}[reader] checks the citation, evidence and registration, then observes the first confirmed reference. The API row reports retention at the configured receiver and the worker’s output path.
 
 Two invocations can share a store path and even the same delivery order. If every successful load at the selected path supplies another occurrence’s event, this reader cannot justify a publication on the row. Preserve the event alongside the acknowledgement. An acknowledgement alone cannot distinguish identical orders. File authenticity, peer identity and the truth of the observation still require separate evidence.
+:::
+
+:::theorem "scheduled-publication-capture" (parent := "jobset-web-implementation") (uses := "scheduled-publication-indexed, named-publication-at-capture, named-delivery-unary-observation, nix-store-replay") (lean := "Hydra.Controller.NamedDelivery.Publication.Subscriber.DispatchRead, Hydra.Controller.NamedDelivery.Publication.Subscriber.Issued.dispatch, Hydra.Web.Jobsets.NamedPublication.Route, Hydra.Web.Jobsets.NamedPublication.Route.call, Hydra.Web.Jobsets.NamedPublication.Route.Paired, Hydra.Web.Jobsets.NamedPublication.Capture, Hydra.Web.Jobsets.NamedPublication.Route.Paired.observed, Hydra.Web.Jobsets.NamedPublication.Witness.at_capture, Hydra.Web.Jobsets.NamedPublication.Capture.issued, Hydra.Web.Jobsets.NamedPublication.Capture.restart")
+Fix the {bpref "scheduled-publication-indexed"}[indexed path] and protect the exact issue event and first confirmation read together there. The displayed row identifies the selection, registration read and winning key. Supply the original worker read for that event to recover the successful dispatch and selected result at its assignment. This step requires no subscriber payment.
+
+Require the timed unary request to decode exactly and the provisioned receiver’s handler to account for the response bytes. The receiver verified the displayed artifact and every entry in the issued worker table at the first reference. For a successful observation-only sender restart at that path, require the same protected first confirmation and pair its call separately. Both checks recover the same retention handle. Under the {bpref "nix-store-replay"}[store interpretation] their recursive closures agree. Removing any member of that closure from the accepted receiving view breaks usability.
+
+In `NamedDeliveryGrpc.lean`, the sender restart succeeds. Swapping the issue event beside identical confirmation bytes blocks the indexed read before it calls the receiver. Restoring the event permits the indexed read. A later refusal blocks both without erasing historical payment. An echo can repeat an old report with a new challenge. The deployment must authenticate the peer, establish which execution produced each reply and when, and prevent file replacement and rollback.
 :::
 
 :::theorem "scheduled-publication-enrollment" (parent := "jobset-web-implementation") (uses := "scheduled-publication-history, remote-jobset-registration-recovery, scheduled-evaluator-selection") (lean := "Hydra.Web.Jobsets.NamedPublication.Assigned, Hydra.Web.Jobsets.NamedPublication.protected_assignment, Hydra.Web.Jobsets.NamedPublication.Assigned.begin")

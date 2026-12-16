@@ -653,8 +653,10 @@ Assume the registry and trigger identify that invocation and job, the protected 
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
-:::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment, retained-selection-transfer")
+:::proof "publication-acknowledgment-refinement" (uses := "scheduled-publication-capture, nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment, retained-selection-transfer")
 The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The {bpref "named-publication-at-capture"}[named recovery law] needs the original successful worker read, an independently provisioned subscriber mapping and a protected pair of files. The deployment must prevent substitution of a different issuance beside identical public acknowledgment bytes and justify coherence across calls.
+
+The {bpref "scheduled-publication-capture"}[indexed gateway and sender restart] can independently recover one output at the same protected reference. With the original worker read and paired receiver executions, the public observation binds the winning assignment and the full issued table. Identifying the live authorities and the time of each capture remains external. Separate successful reads of different outputs need a common receiving view.
 
 A {bpref "retained-selection-transfer"}[checked joint registry read] identifies the recursive queries and verification input for the selected roots. Transfer requires a coherent origin and the final registrations and verified objects to describe one accepted receiving view.
 
