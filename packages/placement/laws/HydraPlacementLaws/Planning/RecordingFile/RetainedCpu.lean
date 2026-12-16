@@ -127,4 +127,70 @@ public theorem changed_rates {offers : Offers UInt64 UInt64 String} {inc : Snaps
     exact ⟨cfg, rows, a, now, b, decoded, read, wall, projected, timed, cut,
       retained projected prepared sent _⟩
 
+private theorem Reads.split {paths : List System.FilePath} {rows : List Recording}
+    {s t : Token} {r : Recording} (read : Reads paths s rows t) (mem : r ∈ rows) :
+    ∃ prior path rest before after u text v,
+      paths = prior ++ path :: rest ∧ rows = before ++ r :: after ∧
+      Reads prior s before u ∧ IO.FS.readFile path u = .ok text v ∧
+      (Json.parse text >>= fromJson?) = .ok r ∧ Reads rest v after t := by
+  induction read with
+  | nil => cases mem
+  | @cons path paths text row rows s u t got decode tail ih =>
+    rcases List.mem_cons.mp mem with rfl | later
+    · exact ⟨[], path, paths, [], rows, s, text, u, rfl, rfl, .nil _, got, decode, tail⟩
+    obtain ⟨ps, p, qs, xs, ys, a, contents, b, rfl, rfl, prefixRead, middle, ok, suffixRead⟩ :=
+      ih later
+    exact ⟨path :: ps, p, qs, row :: xs, ys, a, contents, b, rfl, rfl,
+      .cons got decode prefixRead, middle, ok, suffixRead⟩
+
+open Hydra.Usage.PhaseAccounting Hydra.Usage.PhaseSampler Hydra.Usage.PhaseProfile
+
+/-- Locate a replayed alternative in the original read sequence. The
+file alone cannot recover the readings or authenticate the incarnation. -/
+public theorem RetainedRates.reading_bound {cfg : Config} {rows : Array Recording}
+    {now acquired : Nat} {mode : Coverage} {hard input : Snapshot} {inc : Snapshot.Plan}
+    {paths : List System.FilePath} {s t : Token} {request alternative : String} {r : RetainedCpu}
+    (rates : RetainedRates cfg rows now mode hard inc acquired input)
+    (read : Reads paths s rows.toList t)
+    (ok : retainedCpu? cfg rows now mode hard inc acquired request alternative = some r) :
+    ∃ prior path rest before after u text v,
+      paths = prior ++ path :: rest ∧ rows.toList = before ++ r.recording :: after ∧
+      Reads prior s before u ∧ IO.FS.readFile path u = .ok text v ∧
+      (Json.parse text >>= fromJson?) = .ok r.recording ∧ Reads rest v after t ∧
+      rows.filter (·.profile.citation == r.offer.selection.profile) = #[r.recording] ∧
+      r.recording.profile.citation.recordedAtMs ≤ cfg.cutMs ∧
+      cfg.cutMs ≤ r.recording.profile.citation.recordedAtMs + r.offer.selection.maxAgeMs ∧
+      r.projection = input ∧
+      ∀ (first last : Reading) (tail : List Reading),
+        first.incarnation = r.recording.profile.citation.build →
+        Chain first tail r.recording.profile.points.toList last →
+        first.incarnation = r.offer.selection.profile.build ∧
+        first.clockUsec + cfg.grid.slots * cfg.grid.slotUsec = last.clockUsec ∧
+        (first :: tail).IsChain Advances ∧
+        ∃ start used, first.cpuUsec = some start ∧ last.cpuUsec = some (start + used) ∧
+          ∃ rate : Nat → Nat,
+            (∀ i < cfg.grid.slots, ∃ j, hard.resources.size ≤ j ∧ ∃ h : j < input.resources.size,
+              input.resources[j].name = PhaseTelemetry.name r.alternative.machine .cpuMilli i ∧
+              r.alternative.charges[j]? = some (rate i)) ∧
+            used * 1000 ≤ ∑ i ∈ Finset.range cfg.grid.slots, rate i * cfg.grid.slotUsec := by
+  obtain ⟨same, selected, _, _, _, _, _, scope, used, rate, _, cpu, cells, bound⟩ :=
+    rates request alternative r ok
+  obtain ⟨unique, checked⟩ := select_ok_iff.mp selected
+  obtain ⟨_, citation, _, _, _, _, _, lower, upper⟩ := (Selection.check_ok_iff ..).mp checked
+  have mem : r.recording ∈ rows.toList := by
+    rw [Array.mem_toList_iff]
+    exact (Array.mem_filter.mp (show r.recording ∈ rows.filter
+      (·.profile.citation == r.offer.selection.profile) by rw [unique]; simp)).1
+  obtain ⟨ps, p, qs, xs, ys, u, text, v, pathsEq, rowsEq, prior, got, decoded, rest⟩ :=
+    read.split mem
+  refine ⟨ps, p, qs, xs, ys, u, text, v, pathsEq, rowsEq, prior, got, decoded, rest,
+    unique, lower, upper, same, ?_⟩
+  intro first last tail identity chain
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, span⟩ :=
+    retainedCpu_source ok
+  obtain ⟨_, _, _, _, _, _, _, _, advances, start, lo, hi⟩ :=
+    (RetainedProfile.cpuFor_eq_some_iff _ _ _ _ _ _ _ chain used).mp cpu
+  exact ⟨by rw [identity, citation], by rw [← span]; exact chain.elapsed,
+    advances, start, used, lo, hi, rate, cells, bound⟩
+
 end Hydra.Controller.Planning.RecordingFile

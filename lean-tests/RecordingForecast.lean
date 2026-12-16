@@ -164,7 +164,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "offers" (toJson #[one, two])
   let lineage : Hydra.Completion.LedgerLineage := ⟨"reserved", "instance", pure ()⟩
   let projected ← IO.mkRef (none : Option Snapshot)
-  let runTrial (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat)
+  let runAt (before : Nat) (manifest : Json) (descriptor : String) (changed : Bool) (expectedCalls after : Nat)
       (expectedReads : Option Nat) (onFirstRead : IO Unit) : IO Unit := do
     IO.FS.writeFile path manifest.compress
     let second := { b with request := { b.request with descriptor } }
@@ -181,7 +181,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     let clock : IO Nat := do
       reads.modify (· + 1)
       if (← reads.get) == 1 then onFirstRead
-      return if (← calls.get) == 2 then after else 120
+      return if (← calls.get) == 2 then after else before
     let effect ← IO.mkRef (none : Option PhaseAdvice.Effect)
     let refine := RecordingFile.refine clock path (some lineage) "pool" plan
     let .ok #[selected] ← candidates capture plan
@@ -192,6 +192,7 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     if let some count := expectedReads then
       expect ((← reads.get) == count && (← effect.get) == some (if changed then .changed else .unavailable))
         "unexpected decision clock count or comparison effect"
+  let runTrial := runAt 120
   let trial := fun manifest descriptor changed calls after =>
     runTrial manifest descriptor changed calls after none (pure ())
   let unavailable := fun manifest reads =>
@@ -218,6 +219,19 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
     |>.setObjVal! "grid" single |>.setObjVal! "recordings" (toJson files) |>.setObjVal! "offers" (toJson aligned)
   check strict "B inputs" true
   let complete ← RecordingForecast.generate (← IO.ofExcept (fromJson? strict))
+  let noWitness := { complete with report.observed := #[] }
+  let hardPlan ← IO.ofExcept hard.plan
+  let compared ← Measured.compareCovered .complete (fun _ => pure ()) (pure 120)
+    lineage (fun snapshot => pure snapshot.plan) hard hardPlan noWitness 120
+  expect (compared.result == (chosen "b" "B", some .changed))
+    "comparison required an observation witness"
+  let synthetic := (toJson complete).setObjVal! "observed" (Json.arr #[])
+  let admission := directory / "synthetic.json"
+  IO.FS.writeFile admission synthetic.compress
+  let advisory ← DurableQueue.refineForecastAt (pure 120) (some admission)
+    (fun snapshot => pure snapshot.plan) hard hardPlan
+  expect (advisory.result == (chosen "b" "B", some .changed))
+    "cached file required an observation witness"
   let #[first, second] := complete.report.resources
     | throw (IO.userError "expected two aligned resources")
   for resources in [#[first, first], #[second, first]] do
@@ -335,6 +349,68 @@ private def checkCalls (directory : System.FilePath) (input : Json) : IO Unit :=
       sample "A" (some 0) 119] do
     IO.FS.writeFile (file "B") bad.compress
     check metered "B inputs" false
+  -- Read the collector's own envelopes, including their wall timestamps.
+  -- Both sources stop on a changed incarnation after two full intervals.
+  let collect (worker : String) (step : Nat) : IO Recording := do
+    let incarnation := "capture-" ++ worker
+    let index ← IO.mkRef 0
+    let source : Hydra.Usage.PhaseSampler.Source := {
+      execution := ⟨"history", "past", "observed-" ++ worker⟩
+      incarnation, worker, workKey := "jobs", kind := .evaluation
+      scope := ⟨"meter", "group-" ++ worker, .resourceGroup, some .charged⟩
+      clock := .elapsed
+      read := do
+        let i ← index.get
+        index.set (i + 1)
+        return some ⟨if i < 3 then incarnation else "replacement",
+          500 + i * 100, some (70 + i * step), none, none⟩ }
+    let some row ← collectFrom source .postSpawn 500 4 (pure ())
+      | throw (IO.userError "collector lost the measured prefix")
+    expect (row.stopped == .sourceUnavailable && row.offsetUsec == 0 &&
+      row.profile.points.map (·.cpuUsec) == #[some step, some step])
+      "collector crossed an incarnation boundary"
+    return row
+  let busy ← collect "A" 95
+  let idle ← collect "B" 0
+  let cut := max busy.profile.citation.recordedAtMs idle.profile.citation.recordedAtMs + 1
+  let target := fun (now : Nat) id row call =>
+    (bind (offer id row) call).setObjVal! "offsetUsec" (toJson 0)
+      |>.setObjVal! "maxAgeMs" (toJson (now - row.profile.citation.recordedAtMs))
+  let targets := fun now => toJson #[target now "a" busy a, target now "b" idle b]
+  let sourceA := directory / "collected-A.json"
+  let sourceB := directory / "collected-B.json"
+  let write := fun (path : System.FilePath) (row : Recording) => IO.FS.writeFile path (toJson row).compress
+  write sourceA busy
+  write sourceB idle
+  IO.FS.writeFile (file "A") (sample "A" (some 10) cut).compress
+  IO.FS.writeFile (file "B") (sample "B" (some 0) cut).compress
+  let observed := metered.setObjVal! "coverage" (toJson "complete")
+    |>.setObjVal! "baseline" (baseline.setObjVal! "slots" (toJson 2))
+    |>.setObjVal! "validUntilMs" (toJson (cut + 10))
+    |>.setObjVal! "recordings" (toJson #[sourceA, sourceB])
+    |>.setObjVal! "offers" (targets cut)
+  let revised := { idle with profile.points := #[⟨100, some 0, none, none⟩, ⟨100, some 101, none, none⟩] }
+  -- Replace the file as the reader takes its cut. Only the next comparison
+  -- sees the revision, although both versions have the same citation.
+  runAt cut observed "B inputs" true 2 cut (some 3) (write sourceB revised)
+  let originalPlan ← projected.get
+  runAt cut observed "B inputs" false 2 cut none (pure ())
+  let rates := fun (snapshot : Option Snapshot) => do
+    let job ← (← snapshot).requests[0]?
+    return (← job.alternatives[1]?).charges
+  expect (rates originalPlan == some #[1,0,0,0,0] && rates (← projected.get) == some #[1,0,0,0,1010])
+    "same citation concealed a different second-slot charge"
+  let refuse := fun manifest now => runAt now manifest "B inputs" false 1 now (some 1) (pure ())
+  let firstCopy := directory / "first-copy.json"
+  write firstCopy idle
+  refuse (observed.setObjVal! "recordings" (toJson #[sourceA, sourceB, firstCopy])) cut
+  write sourceB idle
+  -- Keep the live pair fresh while aging the recording beyond its inclusive limit.
+  IO.FS.writeFile (file "A") (sample "A" (some 10) (cut + 1)).compress
+  IO.FS.writeFile (file "B") (sample "B" (some 0) (cut + 1)).compress
+  refuse observed (cut + 1)
+  runAt (cut + 1) (observed.setObjVal! "offers" (targets (cut + 1)))
+    "B inputs" true 2 (cut + 1) (some 3) (pure ())
 
 -- Complete coverage asks whether all configured slots survived. It does
 -- not ask whether those slots cover the recording used for CPU accounting.

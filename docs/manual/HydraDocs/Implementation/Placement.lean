@@ -981,7 +981,7 @@ Unfold observation on the two singleton matches. Recover the CPU increase from t
 In `lean-tests/HeldLoad.lean`, adding 667 milli-threads to A’s 334 exceeds its limit of 1000. A measured zero on B lets advice move the job from A to B. Removing B’s last counter, decreasing it from seven to six or changing the final incarnation removes the shared CPU comparison and keeps A. The first two cases still predict five bytes of charged memory for B. Replacement removes that prediction too.
 :::
 
-:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates") (tags := "open-obligation")
+:::theorem "recording-forecast-correspondence" (parent := "forecast-implementation") (uses := "recorded-cpu-slots, recorded-cpu-bound, recorded-cpu-series, retained-cpu-bound, recording-first-slot, held-cpu-inputs, forecast-selection-coverage, managed-evaluation-phase-attachment, queue-recording-forecast, recording-input-reads, recording-planner-rates, recording-planner-readings") (tags := "open-obligation")
 *Open obligation.* Establish history availability, comparable events and scopes, concurrent baseline coverage and locality of demand. Model shared demand separately. Establish when all required alternatives pass the {bpref "recording-planner-rates"}[replay diagnostic] and when the grid aligns with the actual start. Establish the origin of the readings and rule out double counting between held and proposed work. Dropping incompatible slots or ending the grid early can omit the busiest phase. Physical limits require reservations and enforcement.
 :::
 
@@ -1073,6 +1073,22 @@ Replay `retainedCpu?` with the actual decoded rows, parsed coverage policy and a
 Each successful replay identifies that same planner input. Each slot’s rate is the alternative’s charge at its named CPU resource after the hard dimensions. The rates in milli-threads times slot width in microseconds sum to at least 1000 times the recorded CPU microseconds for the recovered scope.
 
 The bound concerns one alternative at a time. The planner need not choose it or run the diagnostic. In `lean-tests/RecordingForecast.lean`, delaying B by one microsecond drops the first slot on both workers. Common coverage still allows the switch to B, while full-span replay fails for both. The proof uses the rows from the original reads. Reopening the same paths later can yield different data.
+:::
+
+:::theorem "recording-planner-readings" (parent := "forecast-implementation") (uses := "recording-planner-rates, native-phase-collection, recording-selection") (lean := "Hydra.Controller.Planning.RecordingFile.RetainedRates.reading_bound")
+For a successful CPU replay on the file comparison’s inputs, locate the selected recording in the ordered reads. Recover its path and the text that decoded to it, with the reads before and after. The citation occurs once. Its completion timestamp lies at or before the cut and within the inclusive age limit.
+
+Supply a sampler chain producing exactly these points, starting in the recorded incarnation. It starts in the requested incarnation, spans exactly the grid duration and has present, nondecreasing CPU counters. The alternative’s named charges in the actual planner input, multiplied by slot width, sum to at least 1000 times the counter increase in microseconds.
+:::
+
+:::proof "recording-planner-readings"
+Split the read sequence at the member selected by the unique citation. Apply the timestamp checks, sum the chain durations and use the CPU total on the recovered scope in the planner rate bound. A {bpref "native-phase-collection"}[successful collection] of this exact profile supplies the chain and starting incarnation.
+
+In `lean-tests/RecordingForecast.lean`, two elapsed sources change incarnation after two intervals. The collector keeps the prefixes. At the metered cut, replacing B’s file under the same citation leaves its two charges at zero for that comparison. The next comparison sees 1010 milli-threads in B’s second slot and keeps A. Listing both versions suppresses comparison. With the original files and fresh live pairs, moving the cut one millisecond past both age limits also suppresses comparison. Extending just those limits by one restores B.
+
+Removing all observed rows from a prepared report still lets both the covered comparison and the raw forecast reader move the job to B. The original read evidence depends on the recording route.
+
+A completion timestamp leaves the age of the first reading unknown. Counters 10 to 15 and 90 to 95 can produce the same interval. Protect publication and retain independent readings to check the physical source. A filename or citation cannot enforce a correction policy. Across replacement the {bpref "resumed-cpu-endpoints"}[accounting check] also needs a protected cursor and common meter at each join. File advice neither maintains that cursor nor requires telemetry to admit work.
 :::
 
 # Comparing worker stores
