@@ -979,6 +979,14 @@ The {ref "kubernetes-failure-checks"}[Kubernetes checks] cover two workers, sepa
   * Descendant retains slot beyond Nix exit and replacement. Join permits retirement and release. Original generation stays pending, launch replay refused, slot reusable. Injected manager launch error lacks terminal evidence and retains charge through replacement.
 :::
 
+The [managed cloud workload](https://github.com/ConnorBaker/hydra/blob/a92d109e34e7b32a5d3b9da1e33f51069a8dff09/examples/managed-cloud/workload.py) passed at `a92d109e3` on x86-64 Linux in 32.34 s (32.79 s including cleanup). The fixture allocated 2 GiB each to three local NixOS guests running the frontend, evaluator and builder respectively. The frontend kept the web gateway and PostgreSQL 17 live while the driver sent SIGKILL only to `hydra-cloud-controller.service` during a cold build. The gateway replayed the original trigger and rejected changed intent.
+
+The driver restarted the controller with the output lock still held. The same request, generation and assignment retained the slot and launch occurrence. From issuing the kill to observing release took 5.493 s, including the controlled wait for the lock. The driver verified one release, whole-action join evidence and the greeting on the builder. The evaluator still lacked the output. A fresh trigger completed a distinct evaluation and launch with its own release. It could reuse the output. Hosted deployment, automatic replacement and frontend or database failover remain open.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.managed-cloud-workload
+```
+
 ## Pause and resume competing builds
 %%%
 tag := "check-cpu-arbitration"
