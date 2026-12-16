@@ -256,6 +256,87 @@ private def checkLaunch (sqlite directory service : System.FilePath) (exe : Stri
       (profile.binding exe) drift | throw (IO.userError "Start accepted a different operation")
   require (status.code == .failedPrecondition) "unexpected Start refusal for changed operation"
 
+-- Two independent histories assign the same triggers in opposite order.
+-- Only the first history is allowed to issue a grant.
+open Hydra.Completion RemoteEvaluationWork in
+private def checkUnanswered (sqlite directory : System.FilePath) (config changed : NamedQueue.Config)
+    (job : Jobset) (producer : ProducerBinding) (id : JournalAuthority.Id)
+    (ep : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
+  let plan : Array InvocationRange := #[⟨"scheduler", 321, 322⟩]
+  let allocation ← IO.ofExcept (Allocation.reserve "scheduler" plan)
+  let openRegistry := SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "lost.sqlite") allocation
+  let original ← openRegistry
+  let address := (job.project, job.name)
+  let service : JobsetRunRegistry.Grpc.ByteRegistry → IO DurableService := fun registry => do
+    return NamedQueue.enroll config (← openDurable #[job] registry fun _ => pure producer)
+  let lost := "lost scheduled acceptance"
+  let hidden ← service {original with ensure := fun s t request binding => do
+    let .accepted _ ← original.ensure s t request binding
+      | throw (IO.userError "missing fresh commit")
+    throw (IO.userError lost)}
+  let .error error ← (hidden.register address "original" false).toBaseIO
+    | throw (IO.userError "unexpected receipt")
+  require (error.toString == lost) "failure before Ensure committed"
+  let observer ← service (← openRegistry)
+  let some run ← observer.lookup address "original" | throw (IO.userError "missing hidden acceptance")
+  let .accepted later false ← observer.register address "later" false
+    | throw (IO.userError "missing successor")
+  let some latest ← observer.latest address | throw (IO.userError "missing latest")
+  let some next ← observer.lookup address "later" | throw (IO.userError "missing successor lookup")
+  require (next == latest) "latest disagreed with the successor lookup"
+  require (run.attempt == ⟨321, 0⟩ && later.attempt == ⟨322, 0⟩ && latest == later &&
+    run.binding == later.binding) "expected a later invocation of the same work"
+  let mirror ← SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "mirror.sqlite") allocation
+  let reversed ← service mirror
+  let .accepted _ false ← reversed.register address "later" false
+    | throw (IO.userError "missing reverse permutation")
+  let .accepted crossed false ← reversed.register address "original" false
+    | throw (IO.userError "missing crossed registration")
+  let encoded := (toJson address).compress.toUTF8
+  let some a ← original.lookup encoded "original".toUTF8 | throw (IO.userError "lost first row")
+  let some sibling ← original.lookup encoded "later".toUTF8 | throw (IO.userError "lost successor row")
+  let some b ← mirror.lookup encoded "original".toUTF8 | throw (IO.userError "lost crossed row")
+  require (crossed.attempt == later.attempt && a.attempt == run.attempt &&
+    b.attempt == later.attempt && a.request == b.request && a.binding == b.binding &&
+    sibling.attempt == b.attempt && sibling.request == b.request && sibling.binding == b.binding)
+    "expected only the invocation to differ"
+  let recover := fun (registry : JobsetRunRegistry.Grpc.ByteRegistry) (cfg : NamedQueue.Config)
+      (receipt : DurableReceipt) => do
+    let #[_, (authority, op, request)] ← NamedQueue.registeredOffers registry cfg receipt
+      | throw (IO.userError "missing retained offers")
+    require (authority == id.val && op == 17) "changed registered offer"
+    return (⟨⟨receipt.attempt.invocation, receipt.attempt.number⟩, op, request⟩ : GrantCall)
+  let openStore := ResourceReservedSQLite.openStore sqlite (directory / "lost-ledger.sqlite")
+    config.pool config.resourceLimits
+  let route := Endpoint.grpcProtected id 7 ep
+  let store ← openStore
+  let call ← recover original config run
+  store.authority.reserve call.key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+    | throw (IO.userError "missing original grant")
+  NamedEvaluationConsumer.advance Hydra.Evaluator.IetsInventoryProfile.executionDecoder
+    store route call 0 (fun _ => pure false)
+  let reopened ← openRegistry
+  let replacement := NamedQueue.enroll changed (← openDurable #[] reopened fun _ =>
+    throw (IO.userError "hidden acceptance was resolved afresh"))
+  let .accepted replay true ← replacement.register address "original" false
+    | throw (IO.userError "lost the original registration behind its successor")
+  require (replay == run) "exhausted replay followed a successor"
+  let .error mismatch ← (NamedQueue.registeredOffers mirror changed replay).toBaseIO
+    | throw (IO.userError "crossed invocation supplied the enrollment")
+  require (mismatch.toString == "scheduled registration does not match this trigger")
+    "unexpected crossed enrollment failure"
+  let ledger ← openStore
+  let successor ← recover reopened changed latest
+  let .error .unconfirmedGrant ← NamedCapacity.begin ledger route successor
+    | throw (IO.userError "expected no grant for the successor")
+  let .ok .existing ← NamedCapacity.begin ledger route (← recover reopened changed replay)
+    | throw (IO.userError "retry did not resume the original journal")
+  let .ok page ← Hydra.Evaluator.Grpc.readPageAtAuthority ep id later.attempt 0 1
+    | throw (IO.userError "successor journal unreadable")
+  let .unknown := page.value | throw (IO.userError "retry consumed the successor")
+  IO.println "Hidden acceptance recovered its original Start and excluded the successor"
+
 open Hydra.Completion RemoteEvaluationWork in
 private def checkScheduled (other : JournalAuthority.Id) (stale : Hydra.Evaluator.Grpc.Endpoint)
     (sqlite directory _service : System.FilePath) (exe : String)
@@ -335,6 +416,7 @@ private def checkScheduled (other : JournalAuthority.Id) (stale : Hydra.Evaluato
     require (grant == ⟨id.val, op, 0⟩ && session.receipt == run && session.source == producer.reportSource)
       "inspection changed the journal, assignment or registered inputs"
     if let .sealed ⟨0, .succeeded⟩ := status then
+      checkUnanswered sqlite directory config changed job (candidate 44) id ep
       IO.println "Scheduled grant, protected Start replay and sealed observation agreed."
       return
     IO.sleep 25
