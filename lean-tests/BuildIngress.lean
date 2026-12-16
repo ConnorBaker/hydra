@@ -192,7 +192,10 @@ def main : IO Unit := do
       | 4 => return { reply with headers := reply.headers.push token }
       | 5 => return { reply with trailers := reply.trailers.push token }
       | _ => pure ()
-    else saved.set (some reply)
+    else
+      let offers := (headers.filter (·.name == "grpc-accept-encoding".toUTF8)).map (·.value)
+      expect (offers == #["identity,gzip".toUTF8]) "unexpected owned unary encoding offer"
+      saved.set (some reply)
     return reply
   let listener ← TCP.Socket.Server.mk
   try

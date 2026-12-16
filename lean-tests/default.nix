@@ -212,7 +212,7 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
   for root in ${pkgs.lib.escapeShellArgs roots}; do
     check_lean --run ${./GrpcRegistrations.lean} "$root"
   done
-  check_lean --run ${./GrpcReceiveBudget.lean}
+  PATH=${pkgs.gzip}/bin check_lean --run ${./GrpcReceiveBudget.lean}
   check_lean --run ${./WorkerRouteCheck.lean}
   ${runWorkerRouteCheck}
   check_lean --run ${./BuildIngress.lean}

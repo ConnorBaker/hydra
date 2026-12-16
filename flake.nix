@@ -747,7 +747,8 @@
               grpc=.lake/packages/lean-grpc
               for patch in \
                 ${./packaging/patches/lean-grpc-compression-pipes.patch} \
-                ${./packaging/patches/lean-grpc-finished-body.patch}; do
+                ${./packaging/patches/lean-grpc-finished-body.patch} \
+                ${./packaging/patches/lean-grpc-unary-encodings.patch}; do
                 if ! git -C "$grpc" apply --reverse --check "$patch" 2>/dev/null; then
                   git -C "$grpc" apply "$patch"
                 fi

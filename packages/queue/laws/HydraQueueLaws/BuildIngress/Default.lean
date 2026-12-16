@@ -13,7 +13,7 @@ import HydraQueueRpc.BuildIngress.Wire
 import HydraTransport.Grpc
 import HydraTransport.Grpc.Gzip
 
-/-! The pinned client's default h2c POST advertises response compression.
+/-! Hydra offers identity and gzip for unary replies.
 Trace one scoped call to the listener and read its exact response with Hydra's
 unary decoder. No claim is made that a network delivers this response. -/
 
@@ -31,47 +31,46 @@ local notation "World" => ST.Internal.Void IO.RealWorld
 variable {scope : Scope} {service : Service} {payload body : ByteArray} {a b c : World}
 
 open Grpc.Metadata in
-/-- Headers emitted by startUnaryAsync without overrides or extra metadata. -/
+/-- Headers emitted by Hydra without extra metadata. -/
 def defaultHeaders (authority method : String) : Array Hpack.HeaderField := #[
   methodPost, schemeHttp, ⟨ascii ":authority", ascii authority⟩,
   path "hydra.adhoc.v1.BuildIngress" method, contentTypeGrpc, teTrailers, userAgent,
-  grpcAcceptEncoding "identity,gzip,deflate,snappy"]
+  grpcAcceptEncoding "identity,gzip"]
 
 open Std.Async in
-/-- The actual default client passes these headers and ends the request stream. -/
+/-- The Hydra client passes these headers and ends the request stream. -/
 theorem default_start (conn : H2.ClientConn) (method auth : String) (input : ByteArray) :
-    Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress" method auth input = (do
+    startUnary conn "hydra.adhoc.v1.BuildIngress" method auth input = (do
       let body ← liftM (Grpc.Message.encodeIO input .identity)
       let sid ← H2.Client.startRequestAsync conn (defaultHeaders auth method) body true
       return (sid, none) : Async (UInt32 × Option Nat)) := by
-  unfold Grpc.Client.startUnaryAsync
-  simp only [Array.append_empty]
+  unfold startUnary Grpc.Client.startUnaryAcceptingAsync
   rfl
 
 open Std.Async in
-/-- The owned caller appends a single challenge to the pinned headers. -/
+/-- The owned caller appends a single challenge to the Hydra headers. -/
 theorem tagged_start (conn : H2.ClientConn) (method auth : String) (input token : ByteArray) :
-    Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress" method auth input
+    startUnary conn "hydra.adhoc.v1.BuildIngress" method auth input
         #[Correlation.field token] = (do
       let body ← liftM (Grpc.Message.encodeIO input .identity)
       let sid ← H2.Client.startRequestAsync conn
         ((defaultHeaders auth method).push (Correlation.field token)) body true
       return (sid, none) : Async (UInt32 × Option Nat)) := by
-  unfold Grpc.Client.startUnaryAsync
+  unfold startUnary Grpc.Client.startUnaryAcceptingAsync
   have key : (Grpc.Client.headerAscii (Correlation.field token)).1 = "x-hydra-ingress-call" := by
     unfold Grpc.Client.headerAscii Correlation.field
     dsimp only
     decide +kernel
-  simp only [Array.append_singleton, List.forIn_toArray, List.forIn_cons, List.forIn_nil, key]
+  simp only [List.forIn_toArray, List.forIn_cons, List.forIn_nil, key]
   rfl
 
 private theorem negotiated :
-    Grpc.Compression.negotiate "identity,gzip,deflate,snappy" = .gzip := by
-  have parts : "identity,gzip,deflate,snappy".splitOn "," =
-      ["identity", "gzip", "deflate", "snappy"] := by
+    Grpc.Compression.negotiate "identity,gzip" = .gzip := by
+  have parts : "identity,gzip".splitOn "," =
+      ["identity", "gzip"] := by
     unfold String.splitOn
     rw [ite_eq_right (by decide)]
-    iterate 28
+    iterate 13
       rw [String.splitOnAux, ite_eq_right (by decide +kernel)]
       first
       | rw [ite_eq_right (by decide +kernel)]
@@ -117,8 +116,8 @@ private theorem gzip_dispatch {method route : String} {h : Grpc.Stream.ClientStr
     decide +kernel
   obtain ⟨value, auth⟩ := auth
   have ua : headerAscii Grpc.Metadata.userAgent = ("user-agent", "grpc-lean/1.5.0") := by decide +kernel
-  have accept : headerAscii (Grpc.Metadata.grpcAcceptEncoding "identity,gzip,deflate,snappy") =
-      ("grpc-accept-encoding", "identity,gzip,deflate,snappy") := by decide +kernel
+  have accept : headerAscii (Grpc.Metadata.grpcAcceptEncoding "identity,gzip") =
+      ("grpc-accept-encoding", "identity,gzip") := by decide +kernel
   have proto : decide (("application/grpc+proto".isEmpty ||
       !("application/grpc+proto" == "application/grpc" ||
         "application/grpc+proto".startsWith "application/grpc+" ||
