@@ -149,6 +149,38 @@ journal. Receiver failover, simultaneous writer loss, interrupted RPCs
 and network partitions are outside this test. Browser requests can fail
 while the address moves.
 
+## Losing the answering host and the writer during one build
+
+Run the combined variant separately on x86_64 Linux.
+
+```sh
+mkdir -p .lake/tmp
+export TMPDIR="$PWD/.lake/tmp"
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-replicas-writer-loss
+```
+
+The [additional checks](./replicas_writer_loss.py) exercise two successive
+power losses with overlapping downtime. Both standbys must replay the
+held assignment before the answering application host exits. The driver
+then powers off the original PostgreSQL writer. In this configuration
+the browser address moves before promotion. After the static asset is
+reachable, the jobset request must return HTTP 502 while both remaining
+databases are in recovery. Both writer proxies must refuse a query.
+
+The synchronous standby must acquire a new etcd lease and promote on a
+timeline that forks at or beyond the saved WAL position. The surviving
+reconciler must read the same dispatch in a new session before the form
+retry and before unlocking the build. Both failed hosts stay off through
+settlement, a fresh build and replay of both forms. Only the old writer
+then rejoins. It must replicate the two exact histories and reject a
+direct write as read-only.
+
+This case assumes power-off excludes the old writer, a surviving voter
+majority, a reachable worker and evaluator, and the configured timing of
+address movement and promotion. It exercises native results without a
+publication receiver. It does not cover partitions, an isolated writer
+that stays alive, or a general bound on recovery time.
+
 ## Limits
 
 In the power-loss case, stopping the VM excludes the old writer.

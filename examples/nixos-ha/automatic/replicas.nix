@@ -1,5 +1,6 @@
 {
   hydra,
+  writerLoss ? false,
   system ? "x86_64-linux",
 }:
 let
@@ -40,13 +41,20 @@ let
   browser = pkgs.writeText "patroni-forms.py" (
     builtins.readFile ../routed/RoutedBrowser.py + "\n" + builtins.readFile ./forms.py
   );
+  # Choose a transcript directory at invocation, before opening the session.
+  # An in-flight pre-promotion command cannot supply a post-promotion witness.
+  selectTrace = lib.optionalString writerLoss ''
+    if test -d ${roles.state}/after-promotion; then
+      file=${roles.state}/after-promotion/poll-$$
+    fi
+  '';
   # Only the deployed reconciler uses this client. Preserve stdout, stderr
   # and failures. A completed file witnesses psql returning successfully.
   trace = pkgs.writeShellScript "reconciler-psql" ''
     set -eu
     umask 077
     file=${roles.state}/poll-$$
-    ${roles.tools.psql} --log-file="$file" "$@"
+    ${selectTrace}${roles.tools.psql} --log-file="$file" "$@"
     ${pkgs.coreutils}/bin/mv "$file" "$file.done"
   '';
   tools = roles.tools // {
@@ -55,6 +63,27 @@ let
     trace = toString trace;
     client = "${pkgs.python3}/bin/python ${browser}";
   };
+  driver = builtins.readFile ./replicas.py;
+  # Keep the application-only script intact. Fail at evaluation if any
+  # boundary in the shared scenario moves or becomes ambiguous.
+  extend =
+    anchor: replacement: source:
+    assert lib.length (lib.splitString anchor source) == 2;
+    builtins.replaceStrings [ anchor ] [ replacement ] source;
+  combined = lib.pipe driver [
+    # A hot standby can retain a checkpoint from the previous timeline.
+    (extend "system_identifier, timeline_id," (
+      "system_identifier, CASE WHEN pg_is_in_recovery() THEN "
+      + "(SELECT received_tli FROM pg_stat_wal_receiver) ELSE timeline_id END,"
+    ))
+    (extend "def observed_pending(app, grant):" "def observed_pending(app, grant, state=state):")
+    (extend "    cut = query(leader," "    prior = capture_writer()\n    cut = query(leader,")
+    (extend "    second.wait_until_succeeds(owns," (
+      "    leader, sync_sql = promote(prior, cut)\n"
+      + "    lifetime = recovered(lifetime, prior)\n"
+      + "    second.wait_until_succeeds(owns,"
+    ))
+  ];
   virtualIP = "192.168.1.240";
 in
 pkgs.testers.runNixOSTest (
@@ -100,7 +129,7 @@ pkgs.testers.runNixOSTest (
     };
   in
   {
-    name = "hydra-nixos-ha-patroni-replicas";
+    name = "hydra-nixos-ha-patroni-replicas${lib.optionalString writerLoss "-writer-loss"}";
     nodes =
       lib.mapAttrs (name: _: {
         imports = [ fleet.${name} ];
@@ -156,6 +185,18 @@ pkgs.testers.runNixOSTest (
     ''
     + builtins.readFile ../../../nixos-tests/scheduled-cache.py
     + builtins.readFile ./cluster.py
-    + builtins.readFile ./replicas.py;
+    + (
+      if writerLoss then
+        ''
+          session = "${import ./stale.nix { inherit pkgs; }}"
+          etcdctl = "${pkgs.etcd}/bin/etcdctl"
+        ''
+        + builtins.readFile ./replicas_writer_loss.py
+        + "\n\n"
+        + combined
+        + "\nrejoin(prior)\n"
+      else
+        driver
+    );
   }
 )
