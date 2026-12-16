@@ -11,13 +11,14 @@ let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   retainDisk = executionRecovery || openEvaluation;
+  freshGreeting = pkgs.writeTextDir "greeting.txt" "Hello from the spare!\n";
   freshJobs = pkgs.writeText "spare-jobs.nix" ''
     { greeting = derivation {
         name = "hydra-spare-greeting";
         system = "builtin";
         builder = "builtin:buildenv";
         derivations = [
-          "true" 5 1 (builtins.storePath "${pkgs.writeTextDir "greeting.txt" "Hello from the spare!\n"}")
+          "true" 5 1 (builtins.storePath "${freshGreeting}")
         ];
         manifest = builtins.toFile "manifest.nix" "[]";
         allowSubstitutes = false;
@@ -57,7 +58,14 @@ pkgs.testers.runNixOSTest (
     );
     host = role: memorySize: {
       imports = [ fleet.${role} ];
-      virtualisation = { inherit memorySize; };
+      virtualisation = {
+        inherit memorySize;
+        # Driver references expose the bytes on the host mount. Register the
+        # source closure for builtins.storePath on both evaluators and the controller.
+        additionalPaths = lib.optional (
+          journalSpare && (role == "controller" || role == "worker")
+        ) freshJobs;
+      };
     };
   in
   {
@@ -127,6 +135,7 @@ pkgs.testers.runNixOSTest (
             gate_sleep = "${pkgs.coreutils}/bin/sleep"
             primary_ip = "${address "primary"}"
             fresh_jobs = "${freshJobs}"
+            fresh_greeting = "${freshGreeting}"
             ${builtins.readFile ./capture.py}
             ${builtins.readFile ./journal_spare.py}
           ''
