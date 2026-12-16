@@ -67,6 +67,27 @@ private def checkInterrupted (cmd : Command) : IO Unit := do
     | throw (IO.userError "lost reply enabled a second launch")
   unless status.code == .ok do throw (IO.userError "retry unconfirmed")
 
+-- Repeating the same bytes admits both answers. A new challenge excludes
+-- the prior bytes, but decoding alone cannot identify a real callback.
+private def checkResolve : IO Unit := do
+  let command := Command.resolve held .succeeded
+  let request := encodeRequest (token 0) route command
+  let committed ← IO.mkRef false
+  let callback : Call := fun submitted cmd => do
+    unless (submitted, cmd) = (route, command) do throw (IO.userError "wrong resolution")
+    return .resolve (if ← committed.swap true then .alreadyCommitted else .committed)
+  let (first, firstStatus) ← handle callback request
+  let (second, secondStatus) ← handle callback request
+  unless firstStatus.code == .ok && secondStatus.code == .ok do throw (IO.userError "resolution failed")
+  let .resolve .alreadyCommitted ← IO.ofExcept (decodeReply request second)
+    | throw (IO.userError "wrong repeated resolution")
+  let .resolve .committed ← IO.ofExcept (decodeReply request first)
+    | throw (IO.userError "lost first resolution")
+  let fresh := encodeRequest (token 1) route command
+  if let .ok _ := decodeReply fresh first then throw (IO.userError "resolution crossed challenges")
+  let .resolve .committed ← IO.ofExcept (decodeReply fresh (encodeReply fresh (.resolve .committed)))
+    | throw (IO.userError "missing canonical resolution encoding")
+
 private def checkBound : IO Unit := do
   let i ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse "Pod-A")
   let j ← IO.ofExcept (Hydra.Agent.WorkerInstance.parse "pod-A")
@@ -155,6 +176,7 @@ def main : IO Unit := do
   for (cmd, expected) in casesByTag, tag in [1:22] do
     discard <| checkResult cmd expected tag
   checkBound
+  checkResolve
   let claim := encodeRequest (token 0) route (.claim held)
   for bad in [claim ++ ByteArray.mk #[40, 4], encodeRequest (token 0) {route with claimant := 6} (.claim held)] do
     let called ← IO.mkRef false

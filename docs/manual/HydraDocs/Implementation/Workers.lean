@@ -1,6 +1,7 @@
 import HydraNixExecution.Agent
 import HydraNixExecution.ActivityCache
 import HydraWorkerRpcLaws.Grpc.Activities.Exchange
+import HydraWorkerRpcLaws.NamedAuthority.Resolve
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Refusal
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Completion
 import HydraWorkerRpcLaws.WorkerDispatch.Grpc.Replacement
@@ -779,6 +780,20 @@ Decoder acceptance implies a decoded route and command, a matching answer and ca
 A bound claim uses operation 8 (`CLAIM_AT`) with instance field 8. Legacy operation 4 omits it. An optional field on 4 could be ignored. An old handler rejects 8. Decoding reconstructs the command and checks canonical encoding.
 
 The client draws 32 bytes per invocation, including retries. `NamedAuthorityGrpc.lean` checks 21 result tags and rejects receipts with a changed token or a crossed descriptor for claim, resolve and release. A simulated error after claim yields unavailable with an empty body. Retry with a new token observes `alreadyClaimed`.
+
+:::theorem "named-authority-native-resolve" (parent := "queue-admission-implementation") (uses := "named-authority-receipt, named-authority-handler, named-authority-served-completion, named-worker-completion-exchange") (lean := "Hydra.Agent.NamedAuthority.Grpc.configured, Hydra.Agent.NamedAuthority.Grpc.Received, Hydra.Agent.NamedAuthority.Grpc.client_received, Hydra.Agent.NamedAuthority.Grpc.invoke, Hydra.Agent.NamedAuthority.Grpc.Paired, Hydra.Agent.NamedAuthority.Grpc.resolve_injective, Hydra.Agent.NamedAuthority.Grpc.Paired.resolve, Hydra.Agent.NamedAuthority.Grpc.proposal, Hydra.Agent.NamedAuthority.Grpc.retained")
+A direct named Nix worker keeps the native guard through launch preparation. Pair its successful Resolve call with the installed Invoke callback that answered this request. The checked body identifies the exact resolution result for the worker’s proposal. The authority checked the route and a claimed or retired-claimed launch record for the full dispatch before calling the ledger on that assignment and decision.
+
+Given the recorded grant and a reachable protected history that interprets this ledger call as a commit, each legal continuation retains the original grant receipt and terminal decision. An agreeing resolution replays and a different decision conflicts. This route stores an outcome without artifact bytes.
+:::
+
+:::proof "named-authority-native-resolve" (uses := "named-authority-exchange")
+Invert the client’s challenge draw, request check and bounded exchange. Use the attributed bytes at the registered callback. The five canonical resolution replies have distinct final tags. Project the typed call and apply the direct journal and grant history laws.
+
+In `NamedAuthorityGrpc.lean`, a repeated challenge admits two different receipts for the same command. A fresh challenge excludes the old bytes, but a locally encoded answer still passes. In `NamedAuthority.lean`, a loopback worker proposes failure through a substituted resolver that reports commitment without writing. The exact claim and route pass, yet a second SQLite connection sees pending work. Restoring the real resolver allows success to commit, replay and conflict with failure.
+
+The {bpref "completion-session-refinement"}[deployment] must authenticate this invocation and preserve one history. The {bpref "guarded-outcome-refinement"}[outcome policy] must justify the worker’s classification.
+:::
 
 :::theorem "managed-authority-receipt" (parent := "queue-admission-implementation") (uses := "unary-reply-session") (lean := "Hydra.Agent.NamedAuthority.Managed.Command.accepts, Hydra.Agent.NamedAuthority.Managed.decodeRequest_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_exact, Hydra.Agent.NamedAuthority.Managed.decodeReply_answered")
 For one accepted `ManagedAuthority.Invoke`, the canonical reply echoes the request, including the route and 32-byte challenge, and answers that operation. The projected authority call has that request and the single accepted response. Crossing a retirement with an approval fails even for the same grant. The SQLite inventory adapter checks that each bounded page advances in persisted cursor order. Lexical ordering of those coordinates carries no scheduling priority.
