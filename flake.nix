@@ -413,6 +413,10 @@
           nixos-ha-scoped-registry = import ./examples/nixos-ha/scoped.nix { hydra = self; };
           nixos-ha-patroni = import ./examples/nixos-ha/automatic/test.nix { hydra = self; };
           nixos-ha-patroni-retained = import ./examples/nixos-ha/automatic/retained.nix { hydra = self; };
+          nixos-ha-patroni-application-loss = import ./examples/nixos-ha/automatic/retained.nix {
+            hydra = self;
+            applicationLoss = true;
+          };
           nixos-ha-patroni-dcs-loss = import ./examples/nixos-ha/automatic/test.nix {
             hydra = self;
             dcsLoss = true;
