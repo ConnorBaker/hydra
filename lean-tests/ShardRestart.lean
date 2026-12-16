@@ -82,11 +82,8 @@ private def certificate (scope : Obligation) (claim : Assignment) : String :=
   s!"drained and certified {scope.id} at epoch {claim.epoch}"
 
 private def verifySettlement : CheckSettlement := fun bound original assignment covered proof children => do
-  let requested := coveredNames original.scope
-  let delivered := coveredNames covered ++ children.toList.flatMap (coveredNames ·.scope)
   return bound.input == parent.input && proof == certificate original assignment &&
-    requested.length == delivered.length && requested.all delivered.contains &&
-    delivered.all requested.contains
+    Ledger.partitionsNames coveredNames original covered children
 
 private def verifyReport : CheckReport := fun original report => do
   let some first := report.name.head? | return false
@@ -292,7 +289,18 @@ private def advance (sqlite database : String) : IO Unit := do
   check (citation = early) "the replacement rebound the canonical citation"
   checkEarlyIntent realizations citation
 
+  -- Distinct IDs cannot make overlapping scopes into a partition.
+  for (op, covered, children) in [
+      ("duplicate", "early,missing", #[left, ⟨"another", "left"⟩, right]),
+      ("overlap", "early,missing,left", #[left, right]),
+      ("omit", "early,missing", #[left]),
+      ("repeat", "early,missing", #[{ left with scope := "left,left" }, right])] do
+    let cmd := Command.settle parent.root.id newChild covered (certificate parent.root newChild) children
+    check ((← registry.submit parent.id op cmd) = .recorded .refused) s!"accepted {op} settlement"
   settleScope registry parent parent.root newChild "early,missing" #[left, right]
+  let replay := Command.settle parent.root.id newChild "early,missing" (certificate parent.root newChild) #[right, left]
+  check ((← registry.submit parent.id s!"settle/{parent.root.id}" replay) = .replayed .settled)
+    "a permutation of the same successors changed the receipt"
   check ((← registry.acceptReport {repeatedEarly with ordinal := 1, name := ["left", "too late"]}) =
     .unauthorized) "a settled predecessor admitted fresh positive evidence"
   bindScope registry parent left leftChild

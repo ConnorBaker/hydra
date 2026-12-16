@@ -183,6 +183,7 @@ public import HydraEvaluationShardSQLite.Replacement
 public import HydraEvaluationShardSQLite.Sealing
 public import HydraEvaluationShardSQLite.Registry
 public import HydraEvaluationShardLaws.ShardAuthority.ReportRefinement
+public import HydraEvaluationShardLaws.ShardAuthority.Delegation
 public import HydraAdmissionSQLite.GrantProposalJournal
 public import HydraRegistrySQLite.JobsetRunRegistry
 public import HydraRegistrySQLite.RealizationRegistration

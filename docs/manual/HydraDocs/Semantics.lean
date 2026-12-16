@@ -1,6 +1,8 @@
 import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLite.Subscribers
 import HydraRegistry.JobsetRunRegistry.Allocation
+import HydraEvaluationShards.ShardAuthority.Registry
+import HydraEvaluationShardLaws.ShardAuthority.Delegation
 import HydraEvaluationShardLaws.ShardAuthority.Refinement
 import HydraExecutionLaws.Denotation
 import HydraExecutionLaws.CausalAdmission
@@ -305,8 +307,20 @@ Settlement atomically replaces one obligation by its certified portion and finit
 The first accepted positive fixes its citation. After replacement, exact retry recovers its receipt. A compatible successor answer reuses citation and realization key. Fresh unauthorized reports add nothing.
 :::
 
-:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt") (tags := "open-obligation")
-*Open obligation.* Preserve frontier and citations together across recovery. Every unresolved region remains outstanding until certified or explicitly failed. Replacement must see the original obligation or its settlement with all uncovered successors. Exact retries recover receipts. Superseded children cannot extend coverage, even if still running. Repeated positives under new child attempts retain the original binding and realization key.
+:::theorem "shard-delegation-checkpoint" (parent := "distributed-evaluator-correspondence") (uses := "scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt, shard-report-receipt-session") (lean := "Hydra.Controller.ShardAuthority.Delegation.Config, Hydra.Controller.ShardAuthority.Delegation.Partition, Hydra.Controller.ShardAuthority.Ledger.partitionsNames, Hydra.Controller.ShardAuthority.Delegation.checked_partition, Hydra.Controller.ShardAuthority.Delegation.by_owner, Hydra.Controller.ShardAuthority.Delegation.overlap, Hydra.Controller.ShardAuthority.Delegation.Allowed, Hydra.Controller.ShardAuthority.Delegation.Event, Hydra.Controller.ShardAuthority.Delegation.applyEvent, Hydra.Controller.ShardAuthority.Delegation.Valid, Hydra.Controller.ShardAuthority.Delegation.Later, Hydra.Controller.ShardAuthority.Delegation.Progress, Hydra.Controller.ShardAuthority.Delegation.recover, Hydra.Controller.ShardAuthority.Delegation.checkpoint, Hydra.Controller.ShardAuthority.Delegation.Valid.producer, Hydra.Controller.ShardAuthority.Delegation.Progress.retry, Hydra.Controller.ShardAuthority.Delegation.Progress.fenced, Hydra.Controller.ShardAuthority.Delegation.Progress.reuse")
+Fix one parent, scope interpretation, certificate policy, input check and finite roster of eligible obligation and producer pairs. The authority admits claims from that roster and checks that successors partition the uncertified remainder. Routing each delegated name to its Iets bucket suffices for unique ownership when covered names are excluded. Checking the union alone permits two distinct successors with the same scope.
+
+For enumerated names, the finite checker requires a permutation of the original names without repetition. Given faithful scope decoding and an exact successor map, this establishes both coverage and disjointness. The SQLite restart fixture rejects repeated names, overlap with the certified portion and missing names. Reordering the same successors replays the receipt. The generic registry delegates scope interpretation to the configured verifier.
+
+Start with one waiting root. Serialize frontier operations and report admissions together. Recover both histories at one exact checkpoint and replay the ordered suffix under that configuration. The result equals uninterrupted replay. Certified, failed and outstanding scopes account for the root. At most one outstanding obligation owns each name. Every fresh accepted positive comes from a roster member. An obligation with no eligible worker can remain pending.
+
+Exact command and report retries recover the stored receipts. Retired identifiers and superseded epochs cannot settle or add fresh reports. An authorized replacement reporting the same fact reuses the original citation and realization key if the registration survives. Substituting its own distinct citation conflicts.
+:::
+
+:::theorem "durable-shard-delegation" (parent := "distributed-evaluator-correspondence") (uses := "distributed-evaluator-refinement, durable-evaluation-journal, scoped-shard-frontier, canonical-shard-report-citation, shard-settlement-receipt, shard-delegation-checkpoint") (tags := "open-obligation")
+*Open obligation.* Show that recovered frontier operations and citations belong to the same protected parent history. Bind assignment identities to the eligible roster and certified scopes to the accepted inputs. A replacement must see the original obligation or its settlement with all uncovered successors. Preserve exact receipts, physical evidence and the first realization binding across recovery. An earlier journal check cannot authorize a fresh effect after supersession.
+
+The SQLite child replay fixture reopens a provisioned journal across three processes and rejects the wrong identity. A completed cursor can still miss a fork beyond its probe. Establishing a joint authority checkpoint, exclusive histories and the meaning of certificates remains part of {bpref "durable-shard-runtime-refinement"}[runtime correspondence].
 :::
 
 ## Membership and report replay

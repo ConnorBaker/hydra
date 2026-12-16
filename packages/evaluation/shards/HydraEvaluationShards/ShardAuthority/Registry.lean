@@ -190,6 +190,15 @@ policy's canonical encoding of the positive answer. A failed read raises an
 I/O error. The transaction independently checks the assignment. -/
 public abbrev CheckReport := (original : Obligation) → Report → IO Bool
 
+/-- For policies enumerating finite names, check exact coverage without
+repetition within or between successors and the certified part. Empty
+obligations can coexist. The caller checks scope decoding and certificate
+evidence separately. Other policies may use symbolic scopes. -/
+@[expose] public def partitionsNames {Name : Type} [DecidableEq Name] (names : String → List Name)
+    (original : Obligation) (covered : String) (children : Array Obligation) : Bool :=
+  let delivered := names covered ++ children.toList.flatMap (fun child => names child.scope)
+  decide (delivered.Nodup ∧ delivered.Perm (names original.scope))
+
 /-- Check the proposed certificate and scope conservation in the immutable
 input and original scope under the stated assignment. This observation can
 be computed before the write. The transaction compares that assignment with
