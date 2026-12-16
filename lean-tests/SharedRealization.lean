@@ -296,6 +296,81 @@ private def Fixture.activeWithdrawal (fixture : Fixture) : IO Unit := do
   finally
     IO.FS.writeFile (fixture.directory / "continue") "continue"
 
+-- Hold the issuing controller at its conditional subscriber update, before the write
+-- or after the commit but before the response reaches Pending.issue.
+private def Fixture.issueRace (fixture : Fixture) (wrapper : System.FilePath)
+    (issuedFirst : Bool) : IO Unit := do
+  let db := fixture.directory / "group.sqlite"
+  IO.FS.writeFile (fixture.directory / "history") (← historySQLite fixture.sqlite db "closed" 1)
+  let later := {second with generation := 1}
+  let scope := { (← fixture.terms) with members := [⟨second, "Alice", "out"⟩, ⟨later, "Bob", "out"⟩] }
+  let owner ← fixture.openService scope offline
+  let paid := [(second, "out")]
+  let live := [(later, "out")]
+  expect ((← owner.request ⟨scope, .receiver, .acknowledge second "out" second⟩) &&
+    (← owner.subscribers) == (live, paid)) "receipt discharged a different generation"
+  let group ← openGroupSQLite fixture.sqlite db "closed" 1 latest scope.call.request.descriptor
+    (scope.members.map (·, scope.call)) (some scope.history)
+  let some stale ← group.prepare | throw (IO.userError "missing tentative claim")
+  let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite db "closed" 1
+  let starts ← IO.mkRef (0 : Nat)
+  let executor : Executor Ended := { offline with
+    start := fun attempt => do
+      starts.modify (· + 1)
+      expect (attempt == scope.attempt && (← owner.subscribers) == ([], paid) &&
+        (← authority.held) == #[(latest, 0)]) "wrong attempt, demand or charge at start"
+      throw (IO.userError "uncertain start") }
+  let issuer ← {fixture with sqlite := wrapper}.openService scope executor
+  let issued := SQLiteHistory.query fixture.sqlite db
+    "SELECT json_extract(CAST(snapshot AS TEXT), '$.issued') FROM hydra_shared_groups;"
+  let task ← IO.asTask (prio := .dedicated) issuer.advance
+  try
+    fixture.waitFor "paused" 600
+    expect ((← issued) == (if issuedFirst then "1" else "0") && (← starts.get) == 0 &&
+      (← authority.held) == #[(latest, 0)]) "wrong cut or early executor"
+    expect (!(← owner.request ⟨scope, .left, .withdraw later⟩) &&
+      (← owner.subscribers) == (live, paid)) "crossed generation withdrew demand"
+    expect ((← owner.request ⟨scope, .right, .withdraw later⟩) &&
+      (← owner.subscribers) == ([], paid) && (← owner.result) == .pending &&
+      (← authority.held) == #[(latest, 0)] && (← starts.get) == 0)
+      "last withdrawal settled or released the reservation"
+  finally
+    IO.FS.writeFile (fixture.directory / "resume") "resume"
+  let outcome ← IO.wait task
+  let edits ← IO.FS.readFile (fixture.directory / "edits")
+  if issuedFirst then
+    expect ((← owner.result) == .pending && (← authority.held) == #[(latest, 0)] &&
+      (← authority.dispatch latest) == some scope.attempt.dispatch)
+      "issued attempt changed before recovery"
+  else
+    expect ((← owner.result) == .terminal .cancelled && (← authority.held).isEmpty)
+      "unused grant still charged before recovery"
+  let replacement ← fixture.openService scope offline
+  expect ((← replacement.request ⟨scope, .right, .withdraw later⟩) &&
+    (← replacement.subscribers) == ([], paid) && (← stale.issue).isNone)
+    "retry reopened demand or the old handle launched again"
+  replacement.advance
+  if issuedFirst then
+    let .error (.userError "uncertain start") := outcome
+      | throw (IO.userError "missing failed executor response")
+    expect (edits == "applied\n" && (← starts.get) == 1 && (← issued) == "1" &&
+      (← replacement.result) == .pending && (← authority.held) == #[(latest, 0)] &&
+      !(← group.cancelUnused)) "uncertain issued attempt lost its charge"
+    let confirm := fun stopped => fixture.openService scope {offline with
+      inspect := fun _ => pure (some (scope.attempt, stopped, "done"))}
+    expect (!(← (← confirm false).reconcile) && (← authority.held) == #[(latest, 0)])
+      "unconfirmed use released the slot"
+    expect ((← (← confirm true).reconcile) && (← authority.held).isEmpty &&
+      (← replacement.result) == .terminal (.succeeded "done".toUTF8))
+      "confirmed use did not settle"
+  else
+    if let .error err := outcome then throw err
+    expect (edits == "retry\napplied\n" && (← starts.get) == 0 && (← issued) == "0" &&
+      (← replacement.result) == .terminal .cancelled && (← authority.held).isEmpty)
+      "withdrawal did not prevent stale issuance and retire the unused grant"
+  expect ((← replacement.subscribers) == ([], paid)) "settlement erased the receipt"
+  IO.println (if issuedFirst then "subscriber issuance won" else "subscriber withdrawal won")
+
 -- A missing executor response keeps the hold even when the last reason
 -- has gone. Both generations here share a request and occurrence.
 private def Fixture.lastHeld (fixture : Fixture) : IO Unit := do
@@ -523,6 +598,10 @@ private def replaced (sqlite wrapper directory : System.FilePath) (evidence : Bo
   expect (!(← enabled sqlite live)) "the replacement ledger activated launch tracking"
 
 def main (args : List String) : IO Unit := do
+  if let ["issue-race", order, sqlite, wrapper, directory] := args then
+    unless order == "withdrawn" || order == "issued" do throw (IO.userError "invalid race order")
+    let fixture : Fixture := ⟨"", "", sqlite, directory⟩
+    return ← fixture.issueRace wrapper (order == "issued")
   if let ["replace", kind, sqlite, wrapper, directory] := args then
     match kind with
     | "status" => return ← replaced sqlite wrapper directory false
