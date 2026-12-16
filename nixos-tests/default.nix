@@ -815,7 +815,7 @@ in
     import ./managed-iets-retry.nix {
       inherit system nixpkgs;
       iets = ietsFor system;
-      leanPrograms = leanProgramsFor system;
+      leanRuntime = leanRuntimeFor system;
     }
   );
 
