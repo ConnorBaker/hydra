@@ -2035,7 +2035,7 @@ For a charged worker with a serving Pod outside its current admission, take a su
 Pair both clients’ observations with one Deployment history, including the namespace and UID. The client wrappers may differ. Order the old read and idle close before replacement enrollment, then the new reads before the gate update. Assume no version reuse. In one valid active SQLite history, assume nondecreasing epochs, a sampled counter at least as large as the claimant epoch, atomic enrollment retaining the binding and an atomic guarded update returning the reported change count. The enrollment and successful reopening give two gate moves. The resulting row binds the UID from that observation at the successor epoch. From the second read onward the old zero request fails a version comparison at commit.
 :::
 
-:::proof "warm-pool-readmission"
+:::proof "warm-pool-readmission" (uses := "warm-pool-retirement-limits")
 Follow the SQLite adapter through the absolute database path, gate checks, epoch query, enrollment and guarded update. A stale owner would return zero changes even if the same Pod were already bound. The observed one change forces current ownership. Project the row to its open bit and use the second serving observation to identify the reopening. The changed version separates the earlier zero from later comparisons.
 
 The {ref "warm-worker-checks"}[K3s directory test] delays the old client’s command. A fresh grant alone leaves its dry run valid. After readmission Kubernetes rejects the same patch while the build holds capacity. The counterexample permits a grant behind the closed gate while the earlier version still matches. This leaves the physical effects of {bpref "warm-pool-delayed-deletion"}[an already accepted deletion] open.
