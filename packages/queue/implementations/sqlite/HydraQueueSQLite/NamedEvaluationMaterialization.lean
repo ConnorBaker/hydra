@@ -87,9 +87,11 @@ private def RegistrationSource.read (source : RegistrationSource) (sqlite : Syst
     COMMIT;"
 
 private def openSource (sqlite ledger path : System.FilePath) (pool : String)
-    (limits : Array Limit) (maximumEvaluation : UInt64) (lineage : LedgerLineage) :
+    (limits : Array Limit) (maximumEvaluation : UInt64) (lineage : LedgerLineage)
+    (requirePin := false) :
     IO RegistrationSource := do
   let (identity, expected, observed) ← DurableQueue.Pins.readBound sqlite path ledger pool limits
+  if requirePin && observed != expected then throw (IO.userError "expected a pinned registration source")
   unless identity.domain == lineage.domain && identity.history == lineage.identity do
     throw (IO.userError "the report source belongs to another reservation history")
   -- An unpinned source may acquire the matching worker pin after startup.
@@ -115,12 +117,16 @@ private def receipt (item : RealizationHandoff.SelectedIntent) (key : Key) : SQL
 
 -- Use one guarded inventory snapshot for this parent, independent of the
 -- producer attempt named inside its citation.
-private def RegistrationSource.inventory (source : RegistrationSource) (sqlite : System.FilePath)
-    (grant : RecordedGrant) : IO (Array SQLite.Receipt) := do
+private def RegistrationSource.items (source : RegistrationSource) (sqlite : System.FilePath)
+    (grant : RecordedGrant) : IO (Array (RealizationHandoff.SelectedIntent × Key)) := do
   let parent := grant.call.key
   let rows ← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ s!"
     WHERE invocation = '{parent.request}' AND attempt_number = '{parent.generation}';")
-  return (← SQLiteRealizationRegistration.decodeSelections rows).map fun (item, key) => receipt item key
+  SQLiteRealizationRegistration.decodeSelections rows
+
+private def RegistrationSource.inventory (source : RegistrationSource) (sqlite : System.FilePath) (grant : RecordedGrant) :
+    IO (Array SQLite.Receipt) := do
+  return (← source.items sqlite grant).map fun (item, key) => receipt item key
 
 private def coverage (source : RegistrationSource) (sqlite : System.FilePath) (grant : RecordedGrant)
     (pairs : Array (Hydra.Realization.Registration.Intent Attempt (List String) String
@@ -140,13 +146,17 @@ private def checkSelections (sqlite : System.FilePath) (registrations : Registra
 
 -- Only an acknowledged append of a nonempty, unfinished prefix warrants
 -- another visit. A lost reply leaves the next sweep to recover the position.
-private def advance (sqlite : System.FilePath) (registrations : RegistrationSource) (store : ResourceReservation.Store)
-    (resolve : String → Option (Endpoint StartFailure))
-    (journal : SQLite.Journal) (registry : Registry) (limits : Array Limit) (config : Config)
+private def advanceUsing {α : Type} (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (store : ResourceReservation.Store) (resolve : String → Option (Endpoint StartFailure))
+    (journal : SQLite.Journal) (registry : Registry) (width : Nat)
+    (matching : Descriptor → Array α)
+    (check : RecordedGrant → Array α → IO Unit)
+    (select : Array α → Accepted → Array String)
+    (render : Array α → RecordedGrant → Accepted → String → Except String ByteArray)
     (grant : RecordedGrant) : IO Bool := do
   let work ← IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor)
-  let rules := rulesFor config.selections work
-  checkSelections sqlite registrations grant rules
+  let rules := matching work
+  check grant rules
   if rules.isEmpty then
     journal.finishUnselected grant
     return false
@@ -160,7 +170,7 @@ private def advance (sqlite : System.FilePath) (registrations : RegistrationSour
   let attributed := attributedRegistry registry ⟨grant.call.key.request, grant.call.key.generation⟩ work.attempt
   let position ← journal.position grant
   let page ← match ← Remote.pollFresh (IetsJournal.reader endpoint.reader) work.attempt work.source
-      position.next position.terminal (config.reportPage.getD 32) with
+      position.next position.terminal width with
     | .error .unknownAttempt => return false
     | .error cause => throw (IO.userError s!"could not read the next evaluator report page: {repr cause}")
     | .ok page => pure page
@@ -170,10 +180,9 @@ private def advance (sqlite : System.FilePath) (registrations : RegistrationSour
   for row in ← journal.prior grant page.reports do
     unless row.ordinal < position.next do throw (IO.userError "another consumer advanced the report cursor")
     table := (table.offer row.report.1.name row.report.1.result).2
-  let select := fun (report : Accepted) => selectedOutputs rules report.name report.job
   match ← ReportMaterialization.Core.registerRows
       (fun (report, _) => (report.name, report.result)) ReportMaterialization.observeJob
-      attributed work.attempt table page.reports select (evidence limits rules grant) with
+      attributed work.attempt table page.reports (select rules) (render rules grant) with
   | .error (.registrationIO _ cause) => throw cause
   | .error (.conflictingReport ordinal name) =>
     throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
@@ -181,6 +190,14 @@ private def advance (sqlite : System.FilePath) (registrations : RegistrationSour
   | .ok (_, pairs) =>
     journal.append grant position page.reports page.terminal (coverage registrations sqlite grant pairs)
     return !page.reports.isEmpty && page.terminal.all (position.next + page.reports.size < ·.reportCount)
+
+private def advance (sqlite : System.FilePath) (registrations : RegistrationSource) (store : ResourceReservation.Store)
+    (resolve : String → Option (Endpoint StartFailure))
+    (journal : SQLite.Journal) (registry : Registry) (limits : Array Limit) (config : Config)
+    (grant : RecordedGrant) : IO Bool :=
+  advanceUsing sqlite registrations store resolve journal registry (config.reportPage.getD 32)
+    (rulesFor config.selections) (checkSelections sqlite registrations)
+    (fun rules report => selectedOutputs rules report.name report.job) (evidence limits) grant
 
 /-- The outcome of one fixed inventory batch. Time spent draining a busy
 grant can count toward the normal poll delay. -/
@@ -197,26 +214,23 @@ private def drain (visit : IO Bool) (starts deadline : Nat) : IO Bool := do
     if (← IO.monoMsNow) ≥ deadline then return true
   return true
 
-/-- Open a report round with a caller-supplied time slice in milliseconds.
-Zero gives one visit per grant. Even a full slice cannot start requests for
-more report positions per grant than one maximum-sized page. -/
-public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
-    (store : ResourceReservation.Store)
-    (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
-    (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) := do
-  IO.ofExcept (validation limits config)
-  unless registrations.isAbsolute && config.selections.all (fun rule => (resolve rule.authority).isSome) do
+private def openRoundsUsing (sqlite ledger registrations : System.FilePath) (pool : String)
+    (store : ResourceReservation.Store) (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat)
+    (requirePin : Bool) (validate : Except String Unit) (routed : Bool) (policy : ByteArray) (width : Nat)
+    (visit : RegistrationSource → SQLite.Journal → Registry → RecordedGrant → IO Bool) :
+    IO (Nat → IO Round) := do
+  IO.ofExcept validate
+  unless registrations.isAbsolute && routed do
     throw (IO.userError "configure the queue registration path and provision every selected report authority")
   unless maximumEvaluation.toNat + 1 < UInt64.size do
     throw (IO.userError "the evaluation request range leaves no realization allocation space")
   let some lineage := store.authority.lineage
     | throw (IO.userError "report materialization requires a pinned reservation history")
-  let registrations ← openSource sqlite ledger registrations pool limits maximumEvaluation lineage
+  let registrations ← openSource sqlite ledger registrations pool limits maximumEvaluation lineage requirePin
   let registry := registrations.registry sqlite
-  let policy := (toJson config.selections).compress.toUTF8
   let journal ← SQLite.openJournal sqlite ledger ⟨lineage, policy⟩ maximumEvaluation
   let observe ← DurableQueue.SQLiteCursor.openReportSweep sqlite ledger lineage policy
-  let starts := maxReportPage / config.reportPage.getD 32
+  let starts := maxReportPage / width
   return fun sliceMs => do
     let cursor ← observe
     let (rows, marker) ← journal.readRound cursor batch
@@ -225,7 +239,7 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
       let guarded := { registry with ensure := fun item => do
         journal.verify grant (registrations.inventory sqlite grant)
         registry.ensure item }
-      drain (advance sqlite registrations store resolve journal guarded limits config grant)
+      drain (visit registrations journal guarded grant)
         (if sliceMs == 0 then 1 else starts) (start + sliceMs)
     let mut failed := false
     let mut busy := false
@@ -238,6 +252,18 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
     if let some next := marker then discard <| cursor.advance next
     let elapsed := (← IO.monoMsNow) - start
     return ⟨failed, if busy then min sliceMs elapsed else 0⟩
+
+/-- Open a report round with a caller-supplied time slice in milliseconds.
+Zero gives one visit per grant. Even a full slice cannot start requests for
+more report positions per grant than one maximum-sized page. -/
+public def openRounds (sqlite ledger registrations : System.FilePath) (pool : String)
+    (store : ResourceReservation.Store)
+    (limits : Array Limit) (maximumEvaluation : UInt64) (batch : Nat) (config : Config)
+    (resolve : String → Option (Endpoint StartFailure)) : IO (Nat → IO Round) :=
+  openRoundsUsing sqlite ledger registrations pool store limits maximumEvaluation batch false (validation limits config)
+    (config.selections.all (fun rule => (resolve rule.authority).isSome))
+    (toJson config.selections).compress.toUTF8 (config.reportPage.getD 32)
+    (fun source journal registry => advance sqlite source store resolve journal registry limits config)
 
 /-- Open report materialization for the queue's protected registration source
 and its established named ledger. The returned operation processes one

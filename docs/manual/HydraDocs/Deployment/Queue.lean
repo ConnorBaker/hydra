@@ -258,6 +258,18 @@ See the {ref "check-report-backlog"}[backlog check] for the page bounds and the 
 
 Upgrading from v1 restarts the affected scans. Existing grants, report offsets and terminal markers survive.
 
+## Register one family of outputs
+
+For a dedicated headless SQLite queue, `execute-evaluations` can register one {bpref "joint-report-registration"}[joint selection] per job. Pin the registration source to the named ledger before enrollment. Use one protected evaluator through `evaluationPlacement` with ordinary Iets reports and a prepared local derivation. The caller supplies the same selection object in the original enrollment’s `selections` and the queue’s `materialization.selections`. For example, replace the placeholder with the provisioned journal identity.
+
+```
+{"joint":[{"authority":"JOURNAL_ID","profile":"ci","name":["ci","pkg"],"outputs":["dev","out"]}]}
+```
+
+Use distinct names in increasing order. Configure the policy before the first sweep and keep it fixed. A missing member prevents registration of the family. The scalar array format remains available on ordinary queues. Keep dedicated policies separate. The scalar scheduler reserves `jointReport` and selection strings such as `^joint:["dev","out"]` for families. Check existing opaque identifiers before upgrading.
+
+A joint registration has no scalar placement. This stage ends at the checked registration. It does not automatically submit work to the joint worker or charge realization capacity.
+
 ## Release capacity after execution
 %%%
 tag := "queue-settlement-deployment"

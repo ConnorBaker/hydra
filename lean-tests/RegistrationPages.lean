@@ -1,3 +1,6 @@
+import HydraQueueSQLite.NamedEvaluationMaterialization.Joint
+import HydraEvaluationSQLite.Journal
+import HydraEvaluationSQLite.JournalAuthority
 import HydraQueueSQLite.DurableQueue.Capacity
 import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueueSQLite.NamedEvaluationMaterialization.Journal
@@ -765,6 +768,137 @@ private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Un
   let some ⟨3, some ⟨3, .completed⟩⟩ ← (← reopen).readback grant ⟨3, none⟩ #[] (some ⟨3, .completed⟩)
     | throw (IO.userError "could not drain after restoring the receipt frontier")
 
+-- Exercise the production reader and registration loop against an actual
+-- protected SQLite journal. No evaluator or realization start is needed.
+open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
+private def jointPages (sqlite dir : System.FilePath) (missing := false) : IO Unit := do
+  IO.FS.createDirAll dir
+  let registrations := dir / "runs.sqlite"
+  let ledger := dir / "ledger.sqlite"
+  let reports := dir / "reports.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite reports
+  let source ← SQLiteJournal.openProtected sqlite reports id
+  let runs ← SQLiteJobsetRunRegistry.openRegistry sqlite registrations
+  let registry ← SQLiteRealizationRegistration.openRegistration sqlite registrations
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 2⟩]
+  let store ← ResourceReservedSQLite.openStore sqlite ledger "pages" limits
+  DurableQueue.Capacity.Mode.bind (.named limits) sqlite ledger
+  discard <| SQLiteGrantProposalJournal.openJournal sqlite ledger "pages"
+  DurableQueue.SQLiteIdentity.bind sqlite registrations ledger true
+  let scope ← Hydra.Agent.ReservationScope.readNamedSQLite sqlite ledger
+  DurableQueue.SQLiteIdentity.pin sqlite registrations scope
+  let some lineage := store.authority.lineage | throw (IO.userError "missing parent lineage")
+  let profile : Profiles.Profile := { key := "ci", source := "jobs.nix" }
+  let token : ByteArray := ⟨Array.replicate 32 7⟩
+  let producer := Json.mkObj [("authority", toJson id.val), ("profile", toJson profile.key),
+    ("journalSource", toJson ((profile.binding "eval").data.map UInt8.toNat)),
+    ("operation", toJson (token.data.map UInt8.toNat))]
+  let rule : Joint.Rule := ⟨id.val, profile.key, ["ci", "pkg"], ["dev", "out"]⟩
+  let policy : Joint.Policy := ⟨#[rule]⟩
+  let schedule : EvaluationEnrollment.Placement := ⟨"eval", 4, 9, #[⟨"cpu", 1⟩]⟩
+  let binding := Json.mkObj [("producer", producer), ("evaluationPlacement", toJson schedule),
+    ("selections", toJson policy)]
+  let .accepted run ← runs.ensure "ci".toUTF8 "t".toUTF8 ByteArray.empty binding.compress.toUTF8
+    | throw (IO.userError "missing joint enrollment")
+  let attempt := run.attempt
+  let #[offer] ← DurableQueue.placements (.named limits) run.binding (some attempt)
+    | throw (IO.userError "missing evaluation offer")
+  let call := offer.firstCall ⟨attempt.invocation, attempt.number⟩
+  store.authority.reserve call.key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant call.key call.operation call.request
+    | throw (IO.userError "missing evaluation grant")
+  let work ← IO.ofExcept (NamedCapacity.interpret call.request.descriptor)
+  let .created ← source.store.begin attempt work.source | throw (IO.userError "missing protected journal")
+  let drv := "/nix/store/00000000000000000000000000000000-ci.drv"
+  let path := "/nix/store/00000000000000000000000000000000-ci"
+  let outputs := [("extra", Json.null), ("out", toJson path)] ++ if missing then [] else [("dev", Json.null)]
+  let raw := Json.mkObj [("attrPath", toJson rule.name), ("drvPath", toJson drv), ("outputs", Json.mkObj outputs)]
+  let .appended ← source.store.append attempt 0 raw.compress.toUTF8 | throw (IO.userError "append failed")
+  let endpoint : Endpoint Unit := .bound (authority := id) ⟨9, fun _ _ _ =>
+    throw (IO.userError "unexpected evaluator start"), ← SQLiteJournal.openReader sqlite reports id,
+    fun _ => throw (IO.userError "unexpected prelaunch")⟩
+  let openVisit := fun rules => Joint.openRounds sqlite ledger registrations "pages" store limits
+    (DurableQueue.firstRealization - 1) 1 rules (some 1) (fun _ => some endpoint)
+  let visit := do return (← (← openVisit policy) 0).failed
+  let read := Joint.read sqlite registrations ledger lineage.identity scope limits policy attempt rule
+  let invalid := fun (action : IO Unit) => do
+    let .error _ ← action.toBaseIO | throw (IO.userError "expected joint refusal")
+  let sql := fun (db : System.FilePath) stmt => do
+    let result ← IO.Process.output { cmd := sqlite.toString, args := #["-batch", "-bail", "-init", "/dev/null",
+      "-ifexists", "--", db.toString, stmt] }
+    expect (result.exitCode == 0) result.stderr
+  if missing then
+    expect (← visit) "accepted a proper subset"
+    expect (← registry.observe).isEmpty "allocated a child for an incomplete report"
+    return
+  let .ok (.joint _ _) := Lean.fromJson? (α := SelectionConfig) (Json.mkObj [("selections", toJson policy)])
+    | throw (IO.userError "joint configuration did not parse")
+  let mixed := (toJson policy).setObjVal! "output" (toJson "out")
+  expect (Lean.fromJson? (α := SelectionConfig) (Json.mkObj [("selections", mixed)])).toOption.isNone
+    "ignored an additional scalar selection"
+  for names in [[], ["out", "dev"], ["out", "out"], ["dev"], ["extra", "out"]] do
+    let other := { rule with outputs := names }
+    invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other]⟩ attempt other)
+  discard <| openVisit policy
+  sql ledger "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_receipts
+    BEGIN SELECT RAISE(ABORT, 'cut after registration'); END;"
+  expect (← visit) "expected an interrupted checkpoint"
+  let #[(before, original)] ← registry.observe | throw (IO.userError "expected one grouped registration")
+  invalid (discard read)
+  sql ledger "DROP TRIGGER cut;"
+  expect (!(← visit)) "could not recover the interrupted joint receipt"
+  let (item, key) ← read
+  expect (item == before && key == original && item.origin.selection == rule.selection &&
+    (← registry.observe).size == 1) "changed joint key or original selection on retry"
+  let some text := String.fromUTF8? item.evidence | throw (IO.userError "invalid joint evidence")
+  let json ← IO.ofExcept (Json.parse text)
+  let reference ← IO.ofExcept (json.getObjVal? "jointReport")
+  let selected ← IO.ofExcept (reference.getObjValAs? (List (String × Option String)) "selected")
+  expect (selected == [("dev", none), ("out", some path)]) "changed literal, name order or sibling set"
+  let scalar := enrollment 5
+  let injected ← IO.ofExcept (Json.parse ((String.fromUTF8? scalar).getD ""))
+  for (selection, evidence) in [(rule.selection, scalar),
+      ("out", (injected.setObjVal! "jointReport" reference).compress.toUTF8)] do
+    let altered := { item with origin := { item.origin with selection }, evidence }
+    let alternatives ← DurableQueue.placements (.unit 1) evidence (intent := some altered)
+    expect alternatives.isEmpty "joint registration authorized a scalar placement"
+  let other := { rule with outputs := ["extra", "out"] }
+  invalid (discard <| openVisit ⟨#[other]⟩)
+  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[other]⟩ attempt other)
+  let otherPath := { rule with name := ["ci.pkg"] }
+  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits ⟨#[otherPath]⟩ attempt otherPath)
+  invalid (discard <| Joint.read sqlite registrations ledger lineage.identity scope limits policy
+    { attempt with number := 1 } rule)
+  let snapshot ← IO.FS.readBinFile registrations
+  for statement in ["UPDATE hydra_realization_intents SET selection = X'6f7574';",
+      "UPDATE hydra_realization_intents SET request_id = request_id + 1;",
+      "UPDATE hydra_realization_intents SET ordinal = '1';", "DELETE FROM hydra_queue_ledger_pin;",
+      "UPDATE hydra_jobset_runs SET binding = X'7b7d';"] do
+    sql registrations statement
+    invalid (discard read)
+    IO.FS.writeBinFile registrations snapshot
+  discard read
+  let malicious := Json.mkObj [("placements", Json.arr #[Json.mkObj [("id", toJson "x"),
+    ("worker", toJson "w"), ("claimant", toJson "9"), ("operation", toJson "5"),
+    ("descriptor", toJson "payload"), ("demand", toJson schedule.demand)]])]
+  let #[placement] ← DurableQueue.placements (.named limits) malicious.compress.toUTF8
+    | throw (IO.userError "missing scalar positive control")
+  let forged := placement.firstCall key
+  let journal ← SQLiteGrantProposalJournal.openJournal sqlite ledger "pages"
+  let .pending ← journal.prepare forged | throw (IO.userError "could not prepare scalar recovery")
+  sql registrations s!"UPDATE hydra_realization_intents SET evidence = X'{Hydra.Sql.encodeBlob malicious.compress.toUTF8}';"
+  invalid (discard read)
+  for page in [none, some 1] do
+    discard <| DurableQueue.run {
+      sqlite := some sqlite, registrations, ledger, pool := "pages",
+      resourceLimits := some limits, evaluationScopes := #[], registrationPageSize := page } true
+    expect ((← journal.pending).size == 1 && (← store.authority.dispatch key).isNone)
+      "recovered a scalar proposal against a joint registration"
+  IO.FS.writeBinFile registrations snapshot
+  sql ledger "DELETE FROM hydra_queue_report_selections;"
+  invalid (discard read)
+
 -- A report marker can precede its last row. A growing grant inventory must
 -- let the reader return to that row even when every one-grant page is full.
 private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
@@ -894,6 +1028,8 @@ def main (args : List String) : IO Unit := do
   scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
   openPages sqlite (dir / "open-pages")
+  jointPages sqlite (dir / "joint")
+  jointPages sqlite (dir / "joint-missing") true
   openPages sqlite (dir / "rollback") true
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   for aligned in [false, true] do

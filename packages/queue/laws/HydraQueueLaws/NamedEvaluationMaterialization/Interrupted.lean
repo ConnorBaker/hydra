@@ -551,7 +551,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
-  unfold Failed advance
+  unfold Failed advance advanceUsing
   have ok : IO.ofExcept (NamedCapacity.interpret grant.call.request.descriptor) a = .ok work a := by
     rw [parsed]; rfl
   unfold Checked at checked
