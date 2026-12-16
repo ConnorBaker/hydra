@@ -81,9 +81,36 @@ private def finish (state : State) (wire : UploadPosition) : Transfer UploadAck 
       pure result
   ExceptT.mk (pure (Server.finishReply wire header result))
 
-private def read (state : State) (limits : Limits) (wire : UploadPosition) : Transfer UploadOutputPage := do
-  let view ← edit state (.read wire)
-  let (_, reply) ← ExceptT.mk (pure (Server.render wire.upload_id limits.replyBytes view))
+/-- Decode the original position and distinguish an omitted Read hint from
+a present empty string. The registered method checks singular fields first. -/
+def Server.decodeRead (input : ByteArray) : Except String (UploadPosition × Option Nat) := do
+  let wire ← UploadPosition.decode input
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray input)
+  let some value := Proto.Wire.fieldString? fields 3 | return (wire, none)
+  if value.utf8ByteSize > (toString Envelope.nativeMaxBytes).utf8ByteSize then
+    throw "placement Read reply limit exceeds the native ceiling"
+  let some hint := value.toNat? | throw "invalid placement Read reply limit"
+  unless 0 < hint && hint ≤ Envelope.nativeMaxBytes && toString hint == value do
+    throw "placement Read requires a positive canonical decimal reply limit"
+  return (wire, some hint)
+
+/-- Only a smaller hint can reduce the listener's reply budget. -/
+def Server.readLimit (limit : Nat) (hint : Option Nat) : Nat :=
+  min limit (hint.getD limit)
+
+/-- Check the complete encoded page, including a range-only end reply. -/
+def Server.renderRead (token : String) (limit : Nat) (view : View) :
+    Except _root_.Grpc.Status (UploadAck × UploadOutputPage) := do
+  let result ← render token limit view
+  if result.2.encode.size > limit then
+    throw (.resourceExhausted "scheduler upload reply is too large")
+  return result
+
+private def read (state : State) (limits : Limits) (request : UploadPosition × Option Nat) :
+    Transfer UploadOutputPage := do
+  let view ← edit state (.read request.1)
+  let limit := Server.readLimit limits.replyBytes request.2
+  let (_, reply) ← ExceptT.mk (pure (Server.renderRead request.1.upload_id limit view))
   return reply
 
 private def release (state : State) (wire : UploadId) : Transfer UploadAck :=
@@ -130,7 +157,7 @@ def register (server : _root_.Grpc.Server) (policy : Policy) (limits : Limits)
     (append state) UploadAck.encode
   let server := registerMethod server limits "Finish" #[text, text] UploadPosition.decode
     (fun request _ => finish state request) UploadAck.encode
-  let server := registerMethod server limits "Read" #[text, text] UploadPosition.decode
+  let server := registerMethod server limits "Read" #[text, text, text] Server.decodeRead
     (fun request _ => read state limits request) UploadOutputPage.encode
   return registerMethod server limits "Release" #[text] UploadId.decode
     (fun request _ => release state request) UploadAck.encode

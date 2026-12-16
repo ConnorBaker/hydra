@@ -84,6 +84,28 @@ def UploadPosition.decode (b : ByteArray) : Except String UploadPosition := do
     position := (Proto.Wire.fieldString? fields 2).getD ""
   }
 
+structure UploadRead where
+  upload_id : String := ""
+  position : String := ""
+  reply_bytes : String := ""
+  deriving Inhabited
+
+def UploadRead.encode (m : UploadRead) : ByteArray :=
+  Id.run do
+    let mut acc := ByteArray.empty
+    if !m.upload_id.isEmpty then acc := Proto.Wire.encodeString acc 1 m.upload_id
+    if !m.position.isEmpty then acc := Proto.Wire.encodeString acc 2 m.position
+    if !m.reply_bytes.isEmpty then acc := Proto.Wire.encodeString acc 3 m.reply_bytes
+    return acc
+
+def UploadRead.decode (b : ByteArray) : Except String UploadRead := do
+  let fields ← Proto.Wire.decodeFields (Bytes.Slice.ofByteArray b)
+  return {
+    upload_id := (Proto.Wire.fieldString? fields 1).getD ""
+    position := (Proto.Wire.fieldString? fields 2).getD ""
+    reply_bytes := (Proto.Wire.fieldString? fields 3).getD ""
+  }
+
 structure UploadAck where
   upload_id : String := ""
   snapshot_id : String := ""
@@ -152,9 +174,9 @@ def Finish (self : SnapshotUploadStub) (req : UploadPosition) : IO (Except Strin
   if res.status.code != .ok then return .error res.status.message
   return UploadAck.decode res.message
 
-/-- Unary `Read`: `UploadPosition` → `UploadOutputPage`. -/
-def Read (self : SnapshotUploadStub) (req : UploadPosition) : IO (Except String UploadOutputPage) := do
-  let res ← Grpc.Channel.unary self.channel "hydra.scheduler.v1.SnapshotUpload" "Read" (UploadPosition.encode req)
+/-- Unary `Read`: `UploadRead` → `UploadOutputPage`. -/
+def Read (self : SnapshotUploadStub) (req : UploadRead) : IO (Except String UploadOutputPage) := do
+  let res ← Grpc.Channel.unary self.channel "hydra.scheduler.v1.SnapshotUpload" "Read" (UploadRead.encode req)
   if res.status.code != .ok then return .error res.status.message
   return UploadOutputPage.decode res.message
 
@@ -216,9 +238,9 @@ def registerSnapshotUploadFinishWithContext (s : Grpc.Server)
 
 /-- Register a typed unary handler for `SnapshotUpload/Read`. -/
 def registerSnapshotUploadRead (s : Grpc.Server)
-    (h : UploadPosition → IO (UploadOutputPage × Grpc.Status)) : Grpc.Server :=
+    (h : UploadRead → IO (UploadOutputPage × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.register s "hydra.scheduler.v1.SnapshotUpload" "Read" fun reqBytes => do
-    match UploadPosition.decode reqBytes with
+    match UploadRead.decode reqBytes with
     | .error e => return (ByteArray.empty, Grpc.Status.invalidArgument e)
     | .ok req =>
       let (resp, st) ← h req
@@ -226,9 +248,9 @@ def registerSnapshotUploadRead (s : Grpc.Server)
 
 /-- Register a typed unary handler with `ServerCallContext` for `SnapshotUpload/Read`. -/
 def registerSnapshotUploadReadWithContext (s : Grpc.Server)
-    (h : Grpc.ServerCallContext → UploadPosition → IO (UploadOutputPage × Grpc.Status)) : Grpc.Server :=
+    (h : Grpc.ServerCallContext → UploadRead → IO (UploadOutputPage × Grpc.Status)) : Grpc.Server :=
   Grpc.Server.registerTypedWithContext s "hydra.scheduler.v1.SnapshotUpload" "Read"
-    UploadPosition.decode UploadOutputPage.encode h
+    UploadRead.decode UploadOutputPage.encode h
 
 /-- Register a typed unary handler for `SnapshotUpload/Release`. -/
 def registerSnapshotUploadRelease (s : Grpc.Server)

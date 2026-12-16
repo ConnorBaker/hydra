@@ -138,12 +138,12 @@ theorem Removed.finish_missing {extent : String}
 
 /-- A later Read cannot copy a page. A response copied before Release
 may still be delivered independently of this refusal. -/
-theorem Removed.read_missing {offset : String}
+theorem Removed.read_missing {hint : Option Nat} {offset : String}
     (removed : Removed host token snapshot rows a b next)
     (later : History host.policy token next events (beforeEdit host.table attempt))
     (fits : input.size ≤ host.limits.requestBytes)
-    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) =
-      .ok ⟨token, offset⟩) :
+    (decoded : (checkFields input #[text, text, text] *> decodeRead input) =
+      .ok (⟨token, offset⟩, hint)) :
     Routes.Ran host.server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
       ⟨.notFound, "unknown or expired placement upload", none⟩ attempt
       (afterRefusal host.table host.policy attempt) := by
@@ -157,7 +157,7 @@ theorem Removed.read_missing {offset : String}
     intro now
     simp [Edit.run, lookup, wire, entry, removed.absent_after_sweep later, bind, Except.bind]
     rfl
-  have rejected : (read state host.limits wire).run attempt =
+  have rejected : (read state host.limits (wire, hint)).run attempt =
       .ok (.error missing) (afterRefusal host.table host.policy attempt) := by
     change ((edit state (.read wire)).run >>= ExceptT.bindCont _) attempt = _
     exact EST.bind_ok.mpr ⟨_, _, failed, rfl⟩

@@ -228,18 +228,40 @@ open hydra_scheduler_v1 (UploadOutputPage)
 open private read in register
 open private bind_ok from HydraPlacementRpcLaws.Grpc.Routes
 
+/-- The optional hint cannot change the lookup position. -/
+theorem Server.decodeRead_position {wire : UploadPosition} {hint : Option Nat}
+    (ok : (checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint)) :
+    UploadPosition.decode input = .ok wire := by
+  simp only [decodeRead, SeqRight.seqRight, bind, Except.bind, pure, Except.pure] at ok
+  repeat' first | contradiction | split at ok
+  all_goals cases ok; assumption
+
+/-- The final encoded-size check covers the end cursor as well as data pages. -/
+theorem Server.renderRead_ok {token : String} {limit : Nat} {view : View}
+    {range : UploadAck} {page : UploadOutputPage}
+    (ok : renderRead token limit view = .ok (range, page)) :
+    render token limit view = .ok (range, page) ∧ page.encode.size ≤ limit := by
+  simp only [renderRead, bind, Except.bind, pure, Except.pure] at ok
+  split at ok
+  · contradiction
+  · split at ok
+    · cases ok
+    · cases ok
+      exact ⟨by assumption, Nat.le_of_not_gt (by assumption)⟩
+
 /-- An OK Read at the registered path copies from the listener's mutex,
 refreshes the table and renders the copy. The key need not survive delivery. -/
 theorem Server.read_receipt
     (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
     (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" messages payload status a b)
     (good : status.code = .ok) :
-    ∃ table : Registration, ∃ input wire view now next range encoded bytes,
+    ∃ table : Registration, ∃ input wire hint view now next range encoded bytes,
       (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
       messages = #[input] ∧
-      (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire ∧
+      (checkFields input #[text, text, text] *> decodeRead input) = .ok (wire, hint) ∧
       (Edit.read wire).Applied table policy view a b now next ∧
-      render wire.upload_id limits.replyBytes view = .ok (range, ⟨encoded, bytes⟩) ∧
+      render wire.upload_id (readLimit limits.replyBytes hint) view = .ok (range, ⟨encoded, bytes⟩) ∧
+      payload.size ≤ limits.replyBytes ∧ (∀ n, hint = some n → payload.size ≤ n) ∧
       payload = UploadOutputPage.encode ⟨encoded, bytes⟩ := by
   unfold register at registered
   dsimp only at registered
@@ -249,20 +271,69 @@ theorem Server.read_receipt
     obtain ⟨handle, found, run⟩ := ran
     let state : State := State.mk policy table planner
     change some (_root_.Grpc.MethodHandler.clientStream (oneRequest (handleMethod limits
-      #[text, text] UploadPosition.decode (fun request _ => read state limits request)
+      #[text, text, text] Server.decodeRead (fun request _ => read state limits request)
       UploadOutputPage.encode))) = _ at found
     cases found
-    obtain ⟨input, wire, reply, single, decoded, ok, rfl⟩ := method_ok run good
+    obtain ⟨input, ⟨wire, hint⟩, reply, single, decoded, ok, rfl⟩ := method_ok run good
     obtain ⟨view, mid, copied, step⟩ := bind_ok ok
     obtain ⟨⟨range, page⟩, _, rendered, final⟩ := bind_ok step
     cases final
-    change EST.Out.ok (render wire.upload_id limits.replyBytes view) mid = _ at rendered
+    change EST.Out.ok (renderRead wire.upload_id (readLimit limits.replyBytes hint) view) mid = _ at rendered
     obtain ⟨packed, rfl⟩ := EST.Out.ok.inj rendered
     obtain ⟨now, next, committed⟩ := applied copied
-    exact ⟨table, input, wire, view, now, next, range, reply.range, reply.selected,
-      created, single, decoded, committed, packed, rfl⟩
+    obtain ⟨raw, fits⟩ := renderRead_ok packed
+    obtain ⟨listener, caller⟩ := le_min_iff.mp fits
+    refine ⟨table, input, wire, hint, view, now, next, range, reply.range, reply.selected,
+      created, single, decoded, committed, raw, listener, ?_, rfl⟩
+    rintro n rfl
+    exact caller
   · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
     cases thrown
+
+open hydra_scheduler_v1 (UploadRead)
+
+/-- The optional caller sends exactly the generated Read request for its
+current position. The underlying endpoint retains the hard receive bound. -/
+theorem Client.withReadBudget_request (limits : Limits) (call : Read.Call)
+    (token : String) (offset : Nat) :
+    withReadBudget limits call "Read" (UploadPosition.encode ⟨token, toString offset⟩) =
+      call "Read" (UploadRead.encode ⟨token, toString offset, toString limits.replyBytes⟩) := by
+  simp only [withReadBudget, ite_true, UploadPosition.encode, UploadRead.encode,
+    Nat.toString_eq_repr, String.isEmpty_eq_false_iff.mpr Nat.repr_ne_empty, Bool.not_false, Id.run]
+  split <;> rfl
+
+/-- Given the codec round trip on this caller's request, a successful
+registered Read looks up that cursor and returns a complete page within
+both bounds. This also covers requests at the exact end. -/
+theorem Server.hinted_read {caller : Limits} {token : String} {offset : Nat}
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (ran : Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] payload status a b)
+    (good : status.code = .ok)
+    (sent : input = UploadRead.encode ⟨token, toString offset, toString caller.replyBytes⟩)
+    (codec : decodeRead (UploadRead.encode ⟨token, toString offset, toString caller.replyBytes⟩) =
+      .ok (⟨token, toString offset⟩, some caller.replyBytes)) :
+    payload.size ≤ min limits.replyBytes caller.replyBytes ∧
+    ∃ table : Registration, ∃ view now next range page,
+      (liftM (m := BaseIO) Registration.new : IO Registration) u = .ok table v ∧
+      (Edit.read ⟨token, toString offset⟩).Applied table policy view a b now next ∧
+      render token (min limits.replyBytes caller.replyBytes) view = .ok (range, page) ∧
+      payload = page.encode := by
+  obtain ⟨table, bytes, wire, hint, view, now, next, range, encoded, data,
+    created, single, parsed, copied, rendered, listener, client, output⟩ :=
+    read_receipt registered ran good
+  have same : input = bytes := by simpa using single
+  subst bytes
+  rw [← sent] at codec
+  cases fields : checkFields input #[text, text, text] with
+  | error => rw [fields] at parsed; cases parsed
+  | ok result =>
+    cases result
+    rw [fields] at parsed
+    cases Prod.mk.inj (Except.ok.inj (codec.symm.trans parsed)) with
+    | intro left right =>
+      subst wire hint
+      exact ⟨le_min listener (client _ rfl), table, view, now, next, range, ⟨encoded, data⟩,
+        created, copied, rendered, output⟩
 
 open Hydra.Protocol.Placement.Upload
 open Server (Log)
@@ -300,38 +371,33 @@ theorem Client.read_step {call : Read.Call} {before after : World} {token : Stri
       (Session.caller snapshot).Tr (.reading token extent selected.toList)
         (.read token snapshot.id selected.size extent rows.toList)
         (.reading token extent updated.toList) := by
-  obtain ⟨table, input, wire, view, now, next, ack, encoded, data,
-    created, single, parsed, copied, rendered, output⟩ := Server.read_receipt registered ran good
+  obtain ⟨table, input, wire, _, view, now, next, ack, encoded, data,
+    created, single, parsed, copied, rendered, _, _, output⟩ := Server.read_receipt registered ran good
   subst messages
   have same : input = UploadPosition.encode ⟨token, toString selected.size⟩ := Option.some.inj sent
   subst input
-  cases fields : checkFields (UploadPosition.encode ⟨token, toString selected.size⟩) #[text, text] with
-  | error => rw [fields] at parsed; cases parsed
-  | ok checked =>
-    cases checked
-    rw [fields] at parsed
-    cases request.symm.trans parsed
-    have commit := copied.2.1
-    obtain ⟨header, _, retained, _, _, same, _⟩ := Server.lookup_ok (Server.commit_ok commit)
-    subst view
-    obtain ⟨_, encoding, _⟩ := Server.render_ok rendered
-    subst encoded
-    obtain ⟨ackEq, dataEq⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans (reply ack data output)))
-    rw [← ackEq, ← dataEq] at rendered
-    obtain ⟨rows, batch, pushed⟩ := Response.push_decoded accepted
-    obtain ⟨_, positive, rfl⟩ := Response.push_exact (page := ⟨range, rows⟩) pushed
-    have bound : selected.size + rows.size ≤ extent := by
-      by_contra over
-      cases h : Response.checkAck range token snapshot.id selected.size extent <;>
-        simp [Response.push, h, bind, Except.bind, over] at pushed
-    refine ⟨table, _, now, next, rows, created, rfl, copied,
-      fun _ _ _ rest => .observed commit rendered rest, batch, rfl, ?_, ?_⟩
-    · intro tail last rest
-      rw [Array.size_append] at rest
-      exact .cons received decoded batch rest
-    · simp only [Array.toList_append, ← Array.length_toList (xs := selected)]
-      exact ⟨.read token extent selected.toList rows.toList (by simpa using positive)
-        (by simpa using bound), rfl⟩
+  cases request.symm.trans (Server.decodeRead_position parsed)
+  have commit := copied.2.1
+  obtain ⟨header, _, retained, _, _, same, _⟩ := Server.lookup_ok (Server.commit_ok commit)
+  subst view
+  obtain ⟨_, encoding, _⟩ := Server.render_ok rendered
+  subst encoded
+  obtain ⟨ackEq, dataEq⟩ := Prod.mk.inj (Except.ok.inj (decoded.symm.trans (reply ack data output)))
+  rw [← ackEq, ← dataEq] at rendered
+  obtain ⟨rows, batch, pushed⟩ := Response.push_decoded accepted
+  obtain ⟨_, positive, rfl⟩ := Response.push_exact (page := ⟨range, rows⟩) pushed
+  have bound : selected.size + rows.size ≤ extent := by
+    by_contra over
+    cases h : Response.checkAck range token snapshot.id selected.size extent <;>
+      simp [Response.push, h, bind, Except.bind, over] at pushed
+  refine ⟨table, _, now, next, rows, created, rfl, copied,
+    fun _ _ _ rest => .observed commit rendered rest, batch, rfl, ?_, ?_⟩
+  · intro tail last rest
+    rw [Array.size_append] at rest
+    exact .cons received decoded batch rest
+  · simp only [Array.toList_append, ← Array.length_toList (xs := selected)]
+    exact ⟨.read token extent selected.toList rows.toList (by simpa using positive)
+      (by simpa using bound), rfl⟩
 
 open private gather in Delivery.pack
 open private field_size from HydraPlacementRpcLaws.Grpc.Upload.Trace
@@ -408,6 +474,41 @@ theorem Server.render_end (token : String) (header : Header) (rows : Array ByteA
     render token limit (header, rows, rows.size) = .ok (range, ⟨range.encode, ByteArray.empty⟩) := by
   simp [render, Delivery.pack, gather]
   rfl
+
+/-- Applying the smaller budget before packing still makes progress
+whenever the first complete row fits. A smaller limit refuses the Read. -/
+theorem Server.hinted_progress (token : String) (header : Header) (rows : Array ByteArray)
+    (offset serverLimit callerLimit : Nat) (inside : offset < rows.size) (row : 0 < rows[offset].size) :
+    let range := ack token header offset rows.size
+    let limit := readLimit serverLimit (some callerLimit)
+    if (UploadOutputPage.encode ⟨range.encode, rows[offset]⟩).size ≤ limit then
+      ∃ page, renderRead token limit (header, rows, offset) = .ok (range, page) ∧
+        0 < page.selected.size ∧ page.encode.size ≤ limit
+    else renderRead token limit (header, rows, offset) =
+      .error (.resourceExhausted "one placement selection exceeds the reply envelope") := by
+  have budget := read_budget token header rows offset (readLimit serverLimit (some callerLimit)) inside row
+  dsimp only at budget ⊢
+  split <;> rename_i bound
+  · rw [ite_eq_left bound] at budget
+    obtain ⟨bytes, packed, positive, fits⟩ := budget
+    refine ⟨_, ?_, positive, fits⟩
+    simp only [renderRead, packed, bind, Except.bind, ite_eq_right (Nat.not_lt.mpr fits)]
+    rfl
+  · rw [ite_eq_right bound] at budget
+    simp only [renderRead, budget, bind, Except.bind]
+
+/-- At the end cursor the range alone determines whether the response fits. -/
+theorem Server.hinted_end (token : String) (header : Header) (rows : Array ByteArray)
+    (serverLimit callerLimit : Nat) :
+    let range := ack token header rows.size rows.size
+    let page := UploadOutputPage.mk range.encode ByteArray.empty
+    let limit := readLimit serverLimit (some callerLimit)
+    renderRead token limit (header, rows, rows.size) =
+      if page.encode.size > limit then
+        .error (.resourceExhausted "scheduler upload reply is too large")
+      else .ok (range, page) := by
+  simp only [renderRead, render_end, bind, Except.bind]
+  split <;> rfl
 
 /-- At a live cursor, a rendered page already fits any client whose reply
 limit covers the server budget. This requires no receipt or network trace. -/
