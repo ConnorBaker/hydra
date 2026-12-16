@@ -100,17 +100,20 @@ public def prelaunchWithAdmission (limit : Option Nat) (reject : Prelaunch ByteA
       admit cap (source.size + outcome.size) (reject attempt source outcome)
 
 
-private def beginAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
-    (attempt : Attempt)
-    (source : ByteArray) : IO BeginResult := do
+private def beginSql (attempt : Attempt) (source : ByteArray) : String :=
   let source := hexLiteral source
-  let sql := s!"
+  s!"
     INSERT INTO hydra_eval_attempts (invocation, number, source)
     VALUES ('{attempt.invocation}', '{attempt.number}', {source})
     ON CONFLICT (invocation, number) DO NOTHING;
     SELECT CASE WHEN changes() = 1 THEN 'created' WHEN source = {source}
       THEN 'replayed' ELSE 'conflict' END
     FROM hydra_eval_attempts WHERE {attemptCondition attempt};"
+
+private def beginAttempt (executable database : System.FilePath) (authority : Option JournalAuthority.Id)
+    (attempt : Attempt)
+    (source : ByteArray) : IO BeginResult := do
+  let sql := beginSql attempt source
   match ← JournalAuthority.SQLite.transaction executable database authority sql (write := true) with
   | "created" => return .created
   | "replayed" => return .replayed

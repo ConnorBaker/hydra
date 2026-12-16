@@ -255,6 +255,98 @@ public theorem Authority.sealed {n outcome}
     exact ⟨z, opened, begin⟩
   · simp [Permits] at allowed
 
+/-- Physical premise for the protected SQLite writer. Project the committed
+begin and prelaunch requests at this attempt, in transaction order, to
+their source bytes. The insert changes a row precisely on an empty prefix.
+Neither the read-only probe nor the order of service submissions fixes this
+prefix. -/
+public def Authority.ReplyAt (c : Authority) (id : JournalAuthority.Id)
+    (attempt : Attempt) (src : ByteArray) (y : Token) (prior : List ByteArray) : Prop :=
+  let receipt := match prior with
+    | [] => "created"
+    | first :: _ => if first == src then "replayed" else "conflict"
+  ∃ z, JournalAuthority.SQLite.transaction c.sqlite c.database (some id)
+    (SQLiteJournal.beginSql attempt src) (write := true) (readOnly := false)
+    (IO.mkRef (none : Observer) y).state = .ok receipt z
+
+/-- Extract the actual protected begin after file consumption. If SQLite
+answers from any nonempty prefix, the owner stops at acknowledgement and
+cleanup. The first source determines the response even if this owner was
+submitted before the winning transaction. -/
+public theorem Authority.after_binding
+    (fileRead : c.Supplied id file wire attempt profile exe op s)
+    (done : execute file s = .ok (got, result) t) :
+    got = attempt ∧ ∃ w x h y,
+      IO.FS.removeFile ⟨file⟩ w = .ok () x ∧
+      SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y ∧
+      let src := Profiles.journalBinding (profile.binding exe) (some op)
+      ∀ first rest, c.ReplyAt id attempt src y (first :: rest) →
+        result = (if first == src then .ok .existing else .error .beginConflict) ∧
+        Stopped wire (h.store.begin attempt src) y t := by
+  obtain ⟨key, w, x, h, y, removed, opened, permitted, stop⟩ := Authority.admission fileRead done
+  refine ⟨key, w, x, h, y, removed, opened, ?_⟩
+  intro src first rest reply
+  have exactBegin : h.store.begin = SQLiteJournal.beginAttempt c.sqlite c.database (some id) := by
+    unfold SQLiteJournal.openProtected at opened
+    obtain ⟨journal, _, gotJournal, wrapped⟩ := Hydra.EST.bind_ok.mp opened
+    cases wrapped
+    unfold SQLiteJournal.Protected.store
+    rw [JournalAuthority.Box.get_wrap]
+    unfold SQLiteJournal.openAt at gotJournal
+    obtain ⟨_, _, _, ret⟩ := Hydra.EST.bind_ok.mp gotJournal
+    cases ret
+    rfl
+  change Permits (((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val) result at permitted
+  suffices decision : ((h.store.begin attempt src).toBaseIO (IO.mkRef (none : Observer) y).state).val =
+      .ok (if first == src then .replayed else .conflict) by
+    rw [decision] at permitted
+    constructor
+    · split <;> rename_i test <;> simp [Permits, test] at permitted <;> exact permitted
+    · apply stop
+      rw [decision]
+      split <;> simp
+  obtain ⟨z, receipt⟩ := reply
+  rw [exactBegin]
+  unfold SQLiteJournal.beginAttempt EIO.toBaseIO
+  erw [EST.bind_of_ok _ receipt]
+  by_cases same : first == src <;> simp only [same, ↓reduceIte] <;> rfl
+
+/-- Two completed owners of the same request. Place the actual transactions
+at distinct positions of one retained history for this attempt. At least
+one stops before running the backend, independently of listener order.
+The history may also include prelaunch or an unrelated earlier source. -/
+public theorem Authority.two_owners
+    {file' wire' : String} {got' : Attempt} {result' : Profiles.CaptureResult}
+    (left : c.Supplied id file wire attempt profile exe op s)
+    (right : c.Supplied id file' wire' attempt profile exe op u)
+    (done : execute file s = .ok (got, result) t)
+    (done' : execute file' u = .ok (got', result') v) :
+    got = attempt ∧ got' = attempt ∧ ∃ x h y x' h' y',
+      SQLiteJournal.openProtected c.sqlite c.database id x = .ok h y ∧
+      SQLiteJournal.openProtected c.sqlite c.database id x' = .ok h' y' ∧
+      let src := Profiles.journalBinding (profile.binding exe) (some op)
+      ∀ (log : List ByteArray) (i j : Nat), i ≠ j →
+        log[i]? = some src → log[j]? = some src →
+        c.ReplyAt id attempt src y (log.take i) →
+        c.ReplyAt id attempt src y' (log.take j) →
+        let answer : Profiles.CaptureResult :=
+          if log.head? == some src then .ok .existing else .error .beginConflict
+        (result = answer ∧ Stopped wire (h.store.begin attempt src) y t) ∨
+        (result' = answer ∧ Stopped wire' (h'.store.begin attempt src) y' v) := by
+  obtain ⟨key, _, x, h, y, _, opened, a⟩ := Authority.after_binding left done
+  obtain ⟨key', _, x', h', y', _, opened', b⟩ := Authority.after_binding right done'
+  refine ⟨key, key', x, h, y, x', h', y', opened, opened', ?_⟩
+  intro src log i j distinct atI atJ first second
+  cases log with
+  | nil => simp at atI
+  | cons original rest =>
+    cases i with
+    | succ i => exact .inl (a original (rest.take i) first)
+    | zero =>
+      cases j with
+      | zero => exact (distinct rfl).elim
+      | succ j => exact .inr (b original (rest.take j) second)
+
 end Owner
 
 end Hydra.Evaluator.ManagedIets.Detached
