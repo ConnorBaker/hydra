@@ -2,6 +2,7 @@
   system,
   nixpkgs,
   localHydra,
+  localWeb,
   direct,
   evaluator,
   worker,
@@ -12,6 +13,7 @@ let
   state = "/var/lib/hydra-local-test";
   name = "hydra-local-test";
   hydra = pkgs.lib.getExe localHydra;
+  webBin = pkgs.lib.getExe localWeb;
   directBin = pkgs.lib.getExe direct;
   example = pkgs.lib.fileset.toSource {
     root = ../examples/local;
@@ -38,6 +40,7 @@ let
       }
     '';
   jobs = jobsFor "hydra-local-managed-artifact";
+  webJobs = jobsFor "hydra-local-web-artifact";
   ordinaryJobs = jobsFor "hydra-local-ordinary-artifact";
 in
 (import (nixpkgs + "/nixos/lib/testing-python.nix") { inherit system; }).simpleTest {
@@ -96,7 +99,6 @@ in
         }
 
     profile = cold_profile("${jobs}")
-    output = profile["outputPath"]
     database = f"{state}/control.sqlite"
     journal = f"{state}/evaluator.sqlite"
     boundary = f"{state}/execution"
@@ -121,21 +123,25 @@ in
         "ledger": quota | {"database": database, "durableLaunches": True},
         "managedNix": {"directory": boundary}, "profiles": [profile],
     })
-    gateway = {
-        "tools": {"store": "local"},
-        "jobsets": [{
-            "project": "local", "name": "fixture", "source": "${jobs}", "evaluationArgs": args,
-            "selections": [{"name": ["ci", "job"], "output": "out"}],
-        }],
-        "remote": {
-            "evaluator": {"authority": "local-fixture", "host": loopback, "port": 50060},
-            "profiles": [{"project": "local", "jobset": "fixture", "profile": "local-evaluation"}],
-            "registry": {"backend": "sqlite", "database": database},
-            "reservations": quota,
-            "realizationWorker": {"name": "local-worker", "host": loopback, "port": 50070,
-                                  "profiles": [profile]},
-        },
-    }
+
+    def gateway_config(source, database, profile):
+        return {
+            "tools": {"store": "local"},
+            "jobsets": [{
+                "project": "local", "name": "fixture", "source": source, "evaluationArgs": args,
+                "selections": [{"name": ["ci", "job"], "output": "out"}],
+            }],
+            "remote": {
+                "evaluator": {"authority": "local-fixture", "host": loopback, "port": 50060},
+                "profiles": [{"project": "local", "jobset": "fixture", "profile": "local-evaluation"}],
+                "registry": {"backend": "sqlite", "database": database},
+                "reservations": quota,
+                "realizationWorker": {"name": "local-worker", "host": loopback, "port": 50070,
+                                      "profiles": [profile]},
+            },
+        }
+
+    gateway = gateway_config("${jobs}", database, profile)
     write_config("gateway", gateway)
 
     health_probe = "${pkgs.lib.getExe pkgs.grpc-health-probe}"
@@ -152,10 +158,14 @@ in
         )
         return json.loads(machine.succeed(detail))["latest"]
 
-    def check_run(expected_output):
+    def check_run(expected):
         run = successful_run(detail)
         (build,) = run["builds"]
-        assert build["worker"] == "local-worker" and build["outputPath"] == expected_output, run
+        assert run["evaluation"]["status"] == build["status"] == "succeeded", run
+        assert build["selection"] == {"name": ["ci", "job"], "output": "out"}, build
+        assert build["worker"] == "local-worker" and build["derivationPath"] == expected["derivationPath"], build
+        assert build["outputPath"] == expected["outputPath"], build
+        assert machine.succeed(shlex.join(["cat", build["outputPath"]])) == "built through the local Hydra worker\n"
         return run["id"]
 
     def trigger_from_form(url=url):
@@ -178,10 +188,10 @@ in
         machine.wait_until_succeeds(health(50070), timeout=timeout)
         machine.wait_until_succeeds(detail, timeout=timeout)
 
-    def check_stopped(unit="${name}"):
+    def check_stopped(unit="${name}", ports=(3000, 8089, 50060, 50070)):
         processes = f"/sys/fs/cgroup/system.slice/{unit}.service/cgroup.procs"
         machine.wait_until_succeeds(f"test ! -e {processes} || ! grep -q '[0-9]' {processes}", timeout=timeout)
-        for number in (3000, 8089, 50060, 50070):
+        for number in ports:
             command = shlex.join(["${pkgs.iproute2}/bin/ss", "-Hln", "sport", "=", f":{number}"])
             machine.wait_until_succeeds(f'test -z "$({command})"', timeout=timeout)
 
@@ -249,8 +259,7 @@ in
         assert "already owns" in output_message, output_message
         trigger = trigger_from_form()
         assert machine.succeed(trigger).strip() == "303"
-        run_id = check_run(output)
-        assert machine.succeed(shlex.join(["cat", output])) == "built through the local Hydra worker\n"
+        run_id = check_run(profile)
         assert query(journal, "SELECT count(*) FROM hydra_eval_attempts") == "1"
         assert query(database, "SELECT count(*) FROM hydra_worker_executions") == "1"
         boundary_id = machine.succeed(f"cat {boundary}/boundary.json")
@@ -259,36 +268,84 @@ in
         stop_bundle()
         machine.succeed("systemctl start ${name}.service")
         check_workers()
-        assert check_run(output) == run_id
+        assert check_run(profile) == run_id
         assert machine.succeed(trigger).strip() == "303"
-        assert check_run(output) == run_id
+        assert check_run(profile) == run_id
         assert machine.succeed(f"cat {boundary}/boundary.json") == boundary_id
         assert query(journal, "SELECT count(*) FROM hydra_eval_attempts") == "1"
         assert query(database, "SELECT count(*) FROM hydra_worker_executions") == "1"
         stop_bundle()
 
-    with subtest("the ordinary worker reports a result and retains its hold"):
-        ordinary = cold_profile("${ordinaryJobs}")
-        database = f"{state}/ordinary-control.sqlite"
-        journal = f"{state}/ordinary-evaluator.sqlite"
+    def configure_services(source, prefix, **worker_options):
+        artifact = cold_profile(source)
+        database = f"{state}/{prefix}-control.sqlite"
+        journal = f"{state}/{prefix}-evaluator.sqlite"
         write_config("worker", {
-            "ledger": quota | {"database": database, "durableLaunches": True}, "profiles": [ordinary],
+            **worker_options,
+            "ledger": quota | {"database": database, "durableLaunches": True}, "profiles": [artifact],
         })
         write_config("evaluator", {
-            "journal": journal, "profiles": [evaluation | {"source": "${ordinaryJobs}"}],
+            "journal": journal, "profiles": [evaluation | {"source": source}],
         })
-        gateway["jobsets"][0]["source"] = "${ordinaryJobs}"
-        gateway["remote"]["registry"]["database"] = database
-        gateway["remote"]["realizationWorker"]["profiles"] = [ordinary]
-        write_config("gateway", gateway)
+        write_config("gateway", gateway_config(source, database, artifact))
+        return artifact, database, journal
+
+    with subtest("the web-only launcher uses independently supervised services"):
+        for role in ("evaluator", "worker", "scheduler"):
+            write_config("unsupported", {role: f"{role}.json"})
+            message = machine.fail(f"${webBin} {state}/unsupported.json 2>&1")
+            assert f"To use {role}, set {role} = true in lib.mkLocalHydra" in message, message
+        write_config("unsupported", {"planner": {"backend": "highs"}})
+        message = machine.fail(f"${webBin} {state}/unsupported.json 2>&1")
+        assert "To use highs planner, set highsPlanner = true in lib.mkLocalHydra" in message, message
+
+        web_boundary = f"{state}/web-execution"
+        machine.succeed(f"${workerBin} --init-managed-nix {web_boundary}")
+        web_profile, web_database, web_journal = configure_services(
+            "${webJobs}", "web", managedNix={"directory": web_boundary},
+        )
+        write_config("web", {"stateDirectory": "web", "gateway": "gateway.json"})
+        for role, binary, number in [
+            ("evaluator", "${evaluatorBin}", 50060), ("worker", "${workerBin}", 50070),
+        ]:
+            machine.succeed(shlex.join([
+                "${pkgs.systemd}/bin/systemd-run", f"--unit=web-{role}", "--property=Type=exec",
+                "--setenv=IETS_CACHE=false", binary, f"{state}/{role}.json", f"{loopback}:{number}",
+            ]))
+            machine.wait_until_succeeds(health(number), timeout=timeout)
+        inspect_units = "systemctl show --property=InvocationID --value web-evaluator.service web-worker.service"
+        invocations = machine.succeed(inspect_units)
+        assert len(set(invocations.split())) == 2, invocations
+        unit = "hydra-web-only-test"
+        machine.succeed(shlex.join([
+            "${pkgs.systemd}/bin/systemd-run", f"--unit={unit}", "--property=Type=exec",
+            "--property=KillMode=process", "--property=SuccessExitStatus=143",
+            "${webBin}", f"{state}/web.json",
+        ]))
+        machine.wait_until_succeeds(detail, timeout=timeout)
+        assert json.loads(machine.succeed(detail))["latest"] is None
+        assert machine.succeed(trigger_from_form()).strip() == "303"
+        check_run(web_profile)
+        assert query(web_journal, "SELECT count(*) FROM hydra_eval_attempts") == "1"
+        assert query(web_database, "SELECT count(*) FROM hydra_worker_executions") == "1"
+        machine.succeed(f"systemctl stop {unit}.service")
+        check_stopped(unit, ports=(3000, 8089))
+        machine.succeed(health(50060))
+        machine.succeed(health(50070))
+        assert machine.succeed(inspect_units) == invocations
+        machine.succeed("systemctl stop web-evaluator.service web-worker.service")
+        check_stopped("web-worker")
+        check_stopped("web-evaluator", ports=())
+
+    with subtest("the ordinary worker reports a result and retains its hold"):
+        ordinary, database, journal = configure_services("${ordinaryJobs}", "ordinary")
         refused = machine.fail(f"${hydra} {state}/deployment.json 2>&1")
         assert "requires allowUnsettledWorker=true" in refused, refused
         write_config("deployment", deployment | {"allowUnsettledWorker": True})
         machine.succeed("systemctl start ${name}.service")
         check_workers()
         assert machine.succeed(trigger_from_form()).strip() == "303"
-        check_run(ordinary["outputPath"])
-        assert machine.succeed(shlex.join(["cat", ordinary["outputPath"]])) == "built through the local Hydra worker\n"
+        check_run(ordinary)
         held = "SELECT count(*) FROM hydra_reserved_grants WHERE slot_held = 1"
         assert query(database, held) == "1"
         claims = "SELECT count(*) FROM hydra_worker_launches WHERE state IN ('claimed', 'retired-claimed')"

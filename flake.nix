@@ -220,6 +220,7 @@
           webServerFor = system: packages.${system}.hydra-gateway-server;
           grpcStoreWebFor = system: packages.${system}.hydra-web-grpc-store;
           localDirectFor = system: packages.${system}.hydra-local-direct;
+          localWebFor = system: packages.${system}.hydra-local-web;
           localHydraFor = system: packages.${system}.hydra-local;
           twoHostInitFor = system: packages.${system}.hydra-init-two-hosts;
           evaluatorWorkerFor = system: packages.${system}.hydra-evaluator-worker;
