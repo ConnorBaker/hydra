@@ -96,6 +96,126 @@ def beforeEdit (table : Std.Mutex Entries) (a : World) : Entries :=
   let time := IO.monoMsNow (table.mutex.lock a).state
   ((Std.Mutex.ref table).get : BaseIO _) time.state |>.val
 
+/-- The table after the idle sweep, before the requested change. -/
+def afterSweep (table : Std.Mutex Entries) (policy : Policy) (a : World) : Entries :=
+  Lifetime.sweep (beforeEdit table a) (IO.monoMsNow (table.mutex.lock a).state).val policy.idleMs
+
+/-- The world after committing only the sweep and unlocking. -/
+def afterRefusal (table : Std.Mutex Entries) (policy : Policy) (a : World) : World :=
+  let ref := Std.Mutex.ref table
+  let time := IO.monoMsNow (table.mutex.lock a).state
+  let previous := (ref.get : BaseIO _) time.state
+  (table.mutex.unlock ((ref.set (afterSweep table policy a) : BaseIO Unit) previous.state).state).state
+
+private theorem refused {op : Edit α} {cause : _root_.Grpc.Status}
+    (denied : ∀ now, op.run policy now (afterSweep table policy a) = .error cause) :
+    (edit (State.mk policy table planner) op).run a =
+      .ok (.error cause) (afterRefusal table policy a) := by
+  let ref := Std.Mutex.ref table
+  let time := IO.monoMsNow (table.mutex.lock a).state
+  let previous := (ref.get : BaseIO _) time.state
+  let result := op.commit policy time.val previous.val
+  have failed : result = (.error cause, afterSweep table policy a) := by
+    change op.commit policy time.val (beforeEdit table a) = _
+    unfold Edit.commit
+    dsimp only
+    rw [show op.run policy time.val (Lifetime.sweep (beforeEdit table a) time.val policy.idleMs) =
+      .error cause from denied _]
+    rfl
+  change EST.Out.ok result.1
+    (table.mutex.unlock ((ref.set result.2 : BaseIO Unit) previous.state).state).state = _
+  rw [failed]
+  rfl
+
+open private read in register
+open private findHandler in _root_.Grpc.Server.handlerFor
+open hydra_scheduler_v1 (UploadOutputPage)
+
+private theorem position_routes
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
+      IO (Std.Mutex Entries)) u = .ok table v) :
+    let state := State.mk policy table planner
+    findHandler server "/hydra.scheduler.v1.SnapshotUpload/Finish" =
+      some (.clientStream (oneRequest (handleMethod limits #[text, text] UploadPosition.decode
+        (fun request _ => finish state request) UploadAck.encode))) ∧
+    findHandler server "/hydra.scheduler.v1.SnapshotUpload/Read" =
+      some (.clientStream (oneRequest (handleMethod limits #[text, text] UploadPosition.decode
+        (fun request _ => read state limits request) UploadOutputPage.encode))) := by
+  unfold register at registered
+  dsimp only at registered
+  split at registered
+  · obtain ⟨_, _, created, rest⟩ := EST.bind_ok.mp registered
+    rw [allocated] at created
+    cases created
+    cases rest
+    exact ⟨rfl, rfl⟩
+  · obtain ⟨_, _, thrown, _⟩ := EST.bind_ok.mp registered
+    cases thrown
+
+/-- A valid Finish at the advertised extent cannot substitute for a
+missing suffix. The handler returns at the first unlock, with only the
+sweep committed, before any planner or publication step. -/
+theorem finish_incomplete {input : ByteArray} {stamp bytes next : Nat} {pages : Array Page}
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
+      IO (Std.Mutex Entries)) u = .ok table v)
+    (fits : input.size ≤ limits.requestBytes)
+    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
+    (extent : position wire.position = .ok header.requestCount)
+    (live : (afterSweep table policy a)[wire.upload_id]? =
+      some ⟨header, stamp, .receiving bytes next pages⟩)
+    (missing : next < header.requestCount) :
+    Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Finish" #[input] ByteArray.empty
+      (failedPrecondition "placement upload closed before its exact extent") a
+      (afterRefusal table policy a) := by
+  let cause := failedPrecondition "placement upload closed before its exact extent"
+  let state := State.mk policy table planner
+  have closed : (close state wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
+    apply refused (op := .close wire)
+    intro now
+    simp [Edit.run, entry, live, extent, Lifetime.finish, missing.ne, bind, Except.bind, pure, Except.pure]
+    rfl
+  have rejected : (finish state wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
+    unfold finish
+    change ((close state wire).run >>= ExceptT.bindCont _) a = _
+    exact EST.bind_ok.mpr ⟨_, _, closed, rfl⟩
+  refine ⟨_, (position_routes registered allocated).1, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+
+/-- Even a complete cursor in the receiving phase supplies no rows.
+A Read needs an outcome published by Finish. -/
+theorem read_receiving {input : ByteArray} {stamp bytes next offset : Nat} {pages : Array Page}
+    (registered : register (nativeServer planner limits) policy limits planner u = .ok server v)
+    (allocated : (liftM (m := BaseIO) (Std.Mutex.new (∅ : Entries)) :
+      IO (Std.Mutex Entries)) u = .ok table v)
+    (fits : input.size ≤ limits.requestBytes)
+    (decoded : (checkFields input #[text, text] *> UploadPosition.decode input) = .ok wire)
+    (parsed : position wire.position = .ok offset)
+    (live : (afterSweep table policy a)[wire.upload_id]? =
+      some ⟨header, stamp, .receiving bytes next pages⟩) :
+    Routes.Ran server "/hydra.scheduler.v1.SnapshotUpload/Read" #[input] ByteArray.empty
+      (failedPrecondition "placement upload has no sealed plan") a (afterRefusal table policy a) := by
+  let cause := failedPrecondition "placement upload has no sealed plan"
+  let state := State.mk policy table planner
+  have lookupFailed : (edit state (.read wire)).run a =
+      .ok (.error cause) (afterRefusal table policy a) := by
+    apply refused (op := .read wire)
+    intro now
+    simp [Edit.run, lookup, entry, live, parsed, bind, Except.bind, pure, Except.pure]
+    rfl
+  have rejected : (read state limits wire).run a = .ok (.error cause) (afterRefusal table policy a) := by
+    change ((edit state (.read wire)).run >>= ExceptT.bindCont _) a = _
+    exact EST.bind_ok.mpr ⟨_, _, lookupFailed, rfl⟩
+  refine ⟨_, (position_routes registered allocated).2, ?_⟩
+  rw [Hydra.Transport.Grpc.oneRequest_singleton]
+  unfold handleMethod
+  simp only [ite_eq_right (Nat.not_lt.mpr fits), decoded]
+  exact EST.bind_ok.mpr ⟨_, _, rejected, rfl⟩
+
 variable {initial : Entries} {original : Outcome} {completed : Nat} {h : Header}
 
 private theorem cannot_compute {pages : Array Page} {now : Nat} {held : Entries}
