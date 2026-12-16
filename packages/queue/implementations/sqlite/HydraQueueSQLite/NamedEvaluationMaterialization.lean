@@ -109,6 +109,27 @@ private def RegistrationSource.registry (source : RegistrationSource) (sqlite : 
     SQLiteRealizationRegistration.decodeSelections
       (← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ " ORDER BY request_id;"))
 
+private def receipt (item : RealizationHandoff.SelectedIntent) (key : Key) : SQLite.Receipt :=
+  ⟨item.origin.name, item.origin.selection, item.ordinal, Sql.encodeBlob item.evidence,
+    key.request, key.generation⟩
+
+-- Use one guarded inventory snapshot for this parent, independent of the
+-- producer attempt named inside its citation.
+private def RegistrationSource.inventory (source : RegistrationSource) (sqlite : System.FilePath)
+    (grant : RecordedGrant) : IO (Array SQLite.Receipt) := do
+  let parent := grant.call.key
+  let rows ← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ s!"
+    WHERE invocation = '{parent.request}' AND attempt_number = '{parent.generation}';")
+  return (← SQLiteRealizationRegistration.decodeSelections rows).map fun (item, key) => receipt item key
+
+private def coverage (source : RegistrationSource) (sqlite : System.FilePath) (grant : RecordedGrant)
+    (pairs : Array (Hydra.Realization.Registration.Intent Attempt (List String) String
+      (Except String ByteArray) × Key)) : SQLite.Coverage where
+  observe := source.inventory sqlite grant
+  fresh := pairs.mapM fun (item, key) => do
+    let parent : Attempt := ⟨grant.call.key.request, grant.call.key.generation⟩
+    return receipt ⟨{item.origin with attempt := parent}, item.ordinal, ← item.evidence⟩ key
+
 -- Browser enrollments fix the exact selections at trigger time. Explicit
 -- queue placements without a selection field use the pinned queue policy.
 private def checkSelections (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
@@ -157,8 +178,8 @@ private def advance (sqlite : System.FilePath) (registrations : RegistrationSour
   | .error (.conflictingReport ordinal name) =>
     throw (IO.userError s!"conflicting evaluator binding at ordinal {ordinal} for {toJson name}")
   | .error _ => throw (IO.userError "could not materialize the next exact evaluator report page")
-  | .ok _ =>
-    journal.append grant position page.reports page.terminal
+  | .ok (_, pairs) =>
+    journal.append grant position page.reports page.terminal (coverage registrations sqlite grant pairs)
     return !page.reports.isEmpty && page.terminal.all (position.next + page.reports.size < ·.reportCount)
 
 /-- The outcome of one fixed inventory batch. Time spent draining a busy
@@ -201,7 +222,10 @@ public def openRounds (sqlite ledger registrations : System.FilePath) (pool : St
     let (rows, marker) ← journal.readRound cursor batch
     let start ← IO.monoMsNow
     let workers ← rows.mapM fun grant => IO.asTask (prio := .dedicated) <|
-      drain (advance sqlite registrations store resolve journal registry limits config grant)
+      let guarded := { registry with ensure := fun item => do
+        journal.verify grant (registrations.inventory sqlite grant)
+        registry.ensure item }
+      drain (advance sqlite registrations store resolve journal guarded limits config grant)
         (if sliceMs == 0 then 1 else starts) (start + sliceMs)
     let mut failed := false
     let mut busy := false

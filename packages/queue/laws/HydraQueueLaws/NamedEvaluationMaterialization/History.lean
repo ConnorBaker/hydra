@@ -205,11 +205,11 @@ public inductive CheckpointWrite (journal : SQLite.Journal) (grant : RecordedGra
   | abandoned (finished : Bool) : CheckpointWrite journal grant pos page t finished false
   /-- The transaction returned successfully. -/
   | acknowledged {u}
-      (ok : journal.append grant pos page.reports page.terminal t = .ok () u) :
+      (ok : AppendResult journal grant pos page.reports page.terminal t (.ok () u)) :
       CheckpointWrite journal grant pos page t true true
   /-- The storage history supplies the transaction outcome independently of the exception. -/
   | uncertain {u reason} (published : Bool)
-      (err : journal.append grant pos page.reports page.terminal t = .error reason u) :
+      (err : AppendResult journal grant pos page.reports page.terminal t (.error reason u)) :
       CheckpointWrite journal grant pos page t true published
 
 /-- The real poll validates absolute ordinals and retains an early

@@ -481,6 +481,12 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
     ⟨⟨⟨grant.call.key.request, grant.call.key.generation⟩, a.1.name, "out"⟩, start.next, raw.toUTF8⟩
   let .registered originalKey ← registry.ensure request
     | throw (IO.userError "first report did not obtain a parent receipt")
+  let snapshot : IO (Array NamedEvaluationMaterialization.SQLite.Receipt) := do
+    return (← registry.observe).map fun (item, key) =>
+      ⟨item.origin.name, item.origin.selection, item.ordinal, Hydra.Sql.encodeBlob item.evidence,
+        key.request, key.generation⟩
+  let selected : NamedEvaluationMaterialization.SQLite.Coverage := ⟨.ok (← snapshot), snapshot⟩
+  let unchanged : NamedEvaluationMaterialization.SQLite.Coverage := ⟨.ok #[], snapshot⟩
   -- A row error after the first insert must roll back the cursor, rows
   -- and completion, on both the argv and stdin paths through SQLite.
   let sql := fun (command : String) => do
@@ -492,16 +498,16 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   let large ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport
     (raw ++ String.ofList (List.replicate 33000 ' ')).toUTF8)
   for attempted in [pair, first.push ⟨1, large⟩] do
-    let .error _ ← (reader.append grant start attempted marker).toBaseIO
+    let .error _ ← (reader.append grant start attempted marker selected).toBaseIO
       | throw (IO.userError "accepted an interrupted row")
     let ⟨0, none⟩ ← reader.position grant | throw (IO.userError "advanced after interrupted row")
     expect (← reader.prior grant first).isEmpty "partial page survived an insert failure"
   sql "DROP TRIGGER interrupt_row;"
-  writer.append grant start first none
-  let .error cause ← (reader.append grant start first none).toBaseIO
+  writer.append grant start first none selected
+  let .error cause ← (reader.append grant start first none selected).toBaseIO
     | throw (IO.userError "attributed a competing append to this client")
   expect (cause.toString.contains "matching report page") "missing readback after the stale append"
-  let .error _ ← (reader.append grant start (first.push ⟨1, b⟩) marker).toBaseIO
+  let .error _ ← (reader.append grant start (first.push ⟨1, b⟩) marker selected).toBaseIO
     | throw (IO.userError "accepted a longer stale page")
   expect (← reader.prior grant #[⟨1, b⟩]).isEmpty "stale page leaked a suffix beyond the cursor"
   let some ⟨1, none⟩ ← reader.readback grant start first none
@@ -542,7 +548,7 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   refused (discard <| reader.position grant)
   refused (discard <| reader.prior grant first)
   expect (← reader.readback grant start first none).isNone "matched a page under a different policy"
-  refused (reader.append grant after #[⟨1, duplicate⟩] none)
+  refused (reader.append grant after #[⟨1, duplicate⟩] none unchanged)
   refused (reader.finishUnselected grant)
   refused (discard <| reopen)
   sql "UPDATE hydra_queue_report_policy SET binding = CAST('policy' AS BLOB);
@@ -553,10 +559,10 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
   refused (discard <| reader.position grant)
   refused (discard <| reader.prior grant first)
   refused (discard <| reader.readback grant start first none)
-  let .error lost ← (reader.append grant start first none).toBaseIO
+  let .error lost ← (reader.append grant start first none selected).toBaseIO
     | throw (IO.userError "accepted stale append on another ledger")
   expect (!(lost.toString.contains "matching report page")) "recovered the page on a foreign ledger"
-  refused (reader.append grant after #[⟨1, duplicate⟩] none)
+  refused (reader.append grant after #[⟨1, duplicate⟩] none unchanged)
   refused (reader.finishUnselected grant)
   refused (discard <| reopen)
   sql "DELETE FROM hydra_resource_reserved_lineage;"
@@ -568,12 +574,12 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
       AND NOT EXISTS (SELECT 1 FROM hydra_queue_materialized_grants WHERE request_id = '2')
       AND EXISTS (SELECT 1 FROM hydra_queue_report_cursor WHERE request_id = '2' AND next_ordinal = '1');"
   IO.FS.rename original ledger
-  writer.append grant after #[⟨1, duplicate⟩] none
+  writer.append grant after #[⟨1, duplicate⟩] none unchanged
   let some ⟨2, none⟩ ← reader.readback grant start first none
     | throw (IO.userError "missed a page before an unmarked continuation")
   expect (← reader.readback grant start pair marker).isNone "inferred a seal from its count"
   let last ← reader.position grant
-  writer.append grant last #[] marker
+  writer.append grant last #[] marker unchanged
   let reader ← reopen
   for (pos, rows, terminal) in [(start, pair, marker), (start, first, none), (last, #[], marker)] do
     let some ⟨2, some ⟨2, .completed⟩⟩ ← reader.readback grant pos rows terminal
@@ -589,7 +595,7 @@ private def reportReadback (sqlite ledger registrations : System.FilePath) (line
 -- Only the evaluator endpoint is scripted. Reopen the scheduler’s
 -- one-page sweep on every visit, including after a lost checkpoint.
 open Hydra.Evaluator NamedEvaluationMaterialization RemoteEvaluationWork in
-private def openPages (sqlite dir : System.FilePath) : IO Unit := do
+private def openPages (sqlite dir : System.FilePath) (rollback := false) : IO Unit := do
   IO.FS.createDirAll dir
   let registrations := dir / "runs.sqlite"
   let ledger := dir / "ledger.sqlite"
@@ -639,7 +645,8 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
     let failed ← sweep
     expect ((← called.get) && failed == failure) s!"unexpected sweep at {offset}"
     let pos ← (← reopen).position grant
-    expect (pos.terminal.isNone && pos.next == if failure then offset else offset + (reply.map (·.reports.size)).getD 0)
+    expect (pos.next == (if failure then offset else offset + (reply.map (·.reports.size)).getD 0) &&
+      (if failure || (reply.bind (·.terminal)).isNone then pos.terminal.isNone else pos.terminal.isSome))
       "wrong durable cursor"
   let visit := fun offset reply => pull offset 1 (some reply)
   let sql := fun stmt => do
@@ -647,6 +654,35 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
       "-ifexists", "--", ledger.toString, stmt] }
     expect (result.exitCode == 0) result.stderr
   discard <| reopen
+  let empty ← IO.FS.readBinFile registrations
+  if rollback then
+    -- Keep the same producer, grant, enrollment and source identity.
+    -- A stale allocator could give y the key acknowledged for x.
+    visit 0 (page 0 x) false
+    let retained ← IO.FS.readBinFile registrations
+    let #[(first, key)] ← (← attach).observe | throw (IO.userError "missing first receipt")
+    let closed := { page 1 y with terminal := some ⟨2, IetsJournal.encodeTerminal .completed⟩ }
+    IO.FS.writeBinFile registrations empty
+    visit 1 closed true
+    expect (← (← attach).observe).isEmpty "allocated a child from a rolled-back registry"
+    let checkpoint ← IO.FS.readBinFile ledger
+    sql "UPDATE hydra_queue_report_receipts SET receipts = CAST('[]' AS BLOB);"
+    visit 1 closed true
+    expect (← (← attach).observe).isEmpty "allocated despite omitted receipt at a nonzero cursor"
+    -- Counterexample outside the protected history. A coordinated rewrite
+    -- of both records removes the only queue evidence of the original key.
+    sql "DELETE FROM hydra_queue_report_selections;"
+    visit 1 closed false
+    let #[(replacement, reused)] ← (← attach).observe | throw (IO.userError "expected a forked receipt")
+    expect (replacement.origin.name == ["y"] && reused == key) "expected key reuse on the rewritten fork"
+    IO.FS.writeBinFile ledger checkpoint
+    IO.FS.writeBinFile registrations retained
+    visit 1 closed false
+    let #[(original, old), (second, fresh)] ← (← attach).observe
+      | throw (IO.userError "incomplete registrations after restoring the original source")
+    expect (first == original && old == key && fresh != key && second.origin.name == ["y"])
+      "reused the first key or changed its citation"
+    return
   sql "CREATE TRIGGER cut BEFORE INSERT ON hydra_queue_report_rows
     BEGIN SELECT RAISE(ABORT, 'interrupted first checkpoint'); END;"
   -- The registry commits both selections before the first checkpoint fails.
@@ -661,6 +697,7 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
     later.ordinal == 2 && key != other) "wrong first answers on the interrupted page"
   sql "DROP TRIGGER cut;"
   visit 0 (page 0 x) false
+  let retained ← IO.FS.readBinFile registrations
   let next := page 1 y
   let conflict := r#"{"attrPath":["x"],"drvPath":"/nix/store/z.drv","outputs":{"out":null}}"#.toUTF8
   for bad in [page 0 x, page 2 y, { next with attempt.number := attempt.number + 1 },
@@ -685,6 +722,20 @@ private def openPages (sqlite dir : System.FilePath) : IO Unit := do
     | throw (IO.userError "narrow retries did not restore the exact original page")
   expect ((← (← attach).observe) == initial && later.origin.attempt == attempt)
     "lost selected answer across open pages"
+  let markerOnly := { page 3 y with reports := #[], terminal := some ⟨3, IetsJournal.encodeTerminal .completed⟩ }
+  IO.FS.writeBinFile registrations empty
+  visit 3 markerOnly true
+  IO.FS.writeBinFile registrations retained
+  let checkpoint ← IO.FS.readBinFile ledger
+  sql "DELETE FROM hydra_queue_report_selections;"
+  visit 3 markerOnly true
+  IO.FS.writeBinFile ledger checkpoint
+  sql "DELETE FROM hydra_queue_report_receipts;"
+  visit 3 markerOnly true
+  IO.FS.writeBinFile ledger checkpoint
+  visit 3 markerOnly false
+  let some ⟨3, some ⟨3, .completed⟩⟩ ← (← reopen).readback grant ⟨3, none⟩ #[] (some ⟨3, .completed⟩)
+    | throw (IO.userError "could not drain after restoring the receipt frontier")
 
 -- A report marker can precede its last row. A growing grant inventory must
 -- let the reader return to that row even when every one-grant page is full.
@@ -720,7 +771,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
       else
         r#"{"attrPath":["b"],"drvPath":"b.drv","outputs":{"out":null}}"#
       let report ← IO.ofExcept (Hydra.Evaluator.IetsJournal.decodeReport raw.toUTF8)
-      journal.append row before #[⟨before.next, report⟩] (some ⟨2, .completed⟩)
+      journal.append row before #[⟨before.next, report⟩] (some ⟨2, .completed⟩) ⟨.ok #[], pure #[]⟩
     let some token := token | throw (IO.userError "missing report cursor")
     expect (← cursor.advance token) "could not advance the report sweep"
     return row
@@ -815,6 +866,7 @@ def main (args : List String) : IO Unit := do
   scopeTurns sqlite (dir / "scopes")
   reportRounds sqlite (dir / "reports")
   openPages sqlite (dir / "open-pages")
+  openPages sqlite (dir / "rollback") true
   appendWhileDeferred scheduler (System.FilePath.mk sqlite) (System.FilePath.mk guard) (dir / "append")
   for aligned in [false, true] do
     returningSlot scheduler sqlite guard (dir / (if aligned then "aligned" else "missed")) aligned

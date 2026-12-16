@@ -42,7 +42,7 @@ public theorem Observed.first_page
       ∃ a b, journal.prior grant page.reports v = .ok #[] a ∧
         Confirmed registry grant work.attempt a
           (due limits rules grant work [] page.reports.toList) b ∧
-        journal.append grant ⟨0, none⟩ page.reports none b = .ok () t := by
+        AppendResult journal grant ⟨0, none⟩ page.reports none b (.ok () t) := by
   intro cursor
   obtain ⟨pos, _, result, _, position, seen, cases⟩ := done
   rw [start] at position
@@ -162,7 +162,7 @@ public theorem replayed_visit
             (∀ row ∈ prior, row.ordinal < pos.next) ∧
             Confirmed registry grant work.attempt c
               (due limits rules grant work (prior.toList.map (·.report.1.name)) page.reports.toList) d ∧
-            journal.append grant pos page.reports page.terminal d = .ok () t))) := by
+            AppendResult journal grant pos page.reports page.terminal d (.ok () t)))) := by
   intro rules limit
   let client : Call ε id := ⟨store, route, a, b⟩
   obtain ⟨n, receipt, sent, same, handled, _, exchange⟩ :=

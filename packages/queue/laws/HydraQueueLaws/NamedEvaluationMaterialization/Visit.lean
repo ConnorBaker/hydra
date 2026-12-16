@@ -90,7 +90,7 @@ The citation ordinal, segmented name and selected output remain unchanged. -/
   ⟨{item.origin with attempt := parent grant}, item.ordinal, bytes⟩
 
 /-- An ordered sequence of positive calls to the underlying registry, with
-one evidence check per request. The consumer discards the keys. -/
+one evidence check per request. This projection forgets the keys. -/
 public inductive Confirmed (registry : Writer) (grant : RecordedGrant) (producer : Attempt)
     (s : Token) : List Pending → Token → Prop where
   /-- An empty request list consumes no registry actions. -/
@@ -172,6 +172,13 @@ producer's rules and the original grant's evidence builder. -/
     (build limits rules grant)) (prior.toList.foldl restore (initial grant work), []) =
     some (next, items)
 
+/-- Outcome of submitting a page and its registration evidence. This
+projection forgets the concrete receipt array when only IO order matters. -/
+@[expose] public def AppendResult (journal : SQLite.Journal) (grant : RecordedGrant) (pos : SQLite.Position)
+    (rows : SQLite.Rows) (terminal : Option (Journal.Terminal IetsJournal.TerminalOutcome))
+    (s : Token) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
+  ∃ evidence, journal.append grant pos rows terminal evidence s = result
+
 /-- The prior read, positive registrations and append are adjacent in IO
 order. The append receives exactly the observed frontier, rows and marker. -/
 @[expose] public def Appended (journal : SQLite.Journal) (registry : Writer)
@@ -182,7 +189,7 @@ order. The append receives exactly the observed frontier, rows and marker. -/
     (∀ row ∈ prior, row.ordinal < pos.next) ∧
     Classified limits rules grant work prior page.reports items ∧
     Confirmed registry grant work.attempt u items v ∧
-    journal.append grant pos page.reports page.terminal v = .ok () t
+    AppendResult journal grant pos page.reports page.terminal v (.ok () t)
 
 /-- A normal return of the actual private action launched per grant by
 openRounds. This predicate makes no assertion about scheduling that action. -/
@@ -416,7 +423,7 @@ public theorem returned
                   _ _ _ _ registered
                 obtain ⟨⟨⟩, _, appended, ret⟩ := EST.bind_ok.mp applied
                 cases ret
-                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, appended⟩
+                exact ⟨prior, a, _, b, previous, bounds, ⟨after, fold⟩, positive rounds, _, appended⟩
 
 local notation "Row" => ReportAt (Iets.Report × String)
 local notation "Names" => List (List String)
@@ -578,7 +585,7 @@ public theorem Appended.confirmed {pos : SQLite.Position} {page : Batch}
         (row.report.1.name ∈ prior.toList.map (·.report.1.name) ↔ row.report.1.name ∈ known)) :
     ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
       Confirmed registry grant work.attempt u (due limits rules grant work known page.reports.toList) v ∧
-      journal.append grant pos page.reports page.terminal v = .ok () t := by
+      AppendResult journal grant pos page.reports page.terminal v (.ok () t) := by
   obtain ⟨prior, u, items, v, read, bounds, classified, receipts, append⟩ := done
   rw [classified.exact, due_congr (aligned prior u read bounds)] at receipts
   exact ⟨prior, u, v, read, receipts, append⟩

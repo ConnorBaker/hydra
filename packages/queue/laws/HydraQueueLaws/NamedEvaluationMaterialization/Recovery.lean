@@ -241,13 +241,12 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
     (stop : (∃ reason, Rejected registry limits rules grant work prior page.reports s t reason ∧
         cause = diagnostic reason) ∨
       (∃ n, Interrupted registry limits rules grant work prior page.reports s t n cause) ∨
-      ∃ v, Registered registry limits rules grant work prior page.reports s v ∧
-        journal.append grant before page.reports page.terminal v = .error cause t) :
+      ∃ v, Submitted sqlite registrations journal registry limits rules grant work prior before page s v (.error cause t)) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause ∧
       page.attempt = work.attempt ∧ page.source = work.source ∧ page.start = before.next ∧
       ∃ v complete pairs lost,
         Pass registry limits rules grant work prior page.reports s v complete pairs lost ∧
-        (if complete then journal.append grant before page.reports page.terminal v = .error cause t
+        (if complete then AppendResult journal grant before page.reports page.terminal v (.error cause t)
           else v = t) := by
   let cursor : Hydra.Protocol.EvaluationPages.Cursor ByteArray IetsJournal.TerminalOutcome :=
     ⟨work.attempt, work.source, before.next, before.terminal⟩
@@ -255,16 +254,18 @@ public theorem failed_visit {ε : Type} {registrations : RegistrationSource}
   have identity : page.attempt = work.attempt ∧ page.source = work.source ∧ page.start = before.next := by
     rw [same]
     exact ⟨valid.sameAttempt, valid.sameSource, valid.sameStart⟩
-  rcases stop with ⟨_, rejected, rfl⟩ | ⟨_, failed⟩ | ⟨v, registered, error⟩
+  rcases stop with ⟨_, rejected, rfl⟩ | ⟨_, failed⟩ | ⟨v, submitted⟩
   · obtain ⟨pairs, pass⟩ := rejected.pass
     exact ⟨rejected.aborts parsed matched checked active route confirmed mode position poll read bounds,
       identity.1, identity.2.1, identity.2.2, t, false, pairs, none, pass, rfl⟩
   · obtain ⟨pairs, lost, pass⟩ := failed.pass
     exact ⟨failed.aborts parsed matched checked active route confirmed mode position poll read bounds,
       identity.1, identity.2.1, identity.2.2, t, false, pairs, lost, pass, rfl⟩
-  · obtain ⟨pairs, pass⟩ := registered.pass
-    exact ⟨registered.aborts error proceed parsed matched checked active route confirmed mode position poll read bounds,
-      identity.1, identity.2.1, identity.2.2, v, true, pairs, none, pass, error⟩
+  · obtain ⟨after, entries, loop, error⟩ := submitted
+    have registered : Registered registry limits rules grant work prior page.reports s v := ⟨_, _, loop⟩
+    obtain ⟨pairs, pass⟩ := registered.pass
+    exact ⟨Registered.aborts ⟨_, _, loop, error⟩ proceed parsed matched checked active route confirmed mode position poll read bounds,
+      identity.1, identity.2.1, identity.2.2, v, true, pairs, none, pass, _, error⟩
 
 /-- Apply the authority law one call at a time. A hidden receipt is
 allowed only for the parent invocation which actually raised an error.
