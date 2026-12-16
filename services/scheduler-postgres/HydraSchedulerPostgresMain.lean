@@ -252,18 +252,27 @@ private structure WarmConfig where
   realizationBatch : Nat
   deriving FromJson
 
-private structure AdmissionFields where
+private structure AdmissionSource where
   registry : Hydra.Sql.Postgres.ServiceTarget
   evaluationOrigin : String
   realizationOrigin : String
   worker : String
   admissionBatch : Nat
+
+private structure AdmissionFields extends AdmissionSource where
   controlledIntake : Option Bool := none
   remotePlanner : Option Hydra.Scheduler.RemotePlanner := none
   reserveWhileCold : Bool := false
   deriving FromJson
 
-private structure AdmissionConfig extends AdmissionFields where
+private inductive IntakeMode
+  | live
+  | cold
+  | controlled
+  deriving BEq
+
+private structure AdmissionConfig extends AdmissionSource where
+  mode : IntakeMode
   planner : Hydra.Scheduler.Snapshot → IO (Except String Hydra.Scheduler.Snapshot.Plan)
 
 -- The cursor advances over the whole considered page. Send every offer
@@ -272,8 +281,15 @@ private def AdmissionConfig.read (json : Json) : IO AdmissionConfig := do
   let configured := if (json.getObjVal? "reserveWhileCold").isOk then json
     else json.setObjVal! "reserveWhileCold" (toJson false)
   let fields : AdmissionFields ← IO.ofExcept (fromJson? configured)
+  let mode : IntakeMode ← match fields.controlledIntake.getD false, fields.reserveWhileCold with
+    | false, false => pure .live
+    | false, true => pure .cold
+    | true, false => pure .controlled
+    | true, true =>
+      throw (IO.userError "controlledIntake requires an admitted worker and conflicts with reserveWhileCold")
   let adviser ← fields.remotePlanner.mapM Hydra.Scheduler.Grpc.configuredPlanner
-  return { fields with
+  return { fields.toAdmissionSource with
+    mode
     planner := fun snapshot => do
       if let some request := adviser then
         unless snapshot.requests.isEmpty do return ← request snapshot
@@ -364,7 +380,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     ⟨pin, ⟨config.evaluationOrigin, config.realizationOrigin⟩, fleet.pool, fleet.limits, #[]⟩
   let target : DurableQueue.PostgresAdmission.ManagedWarm.Target := {
     worker := config.worker, claimant := owner.claimant, supports := owner.supports
-    available := if config.reserveWhileCold then do
+    available := if config.mode == .cold then do
       -- A reservation wakes the worker but confers no launch permission.
       -- An unregistered role can wake up for the first time. A snapshot
       -- of a withdrawal, drain or distinct Service withholds the offer.
@@ -375,7 +391,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
       return fun call => enabled && ExecutorDirectory.Role.ofCall call == some role
     else available
     attach guarded := do
-      if config.controlledIntake.getD false then
+      if config.mode == .controlled then
         return ← WarmPool.Postgres.Managed.Intake.attach guarded fleet r.claimant
       let pool ← WarmPool.Postgres.Managed.reopen guarded fleet r.claimant
       return (pool.store, pool.capacity) }
@@ -384,7 +400,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
         for event in events do
           if let some cause := event.unavailable then throw cause)
     | throw (IO.userError "interrupted managed warm admission")
-  if config.reserveWhileCold && !(← live) then return
+  if config.mode == .cold && !(← live) then return
   -- A cold pass can find a grant made by a different scheduler. Recheck
   -- the original placement and current route before opening the client
   -- and again before each command. The standalone visitor has no registry.
@@ -392,7 +408,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
   ManagedWarm.runPage {owner with verify := fun row => do
     unless ← port.check row.call do
       throw (IO.userError "unconfirmed managed warm placement or route")
-    if config.reserveWhileCold then owner.verify row} c.realizationBatch
+    if config.mode == .cold then owner.verify row} c.realizationBatch
 
 -- One serial driver per independently supervised history. Reopen on
 -- every pass. Neither a slow pass nor its failures enqueue timer ticks.

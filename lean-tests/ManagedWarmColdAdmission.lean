@@ -79,6 +79,11 @@ def main (args : List String) : IO Unit := do
     IO.ofExcept (PostgresCursor.snapshot registration (← tx registrationStatement true))
   let initialRegistration ← registrationSnapshot
   check (initialRegistration == (0, none)) "unexpected initial registration cursor"
+  let incompatible ← run (cold.setObjVal! "controlledIntake" (toJson true))
+  check (incompatible.exitCode != 0 && incompatible.stderr.contains "conflicts with reserveWhileCold")
+    "scheduler accepted cold reservations with controlled intake"
+  check ((← registrationSnapshot) == initialRegistration && (← pool.store.held).isEmpty)
+    "incompatible policy changed registration or issued a hold"
   let missing ← run cold
   let diagnostic := missing.stdout ++ missing.stderr
   check (missing.exitCode != 0 &&
