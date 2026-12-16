@@ -4,6 +4,7 @@
   iets,
   leanPrograms,
   inventory ? false,
+  manifestInterpreter ? null,
 }:
 
 let
@@ -42,5 +43,15 @@ in
     ]
     for mode in ${builtins.toJSON modes}:
         machine.succeed(shlex.join(command + [mode]), timeout=timedelta(seconds=210))
+  ''
+  + pkgs.lib.optionalString (inventory && manifestInterpreter != null) ''
+    with subtest("Check a direct controlled profile against its pre-Start stock manifest"):
+        direct = [
+            "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
+            "${pkgs.python3}/bin/python3", "${../lean-tests/IetsControlledInventory.py}",
+            "${pkgs.lib.getExe iets}", "${pkgs.sqlite.bin}/bin/sqlite3", "${pkgs.nix}/bin/nix-store",
+            "--manifest-only", "${pkgs.lib.getExe manifestInterpreter}", "${../lean-tests/IetsContext.lean}",
+        ]
+        machine.succeed(shlex.join(direct), timeout=timedelta(seconds=300))
   '';
 }
