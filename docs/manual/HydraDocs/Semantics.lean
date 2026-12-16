@@ -1627,7 +1627,7 @@ Use one bounded suspension window per invocation. Early clearing may shorten it.
 Renewing one tick on every restart permits perpetual suspension even at zero lag. The Linux arbiter relies on independently scheduled watchdog service, exclusive freezer control and physical thaw within the modeled lag. CPU service and completion require further guarantees.
 :::
 
-:::theorem "worker-execution-refinement" (parent := "launch-and-settlement") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, paused-hold") (tags := "open-obligation")
+:::theorem "worker-execution-refinement" (parent := "launch-and-settlement") (uses := "grant-reuse-and-replacement, grant-replay-without-charge, worker-settlement-quiescence, worker-replacement-settlement, routed-worker-quiescence, joint-worker-alias-fence, paused-hold") (tags := "open-obligation")
 *Open obligation.* Keep one execution identity across retries and replacement through settlement. Atomically validate grant, intervening history and charges at start. Give every outstanding run or start right a distinct charge covering delegated work. For each {bpref "remote-execution-boundary"}[remote executor], establish {bpref "remote-run-accounting"}[one launch history across aliases] and {bpref "remote-executor-retirement"}[admission and route fences] in the {bpref "remote-executor-correspondence"}[deployment]. Require release evidence covering all consuming descendants and a recovery inventory matching unsettled holds and pending rights across failures. Keep charges while work is suspended. {bpref "paused-resumption"}[Timely resumption] requires additional service conditions.
 :::
 
