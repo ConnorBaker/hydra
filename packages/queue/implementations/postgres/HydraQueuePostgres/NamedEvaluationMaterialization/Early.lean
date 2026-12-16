@@ -25,7 +25,8 @@ local notation "Call" => Hydra.GrantProposal.Call UInt64 UInt64 String
 public def policy (c : Config) (rule : Rule) : Scope :=
   ⟨c.pin, c.pool, c.limits, .ordinary, (Lean.toJson ("first-report-v1", rule)).compress.toUTF8⟩
 
-private def ledger (source writer : Tx) (c : Config) : Tx :=
+/-- Check the evaluator source, roster and caller enrollment on each checkpoint transaction. -/
+public def ledger (source writer : Tx) (c : Config) : Tx :=
   let s := PostgresAdmission.Identity.scope source writer c
   PostgresAdmission.Enrollment.ledger (PostgresAdmission.Identity.ledger writer s) s
 
@@ -71,7 +72,7 @@ private def ensure (source : Tx) (c : Config) (item : SelectedIntent) :
 
 /-- Recover the registered evaluator and the retained assignment with its
 original policy before polling. -/
-public def prepare (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
+public def prepareAgainst (source writer : Tx) (c : Config) (rule : Rule) (state : Scope) (g : Grant)
     {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor := do
   discard <| IO.ofExcept (NamedEvaluationConsumer.Postgres.select #[.bound route] g.call g.assignment)
   let work ← IO.ofExcept g.work
@@ -85,8 +86,13 @@ public def prepare (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
   IO.ofExcept (verifySelections binding #[rule])
   unless ← (PostgresAdmission.Identity.port source writer c 1).check g.call do
     throw (IO.userError "changed registration")
-  discard <| cursor source writer c rule g
+  discard <| position (ledger source writer c) state g
   return work
+
+/-- Check the ordinary, same-source first-report policy before polling. -/
+public def prepare (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
+    {id : JournalAuthority.Id} (route : Protected ε id) : IO Descriptor :=
+  prepareAgainst source writer c rule (policy c rule) g route
 
 /-- Decode one charged offer and compare the pinned worker configuration. -/
 public def validateOffer (c : Config) (rule : Rule) (item : SelectedIntent) :
@@ -104,7 +110,8 @@ public def validateOffer (c : Config) (rule : Rule) (item : SelectedIntent) :
     throw (IO.userError "changed child placement")
   return offer
 
-private def confirm (source : Tx) (c : Config) (item : SelectedIntent) : IO Key := do
+/-- Require a confirmed first-generation key on the selected realization source. -/
+public def confirm (source : Tx) (c : Config) (item : SelectedIntent) : IO Key := do
   let .registered key ← ensure source c item | throw (IO.userError "unconfirmed original child")
   unless firstRealization ≤ key.request && key.generation == 0 do
     throw (IO.userError "unexpected child key")
@@ -112,11 +119,9 @@ private def confirm (source : Tx) (c : Config) (item : SelectedIntent) : IO Key 
 
 /-- A later marker is compatible with a retained open first row. After seal or
 prior progress, require an existing registration even before the replay. -/
-public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
-    (item : SelectedIntent) (page : Page) : IO Bool := do
-  let tx := ledger source writer c
-  let state := policy c rule
-  let p ← cursor source writer c rule g
+public def needsAppendUsing (tx : Tx) (state : Scope) (source : Tx) (c : Config)
+    (g : Grant) (item : SelectedIntent) (page : Page) : IO Bool := do
+  let p ← position tx state g
   let row : Range := ⟨⟨0, none⟩, {page with terminal := none}⟩
   unless p.terminal.isNone || decide (p.terminal = page.terminal) do
     throw (IO.userError "changed producer marker")
@@ -128,6 +133,11 @@ public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Gran
     unless prior.any (fun pair => decide (pair.1 = item)) do
       throw (IO.userError "missing original early registration")
   return p.next == 0
+
+/-- Check the checkpoint and child on the ordinary ledger and source. -/
+public def needsAppend (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
+    (item : SelectedIntent) (page : Page) : IO Bool :=
+  needsAppendUsing (ledger source writer c) (policy c rule) source c g item page
 
 private def record (source writer : Tx) (c : Config) (rule : Rule) (g : Grant)
     (page : Page) (needed : Bool) : IO Unit :=
@@ -229,7 +239,7 @@ public theorem prepared {source writer : Tx} {c rule g} {id : JournalAuthority.I
       verifySelections binding #[rule] = .ok () ∧
       (PostgresAdmission.Identity.port source writer c 1).check g.call u = .ok true v ∧
       cursor source writer c rule g v = .ok pos b := by
-  unfold prepare at ok
+  unfold prepare prepareAgainst at ok
   obtain ⟨_, _, routeOk, ok⟩ := Hydra.EST.bind_ok.mp ok
   obtain ⟨_, _, choice, routeOk⟩ := Hydra.EST.bind_ok.mp routeOk
   cases routeOk

@@ -550,6 +550,13 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} seed "$pg_bin/psql" named_source named_other \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
       "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    echo "Checking open report transfer to a managed warm enrollment"
+    "$pg_bin/createdb" managed_report
+    "$pg_bin/createdb" managed_report_source
+    "$pg_bin/createdb" managed_report_ledger
+    PGDATABASE=managed_report check_lean --run ${./NamedAdmission.lean} seed managed "$pg_bin/psql" \
+      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     check_lean --run ${./NamedRound.lean} seed ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     "$pg_bin/createdb" named_checkpoint
@@ -596,6 +603,9 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=named_admission check_lean --run ${./NamedAdmission.lean} recover "$pg_bin/psql" named_source named_other \
       ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/named-evaluator" ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer} \
       "$TMPDIR/named-worker.conf" ${leanLibrary}/bin/hydra-worker ${pkgs.coreutils}/bin/false ${pkgs.stdenv.hostPlatform.system}
+    PGDATABASE=managed_report check_lean --run ${./NamedAdmission.lean} recover managed "$pg_bin/psql" \
+      managed_report_source managed_report_ledger ${pkgs.sqlite.bin}/bin/sqlite3 "$TMPDIR/managed-report" \
+      ${leanLibrary}/bin/hydra-lean-evaluator ${earlyReportProducer}
     check_lean --run ${./NamedRound.lean} recover ${leanLibrary}/bin/hydra-scheduler-postgres \
       "$pg_bin/psql" ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-evaluator"
     PGDATABASE=named_checkpoint check_lean --run ${./NamedCheckpoint.lean} recover "$pg_bin/psql" \

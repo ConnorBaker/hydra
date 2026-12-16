@@ -7,7 +7,8 @@ import HydraWorkerRecoveryPostgres.Evidence
 import HydraWorkerRpc.WorkerDispatch.Grpc
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraQueuePostgres.NamedEvaluationConsumer
-import HydraQueuePostgres.NamedEvaluationMaterialization.Early
+import HydraQueuePostgres.NamedEvaluationMaterialization.ManagedWarm
+import HydraElasticityPostgres.Managed
 import HydraQueueNix.NamedPlacement.Offer
 import HydraEvaluation.IetsJournal.Reader
 import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
@@ -1382,9 +1383,110 @@ def exercise (slot : Slot) (source ledger : Postgres.Transaction) (c : Config) (
     visit source refuse wait
     check (!(← attempted.get)) "settled grant was submitted again"
 
+-- Use an independent pair of evaluator histories and a fresh managed
+-- destination. Only an immutable registration receipt crosses these writers.
+open NamedEvaluationMaterialization.Postgres.ManagedWarm in
+def managed (target source ledger : Postgres.Transaction) (seed : Bool)
+    (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit := do
+  let c ← fixedIdentity target source ledger seed
+  discard <| _root_.source source seed true
+  let plan : WarmPool.Postgres.Config :=
+    ⟨"", String.ofList (List.replicate 64 'b'), "warm", limits, String.ofList (List.replicate 64 'c'), #[19]⟩
+  if seed then
+    IO.FS.createDirAll directory
+    let fleet ← WarmPool.Postgres.Managed.provision target plan
+    let roles ← freshOrigin
+    IO.FS.writeFile (directory / "pins") s!"{fleet.history}:{roles.evaluation}:{roles.realization}"
+  let [history, evaluation, realization] := (← IO.FS.readFile (directory / "pins")).splitOn ":"
+    | throw (IO.userError "missing warm pins")
+  let fleet := {plan with history}
+  let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
+  let some pin := pool.store.lineage | throw (IO.userError "missing managed history")
+  let dest : Config := ⟨pin, ⟨evaluation, realization⟩, fleet.pool, limits, #[]⟩
+  if seed then
+    discard <| PostgresJobsetRunRegistry.openWith target
+    discard <| PostgresRealizationRegistration.openWith target firstRealization lastRealization
+    provisionSource target dest
+    provisionLedger target target dest .managedWarm
+    provisionCaller target target dest .managedWarm
+    provisionEnrollment target target dest .managedWarm
+  serve seed sqlite directory evaluator exe fun id address => do
+    let endpoint := Protected.grpc id 4 address
+    let routes := #[Endpoint.bound endpoint]
+    let link : Link := ⟨⟨source, ledger, c⟩, ⟨target, target, dest⟩, fleet.route 19, rule id⟩
+    let render := NamedPlacement.encodeOffer dest.limits
+    let visit := fun done => NamedEvaluationConsumer.Postgres.runOnce source ledger c routes
+      IetsInventoryProfile.executionDecoder (fun _ => pure done) 8
+    let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+    if seed then
+      install link
+      discard <| enrolledCall source ledger c id (profile directory) exe
+      NamedEvaluationConsumer.Postgres.provision source ledger c routes
+      visit false
+    let some dispatch ← store.authority.dispatch ⟨2, 0⟩ | throw (IO.userError "missing producer grant")
+    let g : NamedEvaluationMaterialization.Checkpoint.Grant :=
+      ⟨⟨⟨2, 0⟩, dispatch.operation, ⟨dispatch.claimant, none, dispatch.descriptor⟩⟩, dispatch.assignment, id.val⟩
+    let work ← IO.ofExcept g.work
+    let child : Key := ⟨firstRealization, 0⟩
+    let lookup := PostgresRealizationRegistration.byKeyUsing (read target dest) child
+    let recoverChild := fun l grant key =>
+      NamedEvaluationMaterialization.Postgres.ManagedWarm.recover l render grant endpoint key
+    let poll := fun sealed => do
+      for _ in [:200] do
+        if let .ok page ← Remote.pollFresh (IetsJournal.reader endpoint.reader.reader)
+            work.attempt work.source 0 none 1 then
+          if page.reports.size == 1 && page.terminal.isSome == sealed then return page
+        IO.sleep 20
+      throw (IO.userError "unexpected evaluator page")
+    let page ← poll (!seed)
+    let original ← IO.ofExcept (classify link render g page)
+    let crossed := {link with evaluator.config.origin := ← freshOrigin}
+    let other ← IO.ofExcept (classify crossed render g page)
+    let proposal := fun item => do
+      let o ← NamedEvaluationMaterialization.Postgres.Early.validateOffer dest link.rule item
+      return (⟨child, o.operation, ⟨o.claimant, none, o.descriptor⟩⟩ : Call)
+    check (decide (original ≠ other) && original.ordinal == other.ordinal &&
+      decide ((← proposal original) = (← proposal other)))
+      "same raw row and work did not distinguish producer histories"
+    if seed then
+      try
+        rejectPage (deliver crossed render g endpoint)
+        rejectPage (deliver {link with route.scope := fleet.wireHistory} render g endpoint)
+        rejectPage (deliver link render {g with assignment := 1} endpoint)
+        check (← lookup).isNone "crossed transfer registered a child"
+        let lose : Postgres.Transaction := fun sql ro => do
+          let answer ← target sql ro
+          if sql.contains "register_intent(" then throw (IO.userError "lost child acknowledgement")
+          return answer
+        rejectPage (deliver {link with destination.source := lose} render g endpoint)
+        check (decide ((← lookup) = some original)) "missing committed warm child"
+        rejectPage (recoverChild link g child)
+      finally IO.FS.writeFile (directory / "release.nix") "ready"
+      discard <| poll true
+    else
+      let .conflict ← PostgresRealizationRegistration.ensureUsing target other
+        | throw (IO.userError "crossed history replaced original child")
+      let saved ← deliver link render g endpoint
+      check (decide (saved.1 = original) && saved.2.key == child) "changed warm child after restart"
+      visit true
+      check (← store.authority.held).isEmpty "producer remained held"
+      let again ← recoverChild link g child
+      check (decide (again = saved)) "changed managed enrollment after producer release"
+      rejectPage (recoverChild crossed g child)
+      rejectPage (recoverChild link g {child with generation := 1})
+      rejectPage (recoverChild link {g with assignment := 1} child)
+      rejectPage (recoverChild {link with route.history := fleet.scope} g child)
+    check ((← PostgresRealizationRegistration.byAttemptUsing (read source c) work.attempt).isEmpty &&
+      (← pool.store.held).isEmpty) "transfer registered an ordinary child or charged a worker"
+
 end Delivery
 
 def main (args : List String) : IO Unit := do
+  if let [phase, "managed", psql, registry, ledger, sqlite, directory, evaluator, exe] := args then
+    check (phase == "seed" || phase == "recover") "expected seed or recover"
+    let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
+    return ← Delivery.managed (Postgres.transactionOn {cmd := psql}) (client registry) (client ledger)
+      (phase == "seed") sqlite directory evaluator exe
   let [phase, psql, original, other, sqlite, directory, evaluator, exe, service, worker, disabled, system] := args.take 12
     | throw (IO.userError "expected phase, PostgreSQL clients, sources, SQLite, evaluator and worker settings")
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
