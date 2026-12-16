@@ -1,5 +1,6 @@
 import HydraAuthority.Fencing.Publication
 import HydraStoreLaws.MutablePublication
+import HydraQueueLaws.DurableQueue.SQLiteHeldProgress.Window
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch
 import HydraQueueLaws.NamedRealizationConsumer.Dispatch.Progress
 import HydraCompletionPostgres.Store
@@ -455,8 +456,26 @@ In `NamedRealizationScope.lean`, reopen after grant without resubmitting. Corrup
 A hidden successful Start may never yield another pending observation. Apply {bpref "worker-start-replay"}[worker replay] and {bpref "named-held-completion"}[active recovery] separately in that case. The script exercises the ledger and controller without launching a build.
 :::
 
-:::theorem "recurring-named-start" (parent := "deployment-refinement") (uses := "named-dispatch-retry, maximal-held-service, sqlite-held-service, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Offered, Hydra.Controller.NamedRealizationConsumer.Dispatch.recurring, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.repeated, Hydra.Controller.NamedRealizationConsumer.Dispatch.reset_starves")
-Suppose the original realization dispatch stays pending on one protected history. Each winning page reports faithful grant receipts. Follow a maximal execution with no reached deadlock. Each global step advances this realization cursor by zero or one revision. Require infinitely many advances on an infinite execution and arbitrarily late {bpref "sqlite-held-service"}[ordered windows] with successful pinned reads, retained markers and a finite bound on possible keys in each window.
+:::theorem "named-scan-window" (parent := "deployment-refinement") (uses := "sqlite-held-service") (lean := "Hydra.Completion.ResourceReservedSQLite.Scan.ValidMarker, Hydra.Completion.ResourceReservedSQLite.Scan.Slice, Hydra.Completion.ResourceReservedSQLite.Scan.Queries, Hydra.Completion.ResourceReservedSQLite.Scan.Window, Hydra.Completion.ResourceReservedSQLite.Scan.Window.wins, Hydra.Completion.ResourceReservedSQLite.Scan.Window.visit, Hydra.Completion.ResourceReservedSQLite.moving_upper")
+Start with a saved realization marker on a pinned SQLite ledger. Bound the possible anchor keys by a finite set. Count the keys strictly after the saved anchor and add the count strictly before the target. Use that sum as the page offset budget. Supply the following observations through the first target page or that budget.
+
+* Read the suffix through the saved maximum. Only an empty suffix triggers separate reads of the highest held request and the fresh page. The snapshots may differ. Keep the target held in each, even when its request exceeds the old maximum.
+* Match each page query to an ordered roster. Use canonical decimal rows and preserve SQLite’s tuple order, numeric for request, then lexical for generation and operation. Require the target key to distinguish its original comparison.
+* Decode valid in-range markers, including the last saved one. Require the marker codec to round-trip. Carry the exact returned marker to the next revision.
+
+These observations imply the {bpref "sqlite-held-service"}[bounded scan premise]. With faithful receipts on one protected history and enough signed revision space for the budget plus one update, the exact grant reappears within budget. For `m` possible keys, at most `2m` pages precede that visit.
+:::
+
+:::proof "named-scan-window"
+Reduce the installed round to its individual successful queries. Filtering by the inclusive cut preserves the roster order. At wrap, the observed maximum covers the target, so it survives the fresh filter. Decode the saved bytes to recover both the exclusive anchor and the inclusive cut. Apply the revisit bound and count the target update too.
+
+For a batch of one, consider requests `[2, n+3, n+4]` in range with anchor and cut both at `n+3`. Raising the cut before the suffix query returns the newest arrival. Keeping the cut empties the suffix and the fresh page at the higher maximum returns request 2.
+
+Snapshot fidelity and successful cursor comparisons remain deployment premises. Equal marker bytes alone cannot establish a committed revision. A single SQLite cursor uses a signed integer. Recurring advances indefinitely would require safe rollover or another way to preserve the logical history beyond that range.
+:::
+
+:::theorem "recurring-named-start" (parent := "deployment-refinement") (uses := "named-dispatch-retry, maximal-held-service, sqlite-held-service, named-scan-window, named-held-completion") (lean := "Hydra.Controller.NamedRealizationConsumer.Dispatch.Offered, Hydra.Controller.NamedRealizationConsumer.Dispatch.recurring, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.Attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Ready.attempt, Hydra.Controller.NamedRealizationConsumer.Dispatch.Issued.repeated, Hydra.Controller.NamedRealizationConsumer.Dispatch.reset_starves")
+Suppose the original realization dispatch stays pending on one protected history. Each winning page reports faithful grant receipts. Follow a maximal execution with no reached deadlock. Each global step advances this realization cursor by zero or one revision. Require infinitely many advances on an infinite execution and arbitrarily late {bpref "named-scan-window"}[ordered windows] with successful pinned reads, retained markers and a finite bound on possible keys in each window.
 
 The exact row recurs on winning pages. Require recurrent scheduling of that row whenever it recurs. Eventually every such scheduled task must pass the checks through Bind, a pending Observe without output and the last activation check. Attribute each visit to the task actually executed for that page, with the same configured identity and reads agreeing with its history sample.
 
