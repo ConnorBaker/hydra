@@ -3,6 +3,7 @@ module
 public import HydraQueue.DurableQueue.EnrollmentPlacements
 public import HydraQueue.DurableQueue.RegistrationBinding
 public import HydraQueue.DurableQueue.RequestRange
+public import HydraQueue.NamedEvaluationConsumer
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import all HydraQueue.DurableQueue.RealizationEnrollment
@@ -49,6 +50,41 @@ public def Entry.offers (limits : Array ResourceReservation.Limit) : Entry → I
 public def matchesOffer (offers : Array Offer) (id worker : String) (call : Call) : Bool :=
   hasExactOffer (offers.filter fun p => p.id == id && p.worker == worker) call
 
+/-- Explicit headless placements may encode arbitrary attempts. Accept
+only a first evaluation for the allocated invocation and generation. -/
+public def evaluationWork (call : Call) : Except String RemoteEvaluationWork.Descriptor := do
+  let work ← RemoteEvaluationWork.NamedCapacity.interpret call.request.descriptor
+  unless 0 < call.key.request ∧ call.key.request ≤ lastEvaluation ∧
+      call.key.generation = 0 ∧ call.request.expected = none ∧
+      work.attempt.invocation = call.key.request ∧ work.attempt.number = call.key.generation do
+    throw "expected the registered evaluation attempt"
+  return work
+
+/-- Successful interpretation fixes both components of the work attempt. -/
+public theorem identified {call : Call} {work}
+    (ok : evaluationWork call = .ok work) :
+    RemoteEvaluationWork.NamedCapacity.interpret call.request.descriptor = .ok work ∧
+    0 < call.key.request ∧ call.key.request ≤ lastEvaluation ∧
+    call.key.generation = 0 ∧ call.request.expected = none ∧
+    work.attempt.invocation = call.key.request ∧ work.attempt.number = call.key.generation := by
+  unfold evaluationWork at ok
+  cases parsed : RemoteEvaluationWork.NamedCapacity.interpret call.request.descriptor with
+  | error _ => rw [parsed] at ok; contradiction
+  | ok d =>
+    rw [parsed] at ok
+    simp only [bind, Except.bind] at ok
+    split at ok
+    · cases ok; exact ⟨rfl, by assumption⟩
+    · contradiction
+
+private def compatible (expected : Entry) (call : Call) : Bool :=
+  match expected with
+  | .evaluation _ _ _ attempt =>
+    match evaluationWork call with
+    | .ok work => decide (work.attempt = attempt)
+    | .error _ => false
+  | .realization _ => true
+
 /-- Check an independently retained entry and first grant, then recheck
 the original registration and ledger authorization. The transaction reader
 must guard the histories named by the binding. Both histories and the
@@ -57,6 +93,7 @@ does not establish that the grant won or that a worker can start. -/
 public def check (read : String → IO String) (binding : RegistrationBinding)
     (limits : Array ResourceReservation.Limit) (expected : Entry)
     (id worker : String) (call : Call) : IO Bool := do
+  unless compatible expected call do return false
   unless (← lookup read call.key) = some expected do return false
   unless matchesOffer (← expected.offers limits) id worker call do return false
   binding.verify
@@ -75,6 +112,8 @@ public theorem checked {read : String → IO String} {binding : RegistrationBind
       binding.observe v = .ok source w ∧ binding.permitted source ∧
       binding.authorize w = .ok binding.expected t := by
   unfold check at ok
+  split at ok
+  case isFalse => cases ok
   obtain ⟨entry, u, found, rest⟩ := Hydra.EST.bind_ok.mp ok
   split at rest
   · subst entry
@@ -93,5 +132,21 @@ public theorem checked {read : String → IO String} {binding : RegistrationBind
         ⟨_, member, accepted.1, accepted.2, op, who, desc⟩, observed, permitted, authorized⟩
     · cases rest
   · cases rest
+
+/-- A successful evaluation comparison binds the work to this registration
+attempt even when the stored placement was supplied explicitly. -/
+public theorem checkedEvaluation {read binding limits scope request producer attempt id worker}
+    {call : Call} {s t}
+    (ok : check read binding limits (.evaluation scope request producer attempt) id worker call s
+      = .ok true t) :
+    ∃ work, evaluationWork call = .ok work ∧ work.attempt = attempt := by
+  unfold check at ok
+  split at ok
+  · rename_i valid
+    simp only [compatible] at valid
+    split at valid
+    · exact ⟨_, by assumption, of_decide_eq_true valid⟩
+    · contradiction
+  · cases ok
 
 end Hydra.Controller.DurableQueue.PostgresEnrollment

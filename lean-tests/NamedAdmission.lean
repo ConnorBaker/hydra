@@ -1,4 +1,8 @@
 import HydraQueuePostgres.RegistrationAdmission.Identity
+import HydraQueuePostgres.NamedEvaluationConsumer
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
+import HydraEvaluation.IetsInventoryProfile
+import HydraEvaluationSQLite.JournalAuthority
 import HydraQueuePostgres.RegistrationPage.Cursor
 import HydraQueuePostgres.HeldRound.Cursor
 import HydraAdmissionPostgres.GrantProposalJournal
@@ -13,7 +17,7 @@ import HydraRegistryPostgres.RealizationRegistration
 
 /- A fixed PostgreSQL writer holds the caller journal and reservation pool.
 Two separate registration histories deliberately allocate the same keys.
-The fixture supplies direct enrollments and never activates a worker. -/
+A protected evaluator runs an empty producer. The fixture never activates a realization worker. -/
 
 open Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
 open Hydra.Completion.ResourceReservation (Binding Limit)
@@ -499,7 +503,7 @@ private def fixedIdentity (config source alternate : Postgres.Transaction)
   let [id, evaluation, realization] ← (·.splitOn ":") <$> config "SELECT value FROM public.fixture_pins" true
     | throw (IO.userError "missing fixture pins")
   check (pin.identity == id) "changed independent ledger"
-  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #[]⟩
+  let c : Config := ⟨pin, ⟨evaluation, realization⟩, "paired", limits, #["consumer"]⟩
   if seed then
     for tx in [source, alternate] do
       discard <| PostgresJobsetRunRegistry.openWith tx
@@ -580,8 +584,158 @@ private def fixedTurn (source ledger : Postgres.Transaction) (seed : Bool)
   let .stopped ← attempt source ledger | throw (IO.userError "fixed scheduler interrupted")
   check ((← receipt) == some (.recorded (.granted 0))) "missing bound grant"
 
+namespace Delivery
+
+open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
+open PostgresAdmission.Identity
+
+private def profile : Profiles.Profile := { key := "consumer", source := "/jobs.nix" }
+
+private def serve (seed : Bool) (sqlite directory evaluator : System.FilePath) (exe : String)
+    (checkRoute : JournalAuthority.Id → Hydra.Evaluator.Grpc.Endpoint → IO Unit) : IO Unit := do
+  IO.FS.createDirAll directory
+  let db := directory / "evaluation.sqlite"
+  let id ← if seed then JournalAuthority.SQLite.provision sqlite db else do
+    IO.ofExcept (JournalAuthority.parse (← IO.FS.readFile (directory / "authority")))
+  let config := directory / "evaluation.json"
+  IO.FS.writeFile config (Json.mkObj [("journal", toJson db), ("sqlite", toJson sqlite),
+    ("iets", toJson exe), ("profiles", toJson #[profile]), ("prelaunchAuthority", toJson id.val)]).compress
+  let socket ← TCP.Socket.Server.mk
+  let listener ← try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    pure (← socket.getSockName).port
+  finally
+    socket.close
+  let endpoint : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", listener, 5000⟩
+  let child ← IO.Process.spawn {cmd := evaluator.toString, args := #[config.toString, s!"127.0.0.1:{listener}"]}
+  try
+    for _ in [:100] do
+      if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
+      if (← Hydra.Evaluator.Grpc.readPageAtAuthority endpoint id ⟨101, 0⟩ 0 1).isOk then
+        if seed then IO.FS.writeFile (directory / "authority") id.val
+        return ← checkRoute id endpoint
+      IO.sleep 40
+    throw (IO.userError "protected evaluator listener was unavailable")
+  finally
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+
+private def enrolledCall (source ledger : Postgres.Transaction) (c : Config) (id : JournalAuthority.Id)
+    (exe : String) : IO Call := do
+  let work ← IO.ofExcept (Descriptor.create ⟨2, 0⟩ id.val profile.key (profile.binding exe) ⟨tokenBytes⟩ true)
+  let demand : Array ResourceReservation.Charge := #[⟨"cpu", 1⟩]
+  let descriptor ← IO.ofExcept (Binding.encode ⟨work.encode, demand⟩)
+  let offer : Call := ⟨⟨2, 0⟩, 3, ⟨4, none, descriptor⟩⟩
+  let binding := (Json.mkObj [("placements", toJson #[Json.mkObj [
+    ("worker", toJson "eval"), ("id", toJson "eval"), ("operation", toJson offer.operation),
+    ("claimant", toJson offer.request.claimant), ("descriptor", toJson work.encode),
+    ("demand", toJson #[Json.mkObj [("name", toJson "cpu"), ("units", toJson 1)]])]])]).compress.toUTF8
+  let registry ← PostgresJobsetRunRegistry.openWith source
+  let register := fun (name : String) => do
+    let .accepted run ← registry.ensure "consumer".toUTF8 name.toUTF8 name.toUTF8 binding
+      | throw (IO.userError "missing evaluator registration")
+    return (⟨.evaluation "consumer".toUTF8 run.request run.binding run.attempt, "eval", "eval"⟩ :
+      PostgresAdmission.Expected)
+  let original ← register "original"
+  let other ← register "crossed"
+  let crossed := {offer with key.request := 3}
+  check (PostgresEnrollment.matchesOffer (← other.entry.offers limits) "eval" "eval" crossed)
+    "malformed headless placement did not reproduce the exact offer"
+  rejectPage (retain source ledger c crossed other)
+  let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+  let wrong ← IO.mkRef false
+  let read := fun sql => do
+    wrong.set true
+    source sql true
+  check (!(← PostgresEnrollment.check read (scope source ledger c).binding limits
+    other.entry "eval" "eval" crossed) && !(← wrong.get)) "crossed attempt reached registry"
+  retain source ledger c offer original
+  let .stopped ← runOnce source ledger c 2 "evaluation" (fun frame => pure frame.plan) (fun _ => pure ())
+    | throw (IO.userError "failed evaluator admission")
+  check ((← store.authority.lookupGrantReceipt offer.key offer.operation offer.request) ==
+    some (.recorded (.granted 0)) && (← store.authority.dispatch crossed.key).isNone)
+    "unexpected evaluator grant"
+  return offer
+
+def exercise (source ledger : Postgres.Transaction) (c : Config) (seed : Bool)
+    (sqlite directory evaluator : System.FilePath) (exe : String) : IO Unit :=
+  serve seed sqlite directory evaluator exe fun id address => do
+    let endpoint := Protected.grpc id 4 address
+    let store ← ResourceReservedPostgres.openWith ledger c.pool c.limits
+    let visit := fun tx route quiescent => NamedEvaluationConsumer.Postgres.runOnce tx ledger c
+      #[.bound (authority := id) route] IetsInventoryProfile.executionDecoder quiescent 8
+    let key : Key := ⟨2, 0⟩
+    let pending := do
+      check ((← store.authority.held).contains (key, 0)) "lost evaluator charge"
+    let attempted ← IO.mkRef false
+    let refuse := {endpoint with start := fun _ _ _ => do
+      attempted.set true
+      return .error (.invalidRequest "test refusal")}
+    let wait := fun _ => pure false
+    if seed then
+      let offer ← enrolledCall source ledger c id exe
+      let routes := #[Endpoint.bound endpoint]
+      NamedEvaluationConsumer.Postgres.provision source ledger c routes
+      let crossed := {offer with key.request := 3}
+      let accessed ← IO.mkRef false
+      let unavailable : Postgres.Transaction := fun _ _ => do
+        accessed.set true
+        throw (IO.userError "unexpected enrollment access")
+      let .error e ← (NamedEvaluationConsumer.Postgres.visit unavailable unavailable c
+        #[.bound (authority := id) refuse] IetsInventoryProfile.executionDecoder wait store
+        ⟨crossed, 0⟩).toBaseIO | throw (IO.userError "crossed held attempt reached dispatch")
+      check (e.toString.contains "expected the registered evaluation attempt" &&
+        !(← attempted.get) && !(← accessed.get)) "crossed grant reached an authority"
+      for wrong in [{offer with key.generation := 1}, {offer with request.claimant := 7},
+          {offer with request.expected := some 0}] do
+        check (!(NamedEvaluationConsumer.Postgres.select routes wrong 0).isOk)
+          "changed evaluation assignment accepted"
+      check (!(NamedEvaluationConsumer.Postgres.select routes offer 1).isOk)
+        "replacement assignment accepted"
+      rejectPage (visit ledger refuse wait)
+      check (!(← attempted.get)) "changed source reached Start"
+      rejectPage (visit source refuse wait)
+      check (← attempted.get) "missing Start refusal"
+      let .ok page ← Hydra.Evaluator.Grpc.readPageAtAuthority address id ⟨2, 0⟩ 0 1
+        | throw (IO.userError "could not inspect refused Start")
+      let .unknown := page.value | throw (IO.userError "refused Start consumed attempt")
+      pending
+      return
+    pending
+    let drop := {endpoint with start := fun request binding operation => do
+      check (request.attempt == ⟨2, 0⟩ && request.profile == profile.key &&
+        binding == profile.binding exe && operation == ⟨tokenBytes⟩) "changed Start"
+      let .ok reply ← endpoint.start request binding operation
+        | throw (IO.userError "failed actual Start")
+      let .admitted := reply.value | throw (IO.userError "missing first Start")
+      attempted.set true
+      return .error (.invalidReply "lost successful Start reply")}
+    rejectPage (visit source drop wait)
+    check (← attempted.get) "missing actual Start"
+    pending
+    let seen ← IO.mkRef false
+    for _ in [:100] do
+      visit source endpoint fun evidence => do
+        check (evidence.call.key == key && evidence.assignment == 0 && evidence.terminal.reportCount == 0 &&
+          evidence.terminal.outcome == .completed) "unexpected evaluator evidence"
+        seen.set true
+        return false
+      if ← seen.get then break
+      IO.sleep 20
+    check (← seen.get) "did not observe successful terminal"
+    pending
+    visit source endpoint fun evidence => pure (evidence.call.key == key && evidence.assignment == 0)
+    check (!(← store.authority.held).contains (key, 0)) "quiescent evaluator remained charged"
+    let .terminal 0 .succeeded ← store.authority.authority key
+      | throw (IO.userError "missing successful completion of original evaluation")
+    attempted.set false
+    visit source refuse wait
+    check (!(← attempted.get)) "settled grant was submitted again"
+
+end Delivery
+
 def main (args : List String) : IO Unit := do
-  let [phase, psql, original, other] := args | throw (IO.userError "expected phase, psql and two sources")
+  let [phase, psql, original, other, sqlite, directory, evaluator, exe] := args | throw (IO.userError "expected phase, psql, two sources, sqlite, directory, evaluator and producer")
   let seed := phase == "seed"
   check (seed || phase == "recover") "expected seed or recover"
   let client := fun db => Postgres.transactionOn {cmd := psql, args := #["-d", db]}
@@ -599,6 +753,7 @@ def main (args : List String) : IO Unit := do
   let journal ← PostgresGrantProposalJournal.openWith execute "fixed caller"
   let first ← call true
   let second ← call false
+  Delivery.exercise (client other) (client original) pinned seed sqlite directory evaluator exe
   fixedTurn (client other) (client original) seed pinned first
   pointReads (client original) (client other) first
   pages (client original) seed first second
