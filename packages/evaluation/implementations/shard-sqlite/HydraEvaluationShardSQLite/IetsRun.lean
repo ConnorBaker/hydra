@@ -52,6 +52,9 @@ public structure Config (StartFailure : Type) where
   replayReports : Nat
   /-- Use bounded durable replay for this manifest under ordinary capture. -/
   incrementalManifest : Option IetsCoverage.Manifest := none
+  /-- Require these retained names in their owning mixed journals before success.
+  This leaves the independent terminal failure policy available after replay. -/
+  mixedManifest : Option IetsCoverage.Manifest := none
   /-- Start with one exact obligation per static chunk. With no static
   partition, the first outstanding obligation is the logical root. -/
   initialScopes : Option (Array SQLite.Obligation) := none
@@ -109,20 +112,36 @@ private def Config.reader (config : Config StartFailure) (parent : SQLite.Parent
     fun obligation name => obligation == scope && config.geometry.owner name == route.chunk,
     ParallelEvaluation.readerFor config.input route.chunk route.origin calls.reader⟩
 
+/-- Project the retained segmented selections to one worker. Membership
+edges are unavailable here, so only explicitly selected targets are checked. -/
+public def selectedJobs (geometry : Geometry) (chunk : Fin geometry.count)
+    (manifest : IetsCoverage.Manifest) : List IetsInventoryJournal.JobRequirement :=
+  (manifest.required.toList.filter fun expected => geometry.owner expected.name == chunk).map
+    fun expected => ⟨expected.name, []⟩
+
+/-- Each retained name is requested exactly on its owning chunk. -/
+public theorem mem_selectedJobs (geometry : Geometry) (chunk : Fin geometry.count)
+    (manifest : IetsCoverage.Manifest) (path : List String) :
+    path ∈ IetsInventoryJournal.requiredPaths (selectedJobs geometry chunk manifest) ↔
+      (∃ expected ∈ manifest.required, expected.name = path) ∧ geometry.owner path = chunk := by
+  simp [IetsInventoryJournal.mem_requiredPaths, selectedJobs]
+  constructor
+  · rintro ⟨expected, ⟨listed, owned⟩, rfl⟩
+    exact ⟨⟨expected, listed, rfl⟩, owned⟩
+  · rintro ⟨⟨expected, listed, rfl⟩, owned⟩
+    exact ⟨expected, ⟨listed, owned⟩, rfl⟩
+
 private def checkedInventories {geometry : Geometry} (route : Route geometry)
-    (rows : Array ParallelEvaluation.Row) : Option (Array (IetsInventory.Frame geometry)) := do
+    (rows : Array ParallelEvaluation.Row) (outcome : IetsJournal.TerminalOutcome)
+    (manifest : Option IetsCoverage.Manifest) : Option (Array (IetsInventory.Frame geometry) × Bool) :=
   let origin := route.origin
   let invocation : IetsInventoryJournal.Invocation geometry :=
     ⟨⟨origin.authority, origin.attempt, origin.binding⟩, route.chunk⟩
-  let interpreted : Except String (Array (IetsInventoryJournal.Row geometry)) := rows.mapIdxM fun ordinal row => do
-    match row with
-    | .report report line => return ⟨invocation.producer, ordinal, line.toUTF8, .report report⟩
-    | .inventory raw => return ⟨invocation.producer, ordinal, raw, ← IetsInventoryJournal.decode invocation raw⟩
-  let checked ← interpreted.toOption
-  let () ← (IetsInventoryJournal.checkStructure checked).toOption
-  return checked.filterMap fun row => match row.event with
-    | .inventory frame => some frame
-    | .report _ => none
+  let bytes := rows.map fun
+    | .report _ line => line.toUTF8
+    | .inventory raw => raw
+  let requirements := manifest.toList.flatMap (selectedJobs geometry route.chunk)
+  IetsInventoryJournal.inspectCompleted invocation bytes outcome requirements
 
 -- The compact parent input names a deployment context. Retained worker
 -- bindings also pin the concrete invocation and partition. Recompile each
@@ -144,10 +163,11 @@ private def Config.compatibleHistory (config : Config StartFailure)
 
 private def Config.replayChecked (config : Config StartFailure) (observation : Sealing.Observation)
     (checkpoints : Option (ReplayCheckpoint.Store × IetsCoverage.Manifest) := none) :
-    IO (Except Sealing.ReplayObstacle (Array Sealing.ChildReplay)) := do
+    IO (Except Sealing.ReplayObstacle (Array Sealing.ChildReplay × Bool)) := do
   let parent := observation.frontier.parent
   unless parent = config.parent && config.compatibleHistory observation do return .error .uncertified
   let mut children := #[]
+  let mut satisfied : Std.HashSet Nat := {}
   let mut inventories : Std.HashMap (List String) (Array (IetsInventory.Frame config.geometry)) := {}
   for entry in observation.frontier.entries do
     let some settlement := entry.terminal | return .error .uncertified
@@ -175,24 +195,28 @@ private def Config.replayChecked (config : Config StartFailure) (observation : S
         children := children.push child
       continue
     let complete (rows : Array ParallelEvaluation.Row) (outcome : IetsJournal.TerminalOutcome) :
-        Option (Array (IetsInventory.Frame config.geometry)) := do
+        Option (Array (IetsInventory.Frame config.geometry) × Bool) := do
       let reports := rows.filterMap ParallelEvaluation.Row.report?
       guard (reports.all (fun (report, _) => ParallelEvaluation.reportInScope config.geometry route.chunk report) &&
         config.complete parent scope reports outcome)
-      if config.input.inventoryRowLimit.isNone then return #[]
-      checkedInventories route rows
-    let (child, frames) ← match ← Sealing.replayWithin resolve parent scope assignment limit complete
+      if config.input.inventoryRowLimit.isNone then return (#[], false)
+      guard (config.mixedManifest.isNone || outcome == .completed)
+      checkedInventories route rows outcome config.mixedManifest
+    let (child, frames, present) ← match ← Sealing.replayWithin resolve parent scope assignment limit complete
       (fun row => row.report?.bind (Materialize.positiveProjection ∘ Prod.fst))
       (maxReports := some config.replayReports) with
       | .ok checked => pure checked
       | .error obstacle => return .error obstacle
+    if present then satisfied := satisfied.insert route.chunk.val
     for frame in frames do
       let path := frame.request.path
       let prior := inventories[path]?.getD #[]
       unless prior.all (·.agrees frame) do return .error .uncertified
       inventories := inventories.insert path (prior.push frame)
     children := children.push child
-  if inventories.isEmpty then return .ok children
+  let selected := config.mixedManifest.all fun manifest =>
+    manifest.required.all fun expected => satisfied.contains (config.geometry.owner expected.name).val
+  if inventories.isEmpty then return .ok (children, selected)
   let positivePaths := Std.HashSet.ofArray (observation.canonical.map (·.name))
   for (path, _) in inventories do
     for ancestorPath in path.inits do
@@ -201,7 +225,7 @@ private def Config.replayChecked (config : Config StartFailure) (observation : S
   for report in observation.canonical do
     for path in report.name.inits do
       unless (inventories[path]?.getD #[]).all (·.compatibleWithJob report.name) do return .error .uncertified
-  return .ok children
+  return .ok (children, selected)
 
 /-- Replay every settled journal under its retained assignment and the
 configured child policy. Mixed inventories at a common path must agree where
@@ -211,7 +235,7 @@ from superseded journals. These comparisons use the premise that provisioned
 producers evaluate the same input and context. -/
 public def Config.replayChildren (config : Config StartFailure) (observation : Sealing.Observation) :
     IO (Option (Array Sealing.ChildReplay)) :=
-  Except.toOption <$> config.replayChecked observation
+  (·.toOption.map Prod.fst) <$> config.replayChecked observation
 
 private def Config.checkDecision (config : Config StartFailure)
     (checkpoints : Option (ReplayCheckpoint.Store × IetsCoverage.Manifest)) : Sealing.CheckDecision := fun observation => do
@@ -219,8 +243,9 @@ private def Config.checkDecision (config : Config StartFailure)
   | .error .uncertified => return .pending
   | .error (.budget detail) => return .replayBudgetExceeded detail
   | .error (.progress shard checked) => return .replayProgress shard checked
-  | .ok children =>
-    if let some evidence ← config.certify observation then return .covered ⟨evidence, children⟩
+  | .ok (children, selected) =>
+    if selected then
+      if let some evidence ← config.certify observation then return .covered ⟨evidence, children⟩
     if let some reason := config.failedSelection observation then return .unsatisfied reason children
     return .pending
 
@@ -238,7 +263,9 @@ public def openSQLite (sqlite database : System.FilePath) (config : Config Start
     (realizations : Materialize.RegistrationRegistry) : IO (Service StartFailure) := do
   unless config.input.invocation == config.parent.id && config.parallelism > 0 && config.pageReports > 0 &&
       !config.input.operation.any (!Profiles.validOperation ·) &&
-      (config.input.inventoryRowLimit.isNone || config.input.operation.isSome) do
+      (config.input.inventoryRowLimit.isNone || config.input.operation.isSome) &&
+      config.mixedManifest.all (fun manifest => config.input.inventoryRowLimit.isSome &&
+        config.incrementalManifest.isNone && config.root.scope == manifest.evidence) do
     throw (IO.userError "invalid Iets parent binding or read budget")
   let authority ← SQLite.openRegistry sqlite database config.settle
     (checkReport := some (Materialize.checkReport config.reader)) (checkClaim := some config.checkClaim)
