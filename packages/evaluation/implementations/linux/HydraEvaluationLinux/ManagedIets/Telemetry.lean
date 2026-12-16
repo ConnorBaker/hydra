@@ -70,6 +70,8 @@ private structure Started where
   nonce : String
   invocationId : String
   startedUsec : Nat
+  -- Older markers suffice for interval replay only.
+  source : Option (Array Nat) := none
   deriving FromJson, ToJson
 
 private def marker (directory : System.FilePath) (nonce : String) : System.FilePath :=
@@ -91,14 +93,14 @@ private def publish (path : System.FilePath) (value : Json) : IO Unit := do
 The timestamp is a post-spawn observation, not a process creation time.
 The start marker belongs to the private command directory. -/
 public def markStarted (directory : System.FilePath) (nonce : String)
-    (attempt : Journal.Attempt) : BaseIO Unit := do
+    (attempt : Journal.Attempt) (source : Array Nat) : BaseIO Unit := do
   let startedUsec := (← IO.monoNanosNow) / 1000
   unless validNonce nonce && (← IO.getEnv "HYDRA_IETS_TELEMETRY") == some nonce do return
   let some invocationId ← IO.getEnv "INVOCATION_ID" | return
   let some authority ← IO.getEnv "HYDRA_IETS_TELEMETRY_AUTHORITY" | return
   unless JournalAuthority.valid authority do return
   let record : Started :=
-    ⟨authority, attempt.invocation, attempt.number, nonce, invocationId, startedUsec⟩
+    ⟨authority, attempt.invocation, attempt.number, nonce, invocationId, startedUsec, some source⟩
   discard <| IO.asTask (prio := .dedicated) (publish (marker directory nonce) (toJson record))
 
 /-- Accept a private start marker only for this exact execution. A legacy
@@ -124,6 +126,19 @@ public theorem readMarker_unique {x y : Usage.Execution} {wire a b}
   split at right <;> try contradiction
   rename_i hx hy
   exact ⟨hx.1.symm.trans hy.1, Option.some.inj (left.symm.trans right)⟩
+
+/-- A source-sensitive lookup needs the original command bytes. Compare
+before any narrowing conversion so a malformed natural cannot alias a byte. -/
+public def matchesSource (wire : String) (source : ByteArray) : Bool :=
+  decide (((Json.parse wire >>= fromJson? (α := Started)).toOption.bind (·.source)) =
+    some (source.data.map UInt8.toNat))
+
+/-- One post-spawn marker cannot certify distinct attributed inputs. -/
+public theorem source_unique {wire : String} {a b : ByteArray}
+    (first : matchesSource wire a) (second : matchesSource wire b) : a = b := by
+  simp only [matchesSource, decide_eq_true_eq] at first second
+  apply ByteArray.ext
+  simpa [Function.comp_def] using congrArg (Array.map UInt8.ofNat) (Option.some.inj (first.symm.trans second))
 
 -- Keep the path and epoch separate. A path suffix must never be mistaken
 -- for a device and inode, including when the next observer omits stat.
@@ -295,17 +310,24 @@ private def delay (ms : Nat) : IO Unit := do
     if now ≥ deadline || (← IO.checkCanceled) then return
     IO.sleep (min 25 (deadline - now)).toUInt32
 
+/-- Validate the observer settings and read the private marker for this nonce.
+Nothing observed here identifies a meter or supplies launch permission. -/
+public def readStart (attachment : Attachment) (directory : System.FilePath)
+    (attempt : Journal.Attempt) (nonce : String) : IO (Option String) := do
+  unless validNonce nonce do return none
+  attachment.config.check
+  awaitStart directory ⟨attachment.authority.val, attempt, nonce⟩
+
 /-- Observe from a dedicated task in the detached capture process. A successful
 first reading establishes the offset. Keep the offset and termination reason
 outside the native profile, in a recording envelope distinct from an array of
 launch-aligned profiles. Loss before a complete interval supplies no recording. -/
 public def observe (attachment : Attachment) (directory : System.FilePath)
-    (attempt : Journal.Attempt) (nonce : String) : IO Unit := do
-  unless validNonce nonce do return
+    (attempt : Journal.Attempt) (nonce : String) (source : ByteArray) : IO Unit := do
+  let some wire ← readStart attachment directory attempt nonce | return
+  unless matchesSource wire source do return
   let config := attachment.config
-  config.check
   let execution : Usage.Execution := ⟨attachment.authority.val, attempt, nonce⟩
-  let some wire ← awaitStart directory execution | return
   let some (invocationId, startedUsec) := readMarker execution wire | return
   let unit := commandUnit nonce
   let some meter ← SystemdTelemetry.attachPinned config.systemctl config.cgroupRoot unit

@@ -323,7 +323,11 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
     (⟨⟨path, ctl, root, "worker", "kind", "jobs", 3, 1, some stat⟩, authority⟩ : ManagedIets.Telemetry.Attachment)
   let run := root / "recorded"
   IO.FS.createDirAll run
-  let .ok (.sealed 0 (.ok ())) ← ManagedIets.capture cfg store attempt "op".toUTF8 job
+  let profile : Profiles.Profile := ⟨"jobs", run.toString, #[],
+    ← IetsDurableEvaluator.bindingDescriptor true (some job)⟩
+  let attributed := fun byte => Profiles.journalBinding (profile.binding job) (some ⟨Array.replicate 32 byte⟩)
+  let source := attributed 7
+  let .ok (.sealed 0 (.ok ())) ← ManagedIets.capture cfg store attempt source job
       #[run.toString] (some (attachment run id)) .nixEvalJobs
     | throw (IO.userError "metered capture failed")
   let #[entry] := (← run.readDir).filter (·.fileName.endsWith ".json")
@@ -412,7 +416,7 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   -- Reopening the journal and replaying an existing begin needs no meter.
   IO.FS.writeFile (root / "queries") ""
   let reopened := (← SQLiteJournal.openProtected sqlite db id).store
-  let .ok .existing ← ManagedIets.capture cfg reopened attempt "op".toUTF8 job
+  let .ok .existing ← ManagedIets.capture cfg reopened attempt source job
       #[run.toString] (some (attachment run id)) .nixEvalJobs
     | throw (IO.userError "replay submitted another launch")
   let retained ← IO.ofExcept (Json.parse (← IO.FS.readFile entry.path))
@@ -424,7 +428,7 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   IO.FS.createDirAll interrupted
   IO.FS.writeFile (root / "lose-meter") ""
   let observing := attachment interrupted id
-  ManagedIets.Telemetry.observe { observing with config.intervals := 3 } root attempt nonce
+  ManagedIets.Telemetry.observe { observing with config.intervals := 3 } root attempt nonce source
   let saved ← IO.ofExcept (Json.parse (← IO.FS.readFile (interrupted / entry.fileName)))
   let some (short, [_, _]) := verify saved | throw (IO.userError "lost complete interval on meter loss")
   expect (short.profile.points.size == 1 && short.stopped == .sourceUnavailable)
@@ -437,11 +441,23 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
   IO.FS.createDir dest
   let startFile := commands / s!"{nonce}.started.json"
   let pin := commands / s!"{nonce}.meter.json"
+  -- Before any pin exists, labels alone would let another operation claim
+  -- the first meter. Omitting the source or narrowing an invalid byte also fails.
+  let retry := attachment dest id
+  let legacy := Json.obj ((← IO.ofExcept mark.getObj?).erase "source")
+  let oversized := mark.setObjVal! "source" (toJson (source.data.map fun byte => byte.toNat + 256))
+  for (candidate, expected) in [(wire, attributed 8), (legacy.compress, source), (oversized.compress, source)] do
+    IO.FS.writeFile startFile candidate
+    IO.FS.writeFile (root / "queries") ""
+    ManagedIets.Telemetry.observe retry commands attempt nonce expected
+    expect ((← IO.FS.readFile (root / "queries")).isEmpty && !(← pin.pathExists) &&
+      (← dest.readDir).isEmpty) "unattributed start queried or bound the first meter"
+  expect (ManagedIets.Telemetry.checked target legacy.compress raw).isSome
+    "legacy interval replay unexpectedly required a report attribution"
   IO.FS.writeFile startFile wire
   -- Leave three successful queries for attachment and the first read brackets.
   IO.FS.writeFile (root / "queries") "called\ncalled\n"
-  let retry := attachment dest id
-  let observe := fun cfg => ManagedIets.Telemetry.observe cfg commands attempt nonce
+  let observe := fun cfg => ManagedIets.Telemetry.observe cfg commands attempt nonce source
   observe retry
   let saved ← IO.FS.readFile pin
   expect ((← dest.readDir).isEmpty &&
@@ -498,7 +514,7 @@ private def checkMarker (root stat : System.FilePath) (worker sqlite manager job
     let dest := root / label
     IO.FS.createDirAll dest
     IO.FS.writeFile (root / "queries") ""
-    ManagedIets.Telemetry.observe (attachment dest authority) root key nonce
+    ManagedIets.Telemetry.observe (attachment dest authority) root key nonce source
     expect ((← dest.readDir).isEmpty && (← IO.FS.readFile (root / "queries")) ==
       (if label == "replaced" then "called\n" else "")) s!"marker reuse at {label}"
 
@@ -800,6 +816,20 @@ private def checkMeteredGrant (dir : System.FilePath) (worker sqlite manager job
       c.reportSample reopened ordinal line.toUTF8 seg samples snap
     expect ((← sample claim 0 expected).isSome == joined)
       "report and command join did not identify the retained sample"
+    if joined then
+      -- Substitute the same crossed marker on disk and in the supplied
+      -- snapshot. Independent interval checks alone still accept both files.
+      let mark ← IO.ofExcept (Json.parse wire)
+      let other := mark.setObjVal! "source" (toJson (replacementWork.source.data.map UInt8.toNat))
+      let crossed := {snap with marker := other.compress}
+      let path := dir / s!"{nonce}.started.json"
+      IO.FS.writeFile path crossed.marker
+      try
+        expect ((← seg.reopen dir samples crossed).isSome &&
+          (← claim.reportSample reopened 0 expected.toUTF8 seg samples crossed).isNone)
+          "report accepted a sample labelled by another operation"
+      finally IO.FS.writeFile path wire
+      expect (← sample claim 0 expected).isSome "restoring the marked source lost the joined sample"
     expect ((← sample claim 0 (expected.replace "first" "other")).isNone &&
       (← sample claim 1 expected).isNone &&
       (← sample { claim with source := replacementWork.source } 0 expected).isNone)

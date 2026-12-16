@@ -62,6 +62,17 @@ public def Segment.reopen (seg : Segment) (commands recordings : System.FilePath
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+/-- After reading a crossed or unattributed marker, the observer returns at
+that same state, before querying the manager or binding a first meter. -/
+public theorem observe_refused {attachment directory attempt nonce source wire} {s t : Token}
+    (read : readStart attachment directory attempt nonce s = .ok (some wire) t)
+    (crossed : matchesSource wire source = false) :
+    observe attachment directory attempt nonce source s = .ok () t := by
+  unfold observe
+  erw [Hydra.EST.bind_of_ok _ read]
+  simp only [crossed, Bool.false_eq_true, ↓reduceIte]
+  rfl
+
 variable {seg : Segment} {snap : Snapshot} {commands recordings : System.FilePath}
   {s t : Token} {record : PhaseRecording.Recording} {rows : List PhaseSampler.Reading}
 

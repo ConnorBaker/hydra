@@ -45,7 +45,8 @@ public def reportSample {id : JournalAuthority.Id} (c : ExitClaim)
     (handle : SQLiteJournal.Protected id) (ordinal : Nat) (report : ByteArray)
     (seg : Segment) (files : System.FilePath) (snap : Snapshot) :
     IO (Option (Recording × List Reading)) := do
-  unless validNonce c.nonce ∧ seg.target.execution = ⟨id.val, c.attempt, c.nonce⟩ do return none
+  unless validNonce c.nonce ∧ seg.target.execution = ⟨id.val, c.attempt, c.nonce⟩ ∧
+      matchesSource snap.marker c.source do return none
   let .page page ← handle.store.reader.readPage c.attempt ordinal 1 | return none
   let some (count, code) := c.select ordinal report page | return none
   unless (← c.observe count) = code do return none
@@ -125,8 +126,29 @@ public theorem sampled
     rename_i matched
     subst status
     obtain ⟨wire, file, valid⟩ := recorded receipt
-    exact ⟨checked.2, page, count, code, u, v, wire, read, selected chosen, file, valid,
+    exact ⟨checked.2.1, page, count, code, u, v, wire, read, selected chosen, file, valid,
       done, (Segment.reopened done).choose_spec.2.2⟩
+
+/-- Successful lookup checked the exact journal source against the
+post-spawn marker reopened for this segment. -/
+public theorem sampled_source
+    (ok : c.reportSample handle ordinal report seg files snap s = .ok (some (record, rows)) t) :
+    matchesSource snap.marker c.source = true := by
+  unfold reportSample at ok
+  split at ok <;> try cases ok
+  rename_i checked
+  exact checked.2.2
+
+/-- The marker reopened for this report identifies the same attributed
+profile binding and operation as the checked journal source. -/
+public theorem sampled_origin {binding token other operation : ByteArray}
+    (ok : c.reportSample handle ordinal report seg files snap s = .ok (some (record, rows)) t)
+    (bound : c.source = Profiles.journalBinding binding (some token))
+    (original : Profiles.validOperation token) (valid : Profiles.validOperation operation)
+    (marked : matchesSource snap.marker (Profiles.journalBinding other (some operation))) :
+    binding = other ∧ token = operation := by
+  exact Profiles.journalBinding_attributed_eq original valid
+    (bound.symm.trans (source_unique (sampled_source ok) marked))
 
 /-- For the same ordinal-zero lookup, a detached retry can only accept
 the original profile binding and operation token. This compares two

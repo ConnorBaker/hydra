@@ -93,7 +93,7 @@ public def execute (handoff : String) : IO Unit := do
     ]
     inheritEnv := false
   }
-  Telemetry.markStarted command.directory command.nonce ⟨command.invocation, command.attempt⟩
+  Telemetry.markStarted command.directory command.nonce ⟨command.invocation, command.attempt⟩ command.source
   let stdout ← IO.getStdout
   let mut reports := 0
   repeat
@@ -196,7 +196,7 @@ private def Configuration.run (config : Configuration) (provider : Provider) (at
   let reports ← IO.mkRef 0
   if let some attachment := telemetry then
     observer.set (some (← IO.asTask (prio := .dedicated)
-      (Telemetry.observe attachment config.directory attempt command.nonce)))
+      (Telemetry.observe attachment config.directory attempt command.nonce source)))
   let pending ← Iets.runCommand (config.launch command telemetry) (fun code => do
     let (observed, completed) ← command.completeAndRetain (← reports.get) code identity
     joined.set completed
