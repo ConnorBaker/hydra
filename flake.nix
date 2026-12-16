@@ -291,6 +291,11 @@
           evaluator-registration = hydraJobs.nixosTests.evaluator-registration.${system};
           evaluator-start = hydraJobs.nixosTests.evaluator-start.${system};
           managed-iets-evaluator = hydraJobs.nixosTests.managed-iets-evaluator.${system};
+          managed-admission-service = import ./lean-tests/managed-admission-service.nix {
+            inherit pkgs;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+            service = packages.${system}.hydra-managed-admission-postgres;
+          };
           notification-handoff = import ./lean-tests/notification-handoff.nix {
             inherit pkgs;
             inherit (packages.${system}.hydra-lean-runtime) programs;

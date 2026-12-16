@@ -808,6 +808,8 @@ The caller must generate fresh challenges and authenticate the route. Decoding c
 
 Run `nix run .#hydra-managed-admission-postgres -- CONFIG` to serve this port for one configured claimant. The JSON file supplies `postgres` (`service` and absolute `serviceFile`), native `history`, `wireHistory`, `scope`, `pool`, `resourceLimits`, the provisioned `claimants` roster, the chosen `claimant`, numeric `host` and `port`. Supply claimant IDs as decimal strings. Startup checks the existing managed pool and binds the listener to its wire history, scope and claimant.
 
+The `managed-admission-service` check starts the packaged listener against an empty writer and verifies that startup fails without creating the authority schema. With a provisioned two-claimant fleet it checks startup and request scope, claims and reads back the configured claimant's exact occurrence, and verifies that a second roster member cannot claim through that listener.
+
 Pair deployment responses with their invocations and authenticate the instance and route. The port supports admission and readback. Completion and physical entry have separate contracts.
 :::
 
