@@ -1,6 +1,7 @@
 import HydraDirectoryNamed.ExecutorDirectory
 import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed
+import HydraNixExecution.LaunchScope
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.ManagedWarm
 import HydraRegistryPostgres.JobsetRunRegistry
@@ -76,8 +77,11 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let directory ← ExecutorDirectory.Postgres.openWith tx id
   let address : ExecutorDirectory.Address := ⟨"127.0.0.1", 20070⟩
   check (← directory.update id (.realization 19) 0 (.register actor address)) "missing directory entry"
+  let launch : LaunchScope.Scope :=
+    ⟨"fixture", ⟨"unused", "local"⟩, ⟨"unused", "local"⟩, "/nix/store", #[]⟩
+  let supports := fun scope work => decide (LaunchScope.acceptsRoute scope work)
   let target : Target := {
-    worker := "worker", claimant := 19, profile := "fixture"
+    worker := "worker", claimant := 19, supports := supports launch
     available := do
       let some live ← Managed.admitted tx fleet 19 | return fun _ => false
       return (← directory.read).routes id fun r entry =>
@@ -93,8 +97,17 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   check (!(← target.available) (call 0)) "registration alone opened admission"
   scaler.reopen 19 actor
   check ((← target.available) (call 0)) "missing active worker"
-  for crossed in [{target with worker := "other"}, {target with profile := "other"}] do
-    check (!(← (crossed.port tx tx c 1).check (call 0))) "accepted a crossed worker or profile"
+  check (!(← ({target with worker := "other"}.port tx tx c 1).check (call 0))) "accepted a crossed worker"
+  let crossed := [{launch with profile := "other"}, {launch with origin.store := "other"},
+    {launch with target.store := "other"}, {launch with storeDir := "/other/store"}]
+  for route in crossed do
+    let denied := {target with supports := supports route}
+    check (!denied.accepts (call 0) && !(← (denied.port tx tx c 1).check (call 0)))
+      "admission accepted a crossed profile or store"
+  let (_, original) ← IO.ofExcept (LaunchDescriptor.NamedCapacity.interpret descriptor)
+  let missing ← IO.ofExcept (LaunchDescriptor.encode {original with originStore := none})
+  let omitted ← IO.ofExcept (ResourceReservation.Binding.encode ⟨missing, demand⟩)
+  check (!target.accepts {call 0 with request.descriptor := omitted}) "admission supplied a missing origin"
   -- Replace the active actor after reserve. The retained directory now
   -- names a different actor, so no grant can follow that observation.
   let changed ← IO.ofExcept (WorkerInstance.parse "different-host-start")
@@ -158,11 +171,17 @@ private def exercise (tx : Hydra.Sql.Postgres.Transaction) : IO Unit := do
   let visits ← IO.mkRef #[]
   let owner : Owner := {
     writer := tx, pool := fleet.pool, limits := fleet.limits, store := pool.store
-    claimant := 19, profile := "fixture", scope := fleet.scope
+    claimant := 19, supports := target.supports, scope := fleet.scope
     verify := fun row => visits.modify (·.push row.call.key)
     challenge := pure false
     transport := ⟨fun _ _ _ => pure (.error (.unobserved (IO.userError "unexpected send")))⟩
     accept := fun _ _ => false }
+  for route in crossed do
+    let .error err ← (NamedRealizationConsumer.Postgres.ManagedWarm.runOnce
+        {owner with supports := supports route} 2).toBaseIO
+      | throw (IO.userError "held visitor accepted a crossed profile or store")
+    check (err.toString.contains "unsupported managed warm work" && (← visits.get).isEmpty)
+      "held visitor skipped the shared policy"
   let stale ← HeldRound.Postgres.Cursor.observe tx held
   for row in [first, second, first] do
     reject (runPage owner 1)
