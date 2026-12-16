@@ -129,7 +129,9 @@ private def live (helper worker : String) : IO Unit := do
     checkSlot recording.profile .memoryBytes .ownedProcesses (some .physicalFootprint) none
     -- Replay just the observed parent recording against the original roster.
     -- The terminal total supplies neither a live interval nor a memory gauge.
-    let replay := Lean.Json.mkObj [("roster", Lean.toJson roster), ("recording", Lean.toJson recording),
+    let replay := Lean.Json.mkObj [
+      ("worker", Lean.toJson (child.pid.toNat, start)), ("grandchild", Lean.toJson (pid, birth)),
+      ("roster", Lean.toJson roster), ("recording", Lean.toJson recording),
       ("wait4Usec", Lean.toJson reaped)]
     IO.println s!"Darwin departed fixture {replay.compress}"
     child.stdin.putStr "q"
