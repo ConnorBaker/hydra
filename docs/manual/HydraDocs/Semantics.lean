@@ -22,6 +22,7 @@ import HydraExecutionLaws.EvaluationRecovery
 import HydraExecutionLaws.ExecutionAuthority
 import HydraExecutionLaws.ExecutionSettlement
 import HydraExecutionLaws.GrantAuthorization
+import HydraExecutionLaws.GrantAuthorization.Release
 import HydraAuthority.JobsetRun
 import HydraExecutionLaws.JointExecution
 import HydraExecutionLaws.PlacementAuthority
@@ -1843,7 +1844,19 @@ Each block then contains an eligible winning revision with a task submission for
 In `ManagedWarmAdmission.lean`, four overlapping readers of one marker produce one advance and three losses. Four subsequent fresh rounds each lose to a competing reader and together cover four advances. Both grants recur twice in those winning pages. All challenges fail and the two original charges remain.
 :::
 
-:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
+:::theorem "pending-retry-after-release" (parent := "planning-and-progress") (uses := "release-then-grant, ambiguous-grant-retry") (lean := "Hydra.GrantAuthorization.ReleaseProbe.blocked, Hydra.GrantAuthorization.ReleaseProbe.retry")
+Consider a pending call for one new unit in a full pool. Assume no recorded comparison for this operation, a successful assignment check and permission after the proposed release. The full authority refuses the reservation without changing the ledger. The caller still has the exact operation, expectation, claimant and placement for retry.
+
+Release one allocation and retry immediately at the same authority. Exactly when that allocation was held, the caller settles on the grant, the new allocation replaces the released one, the corresponding dispatch is pending and immediate exact replay preserves the entire state. This assumes the caller receives the replies. Establish safety of the release separately. A transient vacancy before another competitor wins gives no such guarantee.
+:::
+
+:::proof "pending-retry-after-release"
+Adding a fresh unit exceeds the full pool. A reservation refusal leaves the proposal pending. Apply the release comparison to the unchanged state. A stale release leaves the proposal pending again. A successful comparison installs the dispatch and retains the receipt that answers replay.
+
+In the SQLite registration fixture a loopback planner selects a registered evaluation. Before the reply a second writer grants a registered realization the sole slot. The cold scheduler reports capacity refusal. Resolution alone and a release with the wrong assignment both leave the charge in place. The next process recovers the evaluation on the realization turn. Releasing just before this retry gives the grant. Releasing just after it leaves an observed refusal and the same pending call until another process retries. Both histories check the exact receipt, dispatch and single charge. The fixture drives the competing writer and release directly and makes no worker start claim.
+:::
+
+:::theorem "scheduler-progress" (parent := "planning-and-progress") (uses := "pending-retry-after-release, one-row-registration-service, contended-held-submissions, maximal-held-service, recurring-watched-decision, held-evaluation-service, paged-live-service, grant-retry-window, watched-dispatch-decision, held-page-dispatch-decision, framed-polling-progress, held-decision-persistence, held-roster-persistence, authority-history-correspondence, standing-obligations, plan-execution-refinement, placement-feasibility-composition, stale-placement-race") (tags := "open-obligation")
 *Open obligation.* For each promised class, prove progress on maximal executions under explicit eligibility, capacity, retry and fairness assumptions.
 
 * Establish roster coverage, visits and valid permissions, workers, inputs and charges. Alternating classes can still starve a job.
