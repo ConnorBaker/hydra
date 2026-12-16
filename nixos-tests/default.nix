@@ -152,6 +152,28 @@ let
         triggerRegistry = triggerRegistryFor system "postgres";
       }
     );
+
+  releaseCacheTests = builtins.listToAttrs (
+    map (
+      { pin, workers, treatment }:
+      {
+        name = "release-cache-${pin}-${toString workers}-${treatment}";
+        value.x86_64-linux =
+          let
+            system = "x86_64-linux";
+          in
+          import ./release-cache.nix {
+            inherit system nixpkgs pin workers treatment;
+            iets = ietsFor system;
+            nix-eval-jobs = nixEvalJobsFor system;
+          };
+      }
+    ) (nixpkgs.lib.cartesianProductOfSets {
+      pin = [ "earlier" "later" ];
+      workers = [ 4 6 ];
+      treatment = [ "cold" "warm" ];
+    })
+  );
 in
 
 {
@@ -698,3 +720,4 @@ in
   );
 
 }
+// releaseCacheTests
