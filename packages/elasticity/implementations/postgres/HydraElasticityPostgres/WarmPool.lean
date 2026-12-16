@@ -27,10 +27,15 @@ open Hydra.Sql.Postgres (Transaction)
 /-- The native ledger UUID and the separate deployment scope are immutable.
 The roster is fixed at installation. Only ordinary reservations are supported. -/
 public structure Config where
+  /-- Original PostgreSQL pool UUID in 32 lowercase hexadecimal digits. -/
   history : String
+  /-- Name of the ordinary reservation pool. -/
   pool : String
+  /-- Resource limits compared in canonical name order. -/
   limits : Array Hydra.Completion.ResourceReservation.Limit
+  /-- Independent deployment identity in 64 lowercase hexadecimal digits. -/
   scope : String
+  /-- Nonempty set of distinct workers provisioned together. -/
   claimants : Array UInt64
 
 private structure Binding where
