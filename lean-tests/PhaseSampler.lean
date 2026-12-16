@@ -141,6 +141,28 @@ private def checkCommitted (source : Source) (a b : Recording)
     (audit history prior [] whole spans).isNone &&
     (audit history cut [expire] whole spans).isNone)
     "coverage must follow the corrected live segments across replay and recovery"
+  let bill : CpuHistory.Statement Nat Bool Nat := {
+    revision := 2, cutoff := 7, keys := {first, second}, source, epoch := 13,
+    bounds := whole, stamp := fun _ => 7, owner := fun k => k == first, spans }
+  let evidence := fun (rev : Nat) (_ : Option Nat) => if rev == 2 then some 13 else none
+  let authorized := fun (h : CpuHistory Nat Bool) c ds window parts epochs =>
+    (h.auditStatement bill c ds source window parts epochs).map fun (_, f) => (f false, f true)
+  expect (authorized history start [prior, correction, prior] whole spans evidence == some (9, 11) &&
+    authorized history cut [] whole spans evidence == some (9, 11))
+    "the protected statement must survive stale replay and restart"
+  let swapped := { history with owner := fun _ k => k == second }
+  expect (audit swapped cut [] whole spans == some (11, 9) &&
+    (authorized swapped cut [] whole spans evidence).isNone)
+    "coverage alone cannot authorize an owner swap"
+  let advance := fun (s : CpuHistory.Span) =>
+    { s with first.cpuUsec := some (s.lo + 1), last.cpuUsec := some (s.hi + 1) }
+  expect (audit history cut [] (advance whole) (advance ∘ spans) == some (9, 11) &&
+    (authorized history cut [] (advance whole) (advance ∘ spans) evidence).isNone)
+    "translating all counters preserved the bills but changed the protected readings"
+  for changed in [none, some 14] do
+    expect ((authorized history cut [] whole spans
+      (fun rev k => if k == some second then changed else evidence rev k)).isNone)
+      "missing or replaced epoch evidence passed the statement check"
   -- The same 11 + 9 bill now counts ordinal 110 twice and omits 119.
   let shifted := { right with first.cpuUsec := some 110, last.cpuUsec := some 119 }
   expect ((audit history cut [] whole (fun k => if k == first then left else shifted)).isNone &&
@@ -157,6 +179,12 @@ private def checkCommitted (source : Source) (a b : Recording)
       { whole with last.incarnation := "other" }, { whole with last.cpuUsec := some 121 }] do
     expect ((audit history cut [] bad spans).isNone) "invalid or incomplete outer counter"
   let idle := { whole with last.cpuUsec := whole.first.cpuUsec }
+  let idleBill := { bill with cutoff := 8, keys := ∅, bounds := idle }
+  let accepted := fun outer =>
+    (history.auditStatement idleBill cut [expire] source idle spans
+      (fun _ k => if k.isNone then outer else none)).isSome
+  expect (accepted (some 13) && !accepted none && !accepted (some 14))
+    "an empty window still needs the protected outer epoch"
   expect (audit history cut [expire] idle spans == some (0, 0) &&
     (audit history cut [expire] { idle with last.cpuUsec := none } spans).isNone &&
     (audit history cut [expire] { idle with last.cpuUsec := some 99 } spans).isNone)

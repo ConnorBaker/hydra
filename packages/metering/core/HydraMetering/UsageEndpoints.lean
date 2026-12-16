@@ -172,4 +172,83 @@ public theorem audit_owner (ok : h.audit start steps src bounds spans = some sta
       (rfl : (1 : Nat) = 1) (rfl : (0 : Nat) = 0))]
   simp [charge, (cover.2.1 k hk).1, Span.units, Nat.card_Ico]
 
+/-- Independent authorization for a final live window. The issuer selects
+the meter, epoch and complete set of billable segments at this revision.
+Only the values of the three functions on those keys matter. -/
+public structure Statement (Key Owner Epoch : Type) where
+  /-- Expected committed revision. -/
+  revision : Nat
+  /-- Inclusive charge timestamp threshold. -/
+  cutoff : Nat
+  /-- Complete set of live charge identities. -/
+  keys : Finset Key
+  /-- Expected execution and meter contract. Its read action is unused. -/
+  source : Source
+  /-- Identity of the uninterrupted counter across the window. -/
+  epoch : Epoch
+  /-- Opening and closing observations for the full window. -/
+  bounds : Span
+  /-- Timestamp used for window membership. -/
+  stamp : Key → Nat
+  /-- Sole authorized owner for this segment. -/
+  owner : Key → Owner
+  /-- Opening and closing observations for each segment. -/
+  spans : Key → Span
+
+/-- Compare absolute readings, ignoring unrelated memory and demand fields.
+The coverage check separately verifies both incarnations. -/
+public def Span.Matches (a b : Span) : Prop :=
+  a.first.clockUsec = b.first.clockUsec ∧ a.last.clockUsec = b.last.clockUsec ∧
+  a.first.cpuUsec = b.first.cpuUsec ∧ a.last.cpuUsec = b.last.cpuUsec ∧
+  a.first.incarnation = b.first.incarnation ∧ a.last.incarnation = b.last.incarnation
+
+variable {Epoch : Type} [DecidableEq Epoch] (bill : Statement Key Owner Epoch)
+
+/-- Missing epoch evidence fails even if all labels and differences match.
+Look up the outer epoch with none and each live record with some key.
+Evidence must originate with the corresponding retained observations. -/
+public def Authorized (cut : CpuCut Key) (src : Source) (bounds : Span) (spans : Key → Span)
+    (epoch : Nat → Option Key → Option Epoch) : Prop :=
+  cut.revision = bill.revision ∧ cut.batch.cutoff = bill.cutoff ∧ h.live cut = bill.keys ∧
+  SameMeter src bill.source ∧ bounds.Matches bill.bounds ∧
+  epoch cut.revision none = some bill.epoch ∧
+  ∀ k ∈ bill.keys, epoch cut.revision (some k) = some bill.epoch ∧
+    h.stamp k = bill.stamp k ∧ h.owner cut.revision k = bill.owner k ∧
+    (spans k).Matches (bill.spans k)
+
+private instance (cut : CpuCut Key) (src : Source) (bounds : Span) (spans : Key → Span)
+    (epoch : Nat → Option Key → Option Epoch) :
+    Decidable (h.Authorized bill cut src bounds spans epoch) := by
+  unfold Authorized SameMeter Span.Matches
+  infer_instance
+
+/-- Replay and compare the final window to the protected statement. -/
+public def auditStatement (start : CpuCut Key) (steps : List (CpuCut Key)) (src : Source)
+    (bounds : Span) (spans : Key → Span) (epoch : Nat → Option Key → Option Epoch) :
+    Option (CpuCut Key × (Owner → Nat)) := do
+  let state ← h.audit start steps src bounds spans
+  guard (h.Authorized bill state.1 src bounds spans epoch)
+  return state
+
+variable {epoch : Nat → Option Key → Option Epoch}
+
+/-- No bill changes during the independent authorization check. -/
+public theorem auditStatement_iff :
+    h.auditStatement bill start steps src bounds spans epoch = some state ↔
+      h.audit start steps src bounds spans = some state ∧
+      h.Authorized bill state.1 src bounds spans epoch := by
+  simp [auditStatement, Option.bind_eq_some_iff]
+
+/-- Each returned bill is determined by the independent statement alone. -/
+public theorem statement_owner
+    (ok : h.auditStatement bill start steps src bounds spans epoch = some state) (o : Owner) :
+    state.2 o = ∑ k ∈ bill.keys with bill.owner k = o, ((bill.spans k).hi - (bill.spans k).lo) := by
+  obtain ⟨auditOk, _, _, keys, _, _, _, assigned⟩ := (h.auditStatement_iff bill).mp ok
+  obtain ⟨run, _, checked, _⟩ := h.audit_iff.mp auditOk
+  rw [(h.exact_of_run run).2.2, Finset.sum_filter]
+  change (∑ k ∈ h.live state.1, h.charge state.1 o k) = _
+  refine Finset.sum_congr keys fun k hk => ?_
+  obtain ⟨_, _, owner, _, _, lo, hi, _⟩ := assigned k hk
+  simp only [charge, (checked k (keys.symm ▸ hk)).1, Option.getD_some, owner, Span.hi, Span.lo, lo, hi]
+
 end Hydra.UsageWindow.CpuHistory
