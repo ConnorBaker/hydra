@@ -1574,7 +1574,21 @@ Progress supplies a final reply on the original object. After a clear, every req
 *Counterexample.* Omit the lower bound on requests. In a three-tick sample let only tick one be requested and suspended. Check and clear at tick two with zero delays and lag. The duration split gives two eligible ticks, but the calculated allowance for suspension is zero.
 :::
 
-:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window, watchdog-restore-progress, watchdog-sample-bound") (tags := "open-obligation")
+:::theorem "watchdog-spent-issuer" (parent := "worker-control-implementation") (uses := "watchdog-restore-progress, watchdog-release-window") (lean := "Hydra.Usage.Pause.Watchdog.Target, Hydra.Usage.Pause.Watchdog.Spent, Hydra.Usage.Pause.Watchdog.Spent.accepted, Hydra.Usage.Pause.Watchdog.Spent.append, Hydra.Usage.Pause.Watchdog.Spent.unique, Hydra.Usage.Pause.Watchdog.Spent.changed_descriptor, Hydra.Usage.Pause.Watchdog.outstanding, Hydra.Usage.Pause.Watchdog.Spent.original, Hydra.Usage.Pause.Watchdog.Spent.resume, Hydra.Usage.Pause.Watchdog.lost_watchdog")
+Keep a single serialized history for the original registration across arbiter replacement. The first spend fixes its position, exact dispatch, boundary occurrence, recovery epoch, invocation and open control object. Even identical timestamps give no later issuer. Changing the launch descriptor while keeping all other coordinates cannot recover the spend.
+
+Require the protected launcher to associate that grant with the invocation. The Linux unit name encodes the boundary scope, request, generation and assignment. Obtain the operation, claimant and descriptor separately from the protected record. Preserve the wrapper lock and nonce, spent marker, manager invocation, group identity and exclusive open handle through their required lifetimes. A descriptor number can be reused for another open object. Two manager reads cannot rule out a change after the last check.
+
+Attribute physical suspension only to recent requests from permitted issuers. After replacement, a clear need only end the original issuer’s requests. Under the {bpref "watchdog-restore-progress"}[restore, disappearance and inventory premises], at or after the original deadline plus issue, wake, restore, retry and physical response allowances, the occurrence is absent or live and unpaused with the session hold intact. The deadline alone gives no physical bound.
+:::
+
+:::proof "watchdog-spent-issuer"
+A later spend would need the earlier one to be a skip. Appending replacement decisions preserves every earlier position. Thus the original issuer accounts for every permitted request. Its last freshness check precedes the deadline, and withdrawal can only shorten the wait. Apply restore progress on that same open object.
+
+The Linux adapter test kills a watchdog holding the lease after an acknowledged write to a mock freezer file. The spent registration survives but the request stays set. Even after an independent clear, another watchdog cannot reissue. Rolling back the marker on the same locked registration permits a second issue. This differs from loss of the arbiter while the watchdog remains scheduled. A spent marker cannot substitute for cleanup.
+:::
+
+:::theorem "cpu-arbitration-refinement" (parent := "worker-control-implementation") (uses := "managed-local-nix-execution, paused-resumption, paused-forecast, watchdog-release-window, watchdog-restore-progress, watchdog-sample-bound, watchdog-spent-issuer") (tags := "open-obligation")
 *Open obligation.* Tie registration and cgroup lifetime to a grant across replacement. Preserve one spent marker per invocation and exclusive control of its pinned freezer handle. Establish the {bpref "watchdog-release-window"}[runtime bounds], independent watchdog progress under controller failure and bounded physical thaw or disappearance. Include suspended work in recovery. Align meter intervals before attribution. Even a correct pause can delay peers through a store lock.
 :::
 

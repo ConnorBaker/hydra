@@ -9,6 +9,7 @@ import io
 import os
 import runpy
 import select
+import signal
 import sys
 import time
 
@@ -22,6 +23,54 @@ args = adapter["PREFIX"] + ["--unit=" + unit] + adapter["SANDBOX"] + [
 assert adapter["dedicated"](args) == unit
 for i in range(len(args)):
     assert adapter["dedicated"](args[:i] + args[i + 1:]) is None
+
+
+def kill_after_ack(old, peer, owners):
+    # The child owns both the open freezer and the lease lock. Block
+    # immediately after sending the real acknowledgement, before cleanup.
+    reader, controller = os.pipe()
+    ack, sender = os.pipe()
+    pid = os.fork()
+    if not pid:
+        try:
+            for owner in owners:
+                owner.close()
+            os.close(controller)
+            os.close(ack)
+            os.dup2(reader, 0)
+            os.dup2(sender, 1)
+            write = os.write
+
+            def block(fd, value):
+                count = write(fd, value)
+                if fd == 1 and value == b"+":
+                    select.select([0], [], [], 10)
+                return count
+
+            with patch("os.write", side_effect=block):
+                adapter["watchdog"](0, time.monotonic(), old.token(), peer.token())
+        finally:
+            os._exit(1)
+
+    os.close(reader)
+    os.close(sender)
+    try:
+        assert select.select([ack], [], [], 5)[0] and os.read(ack, 1) == b"+"
+        assert old.record.read_text() == old.nonce + "+"
+        assert (old.path / "cgroup.freeze").read_text() == "1"
+        with (old.record.parent / "lease").open("a") as contender:
+            try:
+                fcntl.flock(contender, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                pass
+            else:
+                raise AssertionError("watchdog dropped the lease before restoring")
+    finally:
+        os.kill(pid, signal.SIGKILL)
+        _, status = os.waitpid(pid, 0)
+        os.close(controller)
+        os.close(ack)
+    assert os.waitstatus_to_exitcode(status) == -signal.SIGKILL
 
 
 def test(case):
@@ -138,6 +187,23 @@ def test(case):
                 assert report.count("\n") == 1
                 return dict(field.split("=") for field in report.split()[1:])
 
+            if case == "watchdog killed":
+                kill_after_ack(old, peer, owners)
+                issued = time.monotonic()
+                assert run()["reason"] == "unavailable" and not calls
+                assert path.read_text() == "1"  # A replacement did not restore it.
+                path.write_text("0")  # Independently clear the mock freezer.
+                issued = time.monotonic()
+                assert run()["reason"] == "unavailable" and not calls
+                # Break the trusted history on the same locked record.
+                # The same invocation can now spend a second time.
+                owners[0].truncate(len(old.nonce))
+                assert adapter["pair"]() == (old, peer)
+                issued = time.monotonic()
+                assert run()["release"] == "cleared" and calls == [b"1", b"0"]
+                assert old.record.read_text() == old.nonce + "+" and path.read_text() == "0"
+                print(case, "spent marker retained, no restore, rearmed only after rollback")
+                return
             if case == "stale":
                 issued -= 1
             if case == "foreign":
@@ -188,7 +254,7 @@ def test(case):
 for scenario in ("deadline", "blocked freeze", "stale", "aged during recheck", "restarted", "orphan",
                  "already closed", "foreign", "expired in preflight", "expired in poll",
                  "slow preflight", "thaw retry",
-                 "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced"):
+                 "expired wrapper", "lost ack", "lost write", "lost arbiter", "replaced", "watchdog killed"):
     test(scenario)
 
 
