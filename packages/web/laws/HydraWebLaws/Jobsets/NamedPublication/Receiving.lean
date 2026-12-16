@@ -2,6 +2,7 @@ import HydraWebLaws.Jobsets.NamedPublication.History
 import HydraDeliveryLaws.NamedDelivery.Grpc
 import HydraDeliveryLaws.NamedDelivery.Issue.Delivery
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
+import HydraStoreLaws.PublicationRefinement.Joint.Interval
 
 /-! A timed public path uses the protected first confirmation and a fresh
 receiving observation. A sender restart can use a different connection. -/
@@ -273,5 +274,113 @@ theorem Capture.direct_singleton_iff {Fact : Type*}
   rw [JobPublication.mem_directResults_iff, range, ← AddressedClosure.usable_iff_exists_closed_subset,
     and_iff_left usable]
   simp [Hydra.Realization.Interpretation.resolveChain_nil]
+
+open PublicationEvidence (Artifact)
+open JobPublication (DestinationObservation)
+open PublicationRefinement.Joint
+
+private theorem captured_output {q : NamedDelivery.Publication.Query} {event : Entry}
+    (bound : bindEntry q event = some (order, reference))
+    (issued : Subscriber.Issued q event) (picked : q.workerPath = some root.path)
+    (captured : Capture registry order reference root) :
+    ∃ (claim : Claim) (result : Confirmed claim) (z : World),
+      Subscriber.DispatchRead q root.path ∧
+      event.issued.request.selection = q.selection ∧ event.winner.derivation = q.citation.derivation ∧
+      event.winner.output = q.selection.output ∧ order.receiver = q.receiver ∧
+      registry.directory.toString = event.issued.request.directory ∧
+      registry.destination = "received:" ++ event.issued.request.source ∧
+      order.check = .ok claim ∧ result.retained.observation.roots = #[root] ∧
+      (∃ x y, NamedReceipt.observe claim registry reference x = .ok result y) ∧
+      VerifiedRead registry (Handoff.answer result).tag result.retained z := by
+  obtain ⟨_, selection, _, _, _, _, _, _, _, _, assembled, _⟩ := bindEntry_iff.mp bound
+  obtain ⟨_, _, _, _, _, _, _, routeEq, _, _, _, _, _, _, _, _, drv, output, _, ok, _, source, _⟩ :=
+    Issue.attributed assembled
+  obtain ⟨claim, checked, _, dest, directory, result, x, y, z, observed, roots, _, verified⟩ :=
+    captured
+  rw [ok] at checked
+  cases checked
+  refine ⟨_, result, z, issued.dispatch bound picked, selection.symm, drv, output,
+    by rw [routeEq], by rw [directory, routeEq], ?_, ok, roots, ⟨x, y, observed⟩, verified⟩
+  rw [dest, Claim.destination, source]
+
+private theorem through_steps {receipt : PublicationEvidence.Receipt}
+    {views : Nat → DestinationObservation Artifact String} {active : Nat → Set Artifact}
+    {start last : Nat} (dates : start ≤ last)
+    (protectedSteps : ∀ n, start ≤ n → n < last →
+      Protected {x | x ∈ receipt.roots} (active n) (views n) (views (n + 1))) :
+    ProtectedUntil receipt (views start) (views last) := by
+  induction last, dates using Nat.le_induction with
+  | base => exact .refl
+  | succ n le ih =>
+    exact (ih fun j hj lt => protectedSteps j hj (Nat.lt_succ_of_lt lt)).tail
+      ⟨active n, protectedSteps n le (Nat.lt_succ_self n)⟩
+
+/-- Each paired observation has its own first confirmation, source handle
+and final query. The caller identifies the physical site and dates every
+query on an exhaustive history. Protect each root at every subsequent
+transition through the common observation. Acceptance is tested there. -/
+theorem Capture.shared_cut_iff {Fact Site : Type*}
+    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (drv receiver history scope : String) (registration : Lean.Json)
+    (selection : Issuance.Selection)
+    (names : Set String) (answer : names → Artifact)
+    (query : names → NamedDelivery.Publication.Query) (event : names → Entry)
+    (orders : names → Order) (refs : names → String) (registries : names → Retention.Registry)
+    (selected : ∀ i, (query i).selection = {selection with output := i.val} ∧
+      (query i).citation.derivation = drv ∧ (query i).receiver = receiver ∧
+      (query i).workerPath = some (answer i).path ∧
+      (query i).citation.history = history ∧ (query i).citation.scope = scope ∧
+      (query i).registration = some registration)
+    (issued : ∀ i, Subscriber.Issued (query i) (event i))
+    (bound : ∀ i, bindEntry (query i) (event i) = some (orders i, refs i))
+    (captured : ∀ i, Capture (registries i) (orders i) (refs i) (answer i)) :
+    ∃ (claim : names → Claim) (result : ∀ i, Confirmed (claim i)) (endQuery : names → World),
+      (∀ i, Subscriber.DispatchRead (query i) (answer i).path ∧
+        (event i).issued.request.selection = {selection with output := i.val} ∧
+        (event i).issued.request.history = history ∧ (event i).issued.request.scope = scope ∧
+        ((event i).registration? == some registration) = true ∧
+        (orders i).checkReport (event i).first = .ok (refs i) ∧
+        (event i).winner.derivation = drv ∧ (event i).winner.output = i.val ∧
+        (orders i).receiver = receiver ∧
+        (registries i).directory.toString = (event i).issued.request.directory ∧
+        (registries i).destination = "received:" ++ (event i).issued.request.source ∧
+        (orders i).check = .ok (claim i) ∧ (result i).retained.observation.roots = #[answer i] ∧
+        (∃ x y, NamedReceipt.observe (claim i) (registries i) (refs i) x = .ok (result i) y) ∧
+        VerifiedRead (registries i) (Handoff.answer (result i)).tag (result i).retained (endQuery i)) ∧
+      ∀ (site : Site) (locate : names → Retention.Registry → World → Site × Nat)
+          (views : Site → Nat → DestinationObservation Artifact String)
+          (cut : names → Nat) (last : Nat) (active : Nat → Set Artifact),
+        (∀ i, locate i (registries i) (endQuery i) = (site, cut i)) →
+        (∀ i, Interprets (registries i) (Handoff.answer (result i)).tag (result i).retained
+          (endQuery i) (Function.uncurry views (locate i (registries i) (endQuery i)))) →
+        (∀ i, cut i ≤ last) →
+        (∀ i n, cut i ≤ n → n < last →
+          Protected {answer i} (active n) (views site n) (views site (n + 1))) →
+        (answer ∈ JobPublication.directResults allowed (fun _ => none) drv [] names
+            (views site last) facts ↔
+          (∃ interpretation ∈ allowed facts, ∀ i, interpretation.output drv i.val = some (answer i)) ∧
+          (⋃ i, required (result i).retained.observation) ⊆ (views site last).accepted) := by
+  choose claim result endQuery trace using fun i =>
+    captured_output (bound i) (issued i) (selected i).2.2.2.1 (captured i)
+  refine ⟨claim, result, endQuery, ?_, ?_⟩
+  · intro i
+    obtain ⟨job, derivation, receiverEq, _, hist, scopeLabel, launch⟩ := selected i
+    obtain ⟨_, _, _, historyEq, scopeEq, _, _, _, _, compared, _, _, first⟩ :=
+      bindEntry_iff.mp (bound i)
+    obtain ⟨dispatch, registered, drvEq, output, target, rest⟩ := trace i
+    exact ⟨dispatch, registered.trans job, historyEq.symm.trans hist, scopeEq.symm.trans scopeLabel,
+      by rwa [launch] at compared, first, drvEq.trans derivation, by rw [output, job],
+      target.trans receiverEq, rest⟩
+  intro site locate views cut last active colocated observed dates steps
+  apply protected_direct_iff allowed facts drv names answer (fun i => (result i).retained.observation)
+  intro i
+  obtain ⟨_, _, _, _, _, _, _, _, roots, _, read⟩ := trace i
+  have meaning := observed i
+  rw [colocated i] at meaning
+  refine ⟨roots, views site (cut i), (present_of_coherent (read.coherent meaning)).1,
+    through_steps (active := active) (dates i) ?_⟩
+  intro n before after
+  rw [roots]
+  simpa using steps i n before after
 
 end Hydra.Web.Jobsets.NamedPublication

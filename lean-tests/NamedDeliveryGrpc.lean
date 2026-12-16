@@ -421,18 +421,24 @@ private def separateCaptures : IO Unit := IO.FS.withTempDir fun dir => do
   let (dev, second, r) ← issue "dev" 18 'c' 'd'
   let paths := (({} : AckPaths).insert ("demo", "pkg", "1", ["job"], "out") (dir / "out")).insert
     ("demo", "pkg", "1", ["job"], "dev") (dir / "dev")
-  -- This receiver holds at most one output. Retire it before replying.
-  let live ← IO.mkRef (some first)
+  let left ← IO.ofExcept out.check
+  let right ← IO.ofExcept dev.check
+  unless out.receiver == dev.receiver && out.directory == dev.directory &&
+      left.destination != right.destination && first != second do
+    throw (IO.userError "expected separate receiving claims for one logical receiver")
+  -- In the first history each hold ends before the other can be used.
+  let live ← IO.mkRef #[first]
   let visits ← IO.mkRef (#[] : Array String)
   let peer : Call := fun request => do
     let .observe ref := request.action | throw (IO.userError "unexpected publication")
     visits.modify (·.push ref)
-    unless (← live.get) == some ref do return ⟨request, .refused⟩
+    let held ← live.get
+    unless held.contains ref do return ⟨request, .refused⟩
     if request.order == out && ref == first then
-      live.set (some second)
+      if held.size == 1 then live.set #[second]
       return ⟨request, .confirmed (report ref "fresh" 3 "out")⟩
     unless request.order == dev && ref == second do throw (IO.userError "crossed capture")
-    live.set none
+    if held.size == 1 then live.set #[]
     return ⟨request, .confirmed (report ref "fresh" 3 "dev")⟩
   let reader := indexedReader paths 65536 (fun _ => wire 65536 peer)
   let queries := #[q, r]
@@ -451,11 +457,18 @@ private def separateCaptures : IO Unit := IO.FS.withTempDir fun dir => do
   let expected := rows.map fun row => { row with
     publication := some ⟨"receiver", true, none⟩, message := none }
   unless toJson page == toJson expected &&
-      (← visits.get) == #[first, second] && (← live.get).isNone do
+      (← visits.get) == #[first, second] && (← live.get).isEmpty do
     throw (IO.userError "missing separate captures")
   let later ← enrich 65536 pending rows
   unless (← visits.get) == #[first, second, first, second] && toJson later == toJson rows do
     throw (IO.userError "refusal changed worker history or reused a past capture")
+  -- Both holds now overlap. The page still gives the same observations.
+  live.set #[first, second]
+  visits.set #[]
+  let together ← enrich 65536 pending rows
+  unless (toJson together).compress == (toJson page).compress &&
+      (← visits.get) == #[first, second] && (← live.get) == #[first, second] do
+    throw (IO.userError "joint availability changed an individual publication row")
 
 def main : IO Unit := do
   separateCaptures
