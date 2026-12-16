@@ -9,6 +9,7 @@
 
 let
   pkgs = nixpkgs.legacyPackages.${system};
+  directManifest = inventory && manifestInterpreter != null;
   modes =
     if inventory then
       [ "mixed" ]
@@ -23,6 +24,9 @@ in
 
   nodes.machine = {
     virtualisation.memorySize = 2048;
+    # The driver exposes Iets on the host mount. The direct profile also
+    # verifies its NAR against the guest daemon before starting a producer.
+    virtualisation.additionalPaths = pkgs.lib.optional directManifest iets;
     boot.kernel.sysctl."vm.overcommit_memory" = 1;
     nix.settings.experimental-features = [ "nix-command" ];
   };
@@ -44,7 +48,7 @@ in
     for mode in ${builtins.toJSON modes}:
         machine.succeed(shlex.join(command + [mode]), timeout=timedelta(seconds=210))
   ''
-  + pkgs.lib.optionalString (inventory && manifestInterpreter != null) ''
+  + pkgs.lib.optionalString directManifest ''
     with subtest("Check a direct controlled profile against its pre-Start stock manifest"):
         direct = [
             "${pkgs.coreutils}/bin/env", "TMPDIR=/run/hydra-shards",
