@@ -47,6 +47,8 @@ public structure Config where
   localBuildLogs : Bool := false
   /-- Retain declared direct inputs for local builds without a worker pool. -/
   localBuildInputs : Bool := false
+  /-- Publish provisional step snapshots during local realization without a pool. -/
+  localBuildProgress : Bool := false
 
 public instance : FromJson Config where
   fromJson? json := do
@@ -54,6 +56,7 @@ public instance : FromJson Config where
     return {
       tools := ← json.getObjValAs? Tools "tools"
       jobsets := ← json.getObjValAs? (Array Jobset) "jobsets"
+      localBuildProgress := (← (fields.get? "localBuildProgress").mapM fromJson?).getD false
       localBuildInputs := (← (fields.get? "localBuildInputs").mapM fromJson?).getD false
       localBuildLogs := (← (fields.get? "localBuildLogs").mapM fromJson?).getD false
       workers := ← (fields.get? "workers").mapM fromJson?
@@ -247,13 +250,27 @@ public def Runtime.realize (runtime : Runtime) (admission : Admission) : IO Real
   | .ok result => return result
   | .error failure => throw (IO.userError failure.message)
 
+private def Tools.localDispatch (tools : Tools) (progress : Option Store.Realization.Progress) :
+    AdmissionDispatch := fun observer admission =>
+  Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩
+    tools.storeDir admission.job admission.selection.output observer progress
+
 /-- Invoke Iets and realize through the configured Nix store. -/
 public def Tools.runtime (tools : Tools) (processes : Option Iets.Processes := none) : Runtime where
   evaluate input := Iets.backend tools.iets input.provenance processes
-  dispatch observer admission := Except.ok <$> Agent.realize tools.nix ⟨tools.nixStore, tools.store⟩
-    tools.storeDir admission.job admission.selection.output observer
+  dispatch := tools.localDispatch none
   dispatchFrom := some fun origin observer admission => Except.ok <$> Agent.realizeFrom tools.nix
     ⟨tools.nixStore, origin⟩ ⟨tools.nixStore, tools.store⟩ tools.storeDir admission.job admission.selection.output observer
+
+/-- A local dispatcher receiving a provisional sink for this admission
+in addition to the final observer. -/
+public abbrev ProgressDispatch := Store.Realization.Progress → AdmissionDispatch
+
+/-- Only the opted-in direct store path publishes provisional steps. -/
+public def Config.progressDispatch (config : Config) : Option ProgressDispatch :=
+  if config.localBuildProgress && config.workers.isNone then
+    some fun publish => config.tools.localDispatch (some publish)
+  else none
 
 private structure Entry extends LocalHistory where
   jobset : Jobset
@@ -271,6 +288,7 @@ private structure LocalService where
   runtime : Runtime
   state : Std.Mutex State
   epoch : String
+  progress : Option ProgressDispatch
 
 private def directMachines (workers : Array Worker) (pool : Pool) : BaseIO (Array Machine) := do
   let load ← pool.load
@@ -435,7 +453,7 @@ private def LocalService.run (service : LocalService) (project name epoch : Stri
   let some entry ← service.snapshot project name | return none
   return (entry.lookup id).map fun run => ⟨project, name, epoch, entry.jobset.selections, run, none⟩
 
-private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : IO Unit :=
+private def LocalService.updateRun (service : LocalService) (index id : Nat) (update : Run → Run) : BaseIO Unit :=
   service.state.atomically do
     modify fun state => { state with entries := state.entries.modify index fun entry =>
       { entry with toLocalHistory := entry.update fun run => if run.id == id then update run else run } }
@@ -469,6 +487,26 @@ public theorem localBuild_unconfirmed_iff (selection derivationPath observation)
   | ok => simp [localBuild]
   | error failure => cases failure <;> simp [localBuild]
 
+/-- Only the running admission in this invocation can receive a provisional
+trace. Local registration admits each configured selection at most once. -/
+public def stepSnapshot (id : Nat) (selection : Selection) (drv : String)
+    (rows : Option (Array Store.Realization.Activity)) (run : Run) : Run :=
+  { run with builds := run.builds.map fun b =>
+    if run.id == id && run.status == .running && b.status == .running &&
+        b.selection == selection && b.derivationPath == drv then
+      { b with activities := rows }
+    else b }
+
+/-- At every position the update preserves the build, except for the
+activities of the addressed running selection in the running invocation. -/
+public theorem stepSnapshot_at (id selection drv rows run) (i : Nat) :
+    (stepSnapshot id selection drv rows run).builds[i]? = run.builds[i]?.map fun b =>
+      if run.id == id && run.status == .running && b.status == .running &&
+          b.selection == selection && b.derivationPath == drv then
+        { b with activities := rows }
+      else b := by
+  simp only [stepSnapshot, Array.getElem?_map]
+
 private def LocalService.realize (service : LocalService) (index id : Nat) (jobset : Jobset) (selection : Selection)
     (admission : Admission) : IO Unit := do
   let derivationPath := admission.job.drvPath
@@ -476,7 +514,13 @@ private def LocalService.realize (service : LocalService) (index id : Nat) (jobs
   service.updateRun index id fun run =>
     { run with builds := run.builds.push { selection, status := .running, derivationPath, timing := began.start } }
   let activities ← IO.mkRef none
-  let observation ← service.runtime.observeBundleFrom none admission
+  let runtime := match service.progress with
+    | none => service.runtime
+    | some dispatch =>
+      let publish : Store.Realization.Progress := fun rows =>
+        service.updateRun index id (stepSnapshot id selection derivationPath rows)
+      { service.runtime with dispatch := dispatch publish }
+  let observation ← runtime.observeBundleFrom none admission
     (some fun rows => activities.set (some rows))
   let ended ← Stamp.now
   let observed := localBuild selection derivationPath (observation.map ObservedRealization.result)
@@ -573,6 +617,9 @@ public abbrev LogReader := String → IO (Option Store.Realization.Log)
 private def LocalService.log (service : LocalService) (reader : LogReader) (key : LogKey) :
     IO (Option LogObservation) := do
   let some detail ← service.run key.project key.name key.epoch key.id | return none
+  -- Only retained activities may select a dependency log.
+  if key.step.isSome && detail.run.builds.any (fun b =>
+      b.selection == key.selection && b.status == .running) then return none
   let some path := key.resolve detail | return none
   return (← reader path).map fun result =>
     ⟨⟨key, path, result.text, result.truncated, "local-store"⟩, .derivation⟩
@@ -588,13 +635,15 @@ private def Config.logReader (config : Config) : IO (Option LogReader) := do
 Accepted triggers share the active invocation while it is running. The next
 permitted trigger after observation ends creates a new invocation, even with
 the same token and an unconfirmed result. Earlier work can outlive its observation.
+When given, the progress dispatcher handles local admissions in place of
+the ordinary runtime dispatcher. It must publish snapshots in receipt order.
 Forcing a trigger bypasses the enabled policy. -/
 public def openWith (jobsets : Array Jobset) (runtime : Runtime)
-    (logReader : Option LogReader := none) : IO Service := do
+    (logReader : Option LogReader := none) (progress : Option ProgressDispatch := none) : IO Service := do
   validateJobsets jobsets
   let entries := jobsets.map (fun jobset : Jobset => ({ jobset } : Entry))
   let epoch ← freshEpoch false
-  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch⟩
+  let service : LocalService := ⟨runtime, ← Std.Mutex.new { entries }, epoch, progress⟩
   return ⟨service.list, service.read, (fun project name force _ => service.trigger project name force),
     service.history, service.run, service.historyPage,
     (do return { mode := .local, topology := runtime.topology,
@@ -603,12 +652,12 @@ public def openWith (jobsets : Array Jobset) (runtime : Runtime)
 
 /-- Check the static operator configuration and use the configured Iets and Nix tools. -/
 public def openService (config : Config) : IO Service := do
-  openWith config.jobsets (← config.runtime) (← config.logReader)
+  openWith config.jobsets (← config.runtime) (← config.logReader) config.progressDispatch
 
 /-- Open the local gateway for one service lifetime and close its Iets launches on exit. -/
 public def withLocalService (config : Config) (use : Service → IO α)
     (planner : Option Planner := none) : IO α :=
   Iets.withProcesses fun processes => do
-    use (← openWith config.jobsets (← config.runtime (some processes) planner) (← config.logReader))
+    use (← openWith config.jobsets (← config.runtime (some processes) planner) (← config.logReader) config.progressDispatch)
 
 end Hydra.Web.Jobsets

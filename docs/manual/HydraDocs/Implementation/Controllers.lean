@@ -232,8 +232,8 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Currently selected outputs and {bpref "jobset-job-page-exchange"}[selections by run], with reported builds when available
   * All evaluated jobs, aggregate constituents and charts
 * * Inspect build steps
-  * Latest local steps per jobset, numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
-  * Live progress, ordering and step comparisons across builds, and attempt-specific logs
+  * Optional {bpref "jobset-local-progress"}[live local steps], numbered activity pages on linked builds and optional {bpref "jobset-log-exchange"}[local derivation logs]
+  * Live progress from remote workers, ordering and step comparisons across builds, and attempt-specific logs
 * * Check status
   * Latest counts, {bpref "jobset-catalog-exchange"}[work across runs], configured executors, {bpref "scheduled-roster-projection"}[scheduler routes], pool usage and shared queue capacity
   * Queue order, worker liveness and actual machine load
@@ -245,7 +245,7 @@ In the {ref "local-hydra-deployment"}[local example], open *Projects*, then *loc
   * Product downloads, channels and cache access
 :::
 
-The local gateway reads structured diagnostics alongside the result of the selected Nix build. Once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses.
+The local gateway reads structured diagnostics alongside the result of the selected Nix build. By default, once the client returns, the gateway reports build, substitution and copy starts in order. A failed dependency can close before the requested derivation starts. The step list omits raw log messages and store addresses.
 
 A missing trace means the service supplied no step information. An empty trace records zero observed starts. Neither establishes a cache hit. Closing a step alone gives no verdict. The gateway also lacks reproduction instructions and controls to keep, cancel, restart or reprioritize builds. Account management and administration remain outside the local gateway.
 
@@ -450,6 +450,14 @@ At an exact segmented name, the output list contains precisely the selected name
 
 For each row of a valid page, the handle matches the history at that position and every displayed build names an output selected in that row. The current configuration can differ.
 :::
+
+:::theorem "jobset-local-progress" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway, jobset-list-projections") (lean := "Hydra.Store.Realization.Progress, Hydra.Web.Jobsets.Config.progressDispatch, Hydra.Web.Jobsets.stepSnapshot, Hydra.Web.Jobsets.stepSnapshot_at")
+At each build position, a provisional update changes only the activity trace and only when the run number, selection and derivation match and both the run and build are running. Local registration admits each selection once per invocation. A new invocation may use the same derivation again.
+:::
+
+Set `localBuildProgress` to `true` for a local gateway without a worker pool. Refresh the run or latest steps to see build, substitution and copy starts and matching stops. Reads can skip intermediate states. A malformed suffix can withdraw a trace. Only the final observer supplies retained steps, and a running build’s provisional steps cannot select dependency logs.
+
+The local Nix adapter publishes changes synchronously while draining diagnostics. This can delay later receipt times. In `lean-tests/JobsetGateway.lean`, a gated pipe keeps the client running across both reads. The next invocation repeats an activity ID within its own stream and withdraws its trace. A lost dispatch reply still leaves the result unconfirmed.
 
 :::theorem "jobset-local-timing" (parent := "jobset-web-implementation") (uses := "local-running-history, jobset-job-projection") (lean := "Hydra.Jobset.Timing, Hydra.Web.Jobsets.Stamp.now, Hydra.Web.Jobsets.Stamp.start, Hydra.Web.Jobsets.Stamp.finish, Hydra.Web.Jobsets.Stamp.elapsed_iff")
 At each boundary the local service reads the wall clock and then a monotonic clock. With both wall readings, elapsed milliseconds are available exactly when the monotonic reading has not decreased. Equal readings give zero. Even if the wall clock moves backwards, the elapsed value is the difference of the monotonic readings.

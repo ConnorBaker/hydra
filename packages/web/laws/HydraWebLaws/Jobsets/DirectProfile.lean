@@ -25,8 +25,8 @@ public def forgetTriggerId (service : Service) : Service :=
   {service with trigger := fun p n force _ => service.trigger p n force none}
 
 private theorem openWith_view {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {service : Service} {s t : Token}
-    (opened : openWith jobsets runtime reader s = .ok service t) :
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : Token}
+    (opened : openWith jobsets runtime reader progress s = .ok service t) :
     forgetTriggerId service = service ∧
     service.operations = (do return {
       mode := .local, topology := runtime.topology
@@ -41,16 +41,16 @@ private theorem openWith_view {jobsets : Array Jobset} {runtime : Runtime}
 /-- For arbitrary evaluation and realization effects, opening the local
 interpreter already makes trigger IDs unobservable by the service. -/
 public theorem openWith_forgets {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {service : Service} {s t : Token}
-    (opened : openWith jobsets runtime reader s = .ok service t) :
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t : Token}
+    (opened : openWith jobsets runtime reader progress s = .ok service t) :
     forgetTriggerId service = service :=
   (openWith_view opened).1
 
 /-- A local operations read preserves the supplied topology, including its
 absence. Machine counters precede the listing, with no shared cut assumed. -/
 public theorem openWith_operations {jobsets : Array Jobset} {runtime : Runtime}
-    {reader : Option LogReader} {service : Service} {s t a b : Token} {status : Jobset.Operations}
-    (opened : openWith jobsets runtime reader s = .ok service t)
+    {reader : Option LogReader} {progress : Option ProgressDispatch} {service : Service} {s t a b : Token} {status : Jobset.Operations}
+    (opened : openWith jobsets runtime reader progress s = .ok service t)
     (read : service.operations a = .ok status b) :
     status.mode = .local ∧ status.topology = runtime.topology ∧
       ∃ u, runtime.machines a = ⟨status.machines, u⟩ ∧ service.list u = .ok status.jobsets b := by
@@ -85,7 +85,7 @@ public theorem withLocalService_forgets (config : Config) (use : Service → IO 
       simp only
       change EST.bind _ _ v = EST.bind _ _ v
       unfold EST.bind
-      cases next : openWith config.jobsets runtime reader v with
+      cases next : openWith config.jobsets runtime reader config.progressDispatch v with
       | error => rfl
       | ok service w => simp [Function.comp, openWith_forgets next]
 
