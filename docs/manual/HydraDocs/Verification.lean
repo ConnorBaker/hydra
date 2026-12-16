@@ -489,7 +489,21 @@ At `fbacc9c0f755427a3b9c8c292278b3829ab79250`, run `nix build -L --no-link --pri
 
 The [guest driver](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/managed-nix-evidence-script.nix) ran separate `hydra-check-managed-nix-evidence --joint` processes for the build, completion and replay. The [compiled fixture](https://github.com/ConnorBaker/hydra/blob/fbacc9c0f755427a3b9c8c292278b3829ab79250/nixos-tests/ManagedNixEvidence.lean) called the {bpref "nix-static-terminal"}[local worker session] directly with SQLite. The systemd service ran `hydra-managed-build --run-managed-nix-rooted-build` with Nix 2.35.6. The resulting report covered exactly `dev` and `out` from a derivation that also declared `extra`. The next process recovered the protected record, checked both NAR identities, committed the original reference containing the dispatch identity and ordered rows and released the slot after confirming quiescence. Replay returned the same record.
 
-Before completing a second independent request, the driver removed both provisional roots in each history, deleted all three outputs and rebuilt the input-addressed derivation. Both paths stayed the same. The NAR for `dev` kept its size and changed its hash. The worker refused completion, left the decision pending and kept the slot charged. The first history still replayed its original result. The guest exercised gRPC for the scalar worker only. A joint worker endpoint requires separate verification.
+Before completing a second independent request, the driver removed both provisional roots in each history, deleted all three outputs and rebuilt the input-addressed derivation. Both paths stayed the same. The NAR for `dev` kept its size and changed its hash. The worker refused completion, left the decision pending and kept the slot charged. The first history still replayed its original result. That run exercised gRPC for the scalar worker only.
+
+## Check a joint grant through the packaged worker
+
+At `cfbe8be869413d62ca6a49e4025471eec0068282`, run `nix build -L --no-link --print-out-paths .#checks.x86_64-linux.managed-nix-evidence`. The x86-64 Linux VM passed with result `/nix/store/rppsvkx4dmkv5v7jpb80hqfj38vk8x5p-vm-test-run-hydra-managed-nix-evidence`. The driver reported 39.28 seconds for the entire script and 39.32 seconds through cleanup. These times include guest setup and the earlier direct checks, including the same-path NAR change. They give no per-build performance estimate.
+
+The [guest driver](https://github.com/ConnorBaker/hydra/blob/cfbe8be869413d62ca6a49e4025471eec0068282/nixos-tests/managed-nix-evidence-script.nix) started the packaged `hydra-realization-worker --serve-joint` under systemd on `127.0.0.1:50080`. For each independent SQLite history the [compiled client](https://github.com/ConnorBaker/hydra/blob/cfbe8be869413d62ca6a49e4025471eec0068282/nixos-tests/ManagedNixEvidence.lean) seeded and recovered an exact grant, then used the {bpref "joint-worker-command"}[v2 gRPC listener]. The worker refused a different scope, claimant, assignment, sibling selection or path constraint. The managed helper invoked Nix 2.35.6 for `dev,out` together. After a worker restart, changing the recorded length of `dev` in the proposed reference left the decision pending. The original reference committed byte for byte. Settlement before retention failed and left the slot held.
+
+* In the normal case the worker established a successor binding for both outputs and removed both provisional links.
+* To simulate an interrupted handoff, the fixture independently installed the successor, checked rejection of another attachment on the same roots and removed only the provisional `dev` link. A replacement worker confirmed the successor and removed the remaining link.
+* With the same link missing and no successor, retention failed. The `out` link survived, no successor appeared and the slot remained charged.
+
+In both successful cases the client compared the returned handle with the registry reference. Settlement released capacity once and a retry released nothing. The fixture then released the successor and deleted the outputs. A new worker returned the same historical bytes and refused to pin them again.
+
+This single-guest run used direct fixture grants. Automatic scheduler submission, cross-host delivery, leader failover and continuous protection between observations require separate evidence.
 
 ## Check local launcher profiles
 %%%
