@@ -34,6 +34,11 @@ private def serve (listener : TCP.Socket.Server) (handler : H2.StreamHandler)
       dropReply.set false
       socket.close
 
+private def localBuild (digest : String) : Build :=
+  ⟨"source", digest, "/nix/store", "/nix/store/build.drv", "out", none, "policy", none⟩
+
+private def digest := String.ofList (List.replicate 64 'a')
+
 private def exercise (client : Client) (id : Identity) (submits observations : IO.Ref Nat)
     (swap : IO.Ref Bool) : IO Unit := do
   let call : (m : Method) → (bytes : ByteArray) → IO (Received client m bytes 4096) := fun m bytes => do
@@ -66,13 +71,36 @@ private def exercise (client : Client) (id : Identity) (submits observations : I
   expect (key.request == 1 && key.generation == 2 && (← submits.get) == 2 &&
     recovered.handle.connection == wrong.handle.connection + 2) "lost attempt reused a connection"
 
+  -- A successful read can fail during encoding. That failure carries no
+  -- application data. A failed decision with a released charge does.
+  let invalid ← call .observe query
+  let .error status := invalid.outcome | throw (IO.userError "invalid digest yielded an answer")
+  expect (status.code == .unavailable && invalid.response.data.isEmpty)
+    "encoding failure did not produce an empty refusal"
+  let .error cause ← (call .observe query).toBaseIO
+    | throw (IO.userError "accepted a duplicate gzip frame")
+  expect (cause.toString.contains "requires one unary reply") "duplicate missed the unary check"
+  let intact ← call .observe query
+  let .ok (.registered key build (.terminal .failed) (some grant)) := intact.outcome
+    | throw (IO.userError "failed build confused with RPC refusal")
+  expect (intact.response.data[0]? == some 1 && key.request == 1 && key.generation == 2 &&
+    decide (build = localBuild digest) && grant.operation == 7 && grant.assignment == 3 &&
+    !grant.chargeHeld) "wrong registered decision or release"
+
   -- A local handle associates one receive with its socket. A substituted
   -- callback result on that socket can still echo the exact same query.
   swap.set true
   let stale ← call .observe query
   let .ok .absent := stale.outcome | throw (IO.userError "expected the substituted absence")
-  expect ((← observations.get) == 4 && stale.handle.connection != first.handle.connection)
+  expect ((← observations.get) == 7 && stale.handle.connection != first.handle.connection)
     "substitution skipped the current invocation"
+
+  -- A second client's first socket even reuses the same numeric handle.
+  let other ← Client.create client.port
+  let crossed ← other.callBefore ((← IO.monoMsNow) + 5000) .observe query 4096
+  let .ok .absent := crossed.outcome | throw (IO.userError "expected the crossed absence")
+  expect ((← observations.get) == 8 && decide (crossed.handle = first.handle))
+    "independent clients did not reuse one numeric handle"
   let .error cause ← (call .observe (Observe.expectationQuery id ⟨1, 3⟩)).toBaseIO
     | throw (IO.userError "accepted an absence for a different generation")
   expect (cause.toString.contains "invalid BuildIngress reply") "changed query failed before echo validation"
@@ -93,12 +121,16 @@ def main : IO Unit := do
       let n ← observations.modifyGet fun n => (n, n + 1)
       if n == 0 then return .absent
       if n == 2 then throw (IO.userError "observation unavailable")
+      if 3 ≤ n && n ≤ 5 then
+        let build := localBuild (if n == 3 then "zz" else digest)
+        return .registered ⟨1, 2⟩ build (.terminal .failed) (some ⟨7, 3, false⟩)
       return .keyMismatch }
   let swap ← IO.mkRef false
   let saved ← IO.mkRef (none : Option H2.StreamResponse)
   let handler : H2.StreamHandler := fun stream headers data ended sent => do
     let reply ← streamHandler scope service stream headers data ended sent
     unless ended do return reply
+    if (← observations.get) == 5 then return { reply with body := reply.body ++ reply.body }
     if let some first ← saved.get then
       if ← swap.get then return first
     else saved.set (some reply)
