@@ -8,6 +8,7 @@
   directory ? false,
   staleDownscale ? false,
   terminatingPod ? false,
+  withdrawal ? false,
   writerLoss ? false,
   queueReboot ? false,
   queueRelocation ? false,
@@ -16,6 +17,7 @@
   locality ? transfer,
 }:
 
+assert !withdrawal || (directory && !terminatingPod && !staleDownscale);
 assert !terminatingPod || (directory && !staleDownscale);
 assert !staleDownscale || directory;
 assert !directory || (!pressure && jobset == null);
@@ -46,6 +48,8 @@ let
       "hydra-kubernetes-warm-jobset-writer-loss"
     else if browser then
       "hydra-kubernetes-warm-jobset"
+    else if withdrawal then
+      "hydra-kubernetes-warm-directory-withdrawal"
     else if terminatingPod then
       "hydra-kubernetes-warm-directory-terminating-pod"
     else if staleDownscale then
@@ -276,7 +280,7 @@ in
       cluster.nodes.kube1
       agent
     ];
-    kube3.nix.settings.use-cgroups = lib.mkIf terminatingPod false;
+    kube3.nix.settings.use-cgroups = lib.mkIf (terminatingPod || withdrawal) false;
     kube3.imports = [
       cluster.nodes.kube3
       agent
@@ -483,6 +487,7 @@ in
           else
             "DelayedDownscale = None\n"
         )
+        + lib.optionalString (terminatingPod || withdrawal) (builtins.readFile ./kubernetes-warm-builder.py)
         + lib.optionalString directory (
           if terminatingPod then
             builtins.readFile ./kubernetes-warm-terminating-pod.py
@@ -496,6 +501,11 @@ in
             ./kubernetes-warm-directory.py
           else
             ./kubernetes-warm-demand.py
+        )
+        + lib.optionalString directory (
+          builtins.readFile (
+            if withdrawal then ./kubernetes-warm-withdrawal.py else ./kubernetes-warm-directory-loss.py
+          )
         )
     )
     + lib.optionalString queueRelocation ''

@@ -439,6 +439,10 @@ in
     directory = true;
     terminatingPod = true;
   };
+  kubernetes-warm-directory-withdrawal.x86_64-linux = kubernetesWarm {
+    directory = true;
+    withdrawal = true;
+  };
   kubernetes-warm-pressure.x86_64-linux = kubernetesWarm { pressure = true; };
   kubernetes-warm-jobset.x86_64-linux = kubernetesWarm warmJobset;
   kubernetes-warm-jobset-queue-reboot.x86_64-linux = kubernetesWarm (
