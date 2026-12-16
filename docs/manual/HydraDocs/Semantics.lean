@@ -1,3 +1,4 @@
+import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLite.Subscribers
 import HydraRegistry.JobsetRunRegistry.Allocation
@@ -632,12 +633,24 @@ The converse fails. An immutable usable root can reference one stable address re
 One-time publication pairs one allowed realization of all selected names, including generated outputs, with usability of its complete addressed closure at the specified destination view.
 :::
 
-:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication") (tags := "open-obligation")
+:::theorem "named-publication-payment" (parent := "availability") (uses := "shared-subscriber-commands, named-publication-read") (lean := "Hydra.Controller.NamedDelivery.Publication.Subscriber.bind_iff, Hydra.Controller.NamedDelivery.Publication.Subscriber.captured, Hydra.Controller.NamedDelivery.Publication.Subscriber.delivered_iff, Hydra.Controller.NamedDelivery.Publication.Subscriber.paid_binding, Hydra.Controller.NamedDelivery.Publication.Subscriber.payment_after_recovery")
+The delivery agent recovers a receipt for one subscriber generation and occurrence. If the subscriber authority accepts the receipt through the named delivery verifier, the selected trigger, invocation, segmented job name, output, receiver, successful dispatch, attempt and exact artifact still agree with recovery. The verifier checks the registered launch and report evidence against the protected issue event. It also checks the first receiving reference under the expected source and directory.
+
+Two synthetic issuances in `NamedDeliveryGrpc.lean` export identical orders and acknowledgment bytes for different triggers and jobs. One job has a literal dot in its name. The other has two segments. An incomplete confirmation cannot pay either subscriber. Each successful retry requires its own protected association. A saved receipt can justify historical payment after a later observation fails.
+:::
+
+:::theorem "named-publication-at-capture" (parent := "availability") (uses := "artifact-publication, named-publication-payment, retained-selection-transfer, named-delivery-worker-read") (lean := "Hydra.Controller.NamedDelivery.Publication.Subscriber.issued_dispatch, Hydra.Controller.NamedDelivery.Publication.Subscriber.recovered, Hydra.Controller.NamedDelivery.Publication.Subscriber.published")
+Fix a historical job lookup and one admitted realization for all selected names. For each name require successful recovery at the exact output, the protected worker read at issuance and the actual receiving callback for that order. The worker read identifies the terminal dispatch and joined result at its assignment. Recovery binds the original issuance and first confirmation under the acknowledgment lock and observes the same root at the pinned receiving reference.
+
+Assume the registry and trigger identify that invocation and job, the protected associations are authentic, and the receiver serves the authorized destination. If one worker view and one receiving view account for the respective tables together, the selected answer belongs to the cited one-time publication results. Each output retains its own issue event and winning handle. The observation point is the receiver’s verified capture. Separate captures need evidence that their tables describe one view.
+:::
+
+:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture") (tags := "open-obligation")
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
 :::proof "publication-acknowledgment-refinement" (uses := "nix-publication-recovery, named-receiver-observe, native-publication-acknowledgment, retained-selection-transfer")
-The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The link to the authorized grant and the coherence of an observation across calls require further evidence.
+The Nix recovery check compares a later observation with the original selection. A paired Observe identifies work retained at the receiver’s capture. The {bpref "named-publication-at-capture"}[named recovery law] needs the original successful worker read, an independently provisioned subscriber mapping and a protected pair of files. The deployment must prevent substitution of a different issuance beside identical public acknowledgment bytes and justify coherence across calls.
 
 A {bpref "retained-selection-transfer"}[checked joint registry read] identifies the recursive queries and verification input for the selected roots. Transfer requires a coherent origin and the final registrations and verified objects to describe one accepted receiving view.
 

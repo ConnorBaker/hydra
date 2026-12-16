@@ -1,3 +1,4 @@
+import HydraDelivery.NamedDelivery.Publication.Subscriber
 import HydraDelivery.NamedDelivery.Command
 import HydraDelivery.NamedDelivery.Direct.Command
 import HydraDeliveryRpc.NamedDelivery.Grpc
@@ -195,12 +196,85 @@ private def direct : IO Unit := do
       (← Direct.observe released target entry good) == .observed ⟨path "pkg", "root-hash", 17⟩ do
     throw (IO.userError "direct publication did not require current matching evidence")
 
+open Hydra.Controller.SharedSubscribers Publication.Subscriber in
+private def subscriberRecovery (o : Order) : IO Unit := IO.FS.withTempDir fun dir => do
+  let sender : Command.Sender := ⟨"localhost", 7101, 65536, 1000, o.receiver, "/work", some "/push", none⟩
+  let cfg := dir / "sender"
+  Command.save cfg sender
+  let offer : Issue.Offer := ⟨4, 7, o.descriptor⟩
+  let winner : Issue.Winner := ⟨o.history, o.scope, 17, 0, 2, offer, path "pkg.drv", "out",
+    path "pkg", report source "live worker"⟩
+  let citation : Issue.Citation := ⟨o.history, o.scope, 17, 0, ["job"], "out",
+    path "pkg.drv", none, #[offer]⟩
+  let left : Hydra.Completion.Key := ⟨20, 1⟩
+  let right : Hydra.Completion.Key := ⟨20, 2⟩
+  let scope : Scope := ⟨"subscriber history", ⟨⟨21, 1⟩, 0, ⟨0, none, "shared work"⟩⟩,
+    [⟨left, "owner", "out"⟩, ⟨right, "owner", "out"⟩]⟩
+  -- Different synthetic issuances can export the same order and ACK.
+  let issue := fun (trigger invocation : String) (job : List String) key => do
+    let citation := {citation with job}
+    let issued ← IO.ofExcept (Issue.assemble job "out" citation winner
+      ⟨o.receiver, o.directory⟩ source o.receipt)
+    unless issued == o do throw (IO.userError "unexpected exported order")
+    let request : Issuance.Request := ⟨o.receiver, o.directory, source, o.history, o.scope,
+      ⟨"/registrations", "demo", "pkg", trigger, invocation, job, "out"⟩⟩
+    let event : Issuance.Stored := ⟨⟨request, citation, toJson "report", issued⟩, some winner, some (toJson "launch")⟩
+    let file := dir / trigger
+    Command.save file o
+    Command.save (file.toString ++ ".issuance") event
+    let query : Publication.Query := ⟨request.selection, 0, citation, event.evidence,
+      Publication.handle winner, o.receiver, some winner.path, event.registration?⟩
+    let target : Target := ⟨scope, key, "out", query, source, o.directory, received 'b',
+      ⟨path "pkg", "root-hash", 17⟩⟩
+    return (file, target)
+  let (a, first) ← issue "first" "1" ["job.b"] left
+  let (b, second) ← issue "second" "2" ["job", "b"] right
+  let one := dir / "one"
+  let two := dir / "two"
+  let send := fun file ack (call : Call) =>
+    Command.runSender cfg file ack false (fun _ => wire 65536 call)
+      (fun _ _ => throw (IO.userError "unexpected upload"))
+  let good : Call := fun req => pure ⟨req, .confirmed (report (received 'b') "live")⟩
+  let partialReply : Call := fun req =>
+    pure ⟨req, .confirmed (report (received 'b') "partial" 4)⟩
+  let .error _ ← (send a one partialReply).toBaseIO | throw (IO.userError "partial reply succeeded")
+  unless (← recover first one good).isNone do throw (IO.userError "partial reply paid")
+  discard <| send b two good
+  let .error _ ← (send b one good).toBaseIO | throw (IO.userError "sibling recovered pending issuance")
+  discard <| send a one good
+  unless (← IO.FS.readFile one) == (← IO.FS.readFile two) do throw (IO.userError "ACK bytes differ")
+  let some paid ← recover first one (wire 65536 good) | throw (IO.userError "missing first receipt")
+  let some sibling ← recover second two (wire 65536 good) | throw (IO.userError "missing sibling receipt")
+  let badWinner := {winner with assignment := 3}
+  let wrong := {first with query := {first.query with winner := Publication.handle badWinner}}
+  let lost : Call := fun _ => throw (IO.userError "offline")
+  let trigger := {first.query.selection with trigger := "second"}
+  for crossed in [second, wrong, {first with query := {first.query with selection := trigger}},
+      {first with reference := received 'c'},
+      {first with query := {first.query with registration := none}}] do
+    unless (← recover crossed one lost).isNone do throw (IO.userError "crossed issuance")
+  let .error _ ← (recover first one lost).toBaseIO | throw (IO.userError "replayed stale observation")
+  let .error _ ← (recover first one (wire 65536 partialReply)).toBaseIO
+    | throw (IO.userError "changed dependency accepted")
+  let resolve := fun (_ : Scope) key (_ : String) => some (if key == left then first else second)
+  let policy : Policy Unit Receipt := {
+    authenticate := fun _ => some "receiver"
+    admit := fun _ _ => false
+    interruptUnused := fun _ => false
+    delivered := delivered resolve "receiver" }
+  let accepts := fun key evidence => (authorize policy scope ⟨scope, (), .acknowledge key "out" evidence⟩).isSome
+  unless accepts left paid && accepts right sibling && !(accepts left sibling) && !(accepts right paid) &&
+      !(delivered (fun _ _ _ => some {second with key := left}) "receiver" scope "receiver" left "out" paid) &&
+      !(delivered (fun _ _ _ => some wrong) "receiver" scope "receiver" left "out" paid) do
+    throw (IO.userError "publication payment crossed protected identities")
+
 def main : IO Unit := do
   direct
   let o ← order "out"
   let q : Request := ⟨o, ident '0', .probe⟩
   checks q
   recovery o
+  subscriberRecovery o
   let actions ← IO.mkRef (#[] : Array Action)
   let installed ← IO.mkRef false
   let receive : Call := fun req => do
