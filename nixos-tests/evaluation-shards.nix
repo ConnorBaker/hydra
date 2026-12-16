@@ -357,17 +357,17 @@ in
         owner.succeed(verify, timeout=timeout)
         peer.fail(verify, timeout=timeout)
 
-    def driver(*args):
+    def lean_driver(*args):
         cmd = [
             "env", "TMPDIR=${state}", "${pkgs.lib.getExe leanPrograms.hydra-lean}", "--run", "${nativeDriver}", *args,
         ]
         return json.loads(left.succeed(shlex.join(cmd), timeout=timeout))
 
     def native(phase, *args):
-        return driver(phase, "${nativeJobs}", "${ietsBin}", *args)
+        return lean_driver(phase, "${nativeJobs}", "${ietsBin}", *args)
 
     def checkpoint(phase, evidence):
-        assert driver("checkpoint", phase, "${pkgs.sqlite}/bin/sqlite3", "${state}/authority.sqlite",
+        assert lean_driver("checkpoint", phase, "${pkgs.sqlite}/bin/sqlite3", "${state}/authority.sqlite",
                       json.dumps(evidence)) is True
 
     left.succeed("install -d ${state}")
