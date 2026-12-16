@@ -708,6 +708,16 @@ The spare collected garbage on the receiver before starting the listener. At the
 nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-application-loss
 ```
 
+The seven-guest {ref "bare-metal-nixos-ha"}[application replica test] passed at `e2f0333d7` on x86-64 Linux in 187.67 s (188.57 s including cleanup). The browser discarded the redirect after registration committed. The answering host’s reconciler drove the first build. With the worker’s output locked, the second reconciler joined. Both read the same charged dispatch and both PostgreSQL standbys applied the pending launch before the driver powered off the answering host.
+
+Keepalived moved the browser address to the surviving host. By 4.93 s from the start of the crash, the original form had recovered its run, a changed request had returned a conflict and the driver had verified the same charge, executor and build. After the driver released the lock, the original request settled and the surviving host accepted a fresh jobset. The same worker completed its distinct cold build. The browser replayed both forms. The driver checked both native results against the worker’s output bytes, NAR hashes, sizes and references.
+
+The PostgreSQL writer, evaluator and worker stayed up. This run covers one application host loss with a retry at the same address. It leaves continuous availability and automatic takeover of a retained publication destination open.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni-replicas
+```
+
 The separate six-guest test at `acff0ce4` cut only the writer’s access to etcd’s client endpoints. Both standbys had applied the protected registration. The old host stayed up. Its existing transaction failed and a direct write returned SQLSTATE `25006` before a surviving voter confirmed the original leader key and lease. Demotion checks finished 12.96 s into the scenario. After automatic promotion, exact replay and conflict checks finished at 32.05 s. The old host caught up read-only with both registrations. The script took 176.53 s (177.27 s including cleanup). This run assumes a responsive host and a working etcd majority.
 
 ```
