@@ -113,7 +113,15 @@ nix build -L --no-link .#checks.x86_64-linux.build-ingress
 nix build -L --no-link .#checks.x86_64-linux.lean-laws.tests.build-notifications
 ```
 
-The ingress fixture verifies native submission, replay after restart, scheduler dispatch, the greeting output and the observed slot release. The notification fixture compares a lost completion write with a lost reply after commit, then verifies independent subscriber receipts across interrupted acknowledgement and gateway replacement.
+At `3e0b66af`, the packaged `build-ingress` and `lean-imports` checks passed on x86-64 Linux. The standard Python gRPC client submitted the build and replayed it after ingress restart. The fixture checked scheduler dispatch, verified `Hello from Hydra!` and observed the released slot. Its final log line identifies a request above the signed 64-bit maximum.
+
+```
+Recovered request 9223372036854775808 and verified assignment 0 after restart.
+```
+
+The Python client sends no per-call challenge. The native caller’s reply correlation checks run separately in `lean-tests/BuildIngress.lean`.
+
+The notification fixture compares a lost completion write with a lost reply after commit, then verifies independent subscriber receipts across interrupted acknowledgement and gateway replacement.
 
 Interpreted fixtures can select `hydra-lean-runtime.interpreter`. The `lean-laws` suite uses `hydra-lean-runtime.productionLibrary` to run production executables and import each entry point for the gRPC registration check. The combined `hydra-lean-runtime.lean` package also includes the VM verifier executables and their modules.
 
