@@ -24,6 +24,17 @@ private def shared : IO Unit := do
     pure ready
   let first ← prepare request
   let second ← prepare sibling
+  let writer : Observation := ⟨request, .writer, position 15⟩
+  let recover := SharedWriter.confirm request first "replica"
+  for crossed in [{ writer with request := sibling }, { writer with role := .standby },
+      { writer with applied := position 12 }, { writer with applied := ⟨"other", 16⟩ }] do
+    require (recover "replica" crossed).isNone "crossed confirmation reached publication"
+  require (recover "sibling" writer).isNone "changed physical incarnation reached publication"
+  require (SharedWriter.confirm sibling first "replica" "replica" writer).isNone
+    "changed reservation recovered"
+  let some checked := recover "replica" writer | throw (IO.userError "same writer failed confirmation")
+  require (checked.receipt = ⟨request, first.fence, first.replayed, writer⟩)
+    "recovery changed the original preparation"
   let calls ← IO.mkRef ([] : List SharedWriter.Plan)
   let promote := fun (p : SharedWriter.Plan) => calls.modify (p :: ·)
   let refuse (held observed : SharedWriter.Plan) (evidence : List Ready) := do

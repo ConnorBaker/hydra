@@ -255,4 +255,41 @@ public theorem protected_read (ok : authorize retained observed evidence = some 
     rw [epoch] at excluded
     exact ⟨excluded, fun _ _ => AuthorityHandoff.State.authorized_reply_survives read (drain.trans path)⟩
 
+/-- Recover one reserved route after an uncertain physical promotion.
+The supervisor retains the standby evidence and target incarnation before
+issuing the effect. It supplies a fresh authenticated observation of the
+writer on the verified history. This check has no promotion callback. -/
+public def confirm (pending : Request) (saved : Ready) (target actual : String)
+    (writer : Observation) : Option VerifiedPromotion :=
+  if pending = saved.request ∧ saved.replayed.role = .standby ∧
+      target ≠ "" ∧ actual = target then
+    verify ⟨saved.request, saved.fence, saved.replayed, writer⟩
+  else none
+
+/-- Exact recovery requires the retained preparation and the same
+incarnation. Conversely a verified activation with those fields suffices
+without a second standby observation or a second promotion. -/
+public theorem confirm_iff {pending : Request} {saved : Ready} {target actual : String}
+    {writer : Observation} {p : VerifiedPromotion} :
+    confirm pending saved target actual writer = some p ↔
+      pending = saved.request ∧ saved.replayed.role = .standby ∧
+      target ≠ "" ∧ actual = target ∧ p.ready = saved ∧ p.activated = writer := by
+  unfold confirm
+  split
+  · next guard =>
+    obtain ⟨request, standby, valid, same⟩ := guard
+    constructor
+    · intro ok
+      have receipt := receipt_of_verify ok
+      simp only [VerifiedPromotion.receipt, Receipt.mk.injEq] at receipt
+      refine ⟨request, standby, valid, same, ?_, receipt.2.2.2⟩
+      rcases p with ⟨ready, _⟩
+      cases ready
+      cases saved
+      simp_all
+    · rintro ⟨_, _, _, _, rfl, rfl⟩
+      exact verify_receipt p
+  · next rejected =>
+    exact iff_of_false (by simp) fun h => rejected ⟨h.1, h.2.1, h.2.2.1, h.2.2.2.1⟩
+
 end Hydra.Completion.Promotion.SharedWriter

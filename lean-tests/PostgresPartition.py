@@ -169,32 +169,97 @@ def candidate_replay(spec):
     return pg.lsn(applied)
 
 
-def activate(spec, key, required):
-    with closing(database(spec, "supervisor")) as database_, database_:
-        database_.execute("BEGIN IMMEDIATE")
-        frozen, = database_.execute("SELECT binding FROM control").fetchone()
-        if frozen != switch_key(spec) or key != request_key(spec["request"]):
+def incarnation(spec, writer):
+    # This private supervisor controls server directories and socket paths.
+    # A sibling can share the cluster identifier and even the same fork LSN.
+    return pg.query(spec, writer, """
+        SELECT json_build_array(system_identifier::text, current_setting('data_directory'),
+                                extract(epoch FROM pg_postmaster_start_time()))
+          FROM pg_control_system()
+    """)
+
+
+def locked_switch(db, spec, key):
+    db.execute("BEGIN IMMEDIATE")
+    frozen, held, excluded, target, prepared, issued, confirmed = db.execute("""
+        SELECT binding, held_by, excluded, target, prepared, issued, confirmed FROM control
+    """).fetchone()
+    if frozen != switch_key(spec) or key != request_key(spec["request"]):
+        raise ValueError("activation differs from the retained writer inventory or candidate")
+    assert held == key and excluded and stopped(spec)
+    cutoff, saved = retained_acknowledgement(spec, key)
+    if prepared is not None:
+        prepared = json.loads(prepared)
+        assert prepared["binding"] == frozen and prepared["target"] == target
+        assert prepared["cutoff"] == cutoff and prepared["snapshot"] == saved
+        assert prepared["required"] >= cutoff
+    return frozen, target, cutoff, saved, prepared, issued, confirmed
+
+
+def prepare(spec, key, required):
+    with closing(database(spec, "supervisor")) as db, db:
+        frozen, target, cutoff, saved, prepared, issued, confirmed = locked_switch(db, spec, key)
+        if target != spec["target"]:
             raise ValueError("activation differs from the retained writer inventory or candidate")
-        assert database_.execute("SELECT held_by, excluded, activations FROM control").fetchone() == (key, 1, 0)
-        assert stopped(spec)
-        cutoff, saved = retained_acknowledgement(spec, key)
         if required < cutoff:
             raise ValueError("activation below the retained cutoff")
+        assert prepared is None and not issued and confirmed is None
+        assert incarnation(spec, pg.NEW) == target
         observed = candidate_replay(spec)
         assert observed is not None and observed >= required
         assert observe(spec, pg.NEW) == saved
-        assert pg.query(spec, pg.NEW, "SELECT pg_promote(true, 10)") == "t"
-        assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "f"
-        timeline = pg.query(spec, pg.NEW, "SELECT left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)")
-        assert int(timeline, 16) > spec["source_timeline"]
-        history = pg.query(spec, pg.NEW, f"SELECT pg_read_file('pg_wal/{timeline}.history')")
-        parent, fork, *_ = history.splitlines()[-1].split()
-        assert int(parent) == spec["source_timeline"]
-        flushed = pg.query(spec, pg.NEW, "SELECT pg_current_wal_flush_lsn()")
-        recovered = min(pg.lsn(fork), pg.lsn(flushed))
-        assert recovered >= required
-        database_.execute("UPDATE control SET activations = activations + 1")
-    return recovered
+        record = dict(binding=frozen, target=target, cutoff=cutoff, snapshot=saved, required=required)
+        db.execute("UPDATE control SET prepared = ?", (request_key(record),))
+
+
+def issue(spec, key, required):
+    # Claim before calling PostgreSQL. An interruption after this commit
+    # can leave an unknown outcome. Recovery never resubmits the command.
+    with closing(database(spec, "supervisor")) as db, db:
+        _, target, _, saved, prepared, issued, confirmed = locked_switch(db, spec, key)
+        if target != spec["target"] or issued or prepared is None or required != prepared["required"]:
+            return False
+        assert confirmed is None and incarnation(spec, pg.NEW) == target
+        assert candidate_replay(spec) >= required and observe(spec, pg.NEW) == saved
+        db.execute("UPDATE control SET issued = 1")
+    assert pg.query(spec, pg.NEW, "SELECT pg_promote(true, 10)") == "t"
+    return True
+
+
+def successor(spec, endpoint):
+    if pg.query(spec, endpoint, "SELECT pg_is_in_recovery()") != "f":
+        return None
+    timeline = pg.query(spec, endpoint, "SELECT left(pg_walfile_name(pg_current_wal_insert_lsn()), 8)")
+    if int(timeline, 16) != spec["source_timeline"] + 1:
+        return None
+    history = pg.query(spec, endpoint, f"SELECT pg_read_file('pg_wal/{timeline}.history')")
+    parent, fork, *_ = history.splitlines()[-1].split()
+    if int(parent) != spec["source_timeline"]:
+        return None
+    flushed = pg.query(spec, endpoint, "SELECT pg_current_wal_flush_lsn()")
+    return min(pg.lsn(fork), pg.lsn(flushed))
+
+
+def confirm(spec, key, required, endpoint):
+    with closing(database(spec, "supervisor")) as db, db:
+        _, target, cutoff, saved, prepared, issued, confirmed = locked_switch(db, spec, key)
+        if prepared is None or required != prepared["required"] or not issued:
+            return "unknown"
+        covered = successor(spec, endpoint)
+        if covered is None or covered < required:
+            return "unknown"
+        actual = incarnation(spec, endpoint)
+        if actual != target or observe(spec, endpoint) != saved:
+            return "unknown"
+        request = json.loads(key)
+        result = request_key(dict(actual=actual, cutoff=cutoff, replayed=required,
+                                  writer=dict(request=request, role="writer", applied=dict(
+                                      lineage=request["watermark"]["lineage"], offset=covered))))
+        if confirmed is None:
+            db.execute("UPDATE control SET confirmed = ?, activations = activations + 1", (result,))
+        else:
+            assert result == confirmed
+        return result
 
 
 def read_spec(path):
@@ -213,10 +278,25 @@ def callback(path, action, request, *extra):
     if action == "exclude":
         return "excluded" if exclude(spec, key, int(extra[0])) else "unknown"
     if action == "applied":
+        with closing(database(spec, "supervisor")) as db, db:
+            if db.execute("SELECT prepared IS NOT NULL FROM control").fetchone()[0]:
+                return locked_switch(db, spec, key)[4]["required"]
         offset = candidate_replay(spec)
         return offset if offset is not None else "unknown"
+    if action == "prepare-interrupt":
+        prepare(spec, key, int(extra[0]))
+        os._exit(71)
+    if action == "issue-interrupt":
+        assert issue(spec, key, int(extra[0]))
+        os._exit(72)
     if action == "activate":
-        return activate(spec, key, int(extra[0]))
+        required = int(extra[0])
+        with closing(database(spec, "supervisor")) as db, db:
+            prepared = locked_switch(db, spec, key)[4]
+        if prepared is None:
+            prepare(spec, key, required)
+            assert issue(spec, key, required)
+        return confirm(spec, key, required, pg.NEW)
     raise ValueError(f"unsupported callback {action}")
 
 
@@ -231,6 +311,15 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         denied = pg.sql(spec, pg.OLD, "CREATE DATABASE late", pg.ROLE, check=False)
         assert denied.returncode != 0 and "permission denied to create database" in denied.stderr
         pg.setup_standby(spec)
+        # A second, isolated endpoint follows the same source. It never
+        # receives an application route, even when reporting a writer role.
+        pg.pg(spec, "pg_basebackup", "--pgdata", work / "cross", "--wal-method=stream",
+              "--checkpoint=fast", "--write-recovery-conf", "--no-password", "--dbname",
+              f"host='{work / 'primary-socket'}' port=5432 user=hydra_fixture_replicator "
+              "application_name=cross connect_timeout=5")
+        with (work / "cross" / "postgresql.conf").open("a") as config:
+            config.write("\nrecovery_target_timeline = 'current'\n")
+        pg.setup_server(spec, "cross")
         spec["system_id"] = pg.query(spec, pg.OLD, "SELECT system_identifier FROM pg_control_system()")
         spec["source_timeline"] = int(pg.query(spec, pg.OLD, "SELECT timeline_id FROM pg_control_checkpoint()"))
         spec["lineage"] = f"postgres:{spec['system_id']}:{spec['source_timeline']}"
@@ -246,6 +335,7 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         }
         spec["databases"] = inventory(spec, pg.OLD)
         spec["candidate"] = pg.NEW
+        spec["target"] = incarnation(spec, pg.NEW)
         spec_path = work / "fixture.json"
         spec_path.write_text(json.dumps(spec))
         old_pid = int((work / pg.OLD / "postmaster.pid").read_text().splitlines()[0])
@@ -253,10 +343,13 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             database_.execute("""
                 CREATE TABLE control (enabled INTEGER NOT NULL, held_by TEXT, pid INTEGER NOT NULL,
                      system_id TEXT NOT NULL, excluded INTEGER NOT NULL, activations INTEGER NOT NULL,
-                     binding TEXT NOT NULL) STRICT
+                     binding TEXT NOT NULL, target TEXT NOT NULL, prepared TEXT,
+                     issued INTEGER NOT NULL DEFAULT 0, confirmed TEXT) STRICT
             """)
-            database_.execute("INSERT INTO control VALUES (0, NULL, ?, ?, 0, 0, ?)",
-                              (old_pid, spec["system_id"], switch_key(spec)))
+            database_.execute("""
+                INSERT INTO control (enabled, pid, system_id, excluded, activations, binding, target)
+                VALUES (0, ?, ?, 0, 0, ?, ?)
+            """, (old_pid, spec["system_id"], switch_key(spec), spec["target"]))
         with closing(database(spec, "acknowledgements")) as database_, database_:
             database_.execute("""
                 CREATE TABLE admission (closed_by TEXT, watermark INTEGER NOT NULL, snapshot TEXT NOT NULL) STRICT
@@ -289,6 +382,8 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         assert authorize(spec, snapshot, pg.lsn(cutoff))
         assert pg.query(spec, pg.NEW, f"SELECT pg_last_wal_replay_lsn() < '{cutoff}'::pg_lsn") == "t"
 
+        pg.wait_for("isolated sibling applied protected cut", lambda: pg.query(spec, "cross",
+            f"SELECT pg_last_wal_replay_lsn() >= '{cutoff}'::pg_lsn") == "t")
         old_connection = subprocess.Popen(
             [str(Path(pg_bin) / "psql"), *map(str, pg.psql_args(spec, pg.OLD, pg.ROLE))],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
@@ -339,9 +434,10 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         # target may authorize promotion, even with a valid replay offset.
         applied = candidate_replay(spec)
         assert applied is not None and applied >= pg.lsn(cutoff)
-        for change in ({"databases": ["postgres"]}, {"candidate": "other-replica"}):
+        other_target = incarnation(spec, "cross")
+        for change in ({"databases": ["postgres"]}, {"candidate": "other-replica"}, {"target": other_target}):
             try:
-                activate({**spec, **change}, request_key(spec["request"]), applied)
+                prepare({**spec, **change}, request_key(spec["request"]), applied)
             except ValueError as error:
                 assert "retained writer inventory or candidate" in str(error)
             else:
@@ -350,16 +446,45 @@ def run(common, lean, driver, pg_bin, sqlite, work):
             with closing(database(spec, "supervisor")) as database_:
                 assert database_.execute("SELECT activations FROM control").fetchone() == (0,)
         try:
-            activate(spec, request_key(spec["request"]), spec["baseline"])
+            prepare(spec, request_key(spec["request"]), spec["baseline"])
         except ValueError as error:
             assert "below the retained cutoff" in str(error)
         else:
             raise AssertionError("weak cutoff authorized promotion")
         assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
         print("retained switch rejected omitted sibling, changed candidate and weak cutoff", flush=True)
+        drive("prepare-interrupt")
+        drive("unconfirmed")
+        key = request_key(spec["request"])
+        with closing(database(spec, "supervisor")) as db:
+            prepared, issued, count = db.execute("SELECT prepared, issued, activations FROM control").fetchone()
+        required = json.loads(prepared)["required"]
+        assert required >= pg.lsn(cutoff) and (issued, count) == (0, 0)
+        assert not issue({**spec, "target": other_target}, key, required)
+        assert pg.query(spec, pg.NEW, "SELECT pg_is_in_recovery()") == "t"
+        print("interrupted preparation survived restart without issuing promotion", flush=True)
+        drive("issue-interrupt")
+        assert successor(spec, pg.NEW) >= required
+        assert not issue(spec, key, required)
+        assert pg.query(spec, "cross", "SELECT pg_promote(true, 10)") == "t"
+        assert successor(spec, "cross") >= required
+        assert observe(spec, "cross") == observe(spec, pg.NEW)
+        assert incarnation(spec, "cross") != incarnation(spec, pg.NEW)
+        assert confirm(spec, key, required, "cross") == "unknown"
+        assert confirm(spec, key, required - 1, pg.NEW) == "unknown"
+        with closing(database(spec, "supervisor")) as db:
+            assert db.execute("SELECT prepared, issued, confirmed, activations FROM control").fetchone() == (
+                prepared, 1, None, 0)
+        print("active writer survived callback exit, crossed direct successor refused", flush=True)
+        crossed = work / "different-incarnation.json"
+        crossed.write_text(json.dumps({**spec, "target": incarnation(spec, "cross")}))
+        drive("unconfirmed", crossed)
         drive("publish-lost")
         drive("recover")
         receipt = json.loads((work / "first-receipt.json").read_text())
+        assert receipt["replayed"]["applied"]["offset"] == required
+        assert receipt["activated"]["applied"]["offset"] == successor(spec, pg.NEW)
+        assert confirm(spec, key, required, pg.NEW) != "unknown"
         assert receipt["fence"]["watermark"] == {"lineage": spec["lineage"], "offset": pg.lsn(cutoff)}
         expected = retained_acknowledgement(spec, request_key(spec["request"]))[1]
         assert observe(spec, pg.NEW) == expected
@@ -381,6 +506,8 @@ def run(common, lean, driver, pg_bin, sqlite, work):
         if old_connection is not None and old_connection.poll() is None:
             old_connection.terminate()
             old_connection.wait(timeout=5)
+        if (work / "cross" / "postmaster.pid").exists():
+            pg.pg(spec, "pg_ctl", "-D", work / "cross", "-w", "-t", "12", "-m", "immediate", "stop")
         pg.stop_servers(spec)
 
 
