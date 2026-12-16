@@ -244,16 +244,19 @@ in
             *evaluation_env, verifier, "capture", "${sqlite}", "${database}", iets,
             run["invocation"], binding_for(run), "--", *capture_args(run),
         ]), timeout=timeout)
+        # Retain the original positions separately from the independent preview.
+        rows = evaluator.succeed(shlex.join([
+            "${sqlite}", "-readonly", "${database}",
+            "SELECT json_array(ordinal, json(CAST(report AS TEXT))) FROM hydra_eval_reports "
+            f"WHERE invocation='{run['invocation']}' AND number='0' ORDER BY length(ordinal), ordinal",
+        ]), timeout=rpc_timeout)
+        recorded = [json.loads(line) for line in rows.splitlines()]
+        assert [i for i, _ in recorded] == [str(i) for i in range(len(expected))], recorded
+        assert selected_reports(run, "\n".join(json.dumps(row) for _, row in recorded)) == expected
+        offers[run["invocation"]]["order"] = [row["attrPath"] for _, row in recorded]
         receipt = observe(run)
         observed = {tuple(job["name"]): (job["drvPath"], job["outputs"]) for job in receipt["jobs"]}
         assert observed == expected, (observed, expected)
-        # Cross-check the remote projection against the original instantiating rows.
-        rows = evaluator.succeed(shlex.join([
-            "${sqlite}", "-readonly", "${database}",
-            "SELECT json(CAST(report AS TEXT)) FROM hydra_eval_reports "
-            f"WHERE invocation='{run['invocation']}' AND number='0'",
-        ]), timeout=rpc_timeout)
-        assert selected_reports(run, rows) == expected
         assert invalid_derivations(paths) == set(), paths
         return receipt
 
@@ -309,6 +312,12 @@ in
         reversed_offer = dict(offer, jobs=jobs[::-1])
         replay = controller.succeed(shlex.join([*command, json.dumps(reversed_offer)]), timeout=rpc_timeout)
         assert json.loads(replay) == first
+        order = offer["order"]
+        moved = dict(offer, order=[order[1], order[0], *order[2:]])
+        status, message = controller.execute(shlex.join([
+            *command, json.dumps(moved),
+        ]) + " 2>&1", timeout=rpc_timeout)
+        assert status != 0 and "release citation mismatch" in message, message
         for changed in [
             dict(offer, binding=binding_for(later)),
             dict(offer, jobs=jobs[:-1]),

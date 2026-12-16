@@ -52,6 +52,30 @@ public theorem matchesInventory_iff {Binding Name Job : Type}
     exact ⟨bound, unique, (rows.map Prod.fst).trans
       ((List.perm_ext_iff_of_nodup unique inventory).mpr names).symm, rows⟩
 
+section
+
+variable {Report Job Name Output Derivation Reference : Type} [BEq Name]
+
+/-- Project a reported job to the one output fixed by the independent
+selection. Unselected jobs, diagnostics and unavailable outputs leave holes. -/
+public def citeOutput (selection : List (Name × Output))
+    (inspect : Report → Name × Option Job)
+    (direct : Job → Output → Option (Derivation × Reference))
+    (row : Report) : Option (Name × Derivation × Output × Reference) := do
+  let (name, some job) := inspect row | none
+  let output ← selection.lookup name
+  let (drv, reference) ← direct job output
+  return (name, drv, output, reference)
+
+/-- Preserve every original report position, independently of selection
+and preview order. An output reference here only describes a declaration. -/
+@[expose] public def orderedOutputs (selection : List (Name × Output))
+    (inspect : Report → Name × Option Job)
+    (direct : Job → Output → Option (Derivation × Reference)) (rows : List Report) :=
+  rows.map (citeOutput selection inspect direct)
+
+end
+
 /-- A finite committed view of a configured scope. The qualified sources
 retain the correlation between occurrence and effective inputs. -/
 public structure Snapshot (Request Id InputKey : Type) where
