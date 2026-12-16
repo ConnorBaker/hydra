@@ -45,6 +45,7 @@ import HydraWorkerFilesystemLaws.NixExecutionBoundary.Joined
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Replay
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Service
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.Admitted
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Lifetime
 import HydraWorkerRecoverySQLite.Recovery
 import HydraWorkerRecovery.Recovery.Core
@@ -1397,6 +1398,18 @@ A detached `execute` returning `completed` checked the decoded ledger origin and
 A SQLite claim can remain readable after settlement. In `lean-tests/ExecutionBoundary.lean`, record prevention, release the hold and call the detached entry. A changed claimant fails lookup. The original handoff at the intact decision fails before checking the derivation. With copied metadata in separate directories or the decision moved aside, the same lookup succeeds and the handoff reaches the derivation check. The fixture supplies a nonexistent executable. The check fails and the local gate records a join while the ledger still reports prevention.
 
 These controls track admission and recorded outcomes. The provider must still justify the physical history, containment and drain of all earlier and delegated work.
+:::
+
+:::theorem "managed-warm-detached-entry" (parent := "worker-control-implementation") (uses := "managed-admission-rpc, postgres-warm-managed-launch, managed-nix-claim-entry, managed-nix-decision-fence") (lean := "Hydra.Agent.NixExecutionBoundary.AdmittedInput, Hydra.Agent.NixExecutionBoundary.AdmittedRead, Hydra.Agent.NixExecutionBoundary.AdmittedRead.port, Hydra.Agent.NixExecutionBoundary.completed_admitted_entry, Hydra.Agent.NixExecutionBoundary.executeAdmitted, Hydra.Agent.NixExecutionBoundary.openAdmittedExecution")
+A completed detached invocation yields its original worker instance, the remote route in its handoff and the local decision and completion trace. When the execution payload decodes to the handoff's route, that trace includes a positive managed admission read for the original instance and the exact local occurrence. This read supplies no quiescence evidence. Retirement and entry compete for the same decision in the original protected directory.
+:::
+
+:::proof "managed-warm-detached-entry"
+`lean-tests/ManagedWarmEntry.lean` uses the PostgreSQL managed provider and a gRPC loopback. Pause the detached entry after its positive read. Retire the claim, publish prevention and record it in PostgreSQL. Replace the worker instance, then resume the paused entry. The local decision refuses entry and the charge remains held.
+
+In the reverse order, start the instrumented command through the worker's detached entry. The replacement is refused while the command is active. Let the command return a failure and record the whole-action join, then replace the worker instance. Both charges remain held.
+
+The fixture uses a capture manager and an instrumented command. Local verification ran the worker entry through its generated wrapper with the pinned Lean interpreter. The worker listener still refuses instance-bound managed Nix. Its claim-to-handoff activation, evidence publication and deployment-scale containment remain open.
 :::
 
 :::theorem "managed-nix-disposition" (parent := "worker-control-implementation") (uses := "managed-nix-claim-entry, routed-worker-pre-entry-retry") (lean := "Hydra.Agent.NixExecutionBoundary.PendingRoute, Hydra.Agent.NixExecutionBoundary.retry_before_entry, Hydra.Agent.NixExecutionBoundary.PendingRoute.routed, Hydra.Agent.NixExecutionBoundary.Entered, Hydra.Agent.NixExecutionBoundary.Entered.interrupted, Hydra.Agent.NixExecutionBoundary.JoinRecorded, Hydra.Agent.NixExecutionBoundary.Entered.returned")

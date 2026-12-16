@@ -161,6 +161,22 @@ let
     ${pkgs.coreutils}/bin/mv "$HYDRA_TEST_LOG.pending" "$HYDRA_TEST_LOG"
     exit "$status"
   '';
+  warmEntryManager = pkgs.writeShellScript "hydra-warm-entry-manager" ''
+    while [ "$#" -gt 0 ] && [ "$1" != -- ]; do shift; done
+    test "$#" -eq 4 || exit 30
+    shift
+    test "$2" = --execute-managed-warm-nix || exit 31
+    printf '%s' "$3" > "$HYDRA_WARM_ENTRY_DIR/handoff"
+    exit 24
+  '';
+  warmEntryCommand = pkgs.writeShellScript "hydra-warm-entry-command" ''
+    printf '%s\n' "$*" >> "$HYDRA_WARM_ENTRY_DIR/entered"
+    for ((attempt = 0; attempt < 600; ++attempt)); do
+      if [ -e "$HYDRA_WARM_ENTRY_DIR/release" ]; then exit 24; fi
+      ${pkgs.coreutils}/bin/sleep 0.02
+    done
+    exit 32
+  '';
   runWorkerRouteCheck = ''
     mkdir "$TMPDIR/worker-route-check"
     ${pkgs.coreutils}/bin/timeout --kill-after=5s 60s \
@@ -494,6 +510,10 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
     PGDATABASE=warm_managed check_lean --run ${./WarmLedgerPostgres.lean} managed-seed "$pg_bin/psql" "$TMPDIR/managed-history" warm_generic
     "$pg_bin/createdb" managed_admission_rpc
     PGDATABASE=managed_admission_rpc PATH=${pkgs.gzip}/bin check_lean --run ${./ManagedAdmissionGrpc.lean} "$pg_bin/psql"
+    "$pg_bin/createdb" managed_warm_entry
+    PGDATABASE=managed_warm_entry HYDRA_WARM_ENTRY_DIR="$TMPDIR/warm-entry" PATH=${pkgs.gzip}/bin \
+      check_lean --run ${./ManagedWarmEntry.lean} "$pg_bin/psql" ${pkgs.lib.getExe packagedWorker} \
+      ${warmEntryManager} ${warmEntryCommand} "$TMPDIR/warm-entry"
     "$pg_bin/createdb" named_launch
     "$pg_bin/createdb" named_ordinary
     PGDATABASE=named_launch check_lean --run ${./NamedLaunchPostgres.lean} seed "$pg_bin/psql" named_ordinary
