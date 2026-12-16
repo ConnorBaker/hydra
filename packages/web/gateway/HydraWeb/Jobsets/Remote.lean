@@ -1042,8 +1042,9 @@ private def RemoteService.readBuild (service : RemoteService) (observed : Option
       return { observe := publication, finish := fun deadline => do
         let untilMs := min deadline ((← IO.monoMsNow) + route.timeoutMs)
         return query.build (some (← result.withActivities scope route untilMs)) }
-    | .terminal .. =>
-      return { finish := fun _ => pure (Build.scheduled selection .failed evidence.derivationPath evidence.outputs none) }
+    | .terminal _ outcome =>
+      return { finish := fun _ => pure (Build.scheduled selection
+        (directStatus (.terminal outcome) false) evidence.derivationPath evidence.outputs none) }
     | .unknown | .pending _ =>
       return { finish := fun _ => pure (Build.scheduled selection .pending evidence.derivationPath evidence.outputs message) }
   let build ← service.readUnreserved observed intent key

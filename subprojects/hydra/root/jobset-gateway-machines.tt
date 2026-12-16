@@ -107,6 +107,7 @@
     <p>No worker labels reported. Running <strong>[% row.running %]</strong> &middot;
       Pending <strong>[% row.pending %]</strong> &middot;
       Failed <strong>[% row.failed %]</strong> &middot;
+      Cancelled <strong>[% row.cancelled %]</strong> &middot;
       Unconfirmed <strong>[% row.unconfirmed %]</strong> &middot;
       Succeeded <strong>[% row.succeeded %]</strong></p>
   [% ELSIF work.rows.size %]
@@ -114,7 +115,7 @@
       A running build does not establish that a worker is online or holds a slot.</p>
     <div class="gateway-results table-responsive">
       <table class="table table-sm table-striped gateway-records">
-        <thead><tr><th>Worker label</th><th>Running</th><th>Pending</th><th>Failed</th><th>Unconfirmed</th><th>Succeeded</th></tr></thead>
+        <thead><tr><th>Worker label</th><th>Running</th><th>Pending</th><th>Failed</th><th>Cancelled</th><th>Unconfirmed</th><th>Succeeded</th></tr></thead>
         <tbody>
           [% FOREACH row IN work.rows %]
             <tr>
@@ -126,6 +127,7 @@
               <td data-field="Running">[% row.running %]</td>
               <td data-field="Pending">[% row.pending %]</td>
               <td data-field="Failed">[% row.failed %]</td>
+              <td data-field="Cancelled">[% row.cancelled %]</td>
               <td data-field="Unconfirmed">[% row.unconfirmed %]</td>
               <td data-field="Succeeded">[% row.succeeded %]</td>
             </tr>

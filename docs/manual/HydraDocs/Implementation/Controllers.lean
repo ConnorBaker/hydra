@@ -118,6 +118,7 @@ import HydraWebLaws.Jobsets.ScheduledRead
 import HydraWeb.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedResult
 import HydraWebLaws.Jobsets.SharedRefusal
+import HydraWebLaws.Jobsets.DecisionStatus
 import HydraWebLocal.Jobsets.Inventory
 import HydraWeb.Jobsets.Verdict
 import HydraWebLaws.Jobsets.PublicationReads
@@ -276,6 +277,14 @@ A different parent attempt or missing selected output stops the caller before it
 The SQLite opener rejects version 1. Keep its historical receipts with their original registry. New decisions require separate provisioning or an audited migration establishing the accepted policy for outstanding work. The history fixture checks that a rejected upgrade preserves the original result and that a changed origin, derivation, ordinal or output keeps only the raw terminal status.
 
 {bpref "request-policy-refinement"}[Deployment] must link the accepted generation to the parent, ordinal and report bytes, maintain the bound registry through use, and trust the store’s observations. A pending claim requires independent recovery evidence. Reopening it gives no permission to relaunch.
+
+:::theorem "realization-decision-status" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal") (lean := "Hydra.Web.Jobsets.DecisionStatus.direct, Hydra.Web.Jobsets.DecisionStatus.ordinary, Hydra.Web.Jobsets.DecisionStatus.scheduled, Hydra.Web.Jobsets.DecisionStatus.cancelled_iff")
+A direct completion read reports failure exactly for a recorded failure, and cancellation exactly for a recorded cancellation. In ordinary mode a cached success supplies neither path nor worker without a successful decision. A scheduled failure or cancellation bypasses the result probe and publication read, preserving the selected job, output and derivation. A dispatch interrupted without a decision remains uncertain. It cannot supply either negative decision.
+
+The durable run reports cancellation exactly when accounting is complete, evaluation succeeded, the builds match the selected names and outputs including multiplicity, at least one build was cancelled and every other build succeeded or was cancelled. A pending sibling keeps the run open. An independently failed sibling in a complete terminal inventory still defeats the run.
+
+`JobsetGateway.lean` checks the JSON history response and a cached success against cancellation, failure and unknown history. The Perl client accepts `cancelled` in run and build records and rejects a path or publication on that build. Update clients that validate the status vocabulary before enabling a gateway that can return cancellations. The history reader assumes the registration still identifies the right request and its original decision policy.
+:::
 
 :::theorem "local-jobset-uncertainty" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway") (lean := "Hydra.Web.Jobsets.localBuild_unconfirmed_iff, Hydra.Web.Jobsets.localStatus_of_unconfirmed")
 A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.
@@ -1185,7 +1194,7 @@ The receiver verifies the captured addresses and then queries that root recursiv
 These observations can occur at different times. The proof constructs the Lean JSON value before encoding it as response bytes. Delivery, browser rendering, continued retention and a common capture across builds remain separate obligations.
 :::
 
-`JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.
+`JobsetGateway.lean` checks the historical route over loopback after an uncertain trigger and retry. The fixture supplies a retained build, a pending run without builds, a cancelled build and an unconfirmed build without an output path. Each returns 200 with its own JSON. A missing run returns 404. A service error or a mismatched jobset, epoch or run ID returns 500. The fixture also checks that identical trigger responses in different projects cannot justify serving one project’s record in the other.
 
 :::theorem "native-opened-publication" (parent := "jobset-web-implementation") (uses := "jobset-trigger-http-session, jobset-history-http-body, jobset-gateway-endpoint, native-trigger-retained-read") (lean := "Hydra.Web.Jobsets.NativeAttribution.opened_routes, Hydra.Web.Jobsets.NativeAttribution.opened_publication")
 Open one gateway with `openRemoteService`. Its trigger and historical reader use the same durable service, including when a separate controller handles reconciliation. Start the trigger handler in the state returned by opening. Suppose it produces a durable 202 for a decoded token. Run any successful intervening IO action and pass its final state to the historical GET callback. Match the decoded route to the project, jobset and returned invocation. A 200 response then carries the UTF-8 JSON bytes of a checked answer to that exact gateway command. The command and answer form a complete session exchange.

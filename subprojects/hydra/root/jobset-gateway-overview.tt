@@ -1,6 +1,6 @@
 [% projects = c.controller('Project') %]
 [% jobsets = c.controller('Jobset') %]
-[% colours = { running = 'primary', pending = 'warning', failed = 'danger', unconfirmed = 'warning', succeeded = 'success' } %]
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger', cancelled = 'secondary', unconfirmed = 'warning', succeeded = 'success' } %]
 <div class="gateway-results table-responsive">
   <table class="table table-sm table-striped clickable-rows gateway-records">
     <thead>
@@ -36,7 +36,7 @@
               <td data-field="Evaluation"><span class="badge badge-[% colours.$state %]">[% state | ucfirst %]</span></td>
               <td data-field="Reported builds">
                 [% counts = jobsets.gatewayBuildCounts(j.activity.builds) %]
-                [% FOREACH key IN ['failed', 'unconfirmed', 'running', 'pending', 'succeeded'] %]
+                [% FOREACH key IN ['failed', 'cancelled', 'unconfirmed', 'running', 'pending', 'succeeded'] %]
                   [% IF counts.$key %]<span class="badge badge-[% colours.$key %] mr-1">[% counts.$key _ ' ' _ key %]</span>[% END %]
                 [% END %]
                 [% UNLESS j.activity.builds.size %]0[% END %]

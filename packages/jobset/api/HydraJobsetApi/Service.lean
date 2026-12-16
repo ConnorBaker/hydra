@@ -30,6 +30,8 @@ public inductive Status where
   | failed
   /-- Local observation ended without establishing the realization outcome. -/
   | unconfirmed
+  /-- The completion authority explicitly cancelled this work. -/
+  | cancelled
   deriving BEq, ReflBEq, LawfulBEq, Repr
 
 public instance : ToJson Status := ⟨fun status => toJson (match status with
@@ -37,7 +39,8 @@ public instance : ToJson Status := ⟨fun status => toJson (match status with
   | .running => "running"
   | .succeeded => "succeeded"
   | .failed => "failed"
-  | .unconfirmed => "unconfirmed")⟩
+  | .unconfirmed => "unconfirmed"
+  | .cancelled => "cancelled")⟩
 
 /-- Evaluation status observed independently of realization. -/
 public structure EvaluationStatus where

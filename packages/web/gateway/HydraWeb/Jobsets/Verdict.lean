@@ -21,6 +21,9 @@ public def verdict (selections : Array Selection) (evaluation : EvaluationStatus
   | .accounted =>
     if evaluation.status == .succeeded && builds.all (·.status == .succeeded) &&
         exactSelections selections builds then (.succeeded, none)
+    else if evaluation.status == .succeeded && builds.any (·.status == .cancelled) &&
+        builds.all (fun b => b.status == .succeeded || b.status == .cancelled) &&
+        exactSelections selections builds then (.cancelled, none)
     else
       let missing := builds.size < selections.size
       let failed := evaluation.status == .failed || builds.any (·.status == .failed)

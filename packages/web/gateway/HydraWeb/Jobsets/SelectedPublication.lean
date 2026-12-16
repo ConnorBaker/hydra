@@ -18,7 +18,8 @@ independently of current availability. -/
 public def directStatus (history : Hydra.Completion.Observation) (active : Bool) : Status :=
   match history with
   | .terminal .succeeded => .succeeded
-  | .terminal _ => .failed
+  | .terminal .failed => .failed
+  | .terminal .cancelled => .cancelled
   | _ => if active then .running else .pending
 
 namespace Publication

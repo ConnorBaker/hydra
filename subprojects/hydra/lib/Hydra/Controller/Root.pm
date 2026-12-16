@@ -400,9 +400,9 @@ sub _gatewayStatus {
     my $history = $query->{history};
     badRequest($c, 'Invalid run history request.')
         if (defined $history && (ref $history || $history ne '1')) || (!$history && exists $query->{before});
-    my @states = qw(running pending failed unconfirmed succeeded);
+    my @states = qw(running pending failed cancelled unconfirmed succeeded);
     push @states, qw(unavailable idle) if !$history && $view eq 'all';
-    push @states, qw(cancelled unavailable) if $history;
+    push @states, qw(unavailable) if $history;
     @states = qw(running pending) if $view eq 'queue';
     @states = qw(running) if $view eq 'running';
     my $state = $query->{state} // 'all';
@@ -422,7 +422,7 @@ sub _gatewayStatus {
     $c->stash->{gatewayView} = $view;
     $c->stash->{gatewayState} = $state;
     my %params = (%scopeQuery, view => $view, state => $state);
-    my $alternate = $state eq 'all' || grep { $_ eq $state } qw(running pending failed succeeded unconfirmed);
+    my $alternate = $state eq 'all' || grep { $_ eq $state } qw(running pending failed cancelled succeeded unconfirmed);
     $c->stash->{gatewaySwitch} = $c->uri_for('/status', {
         %params, state => $alternate ? $state : 'all', ($history ? () : (history => 1)),
     });
@@ -505,7 +505,7 @@ sub _gatewayRunner {
     }
     $overview{rows} = [map { +{ status => $_, evaluations => $counts{$_}{evaluations} // 0,
                                builds => $counts{$_}{builds} // 0 } }
-                      qw(running pending failed unconfirmed succeeded)] if @activity;
+                      qw(running pending failed cancelled unconfirmed succeeded)] if @activity;
     $c->stash->{template} = 'jobset-gateway-runner.tt';
     $c->stash->{runner} = \%overview;
     return $self->status_ok($c, entity => \%overview);
@@ -564,7 +564,7 @@ sub _workerActivity {
         $activity->{rows} = [map {
             my $worker = $_;
             my $counts = defined $worker ? $labels{$worker} : \%missing;
-            +{worker => $worker, map { $_ => $counts->{$_} // 0 } qw(running pending failed unconfirmed succeeded)}
+            +{worker => $worker, map { $_ => $counts->{$_} // 0 } qw(running pending failed cancelled unconfirmed succeeded)}
         } @workers];
     }
     return $activity;

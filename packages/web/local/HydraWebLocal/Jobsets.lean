@@ -301,6 +301,7 @@ private def directWork (status : Status) : Work :=
       | .running => .running
       | .succeeded => .succeeded
       | .failed => .failed
+      | .cancelled => .cancelled
       | .unconfirmed => .unconfirmed) }
 
 /-- Capture the index and histories in one observation. Resolve only this

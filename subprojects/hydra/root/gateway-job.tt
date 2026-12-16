@@ -1,7 +1,7 @@
 [% USE HTML %]
 [% label = gatewayJobName(gatewayJobSegments) %]
 [% scope = gatewayJobsetName.0 _ '/' _ gatewayJobsetName.1 %]
-[% colours = { running = 'primary', pending = 'warning', failed = 'danger',
+[% colours = { running = 'primary', pending = 'warning', failed = 'danger', cancelled = 'secondary',
                unconfirmed = 'warning', succeeded = 'success' } %]
 [% WRAPPER layout.tt title="Job $scope/$label" hideHeader=1 %]
   <div class="page-header gateway-header text-break" role="heading" aria-level="1">

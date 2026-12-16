@@ -183,7 +183,7 @@ for my $bad ({topology => $direct}, {topology => {}}, {topology => {%$pool, real
         +{%$build, selection => {name => [$_->[0]], output => 'out'},
           worker => $_->[1], status => $_->[2], endpoint => 'private'}
     } (['a', '<agent>', 'running'], ['b', '<agent>', 'failed'], ['c', '0', 'succeeded'],
-       ['d', '', 'pending'], ['e', undef, 'unconfirmed']);
+       ['d', '', 'pending'], ['e', undef, 'unconfirmed'], ['f', undef, 'cancelled']);
     local $ops->{jobsets} = [
         {%$row, activity => {%$activity, builds => \@builds}},
         {%$row, name => 'other', enabled => JSON::MaybeXS::false,
@@ -198,15 +198,15 @@ for my $bad ({topology => $direct}, {topology => {}}, {topology => {%$pool, real
     like($payload, qr/"worker":"0"/, 'numeric worker label remains a string');
     unlike($payload, qr/private/, 'no unrecognized build fields');
     my $counts = sub {
-        my ($worker, $running, $pending, $failed, $unconfirmed, $succeeded) = @_;
+        my ($worker, $running, $pending, $failed, $unconfirmed, $succeeded, $cancelled) = @_;
         return {worker => $worker, running => $running, pending => $pending, failed => $failed,
-                unconfirmed => $unconfirmed, succeeded => $succeeded};
+                unconfirmed => $unconfirmed, succeeded => $succeeded, cancelled => $cancelled // 0};
     };
     is_deeply($work->{rows}, [
         $counts->('', 0, 1, 0, 0, 0),
         $counts->('0', 0, 0, 0, 0, 1),
         $counts->('<agent>', 2, 0, 1, 0, 0),
-        $counts->(undef, 0, 0, 0, 1, 0),
+        $counts->(undef, 0, 0, 0, 1, 0, 1),
     ], 'build statuses grouped by exact label across latest runs, separate from routes');
     my $html = page('/machines')->decoded_content;
     is_deeply(\@reads, ['GET /api/v1/operations', 'GET /api/v1/operations'], 'one read per representation');

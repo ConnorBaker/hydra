@@ -213,6 +213,10 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     id := 12, source := "uncertain revision", status := .unconfirmed
     builds := #[{ selection, status := .unconfirmed, derivationPath := "/retry.drv"
                   publication := some ⟨"receiver", false, some "recheck pending"⟩ }] } }
+  let cancelled := { retained with run := {
+    id := 13, source := "cancelled revision", status := .cancelled
+    evaluation := ⟨.succeeded, none⟩
+    builds := #[{ selection, status := .cancelled, derivationPath := "/cancelled.drv" }] } }
   let calls ← IO.mkRef 0
   let submissions ← IO.mkRef (#[] : Array (String × String × Bool × Option String))
   let service : Hydra.Jobset.Service := {
@@ -228,6 +232,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
       if id == 10 then throw (IO.userError "private history diagnostic")
       if id == 11 then return some pending
       if id == 12 then return some uncertain
+      if id == 13 then return some cancelled
       return some retained
     trigger := fun project name force id => do
       submissions.modify (·.push (project, name, force, id))
@@ -422,7 +427,7 @@ private def checkCommands (curl : System.FilePath) : IO Unit := do
     -- also follow a different scope, token and force.
     trigger 202 replay #["--json", r#"{"triggerId":"retry","force":true}"#]
     let history := fun suffix => check ("fixture/publication/runs/" ++ suffix)
-    for row in [retained, pending, uncertain] do
+    for row in [retained, pending, uncertain, cancelled] do
       history s!"71/{row.run.id}" 200 ((toJson row).setObjVal! "logsEnabled" true) #[]
     for suffix in ["72/7", "71/8", "71/10"] do history suffix 500 failure #[]
     history "71/9" 404 (Json.mkObj [("error", toJson "unknown run"), ("code", toJson "unknown_run")]) #[]
@@ -774,6 +779,20 @@ private def checkDirect : IO Unit := do
     let read := fun history source => directBuild ⟨["job"], "out"⟩ ⟨drv, outputs⟩ history false
       (some (.ok r.result)) source
     let success := read (.terminal .succeeded)
+    for source in [DirectResult.ordinary, .shared (some r.result)] do
+      let stopped := read (.terminal .cancelled) source
+      let failed := read (.terminal .failed) source
+      unless stopped.status == .cancelled && (toJson stopped.status) == .str "cancelled" &&
+          stopped.outputPath.isNone && stopped.worker.isNone && stopped.publication.isNone &&
+          failed.status == .failed && failed.outputPath.isNone && (read .unknown source).status == .pending do
+        throw (IO.userError "direct history confused cancellation, failure or uncertainty")
+      let other := { stopped.selection with name := ["other"] }
+      let overall := fun status => (verdict #[stopped.selection, other] ⟨.succeeded, none⟩
+        #[stopped, {stopped with selection := other, status}] .accounted).1
+      unless overall .succeeded == .cancelled && overall .cancelled == .cancelled &&
+          overall .failed == .failed && overall .unconfirmed == .pending &&
+          overall .pending == .pending && overall .running == .pending do
+        throw (IO.userError "cancellation obscured a sibling outcome")
     let ordinary := success .ordinary
     let noLocal := directBuild ⟨["job"], "out"⟩ ⟨drv, outputs⟩ (.terminal .succeeded) false none .ordinary
     let missing := success (.shared none)

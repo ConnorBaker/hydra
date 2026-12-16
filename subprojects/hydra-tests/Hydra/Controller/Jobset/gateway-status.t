@@ -41,7 +41,7 @@ sub page {
     local $activity->{status} = 'failed';
     local $activity->{builds} = [$build,
         map { +{selection => {name => [$_], output => 'out'}, status => $_} }
-        qw(running failed unconfirmed succeeded pending)];
+        qw(running failed cancelled unconfirmed succeeded pending)];
     my $registered = {%$latest, name => 'registered', activity => undef};
     my $empty = {%$latest, name => 'empty', activity => {%$activity, builds => []}};
     push @jobsets, $registered, $empty;
@@ -52,7 +52,7 @@ sub page {
         like($index, qr{/jobset/p/j/run/45/0">Run 0</a>\s*<span[^>]+>Failed</span>}, "$path links exact failed run");
         like($index, qr{data-field="Evaluation"><span[^>]+>Succeeded</span>}, "$path independent evaluation");
         like($index, qr{>2 running</span>}, "$path counts repeated outcomes");
-        for my $status (qw(failed unconfirmed succeeded pending)) {
+        for my $status (qw(failed cancelled unconfirmed succeeded pending)) {
             like($index, qr{>1 $status</span>}, "$path counts $status");
         }
         like($index, qr{>Disabled</span>}, "$path keeps disabled jobsets visible");
@@ -88,6 +88,15 @@ is_deeply(decode_json(page('/status?state=running', 'application/json')->content
     [$rows->[0]], 'running build only, regardless of overall status');
 is(page('/status?state=running&state=idle')->code, 400, 'ambiguous filter');
 is(page('/status?state=queued')->code, 400, 'no inferred executor queue');
+{
+    local $activity->{status} = 'cancelled';
+    local $build->{status} = 'cancelled';
+    my $filtered = decode_json(page('/status?state=cancelled', 'application/json')->content);
+    is_deeply([map { [$_->{status}, $_->{runStatus}] } @{$filtered->{rows}}],
+        [['cancelled', 'cancelled']], 'explicit cancellation survives filtering');
+    is_deeply(decode_json(page('/status?state=failed', 'application/json')->content)->{rows},
+        [], 'cancellation does not count as failure');
+}
 
 is(request(HEAD 'http://localhost/status')->code, 200, 'HEAD reads status');
 @reads = ();

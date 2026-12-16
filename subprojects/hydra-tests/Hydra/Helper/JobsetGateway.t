@@ -70,6 +70,15 @@ my $run = {id => 0, source => 'old', status => 'unconfirmed',
     evaluation => {status => 'succeeded'}, builds => [$build]};
 my $latest = {jobset => {%$detail, latest => $run}};
 is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'unconfirmed run and unverified retention');
+{
+    local $run->{status} = 'cancelled';
+    local $build->{status} = 'cancelled';
+    rejects('cancelled build with a publication', $read, 200, $latest);
+    local $build->{publication} = undef;
+    is_deeply(reply($read, 200, $latest), $latest->{jobset}, 'cancelled run and build');
+    local $build->{outputPath} = '/store/stale';
+    rejects('cancelled build with a result path', $read, 200, $latest);
+}
 $build->{publication}->{retained} = 'false';
 rejects('retention requires a Boolean', $read, 200, $latest);
 $build->{publication}->{retained} = $no;

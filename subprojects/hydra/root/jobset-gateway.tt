@@ -63,7 +63,7 @@
         <h3>Build status for run [% HTML.escape(run.id) %]</h3>
         [% UNLESS run.builds.size %]<p>No builds are available for this run.</p>[% END %]
         <table class="info-table">
-          [% FOREACH state IN ['succeeded', 'failed', 'running', 'pending', 'unconfirmed'] %]
+          [% FOREACH state IN ['succeeded', 'failed', 'cancelled', 'running', 'pending', 'unconfirmed'] %]
             [% IF gatewayCounts.$state %]<tr><th>[% state %]</th><td>[% gatewayCounts.$state %]</td></tr>[% END %]
           [% END %]
         </table>

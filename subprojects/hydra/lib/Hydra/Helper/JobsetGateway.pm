@@ -118,7 +118,7 @@ sub _optional_strings {
 sub _status {
     my ($value) = @_;
     return ref $value eq 'HASH' && _optional_strings($value, 'message')
-        && ($value->{status} // '') =~ /\A(?:pending|running|succeeded|failed|unconfirmed)\z/;
+        && ($value->{status} // '') =~ /\A(?:pending|running|succeeded|failed|cancelled|unconfirmed)\z/;
 }
 
 sub valid_segmented_name {
