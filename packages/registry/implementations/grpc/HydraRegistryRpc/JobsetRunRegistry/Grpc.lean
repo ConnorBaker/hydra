@@ -15,6 +15,21 @@ open Proto.Wire (Field WireType)
 abbrev ByteRegistry := Registry ByteArray ByteArray ByteArray ByteArray
 private abbrev Entry := ByteArray × Run ByteArray ByteArray
 
+/-- A blocked operation returns before constructing the backend action. -/
+def guardScope (allows : ByteArray → Bool) (scope : ByteArray) (act : Unit → IO α) : IO α :=
+  if allows scope then act () else throw (IO.userError "jobset scope belongs to another trigger registry")
+
+/-- Apply the same policy to every registration and observation. A foreign
+scope is never an empty history, even for a previously unseen token. -/
+def restrictScopes (allows : ByteArray → Bool) (registry : ByteRegistry) : ByteRegistry :=
+  { registry with
+    ensure := fun scope key submission candidate =>
+      guardScope allows scope fun _ => registry.ensure scope key submission candidate
+    lookup := fun scope key => guardScope allows scope fun _ => registry.lookup scope key
+    latest := fun scope => guardScope allows scope fun _ => registry.latest scope
+    inventory := fun scope => guardScope allows scope fun _ => registry.inventory scope
+    page := fun scope after limit => guardScope allows scope fun _ => registry.page scope after limit }
+
 /-- Row ceiling for Page in the v1 wire protocol. Oversized replies fail whole. -/
 def maxPageSize : Nat := 256
 

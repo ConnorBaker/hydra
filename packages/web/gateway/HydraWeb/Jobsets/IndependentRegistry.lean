@@ -49,7 +49,7 @@ def RegistryRoute.open (route : RegistryRoute) (sqlite database : System.FilePat
     | none => pure ByteArray.empty
     | some plan => do
       for jobset in jobsets do
-        unless plan.scopes.contains (toJson jobset).compress.toUTF8 do
+        unless plan.allows (toJson jobset).compress.toUTF8 do
           throw (IO.userError "jobset is outside the configured registry scope ownership")
       let some scope := plan.scopes[0]? | throw (IO.userError "missing owned probe scope")
       pure scope
