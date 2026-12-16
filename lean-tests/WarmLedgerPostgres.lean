@@ -274,9 +274,12 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   pool.store.reserve key
   reject (pool.store.grant key 1 {request with claimant := 99}) "unrostered grant"
   discard <| pool.store.grant key 1 request
-  let claim := fun uid => pool.claimAt (route c) uid key d occurrence
+  let handle : Hydra.Agent.Control.DispatchHandle := ⟨key, d⟩
+  let claim := fun uid => pool.admission.claimAt (route c) uid handle occurrence
+  let launchable := pool.admission.readLaunchableAt (route c)
   check ((← claim a) == .refused) "closed gate granted permission"
   ledger.reopen 19 a
+  check (← launchable a handle occurrence).isNone "unconsumed permission looked launchable"
   check ((← journal.claim key d occurrence) == .refused) "generic managed claim bypass"
   check ((← pool.journal.claim key d) == .refused) "direct claim bypass"
   reject (pool.claimAt {route c with claimant := 20} a key d occurrence) "crossed worker route"
@@ -310,6 +313,18 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   let .error blocked := replaced | throw (IO.userError "changed gate over an uncertain claim")
   check (blocked.toString.contains "unconfirmed warm gate activation") "unexpected rebind refusal"
   demand other true (some b) 1
+  check (← launchable b handle occurrence).isSome "current worker lost its retained admission"
+  check (← launchable a handle occurrence).isNone "another instance recovered an entry observation"
+  check (← launchable b {handle with dispatch := {d with descriptor := "other"}} occurrence).isNone
+    "crossed descriptor recovered an entry observation"
+  check (← launchable b {handle with dispatch := {d with assignment := 1}} occurrence).isNone
+    "crossed assignment recovered an entry observation"
+  check (← launchable b {handle with key := ⟨key.request, key.generation + 1⟩} occurrence).isNone
+    "crossed generation recovered an entry observation"
+  check (← launchable b handle {occurrence with occurrence := "other"}).isNone
+    "crossed occurrence recovered an entry observation"
+  reject (pool.admission.readLaunchableAt {route c with scope := c.wireHistory} b handle occurrence)
+    "crossed route received an entry observation"
   check ((← claim a) == .alreadyClaimed) "gave replacement a second launch"
   check ((← claim b) == .alreadyClaimed) "gave original worker a second launch"
   other.reopen 19 b
@@ -323,6 +338,8 @@ def managedSeed (tx generic : Transaction) (file : System.FilePath) : IO Unit :=
   discard <| tx s!"UPDATE hydra_resource_reserved.warm_workers
     SET instance = decode('{Hydra.Sql.encodeBlob old.text.toUTF8}', 'hex') WHERE claimant = 19" false
   other.reopen 19 old
+  check (← launchable b handle occurrence).isNone "superseded worker recovered a launchable occurrence"
+  check (← launchable old handle occurrence).isNone "current worker inherited an older worker's occurrence"
   reject (other.reopen 19 a) "checked only the current UID instead of older retained claims"
   demand other true (some old) 1
 
@@ -342,6 +359,8 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   let original := scope.identity binding
   demand ledger true (some older) 1
   check ((← pool.readInstance key d original) == some b) "claimant lifetime changed on replacement"
+  check (← pool.admission.readLaunchableAt (route c) b ⟨key, d⟩ original).isNone
+    "old retained admission became launchable after restart"
   check (← pool.readInstance key d {original with occurrence := "different"}).isNone "crossed occurrence"
   let some retained ← journal.read key d | throw (IO.userError "lost permission")
   check (retained.identity == original && retained.quiescence.isNone) "lost execution identity"
@@ -374,6 +393,8 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
     "obsolete UID acquired a fresh claim after replacement"
   check ((← pool.claimAt (route c) a fresh d freshIdentity) == .acquired) "fresh claim refused"
   check ((← pool.readInstance fresh d freshIdentity) == some a) "wrong lifetime on fresh claim"
+  let readFresh := pool.admission.readLaunchableAt (route c) a ⟨fresh, d⟩ freshIdentity
+  check (← readFresh).isSome "failed to observe the current retained admission"
   let sibling : Key := ⟨44, 0⟩
   let siblingBinding : Binding := ⟨sibling, d⟩
   let siblingIdentity := scope.identity siblingBinding
@@ -381,6 +402,12 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
   discard <| pool.store.grant sibling 1 ⟨19, none, d.descriptor⟩
   check ((← pool.claimAt (route c) a sibling d siblingIdentity) == .acquired) "sibling claim refused"
   check ((← pool.readInstance sibling d siblingIdentity) == some a) "sibling uses a different UID"
+  let readSibling := pool.admission.readLaunchableAt (route c) a ⟨sibling, d⟩ siblingIdentity
+  check (← readSibling).isSome "current sibling claim was unavailable"
+  let .committed ← pool.store.resolve sibling d.claimant d.assignment .cancelled
+    | throw (IO.userError "failed to cancel the sibling grant")
+  check ((← readSibling).isNone && (← pool.readInstance sibling d siblingIdentity) == some a)
+    "cancelled claim lost its history or still looked launchable"
   let some siblingQuiet ← scope.retire siblingBinding | throw (IO.userError "missing sibling prevention")
   check ((← pool.journal.retire sibling d) == .claimed && (← journal.recordQuiet sibling d siblingQuiet))
     "missing exact sibling closure"
@@ -392,7 +419,14 @@ def managedRecover (tx : Transaction) (file : System.FilePath) : IO Unit := do
     IO.wait release.result!
   try
     IO.wait entered.result!
-    check ((← pool.journal.retire fresh d) == .claimed) "lost fresh claim before join"
+    let pause ← IO.mkRef false
+    let heldWriter ← Managed.reopen (pauseWriter tx pause) c 19
+    pause.set true
+    let retiring ← IO.asTask (prio := .dedicated) (heldWriter.journal.retire fresh d)
+    waitWriter tx "launches"
+    let observed ← readFresh
+    check ((← IO.ofExcept (← IO.wait retiring)) == .claimed) "lost fresh claim before join"
+    check observed.isNone "read waiting behind retirement saw an obsolete launch permission"
     check (← scope.retire freshBinding).isNone "unfinished execution supplied quiescence"
     check (!(← journal.recordQuiet fresh d siblingQuiet)) "recorded another occurrence as this UID's closure"
     reject (ledger.reopen 19 b) "changed gate while old executor still ran"

@@ -3,6 +3,7 @@ module
 public import HydraElasticityPostgres.WarmPool
 public import HydraCompletionPostgres.ResourceReserved.Launch
 public import HydraWorkerRecovery.Recovery.Admission
+public import HydraWorker.NamedAuthority.ManagedAdmission
 import all HydraElasticityPostgres.WarmPool
 import all HydraCompletionPostgres.ResourceReserved
 import all HydraCompletionPostgres.ResourceReserved.Launch
@@ -80,6 +81,18 @@ public structure Pool where
     IO (Option WorkerInstance)
   /-- Bind permission to one executor and execution occurrence on this route. -/
   claimAt : Agent.NamedAuthority.Route → WorkerInstance → Key → GrantRecovery.Dispatch UInt64 UInt64 String → ExecutionIdentity → IO Claim
+  /-- Read the exact still-launchable occurrence for the currently admitted instance. -/
+  readLaunchableAt : Agent.NamedAuthority.Route → WorkerInstance → Key →
+    GrantRecovery.Dispatch UInt64 UInt64 String → (occurrence : ExecutionIdentity) →
+    IO (Option { observed : ExecutionIdentity // observed = occurrence })
+
+/-- Project the protected worker-side operations without exporting maintenance,
+historical inventory or a completion writer. -/
+public def Pool.admission (pool : Pool) : Agent.NamedAuthority.ManagedAdmission where
+  claimAt route worker handle occurrence :=
+    pool.claimAt route worker handle.key handle.dispatch occurrence
+  readLaunchableAt route worker handle occurrence :=
+    pool.readLaunchableAt route worker handle.key handle.dispatch occurrence
 
 private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key) (d : Contract)
     (id : ExecutionIdentity) : IO Claim := do
@@ -127,6 +140,9 @@ public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool 
   let journal := pool.journal
   let managed := journal.managed.map fun methods =>
     {methods with claim := fun _ _ _ => pure .refused}
+  let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
+    unless submitted == ⟨c.wireHistory, c.scope, claimant⟩ && d.claimant == claimant do
+      throw (IO.userError "unexpected managed warm route")
   return {
     store := {store with grant := fun key op request => do
       unless c.claimants.contains request.claimant do throw (IO.userError "worker outside warm fleet")
@@ -141,9 +157,19 @@ public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool 
           USING (request_id, generation, assignment)
         WHERE {exact} AND {identity}), '-')" true)
     claimAt := fun submitted actor key d id => do
-      unless submitted == ⟨c.wireHistory, c.scope, claimant⟩ && d.claimant == claimant do
-        throw (IO.userError "unexpected warm claim route")
+      checkRoute submitted d
       acquire execute actor key d id
+    readLaunchableAt := fun submitted actor key d id => do
+      checkRoute submitted d
+      let occurrence ← exactIdentity id
+      let instanceId := bytes actor.text
+      let some observed ← readLaunchableIn .named execute key d s!"
+        {occurrence} AND l.instance = {instanceId}
+        AND EXISTS (
+          SELECT 1 FROM hydra_resource_reserved.warm_workers w
+          WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
+      if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
+      throw (IO.userError "managed entry observation changed the execution occurrence")
   }
 
 end Hydra.Controller.WarmPool.Postgres.Managed
