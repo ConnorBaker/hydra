@@ -127,6 +127,7 @@ import HydraWorkerRpcLaws.Grpc.Revoke
 import HydraWorkerRpcLaws.Grpc.Routes
 import HydraPlacementLaws.Contention
 import HydraQueueLaws.DurableQueue.EligibilityCheck
+import HydraQueueLaws.DurableQueue.EligibilityLaunch
 import HydraQueueLaws.DurableQueue.ReportGrant
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraWeb.Jobsets.NamedResult
@@ -247,8 +248,18 @@ In the native scheduler fixture a one-entry registration page leads to a realiza
 
 Pair the observations with the actual registration and admission calls. Registry continuity, the original producer and the report’s provenance require independent evidence. The proposal alone identifies neither a physical worker nor an execution.
 
-:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "named-realization-citation-check, registered-report-grant") (tags := "open-obligation")
-*Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Establish endpoint identity, stable capabilities through commit and fresh authorization across replans. A successful check alone cannot guarantee reachability or build features.
+:::theorem "registered-direct-launch" (parent := "queue-admission-implementation") (uses := "registered-report-grant, named-staged-task, worker-footprint-selection") (lean := "Hydra.Controller.DurableQueue.ReportGrant.Submitted.staged, Hydra.Controller.DurableQueue.ReportGrant.checked_path, Hydra.Controller.DurableQueue.ReportGrant.measured_route")
+Take a {bpref "registered-report-grant"}[registered grant] with eligibility enabled. Pair its exact key, operation, claimant, assignment and charged descriptor with a fresh successful Start on a named worker using `selectWork`, `checkLaunches`, a bound instance and dynamic direct staging. The provisioned profile resolves the work on that worker.
+
+The policy’s configured resolver returned a checked observation for the registered selection and metadata client. After checking the dispatch was current, the worker staged the cited derivation. The receiving observation matched the advertised table at receipt. The worker checked the selection again at its configured origin, found the exact local entry still pending, acquired the instance claim and posted the selected action. Each observed system passed its own allowlist. The observations need not agree on the system or the full derivation. Where the report and a declaration both supply a path, they agree. An unknown report path leaves room for different literal declarations.
+
+An earlier successful direct footprint for this proposal identifies the same selection and logical receiving store even if the scheduler policy, worker table or cache changes. Its byte count concerns that earlier observation only. Neither the grant nor the Start needs a measured cost.
+:::
+
+Replacing the worker store under one selector can leave the scheduler’s separate metadata check passing. Conversely, a direct copy can populate the receiver before the worker rejects an unsupported system. A derivation query alone cannot establish physical registration, particularly with a separate evaluation store.
+
+:::theorem "named-realization-eligibility-correspondence" (parent := "queue-admission-implementation") (uses := "registered-direct-launch") (tags := "open-obligation")
+*Open obligation.* Authenticate the registration for the key, its cited evaluator grant and report, and the metadata used for the worker origin. Tie the registration, proposal, dispatch and Start to the same history and physical endpoints. Establish stable capabilities through commit, fresh authorization across replans and retention from receipt to use. A successful check alone cannot guarantee reachability or build features.
 :::
 
 ## From proposals to durable grants
