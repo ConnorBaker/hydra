@@ -1,3 +1,4 @@
+import HydraMetering.UsageCommit
 import HydraMetering.PhaseCharges
 import HydraMetering.PhaseRecording
 import HydraMetering.ProfileCharge
@@ -94,6 +95,48 @@ private def checkPeriods (source : Source) : IO Unit := do
       charge partialProfile == none) "a missing charge was lost or confused with zero"
 
 open Hydra.Usage.PhaseRecording
+open Hydra.UsageWindow in
+private def checkCommitted (source : Source) (a b : Recording) : IO Unit := do
+  -- Two segments charged at the same time. The first revision understates
+  -- the first interval by one unit. The next revision also swaps owners.
+  let first := a.offsetUsec
+  let second := b.offsetUsec
+  let history : CpuHistory Nat Bool := {
+    stamp := fun _ => 7
+    source := fun _ => source
+    profile := fun rev k =>
+      if k == second then some b.profile
+      else if k != first then none
+      else if rev == 1 then some { a.profile with points := #[⟨10, some 10, none, none⟩] }
+      else some a.profile
+    owner := fun rev k => if rev == 1 then k == second else k == first }
+  let start : CpuCut Nat := ⟨1, ⟨7, ∅⟩⟩
+  let prior : CpuCut Nat := ⟨1, ⟨7, {first, second}⟩⟩
+  let correction : CpuCut Nat := ⟨2, ⟨6, {first}⟩⟩
+  let expire : CpuCut Nat := ⟨1, ⟨8, ∅⟩⟩
+  let bills := fun (h : CpuHistory Nat Bool) c ds =>
+    (h.run c ds).map fun (_, f) => (f false, f true)
+  let some (cut, _) := history.run start [prior, correction]
+    | throw (IO.userError "missing corrected prefix")
+  expect (bills history start [prior] == some (10, 9) &&
+    bills history start [prior, correction, prior] == some (9, 11) &&
+    bills history cut [prior] == some (9, 11) &&
+    bills history cut [expire, prior] == some (0, 0))
+    "restart or stale replay changed corrected bills"
+  let missing := { history with profile := fun v k =>
+    if v == 2 && k == second then none else history.profile v k }
+  expect ((bills missing prior [correction, expire]).isNone &&
+    bills missing prior [expire, correction] == some (0, 0))
+    "a missing live correction must block only while the segment is live"
+  let duplicate := { history with profile := fun _ _ => some a.profile }
+  expect (bills duplicate start [prior] == some (11, 11))
+    "distinct keys cannot detect physical overlap"
+  for bad in [{ a.profile with citation.build := "other" },
+      { a.profile with points := #[⟨0, some 10, none, none⟩] },
+      { a.profile with points := #[⟨10, none, none, none⟩] }] do
+    expect ((bills { history with profile := fun _ _ => some bad } start [prior]).isNone)
+      "incompatible or missing segment entered the bill"
+
 
 private def checkResume (source : Source) : IO Unit := do
   let row := fun t n => (⟨source.incarnation, t, some n, none, none⟩ : Reading)
@@ -108,6 +151,7 @@ private def checkResume (source : Source) : IO Unit := do
     | throw (IO.userError "missing initial recording")
   let some b ← collectFrom src .postSpawn 95 1 (pure ())
     | throw (IO.userError "missing resumed recording")
+  checkCommitted src a b
   let owners : Finset Nat := {7, 9}
   let prior : Allocation Nat := ⟨a, fun o => if o == 7 then 4 else 7⟩
   let next : Allocation Nat := ⟨b, fun o => if o == 7 then 7 else 2⟩

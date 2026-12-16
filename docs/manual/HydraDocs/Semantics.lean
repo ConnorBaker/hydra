@@ -29,6 +29,7 @@ import HydraIngestion.ReportReordering
 import HydraExecutionLaws.SharedAdmission
 import HydraExecutionLaws.StandingObligation
 import HydraMetering.UsageHistory
+import HydraMetering.UsageCommit
 import HydraMetering.UsageRefresh
 import HydraMetering.UsageWindow
 import HydraNotifications.Notifications.KeyedUpdate
@@ -1623,6 +1624,30 @@ For consecutive elapsed readings with an accepted split, `elapsed = paused + eli
 Align cumulative pause readings to one incarnation. Reject increases exceeding elapsed time. Completed-pause meters must withhold readings during open pauses. Counting a pause from 2 to 7 at completion adds five between 5 and 15 despite only two overlapping.
 :::
 
-:::theorem "usage-conservation" (parent := "administration") (uses := "usage-owner-attribution, usage-provider-conservation, usage-window-refresh") (tags := "open-obligation")
-*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. For a positive segment shared across owners, justify the split with finer measurements or an allocation rule. Establish coherent concurrent updates and recovery without lost charges, including required refreshes.
+:::theorem "usage-committed-refresh" (parent := "administration") (uses := "usage-window-refresh, usage-history-conservation, usage-profile-cpu") (lean := "Hydra.UsageWindow.CpuHistory, Hydra.UsageWindow.CpuCut, Hydra.UsageWindow.CpuCut.merge, Hydra.UsageWindow.CpuHistory.meter, Hydra.UsageWindow.CpuHistory.meter_eq_some_iff, Hydra.UsageWindow.CpuHistory.live, Hydra.UsageWindow.CpuHistory.charge, Hydra.UsageWindow.CpuHistory.recover, Hydra.UsageWindow.CpuHistory.commit, Hydra.UsageWindow.CpuHistory.run, Hydra.UsageWindow.CpuHistory.exact_of_run, Hydra.UsageWindow.CpuHistory.restart, Hydra.UsageWindow.CpuHistory.replay")
+Fix a timestamp and expected source per segment key. Each revision names one immutable view of all retained profiles and owner assignments. Merge overlapping batches by union of keys, greatest revision and greatest inclusive cutoff. At every cut require the selected revision to supply every live key, including late arrivals. Each profile must match the expected incarnation, pass the {bpref "usage-profile-cpu"}[CPU check] and have positive interval durations.
+
+After any successful prefix, the bills equal reconstruction at its merged cut. Restarting there preserves every suffix result, including refusal. Repeating any earlier delivery before that suffix has no effect, even after correction or expiry.
+:::
+
+:::proof "usage-committed-refresh"
+Compare the readings and owners on the intersection of the two live sets. Refresh all changed contributions. Every unchanged key then has identical charges for every owner. Induct over successful commits starting at a rebuild. Merging an earlier delivery again leaves both maxima and the key set unchanged.
+
+In `lean-tests/PhaseSampler.lean`, two segments charged at time seven cost 10 and 9 in the first revision. Correcting the first to 11 and swapping owners gives bills 9 and 11. Replay after restart preserves those bills. A cutoff of eight clears them. Removing the second reading at the new revision blocks correction followed by expiry. Expiry followed by correction succeeds. The same final summary does not imply the same intermediate availability.
+:::
+
+:::theorem "usage-committed-conservation" (parent := "administration") (uses := "usage-committed-refresh, usage-owner-attribution, usage-provider-conservation") (lean := "Hydra.UsageWindow.CpuHistory.conserve")
+At any successful cut, require the delivered keys to partition the physical increments and agree with them on window membership. Live readings must equal physical CPU sums in microseconds. Each positive segment belongs entirely to its assigned owner. Zero segments may cross owners. List every live assignment in the roster.
+
+Every owner’s refreshed bill equals that owner’s live physical CPU sum. The roster total equals the whole live physical sum.
+:::
+
+:::proof "usage-committed-conservation"
+Restrict the partition to the window. Sum each owner’s increments within each segment. A zero reading forces every such subtotal to vanish. A positive reading contributes to exactly its assigned owner. Sum over the roster, counting each assigned owner once.
+
+Supplying the same 11-microsecond profile under two distinct keys still yields two charges in the fixture. Overlapping deliveries can reuse keys. Overlapping physical intervals on the same population need distinct disjoint increments or a common key for the overlap. Matching labels alone cannot justify a partition.
+:::
+
+:::theorem "usage-conservation" (parent := "administration") (uses := "usage-owner-attribution, usage-provider-conservation, usage-window-refresh, usage-committed-conservation") (tags := "open-obligation")
+*Open obligation.* Verify identities, segment boundaries, units, clocks and meter epochs. Justify provider partitions, measurement fidelity, coverage before and after sampling and owner allocations. For a positive segment shared across owners, justify the split with finer measurements or an allocation rule. Persist the coherent revision and delivery prefix across concurrent updates and interruption. The {bpref "usage-committed-refresh"}[refresh proof] assumes access to that committed state. It supplies no durable journal or recovery from forged cached totals.
 :::
