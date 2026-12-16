@@ -25,6 +25,23 @@ set_option verso.blueprint.project "HydraDocs"
   * PostgreSQL rollback frees the first identifier. Two clients race for each final identifier. After PostgreSQL restart both registries reopen, page the last allocation and replay the winner.
 :::
 
+## Change the registration writer during evaluation
+%%%
+tag := "check-scoped-registry-handoff"
+%%%
+
+The five-guest {bpref "independent-registry-scope"}[scoped registry] check passed at `c7cad537`. The script took 48.95 s before cleanup.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-scoped-registry
+```
+
+With standby replay paused, the gateway acknowledged the original POST as invocation 51. The caller ran the Lean evaluator with a blocked scripted producer. Its journal stayed open and a separate SQLite ledger held one slot. The fixture stopped the gateway and first registry listener. The standby had received WAL through the writer’s flush position but still lacked the registration.
+
+The fixture powered off the primary and supplied its cluster identity and cutoff to the promotion service. Promotion failed until replay resumed. Before promotion the standby showed the original allocation, scope map and exact registration. The former primary rebooted without its startup marker. PostgreSQL stayed inactive even after a start request.
+
+The replacement gateway used the second listener at the same floating RPC address. Retrying the acknowledged POST returned 51. Changing `force` returned HTTP 409. The ledger identity, held grant and open journal matched the originals, with one producer launch. Releasing the producer let evaluation complete and freed the slot. A fresh token obtained 52 with a different operation and completed evaluation. The fixture checks direct evaluation under controlled writer exclusion. It leaves the ledger host live and performs no native build.
+
 # Browser commands and recovery
 %%%
 tag := "check-browser-replay"
