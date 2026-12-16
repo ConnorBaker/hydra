@@ -120,6 +120,8 @@ Standalone `hydra-nar-transfer` extracts the MIT-licensed NAR serializer and fil
 
 The caller transports frames. The {bpref "nix-publication-capture"}[store authority] supplies registration, trust and closure observations.
 
+On x86-64 Linux, `nix build --no-link .#checks.x86_64-linux.tribuchet-transfer` compares two producers with one Hydra receiver. The second producer uses the pinned Tribuchet serializer and chunker in Hydra’s `pack` command. Both use Hydra’s manifest and locked dependencies. Each starts with an empty receiver cache. A copy process exits after one frame and half the next. Fresh receiver processes reject incomplete, missing and substituted frames and a wrong whole digest. After repair and removal of the sender’s frames, both restores and their replays matched all 1,049,080 bytes of the independent Nix dump. The check allows different chunk boundaries. It covers local file transfer only. Daemon import, worker execution and report acknowledgement require separate tests.
+
 On Linux, point `nix run .#tribuchet-transfer-benchmark -- ../tribuchet` at a local Tribuchet clone containing the four commits in `benchmarks/tribuchet-transfer/run.py`. The flake pins the serializer, chunker and cache. After caching the original tree, the benchmark compares new frames with the whole changed archive. Both columns count bytes at zstd level 3. Both reconstructions matched `nix-store --dump`.
 
 :::table +header
