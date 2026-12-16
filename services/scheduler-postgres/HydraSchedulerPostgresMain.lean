@@ -285,6 +285,32 @@ private def WarmConfig.validate (c : WarmConfig) : IO Unit := do
   unless r.valid && (Hydra.Transport.Grpc.ipv4Address? r.host).isSome do
     throw (IO.userError "expected a managed warm IPv4 endpoint")
 
+private def WarmConfig.fleet (c : WarmConfig) : WarmPool.Postgres.Config :=
+  ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+
+private def installManagedWarmHeld (psql file : System.FilePath) : IO UInt32 := do
+  let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
+  let c : WarmConfig ← IO.ofExcept (fromJson? json)
+  c.validate
+  unless c.claimants.contains c.route.claimant do
+    throw (IO.userError "unconfigured worker listener")
+  let registry ← IO.ofExcept (json.getObjValAs? Hydra.Sql.Postgres.ServiceTarget "registry")
+  let evaluationOrigin ← IO.ofExcept (json.getObjValAs? String "evaluationOrigin")
+  let realizationOrigin ← IO.ofExcept (json.getObjValAs? String "realizationOrigin")
+  let fleet := c.fleet
+  let (writer, pin) ← WarmPool.Postgres.Managed.bindWriter (fixedWriter (c.postgres.connection psql)) fleet
+  let source := (registry.connection psql).transaction
+  let identity : DurableQueue.PostgresAdmission.Identity.Config :=
+    ⟨pin, ⟨evaluationOrigin, realizationOrigin⟩, fleet.pool, fleet.limits, #[]⟩
+  unless (← DurableQueue.PostgresAdmission.Identity.read source identity "SELECT 'verified'") == "verified" do
+    throw (IO.userError "unconfirmed registration history")
+  let scope := DurableQueue.PostgresAdmission.Identity.scope source writer identity .managedWarm
+  let bound := DurableQueue.PostgresAdmission.Identity.ledger writer scope
+  DurableQueue.HeldRound.Postgres.Cursor.ensureProvisioned bound pin fleet.pool fleet.limits
+    (fleet.claimants.map ManagedWarm.role) .managedWarm
+  IO.println "managed warm held roster installed"
+  return 0
+
 private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     (admission : Option AdmissionConfig) : IO Unit := do
   c.validate
@@ -293,8 +319,7 @@ private def runWarm (c : WarmConfig) (psql nixStore : System.FilePath)
     ⟨c.profile, ⟨nixStore, "local"⟩, ⟨nixStore, "local"⟩, "/nix/store", #[]⟩
   let r := c.route
   let endpoint : Hydra.Transport.Grpc.Endpoint := ⟨r.host, r.port.toUInt16, r.timeoutMs.getD 5000⟩
-  let fleet : WarmPool.Postgres.Config :=
-    ⟨c.history, c.wireHistory, c.pool, c.resourceLimits, c.scope, c.claimants⟩
+  let fleet := c.fleet
   let tx := (c.postgres.connection psql).transaction
   let managed ← WarmPool.Postgres.Managed.reopen tx fleet r.claimant
   let id : ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
@@ -400,7 +425,7 @@ private def pollWarm (c : WarmConfig) (config : AdmissionConfig) (psql nixStore 
     interrupt.stop
 
 private def usage :=
-  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | provision-warm-pool CONFIG [--resume] | warm-pool CONFIG [--once | --inspect] | refresh-warm-worker CONFIG CLAIMANT HOST PORT"
+  "usage: hydra-scheduler-postgres (reconcile | execute-realizations | visit-managed-warm) CONFIG --once | schedule-managed-warm CONFIG [--once] | install-managed-warm-held CONFIG | provision-warm-pool CONFIG [--resume] | warm-pool CONFIG [--once | --inspect] | refresh-warm-worker CONFIG CLAIMANT HOST PORT"
 
 def main : List String → IO UInt32
   | [_, _, _, "--help"] | [_, _, _, "-h"] => IO.println usage *> pure 0
@@ -411,6 +436,7 @@ def main : List String → IO UInt32
   | [psql, _, _, "warm-pool", file, "--inspect"] => scale psql file true true
   | [psql, _, _, "refresh-warm-worker", file, claimant, host, port] =>
     refreshWarmWorker psql file claimant host port
+  | [psql, _, _, "install-managed-warm-held", file] => installManagedWarmHeld psql file
   | [psql, _, _, "reconcile", file, "--once"] => do
     let json ← IO.ofExcept (Json.parse (← IO.FS.readFile file))
     reconcile (← ReconcileConfig.read json) psql

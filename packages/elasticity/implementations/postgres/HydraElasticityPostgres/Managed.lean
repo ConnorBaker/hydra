@@ -170,16 +170,27 @@ private def requireSupervisor (claimant : UInt64) (actor : WorkerInstance) : Str
       END IF;
     END $supervisor$;"
 
+private def retainedWriter (tx : Transaction) (c : Config) :
+    IO (String × Transaction × LedgerLineage) := do
+  let guard := guardFleet (← bind c .managedWarm) none
+  let execute : Transaction := fun sql _ => tx (guard ++ sql) false
+  let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
+  return (guard, execute, lineage)
+
+/-- Guard privileged assembly operations with the retained native and wire
+histories, deployment scope, pool limits and complete fleet roster in the
+same transaction. This binding acquires no scaler epoch. -/
+public def bindWriter (tx : Transaction) (c : Config) : IO (Transaction × LedgerLineage) := do
+  let (_, execute, lineage) ← retainedWriter tx c
+  return (execute, lineage)
+
 -- Lock the pool before locking the actor row, the same order as gate changes.
 -- A stale snapshot may not authorize a write using the superseded row version.
 private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
     IO (Option WorkerInstance → Pool) := do
   unless c.claimants.contains claimant do throw (IO.userError "unconfigured worker listener")
   let limits ← ordered c.pool c.limits
-  let b ← bind c .managedWarm
-  let guard := guardFleet b none
-  let execute : Transaction := fun sql _ => tx (guard ++ sql) false
-  let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
+  let (guard, execute, lineage) ← retainedWriter tx c
   lineage.verify
   let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
     unless submitted == c.route claimant && d.claimant == claimant do

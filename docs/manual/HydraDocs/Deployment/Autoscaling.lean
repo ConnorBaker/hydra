@@ -39,7 +39,9 @@ Use the same Kubernetes Deployment and Pod identity checks with the {bpref "post
 
 Use an empty `history` on a fresh dedicated realization database. Supply the independently generated wire history and scope, each 32 bytes encoded as 64 lowercase hexadecimal digits. Run the installer as the database schema owner. It provisions the managed reservation pool, closed gates and executor directory, then prints the native history. Record that value in `history` for subsequent commands. If the reply was lost, repeat with `--resume`. This checks the retained pool binding and completes directory installation if needed. The installer acquires no scaler epoch.
 
-Install the destination registration history and held cursor using the same pool, limits and claimant roster as the managed scheduler. Set `reserveWhileCold: true` in the scheduler configuration for workers whose baseline is false. A cold registered offer can receive a hold. The independent scaler can use that hold to request the first replica. A scheduled pass can defer dispatch until the directory and gate observe the same live worker.
+Install the source and ledger registration bindings in `managedWarm` mode. Use the {bpref "postgres-registration-source-identity"}[registration identity] and the native history returned by pool provisioning. Then run `install-managed-warm-held` as the ledger schema owner with the scheduler configuration. It checks both retained registration bindings and the full fleet before installing one held cursor per claimant on the unused reservation history. Repeating the command with the same pins preserves existing positions. A different roster or missing cursor on a used reservation history requires an explicit migration.
+
+Set `reserveWhileCold: true` in the scheduler configuration for workers whose baseline is false. A cold registered offer can receive a hold. The independent scaler can use that hold to request the first replica. A scheduled pass can defer dispatch until the directory and gate observe the same live worker.
 
 Configure the writer through a libpq service file. The scheduler, worker and scaler must address one retained PostgreSQL writer history. The writer route can change after promotion with the history intact and the old writer excluded. Restart the scaler against the new writer to acquire a fresh epoch. Keep evaluation journals and their enrollment bindings with the original evaluators.
 
@@ -62,7 +64,13 @@ Configure the writer through a libpq service file. The scheduler, worker and sca
 nix run .#hydra-scheduler-postgres -- provision-warm-pool scaler.json
 ```
 
-Set `scaler.json`'s `history` to the value printed above. Run the scaler and scheduler under separate supervisors.
+Set `history` in `scaler.json` and `scheduler.json` to the value printed above. After the registration bindings are in place, install the held cursors once before starting the scheduler.
+
+```
+nix run .#hydra-scheduler-postgres -- install-managed-warm-held scheduler.json
+```
+
+Run the scaler and scheduler under separate supervisors.
 
 ```
 nix run .#hydra-scheduler-postgres -- warm-pool scaler.json

@@ -56,23 +56,60 @@ public def guardScope (s : Scope) : Except String String := do
   return s!"{guard} AND c.lineage = p.lineage AND c.binding = p.binding
     AND c.id = sha256(decode('{Sql.encodeBlob s.key}', 'hex')) AND c.scope = decode('{Sql.encodeBlob s.key}', 'hex')"
 
-/-- Install the complete roster list once. Normal startup never initializes
-a missing cursor. The digest serves only as an index on the exact scope. -/
-public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Unit := do
-  if scopes.isEmpty then throw (IO.userError "missing cursor scopes")
+private def relation (stream : Stream) := s!"{table}.{stream.relation}"
+
+private def installation (stream : Stream) (scopes : Array Scope) : Except String (String × String) := do
+  if scopes.isEmpty then throw "missing cursor scopes"
   let inserts ← scopes.mapM fun scope => do
-    unless scope.stream = stream do throw (IO.userError "mixed cursor streams")
-    let guard ← IO.ofExcept (header scope)
-    return s!"INSERT INTO {table}.{stream.relation} (scope, lineage, binding)
+    unless scope.stream = stream do throw "mixed cursor streams"
+    let guard ← header scope
+    return s!"INSERT INTO {relation stream} (scope, lineage, binding)
         SELECT decode('{Sql.encodeBlob scope.key}', 'hex'), p.lineage, p.binding FROM {table}.pool p WHERE {guard};
       IF NOT FOUND THEN RAISE EXCEPTION 'missing cursor pool'; END IF;"
-  let result ← tx s!"CREATE TABLE {table}.{stream.relation} (
+  let schema := s!"CREATE TABLE {relation stream} (
       scope bytea NOT NULL, id bytea GENERATED ALWAYS AS (sha256(scope)) STORED PRIMARY KEY,
       lineage uuid NOT NULL, binding bytea NOT NULL,
       revision bigint NOT NULL DEFAULT 0 CHECK (revision >= 0), marker bytea,
-      CHECK ((revision = 0) = (marker IS NULL)), CHECK (octet_length(marker) > 0));
-    DO $install$ BEGIN {String.intercalate "\n" inserts.toList} END $install$;
+      CHECK ((revision = 0) = (marker IS NULL)), CHECK (octet_length(marker) > 0));"
+  return (schema, String.intercalate "\n" inserts.toList)
+
+/-- Install the complete roster list once. Normal startup never initializes
+a missing cursor. The digest serves only as an index on the exact scope. -/
+public def provision (tx : Tx) (stream : Stream) (scopes : Array Scope) : IO Unit := do
+  let (schema, inserts) ← IO.ofExcept (installation stream scopes)
+  let result ← tx s!"{schema}
+    DO $install$ BEGIN {inserts} END $install$;
     SELECT 'installed'" false
+  unless result == "installed" do throw (IO.userError "unconfirmed cursor installation")
+
+/-- Install the complete held cursor set on an unused reservation history, or
+acknowledge the exact existing set without modifying its positions. The
+transaction provider must check and lock the pinned reservation pool. -/
+public def ensureHeldRoster (tx : Tx) (scopes : Array Scope) : IO Unit := do
+  unless (scopes.toList.map (·.key)).eraseDups.length == scopes.size do
+    throw (IO.userError "duplicate cursor scopes")
+  let (schema, inserts) ← IO.ofExcept (installation .held scopes)
+  let guards ← IO.ofExcept (scopes.mapM guardScope)
+  let name := relation .held
+  let checks := guards.toList.map fun guard => s!"
+    PERFORM FROM {name} c, {table}.pool p WHERE {guard};
+    IF NOT FOUND THEN RAISE EXCEPTION 'changed cursor scope'; END IF;"
+  let result ← tx s!"DO $install$ BEGIN
+    PERFORM pg_advisory_xact_lock(hashtext('{name}.schema'));
+    IF to_regclass('{name}') IS NULL THEN
+      IF EXISTS (SELECT FROM {table}.recoverable_requests) THEN
+        RAISE EXCEPTION 'missing held cursor on a used reservation history';
+      END IF;
+      {schema}
+      {inserts}
+    ELSE
+      IF (SELECT count(*) FROM {name}) <> {scopes.size} THEN
+        RAISE EXCEPTION 'changed cursor roster';
+      END IF;
+      {String.intercalate "\n" checks}
+    END IF;
+  END $install$;
+  SELECT 'installed'" false
   unless result == "installed" do throw (IO.userError "unconfirmed cursor installation")
 
 /-- Prepare the revision comparison for the exact observed predecessor.

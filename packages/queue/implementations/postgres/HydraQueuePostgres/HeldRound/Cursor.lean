@@ -66,6 +66,13 @@ public def provision (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : A
     (roles : Array Role) (mode : Mode := .ordinary) : IO Unit :=
   PostgresCursor.provision tx .held (roles.map fun role => Scope.cursor ⟨role, pin, pool, limits, mode⟩)
 
+/-- Install or acknowledge the complete held roster without replacing an
+existing observation position. The caller selects and locks the pinned writer. -/
+public def ensureProvisioned (tx : Tx) (pin : LedgerLineage) (pool : String) (limits : Array Limit)
+    (roles : Array Role) (mode : Mode := .ordinary) : IO Unit :=
+  PostgresCursor.ensureHeldRoster tx
+    (roles.map fun role => Scope.cursor ⟨role, pin, pool, limits, mode⟩)
+
 /-- Prepare the revision comparison for the exact observed predecessor.
 Only a matching pool and cursor can return a lost comparison. -/
 public def update (s : Scope) (revision : Nat) (before : Option String) (next : String) :

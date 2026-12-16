@@ -24,7 +24,7 @@ def main (args : List String) : IO Unit := do
   let service : Hydra.Sql.Postgres.ServiceTarget := ⟨"cold", profile⟩
   let tx := (service.connection psql).transaction
   let fleet ← Managed.provision tx ⟨"", String.ofList (List.replicate 64 'c'), "warm",
-    #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19]⟩
+    #[⟨"cpu", 1⟩], String.ofList (List.replicate 64 'a'), #[19, 23]⟩
   let pool ← Managed.reopen tx fleet 19
   let some pin := pool.store.lineage | throw (IO.userError "missing managed history")
   let config : PostgresAdmission.Identity.Config := ⟨pin, ← freshOrigin, fleet.pool, fleet.limits, #[]⟩
@@ -55,16 +55,18 @@ def main (args : List String) : IO Unit := do
   let settings := Json.mkObj [("postgres", toJson service), ("registry", toJson service),
     ("history", toJson fleet.history), ("wireHistory", toJson fleet.wireHistory),
     ("scope", toJson fleet.scope), ("pool", toJson fleet.pool), ("resourceLimits", toJson fleet.limits),
-    ("claimants", toJson #["19"]), ("worker", "worker"), ("profile", "fixture"),
+    ("claimants", toJson (fleet.claimants.map toString)), ("worker", "worker"), ("profile", "fixture"),
     ("route", Json.mkObj [("host", "127.0.0.1"), ("port", toJson (20070 : Nat)), ("claimant", "19")]),
     ("evaluationOrigin", toJson config.origin.evaluation), ("realizationOrigin", toJson config.origin.realization),
     ("admissionBatch", toJson (1 : Nat)), ("realizationBatch", toJson (1 : Nat))]
   let file := (⟨directory⟩ : System.FilePath) / "scheduler.json"
-  let run := fun (fields : Json) => do
+  let command := fun (fields : Json) (operation : String) (flags : Array String) => do
     IO.FS.writeFile file fields.compress
     IO.Process.output {
       cmd := scheduler
-      args := #[psql, nix, nixStore, "schedule-managed-warm", file.toString, "--once"]}
+      args := #[psql, nix, nixStore, operation, file.toString] ++ flags}
+  let run := fun fields => command fields "schedule-managed-warm" #["--once"]
+  let install := fun fields => command fields "install-managed-warm-held" #[]
   let cold := settings.setObjVal! "reserveWhileCold" (toJson true)
   let assertUnspent := do
     check ((← Managed.admitted tx fleet 19).isNone && (← directoryPort.read).revision role == 0)
@@ -85,13 +87,25 @@ def main (args : List String) : IO Unit := do
   check ((← registrationSnapshot) == initialRegistration && (← pool.store.held).isEmpty &&
       (← pool.capacity) == #[⟨"cpu", 1, 0⟩]) "missing held cursor changed registration or capacity"
   assertUnspent
+  let crossed := settings.setObjVal! "wireHistory" (toJson (String.ofList (List.replicate 64 'e')))
+  let rejected ← install crossed
+  check (rejected.exitCode != 0 &&
+    (rejected.stdout ++ rejected.stderr).contains "missing, changed or superseded warm fleet")
+    "held installer accepted a crossed wire history"
+  check ((← tx "SELECT to_regclass('hydra_resource_reserved.held_cursor') IS NULL" true) == "t")
+    "crossed installer created the held cursor"
+  let initialInstall ← install settings
+  check (initialInstall.exitCode == 0) s!"held install failed: {initialInstall.stdout}{initialInstall.stderr}"
   let heldRole := NamedRealizationConsumer.Postgres.ManagedWarm.role 19
-  HeldRound.Postgres.Cursor.provision tx pin fleet.pool fleet.limits #[heldRole] .managedWarm
+  let otherRole := NamedRealizationConsumer.Postgres.ManagedWarm.role 23
   let heldCursor : HeldRound.Postgres.Cursor.Scope := ⟨heldRole, pin, fleet.pool, fleet.limits, .managedWarm⟩
+  let otherCursor : HeldRound.Postgres.Cursor.Scope := {heldCursor with role := otherRole}
   let statement ← IO.ofExcept (HeldRound.Postgres.Cursor.statement heldCursor)
   let heldSnapshot := do
     IO.ofExcept (HeldRound.Postgres.Cursor.snapshot heldCursor (← tx statement true))
   check ((← heldSnapshot) == (0, none)) "unexpected initial held cursor"
+  check (← (HeldRound.Postgres.Cursor.observe tx otherCursor).map (·.after.isNone))
+    "installer left out the second claimant"
   let defaultResult ← run settings
   check (defaultResult.exitCode == 0) s!"default admission failed: {defaultResult.stdout}{defaultResult.stderr}"
   check ((← pool.store.held).isEmpty && (← pool.capacity) == #[⟨"cpu", 1, 0⟩])
@@ -112,3 +126,24 @@ def main (args : List String) : IO Unit := do
     assertUnspent
   let after ← registrationSnapshot
   check (before.1 < after.1 && after.2.isSome) "cold scheduler did not consume registration page"
+  let (page, some marker) ← HeldRound.Postgres.Cursor.read tx heldCursor 1 none
+    | throw (IO.userError "missing a marker from the held page")
+  check (page.size == 1) "held page omitted the original charge"
+  check (← HeldRound.Postgres.Cursor.advance tx heldCursor 0 none marker) "could not advance held cursor"
+  let resumed ← install settings
+  check (resumed.exitCode == 0) s!"held reinstall failed: {resumed.stdout}{resumed.stderr}"
+  check ((← heldSnapshot) == (1, some marker) && (← registrationSnapshot) == after &&
+      (← pool.store.held) == #[(key, 0)] && (← pool.capacity) == #[⟨"cpu", 1, 1⟩])
+    "reinstall changed a retained cursor or charge"
+  discard <| tx "DELETE FROM hydra_resource_reserved.held_cursor WHERE revision = 0" false
+  let incomplete ← install settings
+  check (incomplete.exitCode != 0 && (incomplete.stdout ++ incomplete.stderr).contains "changed cursor roster" &&
+    (← tx "SELECT count(*)::text FROM hydra_resource_reserved.held_cursor" true) == "1" &&
+    (← heldSnapshot) == (1, some marker)) "reinstall repaired an incomplete cursor roster"
+  discard <| tx "DROP TABLE hydra_resource_reserved.held_cursor" false
+  let lost ← install settings
+  check (lost.exitCode != 0 &&
+    (lost.stdout ++ lost.stderr).contains "missing held cursor on a used reservation history" &&
+    (← tx "SELECT to_regclass('hydra_resource_reserved.held_cursor') IS NULL" true) == "t" &&
+    (← pool.store.held) == #[(key, 0)] && (← pool.capacity) == #[⟨"cpu", 1, 1⟩])
+    "reinstall recreated a lost cursor roster after work was charged"
