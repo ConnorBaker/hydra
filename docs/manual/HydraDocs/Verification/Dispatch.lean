@@ -429,6 +429,8 @@ In a second replay, both workers fit the exact CPU projection. Add a controlled 
 
 Submit the pair’s worker and shared charges to SQLite. Replaying each grant preserves assignment zero. Releasing B leaves only A and one shared charge. Releasing A restores the baseline. This checks reservations for the constructed pair. The fixture does not execute that pair or measure its throughput.
 
+The packaged `lean-laws` check passed at `0f5f3840`. `RecordingForecast.lean` ran 13 matched cases per planner. The reference and HiGHS answers agreed on hard placement without advice. Both moved the request when B alone fit and preserved A when readings were missing, reset, stale or from a different meter. They accepted an observation at the configured age boundary. This compares checked plans for supplied observations.
+
 Rates need not persist through planning. Relative speed and safe physical capacity remain unknown.
 
 `HeldLoad.lean` supplies two simulated meters on separate clocks. {bpref "held-load-projection"}[Existing load] of 334 milli-threads plus 667 exceeds 1,000. The reference planner switches to the free worker unless observation is missing, prediction ends a microsecond early or the hard slot is occupied.
@@ -747,7 +749,7 @@ In two more runs, let the real copy succeed and return an error to the worker be
   * 840
 :::
 
-Only the deleted derivation transfers again. Both trials settle the original assignment and verify the same output. Count repeated archive responses even when final inventory deltas agree.
+Only the deleted derivation transfers again. Both trials settle the original assignment and verify the same output. Count repeated archive responses even when final inventory deltas agree. All eight HTTP locality cases passed in the same `0f5f3840` package. After the builder moved, the original 840-byte estimate preceded 1,324,008 NAR bytes in the final destination inventory. The archive body count was 600,412 compressed bytes. The estimates and inventory count uncompressed NAR bytes. HTTP body counts exclude metadata and transport overhead.
 
 In the stable HTTP locality trial, cross the two live ports after granting work to the second claimant. The held sweep reports an unconfirmed command for that grant. A separate `Bind` using the stored handle and pinned scope receives `scopeRejected` at the first listener. The same assignment retains its charge without a launch record. Neither inventory nor cache log changes. Restore the routes and the second worker completes that assignment. An earlier footprint observation cannot establish where a later command goes.
 
