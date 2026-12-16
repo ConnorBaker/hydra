@@ -1,6 +1,6 @@
 module
 
-public import HydraQueue.NamedPlacement
+public import HydraQueue.NamedPlacement.Codec
 public import HydraCompletionApi.ResourceReservation.Json
 public import HydraNixReportApi.Report
 import HydraNix.DerivationEvidence
@@ -9,18 +9,6 @@ import HydraQueue.DurableQueue.Capacity.Descriptor
 
 /-! A direct build and an evaluator selection use the same worker descriptors
 and named resource demands. The enclosing registration retains their origin. -/
-
-namespace Hydra.Controller.NamedEvaluationMaterialization
-
-open Lean (FromJson ToJson)
-
-public section
-
-deriving instance FromJson, ToJson for Placement
-
-end
-
-end Hydra.Controller.NamedEvaluationMaterialization
 
 namespace Hydra.Controller.NamedPlacement
 

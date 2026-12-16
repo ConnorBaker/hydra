@@ -3,7 +3,7 @@ module
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity
 public import HydraQueue.NamedEvaluationMaterialization.Selection
 public import HydraQueueNix.NamedPlacement.Offer
-import HydraCompletionSql.Codec
+public import HydraQueue.NamedEvaluationMaterialization.Codec
 import HydraEvaluation.IetsInventoryProfile.Binding
 import HydraQueueSQLite.DurableQueue.Cursor
 import all HydraQueueSQLite.DurableQueue.Pins.Core
@@ -26,12 +26,6 @@ open Hydra.Controller.RemoteEvaluationWork
 open Hydra.Evaluator
 open Hydra.Evaluator.Journal (Attempt)
 open Lean (FromJson Json ToJson toJson)
-
-public section
-
-deriving instance FromJson, ToJson for Rule
-
-end
 
 /-- The fixed selection rule and one reader-side page bound. -/
 public structure Config where
@@ -63,23 +57,8 @@ private def validation (limits : Array Limit) (config : Config) : Except String 
     NamedPlacement.validate limits rule.storeDir rule.originStore rule.output rule.placements
 
 private def evidence (limits : Array Limit) (rules : Array Rule) (grant : RecordedGrant)
-    (report : Accepted) (selection : String) : Except String ByteArray := do
-  let some rule := rules.find? (fun rule => rule.name == report.name && rule.output == selection)
-    | throw "the selected output has no retained placement rule"
-  let placements ← rule.placements.mapM
-    (NamedPlacement.encodeOffer limits rule.storeDir rule.originStore rule.output report.job)
-  let reference := Json.mkObj [
-    ("authority", toJson report.source.provenance),
-    ("invocation", toJson (toString report.attempt.invocation)),
-    ("attempt", toJson (toString report.attempt.number)),
-    ("binding", toJson (Sql.encodeBlob report.source.effectiveInputs)),
-    ("operation", toJson (toString grant.call.operation)),
-    ("assignment", toJson (toString grant.assignment)),
-    ("ordinal", toJson (toString report.ordinal)),
-    ("name", toJson report.name), ("output", toJson selection),
-    ("derivation", toJson report.job.drvPath), ("outputs", toJson report.job.outputs),
-    ("originStore", toJson rule.originStore)]
-  return (Json.mkObj [("headlessReport", reference), ("placements", toJson placements)]).compress.toUTF8
+    (report : Accepted) (selection : String) : Except String ByteArray :=
+  renderEvidence (NamedPlacement.encodeOffer limits) rules grant.call.operation grant.assignment report selection
 
 private def attributedRegistry (registry : Registry) (parent producer : Attempt) :
     RealizationHandoff.Registry Attempt (List String) String (Except String ByteArray) where
@@ -130,27 +109,13 @@ private def RegistrationSource.registry (source : RegistrationSource) (sqlite : 
     SQLiteRealizationRegistration.decodeSelections
       (← source.read sqlite (SQLiteRealizationRegistration.selectionRows ++ " ORDER BY request_id;"))
 
-private structure Selection where
-  name : List String
-  output : String
-  deriving FromJson, BEq
-
 -- Browser enrollments fix the exact selections at trigger time. Explicit
 -- queue placements without a selection field use the pinned queue policy.
 private def checkSelections (sqlite : System.FilePath) (registrations : RegistrationSource) (grant : RecordedGrant)
     (rules : Array Rule) : IO Unit := do
   let some (_, run) ← SQLiteJobsetRunRegistry.byInvocationUsing (registrations.read sqlite) grant.call.key.request
     | throw (IO.userError "the evaluator grant has no retained enrollment")
-  let some text := String.fromUTF8? run.binding
-    | throw (IO.userError "the retained evaluator binding is not UTF-8")
-  let fields ← IO.ofExcept (Json.parse text >>= Json.getObj?)
-  let some selected := fields.get? "selections" | do
-    if fields.contains "evaluationPlacement" || fields.contains "evaluationPlacements" then
-      throw (IO.userError "scheduled evaluator enrollment omitted its selections")
-    return
-  let requested : Array Selection ← IO.ofExcept (Lean.fromJson? selected)
-  unless requested.size == rules.size && rules.all (fun rule => requested.contains ⟨rule.name, rule.output⟩) do
-    throw (IO.userError "report policy does not match the retained evaluation selections")
+  IO.ofExcept (verifySelections run.binding rules)
 
 -- Only an acknowledged append of a nonempty, unfinished prefix warrants
 -- another visit. A lost reply leaves the next sweep to recover the position.
