@@ -7,6 +7,7 @@ import HydraWebLaws.Jobsets.NamedPublication.Receiving
 import HydraWebLaws.Jobsets.NamedPublication.Trigger
 import HydraWebLaws.Jobsets.ShardAllocation
 import HydraWebLaws.Jobsets.InvocationAllocation
+import HydraWebLaws.Jobsets.ScopedRegistration
 import HydraWorkerRpcLaws.NamedObservation.Replay
 import HydraWorkerRecoveryPostgres.Routing
 import HydraWorkerRecoverySQLite.ReservationScope
@@ -751,7 +752,15 @@ In `TriggerRegistryGateway.py` the first gateway and listener restart with the e
 Replace the gateway and move the registration listener to another port with the original history. The same POST again returns 51. The gateway reports the journal open and the original assignment remains charged. Resume the producer. Its journal completes, the same grant settles and the launch log contains one entry. The fixture uses separate SQLite files. The two histories need no shared transaction.
 :::
 
-:::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "independent-registry-scope, independent-trigger-grant-replay, independent-registration-retry, web-native-trigger-registration, durable-journal-invocation-allocation, scoped-jobset-registration") (tags := "open-obligation")
+:::theorem "scoped-charged-replay" (parent := "jobset-web-implementation") (uses := "independent-registry-scope, independent-trigger-grant-replay, native-registry-interruption, execution-settlement-history, registration-order-fork") (lean := "Hydra.Web.Jobsets.EvaluationAdmission.Scoped.Site, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.Site.Write.accepted, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.Site.Read.applied, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.Site.Origin.stored, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.RegistrationHistory, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.ChargeHistory, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.ChargeHistory.continuous, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.Site.Pinned, Hydra.Web.Jobsets.EvaluationAdmission.Scoped.replay")
+Fix one checked allocation and scope map. Pair the first gateway’s Ensure after a miss and the replacement’s Lookup with their scoped gRPC callbacks. Require faithful PostgreSQL transaction fields at the accepted position and at a serving prefix of the same protected registry history. Both guards select the same owner. The replacement returns the original receipt as a replay. Each producer’s actual ledger identity and its site’s checked quota reconstruct the original assignment. Matching that quota to the physical pool remains an adapter premise.
+
+Independently, require the pool’s first grant and later receipt, current dispatch and held rows to represent one legal admission and execution history. The same operation must still be current at the later cut. The recovered dispatch then carries the original claimant, descriptor and assignment. That assignment remains charged at every intervening execution cut. The proof needs faithful projections and physical pairing of the calls. It does not establish physical continuity from equal identities.
+
+The five-guest scoped registry check at `c7cad537` moves the listener and promotes the registry standby under controlled exclusion. The SQLite pool stays live. SQL samples show the same held grant across retry of invocation 51. These samples test the endpoints of the interval, without tracing each pool callback. To see why chronology matters, copy an empty provisioned registration database before accepting work. Each copy can accept the same scoped trigger at 51 with a different binding and replay its own answer under identical policy bytes.
+:::
+
+:::theorem "separate-trigger-registry-authority" (parent := "jobset-web-implementation") (uses := "scoped-charged-replay, independent-registration-retry, web-native-trigger-registration, durable-journal-invocation-allocation, scoped-jobset-registration") (tags := "open-obligation")
 *Open obligation.* Establish faithful policy comparisons and protected writer continuity in each deployment. Preserve the original owner on retry and retain both the registration history and the charged ledger across interruptions. Two writable copies can present identical pins. Without a common enforced map, a different owner can accept the same scoped token as new work. The direct route fixes policy at provisioning. Changing policy with active triggers would require a separate migration protocol.
 :::
 
