@@ -19,11 +19,14 @@ public inductive Stream where
   | held
   /-- The scan for fresh admission. -/
   | registration
+  /-- Independent visits to accepted evaluation triggers. -/
+  | trigger
   deriving DecidableEq
 
 private def Stream.relation : Stream → String
   | .held => "held_cursor"
   | .registration => "registration_cursor"
+  | .trigger => "trigger_cursor"
 
 /-- Provider parameters supplied by a trusted stream adapter. -/
 public structure Scope where

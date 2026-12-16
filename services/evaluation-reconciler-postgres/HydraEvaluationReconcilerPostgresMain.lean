@@ -4,6 +4,7 @@ import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
 import HydraEvaluation.IetsInventoryProfile
 import HydraQueueNix.NamedPlacement.Offer
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledConfig
 import HydraSqlPostgres.Service
 import HydraTransport.Grpc
@@ -28,13 +29,23 @@ private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
   let observed ← h.open psql scopes mode
   return ⟨(h.registry.connection psql).transaction, (h.ledger.connection psql).transaction, observed.config⟩
 
+private inductive Command where
+  | install
+  | scan
+  | exact (token : String)
+
 def main (args : List String) : IO Unit := do
-  let [psql, path, token] := args
-    | throw (IO.userError "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID")
+  let (psql, path, command) ← match args with
+    | [psql, "--install-roster", path] => pure (psql, path, Command.install)
+    | [psql, "--visit-roster", path] => pure (psql, path, Command.scan)
+    | [psql, path, token] =>
+      if token.isEmpty then throw (IO.userError "missing scheduled trigger")
+      pure (psql, path, Command.exact token)
+    | _ => throw (IO.userError "usage: hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID | --install-roster CONFIG | --visit-roster CONFIG")
   let cfg : Config ← IO.ofExcept (Json.parse (← IO.FS.readFile path) >>= fromJson?)
   let c := cfg.managedWarmQueue
   let deadline := cfg.deadlineMs.getD 10000
-  unless !cfg.project.isEmpty && !cfg.jobset.isEmpty && !token.isEmpty &&
+  unless !cfg.project.isEmpty && !cfg.jobset.isEmpty &&
       (Transport.Grpc.ipv4Address? cfg.host).isSome && 0 < cfg.port && cfg.port < UInt16.size &&
       0 < deadline && Agent.ReservationScope.valid c.scope &&
       Agent.ReservationScope.valid c.wireHistory && c.evaluator.ledgerHistory != c.destination.ledgerHistory do
@@ -49,7 +60,19 @@ def main (args : List String) : IO Unit := do
   let d ← ledger psql c.destination #[] .managedWarm
   let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let route := Protected.grpc id c.evaluationPlacement.claimant ⟨cfg.host, cfg.port.toUInt16, deadline⟩
-  let transferred ← Reconcile.runOnce link (NamedPlacement.encodeOffer d.config.limits) scope token.toUTF8
-    c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder
-    (·.quiescent (cfg.trustDirectSuccess.getD false))
-  IO.println (if transferred then "transferred" else "pending")
+  let trust := cfg.trustDirectSuccess.getD false
+  let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
+  let render := NamedPlacement.encodeOffer d.config.limits
+  let visit := fun bytes => Reconcile.runOnce link render scope bytes
+    c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
+  let report := fun (done : Bool) => IO.println (if done then "transferred" else "pending")
+  match command with
+  | .install => Roster.install roster render
+  | .scan =>
+    let some result ← Roster.runOnce roster render visit | return ← IO.println "empty"
+    let status := if result.advanced then "advanced" else "superseded"
+    IO.println s!"invocation {result.invocation} {status}"
+    match result.outcome with
+    | .ok value => report value
+    | .error cause => throw (IO.userError s!"visit failed ({status}): {cause}")
+  | .exact token => report (← visit token.toUTF8)

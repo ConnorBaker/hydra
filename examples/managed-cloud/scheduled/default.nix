@@ -127,9 +127,12 @@ assert
   history evaluation && history destination && evaluation.ledgerHistory != destination.ledgerHistory;
 assert hex 64 wireHistory && hex 64 scope;
 assert
-  triggers != [ ] && builtins.all (t: builtins.match "[a-zA-Z0-9_-]{1,100}" t != null) triggers;
+  triggers == null
+  || triggers != [ ] && builtins.all (t: builtins.match "[a-zA-Z0-9_-]{1,100}" t != null) triggers;
 assert
-  builtins.length triggers == builtins.length (builtins.attrNames (builtins.groupBy (t: t) triggers));
+  triggers == null
+  ||
+    builtins.length triggers == builtins.length (builtins.attrNames (builtins.groupBy (t: t) triggers));
 {
   inherit triggers;
   services =

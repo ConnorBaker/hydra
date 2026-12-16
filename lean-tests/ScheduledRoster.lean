@@ -1,0 +1,169 @@
+import HydraAdmissionRpc.RemoteEvaluationWork.Grpc
+import HydraEvaluationSQLite.JournalAuthority
+import HydraWeb.Jobsets.Durable
+import HydraElasticityPostgres.Managed
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
+import HydraQueueNix.NamedPlacement.Offer
+import HydraRegistryPostgres.RealizationRegistration
+import HydraSqlPostgres.Service
+
+open Lean Hydra Hydra.Completion Hydra.Controller Hydra.Controller.DurableQueue
+open Hydra.Evaluator RemoteEvaluationWork Std.Async Std.Net
+open NamedEvaluationMaterialization.Postgres PostgresAdmission.Identity
+
+private def check (ok : Bool) (reason : String) : IO Unit :=
+  unless ok do throw (IO.userError reason)
+
+private def reject (op : IO α) : IO Unit := do
+  let .error _ ← op.toBaseIO | throw (IO.userError "accepted wrong scheduled scope or cursor")
+
+private def prepare (tx : Sql.Postgres.Transaction) (c : Config)
+    (mode : ResourceReservedPostgres.Mode) : IO Unit := do
+  discard <| PostgresJobsetRunRegistry.openWith tx
+  discard <| PostgresRealizationRegistration.openWith tx firstRealization lastRealization
+  provisionSource tx c
+  provisionLedger tx tx c mode
+  provisionCaller tx tx c mode
+  provisionEnrollment tx tx c mode
+
+private def history (service : Sql.Postgres.ServiceTarget) (c : Config) :=
+  Json.mkObj [("registry", toJson service), ("ledger", toJson service),
+    ("evaluationOrigin", toJson c.origin.evaluation), ("realizationOrigin", toJson c.origin.realization),
+    ("ledgerHistory", toJson c.pin.identity), ("pool", toJson c.pool), ("resourceLimits", toJson c.limits)]
+
+def main (args : List String) : IO Unit := do
+  let [psql, services, exe, dir, sqlite, evaluator, producer] := args
+    | throw (IO.userError "expected psql services reconciler directory sqlite evaluator producer")
+  let directory := System.FilePath.mk dir
+  IO.FS.createDirAll directory
+  let file := (directory / "visit.json").toString
+  let release := directory / "release.nix"
+  let journal := directory / "journal.sqlite"
+  let id ← JournalAuthority.SQLite.provision sqlite journal
+  let profile : Profiles.Profile := {key := "source", source := release.toString}
+  let socket ← TCP.Socket.Server.mk
+  let port ← try
+    socket.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    pure (← socket.getSockName).port
+  finally socket.close
+  let address : Hydra.Evaluator.Grpc.Endpoint := ⟨"127.0.0.1", port, 5000⟩
+  let service := fun name => (⟨name, services⟩ : Sql.Postgres.ServiceTarget)
+  let tx := ((service "evaluation").connection psql).transaction
+  let target := ((service "destination").connection psql).transaction
+  let limits : Array ResourceReservation.Limit := #[⟨"cpu", 1⟩]
+  let store ← ResourceReservedPostgres.openWith tx "evaluation" limits
+  let some ep := store.authority.lineage | throw (IO.userError "missing evaluation ledger")
+  let scope := (toJson ("demo", "ci")).compress
+  let e : Config := ⟨ep, ← freshOrigin, "evaluation", limits, #[scope]⟩
+  prepare tx e .ordinary
+  let pin := fun c => String.ofList (List.replicate 64 c)
+  let fleet ← WarmPool.Postgres.Managed.provision target ⟨"", pin 'b', "warm", limits, pin 'c', #[19]⟩
+  let pool ← WarmPool.Postgres.Managed.reopen target fleet 19
+  let some dp := pool.store.lineage | throw (IO.userError "missing destination ledger")
+  let d : Config := ⟨dp, ← freshOrigin, "warm", limits, #[]⟩
+  prepare target d .managedWarm
+  let rule : NamedEvaluationMaterialization.Rule :=
+    { authority := id.val, profile := "source", name := ["early"], output := "out"
+      originStore := "local", placements := #[{
+        id := "early", worker := "builder", operation := 81, claimant := 19, profile := "ci",
+        targetStore := "local", demand := #[⟨"cpu", 1⟩] }] }
+  let link : ManagedWarm.Link := ⟨⟨tx, tx, e⟩, ⟨target, target, d⟩, fleet.route 19, rule⟩
+  ManagedWarm.install link
+  let render := NamedPlacement.encodeOffer limits
+  let c : Roster.Config := ⟨link, scope, ⟨"eval", 3, 4, #[⟨"cpu", 1⟩]⟩, false⟩
+  let source ← Scheduled.registry link.evaluator
+  let queue := Json.mkObj [("evaluator", history (service "evaluation") e),
+    ("destination", history (service "destination") d), ("wireHistory", toJson fleet.wireHistory),
+    ("scope", toJson fleet.scope), ("evaluationPlacement", toJson c.placement), ("rule", toJson rule)]
+  IO.FS.writeFile file (Json.mkObj [("project", "demo"), ("jobset", "ci"),
+    ("managedWarmQueue", queue), ("host", "127.0.0.1"), ("port", toJson port.toNat)]).compress
+  let invoke := fun args => IO.Process.output {cmd := exe, args}
+  let once := invoke #["--visit-roster", file]
+  check ((← once).exitCode != 0) "missing cursor silently installed"
+  let installed ← invoke #["--install-roster", file]
+  check (installed.exitCode == 0) installed.stderr
+  reject (Roster.install c render)
+  let empty ← once
+  check (empty.exitCode == 0 && empty.stdout == "empty\n") s!"expected empty roster: {empty.stderr}"
+  for wrong in [{c with scope := "other"}, {c with placement.operation := 9},
+      {c with trustDirectSuccess := true}, {c with link.route.scope := fleet.wireHistory},
+      {c with link.evaluator.config.origin.evaluation := pin 'd'}] do
+    reject (Roster.next wrong render)
+  let endpoint := Protected.grpc id 4 address
+  NamedEvaluationConsumer.Postgres.provision tx tx e #[Endpoint.bound endpoint]
+  let job : Hydra.Web.Jobsets.Jobset := {
+    project := "demo", name := "ci", source := profile.source
+    selections := #[⟨rule.name, rule.output⟩] }
+  let service ← Hydra.Web.Jobsets.openDurable #[job] source fun _ => do
+    return {profile := profile.key, journalSource := profile.binding producer,
+            authority := some id.val, operation := some (← IO.getRandomBytes 32)
+            historyEpoch := some (← Hydra.Web.Jobsets.freshEpoch true)}
+  let add := fun (token : String) => do
+    let placement := if token == "unavailable" then {c.placement with operation := 9} else c.placement
+    let registered := service.withField "evaluationPlacement" (toJson placement) fun json =>
+      discard (EvaluationEnrollment.Schedule.decode json)
+    let .accepted receipt false ← registered.register ("demo", "ci") token false
+      | throw (IO.userError "registration failed")
+    return receipt.attempt.invocation
+  let first ← add "unavailable"
+  let second ← add "ready"
+  let some old ← Roster.next c render | throw (IO.userError "missing initial page")
+  let fail := do
+    let failed ← once
+    check (failed.exitCode != 0 && failed.stderr.contains "visit failed (advanced)" &&
+      failed.stderr.contains "changed scheduled evaluation placement" &&
+      failed.stdout.contains s!"invocation {first} advanced") s!"lost failed visit: {failed.stderr}"
+  fail
+  let late ← add "late"
+  let config := directory / "evaluator.json"
+  IO.FS.writeFile config (Json.mkObj [("journal", toJson journal), ("sqlite", toJson sqlite),
+    ("iets", toJson producer), ("profiles", toJson #[profile]), ("prelaunchAuthority", toJson id.val)]).compress
+  let child ← IO.Process.spawn {cmd := evaluator, args := #[config.toString, s!"127.0.0.1:{port}"]}
+  try
+    for _ in [:100] do
+      if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
+      if (← Hydra.Evaluator.Grpc.readPageAtAuthority address id ⟨101, 0⟩ 0 1).isOk then break
+      IO.sleep 40
+    let pending ← once
+    check (pending.exitCode == 0 && pending.stdout == s!"invocation {second} advanced\npending\n")
+      s!"missing independent visit: {pending.stderr} {pending.stdout}"
+    let exact ← invoke #[file, "ready"]
+    check (exact.exitCode == 0 && exact.stdout == "pending\n" && (← store.authority.held).size == 1)
+      s!"direct replay changed the grant: {exact.stderr}"
+    fail
+  finally
+    IO.FS.writeFile (directory / "release.nix.report") "ready"
+    IO.FS.writeFile release "ready"
+    if (← child.tryWait).isNone then child.kill
+    discard child.wait
+  let calls ← IO.mkRef #[]
+  let visit := fun token => do
+    calls.modify (·.push token)
+    if token == "unavailable".toUTF8 then throw (IO.userError "unavailable")
+    return token == "ready".toUTF8
+  let one := fun (n : UInt64) (status : Option Bool) => do
+    let some result ← Roster.runOnce c render visit | throw (IO.userError "expected registration")
+    check (result.advanced && result.invocation == n && result.outcome.toOption == status)
+      s!"wrong result at {n}"
+  -- The cut at second wrapped before late. Now finish the new traversal.
+  one second (some true)
+  one late (some false)
+  let some prior ← Roster.next c render | throw (IO.userError "missing completed cut")
+  let some lost ← Roster.runOnce c render (fun token => do
+    one first none
+    visit token) | throw (IO.userError "missing overlapping attempt")
+  check (!lost.advanced && lost.invocation == first && lost.outcome.toOption.isNone) "stale comparison won"
+  one second (some true)
+  one late (some false)
+  let some current ← Roster.next c render | throw (IO.userError "missing recurring cut")
+  check (prior.saved.after == current.saved.after &&
+    !(← prior.saved.advance (Roster.marker c (first, late)))) "stale comparison won after marker recurrence"
+  let row := (current.trigger.token, current.trigger.run)
+  for rows in [#[], #[row, row]] do
+    reject (IO.ofExcept (Roster.select 0 late rows))
+  reject (IO.ofExcept (Roster.select first late #[row]))
+  reject (Scheduled.lookup link.evaluator {current.trigger with token := "ready".toUTF8})
+  check (!(← old.saved.advance (Roster.marker c (first, second)))) "stale initial cursor won"
+  check ((← calls.get) == #["ready", "late", "unavailable",
+    "unavailable", "ready", "late"].map String.toUTF8) "trigger skipped or duplicated"
+  IO.println "Scheduled visits wrapped, retried a refusal, lost a stale comparison and found a late trigger"

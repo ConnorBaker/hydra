@@ -2,9 +2,8 @@
 
 These optional NixOS roles connect the web gateway, a supervised evaluator
 reconciler and a managed realization scheduler to existing authorities.
-Use this example for an operator-maintained set of trigger IDs on
-`demo/scheduled`. The gateway can accept **other IDs that receive no visit**.
-The example supplies neither automatic discovery nor a progress guarantee.
+For `demo/scheduled`, choose cyclic discovery from the protected trigger
+registry or a list of trigger IDs maintained by the operator.
 
 ## Evaluate the roles
 
@@ -17,15 +16,18 @@ nix eval --offline --no-update-lock-file --impure --json --expr '
 ```
 
 [check.nix](check.nix) evaluates the three modules together and prints the
-packaged commands for the gateway, scheduler and two timers. It checks
-the role configurations and rejects malformed targets, duplicate histories
-and empty or repeated trigger IDs. Its addresses and history pins are
+packaged commands for the gateway, scheduler and discovery timer. Add
+`discover = false;` beside `inherit hydra;` to check two explicit timers.
+It checks the role configurations and rejects malformed targets, duplicate
+histories and empty or repeated trigger IDs. Its addresses and history pins are
 illustrative. This checks configuration only. It starts no services and
 provides no evidence of cloud deployment, writer fencing or live failover.
 
 Copy the `settings` shape from that check into a local `settings.nix` with
-the actual protected identities, routes and source. Keep passwords out of
-Nix. For a host configuration with `hydra` bound to this flake, use
+the actual protected identities, routes and source. Set `triggers = null;`
+to discover registrations or use a nonempty list such as
+`triggers = [ "ci-1" "ci-2" ];`. Keep passwords out of Nix.
+For a host configuration with `hydra` bound to this flake, use
 
 ```nix
 let
@@ -85,18 +87,45 @@ usage, reads and execution of required checks. Restrict each writer to its
 operations. Service names and libpq target selection confer no privileges.
 Keep readers on the same current primary as their writers.
 
-## Supervise a trigger
+## Supervise visits
+
+For discovery, install the trigger cursor **once** after the transfer
+policy, before starting the timer. Use the operator's copy of the
+reconciler settings with permission to create the table on the original
+evaluation ledger. From the same checkout run
+
+```sh
+nix run .#hydra-evaluation-reconciler-postgres -- --install-roster /absolute/path/to/operator.json
+```
+
+Give the running reconciler permission to read and update
+`hydra_resource_reserved.trigger_cursor` on that ledger. Keep the original
+project, jobset, histories, policy, placement and direct trust setting
+across restarts. Never recreate a missing cursor during normal operation.
 
 Save the intent durably. POST `{"force":true,"triggerId":"ci-1"}` to
 `/api/v1/jobsets/demo/scheduled/trigger` and keep the returned run
-identity. Repeat an uncertain submission with the same body. Persist
-`ci-1` in the reconciler's `triggers` list and activate the module.
-For simple systemd names this example accepts 1–100 letters, digits,
-underscores or hyphens per ID. IDs appear in public configuration.
+identity. Repeat an uncertain submission with the same body.
 
-Each timer runs `hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID`
-at boot and again two seconds after each visit ends. A missing registration
-fails the visit. Each visit can advance admission and held work for the
+* With discovery, the timer runs
+  `hydra-evaluation-reconciler-postgres --visit-roster CONFIG`.
+  Each pass reads at most one candidate after the saved invocation.
+  The first pass of a round fixes its last invocation. Later arrivals
+  wait for the next round. An empty registry prints `empty`.
+  Competing callers can visit the same trigger. Only a winning cursor
+  comparison prints `advanced`. Another winner yields `superseded`.
+  A failed visit still exits nonzero after the comparison and can be
+  retried next round. An unreadable page or missing identity blocks
+  advancement. After interruption, read the cursor again by repeating
+  the command. Do not infer completion from cursor movement.
+* With an explicit list, each timer runs
+  `hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID`.
+  The example accepts 1–100 letters, digits, underscores or hyphens
+  per listed ID. They appear in public configuration. The gateway can
+  accept other IDs that receive no visit.
+
+Timers start at boot and repeat two seconds after each visit ends.
+Each visit can advance admission and held work for the
 whole dedicated evaluator roster. Only the requested trigger supplies a
 report for transfer. Keep visiting after both `pending` and `transferred`.
 Transfer confirms the child proposal. The managed producer must join

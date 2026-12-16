@@ -12,6 +12,7 @@ let
       "lean-tests/ManagedWarmWorkerService.lean"
       "lean-tests/ManagedWarmAdmission.lean"
       "lean-tests/NamedAdmission.lean"
+      "lean-tests/ScheduledRoster.lean"
     ]
   );
   producer = pkgs.writeShellScript "managed-web-report-producer" ''
@@ -188,6 +189,15 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
       ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/poll.conf" "$TMPDIR/poll" \
       ${pkgs.lib.getExe scheduler}
   pg=${postgres}/bin
+  for name in evaluation destination; do
+    "$pg/createdb" "$name"
+    printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
+      "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/roster.conf"
+  done
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+    ${lean} -DwarningAsError=true --run ${./ScheduledRoster.lean} \
+      "$pg/psql" "$TMPDIR/roster.conf" ${pkgs.lib.getExe reconciler} "$TMPDIR/roster" \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}
   "$pg/psql" -c 'CREATE ROLE web_reader LOGIN; ALTER ROLE web_reader SET default_transaction_read_only=on'
   for name in source ledger managed; do
     "$pg/createdb" "$name"

@@ -126,6 +126,7 @@ import HydraWebLaws.Jobsets.ReadObservation
 import HydraWeb.Jobsets.Recovery
 import HydraWeb.Jobsets.Remote
 import HydraQueuePostgres.NamedEvaluationMaterialization.Reconcile
+import HydraQueuePostgres.NamedEvaluationMaterialization.Roster
 import HydraQueuePostgres.NamedEvaluationMaterialization.ScheduledObservation
 import HydraWeb.Jobsets.SQLiteMode
 import HydraWebLaws.Jobsets.ScheduledRead
@@ -430,7 +431,7 @@ Run `hydra-evaluation-reconciler-postgres CONFIG TRIGGER_ID` once per visit to a
 
 Before enrollment the command checks the installed transfer policy and compares the registered evaluation placement with the configured one. Each visit also advances a bounded admission round and held-grant round across the dedicated evaluator roster. Only the requested trigger supplies the report for transfer. A protected grant observation recovers attribution even after release. Starting work requires a current dispatch.
 
-Repeat the command under external supervision while the evaluator runs. A successful visit prints `pending` while awaiting a grant or first report and `transferred` when the destination confirms the proposal. Either answer leaves physical release to the held-grant visit. Arrange an observation while the first report is open. A first observation after seal requires an existing matching registration. Retry an uncertain response with the same token and histories. Trigger discovery and fair visits remain the supervisor’s responsibility.
+Repeat the command under external supervision while the evaluator runs. A successful visit prints `pending` while awaiting a grant or first report and `transferred` when the destination confirms the proposal. Either answer leaves physical release to the held-grant visit. Arrange an observation while the first report is open. A first observation after seal requires an existing matching registration. Retry an uncertain response with the same token and histories. The supervisor can supply explicit tokens or repeat the {bpref "managed-warm-trigger-roster"}[registry scan].
 
 Managed command success and failure require a join before release. By default a successful direct command remains charged. Set `trustDirectSuccess` to true only when success establishes quiescence for every direct producer on the dedicated roster, including other triggers visited in the same round. The `managed-http` fixture holds back the first report, checks the charge, then lets a fresh controller transfer it before seal. After seal it checks both direct policies and recovers the identical child proposal.
 :::
@@ -457,6 +458,16 @@ The issuer checks the original root path, NAR hash and size against the captured
 A successful visit checks the policy, reads the requested scope and token, compares placement and enrolls that trigger before the admission and held rounds. Both rounds serve the roster. The following grant observation concerns the same trigger. Any observed grant is assignment zero on the original authority and has the exact enrolled call, including its operation, claimant and descriptor.
 
 A pending answer follows either a missing grant or an empty open first page. A transfer observes the protected first page, classifies the selection, checks the offer and confirms the destination key. It reads back the evaluator checkpoint after any required append and retains the child proposal on the managed ledger. A page already carrying a seal requires a prior matching registration. An open read can race a later seal. The result establishes neither a child grant nor physical release.
+:::
+
+:::theorem "managed-warm-trigger-roster" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-visit, postgres-registration-cursor") (lean := "Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.Config, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.install, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.marker, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.verify, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.select, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.selected, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.Turn, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.next, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.next_selected, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.Result, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.runOnce, Hydra.Controller.NamedEvaluationMaterialization.Postgres.Roster.attempted")
+A returned comparison follows a width-one page read for the configured jobset. The selected registration lies strictly after the lower bound and at or below the cut. The visit on that token returned the reported result or error between two exact point checks. The comparison used the observed cursor and that invocation and cut. This assumes authentic, append-only authorities across calls. Repeated observations cannot rule out an intervening substitution.
+
+After provisioning the transfer, run `hydra-evaluation-reconciler-postgres --install-roster CONFIG` once with installation authority. Repeat `--visit-roster CONFIG` on the same histories. The separate evaluation ledger cursor pins the jobset, transfer policy, evaluator placement and direct trust setting. Each traversal fixes its highest invocation before reading the first page. New arrivals wait until the next traversal. A missing retained suffix or changed authority stops the pass.
+
+Concurrent callers can attempt the same registration. A failed visit still reports failure after the comparison, so a winning comparison can let another trigger proceed. Retry uncertain outcomes by reading again. Fair visits require continued passes, eventual responses and a retained history. No cursor result establishes physical release, timely transfer or exactly one execution.
+
+`ScheduledRoster.lean` checks a refused placement beside an independent pending evaluation, original grant replay, a late arrival, a competing caller and a stale comparison after the same marker recurs.
 :::
 
 :::theorem "managed-warm-direct-wait" (parent := "jobset-web-implementation") (uses := "managed-warm-scheduled-evaluator") (lean := "Hydra.Controller.NamedEvaluationConsumer.direct_waits")
