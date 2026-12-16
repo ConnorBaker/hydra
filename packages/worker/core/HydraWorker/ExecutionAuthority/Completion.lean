@@ -65,6 +65,48 @@ public theorem Guard.call {authority : Execution UInt64 UInt64 String Decision}
       .ok receipt t :=
   guard.call_at (uses.atHandle handle)
 
+/-- Every proposal runs the installed guard after observation and classification.
+Even a failed call returns its exact error and final world to the worker. -/
+public theorem complete_attempt
+    {classify : Except IO.Error Output → IO (Option Decision)}
+    {decision : Decision} {result : Except IO.Error Authorized.ResolveResult}
+    (called : worker.complete handle classify s = .ok (.proposed decision result) t) :
+    ∃ observed reply u v,
+      worker.observe handle s = .ok (some observed) u ∧
+      (∃ rows, worker.CacheRead s rows ∧ (handle, observed.phase) ∈ rows) ∧
+      observed.reply = some reply ∧ classify reply u = .ok (some decision) v ∧
+      ∀ authority, worker.UsesExecutionAt handle authority →
+        authority.resolve handle.key handle.dispatch.claimant handle.dispatch.assignment decision v =
+          match (generalizing := false) result with
+          | .ok receipt => .ok receipt t
+          | .error err => .error err t := by
+  unfold complete at called
+  obtain ⟨seen, u, obs, rest⟩ := EST.bind_ok.mp called
+  cases seen with
+  | none => cases rest
+  | some observed =>
+    simp only at rest
+    cases reply : observed.reply with
+    | none => rw [reply] at rest; cases rest
+    | some localReply =>
+      rw [reply] at rest
+      obtain ⟨classified, v, policy, finish⟩ := EST.bind_ok.mp rest
+      cases classified with
+      | none => cases finish
+      | some outcome =>
+        obtain ⟨got, w, guard, ret⟩ := EST.bind_ok.mp finish
+        cases ret
+        refine ⟨observed, localReply, u, v, obs, observe_cache obs, reply, policy, ?_⟩
+        intro authority uses
+        rw [← show worker.execution handle = authority from uses]
+        let command := (worker.execution handle).resolve handle.key handle.dispatch.claimant
+          handle.dispatch.assignment decision
+        change EST.Out.ok (command.toBaseIO v).val (command.toBaseIO v).state =
+          EST.Out.ok result t at guard
+        change command v = _
+        unfold EIO.toBaseIO at guard
+        cases response : command v <;> simp [response] at guard <;> simp [← guard.1, guard.2]
+
 /-- Invert a proposal carrying a returned guard receipt. The local reply
 may be an error if the classifier accepts one. The observed phase belongs
 to the exact cache read and need not persist through classification. -/
@@ -77,31 +119,8 @@ public theorem complete_proposed
       (∃ rows, worker.CacheRead s rows ∧ (handle, observed.phase) ∈ rows) ∧
       observed.reply = some reply ∧ classify reply u = .ok (some decision) v ∧
       worker.Guard handle decision receipt v t := by
-  unfold complete at called
-  obtain ⟨seen, u, obs, rest⟩ := EST.bind_ok.mp called
-  cases seen with
-  | none => cases rest
-  | some observed =>
-    simp only at rest
-    cases reply : observed.reply with
-    | none => rw [reply] at rest; cases rest
-    | some result =>
-      rw [reply] at rest
-      obtain ⟨classified, v, policy, finish⟩ := EST.bind_ok.mp rest
-      cases classified with
-      | none => cases finish
-      | some outcome =>
-        obtain ⟨got, w, guard, ret⟩ := EST.bind_ok.mp finish
-        cases ret
-        refine ⟨observed, result, u, v, obs, observe_cache obs, reply, policy, worker.execution handle, rfl, ?_⟩
-        let command := (worker.execution handle).resolve handle.key handle.dispatch.claimant
-          handle.dispatch.assignment decision
-        change EST.Out.ok (command.toBaseIO v).val (command.toBaseIO v).state =
-          EST.Out.ok (.ok receipt) t at guard
-        change command v = _
-        unfold EIO.toBaseIO at guard
-        cases response : command v <;> simp [response] at guard
-        simp [guard]
+  obtain ⟨seen, reply, u, v, obs, cache, found, policy, guard⟩ := complete_attempt called
+  exact ⟨seen, reply, u, v, obs, cache, found, policy, _, rfl, guard _ rfl⟩
 
 /-- A successful ordinary opening installs the supplied ledger's execution
 methods. This identifies the interface without assuming its effects. -/
@@ -116,13 +135,14 @@ public theorem ordinary_uses_execution {Read : Type} {ledger : ReservedStore UIn
   cases ret
   exact fun _ => rfl
 
-/-- Managed opening also keeps this ledger's execution authority. -/
-public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt64 UInt64 String Decision Read}
+/-- A managed worker may use a different guard for each exact dispatch. -/
+public theorem managed_uses_execution_at {lineage execution release}
     {launches : Recovery.Journal UInt64 UInt64 String}
     {boundary : ManagedExecution UInt64 UInt64 String Output}
-    (h : openManagedWorker ledger launches boundary s = .ok worker t) :
-    worker.UsesExecution ledger.execution := by
-  unfold openManagedWorker openManagedWorkerAt at h
+    (h : openManagedWorkerAt lineage execution release launches boundary s = .ok worker t)
+    (handle : DispatchHandle) :
+    worker.UsesExecutionAt handle (execution handle) := by
+  unfold openManagedWorkerAt at h
   obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp h
   cases managed : launches.managed with
   | none => rw [managed] at rest; cases rest
@@ -131,7 +151,17 @@ public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt
     obtain ⟨_, _, _, next⟩ := EST.bind_ok.mp rest
     obtain ⟨_, _, _, ret⟩ := EST.bind_ok.mp next
     cases ret
-    exact fun _ => rfl
+    rfl
+
+/-- Managed opening also keeps this ledger's execution authority. -/
+public theorem managed_uses_execution {Read : Type} {ledger : ReservedStore UInt64 UInt64 String Decision Read}
+    {launches : Recovery.Journal UInt64 UInt64 String}
+    {boundary : ManagedExecution UInt64 UInt64 String Output}
+    (h : openManagedWorker ledger launches boundary s = .ok worker t) :
+    worker.UsesExecution ledger.execution := by
+  exact fun handle => managed_uses_execution_at (execution := fun _ => ledger.execution)
+    (lineage := ledger.lineage) (release := fun h => ledger.release h.key h.dispatch.assignment)
+    (launches := launches) (boundary := boundary) h handle
 
 /-- Adding a launch check preserves a dispatch-specific guard. -/
 public theorem UsesExecutionAt.withLaunchCheck {authority : Execution UInt64 UInt64 String Decision}
