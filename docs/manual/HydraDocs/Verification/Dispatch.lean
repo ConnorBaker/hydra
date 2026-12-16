@@ -1032,7 +1032,9 @@ Run `nix build -L --no-link .#checks.x86_64-linux.paired-native-publication-hand
 
 *Accept fresh work.* Change the source and profile for the same jobset. Submit a new browser token through the original Perl address. The successor may skip invocation numbers. Check its actual invocation, distinct evaluator operation, planner selection, grant, physical launch, native receipt and independent receiving root. The fresh derivation and output must differ from the first. Replay both forms. Require the new invocation to remain latest and verify both historical links against the separate receiving closures. Compare the selected outputs, worker grants, native receipts and receiving closures across providers.
 
-This test exercises a controlled transfer on each isolated guest. It assumes exclusive access and retention of the selected history. The {bpref "terminal-read-handoff"}[protected read] requires a writer exclusion mechanism in a deployment with concurrent clients. Automatic fencing and route promotion remain separate obligations. The {ref "check-notification-handoff"}[ordinary gateway comparison] covers the subscriber journals independently.
+Both checks passed at `e3732c09` on x86-64 Linux. The managed VM test finished in 71.77 seconds. Both guests recovered the original execution receipt and served both verified publications through Perl after the fresh request. The {ref "check-notification-handoff"}[ordinary gateway comparison] recovered the pending sender receipt and accepted revision two in all three source and inbox configurations. Only the separate test consumer recorded the delayed sibling’s effect.
+
+This test exercises a controlled transfer on each isolated guest. It assumes exclusive access and retention of the selected history. The {bpref "terminal-read-handoff"}[protected read] requires a writer exclusion mechanism in a deployment with concurrent clients. Automatic fencing and route promotion remain separate obligations.
 
 ## Check eligibility before submission
 
