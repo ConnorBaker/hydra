@@ -60,15 +60,33 @@ private def distinctKeys (seen : Std.HashSet ReceiptKey) : List Ledger.Committed
     let key := receiptKey row
     if key ∈ seen then false else distinctKeys (seen.insert key) rest
 
+-- Track only the assignment fence, never overwriting a canonical citation
+-- with its replacement. A refused command has no effect on the frontier.
+private abbrev Assignments := Std.HashMap String Assignment
+
+private def updateAssignment (live : Assignments) : Ledger.Committed → Assignments
+  | .command _ (.claim id ..) (.assigned a) => live.insert id a
+  | .command _ (.settle id ..) .settled | .command _ (.abandon id ..) .abandoned => live.erase id
+  | _ => live
+
+private def fenced (live : Assignments) : List Ledger.Committed → Bool
+  | [] => true
+  | row :: rest =>
+    let current := match row with
+      | .report r _ => decide (live[r.shard]? = some r.assignment)
+      | _ => true
+    if current then fenced (updateAssignment live row) rest else false
+
 /-- Check the returned parent and every decoded worker, including physical
-reports of superseded producers. Reject repeated receipt keys. A prefix
+reports of superseded producers. Check each submission against the last
+claim still in force at that position. Reject repeated receipt keys. A prefix
 can still omit a suffix if the corresponding receipts are gone too. -/
 public def Checkpoint.permitted (view : Checkpoint) (pin : Ledger.Roster) : Bool :=
   decide (view.frontier.parent = pin.parent) &&
     view.frontier.entries.all (fun entry =>
       entry.worker.all fun worker => decide ((entry.obligation.id, worker) ∈ pin.members)) &&
     view.canonical.all (eligible pin) &&
-    distinctKeys {} view.history.toList &&
+    distinctKeys {} view.history.toList && fenced {} view.history.toList &&
     view.history.all (fun
       | .command _ cmd _ => pin.admits cmd
       | .report submitted canonical => eligible pin submitted && eligible pin canonical)
@@ -119,7 +137,7 @@ immutable first citation. A missing pin is never an empty checkpoint. -/
 public def readCheckpoint (executable database : System.FilePath) (roster : Ledger.Roster) :
     IO Checkpoint := do
   let view ← load executable database roster
-  unless view.permitted roster do throw (IO.userError "duplicate shard receipt or checkpoint outside the roster")
+  unless view.permitted roster do throw (IO.userError "duplicate, unfenced or ineligible shard receipt")
   return view
 
 end Hydra.Controller.ShardAuthority.SQLite

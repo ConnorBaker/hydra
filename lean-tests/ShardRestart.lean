@@ -468,11 +468,32 @@ private def checkHistory (sqlite database : String) : IO Unit := IO.FS.withTempD
   let saved := "hydra_shard_history"
   let receipts := "hydra_shard_receipts"
   let physical := "hydra_shard_report_receipts"
-  let checkFork := fun name sql => do
+  let fork := fun name sql => do
     let path := scratch / name
     runSql sqlite database s!"VACUUM INTO '{path.toString.replace "'" "''"}';"
     runSql sqlite path.toString sql
+    return path
+  let checkFork := fun name sql => do
+    let path ← fork name sql
     fails (readCheckpoint ⟨sqlite⟩ path roster) s!"accepted damaged checkpoint {name}"
+  -- Exchange two positions within this parent, preserving all receipt keys.
+  let swap := fun (left right : Nat) => s!"
+    CREATE TEMP TABLE positions AS
+      SELECT sequence AS original, row_number() OVER (ORDER BY sequence) AS position
+      FROM {saved} WHERE parent={key};
+    UPDATE {saved} SET sequence=-sequence
+      WHERE sequence IN (SELECT original FROM positions WHERE position IN ({left},{right}));
+    UPDATE {saved} SET sequence=(SELECT sum(original) FROM positions WHERE position IN ({left},{right}))
+      +sequence WHERE sequence<0;"
+  checkFork "report-before-claim" (swap 1 2)
+  checkFork "report-after-replacement" (swap 2 3)
+  checkFork "report-after-settlement" (swap 11 12)
+  -- These two independent refusals consume their IDs without changing any assignment.
+  let reordered ← fork "independent-refusals" (swap 5 6)
+  let original ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+  let other ← readCheckpoint ⟨sqlite⟩ reordered roster
+  check (other.history = original.history.swapIfInBounds 4 5)
+    "refusals changed the report guard or lost their positions"
   let refusal := s!"parent={key} AND operation={blob "overlap"}"
   let published := s!"parent={key} AND report={blob repeatedEarly}"
   checkFork "missing-command" s!"DELETE FROM {saved} WHERE {refusal};"

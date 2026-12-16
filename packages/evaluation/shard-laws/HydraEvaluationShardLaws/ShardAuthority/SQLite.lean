@@ -96,23 +96,68 @@ private theorem distinct_before {seen : Std.HashSet ReceiptKey} {before after : 
       · exact Ne.symm absent.1
       · exact earlier x later⟩
 
+private theorem fenced_before {live : Assignments} {before after : List Ledger.Committed}
+    {r first : Ledger.Report} (valid : fenced live (before ++ .report r first :: after) = true) :
+    (before.foldl updateAssignment live)[r.shard]? = some r.assignment := by
+  induction before generalizing live with
+  | nil => simp [fenced] at valid; exact valid.1
+  | cons prior rest ih =>
+    simp only [List.cons_append, fenced] at valid
+    split at valid <;> simp_all
+
+private theorem authorized_before {c : Delegation.Config} {log before after : List Ledger.Committed}
+    (unique : distinctKeys {} log = true)
+    (commands : ∀ prior op cmd reply suffix,
+      log = prior ++ Ledger.Committed.command op cmd reply :: suffix →
+      reply ≠ .refused →
+        ((restore c prior).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+    (order : log = before ++ after) (id : String) (a : Ledger.Assignment)
+    (held : (before.foldl updateAssignment {})[id]? = some a) :
+    (restore c before).1.authorized id ⟨a.epoch, a.worker⟩ := by
+  induction before using List.reverseRecOn generalizing after with
+  | nil => simp at held
+  | append_singleton prior row ih =>
+    simp only [List.append_assoc, List.singleton_append] at order
+    specialize ih order
+    simp only [List.foldl_append, List.foldl_cons, List.foldl_nil] at held
+    rw [snoc]
+    cases row with
+    | report => exact ih held
+    | command op cmd reply =>
+      refine command_authority (command_unused ?_) (commands _ _ _ _ _ order) ?_
+      · rw [order] at unique
+        exact fun _ _ mem => (distinct_before unique).2 _ mem rfl
+      · cases cmd <;> cases reply <;> first
+        | exact ih held
+        | simp only [updateAssignment, Std.HashMap.getElem?_insert, Std.HashMap.getElem?_erase,
+            beq_iff_eq] at held
+          split at held <;> simp_all
+
 /-- A returned checkpoint supplies operation and physical receipt freshness
-at every prefix of its decoded order. The provider still compares effects
-and settlement policy at that prefix. A refusal needs no positive check. -/
+at every prefix of its decoded order. Given successful command comparisons,
+the submitted assignment is current at that prefix. The provider still
+establishes input, scope membership and canonical agreement. -/
 public theorem read_checked {view : Checkpoint} {c : Delegation.Config}
     (heard : readCheckpoint exe db pin s = .ok view t)
     (commands : ∀ before op cmd reply after,
       view.history.toList = before ++ Ledger.Committed.command op cmd reply :: after →
       reply ≠ .refused → ScopeCheck c cmd ∧
         ((restore c before).1.perform c.policy op (action cmd)).1 = .recorded (result reply))
+    (parent : pin.parent = c.parent)
     (reports : ∀ before submitted first after,
       view.history.toList = before ++ Ledger.Committed.report submitted first :: after →
-      (c.perform (restore c before) submitted).1 = .accepted (ReportRefinement.cite first)) :
+      c.boundInput (ReportRefinement.cite submitted) ∧
+      (∃ ob, (restore c before).1.frontier submitted.shard = some ob ∧
+        submitted.name ∈ c.policy.denote ob.scope) ∧
+      match (restore c before).2.canonical (ReportRefinement.cite submitted).logicalKey with
+      | none => submitted = first
+      | some known => known = ReportRefinement.cite first ∧ known.fact = submitted.fact) :
     Checked pin c view.history.toList := by
   have permitted := read_permitted heard
   simp only [Checkpoint.permitted, Bool.and_eq_true_iff] at permitted
-  obtain ⟨⟨_, unique⟩, rows⟩ := permitted
+  obtain ⟨⟨⟨_, unique⟩, guard⟩, rows⟩ := permitted
   intro before row after order
+  have allKeys := unique
   rw [order] at unique
   have fresh := (distinct_before unique).2
   have member : row ∈ view.history := Array.mem_toList_iff.mp (order ▸ by simp)
@@ -123,9 +168,15 @@ public theorem read_checked {view : Checkpoint} {c : Delegation.Config}
     intro prior answer mem
     exact fresh _ mem rfl
   | report submitted first =>
-    refine ⟨report_unused ?_, reports _ _ _ _ order⟩
-    intro other answer mem same
-    apply fresh _ mem
-    simpa [receiptKey, ReportRefinement.cite, Hydra.Evaluation.ShardReportIdentity.Report.address, and_assoc] using same
+    rw [order] at guard
+    have current := authorized_before (c := c) allKeys
+      (fun _ _ _ _ _ eq positive => (commands _ _ _ _ _ eq positive).2) order _ _ (fenced_before guard)
+    obtain ⟨input, scope, canonical⟩ := reports _ _ _ _ order
+    simp only [eligible, Bool.and_eq_true_iff, decide_eq_true_eq] at allowed
+    have empty := report_unused (c := c) (log := before) (r := submitted) (by
+      intro other answer mem same
+      apply fresh _ mem
+      simpa [receiptKey, ReportRefinement.cite, Hydra.Evaluation.ShardReportIdentity.Report.address, and_assoc] using same)
+    exact ⟨empty, report_effect empty current (allowed.1.1.trans parent) input scope canonical⟩
 
 end Hydra.Controller.ShardAuthority.SQLite
