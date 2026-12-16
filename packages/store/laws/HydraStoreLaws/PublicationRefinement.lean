@@ -3,6 +3,11 @@ module
 public import HydraExecutionLaws.JobPublication
 public import HydraStore.PublicationSelection
 public import HydraStoreLaws.RealizationRefinement
+public import HydraStoreLaws.RealizationRefinement.GeneratedInvocation
+import all HydraStoreLaws.RealizationRefinement.GeneratedInvocation
+import HydraFoundation.EST
+import all Init.System.IO
+import all Init.System.ST
 import all HydraExecutionLaws.JobPublication
 import all HydraStore.PublicationSelection
 import all HydraStoreApi.AdmissibleRealization
@@ -146,5 +151,120 @@ public theorem Selected.coordinated {request : Request String String}
     have seen := Realization.Bundle.output_mem read
     have same := Option.some.inj (((agree worker included).2.2.2.1 _ _ seen).2.symm.trans exactPath)
     exact ⟨worker, included, same ▸ seen⟩
+
+section
+
+open Hydra.Agent.NixInvocation
+open Hydra.Realization Hydra.Realization.Acceptance
+
+local notation "World" => ST.Internal.Void IO.RealWorld
+
+variable {nix dir : System.FilePath} {source target : Nix.Client} {job : Hydra.Evaluator.Iets.Job}
+  {name terminal : String} {additional : List String} {s t a b : World}
+  {result : Realization.GeneratedResult} {rows : List TraceRow}
+  {request : Request String String} {origin : Receipt} {selected : Selected request result.chain origin}
+
+/-- A successful audit of a generated invocation checked the original
+demand against one query response from the same target selector. -/
+public theorem auditGenerated_calls
+    (run : Generated nix source target dir job name terminal s t result additional)
+    (audit : auditGenerated nix result selected a = .ok rows b) :
+    request.root = job.drvPath ∧ request.chain = [name] ∧
+    ∃ same : (terminal :: additional).toFinset = request.names,
+      rows.Perm (selected.traceRows name (terminal :: additional) same) ∧
+      ∃ reply, IO.Process.output (traceCommand nix target job.drvPath name (terminal :: additional))
+        none a = .ok reply b ∧ reply.exitCode = 0 ∧ readTrace dir reply.stdout = .ok rows := by
+  obtain ⟨_, _, _, _, producer, _, _, _, _, _, _, _, _, output, _, _, requested, _⟩ := run
+  obtain ⟨root, client, store, _⟩ := producer.selection
+  unfold auditGenerated at audit
+  simp only [root, client, store, output, requested] at audit
+  obtain ⟨reply, u, queried, rest⟩ := EST.bind_ok.mp audit
+  split at rest
+  case isFalse => obtain ⟨_, _, failed, _⟩ := EST.bind_ok.mp rest; cases failed
+  rename_i zero
+  obtain ⟨parsed, v, decoded, rest⟩ := EST.bind_ok.mp rest
+  have eq : readTrace dir reply.stdout = .ok parsed ∧ u = v := by
+    change IO.ofExcept (readTrace dir reply.stdout) u = _ at decoded
+    cases read : readTrace dir reply.stdout <;> rw [read] at decoded <;> cases decoded
+    exact ⟨rfl, rfl⟩
+  obtain ⟨read, rfl⟩ := eq
+  split at rest
+  case isFalse => obtain ⟨_, _, failed, _⟩ := EST.bind_ok.mp rest; cases failed
+  rename_i accepted
+  cases rest
+  unfold Selected.checkTrace at accepted
+  split at accepted
+  case isFalse => cases accepted
+  obtain ⟨start, chain, matchesRows⟩ := of_decide_eq_true accepted
+  exact ⟨start, chain, _, matchesRows, reply, queried, eq_of_beq zero, read⟩
+
+/-- Recover the exact intermediate artifact and every named terminal
+artifact at the origin. The trace supplies addresses only. -/
+public theorem auditGenerated_bindings
+    (run : Generated nix source target dir job name terminal s t result additional)
+    (audit : auditGenerated nix result selected a = .ok rows b) :
+    ∃ child, resolve origin.table selected.result.terminal = some child ∧
+      (exactView result.chain.observed origin.table).outputs.output request.root name = some child ∧
+      TraceRow.named request.root name child.path ∈ rows ∧
+      ∀ n : request.names, resolve origin.table (selected.result.output n).path =
+        some (selected.result.output n) ∧
+        TraceRow.named child.path n (selected.result.output n).path ∈ rows := by
+  obtain ⟨root, chain, same, perm, _⟩ := auditGenerated_calls run audit
+  obtain ⟨_, _, _, _, producer, output, _, _, _, _, _, _, _, _, accepted, _⟩ := run
+  have extendsRoot := (Realization.observeGeneratedChain_sound accepted).1
+  have reported := (Interpretation.extends_iff ..).mp extendsRoot _ _ _
+    ((result.producer.interpretation_output_iff ..).mpr ⟨rfl, output⟩)
+  rw [producer.selection.1, ← root, ← selected.terminal] at reported
+  have reached := (Request.select_eq_some_iff.mp selected.checked).1
+  rw [chain, Interpretation.resolveChain_cons] at reached
+  obtain ⟨_, first, _⟩ := Option.bind_eq_some_iff.mp reached
+  obtain ⟨child, produced, _⟩ := Option.bind_eq_some_iff.mp first
+  have resolved := produced
+  rw [exactView_output, reported, Option.bind_some] at resolved
+  refine ⟨child, resolved, produced, ?_, ?_⟩
+  · rw [resolve_path resolved, perm.mem_iff]
+    exact List.mem_cons_self
+  intro n
+  refine ⟨selected.output_origin n, ?_⟩
+  rw [resolve_path resolved, perm.mem_iff]
+  have member : n.val ∈ terminal :: additional := List.mem_toFinset.mp (same.symm ▸ n.property)
+  apply List.mem_cons_of_mem
+  apply List.mem_append_left
+  exact List.mem_map.mpr ⟨(n.val, (selected.result.output n).path),
+    List.mem_map.mpr ⟨⟨n.val, member⟩, List.mem_attach .., rfl⟩, rfl⟩
+
+/-- An external interpretation need agree only on the named trace rows,
+and the classifier need identify only the generated artifact. The report
+and trace themselves settle none of the acceptance policy. -/
+public theorem auditGenerated_accepted_iff {I P : Type*}
+    (run : Generated nix source target dir job name terminal s t result additional)
+    (audit : auditGenerated nix result selected a = .ok rows b)
+    (policy : Policy (Evidence I String String Artifact P)) (input : I)
+    (e : Evidence I String String Artifact P)
+    (agrees : ∀ drv output path, TraceRow.named drv output path ∈ rows →
+      e.interpretation.output drv output = resolve origin.table path)
+    (classify : Artifact → Option String)
+    (generated : ∀ child, resolve origin.table selected.result.terminal = some child →
+      classify child = some selected.result.terminal) :
+    selected.result.output ∈ admissibleResults (allowed policy input job.drvPath)
+      classify job.drvPath request.chain request.names {e} ↔ Accepts policy input job.drvPath e := by
+  obtain ⟨root, chain, _⟩ := auditGenerated_calls run audit
+  obtain ⟨child, found, _, link, outputs⟩ := auditGenerated_bindings run audit
+  have first := agrees _ _ _ link
+  rw [root, resolve_path found, found] at first
+  rw [answer_iff]
+  constructor
+  · rintro ⟨other, member, accepted, _⟩
+    exact Set.mem_singleton_iff.mp member ▸ accepted
+  · intro accepted
+    refine ⟨e, rfl, accepted, selected.result.terminal, ?_, ?_⟩
+    · simp only [chain, Interpretation.resolveChain_cons, first, Option.bind_some,
+        generated child found, Interpretation.resolveChain_nil]
+    · intro n
+      obtain ⟨resolved, present⟩ := outputs n
+      rw [resolve_path found] at present
+      exact (agrees _ _ _ present).trans resolved
+
+end
 
 end Hydra.Store.PublicationRefinement

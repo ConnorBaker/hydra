@@ -62,6 +62,7 @@ public def Generated (nix : System.FilePath) (origin target : Nix.Client)
     result.report.report = build.stdout ∧ result.report.outputName = name ∧
     observeGeneratedChain result.producer [result.report] = .ok result.chain ∧
     result.chain.terminal.output? terminal = some result.path ∧
+    result.requested = terminal :: additional ∧
     ∀ n ∈ additional, (result.chain.terminal.output? n).isSome
 
 /-- A successful generated call identifies the actual three operations and
@@ -99,7 +100,7 @@ public theorem generated
   cases ok
   exact ⟨a, b, read, build, realized producer, found, query, zero,
     ⟨selected, obs, valid, checkedDoc, rfl⟩, validated, nested, eq_of_beq good, rfl, rfl,
-    accepted, resolved, complete⟩
+    accepted, resolved, rfl, complete⟩
 
 private theorem bind_ok {α β : Type} {x : Except String α} {f : α → Except String β}
     {y : β} (ok : (x >>= f) = .ok y) : ∃ a, x = .ok a ∧ f a = .ok y := by
@@ -174,7 +175,7 @@ public theorem Generated.joint_accepted_iff {I P : Type*}
       (answer ∈ admissibleResults (allowed policy input job.drvPath)
         result.chain.observed.asDerivation job.drvPath [name] names {e} ↔
         Accepts policy input job.drvPath e) := by
-  obtain ⟨_, _, _, _, producer, _, _, _, _, _, _, _, _, output, accepted, path, complete⟩ := run
+  obtain ⟨_, _, _, _, producer, _, _, _, _, _, _, _, _, output, accepted, path, _, complete⟩ := run
   let names : Set String := {n | n ∈ terminal :: additional}
   have present (n : names) : (result.chain.terminal.output? n).isSome := by
     rcases List.mem_cons.mp n.property with h | h

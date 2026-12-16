@@ -109,6 +109,8 @@ public structure GeneratedResult where
   chain : ChainObservation
   /-- The first requested terminal output's observed path. -/
   path : String
+  /-- Names from the submitted command, independent of any extra reported siblings. -/
+  requested : List String
 
 open Hydra.Evaluator
 
@@ -150,6 +152,6 @@ public def realizeGenerated (nix : System.FilePath) (origin target : Nix.Client)
     | throw (IO.userError s!"missing generated output {terminal}")
   unless ∀ name ∈ additional, (chain.terminal.output? name).isSome do
     throw (IO.userError "missing additional generated output")
-  return ⟨producer, report, chain, path⟩
+  return ⟨producer, report, chain, path, terminal :: additional⟩
 
 end Hydra.Store.Realization
