@@ -267,6 +267,20 @@ public def Registered (registry : Writer) (limits : Array Limit) (rules : Array 
       (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
         .ok (.ok (after, pairs)) t
 
+/-- Submit precisely the pairs returned by the registration loop with
+the guarded parent inventory for this grant. -/
+public def Submitted (sqlite : System.FilePath) (registrations : RegistrationSource)
+    (journal : SQLite.Journal) (registry : Writer) (limits : Array Limit) (rules : Array Rule)
+    (grant : RecordedGrant) (work : Descriptor) (prior : SQLite.Rows) (pos : SQLite.Position)
+    (page : Batch) (s t : Token) (result : EST.Out IO.Error IO.RealWorld Unit) : Prop :=
+  ∃ after pairs,
+    Core.registerRows (fun row : Iets.Report × String => (row.1.name, row.1.result)) observeJob
+      (attributedRegistry registry (parent grant) work.attempt) work.attempt
+      (prior.toList.foldl restore (initial grant work)) page.reports
+      (fun c => selectedOutputs rules c.name c.job) (build limits rules grant) (fun _ _ => pure ()) s =
+        .ok (.ok (after, pairs)) t ∧
+    journal.append grant pos page.reports page.terminal (coverage registrations sqlite grant pairs) t = result
+
 /-- Project the positively confirmed calls to the parent request and the
 actual key returned at each occurrence. -/
 private theorem Confirmed.parentRounds {items : List Pending}
@@ -314,7 +328,7 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
     (read : old.prior grant page.reports a = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next)
     (done : Registered registry limits rules grant work prior page.reports s t)
-    (failed : old.append grant pos page.reports page.terminal t = .error cause b)
+    (failed : AppendResult old grant pos page.reports page.terminal t (.error cause b))
     (reopened : Opened sqlite ledger journal)
     (again : Lookup sqlite ledger journal.scope grant prefixRows pos.next retry.reports x)
     (appended : Appended journal other limits rules grant work pos retry x y)
@@ -323,7 +337,7 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
     (sound : Runtime.Reflects view registry (fun _ _ => pure ()))
     (resumed : Runtime.Reflects nextView other (fun _ _ => pure ()))
     (keep : ∀ final seen v, view t final →
-      old.append grant pos page.reports page.terminal t = .error cause b →
+      AppendResult old grant pos page.reports page.terminal t (.error cause b) →
       journal.prior grant retry.reports x = .ok seen v →
       ∃ next, nextView v next ∧ Runtime.Keeps final next) :
     Replay sqlite ledger other limits rules grant work (prefixRows ++ retry.reports.toList)
@@ -336,7 +350,7 @@ public theorem Registered.retry {sqlite ledger : System.FilePath}
           (fun i => i.evidence.toOption.map (rekey grant i)) ∧
       journal.prior grant retry.reports x = .ok seen v ∧
       Runtime.Rounds other (fun _ _ => pure ()) v (pairs ++ more) w ∧
-      journal.append grant pos retry.reports retry.terminal w = .ok () y := by
+      AppendResult journal grant pos retry.reports retry.terminal w (.ok () y) := by
   obtain ⟨pairs, oldCalls, count, exactOld⟩ := done.receipts
   rw [due_congr (fun row asked _ => lookup.agrees opened read bounds row asked)] at count exactOld
   obtain ⟨seen, v, w, newRead, confirmed, write⟩ := appended.replayed reopened again
@@ -445,8 +459,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
     (stop : (∃ reason, Rejected registry limits rules grant work prior page.reports s t reason ∧
         cause = diagnostic reason) ∨
       (∃ n, Interrupted registry limits rules grant work prior page.reports s t n cause) ∨
-      ∃ v, Registered registry limits rules grant work prior page.reports s v ∧
-        journal.append grant pos page.reports page.terminal v = .error cause t)
+      ∃ v, Submitted sqlite registrations journal registry limits rules grant work prior pos page s v (.error cause t))
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (matched : rules = config.selections.filter (fun rule =>
       rule.authority == work.authority && rule.profile == work.profile))
@@ -480,7 +493,7 @@ private theorem failedAtRegistration {ε : Type} {sqlite : System.FilePath} {reg
   erw [EST.bind_of_ok _ (show (pure page : IO _) e = .ok page e from rfl)]
   simp only [proceed, Bool.false_eq_true, ↓reduceIte]
   erw [EST.bind_of_ok _ read, EST.bind_of_ok _ (restored_at (grant := grant) (work := work) (s := s) bounds)]
-  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, ⟨after, pairs, completed⟩, lost⟩
+  rcases stop with ⟨reason, ⟨failed, _⟩, rfl⟩ | ⟨_, failed⟩ | ⟨v, after, pairs, completed, lost⟩
   · erw [EST.bind_of_ok _ failed]
     cases reason <;> rfl
   · unfold Interrupted at failed
@@ -557,8 +570,7 @@ public theorem Registered.aborts {ε : Type} {sqlite : System.FilePath} {registr
     {store : Hydra.Completion.ResourceReservation.Store} {resolve : String → Option (Endpoint ε)}
     {endpoint : Endpoint ε} {journal : SQLite.Journal} {config : Config}
     {pos : SQLite.Position} {page : Batch} {a b c d e v : Token}
-    (completed : Registered registry limits rules grant work prior page.reports s v)
-    (lost : journal.append grant pos page.reports page.terminal v = .error cause t)
+    (lost : Submitted sqlite registrations journal registry limits rules grant work prior pos page s v (.error cause t))
     (proceed : (page.reports.isEmpty && page.terminal.isNone) = false)
     (parsed : NamedCapacity.interpret grant.call.request.descriptor = .ok work)
     (matched : rules = config.selections.filter (fun rule =>
@@ -574,7 +586,7 @@ public theorem Registered.aborts {ε : Type} {sqlite : System.FilePath} {registr
     (read : journal.prior grant page.reports e = .ok prior s)
     (bounds : ∀ row ∈ prior, row.ordinal < pos.next) :
     Failed sqlite registrations store resolve journal registry limits config grant a t cause := by
-  exact failedAtRegistration proceed (.inr (.inr ⟨v, completed, lost⟩)) parsed matched checked
+  exact failedAtRegistration proceed (.inr (.inr ⟨v, lost⟩)) parsed matched checked
     active route confirmed mode frontier polled read bounds
 
 end Hydra.Controller.NamedEvaluationMaterialization.Visit

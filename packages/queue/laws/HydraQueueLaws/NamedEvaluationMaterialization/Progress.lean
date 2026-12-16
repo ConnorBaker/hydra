@@ -108,7 +108,7 @@ public theorem eventually_complete {pos : Nat → SQLite.Position}
     (fair : (∀ i, ¬Complete marker (pos i)) → ∃ᶠ i in atTop, ∃ c, contact i c)
     (observed : ∀ i c, contact i c → c.Sealed registry limits rules grant work (pos i) marker)
     (stored : ∀ i c, contact i c → ∀ w,
-      c.journal.append grant (pos i) c.page.reports c.page.terminal w = .ok () c.finish →
+      AppendResult c.journal grant (pos i) c.page.reports c.page.terminal w (.ok () c.finish) →
       (pos i).next + c.page.reports.size ≤ (pos (i+1)).next ∧
         (pos (i+1)).terminal = c.page.terminal) :
     ∀ᶠ i in atTop, Complete marker (pos i) := by

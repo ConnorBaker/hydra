@@ -126,6 +126,14 @@ private def schema : String := s!"
     FOREIGN KEY (request_id, generation, operation) REFERENCES hydra_queue_report_cursor
       (request_id, generation, operation)
   ) STRICT;
+  CREATE TABLE IF NOT EXISTS hydra_queue_report_selections (
+    request_id TEXT NOT NULL, generation TEXT NOT NULL, operation TEXT NOT NULL,
+    ordinal TEXT NOT NULL, selection_index INTEGER NOT NULL CHECK (selection_index >= 0),
+    receipt BLOB NOT NULL,
+    PRIMARY KEY (request_id, generation, operation, selection_index),
+    FOREIGN KEY (request_id, generation, operation, ordinal) REFERENCES hydra_queue_report_rows
+      (request_id, generation, operation, ordinal)
+  ) STRICT;
   CREATE INDEX IF NOT EXISTS hydra_queue_report_first ON hydra_queue_report_rows
     (request_id, generation, operation, name, length(ordinal), ordinal);
   CREATE INDEX IF NOT EXISTS {tablePrefix}_materialization_cursor ON
@@ -211,10 +219,16 @@ private def checked {α} (result : Except Unavailable α) : IO α := do
   | .ok value => return value
   | .error reason => throw (IO.userError s!"report registration coverage unavailable ({repr reason})")
 
+-- Compare the moving frontier with the ordered records attached to
+-- individual reports, in the same snapshot. Neither table authenticates
+-- a replacement of the whole ledger or a coordinated rewrite of both.
 private def saved (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant)
     (before : Position) : IO (Array Receipt) := do
   let line ← readGrant sqlite ledger scope grant s!"
-    SELECT next_ordinal || ':' || lower(hex(receipts))
+    SELECT CASE WHEN receipts = CAST(('[' || coalesce((
+        SELECT group_concat(CAST(receipt AS TEXT), ',' ORDER BY selection_index)
+        FROM hydra_queue_report_selections WHERE {key grant}), '') || ']') AS BLOB)
+      THEN next_ordinal || ':' || lower(hex(receipts)) ELSE 'inconsistent' END
       FROM hydra_queue_report_receipts WHERE {key grant};"
   checked (decodeReceipts line before.next)
 
@@ -328,16 +342,19 @@ private def interrupted (observe : IO (Option Position)) (cause : IO.Error) : IO
     throw (IO.userError s!"{cause} (matching report page retained at cursor {pos.next})")
   | _ => throw cause
 
-private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (before : Position)
-    (rows : Rows) (terminal : Seal) (coverage : Coverage) : IO Unit := do
-  let next := before.next + rows.size
-  for row in rows, i in [:rows.size] do
-    unless row.ordinal == before.next + i do throw (IO.userError "nonconsecutive evaluator report page")
+private def validateMarker (before : Position) (terminal : Seal) (next : Nat) : IO Unit := do
   if before.terminal.isSome && before.terminal != terminal then
     throw (IO.userError "changed evaluator terminal")
   if let some value := terminal then
     unless next ≤ value.reportCount && value.outcome.validReportCount value.reportCount do
       throw (IO.userError "invalid evaluator terminal bound")
+
+private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant : RecordedGrant) (before : Position)
+    (rows : Rows) (terminal : Seal) (coverage : Coverage) : IO Unit := do
+  let next := before.next + rows.size
+  for row in rows, i in [:rows.size] do
+    unless row.ordinal == before.next + i do throw (IO.userError "nonconsecutive evaluator report page")
+  validateMarker before terminal next
   let retained ← saved sqlite ledger scope grant before
   let fresh ← IO.ofExcept coverage.fresh
   unless fresh.all (fun r => before.next ≤ r.ordinal && r.ordinal < next) do
@@ -352,6 +369,10 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
     SELECT request_id, generation, operation, '{row.ordinal}', {nameLiteral row.report.1},
       X'{Sql.encodeBlob (IetsJournal.encodeReport row.report)}'
     FROM hydra_queue_report_cursor WHERE {key grant};")
+  let selections := String.join (fresh.toList.zipIdx retained.size |>.map fun (item, index) => s!"
+    INSERT INTO hydra_queue_report_selections VALUES
+      ('{grant.call.key.request}', '{grant.call.key.generation}', '{grant.call.operation}',
+        '{item.ordinal}', {index}, X'{Sql.encodeBlob (toJson item).compress.toUTF8}');")
   let done := terminal.any (·.reportCount == next)
   let closing ← if done then complete grant (toString next) else pure "SELECT 'open';"
   -- Check the predecessor inside the writer transaction. A racing stale
@@ -375,7 +396,7 @@ private def writePage (sqlite ledger : System.FilePath) (scope : Scope) (grant :
     INSERT INTO hydra_queue_report_receipts VALUES
       ('{grant.call.key.request}', '{grant.call.key.generation}', '{grant.call.operation}', '{next}', X'{receipts}')
       ON CONFLICT (request_id, generation, operation) DO UPDATE SET
-        next_ordinal = excluded.next_ordinal, receipts = excluded.receipts;", insert, closing]
+        next_ordinal = excluded.next_ordinal, receipts = excluded.receipts;", insert ++ selections, closing]
   let status ← SQLiteHistory.queryPinnedWrite scope.lineage sqlite ledger commands
   unless status == (if done then toString next else "open") do
     throw (IO.userError "the named evaluation report checkpoint conflicts with the retained history")

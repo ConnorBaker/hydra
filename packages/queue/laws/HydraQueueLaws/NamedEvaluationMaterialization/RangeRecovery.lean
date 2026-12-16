@@ -190,7 +190,7 @@ public theorem selected_open
         before.next, rule.name, job⟩ rule.output = .ok bytes ∧
       registry.ensure ⟨⟨parent grant, rule.name, rule.output⟩, before.next, bytes⟩ i =
         .ok (.registered key) j ∧
-      journal.append grant before rows none y = .ok () t ∧
+      AppendResult journal grant before rows none y (.ok () t) ∧
       recorded (Runtime.history base calls) ⟨⟨parent grant, rule.name, rule.output⟩, before.next, bytes⟩ key := by
   obtain ⟨prior, x, y, read, calls, append⟩ := done.replayed opened lookup
   have selected := (mem_selectedOutputs_iff rules rule.name job rule.output).mpr
@@ -286,7 +286,7 @@ public theorem History.open_receipt
       build limits rules grant ⟨work.attempt, ⟨grant.call, work.source, work.authority⟩,
         before.next, rule.name, job⟩ rule.output = .ok bytes ∧
       registry.ensure request i = .ok (.registered key) j ∧
-      journal.append grant before rows none y = .ok () t ∧
+      AppendResult journal grant before rows none y (.ok () t) ∧
       (request, key) ∈ receipts ∧ recorded current request key ∧
       recorded (Runtime.history base calls) request key := by
   obtain ⟨snap, poll⟩ := relay_fresh old.recovered.frontier unsealed pull covered stored parsed

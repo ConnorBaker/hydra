@@ -195,7 +195,7 @@ public theorem Appended.replayed
     ∃ prior u v, journal.prior grant page.reports s = .ok prior u ∧
       Confirmed registry grant work.attempt u
         (due limits rules grant work (prefixRows.map (·.report.1.name)) page.reports.toList) v ∧
-      journal.append grant before page.reports page.terminal v = .ok () t :=
+      AppendResult journal grant before page.reports page.terminal v (.ok () t) :=
   done.confirmed _ fun _ _ read bound row asked _ =>
     lookup.agrees opened read bound row asked
 
@@ -282,15 +282,16 @@ private theorem interruption {observe : IO (Option SQLite.Position)} {cause : IO
 
 /-- A returned SQLite append passed the actual per-row ordinal guard. -/
 public theorem Opened.consecutive (opened : Opened sqlite ledger journal)
-    (done : journal.append grant before page.reports page.terminal s = .ok () t) :
+    (done : AppendResult journal grant before page.reports page.terminal s (.ok () t)) :
     page.reports.toList.map (·.ordinal) = List.range' before.next page.reports.size := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
-  change SQLite.append sqlite ledger scope grant before page.reports page.terminal s =
+  obtain ⟨evidence, done⟩ := done
+  change SQLite.append sqlite ledger scope grant before page.reports page.terminal evidence s =
     .ok () t at done
   unfold SQLite.append at done
   erw [toBase] at done
   cases action : SQLite.writePage sqlite ledger scope grant before
-      page.reports page.terminal s with
+      page.reports page.terminal evidence s with
   | error =>
     rw [action] at done
     exact absurd done interruption

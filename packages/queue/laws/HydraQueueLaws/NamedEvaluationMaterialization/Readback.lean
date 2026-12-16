@@ -131,7 +131,7 @@ public theorem Opened.readback {ε : Type} {endpoint : Endpoint ε} {limit : Nat
     (restored : journal.prior grant page.reports t = .ok prior v)
     (bounds : ∀ r ∈ prior, r.ordinal < before.next)
     (registered : Registered registry limits rules grant work prior page.reports v x)
-    (lost : journal.append grant before page.reports page.terminal x = .error cause y)
+    (lost : AppendResult journal grant before page.reports page.terminal x (.error cause y))
     (read : GrantRead sqlite ledger journal.scope grant (positionQuery grant) y row z)
     (atomic : PositionCell row (frontier before page published)) :
     ∃ observed, journal.position grant y = .ok observed z ∧
@@ -224,19 +224,105 @@ public theorem Opened.recorded (opened : Opened sqlite ledger journal)
     · exact Or.inl h
     · exact Or.inr (active (by simpa using h))
 
+/-- The exact receipt frontier returned by the queue reader. This does not
+authenticate the SQL history or identify commitments on a copied ledger. -/
+public def Saved (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
+    (before : SQLite.Position) (items : Array SQLite.Receipt) (s t : Token) : Prop :=
+  SQLite.saved sqlite ledger scope grant before s = .ok items t
+
+private theorem contains_receipts {required observed : Array SQLite.Receipt}
+    (ok : SQLite.checked (SQLite.covered required observed) s = .ok () t) :
+    ∀ receipt ∈ required, receipt ∈ observed := by
+  cases h : SQLite.covered required observed with
+  | error reason => rw [h] at ok; cases ok
+  | ok result =>
+    unfold SQLite.covered at h
+    split at h
+    · rename_i all
+      intro receipt member
+      obtain ⟨i, hi, rfl⟩ := Array.mem_iff_getElem.mp member
+      exact of_decide_eq_true (Array.all_eq_true.mp all i hi)
+    · cases h
+
+/-- Before a guarded allocation can proceed, the journal must read the
+position and the corresponding receipt frontier. A nonempty frontier
+requires one observation containing every retained key and citation. -/
+public theorem Opened.verified {observe : IO (Array SQLite.Receipt)}
+    (opened : Opened sqlite ledger journal)
+    (done : journal.verify grant observe s = .ok () t) :
+    ∃ pos retained u v,
+      journal.position grant s = .ok pos u ∧
+      Saved sqlite ledger journal.scope grant pos retained u v ∧
+      (retained = #[] ∨ ∃ observed w,
+        observe v = .ok observed w ∧ ∀ receipt ∈ retained, receipt ∈ observed) := by
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.verify sqlite ledger scope grant observe s = .ok () t at done
+  unfold SQLite.verify at done
+  obtain ⟨pos, u, position, done⟩ := EST.bind_ok.mp done
+  obtain ⟨retained, v, saved, done⟩ := EST.bind_ok.mp done
+  refine ⟨_, _, _, _, position, saved, ?_⟩
+  split at done
+  · obtain ⟨observed, w, read, checked⟩ := EST.bind_ok.mp done
+    exact .inr ⟨_, _, read, contains_receipts checked⟩
+  · rename_i empty
+    exact .inl (by simpa using empty)
+
+/-- A successful concrete append requires one snapshot covering all saved
+and newly submitted receipts, unless both arrays are empty. Durability
+through commit requires continuation of that registry snapshot. -/
+public theorem Opened.coverage {evidence : SQLite.Coverage}
+    (opened : Opened sqlite ledger journal)
+    (done : journal.append grant before page.reports page.terminal evidence s = .ok () t) :
+    ∃ retained fresh u v,
+      Saved sqlite ledger journal.scope grant before retained u v ∧
+      evidence.fresh = .ok fresh ∧
+      (retained ++ fresh = #[] ∨ ∃ observed w,
+        evidence.observe v = .ok observed w ∧
+        ∀ receipt ∈ retained ++ fresh, receipt ∈ observed) := by
+  obtain ⟨maximum, scope, rfl⟩ := opened.handle
+  change SQLite.append sqlite ledger scope grant before page.reports page.terminal evidence s =
+    .ok () t at done
+  unfold SQLite.append at done
+  erw [toBase] at done
+  cases action : SQLite.writePage sqlite ledger scope grant before page.reports page.terminal evidence s with
+  | error =>
+    rw [action] at done
+    exact absurd done interruption
+  | ok val =>
+    unfold SQLite.writePage at action
+    obtain ⟨_, _, _, action⟩ := EST.bind_ok.mp action
+    obtain ⟨_, _, _, action⟩ := EST.bind_ok.mp action
+    obtain ⟨retained, v, saved, action⟩ := EST.bind_ok.mp action
+    obtain ⟨fresh, _, built, action⟩ := EST.bind_ok.mp action
+    cases eq : evidence.fresh with
+    | error => rw [eq] at built; cases built
+    | ok found =>
+      rw [eq] at built
+      cases built
+      refine ⟨_, _, _, _, saved, rfl, ?_⟩
+      split at action
+      case isFalse => cases action
+      dsimp only at action
+      split at action
+      · obtain ⟨observed, w, read, checked⟩ := EST.bind_ok.mp action
+        obtain ⟨_, _, ok, _⟩ := EST.bind_ok.mp checked
+        exact .inr ⟨_, _, read, contains_receipts ok⟩
+      · rename_i empty
+        exact .inl (by simpa using empty)
+
 /-- An error from the guarded write or its validation is ambiguous about
 the durable page. It may occur before SQLite executes any statement. -/
 public def WriteError (sqlite ledger : System.FilePath) (scope : SQLite.Scope) (grant : RecordedGrant)
     (before : SQLite.Position) (rows : SQLite.Rows) (terminal : Seal)
     (s t : Token) (cause : IO.Error) : Prop :=
-  SQLite.writePage sqlite ledger scope grant before rows terminal s =
+  ∃ evidence, SQLite.writePage sqlite ledger scope grant before rows terminal evidence s =
     .error cause t
 
 /-- Recover the actual check made by the append error path, including an
 unavailable snapshot. The positive case is justified by the observed
 range. Error text alone cannot establish it. -/
 public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite ledger journal)
-    (failed : journal.append grant before rows terminal s = .error error t) :
+    (failed : AppendResult journal grant before rows terminal s (.error error t)) :
     ∃ cause u, WriteError sqlite ledger journal.scope grant before rows terminal s u cause ∧
       ((journal.readback grant before rows terminal u = .ok none t ∧ error = cause) ∨
         (∃ e, journal.readback grant before rows terminal u = .error e t ∧ error = cause) ∨
@@ -244,13 +330,14 @@ public theorem Opened.append_error {error : IO.Error} (opened : Opened sqlite le
           Recorded sqlite ledger journal.scope grant before rows terminal u t pos) := by
   obtain ⟨maximum, scope, rfl⟩ := opened.handle
   let p := scope
-  change SQLite.append sqlite ledger p grant before rows terminal s = _ at failed
+  obtain ⟨evidence, failed⟩ := failed
+  change SQLite.append sqlite ledger p grant before rows terminal evidence s = _ at failed
   unfold SQLite.append at failed
   erw [toBase] at failed
-  cases write : SQLite.writePage sqlite ledger p grant before rows terminal s with
+  cases write : SQLite.writePage sqlite ledger p grant before rows terminal evidence s with
   | ok value => rw [write] at failed; cases value; cases failed
   | error cause u =>
-    refine ⟨cause, u, write, ?_⟩
+    refine ⟨cause, u, ⟨_, write⟩, ?_⟩
     rw [write] at failed
     change SQLite.interrupted (SQLite.readback sqlite ledger p grant before rows terminal) cause u =
       .error error t at failed
