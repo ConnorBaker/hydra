@@ -276,6 +276,10 @@ nix build -L --no-link .#hydraJobs.nixosTests.kubernetes-warm-directory.x86_64-l
 
 The full sequence passed at `a9c316ce`. Helm installs the workers. The test serializes admission and operator edits and assumes correct Service routing. In-flight admission during drain and automatic cross-host recovery remain open.
 
+The `kubernetes-warm-directory-stale-downscale` variant passed at `683e7da13`. The script finished in 277.04 seconds and cleanup ended at 277.68 seconds. It produced `/nix/store/23ldgz7r8fld2gvvd6c4mpjksc4r0qsy-vm-test-run-hydra-kubernetes-warm-directory-stale-downscale`.
+
+After the scaler closed B’s gate, the driver captured its patch requesting zero replicas and stopped the scaler before delivery. Even after a fresh grant, Kubernetes accepted the patch in a server-side dry run. The replacement scaler advanced the Deployment’s scale revision and `resourceVersion` and readmitted the same Pod. Once B claimed the build, Kubernetes rejected the exact captured patch with `Conflict`. The same Pod UID, container, claim and charge persisted beyond the idle grace period. B contracted once after settlement and later woke for fresh work. This checks a delayed request that reached Kubernetes after readmission. A deletion Kubernetes has already accepted requires a separate check.
+
 ## Replay completion with the standalone warm executor
 %%%
 tag := "check-standalone-warm-executor"
