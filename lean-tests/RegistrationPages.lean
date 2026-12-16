@@ -354,7 +354,7 @@ private def wirePrefix (scheduler : String) (sqlite guard dir : System.FilePath)
 
 -- Another writer may win with the same bytes, advance farther or seal
 -- after the original page. Only the exact ordinal range is evidence.
-private def reportReadback (sqlite ledger : System.FilePath) (lineage : LedgerLineage)
+private def reportReadback (sqlite ledger registrations : System.FilePath) (lineage : LedgerLineage)
     (grant : ResourceReservedSQLite.RecordedGrant) : IO Unit := do
   let reopen := NamedEvaluationMaterialization.SQLite.openJournal sqlite ledger ⟨lineage, "policy".toUTF8⟩ 100
   let reader ← reopen
@@ -370,6 +370,17 @@ private def reportReadback (sqlite ledger : System.FilePath) (lineage : LedgerLi
   let marker : Option (Hydra.Evaluator.Journal.Terminal Hydra.Evaluator.IetsJournal.TerminalOutcome) :=
     some ⟨2, .completed⟩
   expect (← reader.readback grant start first none).isNone "inferred a page without a cursor"
+  -- Exercise the two storage adapters with opaque evidence. A parent
+  -- registration can survive an interrupted report checkpoint.
+  let attach := fun file => SQLiteRealizationRegistration.openRegistration sqlite file
+    DurableQueue.firstRealization DurableQueue.lastRealization
+  let registry ← attach registrations
+  let fork := registrations.addExtension "fork"
+  IO.FS.writeBinFile fork (← IO.FS.readBinFile registrations)
+  let request : SQLiteRealizationRegistration.SelectedIntent :=
+    ⟨⟨⟨grant.call.key.request, grant.call.key.generation⟩, a.1.name, "out"⟩, start.next, raw.toUTF8⟩
+  let .registered originalKey ← registry.ensure request
+    | throw (IO.userError "first report did not obtain a parent receipt")
   -- A row error after the first insert must roll back the cursor, rows
   -- and completion, on both the argv and stdin paths through SQLite.
   let sql := fun (command : String) => do
@@ -395,6 +406,22 @@ private def reportReadback (sqlite ledger : System.FilePath) (lineage : LedgerLi
   expect (← reader.prior grant #[⟨1, b⟩]).isEmpty "stale page leaked a suffix beyond the cursor"
   let some ⟨1, none⟩ ← reader.readback grant start first none
     | throw (IO.userError "stale page changed the cursor or marked completion")
+  let recovered ← attach registrations
+  let .registered retried ← recovered.ensure request
+    | throw (IO.userError "lost the registration on checkpoint retry")
+  expect (retried == originalKey) "reopened registry changed the parent key"
+  let changed := { request with evidence := (raw ++ " ").toUTF8 }
+  for altered in [changed, { request with ordinal := start.next + 1 }] do
+    let .conflict ← recovered.ensure altered
+      | throw (IO.userError "rebound an earlier answer to different evidence or ordinal")
+  -- A fork can issue the same numeric key to different evidence. The
+  -- matching grant and checkpoint cannot identify a registry continuation.
+  let copied ← attach fork
+  let .registered conflicting ← copied.ensure changed
+    | throw (IO.userError "copied registry did not start at the same cut")
+  expect (conflicting == retried) "fork did not reproduce the same key"
+  let .conflict ← copied.ensure request
+    | throw (IO.userError "the fork accepted two different answers")
   let after ← reader.position grant
   let other := { grant with call.request.descriptor := "different source" }
   let refused := fun (action : IO Unit) => do
@@ -525,7 +552,7 @@ private def reportRounds (sqlite dir : System.FilePath) : IO Unit := do
   discard <| visit 3
   journal.finishUnselected last
   grant 5
-  reportReadback sqlite ledger lineage (← visit 2)
+  reportReadback sqlite ledger registrations lineage (← visit 2)
 
 -- Every fresh process visits held calls, but an omitted route leaves the
 -- charge intact. Keep adding higher requests to both ranges before each
