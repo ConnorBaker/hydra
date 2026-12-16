@@ -287,7 +287,7 @@ theorem interpreted_completion {worker : Native}
       | error => cases returned
       | ok result =>
         cases returned
-        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal submitted
+        obtain ⟨checked, same, _, fresh⟩ := Completion.fresh_proposal_in submitted
         exact ⟨checked, same, .inr ⟨_, _, first, by simp, fresh⟩⟩
 end Completion
 

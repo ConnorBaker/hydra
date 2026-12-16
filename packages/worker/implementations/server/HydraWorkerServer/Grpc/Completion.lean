@@ -136,7 +136,9 @@ public theorem capture_echo {bundle : Store.Realization.Bundle}
   capture_in_echo checked
 
 /-- The precise observation, capture and guarded proposal in the fresh
-branch. The observed success may itself be recovered by the worker. -/
+branch. The observed success may itself be recovered by the worker.
+Keep the public capture operation for each mode visible to callers
+without unfolding the implementation of either operation. -/
 @[expose] public def Fresh (worker : Native) (nix : System.FilePath) (handle : DispatchHandle)
     (echo : Evidence) {mode : NativeResult.DescriptorMode} (receipt : NativeResult.Receipt handle mode)
     (result : Authorized.ResolveResult)
@@ -145,7 +147,9 @@ branch. The observed success may itself be recovered by the worker. -/
     worker.observe handle s = .ok (some ⟨phase, some (.ok bundle)⟩) u ∧
     (∃ rows, worker.CacheRead s rows ∧ (handle, phase) ∈ rows) ∧
     NativeResult.evidenceOf bundle = some echo ∧
-    NativeResult.captureIn mode nix handle echo bundle u = .ok (some receipt) v ∧
+    (show IO (Option (NativeResult.Receipt handle mode)) from match mode with
+      | .exact => NativeResult.capture nix handle echo bundle
+      | .named => NativeResult.captureIn .named nix handle echo bundle) u = .ok (some receipt) v ∧
     worker.Guard handle (.succeeded receipt.encode) result v t
 
 /-- The initial read either supplied the whole checked receipt on replay,
@@ -164,7 +168,7 @@ a concurrent decision. -/
 
 /-- A proposal from the adapter's specific classifier has a successful
 capture for the submitted evidence. An arbitrary policy need not check it. -/
-public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
+public theorem fresh_proposal_in {decision : Evidenced.Decision ByteArray}
     {result : Authorized.ResolveResult} {mode : NativeResult.DescriptorMode}
     (returned : worker.complete handle (fun reply => do
       let .ok bundle := reply | return none
@@ -186,7 +190,20 @@ public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
     | some receipt =>
       cases ret
       obtain ⟨named, same⟩ := capture_in_echo checked
-      exact ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, checked, guard⟩
+      refine ⟨receipt, same, rfl, phase, bundle, u, v, obs, cached, named, ?_, guard⟩
+      cases mode <;> exact checked
+
+/-- Specialize the proposal law to the public exact-descriptor classifier. -/
+public theorem fresh_proposal {decision : Evidenced.Decision ByteArray}
+    {result : Authorized.ResolveResult}
+    (returned : worker.complete handle (fun reply => do
+      let .ok bundle := reply | return none
+      let receipt ← NativeResult.capture nix handle echo bundle
+      return receipt.map fun attested => .succeeded attested.encode) s =
+        .ok (.proposed decision (.ok result)) t) :
+    ∃ receipt : NativeResult.Receipt handle, receipt.result.evidence = echo ∧
+      decision = .succeeded receipt.encode ∧ Fresh worker nix handle echo receipt result s t :=
+  fresh_proposal_in (mode := .exact) (nix := nix) (echo := echo) returned
 
 open CompletionHistory
 
