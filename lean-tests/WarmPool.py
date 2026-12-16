@@ -155,6 +155,18 @@ def pending_zero(directory, scheduler, data, lean, source):
     claim("queue")
     before = json.loads(state.read_text())
     assert before["spec"]["replicas"] == 1 and before["metadata"]["labels"][ACTIVATION] == "active-3"
+    # The captured command must pin both fields before submission. Isolate
+    # each check by keeping the other field equal, even across replacement.
+    guard = patch["metadata"]
+    assert set(guard["labels"]) == {"hydra.io/scale-revision"}
+    assert guard["uid"] == before["metadata"]["uid"]
+    assert guard["resourceVersion"] == before["metadata"]["resourceVersion"]
+    replaced = json.loads(state.read_text())
+    replaced["metadata"]["uid"] += "-replacement"
+    assert not commit_patch(replaced, patch)
+    # Substituting the current UID would contract an unrelated Deployment.
+    retargeted = patch | {"metadata": guard | {"uid": replaced["metadata"]["uid"]}}
+    assert commit_patch(replaced, retargeted) and replaced["spec"]["replicas"] == 0
     # On a copy the delayed comparison still succeeds, even with a grant.
     control = json.loads(state.read_text())
     assert commit_patch(control, patch) and control["spec"]["replicas"] == 0
@@ -164,6 +176,10 @@ def pending_zero(directory, scheduler, data, lean, source):
     lost = json.loads(state.read_text())
     assert lost["spec"] == before["spec"] and lost["metadata"]["uid"] == before["metadata"]["uid"]
     assert not commit_patch(lost, patch)
+    # Retrying at the latest version would undo the successor's request for one replica.
+    retried = patch | {"metadata": guard | {"resourceVersion": lost["metadata"]["resourceVersion"]}}
+    stale = json.loads(state.read_text())
+    assert commit_patch(stale, retried) and stale["spec"]["replicas"] == 0
     claim("closed")
     single(branch, scheduler, True, "fence-zero", "GSPGS", "activated", b"rebound", standby=True)
     assert epoch() == owner + 2

@@ -172,4 +172,103 @@ public theorem charged_rebind {idle : Option Idle}
         got, docs, parsed, changed.1, changed.2, ready, active, reopen⟩
     · cases rest
 
+/-- The read cache survives to the idle close, and nonce allocation succeeds.
+This premise identifies the cache by the provider's allocation, independently
+of the outcome of the subsequent command. -/
+public def ZeroCache (allocated consumed issued : Token) (version revision : String)
+    (activation : Option String) (generation : Nat) : Prop :=
+  ∀ (last : IO.Ref (Option Observation)) r,
+    (do IO.mkRef none : IO (IO.Ref (Option Observation))) allocated = .ok last r →
+    ∃ before u bytes,
+      (do last.swap none : IO (Option Observation)) consumed = .ok (some before) u ∧
+      before.view.version = version ∧ before.activation = activation ∧
+      before.generation = generation ∧ IO.getRandomBytes 16 u = .ok bytes issued ∧
+      revision = (if activation.isSome then "active-" ++ Hydra.Hex.encode bytes
+                  else Hydra.Hex.encode bytes)
+
+/-- Command and reply at the process boundary for a conditional scale-down. -/
+public def zeroReply (exe : System.FilePath) (args : Array String) (target : Target)
+    (version revision : String) : IO Json := do
+  let body := Json.mkObj [
+    ("metadata", Json.mkObj [("uid", toJson target.uid), ("resourceVersion", toJson version),
+      ("labels", Json.mkObj [("hydra.io/scale-revision", toJson revision)])]),
+    ("spec", Json.mkObj [("replicas", toJson (0 : Nat))])]
+  let command := #["patch", "deployment/" ++ target.name, "--type=merge", "-p", body.compress]
+  let result ← IO.Process.output { cmd := exe.toString, args := args ++ command ++ #["-o", "json"] }
+  unless result.exitCode == 0 do
+    throw (IO.userError s!"Kubernetes command failed with exit code {result.exitCode}")
+  IO.ofExcept (Json.parse result.stdout)
+
+/-- Exact conditional scale-down, including the reply checks. No template
+or activation label appears in the merge patch. -/
+public def sendZero (exe : System.FilePath) (args : Array String) (config : Config)
+    (history scope : String) (target : Target) (version revision : String)
+    (activation : Option String) (generation : Nat) : IO Unit := do
+  let json ← zeroReply exe args target version revision
+  let ack ← IO.ofExcept (inspect config history scope target json (some revision))
+  unless ack.view.version != version && ack.view.desired == false && ack.activation == activation &&
+      ack.generation ≥ generation do
+    throw (IO.userError "unconfirmed worker Deployment change")
+  pure ()
+
+/-- The client and its options are those of the configured provider. -/
+public def ConfiguredClient (config : Config) (exe : System.FilePath) (args : Array String) : Prop :=
+  config.client = .ok (exe, args)
+
+variable {revision : String} {activation : Option String} {generation : Nat} {x : Token}
+
+/-- The installed idle turn has this continuation even when the PATCH
+commits and the client subsequently reports an error. -/
+public theorem closing_zero
+    (created : provider config history scope target a = .ok p b)
+    (key : target.claimant = worker.claimant)
+    (turn : Contraction.Closing ledger p grace clock worker since s w d first)
+    (cached : ZeroCache a w x first.version revision activation generation) :
+    ∃ exe args, ConfiguredClient config exe args ∧
+      reconcile ledger p grace clock worker since s =
+        (sendZero exe args config history scope target first.version revision activation generation
+          >>= fun _ => pure (none, Action.scaledDown) : IO _) x := by
+  rw [turn.result]
+  unfold provider at created
+  obtain ⟨⟨exe, args⟩, _, client, rest⟩ := EST.bind_ok.mp created
+  obtain ⟨configured, rfl⟩ := ofExcept_ok client
+  dsimp only [Prod.fst, Prod.snd] at rest
+  by_cases valid : (validName target.name && !target.uid.trimAscii.isEmpty) = true
+  · rw [ite_eq_left valid] at rest
+    obtain ⟨last, _, allocated, r1⟩ := EST.bind_ok.mp rest
+    obtain ⟨pending, _, _, r2⟩ := EST.bind_ok.mp r1
+    cases r2
+    dsimp only
+    refine ⟨exe, args, configured, ?_⟩
+    obtain ⟨before, u, bytes, pop, same, rfl, rfl, nonce, rfl⟩ := cached last _ allocated
+    erw [Hydra.EST.bind_apply]
+    erw [Hydra.EST.bind_of_ok _ pop]
+    simp only [key, same, beq_self_eq_true, Bool.true_and, Bool.false_and, Bool.false_eq_true, ↓reduceIte]
+    erw [Hydra.EST.bind_of_ok _ nonce]
+    conv => rhs; erw [Hydra.EST.bind_apply]
+    rfl
+  · rw [ite_eq_right valid] at rest; contradiction
+
+/-- The original command retains its read version across scaler replacement.
+A later checked write for the same target separates that precondition from
+every subsequent comparison in the same non-reusing provider history. -/
+public theorem fenced_zero {fromVersion toVersion : String} {version : Nat → String}
+    {read start later : Nat} {a' b' s' t' : Token}
+    (created : provider config history scope target a = .ok p b)
+    (key : target.claimant = worker.claimant)
+    (turn : Contraction.Closing ledger p grace clock worker since s w d first)
+    (cached : ZeroCache a w x first.version revision activation generation)
+    (issued : ReissuedAt config history scope target fromVersion a' b' s' t' toVersion)
+    (inspected : version read = first.version) (old : read ≤ start)
+    (before : version start = fromVersion) (ack : version later = toVersion)
+    (ordered : start ≤ later) (unique : History.NoABA version) :
+    ∃ exe args, ConfiguredClient config exe args ∧
+      reconcile ledger p grace clock worker since s =
+        (sendZero exe args config history scope target first.version revision activation generation
+          >>= fun _ => pure (none, Action.scaledDown) : IO _) x ∧
+      ∀ commit ≥ later, first.version ≠ version commit := by
+  obtain ⟨exe, args, configured, exactCall⟩ := closing_zero created key turn cached
+  have apart := issued.separated before ack ordered unique
+  exact ⟨exe, args, configured, exactCall, (turn.fenced inspected old apart).2⟩
+
 end Hydra.Controller.WarmPool.Kubernetes
