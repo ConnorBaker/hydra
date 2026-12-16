@@ -2,12 +2,14 @@ import HydraDirectoryPostgres.ExecutorDirectory
 import HydraElasticityPostgres.Managed.Worker
 import HydraNixExecution.NativeResult
 import HydraNixExecution.NixExecutionBoundary.SystemdUnit
+import HydraPlacementRpc.Grpc.Generated
 import HydraQueuePostgres.NamedRealizationConsumer.ManagedWarm
 import HydraQueuePostgres.RegistrationAdmission.Identity
 import HydraRegistryPostgres.JobsetRunRegistry
 import HydraRegistryPostgres.RealizationRegistration
 import HydraSqlPostgres.Service
 import HydraStore.PublicationEvidence
+import HydraTransport.Grpc
 import HydraWorkerFilesystem.ExecutionBoundary
 import HydraWorkerRpc.Grpc.RouteCheck
 import HydraWorkerRpc.NamedAuthority.ManagedAdmission
@@ -276,8 +278,66 @@ private def polling (psql service profile directory scheduler : System.FilePath)
       "closed worker acquired a grant"
   IO.println "Managed schedulers kept separate histories through a blocked poll and listener replacement"
 
+private def remote (port : UInt16) : Json :=
+  .mkObj [("host", "127.0.0.1"), ("port", toJson port.toNat)]
+
+-- A raw Plan response can claim success with the wrong correlation.
+-- The ordinary server would reject it before testing the client.
+private def rejectedAdvice (reject : Json → String → IO Unit) : IO Nat := do
+  let listener ← TCP.Socket.Server.mk
+  try
+    listener.bind (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, 0⟩)
+    let .v4 address ← listener.getSockName | throw (IO.userError "missing planner socket")
+    let config := remote address.port
+    reject config "remote planner:"
+    let observed ← IO.mkRef 0
+    listener.listen 1
+    let accepted ← listener.accept.asTask
+    let server := Hydra.Transport.Grpc.registerUnary _root_.Grpc.Server.empty
+      "hydra.scheduler.v1.Scheduler" "Plan" fun bytes => do
+        let request ← IO.ofExcept (hydra_scheduler_v1.PlanRequest.decode bytes)
+        require (!request.requests.isEmpty) "planner did not receive the offered work"
+        observed.set bytes.size
+        let reply : hydra_scheduler_v1.PlanReply := ⟨request.snapshot_id ++ "/crossed", ByteArray.empty⟩
+        return (reply.encode, .ok)
+    let peer ← IO.asTask (prio := .dedicated) do
+      let socket ← accepted.block
+      try (H2.serveTransportAsync (H2.tcpTransportAsync socket) server.handlerFor).block
+      finally socket.close
+    try reject config "reply snapshot differs from request"
+    finally IO.cancel peer
+    let size ← observed.get
+    require (size > 1) "missing encoded planning page"
+    reject (config.setObjVal! "requestBytes" (toJson (size - 1))) "scheduler request is too large"
+    return size
+  finally
+    listener.close
+
+private def withHighs (program : System.FilePath) (run : Json → IO Unit) : IO Unit := do
+  let port ← unusedPort
+  let proc ← IO.Process.spawn {
+    cmd := program.toString, args := #[s!"127.0.0.1:{port}"], stderr := .piped }
+  try
+    await (do
+      if (← proc.tryWait).isSome then throw (IO.userError "HiGHS planner stopped")
+      let probe ← TCP.Socket.Client.mk
+      try
+        (probe.connect (.v4 ⟨IPv4Addr.ofParts 127 0 0 1, port⟩)).block
+        return true
+      catch _ => return false
+      finally probe.close) "HiGHS planner did not listen"
+    run (remote port)
+  finally
+    if (← proc.tryWait).isNone then proc.kill
+    discard proc.wait
+  let log ← proc.stderr.readToEnd
+  require ((log.splitOn "\n").any fun line => (Json.parse line).toOption.any fun report =>
+    report.getObjValAs? String "snapshot" == .ok "12/managed-warm/0" &&
+    report.getObjValAs? Nat "selected" == .ok 1)
+    s!"no HiGHS selection for the initial managed batch: {log}"
+
 private def exercise (psql service profile directory : System.FilePath)
-    (scheduler : Option System.FilePath := none) : IO Unit := do
+    (scheduler highs : Option System.FilePath := none) : IO Unit := do
   IO.FS.createDirAll directory
   let dir := directory / "execution"
   let boundary ← Boundary.openNew dir
@@ -308,17 +368,20 @@ private def exercise (psql service profile directory : System.FilePath)
   let release := directory / "finish-build"
   IO.FS.writeFile file (settings postgres fleet dir port "fixture-system").compress
 
-  let invoke := fun (source : Option Controller.DurableQueue.RegistrationOrigin)
+  let usingPlanner := fun (planner : Option Json) (source : Option Controller.DurableQueue.RegistrationOrigin)
       (success : Bool) (expected : String) => do
     let some program := scheduler | throw (IO.userError "missing scheduler")
     let config := directory / "scheduler.json"
     let command := if source.isSome then "schedule-managed-warm" else "visit-managed-warm"
-    IO.FS.writeFile config (schedulerConfig postgres fleet port source).compress
+    let fields := schedulerConfig postgres fleet port source
+    let fields := if let some p := planner then fields.setObjVal! "remotePlanner" p else fields
+    IO.FS.writeFile config fields.compress
     let result ← IO.Process.output {
       cmd := program.toString, args := #[command, config.toString, "--once"]
       env := #[("PATH", some "")] }
     require ((result.exitCode == 0) == success && (if success then result.stdout else result.stderr).contains expected)
       s!"unexpected warm scheduler visit: {result.stdout} {result.stderr}"
+  let invoke := usingPlanner none
   let visit := invoke none
   let id : Controller.ExecutorDirectory.Identity := ⟨"hydra_resource_reserved", fleet.wireHistory, fleet.scope⟩
   let register := fun revision who => do
@@ -342,7 +405,14 @@ private def exercise (psql service profile directory : System.FilePath)
       pristine
       invoke (some ⟨o.realization, o.evaluation⟩) false "missing or changed registration source"
       pristine
-      invoke origin false "no confirmed managed warm progress"
+      let grant := fun planner => usingPlanner planner origin false "no confirmed managed warm progress"
+      if let some program := highs then
+        let size ← rejectedAdvice fun config error => do
+          usingPlanner (some config) origin false error
+          pristine
+        withHighs program fun config =>
+          grant (some (config.setObjVal! "requestBytes" (toJson size)))
+      else grant none
       require ((← pool.store.dispatch handle.key) == some handle.dispatch &&
         (← pool.store.held) == #[(handle.key, handle.dispatch.assignment)] && (← positions) == "1:1")
         "failed visit lost or changed the original grant or cursor"
@@ -606,6 +676,8 @@ private def stock (file : System.FilePath) : IO Unit := do
 def main : List String → IO Unit
   | ["stock", file] => stock file
   | ["poll", psql, service, profile, directory, scheduler] => polling psql service profile directory scheduler
+  | ["highs", psql, service, profile, directory, scheduler, highs] =>
+    exercise psql service profile directory (some scheduler) (some highs)
   | [psql, service, profile, directory, scheduler] =>
     exercise psql service profile directory (some scheduler)
   | [psql, service, profile, directory] => exercise psql service profile directory

@@ -71,6 +71,7 @@ let
     mkdir -p "$out/bin"
     ln -s ${supervisor} "$out/bin/systemd-run"
   '';
+  adviser = pkgs.callPackage leanRuntime.programs.hydra-scheduler-highs.wrap { };
   scheduler = pkgs.callPackage leanRuntime.programs.hydra-scheduler-postgres.wrap { };
   worker = pkgs.callPackage leanRuntime.programs.hydra-managed-warm-worker-postgres.wrap {
     inherit detachedWorker;
@@ -100,6 +101,13 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     done
     exit 1
   fi
+  ${postgres}/bin/createdb planned
+  printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=planned\n' \
+    "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/planned.conf"
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+    ${lean} -DwarningAsError=true --run ${./ManagedWarmWorkerService.lean} highs \
+      ${postgres}/bin/psql ${pkgs.lib.getExe worker} "$TMPDIR/planned.conf" "$TMPDIR/planned" \
+      ${pkgs.lib.getExe scheduler} ${pkgs.lib.getExe adviser}
   ${postgres}/bin/createdb admission
   printf '[fixture]\nhost=%s\nport=%s\nuser=%s\ndbname=admission\n' \
     "$PGHOST" "$PGPORT" "$PGUSER" > "$TMPDIR/admission.conf"
