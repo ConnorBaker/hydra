@@ -7,6 +7,7 @@ import HydraQueue.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationConsumer
 import HydraQueueSQLite.NamedEvaluationMaterialization
 import HydraQueuePostgres.NamedEvaluationMaterialization
+import HydraQueueLaws.NamedEvaluationConsumer.JoinedRetry
 import HydraQueueLaws.NamedEvaluationMaterialization.Delivery
 import HydraQueueLaws.NamedEvaluationMaterialization.Interrupted
 import HydraQueueLaws.NamedEvaluationMaterialization.OpenPrefix
@@ -1134,6 +1135,14 @@ The earlier dispatch settles on its original handle. A protected unused permissi
 Supply the physical ordering of these calls, handler pairings, one protected journal and ledger through reopen, accurate owner and grant observations, and the manager's coverage of all consuming work. The ledger projections require a fresh comparison checked against headroom, stable holds up to release and an exact release step followed by the read. Matching pins alone cannot establish continuity. Other interleavings remain open.
 
 In `ManagedEvalJobs.lean` a managed callback consumes the successor's journal permission without starting a command. The fixture withholds that reply, reopens both stores and observes replay through a fresh listener with the detached owner. It reopens the ledger again after the predecessor's protected retirement or joined completion. Open and unjoined controls retain both holds.
+:::
+
+:::theorem "joined-evaluation-retry-inspection" (parent := "evaluation-admission-implementation") (uses := "headless-named-evaluation-consumer, joined-attempt-resolution, exit-diagnostic-policy") (lean := "Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.inspect, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.independent_of_writers, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.proposed, Hydra.Controller.NamedEvaluationConsumer.JoinedRetry.grants_successor")
+Inspect one explicit retry against a protected journal and ledger. Replacing the reservation writers leaves inspection unchanged. Assume observational read and quiescence callbacks. A recorded successor receipt reports history only. A fresh proposal requires the exact predecessor receipt, no observed successor receipt, the pending predecessor stamp, a sealed command failure with a join, authorization to abstain and retry, confirmed whole-attempt quiescence and an unused higher attempt.
+
+In `JoinedEvaluationRetry.lean` the same diagnostic fails inspection without authorization. Releasing the old charge leaves the stamp pending and inspection can still propose. These separate reads confer no permission at effect time.
+
+For matching histories and authenticated quiescence of a still-held attempt, suppose the request policy abstains on that seal. With the same pending winner, fresh operation and admissible placement after retirement, the {bpref "joined-attempt-resolution"}[abstract successor step] agrees with its grant receipt. The {bpref "managed-evaluator-execution-boundary"}[deployed boundary] remains open. Inspection leaves one-shot settlement unchanged and executes no release, grant or Start.
 :::
 
 :::theorem "managed-evaluator-execution-boundary" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, managed-evaluator-retirement, managed-replacement-settlement, worker-replacement-settlement") (tags := "open-obligation")
