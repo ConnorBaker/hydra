@@ -50,7 +50,7 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
     rfl
   have stalled : NamedCapacity.settleSuperseded decode store (.bound route) call assignment
       (·.quiescent false) false s = .ok (.ok (.awaitingQuiescence evidence)) t := by
-    unfold NamedCapacity.settleSuperseded
+    unfold NamedCapacity.settleSuperseded NamedCapacity.settleSupersededWithPolicy
     erw [Hydra.EST.bind_of_ok _ checked]
     dsimp only
     erw [Hydra.EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked ε j × Authorized.Assignment)) u =
@@ -62,7 +62,7 @@ public theorem direct_waits {id : JournalAuthority.Id} {route : Protected ε id}
     unfold settleSeal
     erw [Hydra.EST.bind_apply, Hydra.EST.bind_of_ok _ waiting]
     rfl
-  unfold advance
+  unfold advance advanceWithPolicy
   erw [Hydra.EST.bind_of_ok _ stalled]
   rfl
 

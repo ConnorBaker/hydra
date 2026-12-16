@@ -18,6 +18,22 @@ namespace Hydra.Controller.RemoteEvaluationWork.NamedCapacity
 open Hydra.Completion Hydra.Evaluator Hydra.RequestResolution
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+private theorem checkedReceipt {id : JournalAuthority.Id} {route : Protected ε id}
+    {store : ResourceReservation.Store} {call : GrantCall} {assignment : Authorized.Assignment}
+    {work : Descriptor} {s u : Token} (same : work.authority = id.val)
+    (decoded : interpret call.request.descriptor = .ok work)
+    (claimant : call.request.claimant = route.claimant)
+    (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted assignment))) u) :
+    checkedUsing interpret store.authority (.bound route) call s =
+      .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
+  unfold checkedUsing
+  simp only [decoded, Endpoint.check, Endpoint.claimant]
+  erw [EST.bind_of_ok _ (show (pure work : IO _) s = .ok work s from rfl)]
+  simp [same, claimant]
+  erw [EST.bind_of_ok _ receipt]
+  rfl
+
 /-- Reobserve one original command failure under its attributable grant.
 The callback's negative observation returns at that cut. A positive
 observation submits the default failure under the original claimant and
@@ -43,16 +59,8 @@ public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Prot
           return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement)) w
       else .ok (.ok (.awaitingQuiescence evidence)) w := by
   intro evidence
-  have checked : checkedUsing interpret store.authority (.bound route) call s =
-      .ok (.ok ⟨work, .bound route same, assignment⟩) u := by
-    unfold checkedUsing
-    simp only [decoded, Endpoint.check, Endpoint.claimant]
-    erw [EST.bind_of_ok _ (show (pure work : IO _) s = .ok work s from rfl)]
-    simp [same, claimant]
-    erw [EST.bind_of_ok _ receipt]
-    rfl
-  unfold settleSuperseded
-  erw [EST.bind_of_ok _ checked]
+  unfold settleSuperseded settleSupersededWithPolicy
+  erw [EST.bind_of_ok _ (checkedReceipt same decoded claimant receipt)]
   dsimp only
   erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked ε j × Authorized.Assignment)) u = .ok _ u from rfl)]
   simp only [beq_self_eq_true, ↓reduceIte]
@@ -73,9 +81,61 @@ public theorem one_shot_command_failure {id : JournalAuthority.Id} {route : Prot
       erw [EST.bind_apply, EST.bind_apply]
       cases store.authority.release call.key assignment z <;> rfl
 
+/-- Classify the exact confirmed failure after the quiescence observation.
+Abstention ends the call without completion or release. A definitive result
+uses the same guarded failure and release operations as the one-shot rule. -/
+public theorem retained_command_failure {id : JournalAuthority.Id} {route : Protected ε id}
+    {decode : ExecutionDecoder} {store : ResourceReservation.Store} {q : Seal → IO Bool}
+    {call : GrantCall} {assignment : Authorized.Assignment} {work : Descriptor}
+    {classify : FailurePolicy call assignment} {s u v w t : Token} {n code diagnostic join ruling}
+    (same : work.authority = id.val) (decoded : interpret call.request.descriptor = .ok work)
+    (claimant : call.request.claimant = route.claimant)
+    (receipt : store.authority.lookupGrantReceipt call.key call.operation call.request s =
+      .ok (some (.recorded (.granted assignment))) u)
+    (observed : observeSeal decode (.bound route same) call assignment u =
+      .ok (.ok (some ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩)) v)
+    (quiescent : q ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩ v = .ok true w)
+    (classified : let observation : Seal := ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩
+      classify ⟨⟨observation, code, diagnostic, rfl⟩, rfl, rfl⟩ w = .ok ruling t) :
+    let evidence : Seal := ⟨call, assignment, work, ⟨n, .commandFailed code diagnostic⟩, join⟩
+    settleSupersededWithPolicy decode store (.bound route) call assignment q false (some classify) s =
+      match ruling with
+      | .abstain => .ok (.ok (.withheldDecision evidence)) t
+      | .definitive => (do
+          let decision ← store.authority.resolve call.key call.request.claimant assignment .failed
+          let released ← store.authority.release call.key assignment
+          return .ok (.settled evidence decision released) : IO (Except (Error ε) Settlement)) t := by
+  intro evidence
+  unfold settleSupersededWithPolicy
+  erw [EST.bind_of_ok _ (checkedReceipt same decoded claimant receipt)]
+  dsimp only
+  erw [EST.bind_of_ok _ (show (pure _ : IO ((j : Descriptor) × Checked ε j × Authorized.Assignment)) u = .ok _ u from rfl)]
+  simp only [beq_self_eq_true, ↓reduceIte]
+  erw [EST.bind_of_ok _ observed]
+  dsimp only
+  rw [ite_eq_right (show ¬(.commandFailed code diagnostic : IetsJournal.TerminalOutcome) == Prelaunch.outcome by intro h; cases h)]
+  simp only [and_self, ↓reduceDIte]
+  erw [EST.bind_of_ok _ quiescent]
+  simp only [↓reduceIte]
+  erw [EST.bind_of_ok _ classified]
+  cases ruling with
+  | abstain => rfl
+  | definitive =>
+    unfold settleSeal
+    dsimp only
+    erw [EST.bind_apply, EST.bind_of_ok _ (show (pure true : IO Bool) t = .ok true t from rfl)]
+    simp only [↓reduceIte]
+    erw [EST.bind_apply, EST.bind_apply]
+    cases h : store.authority.resolve call.key call.request.claimant assignment .failed t with
+    | error => erw [h]
+    | ok decision z =>
+      erw [h]
+      dsimp only
+      erw [EST.bind_apply, EST.bind_apply]
+      cases store.authority.release call.key assignment z <;> rfl
+
 /-- The terminal kind addressed by the ordinary one-shot failure rule. -/
-public abbrev CommandFailure :=
-  { e : Seal // ∃ code diagnostic, e.terminal.outcome = .commandFailed code diagnostic }
+public abbrev CommandFailure := RemoteEvaluationWork.CommandFailure
 
 /-- Form a policy report from the whole original seal and separately supplied
 input and execution times. Receipt recovery alone does not establish either. -/

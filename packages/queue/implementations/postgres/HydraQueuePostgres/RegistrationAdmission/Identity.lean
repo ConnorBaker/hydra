@@ -194,6 +194,31 @@ public def recover (source writer : Tx) (c : Config) (call : Call) : IO (Option 
   let s := scope source writer c
   Enrollment.recover (ledger writer s) s call
 
+/-- Recover the exact retained expectation and compare that same value at
+the protected registration source and ledger. Return the accepted binding
+for read-side interpretation instead of making a second lookup. -/
+public def checkedEnrollment (source writer : Tx) (c : Config) (call : Call) : IO (Option Expected) := do
+  let s := scope source writer c
+  let item ← Enrollment.recover (ledger writer s) s call
+  unless ← (PostgresAdmission.port (ledger writer s) s (read source c) 1 (fun _ => item)).check call do
+    return none
+  return item
+
+/-- A successful reply uses the exact retained value in the point comparison. -/
+public theorem enrollment_checked {source writer : Tx} {c : Config} {call s item t}
+    (ok : checkedEnrollment source writer c call s = .ok (some item) t) :
+    let roster := scope source writer c
+    ∃ u, Enrollment.recover (ledger writer roster) roster call s = .ok (some item) u ∧
+      (PostgresAdmission.port (ledger writer roster) roster (read source c) 1 (fun _ => some item)).check call u =
+        .ok true t := by
+  unfold checkedEnrollment at ok
+  obtain ⟨saved, u, retained, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨matched, v, checked, done⟩ := EST.bind_ok.mp ok
+  cases matched
+  · cases done
+  · cases done
+    exact ⟨u, retained, checked⟩
+
 /-- Observe an immutable expectation without taking the admission lock.
 Check both source and ledger and pin the exact cursor and mode in the read.
 Never install, migrate or consume an enrollment during this observation. -/

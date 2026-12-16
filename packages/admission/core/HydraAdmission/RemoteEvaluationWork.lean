@@ -208,6 +208,8 @@ public inductive SettlementOf (Result Join : Type) where
   | open
   /-- The marker was verified, but whole-attempt quiescence remains unknown. -/
   | awaitingQuiescence (evidence : SealOf Result Join)
+  /-- The accepted policy abstains before either completion or release. -/
+  | withheldDecision (evidence : SealOf Result Join)
   /-- An exact decision was proposed and the original hold was settled or already free. -/
   | settled (evidence : SealOf Result Join) (decision : Authorized.ResolveResult) (released : Bool)
 

@@ -1,7 +1,7 @@
 module
 
 public import HydraAdmission.RemoteEvaluationWork.NamedCapacity.Binding
-public import HydraAdmission.RemoteEvaluationWork
+public import HydraAdmission.RemoteEvaluationWork.FailurePolicy
 import all HydraAdmission.RemoteEvaluationWork
 
 /-! A caller of the named-capacity authority can run an evaluator using the
@@ -51,11 +51,14 @@ deployment invariants.
 Ordinary seals still require the supplied physical evidence. For an absent
 attempt or the reserved marker we need both an atomic fence receipt and
 the corresponding durable observation. An ordinary preparation failure
-with the same marker may therefore retain a charge indefinitely. -/
-public def settleSuperseded (decode : ExecutionDecoder) (store : Store)
+with the same marker may therefore retain a charge indefinitely.
+An opt-in policy sees only a confirmed command failure for the receipt.
+Abstention keeps the original hold available for recovery. -/
+public def settleSupersededWithPolicy (decode : ExecutionDecoder) (store : Store)
     (endpoint : Endpoint StartFailure)
     (call : GrantCall) (assignment : Hydra.Completion.Authorized.Assignment)
-    (quiescent : Seal → IO Bool) (enablePrelaunch := true) : IO (Except (Error StartFailure) Settlement) := do
+    (quiescent : Seal → IO Bool) (enablePrelaunch : Bool)
+    (policy : Option (FailurePolicy call assignment)) : IO (Except (Error StartFailure) Settlement) := do
   let ⟨descriptor, checked, recorded⟩ ← match ← checkedUsing interpret store.authority endpoint call with
     | .ok checked => pure checked
     | .error error => return .error error
@@ -66,6 +69,16 @@ public def settleSuperseded (decode : ExecutionDecoder) (store : Store)
   | .ok none => return .ok .open
   | .ok (some evidence) =>
     unless evidence.terminal.outcome == Prelaunch.outcome do
+      if let some classify := policy then
+        match outcome : evidence.terminal.outcome with
+        | .commandFailed code diagnostic =>
+          if exact : evidence.call = call ∧ evidence.assignment = assignment then
+            unless ← quiescent evidence do return .ok (.awaitingQuiescence evidence)
+            let .definitive ← classify ⟨⟨evidence, code, diagnostic, outcome⟩, exact.1, exact.2⟩
+              | return .ok (.withheldDecision evidence)
+            return .ok (← settleSeal (executionAdapter decode).proposal store.authority evidence (fun _ => pure true))
+          return .error .unconfirmedSeal
+        | _ => pure ()
       return .ok (← settleSeal (executionAdapter decode).proposal store.authority evidence quiescent)
     if !enablePrelaunch then return .ok (.awaitingQuiescence evidence)
   unless enablePrelaunch do return .ok .open
@@ -98,5 +111,11 @@ public def settleSuperseded (decode : ExecutionDecoder) (store : Store)
   let .stale ← store.authority.resolve call.key call.request.claimant assignment .failed
     | return .error .unconfirmedGrant
   return .ok (.settled evidence .stale (← store.authority.release call.key assignment))
+
+/-- Settle using the original one-shot evaluator interpretation. -/
+public def settleSuperseded (decode : ExecutionDecoder) (store : Store) (endpoint : Endpoint StartFailure)
+    (call : GrantCall) (assignment : Hydra.Completion.Authorized.Assignment)
+    (quiescent : Seal → IO Bool) (enablePrelaunch := true) : IO (Except (Error StartFailure) Settlement) :=
+  settleSupersededWithPolicy decode store endpoint call assignment quiescent enablePrelaunch none
 
 end Hydra.Controller.RemoteEvaluationWork.NamedCapacity
