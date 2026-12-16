@@ -4,8 +4,8 @@ import HydraNix.Direct
 import HydraDirect.Controller
 import HydraNix.DerivationJson
 import HydraNix.Iets
-import HydraStoreLaws.PublicationRefinement
-import HydraStoreLaws.RealizationRefinement
+import HydraStore.PublicationSelection
+import HydraStore.RealizationObservations
 
 open Hydra.Evaluation (InputObservation)
 open Hydra.Evaluator.DerivationJson (Document)

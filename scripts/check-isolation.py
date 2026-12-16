@@ -232,6 +232,8 @@ def check_component_imports(graph, roots, libraries):
         "hydra-lib-directory-named", "hydra-lib-directory-kubernetes", "hydra-lib-directory-scheduler",
     )
     boundaries = {
+        "hydra-lean-grpc-server": ("hydra-lib-execution-laws",),
+        "hydra-check-iets-reports": ("hydra-lib-execution-laws", "hydra-lib-store-laws"),
         "hydra-lib-jobset-laws": (
             "hydra-lib-direct", "hydra-lib-web", "hydra-lib-web-local", "hydra-lib-web-laws",
             "hydra-lib-transport", *sql,
