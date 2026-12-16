@@ -108,7 +108,7 @@ def noteUnconfirmed (service : RemoteService) (run : DurableReceipt) (key : Key)
 
 include direct decoded plain reserved assigned active in
 /-- An unconfirmed worker read contributes a diagnostic only, even after
-acquiring the first assignment. It cannot call the completion authority. -/
+acquiring the first assignment. The remaining branch makes no resolve call. -/
 theorem unconfirmed {message : String}
     (seen : runtime.observeBundleFrom evidence.originStore (admission run intent evidence) none y =
       ⟨.error (.unconfirmed message), z⟩) :
