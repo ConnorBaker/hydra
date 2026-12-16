@@ -1,3 +1,4 @@
+import HydraWebLaws.Jobsets.NativeAttribution.Destination
 import HydraDeliveryLaws.NamedDelivery.Publication.Subscriber
 import HydraAdmission.SharedSubscribers
 import HydraAdmissionSQLite.Subscribers
@@ -673,7 +674,15 @@ Fix a historical job lookup and one admitted realization for all selected names.
 Assume the registry and trigger identify that invocation and job, the protected associations are authentic, and the receiver serves the authorized destination. If one worker view and one receiving view account for the respective tables together, the selected answer belongs to the cited one-time publication results. Each output retains its own issue event and winning handle. The observation point is the receiver’s verified capture. Separate captures need evidence that their tables describe one view.
 :::
 
-:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture") (tags := "open-obligation")
+:::theorem "native-acknowledged-publication" (parent := "availability") (uses := "artifact-publication, native-publication-recheck, nix-store-protection") (lean := "Hydra.Web.Jobsets.NativeAttribution.Acknowledged, Hydra.Web.Jobsets.NativeAttribution.acknowledged, Hydra.Web.Jobsets.NativeAttribution.Acknowledged.at_capture, Hydra.Web.Jobsets.NativeAttribution.acknowledged_publication_iff")
+Fix a completed native result and destination. A successful `publish` that read no link obtained a verified receiving capture and journal acceptance. Acceptance can include a concurrent commit. On replay, assume the protected history supplies a successful command for the same result and destination that read no link and whose accepted reference matches the returned link. The replay checks that reference against the dispatch and selected artifact. The capture belongs to the original command.
+
+Interpret verification and the final recursive query together at each capture. At that observation the destination resolved the recorded closure and accepted every reachable artifact. For several direct outputs, match each result to the requested derivation and output name. Use one receiving view, either at capture or with {bpref "nix-store-protection"}[protected registrations and references] from each capture to that view. The answer belongs to {bpref "artifact-publication"}[one-time publication] iff one allowed realization supplies all the results and the common view accepts every artifact in each recorded closure. An empty selection still needs an allowed realization.
+
+In `NativePublication.lean`, an interrupted SQLite commit leaves a prepared reference. Inserting that reference beside the genuine terminal result in a copied database permits replay while the original journal remains empty. After a real commit, removing the receiving root and collecting both the output and its dependency preserves successful replay of the same reference. A live observation returns no result.
+:::
+
+:::theorem "publication-acknowledgment-refinement" (parent := "availability") (uses := "artifact-publication, named-publication-at-capture, native-acknowledged-publication") (tags := "open-obligation")
 *Open obligation.* Relate command success to one-time publication. Establish the selected work, destination, observation time and coherence across closure reads. Specify what a recovered receipt establishes after change.
 :::
 
@@ -684,7 +693,7 @@ The {bpref "scheduled-publication-capture"}[indexed gateway and sender restart] 
 
 A {bpref "retained-selection-transfer"}[checked joint registry read] identifies the recursive queries and verification input for the selected roots. Transfer requires a coherent origin and the final registrations and verified objects to describe one accepted receiving view.
 
-The {bpref "native-publication-recheck"}[native recheck] recovers the same closure at two observations when the journal preserves the accepted link and the registry preserves its binding. The deployment must justify both observations and their order. Historical replay alone checks the recorded link and selected root. A receiver can release the root between capture and reply, so availability at a later use needs its own evidence.
+The {bpref "native-publication-recheck"}[native recheck] recovers the same closure at two observations when the journal preserves the accepted link and the registry preserves its binding. For {bpref "native-acknowledged-publication"}[acknowledged direct outputs], establish the command history behind each recorded link, the actual work and receiver identities, the order of the observations and any protection needed to combine them. A receiver can release the root between capture and reply, so availability at a later use needs its own evidence.
 :::
 
 ## Retention through use

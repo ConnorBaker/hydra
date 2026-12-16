@@ -195,6 +195,24 @@ private def prepare (sqlite nix nixStore directory : System.FilePath) : IO Unit 
   require (error.toString.contains "interrupted publication") "publication failed before commit"
   discard <| sql "DROP TRIGGER interrupt;"
   require (← (·.isNone) <$> observe journal destination completed) "an uncommitted preparation was exposed"
+  -- In a fork of the database, manufacture the missing row using the
+  -- genuine prepared reference. Replay checks the row and binding, but
+  -- cannot establish that the publisher committed it.
+  let fork := directory / "fork.sqlite"
+  IO.FS.writeBinFile fork (← IO.FS.readBinFile (directory / "ledger.sqlite"))
+  let config := settings directory
+  let (registry, _) ← Retention.openLocal nix ⟨nixStore, config.store⟩ config.rootDirectory
+    config.destination "/nix/store"
+  let some manifest := (← config.rootDirectory.readDir).find? (·.fileName.endsWith ".json")
+    | throw (IO.userError "missing prepared binding")
+  let key ← IO.ofExcept ((← IO.ofExcept (Json.parse (← IO.FS.readFile manifest.path))).getObjValAs? String "key")
+  let some ref ← registry.lookupReference key | throw (IO.userError "missing prepared reference")
+  discard <| SQLiteHistory.query sqlite fork s!"INSERT INTO hydra_native_publications
+    SELECT request_id, generation, success_reference, X'{Sql.encodeBlob ref}'
+    FROM hydra_reserved_evidenced_requests WHERE state = 'succeeded';"
+  let copied ← NativePublication.SQLite.openJournal sqlite fork
+  require (← publish copied destination completed) "fork did not reproduce an accepted replay"
+  require (← (·.isNone) <$> journal.read completed) "fork changed the original journal"
   IO.FS.rename (directory / "source") (directory / "offline")
 
 private def commit (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
@@ -304,6 +322,20 @@ private def verify (sqlite nix nixStore directory : System.FilePath) : IO Unit :
   -- that link on the host can report absence even when Nix installed it.
   require (!((← config.rootDirectory.readDir).any (·.fileName == link.fileName)))
     "historical publication replay reinstalled the lost root"
+  -- The same acknowledgment survives actual collection. Neither the
+  -- selected artifact nor its single dependency remains registered.
+  let paths := current.retained.observation.table.toList.map Prod.fst
+  discard <| IO.Process.run { cmd := nixStore.toString, args := #["--store", config.store, "--gc"] }
+  let missing ← IO.Process.run {
+    cmd := nixStore.toString
+    args := #["--store", config.store, "--check-validity", "--print-invalid", "--"] ++ paths.toArray }
+  require (((missing.splitOn "\n").filter (!·.isEmpty)).mergeSort == paths.mergeSort)
+    "collection left part of the native closure registered"
+  require (← publish journal destination completed) "collection changed historical acknowledgment"
+  require ((← journal.read completed) == some current.retained.handle.reference)
+    "collection changed the recorded receiving reference"
+  require (← (·.isNone) <$> observe journal destination completed)
+    "historical acknowledgment exposed collected artifacts"
   -- The private store runs the built-in builder locally and synchronously.
   -- Its successful return joined the build before the terminal write.
   let store ← ledger sqlite directory

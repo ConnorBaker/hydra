@@ -2,6 +2,8 @@ import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution.Open
 import HydraWebLaws.Jobsets.NativeAttribution.Display
 import HydraStoreLaws.PublicationRefinement.Joint.Retention
+import HydraExecutionLaws.JobPublication.Reads
+import HydraStoreLaws.PublicationRefinement.Joint.Interval
 
 /-! One selected positive report, one native result and one receiving
 verification. Provider observations remain distinct and require an
@@ -155,6 +157,115 @@ theorem AcceptedCapture.recheck {target : Destination} {result : Completed}
     (now.exactRoot.trans before.exactRoot.symm) stable lost
   simp only [roots] at replay
   exact ⟨(replay ∅).1, fun lost => (replay lost).2⟩
+
+/-- Acknowledgment by the publishing command, including replay. The
+capture may precede this invocation. A replay reads the exact original
+reference and checks its binding to this dispatch and artifact. -/
+def Acknowledged (journal : NativePublication.Journal) (target : Destination)
+    (result : Completed) (current : Current target result) (registry : Retention.Registry)
+    (tag : String) (s b t : Token) : Prop :=
+  NativePublication.publish journal target result s = .ok true t ∧
+  ∃ original start stop, AcceptedCapture original target result current registry tag start b stop ∧
+    ((original = journal ∧ start = s ∧ stop = t) ∨
+      ∃ v, journal.read result s = .ok (some current.retained.handle.reference) v ∧
+        registry.matchesReference current.retained.handle.key current.retained.handle.reference
+          #[result.receipt.result.artifact] v = .ok true t)
+
+/-- A positive journal read needs an authentic earlier command on a
+missing link. The protected history relates its commit to this read.
+No assumption about availability at the later command is used. -/
+theorem acknowledged {journal : NativePublication.Journal} {target : Destination}
+    {result : Completed} {s t : Token}
+    (ok : NativePublication.publish journal target result s = .ok true t)
+    (history : ∀ ref v, journal.read result s = .ok (some ref) v →
+      ∃ original start u stop,
+        original.read result start = .ok none u ∧
+        NativePublication.publish original target result start = .ok true stop ∧
+        ∀ saved y, original.accepted result saved y stop → saved = ref) :
+    ∃ current registry tag b, Acknowledged journal target result current registry tag s b t := by
+  rcases publish_at_capture ok with ⟨registry, key, ref, v, configured, _, read, matched⟩ |
+    ⟨current, registry, tag, b, fresh⟩
+  · obtain ⟨original, start, _, stop, missing, published, link⟩ := history ref v read
+    rcases publish_at_capture published with ⟨_, _, _, _, _, _, previous, _⟩ |
+      ⟨current, other, tag, b, fresh⟩
+    · rw [missing] at previous
+      cases previous
+    have same := fresh.1.1
+    have registryEq := configured.1.symm.trans same.1
+    have keyEq := configured.2.symm.trans same.2
+    obtain ⟨_, _, _, _, _, _, _, accepted⟩ := fresh.2.2.2
+    have saved := link _ _ accepted
+    subst registry key ref
+    exact ⟨current, other, tag, b, ok, original, start, stop, fresh, .inr ⟨v, read, matched⟩⟩
+  · exact ⟨current, registry, tag, b, ok, journal, s, t, fresh, .inl ⟨rfl, rfl, rfl⟩⟩
+
+local notation "View" => DestinationObservation Artifact String
+
+/-- The verification command and final recursive read jointly certify the
+recorded closure at capture. No journal timestamp serves as that read. -/
+theorem Acknowledged.at_capture {journal target result current registry tag s b t}
+    (ack : Acknowledged journal target result current registry tag s b t)
+    {view : View} (meaning : Interprets registry tag current.retained b view) :
+    Present current.retained.observation view ∧
+    required current.retained.observation ⊆ view.accepted := by
+  obtain ⟨_, _, _, _, accepted, _⟩ := ack
+  obtain ⟨_, _, _, _, _, _, captured, _⟩ := accepted.2.2.2
+  obtain ⟨_, _, _, _, _, _, _, _, _, _, _, verify, last, same⟩ := capture_calls captured
+  obtain ⟨rows, trusted⟩ := meaning _ _ _ _ verify last
+  exact present_of_coherent (verified_rows same rows trusted)
+
+/-- Native results select direct outputs. Interpret each acknowledged
+capture at its own final query. Either use that view or carry its protected
+registrations to the common destination view. Then joint publication
+requires a single allowed interpretation explaining all results and
+acceptance of every object in their captured closures. -/
+theorem acknowledged_publication_iff {Fact : Type*}
+    (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact))
+    (facts : Set Fact) (drv : String) (names : Set String)
+    (result : names → Completed) (target : Destination)
+    (current : ∀ i, Current target (result i)) (view : View)
+    (selection : ∀ i, (result i).receipt.result.derivationPath = drv ∧
+      (result i).receipt.result.outputName = i.val)
+    (reads : ∀ i, ∃ journal registry tag s b t first,
+      Acknowledged journal target (result i) (current i) registry tag s b t ∧
+      Interprets registry tag (current i).retained b first ∧
+      (first = view ∨ ∃ active, Protected {a | a ∈ (current i).retained.observation.roots}
+        active first view)) :
+    (fun i => (result i).receipt.result.artifact) ∈
+      directResults allowed (fun _ => none) drv [] names view facts ↔
+    (∃ interpretation ∈ allowed facts, ∀ i,
+      interpretation.output (result i).receipt.result.derivationPath
+        (result i).receipt.result.outputName = some (result i).receipt.result.artifact) ∧
+    ∀ i, required (current i).retained.observation ⊆ view.accepted := by
+  let answer := fun i => (result i).receipt.result.artifact
+  change (answer ∈ Hydra.Realization.admissibleResults allowed (fun _ => none) drv [] names facts ∧
+    AddressedClosure.usable view.references view.resolve view.accepted (Set.range answer)) ↔ _
+  rw [Hydra.Realization.mem_admissibleResults_iff, usable_range_iff]
+  apply and_congr
+  · simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq,
+      exists_eq_left', fun i => (selection i).1, fun i => (selection i).2, answer]
+  · apply forall_congr'
+    intro i
+    obtain ⟨_, _, _, _, _, _, _, ack, interpreted, protectedView⟩ := reads i
+    have start := (ack.at_capture interpreted).1
+    have present : Present (current i).retained.observation view := by
+      rcases protectedView with rfl | ⟨_, covered⟩
+      · exact start
+      · exact start.next covered
+    have roots : {a | a ∈ (current i).retained.observation.roots} = ({answer i} : Set Artifact) := by
+      ext a
+      simp [(current i).exactRoot, answer]
+    rw [← roots]
+    constructor
+    · intro usable
+      have resolved := ((AddressedClosure.usable_iff_resolved_usable_and_total
+        _ _ _ _ view.resolved.refersTo (fun _ _ => Iff.rfl)).mp usable).1
+      have closure : referenceClosure view.resolved.refersTo
+          {a | a ∈ (current i).retained.observation.roots} = required (current i).retained.observation :=
+        present.transfer.exact.2.1
+      rw [Availability.usable_iff, closure] at resolved
+      exact resolved
+    · exact fun accepted => (present.transfer_iff.mpr accepted).exact.1
 
 /-- The ordinary gateway and registration codec round trip this particular
 positive job. Sharded evidence has a different envelope. -/
