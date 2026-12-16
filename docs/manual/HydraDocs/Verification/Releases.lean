@@ -257,6 +257,8 @@ After all evaluations the driver signs a fresh file cache per build and serves i
 
 All four builds of `/nix/store/h3xwlj5r8xj3dpx5r7fhv6gx7bikrc99-hello-2.12.3.drv` produced `/nix/store/s8pga4pj15p7yhx2ksgcy12rif9xqbrc-hello-2.12.3` with NAR hash `sha256-2h2Td+G+hr8LO5Cok5dmRRz5yQX1E8y34l+CyQDAnc8=`. Each receiver gained the same five paths totaling 38,515,480 NAR bytes from 8,165,496 compressed NAR body bytes. Other revisions, worker budgets, cold pages, multiple targets and distributed scheduling remain outside this pilot.
 
+The shipped pilot with Nix 2.35.6 repeated all four evaluations and builds on 16 December 2026. It reproduced the normalized streams, the five-path closures and the compressed NAR counts. In the first pair the launch windows overlapped. In the reverse pair `nix-eval-jobs` launched about 1.1–1.5 seconds earlier. Iets finished evaluation sooner in both pairs. The host ran concurrent builds and its sampled one-minute load ranged from roughly 12 to 53 with 32 visible CPUs.
+
 ### Physical build start with two capacity settings
 
 A native x86-64 Linux trial at `70dde5a9` ran Iets, `nix-eval-jobs`, `nix-eval-jobs`, Iets under each of two capacity settings. Each run used one evaluator worker, a fresh six-path store with the same Bash closure and selected derivation, an absent output and no substitutes. The unselected sibling forced eight million SHA-256 iterations without a gate. The scheduler copied all 16 reports byte for byte.

@@ -402,7 +402,7 @@ After the newer run completes and the evaluator stops, issue the first retained 
 * Make `order.json.new` a directory. Require failure with a saved record and no export. Remove the directory. Reject the same job’s second trigger and invocation, which select a different path.
 * Remove the request and receipt files. Run `--resume-named`, delete the export and resume again. Require identical exports and an unchanged record. Reject an order without its record.
 * Exact issuance retry preserves both files. Changing receiver fails without modifying them. Check issued fields against the original receipt and full admission descriptor.
-* Copy the order to the receiver. `--serve-named-receiver` uses its own route, public key and retention directory. Trust provisioned inputs and isolated links. Upload rights stay on the controller.
+* Copy the order to the receiver. `--serve-named-receiver` uses its own route, public key and retention directory. Trust provisioned inputs and isolated links. For these scheduled orders, the controller alone uploads.
 
 Probe the niks3 HTTP read proxy with `curl`. Each positive response must identify the expected `StorePath` and include a line beginning `Sig: outputs:`.
 
@@ -433,9 +433,9 @@ After automated installation the receiver has the first selected closure. Paths 
 2. Issue a second order for the first receiver. The first receiver must refuse the probe. The publisher stays idle and no new receiving record or root appears. The first sender stays pending and its receiver’s confirmation stays unchanged.
 3. Delete the first controller’s exported order. Require `--resume-named` to reproduce it byte for byte before retrying delivery.
 
-Each issuer checks its own registration and worker evidence. The receiver trusts its provisioned order and channel and cannot inspect either ledger. A later run producing the same output within one history remains untested.
+Each issuer checks its own registration and worker evidence. The receiver trusts its provisioned order and channel and cannot inspect either ledger. A later scheduled run producing the same output within one history remains untested.
 
-During the overlap, two controllers, one evaluator, one receiver and the input replica have a combined 10,752 MiB of guest memory, plus host overhead.
+During the overlap, two controllers, one evaluator, one receiver and the input replica have a combined 11,776 MiB of configured guest memory, plus host overhead.
 
 Grant IDs, slot holds and build log stay fixed. The {ref "scheduled-receiver-checks"}[offline checks] cover the first receipt after controller shutdown.
 
@@ -463,6 +463,16 @@ After worker replacement, follow the same segmented job on both runs. Compare th
 On the first run, replace only the report in a separate ACK copy with the Iets receiver’s genuine confirmation for the same job, output and closure under a different trigger and ledger. Require the read-only sender check to reject the receiving reference. Both worker results must remain visible without publication. Restore the original confirmation and require publication again on the same live route. Compare the launch logs, grants, attempts, reports and publisher count across these reads. The two histories are independent and the fixture makes no simultaneous observation across revisions.
 
 At `e3fb2334`, a replacement reported neither worker result despite successful evaluation and retained artifacts. Its sweep visited unsettled bindings and observation required a local entry. The {bpref "managed-retired-observation"}[managed fallback] now checks a scoped winner and protected quiescence evidence after a cache miss. That evidence records past work. Only the separate receiver check can restore a receiving claim.
+
+## Which headless request published the selected output?
+
+At `9ad10f01` the Niks3 comparison passed the {ref "remote-managed-headless"}[managed remote case] and the separate foreground refusal below. The CI client used Python gRPC and the public ingress schema without a Nix plugin. The controller held the only queue files. A separate executor staged the signed derivation and input. The selected `dev`, unselected `out`, input and derivation were initially absent there and at the receiver. Output substitution was disabled.
+
+* *Registration and admission.* Reject a caller-supplied destination. Discard the successful Submit reply at the client. After ingress replacement recover the key through Observe, replay Submit and check the held grant. Replay again after release and after worker and authority process replacement. A fresh scheduler pass must leave one Nix build invocation for this request.
+* *Attribution.* Check the managed decision and joined report, then hand the provisional root to the exact retention key. Independently submit a second token for the same derivation and output. Its own selected closure matches, but its receipt and reference fail issuance for the first request. A changed receiver also fails. Retry correct issuance after deleting the export and require identical bytes.
+* *Publication.* Give the executor the disposable upload credential and provision the order independently on the receiver. Limit the listener reply so the receiver records the complete closure before the confirmation fails. After listener replacement with the cache offline, retry the pending order. Require the original receiving reference and one publisher call. After executor and controller shutdown and receiver collection, recheck the selected output and its dependency. Both controls stay absent.
+
+The operator invoked retention, issuance and delivery. The public ingress reported the queue decision and charge. This test discards a returned registration reply and suppresses a receiving confirmation. Recovery of a lost launch permission and replacement after loss of the executor disk remain separate obligations.
 
 ## What survives a foreground worker shutdown?
 

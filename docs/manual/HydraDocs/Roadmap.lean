@@ -325,8 +325,8 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
   * {bpref "terminal-read-handoff"}[Proved replay from one protected history]. The paired failover run still needs to recover exact receipts from that history through the same ingress.
 * ☐ Share one build across two subscribers. Withdraw one subscriber's reason while the other still needs the work. Check that the remaining reason preserves the build and that independent acknowledgements survive replacement.
 * ☐ Compare delivery and store adapters without requiring a Nix client plugin or SSH store transport. Exercise lost replies, interrupted uploads and root handoffs, omitted pending orders, source collection, and retained receiving closures. Include a cache-backed path and a replaceable direct transfer path.
-* ☐ Extend headless gRPC submission from approved build registration and observation through selected artifact publication. Define the permitted inputs, destination, and retry contract. Verify it with a cold remote executor and a caller without the Nix store plugin.
-  * {ref "scheduled-niks3-checks"}[Verified a cold separate executor and status replay after shutdown]. Publication still needs a retired managed claim from that executor and confirmation from the receiver.
+* ☑ Follow an approved headless gRPC build through submission, observation, remote managed execution and selected artifact publication. Use a cold remote executor and a caller without the Nix store plugin.
+  * The {ref "scheduled-niks3-checks"}[Niks3 VM] passed at `9ad10f01`. The operator issued the order using the retired grant. The receiver recovered the original confirmation after replacement and verified the retained closure after shutdown and collection. A wrong destination and a receipt from an independent request for the same output were refused.
 
 ## Placement, worker operation, and portability
 
