@@ -94,6 +94,56 @@ private def recover (sqlite database : System.FilePath) : IO Unit := do
   require ((← evidenced.read key) = .unknown)
     "joint completion shared a terminal slot with unreserved evidence"
 
+-- Serialize the same two calls in both orders on independent connections.
+-- The fixture launches no workers, so it can settle each idle grant.
+private def settledPending (sqlite database : System.FilePath) (resultFirst : Bool) : IO Unit := do
+  let pool := if resultFirst then "result-first" else "grant-first"
+  let database := database.addExtension pool
+  let store ← ReservedSQLite.openEvidenceStore sqlite database pool 1
+  store.reserve key
+  let retry := { first with claimant := 20, expected := some 0 }
+  require ((← store.grant key 1 first) = .grant (.recorded (.granted 0)))
+    "missing original attempt"
+  require ((← store.grant key 2 retry) = .reservationRefused ∧
+      (← store.lookupGrantReceipt key 2 retry).isNone)
+    "a full pool let a replacement consume a comparison"
+  require (← store.release key 0) "original slot did not settle"
+  let peer ← ReservedSQLite.openEvidenceStore sqlite database pool 1
+  require ((← peer.read key) = .pending ∧ (← peer.dispatch key).isNone ∧ (← peer.held).isEmpty)
+    "settlement exposed a dispatch or recorded a terminal result"
+  let wrong := { retry with expected := some 1 }
+  require ((← peer.grant key 3 wrong) = .grant (.recorded .rejected) ∧ (← store.held).isEmpty)
+    "a comparison against a future stamp acquired a slot"
+  if resultFirst then
+    require ((← store.resolve key 10 0 (.succeeded reference)) = .committed)
+      "settlement blocked the current claimant's exact proposal"
+    require ((← peer.grant key 2 retry) = .grant (.recorded .rejected) ∧
+        (← peer.read key) = .terminal (.succeeded reference) ∧ (← peer.held).isEmpty)
+      "successor displaced a terminal original result"
+  else
+    require ((← peer.grant key 2 retry) = .grant (.recorded (.granted 1)))
+      "settled pending stamp did not admit its successor"
+    require ((← store.resolve key 10 0 (.succeeded reference)) = .stale ∧
+        !(← store.release key 0) ∧ (← store.read key) = .pending)
+      "old proposal or repeated settlement changed the successor"
+    require ((← store.grant key 1 first) = .grant (.recorded (.granted 0)))
+      "replaying the old grant lost its historical receipt"
+    require ((← peer.dispatch key) = some ⟨2, 20, 1, first.descriptor⟩ ∧ (← peer.held) = #[(key, 1)])
+      "old replay disturbed the sole successor charge"
+    require (← peer.release key 1) "successor slot did not settle"
+    require ((← store.grant key 3 wrong) = .grant (.recorded .rejected) ∧ (← store.held).isEmpty)
+      "a refused operation ran again when its expected stamp became current"
+    require ((← peer.resolve key 20 1 (.succeeded ByteArray.empty)) = .committed)
+      "successor did not commit its own reference"
+  let reopened ← ReservedSQLite.openEvidenceStore sqlite database pool 1
+  let accepted := if resultFirst then reference else ByteArray.empty
+  let receipt : GrantRecovery.Receipt := if resultFirst then .rejected else .granted 1
+  require ((← reopened.grant key 1 first) = .grant (.recorded (.granted 0)) ∧
+      (← reopened.grant key 2 retry) = .grant (.recorded receipt) ∧
+      (← reopened.grant key 3 wrong) = .grant (.recorded .rejected) ∧
+      (← reopened.read key) = .terminal (.succeeded accepted) ∧ (← reopened.held).isEmpty)
+    "reopening and replaying the comparisons changed evidence or capacity"
+
 private def race (sqlite database : System.FilePath) : IO Unit := do
   let store ← ReservedSQLite.openEvidenceStore sqlite database "publication" 2
   let peer ← ReservedSQLite.openEvidenceStore sqlite database "publication" 2
@@ -120,6 +170,8 @@ private def race (sqlite database : System.FilePath) : IO Unit := do
   let late ← peer.resolve other 30 0 (.succeeded ByteArray.empty)
   require (late = .committed ∧ (← peer.read other) = .terminal (.succeeded ByteArray.empty))
     "an exact guarded success after settlement lost its empty evidence reference"
+  settledPending sqlite database true
+  settledPending sqlite database false
   IO.println "Joint completion preserved exact evidence, superseded holds, and shared capacity."
 
 private def verifyNix (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
