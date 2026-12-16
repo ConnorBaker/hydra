@@ -256,4 +256,80 @@ public theorem Destination.selected_capture {tools : Tools} {cfg : Config} {d : 
     rw [show roots = _ from Joint.roots_eq delivery]
     exact Joint.transfer delivery source coherent
 
+/-- For all the direct outputs of one admitted job, one displayed path
+fixes one answer from a joint capture. The receiving observation refers
+to the final query of that capture. The job and selection attribution,
+physical registration fidelity and acceptance remain caller premises. -/
+public theorem Destination.selected_direct {Fact : Type*}
+    {tools : Tools} {cfg : Config} {d : Destination}
+    {pool : EvidencedPool} {requests : Array Request} {selections : Array Selection}
+    {a b s t : Token} {builds : Array Build}
+    (opened : openDestination tools cfg a = .ok d b)
+    (run : d.readSelected pool selections requests s = .ok builds t)
+    {build : Build} (mem : build ∈ builds) {path} (shown : build.outputPath = some path)
+    {job : List String} {drv : String} {names : Set String}
+    (index : names ≃ Fin builds.size)
+    (admitted : ∀ i, builds[index i].selection = ⟨job, i.val⟩ ∧
+      builds[index i].derivationPath = drv) :
+    ∃ (receipt : Receipt) (answer : names → Artifact), ∃ (registry : Retention.Registry),
+      ∃ handles tag attachments i j history expected start u v finish stdout live,
+      registry.nix = tools.nix ∧ registry.client = ⟨tools.nixStore, cfg.store⟩ ∧
+      registry.destination = cfg.destination ∧ registry.storeDir = tools.storeDir ∧
+      (∃ p q, IO.FS.realPath cfg.rootDirectory p = .ok registry.directory q) ∧
+      registry.observeSelectedWithAttachments handles tag i = .ok (some (receipt, attachments)) j ∧
+      display cfg.destination requests history receipt = some builds ∧
+      (builds.toList.map Build.selection).Perm selections.toList ∧
+      capture tools.nix ⟨tools.nixStore, cfg.store⟩ ⟨cfg.destination, tag, tools.storeDir⟩
+        receipt.roots (some expected) start = .ok receipt finish ∧
+      Command tools.nix ⟨tools.nixStore, cfg.store⟩ #["store", "verify", "--stdin"]
+        (some (String.intercalate "\n" (receipt.table.toList.map Prod.fst) ++ "\n")) stdout u v ∧
+      PublicationEvidence.Query tools.nix ⟨tools.nixStore, cfg.store⟩
+        ⟨cfg.destination, tag, tools.storeDir⟩ receipt.roots live v finish ∧
+      Set.range answer = {x | x ∈ receipt.roots} ∧
+      (∀ i, builds[index i].outputPath = some (answer i).path) ∧
+      ∀ receiver : JobPublication.DestinationObservation Artifact String,
+        (∀ p row, live[p]? = some row →
+          receiver.resolve p = some (row.artifact p) ∧
+            receiver.references (row.artifact p) = {address | address ∈ row.references}) →
+        (∀ p ∈ receipt.table.toList.map Prod.fst, ∀ x,
+          receiver.resolve p = some x → x ∈ receiver.accepted) →
+        (∀ i, (builds[index i].outputPath.bind receiver.resolve) = some (answer i)) ∧
+        ∀ (allowed : Demand Fact (Hydra.Realization.Interpretation String String Artifact)) facts,
+          answer ∈ JobPublication.directResults allowed (fun _ => none) drv [] names receiver facts ↔
+          ∃ interpretation ∈ allowed facts, ∀ i,
+            interpretation.output builds[index i].derivationPath builds[index i].selection.output =
+              builds[index i].outputPath.bind receiver.resolve := by
+  obtain ⟨registry, receipt, handles, tag, attachments, i, j, history, expected, start, u, v, finish, stdout, live,
+    nix, client, dest, dir, location, read, inventory, displayed, size, rows, captured, verify, last, semantics⟩ :=
+    Destination.selected_capture opened run mem shown
+  rw [nix, client] at captured verify last
+  have bound (i : names) : (index i).val < receipt.roots.size := size ▸ (index i).isLt
+  let answer := fun i => receipt.roots[(index i).val]'(bound i)
+  have roots : Set.range answer = {x | x ∈ receipt.roots} := by
+    ext x
+    constructor
+    · rintro ⟨i, rfl⟩
+      exact Array.getElem_mem (bound i)
+    · intro member
+      obtain ⟨j, h, rfl⟩ := Array.getElem_of_mem member
+      obtain ⟨i, hi⟩ := index.surjective ⟨j, by rwa [size]⟩
+      exact ⟨i, by simp [answer, hi]⟩
+  have paths (i) : builds[index i].outputPath = some (answer i).path :=
+    (rows _ (index i).isLt (bound i)).1
+  refine ⟨receipt, answer, registry, handles, tag, attachments, i, j, history, expected,
+    start, u, v, finish, stdout, live, nix, client, dest, dir, location, read, displayed, inventory, captured, verify,
+    last, roots, paths, ?_⟩
+  intro receiver faithful accepted
+  obtain ⟨usable, resolves, _⟩ := semantics receiver faithful accepted
+  have resolved (i) : builds[index i].outputPath.bind receiver.resolve = some (answer i) := by
+    rw [paths]
+    exact resolves _ (Array.getElem_mem (bound i))
+  refine ⟨resolved, ?_⟩
+  intro allowed facts
+  change (answer ∈ Hydra.Realization.admissibleResults allowed (fun _ => none) drv [] names facts ∧
+    AddressedClosure.usable receiver.references receiver.resolve receiver.accepted (Set.range answer)) ↔ _
+  rw [roots, and_iff_left usable, Hydra.Realization.mem_admissibleResults_iff]
+  simp only [Hydra.Realization.Interpretation.resolveChain_nil, Option.some.injEq, exists_eq_left',
+    fun i => (admitted i).1, fun i => (admitted i).2, resolved]
+
 end Hydra.Web.Jobsets.Publication

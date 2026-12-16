@@ -1067,12 +1067,16 @@ The reserved SQLite gateway reads the original selection and its request keys fr
 The check relies on immutable attempt-to-request bindings and coherent Nix observations while the roots remain protected. The {bpref "joint-capture-projections"}[projection theorem] supplies per-job certificates from a common capture under explicit origin and coverage premises.
 :::
 
-:::theorem "reserved-display-capture" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, retained-selection-transfer") (lean := "Hydra.Web.Jobsets.Publication.Destination.selected_capture")
+:::theorem "reserved-display-capture" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication, retained-selection-transfer, artifact-publication") (lean := "Hydra.Web.Jobsets.Publication.Destination.selected_capture, Hydra.Web.Jobsets.Publication.Destination.selected_direct")
 Suppose the configured reserved destination opened successfully and its selected read returned even one output path. The displayed selections are a permutation of the supplied inventory. One receiving capture at the configured store supplies the path and retained publication at every position, including distinct rows with the same path. The proof recovers the registry call, verification input and final recursive query.
 
 If that query gives the registrations and direct references at one receiving observation and its policy accepts the verified paths, every displayed root resolves to its exact artifact and all are usable together. A separately checked joint delivery of this same receipt from a coherent origin then gives transfer of those roots. The caller still has to authenticate the inventory, winning grants and their bindings, relate the read to the HTTP reply and justify continuing protection after the lock is released.
 
+Suppose the selected output names of one admitted job index these rows bijectively, with the same job name and derivation at each position. Under the receiving premises above, the resolved paths give a direct publication at this capture if and only if one allowed interpretation assigns all those outputs their displayed artifacts. This establishes availability at the read, without dating it to the earlier completion commands.
+
 The reserved HTTP fixture retires one of two grants for the same artifact. It registers a late indirect root for the retired grant and confirms that Nix lists both links. Both historical successes remain visible, but the release marker still prevents disclosure of either output path.
+
+In another case two synthetic worker reports agree on all paths. A singleton read confirms retention of `out` before its release. Only then does the fixture acquire the grant for `dev`. After reopening, a singleton read confirms `dev` while `out` has only its historical success. The latest jobset HTTP response shows both successes and neither path. The control with overlapping retention and the same reports shows both paths. These grants have disjoint retention periods in the first case even though both artifacts can remain in the store.
 :::
 
 :::theorem "reserved-history-requests" (parent := "jobset-web-implementation") (uses := "reserved-selection-publication") (lean := "Hydra.Web.Jobsets.Publication.FromIntent, Hydra.Web.Jobsets.Publication.requestFor, Hydra.Web.Jobsets.Publication.selected_history")
