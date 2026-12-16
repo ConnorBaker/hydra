@@ -24,8 +24,15 @@ let
             ${pkgs.coreutils}/bin/sleep 0.1
           done
           test -f "$arg.report" || exit 2
-          printf '%s\n' '{"attrPath":["early"],"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":null}}'
-          for ((i=0; i<1200; i++)); do
+          row='{"attrPath":["early"],"drvPath":"/nix/store/11111111111111111111111111111111-selected.drv","outputs":{"out":null}}'
+          waitSteps=1200
+          if test -f "$arg.range"; then
+            waitSteps=1800
+            printf '%s%4194304s\n' "$row" ""
+          else
+            printf '%s\n' "$row"
+          fi
+          for ((i=0; i<waitSteps; i++)); do
             if test -f "$arg"; then exit 0; fi
             ${pkgs.coreutils}/bin/sleep 0.1
           done
@@ -194,7 +201,7 @@ pkgs.runCommand "hydra-managed-warm-worker-service" { } ''
     printf '[%s]\nhost=%s\nport=%s\nuser=%s\ndbname=%s\n' \
       "$name" "$PGHOST" "$PGPORT" "$PGUSER" "$name" >> "$TMPDIR/roster.conf"
   done
-  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 90s \
+  PATH=${pkgs.gzip}/bin ${timeout} --kill-after=5s 180s \
     ${lean} -DwarningAsError=true --run ${./ScheduledRoster.lean} \
       "$pg/psql" "$TMPDIR/roster.conf" ${pkgs.lib.getExe reconciler} "$TMPDIR/roster" \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.lib.getExe leanRuntime.programs.hydra-lean-evaluator} ${producer}

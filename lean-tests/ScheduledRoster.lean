@@ -94,7 +94,7 @@ def main (args : List String) : IO Unit := do
   check (installed.exitCode == 0) installed.stderr
   reject (Roster.install c)
   for invalid in [settings, client.setObjVal! "host" "invalid", client.setObjVal! "port" (toJson 0),
-      client.setObjVal! "deadlineMs" (toJson 0)] do
+      client.setObjVal! "deadlineMs" (toJson 0), client.setObjVal! "reportReconstructionBytes" "invalid"] do
     IO.FS.writeFile setup invalid.compress
     check ((← invoke #["--visit-roster", setup]).exitCode != 0)
       "empty scan accepted a missing or invalid evaluator route"
@@ -182,6 +182,54 @@ def main (args : List String) : IO Unit := do
     check (exact.exitCode == 0 && exact.stdout == "pending\n" && (← store.authority.held).size == 1)
       s!"direct replay changed the grant: {exact.stderr}"
     fail
+    -- Pad one valid answer beyond the unary page. Only the reader's
+    -- budget changes across visits. Neither ledger nor the producer restarts.
+    let charged ← store.authority.held
+    IO.FS.writeFile (directory / "release.nix.range") "pad"
+    IO.FS.writeFile (directory / "release.nix.report") "ready"
+    let attempt : Journal.Attempt := ⟨second, 0⟩
+    let retained := do
+      let sql := s!"SELECT length(report),hex(sha3(report,256)) FROM hydra_eval_reports
+        JOIN hydra_eval_attempts USING(invocation,number)
+        WHERE invocation={second} AND number=0 AND ordinal=0 AND outcome IS NULL"
+      let result ← IO.Process.run {cmd := sqlite, args := #["-readonly", "-cmd", ".timeout 5000", journal.toString, sql]}
+      return result.trimAscii.toString
+    for _ in [:200] do
+      unless (← retained).isEmpty do break
+      IO.sleep 50
+    let original ← retained
+    let [count, _] := original.splitOn "|" | throw (IO.userError "missing open range report")
+    let some size := count.toNat? | throw (IO.userError "invalid report size")
+    check (size > Hydra.Evaluator.Grpc.maxPageBytes && size ≤ Hydra.Evaluator.Grpc.maxReportBytes)
+      "expected a report between the page and default reconstruction limits"
+    let budget := fun (n : Nat) => IO.FS.writeFile file
+      (client.setObjVal! "reportReconstructionBytes" (toJson n)).compress
+    budget (size - 1)
+    for args in [#[file, "ready"], #["--visit-roster", file]] do
+      let refused ← invoke args
+      check (refused.exitCode != 0 && refused.stderr.contains "complete bounded byte range")
+        s!"unexpected range refusal: {refused.stdout} {refused.stderr}"
+      check (decide ((← store.authority.held) = charged) &&
+        (← PostgresRealizationRegistration.byAttemptUsing (read target d) attempt).isEmpty)
+        "refused range lost the hold or registered a child"
+    -- Finish the traversal without starting another evaluator.
+    let some pendingLate ← Roster.runOnce c (fun _ => pure false) | throw (IO.userError "lost late trigger")
+    check (pendingLate.invocation == late && pendingLate.advanced) "failed roster visit skipped the next trigger"
+    fail
+    budget size
+    let retried ← once
+    check (retried.exitCode == 0 && retried.stdout == s!"invocation {second} advanced\ntransferred\n")
+      s!"exact budget failed in roster: {retried.stderr} {retried.stdout}"
+    let registered := target s!"SELECT request_id::text || ':' || encode(sha256(evidence),'hex')
+      FROM hydra_realization_registration.bindings WHERE invocation='{second}' AND attempt='0' AND ordinal='0'" true
+    let firstChild ← registered
+    check (!firstChild.isEmpty) "no selected child after roster retry"
+    let confirmed ← invoke #[file, "ready"]
+    check (confirmed.exitCode == 0 && confirmed.stdout == "transferred\n")
+      s!"exact budget failed in direct visit: {confirmed.stderr} {confirmed.stdout}"
+    check ((← retained) == original && (← registered) == firstChild && decide ((← store.authority.held) = charged))
+      "changed open report, selected child or original hold after retry"
+    IO.println s!"Both scheduled readers refused {size - 1} bytes and transferred at {size}"
   finally
     IO.FS.writeFile (directory / "release.nix.report") "ready"
     IO.FS.writeFile release "ready"
@@ -196,8 +244,7 @@ def main (args : List String) : IO Unit := do
     let some result ← Roster.runOnce c visit | throw (IO.userError "expected registration")
     check (result.advanced && result.invocation == n && result.outcome.toOption == status)
       s!"wrong result at {n}"
-  -- The cut at second wrapped before late. Now finish the new traversal.
-  one second (some true)
+  -- The successful retry already consumed second on this traversal.
   one late (some false)
   let some prior ← Roster.next c | throw (IO.userError "missing completed cut")
   let some lost ← Roster.runOnce c (fun token => do
@@ -215,6 +262,6 @@ def main (args : List String) : IO Unit := do
   reject (IO.ofExcept (Roster.select first late #[row]))
   reject (Scheduled.lookup link.evaluator {current.trigger with token := "ready".toUTF8})
   check (!(← old.saved.advance (Roster.marker c (first, second)))) "stale initial cursor won"
-  check ((← calls.get) == #["ready", "late", "unavailable",
+  check ((← calls.get) == #["late", "unavailable",
     "unavailable", "ready", "late"].map String.toUTF8) "trigger skipped or duplicated"
   IO.println "Scheduled visits wrapped, retried a refusal, lost a stale comparison and found a late trigger"

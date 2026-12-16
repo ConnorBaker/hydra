@@ -191,14 +191,16 @@ private structure Route where
   host : String
   port : Nat
   deadlineMs : Option Nat
+  reportReconstructionBytes : Option Nat
   deriving FromJson
 
-private def endpoint (json : Json) : IO Hydra.Evaluator.Grpc.Endpoint := do
+private def endpoint (json : Json) : IO (Hydra.Evaluator.Grpc.Endpoint × Nat) := do
   let r : Route ← IO.ofExcept (fromJson? json)
   let deadline := r.deadlineMs.getD 10000
   unless (Transport.Grpc.ipv4Address? r.host).isSome && 0 < r.port && r.port < UInt16.size &&
       0 < deadline do throw (IO.userError "invalid scheduled evaluator or route")
-  return ⟨r.host, r.port.toUInt16, deadline⟩
+  return (⟨r.host, r.port.toUInt16, deadline⟩,
+    r.reportReconstructionBytes.getD Hydra.Evaluator.Grpc.maxReportBytes)
 
 private def ledger (psql : System.FilePath) (h : ScheduledConfig.History)
     (scopes : Array String) (mode : Completion.ResourceReservedPostgres.Mode) :
@@ -242,8 +244,8 @@ private def reconcile (args : List String) : IO Unit := do
   let link : ManagedWarm.Link := ⟨e, d, ⟨c.wireHistory, c.scope, worker.claimant⟩, c.rule⟩
   let trust := cfg.trustDirectSuccess.getD false
   let roster : Roster.Config := ⟨link, scope, c.evaluationPlacement, trust⟩
-  let some (action, address) := visit? | return ← Roster.install roster
-  let route := Protected.grpc id c.evaluationPlacement.claimant address
+  let some (action, address, budget) := visit? | return ← Roster.install roster
+  let route := Protected.grpc id c.evaluationPlacement.claimant address budget
   let render := NamedPlacement.encodeOffer d.config.limits
   let visit := fun bytes => Reconcile.runOnce link render scope bytes
     c.evaluationPlacement route Evaluator.IetsInventoryProfile.executionDecoder (·.quiescent trust)
