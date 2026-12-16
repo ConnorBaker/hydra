@@ -40,11 +40,11 @@ defaults
     machine.wait_until_succeeds("test -S " + stats, timeout=timeout)
 
 
-def returned_bytes(route):
+def rpc_counts():
     command = shlex.join([tools["web"]["socat"], "-", "UNIX-CONNECT:" + stats])
     rows = kube2.succeed("printf 'show stat\\n' | " + command).removeprefix("# ")
-    row, = [r for r in csv.DictReader(rows.splitlines()) if r["pxname"] == route and r["svname"] == "FRONTEND"]
-    return int(row["bout"])
+    routes = {row["pxname"]: row for row in csv.DictReader(rows.splitlines()) if row["svname"] == "FRONTEND"}
+    return int(routes["archive"]["bout"]), int(routes["receiver"]["stot"])
 
 
 with subtest("Retire the delivery links and serve only the original sender's protected publication over RPC"):
@@ -77,9 +77,9 @@ with subtest("Retire the delivery links and serve only the original sender's pro
     write(kube1, archive_file, {"receiver": receiver, "port": 18085, "maxBytes": route_local["maxBytes"],
                                 "acknowledgements": [{"path": ack, "selection": selection}]})
     archive_uid = serve_archive("sender-archive")
-    pins = f"ssl crt {archive_dir}/identity.pem ca-file {archive_dir}/peer.pem verify required alpn hydra-archive"
+    archive_pins = f"ssl crt {archive_dir}/identity.pem ca-file {archive_dir}/peer.pem verify required alpn hydra-archive"
     rpc_bridge(kube1, f"""listen archive
-    bind {worker_ip}:18084 {pins}
+    bind {worker_ip}:18084 {archive_pins}
     tcp-request content reject unless {{ ssl_c_s_dn(CN) -m str reader }} {{ ssl_fc_alpn -m str hydra-archive }}
     server source 127.0.0.1:18085
 """)
@@ -112,21 +112,27 @@ with subtest("Move the Helm gateway to kube2 without the claim or a sender path"
     rpc_bridge(kube2, f"""listen archive
     bind {address}:18087
     tcp-request connection reject unless {{ src {pod_ip} }}
-    server sender {worker_ip}:18084 {pins} verifyhost archive
+    server sender {worker_ip}:18084 {archive_pins} verifyhost archive
 listen receiver
     bind {address}:18086
     tcp-request connection reject unless {{ src {pod_ip} }}
     server local 127.0.0.1:{route_local["port"]}
 """)
+    kube2.wait_until_succeeds(shlex.join([tools["curl"], "-fsS", "--max-time", "10", url]), timeout=timeout)
     replay()
 
 
-def archived(available):
-    before = returned_bytes("archive")
+def archived(available, *, receiver_down=False):
+    before, attempts = rpc_counts()
     run = observe()
     assert run["status"] == "succeeded" and run["builds"] == [confirmed if available else unavailable]
-    if available:
-        assert returned_bytes("archive") > before
+    # A transport error can also return bytes. Only an attributed archive
+    # response permits a new call to the receiver, even if that call fails.
+    after, calls = rpc_counts()
+    if available or receiver_down:
+        assert after > before and calls > attempts
+    else:
+        assert calls == attempts
     assert trigger_row() == original and child() == receipt and owner() == actor
     assert run_on(kube1, "cat", ack) == saved_ack and run_on(kube1, "cat", ack + ".publication") == first_event
     assert run_on(kube2, "cat", binding_path) == binding
@@ -159,9 +165,8 @@ with subtest("Archive loss hides only publication while the original receiver re
 
 with subtest("Receiver loss hides only publication despite a fresh reply from the archive"):
     kube2.succeed("systemctl stop cold-receiver")
-    prior = returned_bytes("archive")
-    archived(False)
-    assert returned_bytes("archive") > prior and active_id(kube1, "replacement-archive") == new_archive
+    archived(False, receiver_down=True)
+    assert active_id(kube1, "replacement-archive") == new_archive
     start_on(kube2, "replacement-receiver", *trusted, tools["worker"], "--serve-named-receiver", listener_file, order)
     kube2.wait_for_open_port(route_local["port"], addr="127.0.0.1", timeout=timeout)
     assert active_id(kube2, "replacement-receiver") != receiver_uid
