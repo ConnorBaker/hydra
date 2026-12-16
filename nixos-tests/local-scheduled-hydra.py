@@ -323,6 +323,44 @@ with subtest("The checkout example runs both queue stages with HiGHS and serves 
     output_file = greeting["outputPath"] + "/greeting.txt"
     machine.succeed(shlex.join([tools["cmp"], output_file, f"{example}/examples/local/files/greeting.txt"]))
     wait_settlement(0, ledger=f"{database}/ledger.sqlite")
+    # Capture both exact grants before restart. Keep the full realization key out of jq.
+    settled = read(f"{database}/ledger.sqlite",
+                   "SELECT request_id, generation, operation, claimant, assignment "
+                   "FROM hydra_resource_reserved_grants ORDER BY operation").splitlines()
+    history_path = "/status?history=1"
+
+    def example_history():
+        page = observe(history_path, origin=base)
+        assert page["source"] == "scheduled" and page["next"] is None, page
+        evaluation, build = page["rows"]
+        assert evaluation["selection"] is None and build["selection"] == {"name": ["greeting"], "output": "out"}, page
+        for row, record, route in zip(page["rows"], settled, [("17", "7"), ("29", "19")], strict=True):
+            assert (row["project"], row["name"], row["runId"], row["attempt"]) == ("local", "hello", 1, 0), row
+            request, generation, operation, claimant, assignment = record.split("|")
+            assert (operation, claimant) == route and row["status"] == "succeeded", row
+            assert row["request"] == {"request": int(request), "generation": int(generation)}, row
+            assert row["grant"] == {"operation": operation, "claimant": claimant,
+                                    "assignment": assignment, "held": False}, row
+        return page["rows"]
+
+    def matching_proposal(_last):
+        # Either stage can supply the last nonempty batch. Retry if it changes between reads.
+        shown = [row for row in example_history() if "proposal" in row]
+        if not shown:
+            return False
+        (row,) = shown
+        batch = row["proposal"]["batch"]
+        assert re.fullmatch("[0-9a-f]{32}", batch) and row["proposal"]["position"] == 1, row
+        html = machine.succeed(fetch(base + history_path, "text/html"))
+        for cell in html.split("</td>"):
+            if f"Batch <code>{batch}</code>" in cell:
+                assert "Position 1 among shown proposals" in cell, cell
+                assert f"Claimant {row['grant']['claimant']}<" in cell, cell
+                assert f"Operation {row['grant']['operation']}<" in cell, cell
+                return True
+        return False
+
+    retry(matching_proposal, timeout=timeout)
     machines = observe("/machines", origin=base)
     assert machines["realizationRoutes"] == ["19"], machines
     answered = '.realizationChecks == [{"claimant": "19", "response": "answered"}]'
@@ -354,6 +392,9 @@ with subtest("The same build link shows the worker observation after restart"):
     machine.wait_until_succeeds(fetch(link) + " | " + shlex.join([tools["jq"], "-e", available]), timeout=timeout)
     retained = json.loads(machine.succeed(fetch(link)))
     assert retained == greeting, (retained, greeting)
+    # No fresh work was submitted. The new launcher retains grants but starts with no proposal file.
+    for row in example_history():
+        assert "proposal" not in row, row
     assert "claimant 19" in machine.succeed(fetch(link, "text/html"))
     assert read(f"{database}/registry.sqlite", runs) == f"1|{trigger}"
     machine.succeed("systemctl stop hydra-example")
