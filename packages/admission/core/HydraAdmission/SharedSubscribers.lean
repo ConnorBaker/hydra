@@ -170,20 +170,20 @@ prelaunch outcome is cancellation. A producer may later finish normally. -/
   | .begun => some (.producer attempt)
   | .prevented => some (.stopped attempt ())
 
-/-- Only fresh creation authorizes an effect. Replay observes the retained
+/-- Fresh Begin needs demand at creation. Replay observes the retained
 winner. Permission to prevent an issued offer is separate from admission. -/
 @[expose] public def choose (attempt : Attempt) (state : Handoff) (live permit : Bool)
     (proposal : Handoff) : Bool :=
   match proposal with
   | .offered => false
-  | .begun => decide ((begin (binding attempt state) attempt).1 = .created)
+  | .begun => live && decide ((begin (binding attempt state) attempt).1 = .created)
   | .prevented => !live && permit &&
       decide ((prelaunch (binding attempt state) attempt ()).1 = .created)
 
 public theorem choose_iff (attempt : Attempt) (state : Handoff) (live permit : Bool)
     (proposal : Handoff) :
     choose attempt state live permit proposal ↔ state = .offered ∧
-      (proposal = .begun ∨ (proposal = .prevented ∧ live = false ∧ permit)) := by
+      ((proposal = .begun ∧ live) ∨ (proposal = .prevented ∧ live = false ∧ permit)) := by
   cases state <;> cases proposal <;> simp [choose, binding, begin, prelaunch]
 
 /-- No winner can grant a second permission, even if a command arrives
@@ -193,7 +193,7 @@ public theorem exclusive {attempt : Attempt} {state next : Handoff} {live permit
     (demand allowed : Bool) : choose later next demand allowed proposal = false := by
   obtain ⟨_, alternatives⟩ := (choose_iff ..).mp won
   rw [Bool.eq_false_iff, Ne, choose_iff]
-  rcases alternatives with rfl | ⟨rfl, _⟩ <;> simp
+  rcases alternatives with ⟨rfl, _⟩ | ⟨rfl, _⟩ <;> simp
 
 end Handoff
 

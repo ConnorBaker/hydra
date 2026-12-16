@@ -750,35 +750,54 @@ private def Fixture.offered (fixture : Fixture) (producer : Bool)
     !(← gate.prevent attempt) && (← held)) "sibling lost its hold"
   let receipt := (second, "out")
   expect ((← gate.request ⟨scope, .receiver, .acknowledge second "out" second⟩) &&
-    (← ordinary.withdrawHeld scope .right third attempt) == some [] &&
-    !(← ordinary.prevent attempt) && !(← gate.recoverPrevented))
-    "payment, withdrawal or unused-work permission closed an offer"
+    (← ordinary.subscribers) == ([(third, "out")], [receipt]))
+    "a receipt discharged a sibling with the same occurrence"
   for other in [{attempt with history := "different"}, {attempt with key := second},
       {attempt with dispatch := {attempt.dispatch with assignment := 1}}] do
     expect (!(← gate.prevent other) && !(← gate.beginOffered other)) "another attempt won"
+  let withdrawLast := do
+    expect ((← ordinary.withdrawHeld scope .right third attempt) == some [])
+      "last withdrawal failed"
   let issuer ← openGuarded {offline with start := fun actual => do
+    -- The winner can delay physical execution past the last withdrawal.
+    if wrapper?.isNone then withdrawLast
     expect (actual == attempt && (← ordinary.handoff) == some .begun &&
       !(← gate.prevent attempt) && !(← gate.recoverPrevented) && (← held))
       "prevented an admitted producer"
     starts.modify (· + 1)
     throw (IO.userError "lost producer reply")}
-  if producer then
-    let .error (.userError "lost producer reply") ← (issuer.beginOffered attempt).toBaseIO
-      | throw (IO.userError "missing lost producer reply")
-  else if let some wrapper := wrapper? then
-    -- Pause a Begin after reading an empty offered snapshot. Prevention changes
-    -- only the handoff. Comparing just the demand or issuance would admit both.
+  let compete := do
+    if producer then
+      let .error (.userError "lost producer reply") ← (issuer.beginOffered attempt).toBaseIO
+        | throw (IO.userError "missing lost producer reply")
+    else if wrapper?.isSome then
+      withdrawLast
+    else
+      expect (← gate.request ⟨scope, .receiver, .acknowledge third "out" third⟩)
+        "last receipt failed"
+  if let some wrapper := wrapper? then
+    -- Pause Begin with a live reason. Change only the withdrawal list or
+    -- only the handoff. Either edit must invalidate the old comparison.
     let some staleBegin ← openControllerSQLite wrapper db "closed" 1 (policy scope) offline scope .registrar
       | throw (IO.userError "stale controller refused")
     let task ← IO.asTask (prio := .dedicated) (staleBegin.beginOffered attempt)
     let some parent := fixture.directory.parent | throw (IO.userError "missing race directory")
     try
       ({fixture with directory := parent} : Fixture).waitFor "paused" 600
-      discard <| gate.prevent attempt
+      compete
     finally
       IO.FS.writeFile (parent / "resume") "resume"
-    let .ok false ← IO.wait task | throw (IO.userError "a delayed Begin bypassed prevention")
+    let .ok false ← IO.wait task | throw (IO.userError "a delayed Begin used a stale snapshot")
+    if producer then withdrawLast
   else
+    compete
+  let paid := if !producer && wrapper?.isNone then (third, "out") :: [receipt] else [receipt]
+  expect ((← ordinary.subscribers) == ([], paid)) "unexpected reasons or receipts"
+  unless producer do
+    expect (!(← ordinary.beginOffered attempt) && !(← issuer.beginOffered attempt) &&
+      !(← ordinary.prevent attempt) && !(← gate.recoverPrevented) &&
+      (← gate.handoff) == some .offered && (← ordinary.result) == .pending && (← held))
+      "empty demand launched, prevented or settled the offer without authority"
     -- Lose the successful prevention response. The winner remains observable.
     discard <| gate.prevent attempt
   let replacement ← openGuarded offline
@@ -806,7 +825,7 @@ private def Fixture.offered (fixture : Fixture) (producer : Bool)
   let finished ← openGuarded offline
   expect ((← finished.handoff) == some (if producer then .begun else .prevented) &&
     !(← finished.beginOffered attempt) && !(← finished.prevent attempt) &&
-    (← finished.subscribers) == ([], [receipt]) && (← authority.held).isEmpty)
+    (← finished.subscribers) == ([], paid) && (← authority.held).isEmpty)
     "terminal reopen lost provenance, receipt or release"
 
 def main (args : List String) : IO Unit := do
@@ -815,9 +834,11 @@ def main (args : List String) : IO Unit := do
     if order == "sealed" || order == "rollback" then
       fixture.cancelRace wrapper (order == "rollback")
       if order == "sealed" then
-        IO.FS.removeFile (fixture.directory / "paused")
-        IO.FS.removeFile (fixture.directory / "resume")
-        {fixture with directory := fixture.directory / "delayed"}.offered false (some wrapper)
+        for producer in [false, true] do
+          IO.FS.removeFile (fixture.directory / "paused")
+          IO.FS.removeFile (fixture.directory / "resume")
+          let sub := if producer then "duplicate" else "delayed"
+          {fixture with directory := fixture.directory / sub}.offered producer (some wrapper)
       return
     unless order == "withdrawn" || order == "issued" do throw (IO.userError "invalid race order")
     return ← fixture.issueRace wrapper (order == "issued")

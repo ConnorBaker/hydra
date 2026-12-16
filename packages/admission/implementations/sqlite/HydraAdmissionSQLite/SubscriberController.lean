@@ -137,8 +137,9 @@ private def compete (attempt : Attempt) (proposal : Handoff) : IO Bool := do
   let after := {state with handoff? := some proposal}
   return (← group.query (heldEdit group attempt state after)) == "applied"
 
-/-- Only the creating producer calls the executor. A lost reply, even before
-the physical start, leaves the attempt for independent reconciliation. -/
+/-- Only a producer created with live demand calls the executor. Later
+withdrawal cannot disable that permission. A lost reply, even before the
+physical start, leaves the attempt for independent reconciliation. -/
 public def beginOffered (attempt : Attempt) : IO Bool := do
   unless ← controller.compete attempt .begun do return false
   controller.executor.start attempt
@@ -555,7 +556,8 @@ public def Chosen (attempt : Attempt) (winner : Handoff) (s t : World) : Prop :=
   let group := controller.group
   attempt = controller.scope.attempt ∧
   ∃ state u, group.read s = .ok state u ∧ state.issued ∧ state.handoff? = some .offered ∧
-    (winner = .begun ∨ (winner = .prevented ∧
+    ((winner = .begun ∧ (state.ledger group.roster).reasons state.receipts ≠ []) ∨
+      (winner = .prevented ∧
       (state.ledger group.roster).reasons state.receipts = [] ∧
       controller.policy.preventOffered controller.scope)) ∧
     group.query (heldEdit group attempt state {state with handoff? := some winner}) u =
@@ -862,6 +864,25 @@ public def Cancelled (s t : World) : Prop :=
 /-- The snapshot read by this controller at the start of unused cancellation. -/
 public def Observed (before : Cut) (s u : World) : Prop :=
   ReadCut controller.group before s u
+
+/-- A guarded producer's accepted snapshot contains a concrete reason.
+On the closed history that reason was also present at every earlier cut,
+including before any intervening payment or withdrawal. -/
+public theorem Chosen.begin_live {controller : Service Credential Receipt Evidence}
+    {attempt s t} (won : controller.Chosen attempt .begun s t) :
+    ∃ before u reason, controller.Observed before s u ∧ before.issued ∧
+      reason ∈ before.reasons ∧ ∀ earlier : Cut, earlier.Extends before → reason ∈ earlier.reasons := by
+  obtain ⟨_, state, u, read, issued, _, decision, _⟩ := won
+  rcases decision with ⟨_, live⟩ | ⟨impossible, _⟩
+  · obtain ⟨reason, mem⟩ := List.exists_mem_of_ne_nil _ live
+    refine ⟨cut controller.group state, u, reason, ⟨_, read, rfl⟩, issued, mem, ?_⟩
+    intro earlier prior
+    change reason ∈ (cut controller.group state).reasons at mem
+    simp only [Cut.reasons, SharedAdmission.Ledger.reasons, List.mem_filter,
+      decide_eq_true_eq, prior.fixed] at mem
+    simp only [Cut.reasons, SharedAdmission.Ledger.reasons, List.mem_filter, decide_eq_true_eq]
+    exact ⟨mem.1, fun h => mem.2.1 (prior.withdrawn h), fun h => mem.2.2 (prior.paid h)⟩
+  · cases impossible
 
 /-- The cancellation resolver and slot release use the same dispatch
 and history as this admitted attempt. -/
