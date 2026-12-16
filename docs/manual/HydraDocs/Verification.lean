@@ -435,6 +435,8 @@ At `d5e69b2f`, the Linux isolation check passed for 30 Lean executables and thei
 
 The x86-64 Linux packages at `2950dd58` measured 595,354,136 uncompressed NAR bytes for the supervisor’s closure and 325,305,840 for the executor’s. The supervisor closure includes the executor and, through Nix, the SQLite library. The executor closure excludes SQLite. Neither closure contains the regular worker or the `sqlite3` command.
 
+At `9545b0002`, the [isolation check](https://github.com/ConnorBaker/hydra/blob/9545b00021a7d2f54e820216244f5360c4668670/scripts/check-isolation.py) passed for 31 Lean executables and their consumers across 71 variants. On x86-64 Linux, Nix evaluated `hydra-scheduler-postgres` to the same derivation (hash prefix `vaxcxy3n`) at `d04d95e63` and `9545b0002`. The new {bpref "managed-warm-scheduled-evaluator"}[PostgreSQL evaluator reconciler] had a separate derivation (hash prefix `c2fww9y6`). These results cover evaluation only.
+
 At `c0e8a9a0`, the import check validated 116 library roots and 712 direct local requirements. The Linux isolation check covered 26 executables and their consumers across 66 variants. All nine API leaves and nine core leaves excluded implementation packages from their transitive imports. Six sampled Nix outputs matched the exact filtered source sets and bytes.
 
 For each x86-64 Linux output, the Hydra libraries in `ldd -r`, `nix-store -qR` and the Lean imports agreed. Closure sizes count uncompressed NAR bytes. The {ref "interface-client-check"}[combined interface client] ran with 28 local modules and refused imports of the worker entry point, gRPC delivery and SQLite notifications.
