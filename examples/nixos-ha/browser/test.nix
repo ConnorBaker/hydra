@@ -97,6 +97,8 @@ pkgs.testers.runNixOSTest (
     // lib.optionalAttrs journalSpare {
       primary = {
         imports = [ (host "worker" 2048) ];
+        # Match the worker guest so Iets can reserve its 4 GiB evaluator stack.
+        boot.kernel.sysctl."vm.overcommit_memory" = 1;
         services.hydra-fleet.bindAddress = lib.mkForce (address "primary");
         virtualisation.fileSystems."/var/lib/hydra-fleet" = {
           device = "tmpfs";
