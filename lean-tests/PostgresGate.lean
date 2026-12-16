@@ -368,12 +368,42 @@ private def protectedRead (plan : Plan) (root : System.FilePath) (key : Key) :
   assertThat (applied.Covers cut.required ∧ cut.statement = statement) "wrong read evidence"
   Sql.parseObservation value
 
-private def checkCached (plan : Plan) (old : RecoveryPostgres.Service) (root : System.FilePath)
-    (endpoint : Connection) (cluster : String) : IO Unit := do
-  -- After the base backup, retain one pre-decision answer in flight.
-  -- Only the following terminal read exposes the unacknowledged commit.
+-- Missing route or replay evidence is an I/O failure, never a completion
+-- observation. Poll the captured value without rerunning the original query.
+private def readGuarded (routes : PromotionRoute.Store) (plan : Plan) (key : Key)
+    (probes := 50) (afterReplay : IO Unit := pure ()) : IO Observation :=
+  Postgres.readGuardedUsing (fun statement => do
+    let request := plan.request
+    let active := fun () => do
+      assertThat ((← routes.observe request.scope) = .active request.expected request.watermark)
+        "guarded read route unavailable"
+    active ()
+    let cut ← plan.captureRead statement
+    for _ in [:probes] do
+      if let some (_, answer) ← cut.release then
+        afterReplay
+        active ()
+        return answer
+      IO.sleep 20
+    throw (IO.userError "guarded read replay unavailable")) key
+
+private def checkCached (routes : PromotionRoute.Store) (plan : Plan)
+    (old : RecoveryPostgres.Service) (root : System.FilePath) (endpoint : Connection)
+    (cluster : String) : IO Unit := do
   let direct ← openRoutedStore scope (pure (some (primary, endpoint)))
   let completion := Probe.observed root cluster endpoint direct
+  let guarded ← Postgres.openGuardedWith fun statement _ =>
+    Postgres.Gate.transaction endpoint scope primary statement
+  let observer := { guarded with read := fun k => readGuarded routes plan k }
+  let changed := { plan.request with watermark := { plan.request.watermark with offset := 1 } }
+  requireGateError "guarded read route unavailable"
+    (readGuarded routes { plan with request := changed } exposed)
+  assertThat ((← observer.read exposed) = .unknown) "missing guarded generation was not unknown"
+  guarded.reserve exposed
+  let some assignment ← guarded.assign exposed none | throw (IO.userError "missing guarded assignment")
+  assertThat ((← observer.read exposed) = .pending) "guarded reservation did not replay"
+  -- The same key in basic completion has a separate history. Keep its
+  -- pending read in flight before the resolver loses its success reply.
   completion.reserve exposed
   completion.reserve undecided
   let delayed ← Probe.capture root cluster endpoint direct (.read exposed)
@@ -385,18 +415,31 @@ private def checkCached (plan : Plan) (old : RecoveryPostgres.Service) (root : S
     throw (IO.userError "lost completion reply")
   let .error (.userError "lost completion reply") ← lost.toBaseIO
     | throw (IO.userError "did not lose the first resolution reply")
-  let guarded := Probe.observed root cluster endpoint { direct with read := protectedRead plan root }
-  assertThat ((← guarded.read exposed) = .terminal .succeeded)
+  assertThat ((← guarded.resolve exposed assignment .cancelled) = .committed)
+    "guarded cancellation did not commit"
+  assertThat ((← guarded.read exposed) = .terminal .cancelled) "guarded cancellation invisible"
+  requireGateError "guarded read replay unavailable" (readGuarded routes plan exposed 1)
+  let basic := Probe.observed root cluster endpoint { direct with read := protectedRead plan root }
+  assertThat ((← basic.read exposed) = .terminal .succeeded)
     "terminal read failed to expose the lost resolution"
+  assertThat ((← observer.read exposed) = .terminal .cancelled)
+    "guarded read returned basic status for the same generation"
   let client ← old.client
   let cached := LaunchAuthority.routed scope (pure (some (primary, client)))
   let (store, _) ← RecoveryPostgres.openWith cached pool slots
   assertThat ((← store.read grant.key) = .pending) "expected pending on the old route before fencing"
   replaceGrant store
-  IO.FS.writeFile (root / "routed-ready") ""
+  -- Withdraw the route after the candidate covers the answer, before delivery.
+  let withdraw : IO Unit := do
+    IO.FS.writeFile (root / "routed-ready") ""
+    assertThat ((← (← IO.getStdin).getLine) = "withdrawn\n") "missing withdrawal signal"
+  requireGateError "guarded read route unavailable"
+    (readGuarded routes plan exposed (afterReplay := withdraw))
+  requireGateError "guarded read route unavailable" (observer.read exposed)
   -- The parent signals after the successor has verified its terminal decision.
   assertThat ((← (← IO.getStdin).getLine) = "released\n") "missing release signal"
   assertThat (← (root / "routed-terminal").pathExists) "successor did not reach the terminal observation"
+  requireGateError "guarded read route unavailable" (observer.read exposed)
   let .observed row ← Probe.deliver root delayed | throw (IO.userError "expected delayed read")
   assertThat (row = .pending) "delayed pre-decision read changed"
   requireEpochFence (direct.read exposed)
@@ -487,7 +530,7 @@ def main (args : List String) : IO Unit := do
     let writerEndpoint := connection psql root primary.writer "postgres"
     let writer ← ({ plan with candidate := writerEndpoint } : Plan).captureRead statement
     assertThat (← writer.release).isNone "writer was taken for a standby"
-    checkCached plan (service psql rootPath primary.writer) rootPath
+    checkCached routing plan (service psql rootPath primary.writer) rootPath
       (connection psql root primary.writer "postgres") cluster
   | "unreachable" =>
     mustReject (run routing.routes (backend plan) request) "promotion accepted an unavailable former writer"

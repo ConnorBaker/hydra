@@ -307,6 +307,8 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         # Hold the standby at pending before the resolver loses its answer.
         wait_for("pending read", lambda: (root / "pending-cut").is_file())
         decision = "SELECT state FROM hydra_completion.requests WHERE request_id=19 AND generation=1"
+        guarded = "SELECT state FROM hydra_completion.authorized_requests WHERE request_id=19 AND generation=1"
+        assert query(spec, NEW, guarded) == "pending"
         wait_for("pending on standby", lambda: query(spec, NEW, decision) == "pending")
         sql(spec, NEW, "SELECT pg_wal_replay_pause()")
         wait_for("paused at pending", lambda: query(
@@ -317,10 +319,12 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         wait_for("insert position after successful read", lambda: bound.is_file() and bound.read_text())
         required = int(bound.read_text())
         assert query(spec, OLD, decision) == "succeeded"
+        assert query(spec, OLD, guarded) == "cancelled"
         wait_for("received terminal read cut", lambda: lsn(query(
             spec, NEW, "SELECT pg_last_wal_receive_lsn()")) >= required)
         assert lsn(query(spec, NEW, "SELECT pg_last_wal_replay_lsn()")) < required
         assert query(spec, NEW, decision) == "pending"
+        assert query(spec, NEW, guarded) == "pending"
         cached.stdin.write("received\n")
         cached.stdin.flush()
         wait_for("read withheld", lambda: (root / "withheld").is_file())
@@ -328,6 +332,7 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         wait_for("applied terminal read cut", lambda: lsn(query(
             spec, NEW, "SELECT pg_last_wal_replay_lsn()")) >= required)
         assert query(spec, NEW, decision) == "succeeded"
+        assert query(spec, NEW, guarded) == "cancelled"
         cached.stdin.write("applied\n")
         cached.stdin.flush()
         wait_for("the live client to cache the old route", lambda: (root / "routed-ready").is_file())
@@ -335,6 +340,8 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         # database alive and supplies no evidence for redirecting clients.
         management.unlink()
         drive("unreachable")
+        cached.stdin.write("withdrawn\n")
+        cached.stdin.flush()
         assert query(spec, OLD, "SELECT pg_is_in_recovery()") == "f"
         assert query(spec, NEW, "SELECT pg_is_in_recovery()") == "t"
         management.symlink_to(f"{OLD}-socket", target_is_directory=True)
@@ -439,6 +446,7 @@ def run_cooperative(lean, driver, pg_bin, sqlite, root):
         assert cached.returncode == 0
         restart_server(spec, NEW)
         drive("reopened")
+        assert query(spec, NEW, guarded) == "cancelled"
         assert query(spec, OLD, "SELECT cutoff::text FROM hydra_authority_gate.routes WHERE scope = 'fixture'") == cutoff
 
         restart_server(spec, OLD)
