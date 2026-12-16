@@ -29,6 +29,30 @@ private def headers (method : String) : Array Hpack.HeaderField :=
     ⟨":authority".toUTF8, "localhost".toUTF8⟩, Grpc.Metadata.path service method,
     Grpc.Metadata.contentTypeGrpc, Grpc.Metadata.teTrailers]
 
+-- The packaged fixture supplies gzip on PATH. This payload uses dynamic
+-- Huffman codes and cannot be decoded by the stored-block fallback.
+private def checkReplyEncodings : IO Unit := do
+  let payload := ByteArray.mk (Array.replicate 4096 32)
+  let response : H2.Response := {
+    headers := Grpc.Metadata.http200
+    trailers := Grpc.Metadata.statusHeaders .ok
+    data := Grpc.Message.encodeId payload }
+  let withEncoding := fun name => response.headers.push (Grpc.Metadata.grpcEncoding name)
+  let compressed ← Grpc.Message.encodeIO payload .gzip
+  unless compressed.size > 15 && compressed[0]! == 1 && compressed[15]! &&& 6 == 4 do
+    throw (IO.userError "expected a dynamic-Huffman gzip frame")
+  for reply in [response, { response with headers := withEncoding "identity" },
+      { response with headers := withEncoding "gzip", data := compressed }] do
+    let accepted ← unaryResult payload.size reply
+    unless accepted.status.code == .ok && accepted.message == payload do
+      throw (IO.userError "unary decoder changed the reply")
+  -- Even an uncompressed frame must not bypass an unoffered encoding.
+  for name in ["deflate", "snappy"] do
+    let reply := { response with headers := withEncoding name }
+    let .error cause ← (unaryResult payload.size reply).toBaseIO
+      | throw (IO.userError s!"accepted an unoffered {name} response")
+    unless cause.toString.contains "unsupported unary response encoding" do throw cause
+
 private def checkWireReceive : IO Unit := do
   let listener ← TCP.Socket.Server.mk
   try
@@ -123,4 +147,5 @@ private def checkWireReceive : IO Unit := do
 
 def main : IO Unit := do
   checkCompletedRequestBody
+  checkReplyEncodings
   checkWireReceive

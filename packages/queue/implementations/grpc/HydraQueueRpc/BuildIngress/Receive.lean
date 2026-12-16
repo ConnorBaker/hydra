@@ -236,7 +236,7 @@ structure Client where
 The decoder's IO witnesses are erased at runtime. -/
 structure Received (client : Client) (method : Method) (input : ByteArray) (limit : Nat) where
   private mk ::
-  /-- Incarnation within this client and stream returned by startUnaryAsync. -/
+  /-- Incarnation within this client and stream returned by startUnary. -/
   handle : Handle
   /-- Per-call challenge issued on this connection. -/
   challenge : ByteArray
@@ -278,7 +278,7 @@ private def finish (client : Client) (handle : Handle) (method : Method) (input 
   else return .error "missing or invalid BuildIngress call echo"
 
 /-- Send one retained request on one owned connection before the absolute
-monotonic deadline. Default gRPC headers permit gzip replies. Transport and
+monotonic deadline. The client offers identity and gzip replies. Transport and
 decoding failures throw. A returned refusal preserves the peer's status.
 The listener must echo the call metadata. No retry is implicit. -/
 def Client.callBefore (client : Client) (deadline : Nat) (method : Method) (input : ByteArray)
@@ -289,7 +289,7 @@ def Client.callBefore (client : Client) (deadline : Nat) (method : Method) (inpu
   let checked ← withConnectionBefore address deadline (maxReceivedWireBytes := some budget) fun conn => do
     let incarnation ← client.allocate
     let challenge ← Correlation.fresh
-    let (stream, _) ← Grpc.Client.startUnaryAsync conn "hydra.adhoc.v1.BuildIngress" method.name
+    let (stream, _) ← startUnary conn "hydra.adhoc.v1.BuildIngress" method.name
       s!"127.0.0.1:{client.port}" input #[Correlation.field challenge]
     let response ← H2.Client.awaitResponseAsync conn stream (budget + 1)
     finish client ⟨incarnation, stream⟩ method input limit challenge response

@@ -1,0 +1,188 @@
+diff --git a/Grpc/Client.lean b/Grpc/Client.lean
+index 48bd3c5..b43bed2 100644
+--- a/Grpc/Client.lean
++++ b/Grpc/Client.lean
+@@ -68,15 +68,28 @@ def statusFromHeaders (headers trailers : Array Hpack.HeaderField) : Status :=
+     let details := if code == .ok then none else detailsBin
+     return { code, message := msg, detailsBin := details }
+
++/-- Reply encodings offered by unary calls unless the caller supplies a narrower list. -/
++private def defaultAcceptedEncodings : List Compression.Algorithm := [.identity, .gzip, .deflate, .snappy]
++
++private def acceptEncoding (algorithms : List Compression.Algorithm) : Hpack.HeaderField :=
++  Metadata.grpcAcceptEncoding <| match algorithms with
++    | [] => "identity"
++    | _ => String.intercalate "," (algorithms.map Compression.Algorithm.name)
++
+ /-- Send a unary call's HEADERS+DATA and return its stream id (plus any parsed
+     `grpc-timeout` deadline) without waiting for a response. Exposed so callers
+     that need the stream id while the call is still in flight — e.g. parallel
+     hedging, which must be able to `H2.Client.resetStream` a losing attempt —
+-    can do so; `unaryCall` composes this with `finishUnary` for the common case. -/
+-def startUnary (c : H2.ClientConn) (service method : String) (authority : String)
++    can do so; `unaryCall` composes this with `finishUnary` for the common case.
++    `acceptedEncodings` controls the advertised reply encodings only. An empty
++    list requests identity. Use `compress` for the outgoing message.
++    The client ignores `grpc-accept-encoding` in `extraHeaders`. -/
++def startUnaryAccepting (acceptedEncodings : List Compression.Algorithm)
++    (c : H2.ClientConn) (service method : String) (authority : String)
+     (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
+     (compress : Compression.Algorithm := .identity)
+     (useHttps : Bool := false) : IO (UInt32 × Option Nat) := do
++  let offer := acceptEncoding acceptedEncodings
+   let scheme := if useHttps then Metadata.schemeHttps else Metadata.schemeHttp
+   let mut headers : Array Hpack.HeaderField :=
+     #[
+@@ -87,8 +100,8 @@ def startUnary (c : H2.ClientConn) (service method : String) (authority : String
+       Metadata.contentTypeGrpc,
+       Metadata.teTrailers,
+       Metadata.userAgent,
+-      Metadata.grpcAcceptEncoding "identity,gzip,deflate,snappy"
+-    ] ++ extraHeaders
++      offer
++    ] ++ extraHeaders.filter (·.name != offer.name)
+   if compress != .identity then
+     headers := headers.push (Metadata.grpcEncoding compress.name)
+   let body ← Message.encodeIO request compress
+@@ -104,6 +117,13 @@ def startUnary (c : H2.ClientConn) (service method : String) (authority : String
+   let sid ← H2.Client.startRequest c headers body true
+   return (sid, deadlineMs?)
+
++/-- Use the default unary reply encodings. See `startUnaryAccepting` for explicit negotiation. -/
++def startUnary (c : H2.ClientConn) (service method : String) (authority : String)
++    (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
++    (compress : Compression.Algorithm := .identity)
++    (useHttps : Bool := false) : IO (UInt32 × Option Nat) :=
++  startUnaryAccepting defaultAcceptedEncodings c service method authority request extraHeaders compress useHttps
++
+ /-- Await a call started with `startUnary` and decode it into a `CallResult`. -/
+ def finishUnary (c : H2.ClientConn) (streamId : UInt32) (deadlineMs? : Option Nat) :
+     IO CallResult := do
+@@ -124,19 +144,30 @@ def finishUnary (c : H2.ClientConn) (streamId : UInt32) (deadlineMs? : Option Na
+   let message := payloads.getD 0 ByteArray.empty
+   return { status, message, headers := resp.headers, trailers := resp.trailers }
+
+-def unaryCall (c : H2.ClientConn) (service method : String) (authority : String)
++/-- Unary call with an explicit list of accepted reply encodings. -/
++def unaryCallAccepting (acceptedEncodings : List Compression.Algorithm)
++    (c : H2.ClientConn) (service method : String) (authority : String)
+     (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
+     (compress : Compression.Algorithm := .identity)
+     (useHttps : Bool := false) : IO CallResult := do
+   let (sid, deadlineMs?) ←
+-    startUnary c service method authority request extraHeaders compress useHttps
++    startUnaryAccepting acceptedEncodings c service method authority request extraHeaders compress useHttps
+   finishUnary c sid deadlineMs?
+
+-/-- Async variant of `startUnary` (no `.block` on send). -/
+-def startUnaryAsync (c : H2.ClientConn) (service method : String) (authority : String)
++/-- Use the default unary reply encodings. See `unaryCallAccepting` for explicit negotiation. -/
++def unaryCall (c : H2.ClientConn) (service method : String) (authority : String)
++    (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
++    (compress : Compression.Algorithm := .identity)
++    (useHttps : Bool := false) : IO CallResult :=
++  unaryCallAccepting defaultAcceptedEncodings c service method authority request extraHeaders compress useHttps
++
++/-- Async variant of `startUnaryAccepting` (no `.block` on send). -/
++def startUnaryAcceptingAsync (acceptedEncodings : List Compression.Algorithm)
++    (c : H2.ClientConn) (service method : String) (authority : String)
+     (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
+     (compress : Compression.Algorithm := .identity)
+     (useHttps : Bool := false) : Async (UInt32 × Option Nat) := do
++  let offer := acceptEncoding acceptedEncodings
+   let scheme := if useHttps then Metadata.schemeHttps else Metadata.schemeHttp
+   let mut headers : Array Hpack.HeaderField :=
+     #[
+@@ -147,8 +178,8 @@ def startUnaryAsync (c : H2.ClientConn) (service method : String) (authority : S
+       Metadata.contentTypeGrpc,
+       Metadata.teTrailers,
+       Metadata.userAgent,
+-      Metadata.grpcAcceptEncoding "identity,gzip,deflate,snappy"
+-    ] ++ extraHeaders
++      offer
++    ] ++ extraHeaders.filter (·.name != offer.name)
+   if compress != .identity then
+     headers := headers.push (Metadata.grpcEncoding compress.name)
+   let body ← liftM (Message.encodeIO request compress)
+@@ -164,6 +195,13 @@ def startUnaryAsync (c : H2.ClientConn) (service method : String) (authority : S
+   let sid ← H2.Client.startRequestAsync c headers body true
+   return (sid, deadlineMs?)
+
++/-- Use the default unary reply encodings. See `startUnaryAcceptingAsync` for explicit negotiation. -/
++def startUnaryAsync (c : H2.ClientConn) (service method : String) (authority : String)
++    (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
++    (compress : Compression.Algorithm := .identity)
++    (useHttps : Bool := false) : Async (UInt32 × Option Nat) :=
++  startUnaryAcceptingAsync defaultAcceptedEncodings c service method authority request extraHeaders compress useHttps
++
+ /-- Async await + decode into `CallResult`. -/
+ def finishUnaryAsync (c : H2.ClientConn) (streamId : UInt32) (deadlineMs? : Option Nat) :
+     Async CallResult := do
+@@ -184,13 +222,22 @@ def finishUnaryAsync (c : H2.ClientConn) (streamId : UInt32) (deadlineMs? : Opti
+   let message := payloads.getD 0 ByteArray.empty
+   return { status, message, headers := resp.headers, trailers := resp.trailers }
+
+-def unaryCallAsync (c : H2.ClientConn) (service method : String) (authority : String)
++/-- Unary call with an explicit list of accepted reply encodings. -/
++def unaryCallAcceptingAsync (acceptedEncodings : List Compression.Algorithm)
++    (c : H2.ClientConn) (service method : String) (authority : String)
+     (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
+     (compress : Compression.Algorithm := .identity)
+     (useHttps : Bool := false) : Async CallResult := do
+   let (sid, deadlineMs?) ←
+-    startUnaryAsync c service method authority request extraHeaders compress useHttps
++    startUnaryAcceptingAsync acceptedEncodings c service method authority request extraHeaders compress useHttps
+   finishUnaryAsync c sid deadlineMs?
+
++/-- Use the default unary reply encodings. See `unaryCallAcceptingAsync` for explicit negotiation. -/
++def unaryCallAsync (c : H2.ClientConn) (service method : String) (authority : String)
++    (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[])
++    (compress : Compression.Algorithm := .identity)
++    (useHttps : Bool := false) : Async CallResult :=
++  unaryCallAcceptingAsync defaultAcceptedEncodings c service method authority request extraHeaders compress useHttps
++
+ end Client
+ end Grpc
+diff --git a/Tests/GrpcMain.lean b/Tests/GrpcMain.lean
+index 1d05c1c..6ec69cc 100644
+--- a/Tests/GrpcMain.lean
++++ b/Tests/GrpcMain.lean
+@@ -17,10 +17,38 @@ def runResolverEnvCheck : IO Unit := do
+   for a in addrs do
+     IO.println s!"{a.host}:{a.port}"
+
++/-- Capture ordinary HTTP/2 requests without opening a socket. -/
++private def checkUnaryOffers : IO Unit := do
++  let wire ← IO.mkRef ByteArray.empty
++  let transport : H2.AsyncByteTransport := {
++    send := fun bytes => wire.modify (· ++ bytes)
++    recv? := fun _ => pure none }
++  let conn : H2.ClientConn := ⟨transport, ← IO.mkRef (H2.ConnState.create (isServer := false)),
++    ← IO.mkRef ByteArray.empty⟩
++  let request := "hello".toUTF8
++  let extra := #[Grpc.Metadata.timeout "250m", ⟨"x-test".toUTF8, "tag".toUTF8⟩]
++  let check := fun (sent : UInt32 × Option Nat) (expected : String) => do
++    let bytes ← wire.swap ByteArray.empty
++    let (frames, _) ← IO.ofExcept (H2.decodeFrames (Bytes.Slice.ofByteArray bytes))
++    let #[headers, data] := frames | throw (IO.userError "expected HEADERS and DATA")
++    let (fields, _) ← IO.ofExcept (Hpack.decodeHeaders (Bytes.Slice.ofByteArray headers.payload))
++    let offers := (fields.filter (·.name == "grpc-accept-encoding".toUTF8)).map (·.value)
++    unless offers == #[expected.toUTF8] && fields.extract (fields.size - 2) fields.size == extra &&
++        sent == (headers.streamId, some 250) && data.streamId == headers.streamId &&
++        data.payload == Grpc.Message.encodeId request && H2.Flags.has data.flags H2.Flags.endStream do
++      throw (IO.userError s!"unary request changed for offer {expected}")
++  check (← Grpc.Client.startUnary conn "Test" "Echo" "localhost" request extra)
++    "identity,gzip,deflate,snappy"
++  let tagged := #[Grpc.Metadata.grpcAcceptEncoding "deflate"] ++ extra
++  check (← (Grpc.Client.startUnaryAcceptingAsync [.identity, .gzip] conn "Test" "Echo"
++    "localhost" request tagged).block) "identity,gzip"
++  check (← Grpc.Client.startUnaryAccepting [] conn "Test" "Echo" "localhost" request tagged) "identity"
++
+ def main (args : List String) : IO Unit := do
+   if args == ["--resolver-env-check"] then
+     runResolverEnvCheck
+     return
++  checkUnaryOffers
+   let msg := Grpc.Message.encodeId (Proto.HelloRequest.encode { name := "x" })
+   match Grpc.Message.decodeOne (Bytes.Slice.ofByteArray msg) with
+   | .error e => throw (IO.userError e)

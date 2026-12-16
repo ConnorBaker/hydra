@@ -100,6 +100,18 @@ private def headerValues (headers : Array Hpack.HeaderField) (name : String) : A
   let name := _root_.Grpc.Metadata.ascii name
   headers.filterMap fun field => if field.name == name then some field.value else none
 
+-- The installed decoder handles identity and gzip. Keep the HTTP/2
+-- offer and the accepted response headers in sync.
+private def replyEncodings : List _root_.Grpc.Compression.Algorithm := [.identity, .gzip]
+
+/-- Send an uncompressed unary request with Hydra's reply encodings.
+Keep the stream id and parsed timeout for the caller's receive loop. -/
+def startUnary (connection : H2.ClientConn) (service method authority : String)
+    (request : ByteArray) (extraHeaders : Array Hpack.HeaderField := #[]) :
+    Async (UInt32 × Option Nat) :=
+  _root_.Grpc.Client.startUnaryAcceptingAsync replyEncodings connection service method authority
+    request extraHeaders
+
 private def responseEncoding (label : String) (response : H2.Response) :
     Except String _root_.Grpc.Compression.Algorithm := do
   unless response.rstErrorCode.isNone &&
@@ -115,7 +127,8 @@ private def responseEncoding (label : String) (response : H2.Response) :
   match headerValues response.headers "grpc-encoding" with
   | #[] => return _root_.Grpc.Compression.Algorithm.identity
   | #[value] =>
-    let some encoding := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
+    let parsed := String.fromUTF8? value >>= _root_.Grpc.Compression.Algorithm.parse?
+    let some encoding := parsed.filter replyEncodings.contains
       | throw s!"unsupported {label} response encoding"
     return encoding
   | _ => throw s!"multiple {label} response encodings"
@@ -173,7 +186,7 @@ The outer call enforces that limit and the absolute deadline. The caller
 checks status, message framing and decoded payload size. -/
 def boundedUnaryResponse (connection : H2.ClientConn) (maxReceivedWireBytes : Nat)
     (service method authority : String) (request : ByteArray) : Async H2.Response := do
-  let (stream, _) ← _root_.Grpc.Client.startUnaryAsync connection service method authority request
+  let (stream, _) ← startUnary connection service method authority request
   -- The pinned unary wrapper allows 200 receives regardless of response size.
   -- Each successful TCP read consumes at least one byte. The final step
   -- inspects the completed stream before trying to receive again.
@@ -239,7 +252,7 @@ private def callUnary (connection : H2.ClientConn) (maxReceivedWireBytes : Optio
   let response ← match maxReceivedWireBytes with
     | some budget => boundedUnaryResponse connection budget service method authority request
     | none => do
-      let (stream, timeout) ← _root_.Grpc.Client.startUnaryAsync connection service method authority request
+      let (stream, timeout) ← startUnary connection service method authority request
       H2.Client.awaitUnaryAsync connection stream timeout
   unaryResult _root_.Grpc.Message.defaultMaxMsgSize response
 
