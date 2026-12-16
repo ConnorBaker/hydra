@@ -1,0 +1,18 @@
+defaultTargets = [ "hydra-publication-archive" ]
+name           = "hydra-publication-archive"
+
+[leanOptions]
+warningAsError = true
+
+[[require]]
+name = "hydra-lib-delivery"
+path = "../../packages/store/delivery"
+
+[[require]]
+name = "hydra-lib-delivery-rpc"
+path = "../../packages/store/implementations/delivery-grpc"
+
+[[lean_exe]]
+moreLinkArgs = [ "-lssl", "-lcrypto", "-lleanshared", "-lLake_shared" ]
+name         = "hydra-publication-archive"
+root         = "HydraPublicationArchiveMain"

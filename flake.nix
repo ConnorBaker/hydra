@@ -573,6 +573,7 @@
           hydra-managed-warm-issuer-postgres =
             pkgs.callPackage programs.hydra-managed-warm-issuer-postgres.wrap
               { };
+          hydra-publication-archive = programs.hydra-publication-archive;
           hydra-scheduler-postgres = pkgs.callPackage programs.hydra-scheduler-postgres.wrap { };
           hydra-managed-admission-postgres =
             pkgs.callPackage programs.hydra-managed-admission-postgres.wrap
@@ -725,6 +726,11 @@
             type = "app";
             program = pkgs.lib.getExe packages.${system}.hydra-managed-warm-issuer-postgres;
             meta.description = "Issue a delivery from the original retired managed worker";
+          };
+          hydra-publication-archive = {
+            type = "app";
+            program = pkgs.lib.getExe packages.${system}.hydra-publication-archive;
+            meta.description = "Read protected issuance and confirmation records on the sender host";
           };
           hydra-scheduler-postgres = {
             type = "app";
