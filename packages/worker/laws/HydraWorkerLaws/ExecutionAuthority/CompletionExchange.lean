@@ -42,6 +42,34 @@ variable {Output : Type} {worker : Worker UInt64 UInt64 String Output}
   {proposal : GrantCall} {g : Grant} {decision : Outcome} {receipt : Authorized.ResolveResult}
   {lookup before after : Ledger} {a b c d x y : Token}
 
+/-- Both the direct and managed named workers install a guard indexed by
+the full dispatch. A failed proposal either propagates the exact call error
+or rejects a wrong reply constructor. Neither delivers a session answer. -/
+public theorem failed_proposal {h : DispatchHandle} {err : IO.Error}
+    {policy : Except IO.Error Output → IO (Option Outcome)}
+    (uses : worker.UsesExecutionAt h (route.execution call h))
+    (failed : worker.complete h policy c = .ok (.proposed decision (.error err)) d) :
+    ∃ seen reply u v, worker.observe h c = .ok (some seen) u ∧ seen.reply = some reply ∧
+      policy reply u = .ok (some decision) v ∧
+      (∀ t answer, ¬ Delivered call v t (route, .resolve h decision) answer) ∧
+      (call route (.resolve h decision) v = .error err d ∨
+        ∃ answer, call route (.resolve h decision) v = .ok answer d ∧
+          Command.accepts (.resolve h decision) answer = false) := by
+  obtain ⟨seen, reply, u, v, obs, _, found, classified, guard⟩ := Worker.complete_attempt failed
+  refine ⟨seen, reply, u, v, obs, found, classified, ?_⟩
+  have called := guard _ uses
+  simp only [Route.execution, and_self, ↓reduceIte] at called
+  rcases EST.bind_error.mp called with error | ⟨answer, _, sent, rejected⟩
+  · exact ⟨(error_cut (q := (route, .resolve h decision)) error).1, .inl error⟩
+  · have mismatch : Command.accepts (.resolve h decision) answer = false ∧
+        call route (.resolve h decision) v = .ok answer d := by
+      cases answer <;> cases rejected <;> exact ⟨rfl, sent⟩
+    refine ⟨?_, .inr ⟨answer, mismatch.2, mismatch.1⟩⟩
+    intro t reply delivered
+    obtain ⟨returned, accepted⟩ := exchange_iff.mp delivered
+    cases sent.symm.trans returned
+    exact Bool.false_ne_true (mismatch.1.symm.trans accepted)
+
 /-- The full request at the named authority. Neither the caller's IO
 tokens nor the route string alone identify the effect in the ledger.
 The provider places this particular server invocation and its successor

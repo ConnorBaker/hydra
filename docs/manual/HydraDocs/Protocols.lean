@@ -1267,7 +1267,19 @@ Invert the worker’s completion call and the projected named exchange. Recover 
 The same stale reply occurs while the replacement is pending and after it fails. An old receipt identifies neither the winner nor a live hold. Adapters must justify authentication, routing, the protected order of effects and coverage through writer changes. Bind supplies no evidence of launch, quiescence or release.
 :::
 
-:::theorem "completion-session-refinement" (parent := "protocols") (uses := "named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
+:::theorem "failed-worker-proposal" (parent := "protocols") (uses := "worker-completion-paths") (lean := "Hydra.Agent.ExecutionAuthority.Worker.complete_attempt, Hydra.Agent.ExecutionAuthority.Worker.ordinary_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.managed_uses_execution, Hydra.Agent.ExecutionAuthority.Worker.managed_uses_execution_at, Hydra.Agent.NamedAuthority.openWorker_uses_execution, Hydra.Agent.ExecutionAuthority.CompletionExchange.failed_proposal")
+A worker proposal carrying an error still identifies a local reply, its classification and the failed guard call. Ordinary and managed ledger openings keep the supplied guard. A managed opening with a guard per dispatch keeps that choice for each handle. With the named guard installed, the worker called Resolve on the exact route, handle and decision. Either the call returned the same error or the worker rejected a reply with the wrong constructor. Neither case admits a delivered answer in the client session.
+:::
+
+:::proof "failed-worker-proposal" (uses := "named-authority-exchange")
+Invert observation, classification and the conversion of the guard result into a proposal. Substitute the installed guard and inspect both exits of the named call. Delivery requires a normal return with an accepted reply constructor.
+
+The direct SQLite fixture cuts one call before submission and drops a replacement’s committed reply on a second connection. Both workers report an error. For the same proposed success the original retry is stale and the replacement confirms. Changing the decision conflicts. Each connection recovers the other grant, while changing just the replacement descriptor conflicts. The fixture also substitutes a verification reply for a resolution.
+
+Attributing a hidden commit still needs the server effect in {bpref "named-worker-completion-exchange"}[one protected history]. The managed server checks its own journal. The direct server proof does not establish that check.
+:::
+
+:::theorem "completion-session-refinement" (parent := "protocols") (uses := "failed-worker-proposal, named-worker-completion-exchange, completion-read-trace, worker-completion-paths, worker-report-replay, evidenced-worker-session, recovered-evidenced-session, guarded-outcome-refinement, assignment-grant-recovery, worker-report-authority-cut, recover-committed-completion, reconciliation-winner") (tags := "open-obligation")
 *Open obligation.* Establish authenticated pairing and one protected grant and result history for the deployed completion routes. Connect recovered grants and terminal reads to the installed guards through reply loss, conflicts and replacement. Establish dispatch readiness and response progress under the actual retry and service guarantees.
 :::
 

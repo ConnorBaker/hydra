@@ -116,6 +116,72 @@ private def exercise (sqlite db : System.FilePath) : IO Unit := do
   require (held.size == 2 && held.contains (h.key, 0) && held.contains (lost.key, 0))
     "changed unrelated or uncertain holds"
 
+  -- The same error can precede submission or follow commit. Another
+  -- connection supersedes the assignment before either worker retries.
+  let original ← grant 5
+  require (original.dispatch == ⟨7, 4, 0, descriptor⟩) "wrong original dispatch"
+  let second ← ResourceReservedSQLite.openStore sqlite db "pool" #[⟨"cpu", 4⟩]
+  let peerLedger := second.authority
+  let newPin := { route with claimant := 6 }
+  let peerDirect ← Recovery.openDirectNamedSQLite sqlite db lineage scope
+  let serveNew := NamedAuthority.serve newPin inspect peerLedger peerDirect
+  let dropped ← IO.mkRef false
+  let mismatched ← IO.mkRef false
+  let startAt := fun (r : NamedAuthority.Route) (service : NamedAuthority.Call) (handle : DispatchHandle) => do
+    let lose ← IO.mkRef true
+    let w ← NamedAuthority.openWorker r (fun pin cmd => do
+      if cmd = .resolve original .failed then
+        mismatched.set true
+        return .verified
+      if cmd = .resolve handle .succeeded then
+        if ← lose.swap false then
+          if handle != original then
+            let .resolve .committed ← service pin cmd | throw (IO.userError "expected commit")
+            dropped.set true
+          throw (IO.userError "uncertain resolution")
+      service pin cmd) (fun _ => pure ()) true
+    let .bound ← w.bind handle | throw (IO.userError "missing replacement test binding")
+    let .started ← w.start handle | throw (IO.userError "missing replacement test launch")
+    for _ in [:1000] do
+      if let some ⟨_, some (.ok _)⟩ ← w.observe handle then break
+      IO.sleep 5
+    let .proposed .succeeded (.error _) ← w.complete handle decideSuccess
+      | throw (IO.userError "expected uncertain resolution")
+    require (!(← lose.get)) "wrong dispatch sent for resolution"
+    return w
+  let originalWorker ← startAt route run original
+  let .proposed .failed (.error _) ← originalWorker.complete original (fun _ => pure (some .failed))
+    | throw (IO.userError "accepted a verification reply for a resolution")
+  require (← mismatched.get) "missing wrong reply constructor"
+  let .pending ← peerLedger.read original.key
+    | throw (IO.userError "unsubmitted proposal took effect")
+  let .grant (.recorded (.granted 1)) ← peerLedger.grant original.key 8 ⟨6, some 0, other⟩
+    | throw (IO.userError "missing replacement grant")
+  let some replacement ← ledger.dispatch original.key
+    | throw (IO.userError "missing replacement dispatch")
+  require (replacement == ⟨8, 6, 1, other⟩) "wrong replacement dispatch"
+  let successor : DispatchHandle := ⟨original.key, replacement⟩
+  let replacementWorker ← startAt newPin serveNew successor
+  require (← dropped.get) "missing hidden commit"
+  let .terminal .succeeded ← ledger.read original.key
+    | throw (IO.userError "lost hidden decision")
+  let .proposed .succeeded (.ok .stale) ← originalWorker.complete original decideSuccess
+    | throw (IO.userError "credited old assignment for identical decision")
+  let .proposed .succeeded (.ok .alreadyCommitted) ← replacementWorker.complete successor decideSuccess
+    | throw (IO.userError "replacement retry did not confirm")
+  let .proposed .failed (.ok .conflict) ← replacementWorker.complete successor (fun _ => pure (some .failed))
+    | throw (IO.userError "missing replacement conflict")
+  let some (.recorded (.granted 0)) ← peerLedger.lookupGrantReceipt original.key 7 ⟨4, none, descriptor⟩
+    | throw (IO.userError "lost original grant")
+  let some (.recorded (.granted 1)) ← ledger.lookupGrantReceipt original.key 8 ⟨6, some 0, other⟩
+    | throw (IO.userError "lost replacement grant")
+  let some .conflict ← ledger.lookupGrantReceipt original.key 8 ⟨6, some 0, descriptor⟩
+    | throw (IO.userError "substituted replacement descriptor")
+  for (w, handle) in [(originalWorker, original), (replacementWorker, successor)] do
+    let some .quiescent ← w.confirmQuiescence handle | throw (IO.userError "missing quiescence")
+    let .settled true ← w.settle handle | throw (IO.userError "missing settlement")
+  require ((← ledger.held) == held) "replacement changed unrelated holds"
+
   -- Two workers cache the same dispatch. Rebinding fences fresh starts
   -- but does not invalidate a worker's earlier launch receipt.
   let gate ← Hydra.Controller.WarmPool.SQLite.openLedger sqlite db lineage scope #[5]
