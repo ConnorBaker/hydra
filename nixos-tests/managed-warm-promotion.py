@@ -9,6 +9,8 @@ timeout = timedelta(seconds=30)
 short = timedelta(seconds=8)
 pg = settings["pg"]
 stock = settings["stock"]
+nix_store, profile = stock["nixStore"], stock["profile"]
+assert isinstance(nix_store, str) and isinstance(profile, str)
 state = stock["directory"]
 client_unit = "managed-warm-promotion-client.service"
 runuser = [settings["runuser"], "-u", "postgres", "--"]
@@ -102,7 +104,7 @@ with subtest("Prepare a synchronous standby and the independent worker boundary"
     wait_query(primary, "SELECT EXISTS (SELECT FROM pg_stat_replication WHERE sync_state = 'sync' AND state = 'streaming')")
     worker.succeed(f"systemctl start {settings['prepareUnit']}", timeout=short)
     drv = worker.succeed(shlex.join([settings["instantiate"], "--store", "local", settings["job"]]), timeout=timeout).strip()
-    out = worker.succeed(shlex.join([stock["nixStore"], "--store", "local", "--query", "--outputs", drv]), timeout=short).strip()
+    out = worker.succeed(shlex.join([nix_store, "--store", "local", "--query", "--outputs", drv]), timeout=short).strip()
     config_file = f"{state}/stock.json"
     config = stock | {"connectHost": "127.0.0.1", "derivation": drv, "output": out}
     worker.succeed(shlex.join(["printf", "%s", json.dumps(config)]) + " > " + shlex.quote(config_file), timeout=short)
@@ -142,7 +144,7 @@ try:
     with subtest("Stop the former writer and refuse a candidate missing the consumption"):
         primary.crash()
         worker.fail(f"{pg}/pg_isready -h primary -t 2", timeout=short)
-        worker.fail(f"PGSERVICEFILE={shlex.quote(stock['profile'])} "
+        worker.fail(f"PGSERVICEFILE={shlex.quote(profile)} "
                     + shlex.join(psql + ["-d", "service=fixture", "-c", "SELECT 1"]), timeout=short)
         guarded_promotion = f"""
             SELECT CASE WHEN pg_is_in_recovery()
