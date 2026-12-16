@@ -1,3 +1,5 @@
+import HydraWeb.Jobsets.Remote
+import HydraQueue.NamedEvaluationConsumer
 import HydraWeb.Jobsets.EvaluationAdmission
 import HydraEvaluation.IetsJournal.Reader
 import HydraRegistryRpc.JobsetRunRegistry.Grpc
@@ -211,7 +213,65 @@ private def checkLaunch (sqlite directory service : System.FilePath) (exe : Stri
       (profile.binding exe) drift | throw (IO.userError "Start accepted a different operation")
   require (status.code == .failedPrecondition) "unexpected Start refusal for changed operation"
 
-private def checkEvaluator (sqlite directory service evaluator : System.FilePath) (exe : String) : IO Unit := do
+open Hydra.Completion RemoteEvaluationWork in
+private def checkScheduled (sqlite directory _service : System.FilePath) (exe : String)
+    (id : JournalAuthority.Id) (ep : Hydra.Evaluator.Grpc.Endpoint) : IO Unit := do
+  let plan : Array InvocationRange := #[⟨"scheduler", 301, 301⟩]
+  let allocation ← IO.ofExcept (Allocation.reserve "scheduler" plan)
+  let openRegistry := SQLiteJobsetRunRegistry.openWithRange sqlite (directory / "scheduled.sqlite") allocation
+  let registry ← openRegistry
+  let other ← JournalAuthority.fresh
+  let alternative := fun authority worker op =>
+    (⟨⟨worker, op, 7, #[⟨"cpu", 1⟩]⟩, authority⟩ : EvaluationEnrollment.Alternative)
+  let config : NamedQueue.Config := {
+    ledger := directory / "ledger.sqlite", pool := "queue", resourceLimits := #[⟨"cpu", 1⟩]
+    evaluation := .alternatives (alternative other.val "first" 11) #[alternative id.val "second" 17] }
+  let producer : ProducerBinding := {
+    profile := profile.key, journalSource := profile.binding exe, operation := some ⟨Array.replicate 32 42⟩ }
+  let job : Jobset := ⟨"project", "scheduled", true, profile.source, #[], #[⟨["job"], "out"⟩]⟩
+  let service := NamedQueue.enroll config (← openDurable #[job] registry fun _ => pure producer)
+  let .accepted run false ← service.register ("project", "scheduled") "build" false
+    | throw (IO.userError "expected a scheduled registration")
+  let #[_, (authority, op, request)] ← NamedQueue.registeredOffers registry config run
+    | throw (IO.userError "missing registered alternatives")
+  require (authority == id.val && op == 17 && run.attempt == ⟨301, 0⟩) "wrong scheduled offer"
+  let openLedger := ResourceReservedSQLite.openStore sqlite config.ledger config.pool config.resourceLimits
+  let store ← openLedger
+  let key : Key := ⟨run.attempt.invocation, run.attempt.number⟩
+  let call : GrantCall := ⟨key, op, request⟩
+  store.authority.reserve key
+  let .grant (.recorded (.granted 0)) ← store.authority.grant key op request
+    | throw (IO.userError "missing named grant")
+  let .error .wrongEndpoint ← NamedCapacity.begin store (Endpoint.grpcProtected other 7 ep) call
+    | throw (IO.userError "an unselected journal could start the scheduled attempt")
+  let route := Endpoint.grpcProtected id 7 ep
+  NamedEvaluationConsumer.advance store route call 0 (fun _ => pure false)
+  let reopened ← openRegistry
+  let changed := {config with evaluation := .alternatives (alternative other.val "new" 99) #[]}
+  let restored := NamedQueue.enroll changed (← openDurable #[] reopened fun _ =>
+    throw (IO.userError "replay resolved a new producer"))
+  let .accepted replay true ← restored.register run.scope run.triggerId false
+    | throw (IO.userError "lost scheduled registration after exhaustion")
+  require (run == replay) "retry changed the scheduled receipt"
+  let ledger ← openLedger
+  let .ok .existing ← NamedCapacity.begin ledger route call
+    | throw (IO.userError "missing scheduled Start replay")
+  let assignment := NamedQueue.readAssignment reopened changed ledger.authority (fun _ _ _ _ => pure #[])
+  let routes : Array RemoteEvaluator := #[⟨id.val, ep.host, ep.port.toNat, some exe⟩]
+  for _ in [:100] do
+    let some (grant, _, .ok (session, .ok status)) ← RemoteEvaluator.inspect routes assignment replay
+      | throw (IO.userError "could not observe the scheduled grant")
+    require (grant == ⟨id.val, op, 0⟩ && session.receipt == run && session.source == producer.reportSource)
+      "inspection changed the journal, assignment or registered inputs"
+    if let .sealed ⟨0, .succeeded⟩ := status then
+      IO.println "Scheduled grant, protected Start replay and sealed observation agreed."
+      return
+    IO.sleep 25
+  throw (IO.userError "scheduled evaluation did not seal")
+
+private def checkEvaluator (check : System.FilePath → System.FilePath → System.FilePath → String →
+    JournalAuthority.Id → Hydra.Evaluator.Grpc.Endpoint → IO Unit)
+    (sqlite directory service evaluator : System.FilePath) (exe : String) : IO Unit := do
   IO.FS.createDirAll directory
   let db := directory / "journal.sqlite"
   let id ← JournalAuthority.SQLite.provision sqlite db
@@ -225,7 +285,7 @@ private def checkEvaluator (sqlite directory service evaluator : System.FilePath
     for _ in [:100] do
       if (← child.tryWait).isSome then throw (IO.userError "evaluator exited before readiness")
       if (← Hydra.Evaluator.Grpc.readPageAtAuthority ep id ⟨101, 0⟩ 0 1).isOk then
-        return ← checkLaunch sqlite directory service exe id ep
+        return ← check sqlite directory service exe id ep
       IO.sleep 40
     throw (IO.userError "protected evaluator listener was unavailable")
   finally
@@ -238,7 +298,8 @@ def main (args : List String) : IO Unit := do
   IO.FS.createDirAll directory
   let directory ← IO.FS.realPath directory
   checkManifest
-  checkEvaluator sqlite (directory / "launch") service evaluator exe
+  checkEvaluator checkLaunch sqlite (directory / "launch") service evaluator exe
+  checkEvaluator checkScheduled sqlite (directory / "scheduled") service evaluator exe
   IO.println "scoped grants, protected evaluator replay and copied writer alias checked"
   checkPin sqlite directory
   let journal ← Hydra.Evaluator.SQLiteJournal.openJournal sqlite (directory / "shared.sqlite")

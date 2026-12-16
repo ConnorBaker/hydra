@@ -87,6 +87,10 @@ name = "hydra-lib-queue"
 path = "../../queue/core"
 
 [[require]]
+name = "hydra-lib-queue-laws"
+path = "../../queue/laws"
+
+[[require]]
 name = "hydra-lib-registry-api"
 path = "../../registry/api"
 

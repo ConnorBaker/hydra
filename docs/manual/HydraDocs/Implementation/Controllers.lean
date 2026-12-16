@@ -734,7 +734,17 @@ The {bpref "protected-evaluator-start"}[pooled direct call] uses the recovered g
 
 A higher epoch alone permits promotion from an empty protected prefix. The replacement can then assign another scope the key already exposed by the old writer. In `InvocationRanges.lean`, two SQLite owners sharing one protected evaluator recover their own terminals after restart. A writable copy made before the first registration aliases that terminal for a third scope with identical producer inputs.
 
-:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "protected-invocation-allocation, scheduled-publication-enrollment, journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, direct-evaluation-grant-recovery") (tags := "open-obligation")
+:::theorem "scheduled-registered-start" (parent := "jobset-web-implementation") (uses := "scheduled-publication-enrollment, held-evaluation-start, scheduled-journal-observation, durable-evaluation-operation-attribution") (lean := "Hydra.Web.Jobsets.ScheduledRead.protected_sealed, Hydra.Web.Jobsets.NamedPublication.sealed_assignment, Hydra.Web.Jobsets.NamedPublication.Assigned.issued")
+Take a protected registration and its decoded receipt. A sealed inspection with an open roster or a provisioned fixed journal, reading that exact registration at entry, identifies the selected assignment and the reader of the original attempt and source.
+
+Match a held row to the assignment by attempt key and numeric grant operation. Require a compatible enrollment for the registered producer token and faithful grant records extending to a common cut. Given a separate queue opportunity with open settlement, current dispatch and a typed Start response, the held task uses the winning assignment and journal. It calls Start with the registered attempt, profile, source bytes and producer token, including on replay or typed failure.
+
+The two observations have independent IO states. The protected Start result covers the typed responses of the qualified route. Deployment still requires writer exclusivity, journal and transport continuity, and evidence of physical execution.
+
+The invocation range fixture grants the second alternative, rejects a launch on the first and recovers the original seal after range exhaustion, placement changes and Start replay.
+:::
+
+:::theorem "durable-journal-invocation-allocation" (parent := "jobset-web-implementation") (uses := "protected-invocation-allocation, scheduled-registered-start, scheduled-publication-enrollment, journal-invocation-namespace, remote-jobset-registration-recovery, durable-evaluation-operation-attribution, reserved-registration-reconstruction, registration-order-fork, native-registration-transfer, web-shard-allocation-recovery, direct-evaluation-grant-recovery") (tags := "open-obligation")
 *Open obligation.* Establish that every deployed route preserves the original allocator, invocation and authority through admission, launch and retry. Connect scheduled enrollment and grant to the actual launch and observation. Require exclusive writer history, faithful routing and decoding, and a protected registration prefix after promotion. Distinguish a recovered invocation from a new allocation when replies are lost.
 :::
 

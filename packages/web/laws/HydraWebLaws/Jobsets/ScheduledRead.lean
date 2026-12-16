@@ -217,7 +217,7 @@ def Served (session : DurableEvaluator.Session ByteArray) (routes : Array Remote
       run.binding.producer.reportSource marker u t
 
 private theorem served {winner encode}
-    (rosterRun : run.binding.producer.authority = none)
+    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid winner)
     (opened : (DurableEvaluator.Resolver.combine (routes.map fun route =>
       IetsDurableEvaluator.observer route.authority route.endpoint winner encode reconstructionBytes)).open run s =
         .ok session u)
@@ -225,10 +225,13 @@ private theorem served {winner encode}
     session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
       Served session routes winner run marker s t reconstructionBytes := by
   obtain ⟨route, one, available, call⟩ := unique opened
-  obtain ⟨shards, rfl, original | ⟨_, valid⟩, op⟩ :=
+  obtain ⟨shards, rfl, allowed, op⟩ :=
     (IetsDurableEvaluator.observer_available route.authority route.endpoint winner encode run
       reconstructionBytes).mp available
-  · simp [rosterRun] at original
+  have valid : JournalAuthority.valid route.authority := by
+    rcases eligible with openRoster | valid
+    · simpa [openRoster] using allowed
+    · exact valid
   obtain ⟨provider, route', v, ev, served, rfl, src, reader⟩ :=
     IetsDurableEvaluator.observer_connected call
   have marker := (Bool.and_eq_true_iff.mp (Bool.and_eq_true_iff.mp valid).1).1
@@ -241,7 +244,7 @@ private theorem served {winner encode}
   convert one using 2
   funext r
   apply Bool.eq_iff_iff.mpr
-  simp [IetsDurableEvaluator.observer_available, shards, rosterRun, op]
+  simp only [IetsDurableEvaluator.observer_available, shards, op, beq_iff_eq]
   grind
 
 private theorem lifted {α : Type} {action : IO α} {x : α}
@@ -254,10 +257,10 @@ private theorem lifted {α : Type} {action : IO α} {x : α}
 
 variable {grant : NamedQueue.EvaluationGrant} {found : Rows}
 
-/-- A sealed observation of a roster run follows the lookup sequence,
+/-- A sealed observation of a roster run or protected fixed journal follows the lookup sequence,
 then calls the report reader for that grant and pulls from its sole route. -/
-theorem sealed
-    (rosterRun : run.binding.producer.authority = none)
+theorem protected_sealed
+    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
     (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
     (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =
       .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
@@ -279,7 +282,21 @@ theorem sealed
   obtain ⟨_, _, checked, done⟩ := EST.bind_ok.mp rest
   cases done
   obtain ⟨answers, scanned, selection⟩ := (winner_iff registered).mp picked
-  exact ⟨answers, _, _, scanned, selection, reports, served rosterRun opened checked⟩
+  exact ⟨answers, _, _, scanned, selection, reports, served eligible opened checked⟩
+
+/-- A sealed observation of a roster run follows the lookup sequence,
+then calls the report reader for that grant and pulls from its sole route. -/
+theorem sealed
+    (rosterRun : run.binding.producer.authority = none)
+    (registered : NamedQueue.registeredOffers reg cfg run s = .ok roster u)
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment reg cfg store rows) run reconstructionBytes s =
+      .ok (some (grant, found, .ok (session, .ok (.sealed marker)))) t) :
+    ∃ answers v w, Scan store (attemptKey run) roster.toList u answers v ∧
+      selectGrant answers = .ok (some (grant.authority, grant.operation, grant.assignment)) ∧
+      rows run grant.authority grant.operation grant.assignment v = .ok found w ∧
+      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      Served session routes grant.authority run marker w t reconstructionBytes :=
+  protected_sealed (.inl rosterRun) registered ok
 
 private theorem Scan.positive {xs ys a op n} (scan : Scan store key xs s ys t)
     (member : (a, op, some (.recorded (.granted n))) ∈ ys) :

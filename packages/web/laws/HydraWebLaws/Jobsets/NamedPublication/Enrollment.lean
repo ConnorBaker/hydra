@@ -1,3 +1,4 @@
+import HydraQueueLaws.NamedEvaluationConsumer.Service
 import Batteries.Tactic.OpenPrivate
 import HydraWebLaws.Jobsets.NativeAttribution.History
 import HydraWebLaws.Jobsets.ScheduledRead
@@ -196,6 +197,21 @@ private theorem label {request : GrantRecovery.Request UInt64 String}
   cases valid.symm.trans parsed
   exact ⟨same, rfl⟩
 
+private theorem Assigned.recorded {cut : Ledger}
+    (chosen : Assigned cfg store reports run raw grant selected s t)
+    (historical : Faithful store (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut)) :
+    ∃ roster request, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster ∧
+      (grant.authority, grant.operation, request) ∈ roster.toList ∧
+      cut.records (attemptKey run, grant.operation) = some ⟨request, .granted grant.assignment⟩ := by
+  obtain ⟨roster, answers, _, decode, scan, picked, _⟩ := chosen
+  obtain ⟨_, _, split, _, _⟩ := (selectGrant_some ..).mp picked
+  have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers :=
+    by rw [split]; simp
+  obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
+  have stored := reflected historical hit
+  exact ⟨roster, candidate, decode, offered, stored⟩
+
 /-- Compare separate observations of the same grant operation. Neither the
 charged request nor the assignment is assumed equal. The two positive
 lookups must be faithful to states that extend to one common grant cut.
@@ -226,12 +242,7 @@ theorem Assigned.begin {e : Type} {id : JournalAuthority.Id}
         work.source = run.binding.producer.reportSource ∧
         ∃ u, route.start ⟨run.attempt, run.binding.producer.profile⟩
           run.binding.producer.journalSource token u = .ok answer b := by
-  obtain ⟨roster, answers, _, decode, scan, picked, _⟩ := chosen
-  obtain ⟨_, _, split, _, _⟩ := (selectGrant_some ..).mp picked
-  have member : (grant.authority, grant.operation, some (.recorded (.granted grant.assignment))) ∈ answers :=
-    by rw [split]; simp
-  obtain ⟨candidate, offered, _, _, hit⟩ := ScheduledRead.Scan.positive scan member
-  have stored := reflected historical hit
+  obtain ⟨roster, candidate, decode, offered, stored⟩ := chosen.recorded historical
   cases decoded : NamedCapacity.interpret request.descriptor with
   | error =>
     unfold NamedCapacity.begin RemoteEvaluationWork.beginUsing RemoteEvaluationWork.checkedUsing at began
@@ -252,5 +263,79 @@ theorem Assigned.begin {e : Type} {id : JournalAuthority.Id}
     obtain ⟨attempt, _, profile, bytes, op, sourceEq, _⟩ := created made
     rw [attempt, profile, bytes, op] at invoked
     exact ⟨by rw [ProducerBinding.reportSource, operation]; exact sourceEq, u, invoked⟩
+
+open NamedEvaluationConsumer
+
+/-- A sealed protected inspection itself supplies an assignment. The lookup
+must return the original registration, even if another run is now latest. -/
+theorem sealed_assignment {routes : Array RemoteEvaluator} {budget : Nat}
+    {session : DurableEvaluator.Session ByteArray} {marker : Journal.Terminal EvaluationOutcome}
+    {u : World}
+    (eligible : run.binding.producer.authority = none ∨ JournalAuthority.valid grant.authority)
+    (hit : registry.lookup (scopeBytes run.scope) run.triggerId.toUTF8 s = .ok (some raw) u)
+    (ok : RemoteEvaluator.inspect routes (NamedQueue.readAssignment registry cfg store reports) run budget s =
+      .ok (some (grant, selected, .ok (session, .ok (.sealed marker)))) t) :
+    ∃ w, Assigned cfg store reports run raw grant selected u w ∧
+      session.receipt = run ∧ session.source = run.binding.producer.reportSource ∧
+      Served session routes grant.authority run marker w t budget := by
+  have inspected := ok
+  unfold RemoteEvaluator.inspect NamedQueue.readAssignment at inspected
+  obtain ⟨_, _, choice, _⟩ := Hydra.EST.bind_ok.mp inspected
+  obtain ⟨_, _, picked, _⟩ := Hydra.EST.bind_ok.mp choice
+  unfold NamedQueue.winner at picked
+  obtain ⟨roster, _, enrolled, _⟩ := Hydra.EST.bind_ok.mp picked
+  obtain ⟨decode, rfl⟩ := enrollment hit enrolled
+  obtain ⟨answers, v, w, scan, winner, rows, rest⟩ := ScheduledRead.protected_sealed eligible enrolled ok
+  exact ⟨w, ⟨roster, answers, v, decode, scan, winner, rows⟩, rest⟩
+
+/-- Match a held row to the gateway by key and numeric grant operation.
+The grant histories must extend to a common cut. Equality of the request,
+assignment and protected journal follows from that comparison. The queue
+opportunity includes open settlement and a fresh dispatch check. -/
+theorem Assigned.issued {e : Type} {id : JournalAuthority.Id} {x : Target e id}
+    {exe table} {writer : ResourceReservation.Store} {history receipts dispatch cut : Ledger}
+    {a : World} {scope : Scope} {trigger : String} {token : ByteArray}
+    (decoded : Decodes scope trigger raw run)
+    (chosen : Assigned cfg store reports run raw grant selected s t)
+    (operation : run.binding.producer.operation = some token)
+    (compatible : ∀ roster, NamedQueue.decodeOffers cfg raw.binding run.attempt = .ok roster →
+      ∀ row ∈ roster.toList, Compatible run.attempt run.binding.producer.profile
+        run.binding.producer.journalSource token row)
+    (historical : Faithful store (attemptKey run)
+      (fun state => Relation.ReflTransGen GrantRecovery.State.Step state cut))
+    (later : Relation.ReflTransGen GrantRecovery.State.Step history cut)
+    (record : history.records (x.grant.call.key, x.grant.call.operation) =
+      some ⟨x.grant.call.request, .granted x.grant.assignment⟩)
+    (key : x.grant.call.key = attemptKey run)
+    (op : x.grant.call.operation = grant.operation)
+    (ready : x.Opportunity exe writer table history receipts dispatch a) :
+    x.Issued exe writer table a ∧
+    cut.records (attemptKey run, grant.operation) =
+      some ⟨x.grant.call.request, .granted grant.assignment⟩ ∧
+    x.grant.assignment = grant.assignment ∧ grant.authority = id.val ∧
+    x.work.attempt = raw.attempt ∧ x.work.operation = token ∧
+    x.work.source = run.binding.producer.reportSource ∧
+    ∃ u v answer, x.remote.start ⟨raw.attempt, run.binding.producer.profile⟩
+      run.binding.producer.journalSource token u = .ok answer v ∧
+      task exe writer table x.grant a = finish (answer.map JournalAuthority.Receipt.value) v := by
+  have issued := ready.issued record
+  have held := GrantRecovery.State.records_survive_steps later record
+  rw [key, op] at held
+  obtain ⟨roster, request, decode, offered, stored⟩ := chosen.recorded historical
+  have eq := (Option.some.inj (stored.symm.trans held))
+  injection eq with same assigned
+  injection assigned with number
+  subst request
+  obtain ⟨_, _, work, made, interpreted⟩ := compatible roster decode _ offered
+  have h : work = x.work := Except.ok.inj (interpreted.symm.trans x.decoded)
+  subst work
+  obtain ⟨attempt, authority, profile, bytes, original, source, _⟩ := created made
+  have routed := attempt.trans decoded.attempt
+  refine ⟨issued, stored, number.symm, authority.symm.trans x.authority, routed, original,
+    by rw [ProducerBinding.reportSource, operation]; exact source, ?_⟩
+  obtain ⟨_, _, _, v, answer, _, _, sent, _, _, _, done⟩ := issued
+  obtain ⟨_, _, _, u, _, _, start⟩ := sent
+  rw [routed, profile, bytes, original] at start
+  exact ⟨u, v, answer, start, done⟩
 
 end Hydra.Web.Jobsets.NamedPublication
