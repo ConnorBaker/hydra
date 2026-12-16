@@ -126,61 +126,86 @@ private def acquire (execute : Transaction) (actor : WorkerInstance) (key : Key)
       pure (.inserted inserted)
   return answer.decideClaim actor
 
-/-- Reopen without provisioning. Every effect checks the retained native
-and wire histories, roster, deployment scope, limits and pool mode. -/
-public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool := do
+private def requireSupervisor (claimant : UInt64) (actor : WorkerInstance) : String :=
+  s!"
+    DO $supervisor$ BEGIN
+      PERFORM 1 FROM hydra_resource_reserved.warm_workers
+        WHERE claimant = {claimant} AND instance = {bytes actor.text} FOR UPDATE;
+      IF NOT FOUND THEN
+        RAISE EXCEPTION 'managed supervisor instance is not admitted';
+      END IF;
+    END $supervisor$;"
+
+-- Lock the pool before locking the actor row, the same order as gate changes.
+-- A stale snapshot may not authorize a write using the superseded row version.
+private def openPools (tx : Transaction) (c : Config) (claimant : UInt64) :
+    IO (Option WorkerInstance → Pool) := do
   unless c.claimants.contains claimant do throw (IO.userError "unconfigured worker listener")
   let limits ← ordered c.pool c.limits
   let b ← bind c .managedWarm
-  let execute : Transaction := fun sql _ => tx (guardFleet b none ++ sql) false
+  let guard := guardFleet b none
+  let execute : Transaction := fun sql _ => tx (guard ++ sql) false
   let lineage : LedgerLineage := ⟨"hydra_resource_reserved", c.history, discard (execute "SELECT 1" true)⟩
   lineage.verify
-  let pool : Launch.Pool := Launch.representation.2 ⟨limits, lineage, execute⟩
-  let store := pool.store
-  let journal := pool.journal
-  let managed := journal.managed.map fun methods =>
-    {methods with claim := fun _ _ _ => pure .refused}
   let checkRoute := fun (submitted : Agent.NamedAuthority.Route) (d : Contract) => do
     unless submitted == c.route claimant && d.claimant == claimant do
       throw (IO.userError "unexpected managed warm route")
-  return {
-    store := {store with grant := fun key op request => do
-      unless c.claimants.contains request.claimant do throw (IO.userError "worker outside warm fleet")
-      store.grant key op request}
-    journal := {journal with managed}
-    readInstance := fun key d id => do
-      let exact ← exactGrant key d
-      let identity ← exactIdentity id
-      decodeInstance (← execute s!"SELECT COALESCE((
-        SELECT encode(l.instance, 'hex')
-        FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.launches l
-          USING (request_id, generation, assignment)
-        WHERE {exact} AND {identity}), '-')" true)
-    claimAt := fun submitted actor key d id => do
-      checkRoute submitted d
-      acquire execute actor key d id
-    readLaunchableAt := fun submitted actor key d id => do
-      checkRoute submitted d
-      let occurrence ← exactIdentity id
-      let instanceId := bytes actor.text
-      let some observed ← readLaunchableIn .named execute key d s!"
-        {occurrence} AND l.instance = {instanceId}
-        AND EXISTS (
-          SELECT 1 FROM hydra_resource_reserved.warm_workers w
-          WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
-      if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
-      throw (IO.userError "managed entry observation changed the execution occurrence")
-  }
+  return fun actor =>
+    let fence := actor.elim "" (requireSupervisor claimant)
+    let supervised : Transaction := fun sql readOnly =>
+      tx (guard ++ (if readOnly then "" else fence) ++ sql) false
+    let pool : Launch.Pool := Launch.representation.2 ⟨limits, lineage, supervised⟩
+    let store := pool.store
+    let journal := pool.journal
+    let managed := journal.managed.map fun methods =>
+      {methods with claim := fun _ _ _ => pure .refused}
+    {
+      store := {store with grant := fun key op request => do
+        unless c.claimants.contains request.claimant do throw (IO.userError "worker outside warm fleet")
+        store.grant key op request}
+      journal := {journal with managed}
+      readInstance := fun key d id => do
+        let exact ← exactGrant key d
+        let identity ← exactIdentity id
+        decodeInstance (← execute s!"SELECT COALESCE((
+          SELECT encode(l.instance, 'hex')
+          FROM hydra_resource_reserved.recoverable_grants g JOIN hydra_resource_reserved.launches l
+            USING (request_id, generation, assignment)
+          WHERE {exact} AND {identity}), '-')" true)
+      claimAt := fun submitted actor key d id => do
+        checkRoute submitted d
+        acquire execute actor key d id
+      readLaunchableAt := fun submitted actor key d id => do
+        checkRoute submitted d
+        let occurrence ← exactIdentity id
+        let instanceId := bytes actor.text
+        let some observed ← readLaunchableIn .named execute key d s!"
+          {occurrence} AND l.instance = {instanceId}
+          AND EXISTS (
+            SELECT 1 FROM hydra_resource_reserved.warm_workers w
+            WHERE w.claimant = {claimant} AND w.instance = {instanceId})" | return none
+        if exact : observed.identity = id then return some ⟨observed.identity, exact⟩
+        throw (IO.userError "managed entry observation changed the execution occurrence")
+    }
+
+/-- Reopen the trusted controller ports without provisioning. Every effect
+checks the retained native and wire histories, roster, deployment scope,
+limits and pool mode. -/
+public def reopen (tx : Transaction) (c : Config) (claimant : UInt64) : IO Pool := do
+  let pools ← openPools tx c claimant
+  return pools none
 
 /-- An opened authority whose admission and worker ports use one protected writer. -/
 public structure ScopedPool (route : Agent.NamedAuthority.Route) where
   private mk ::
   private pool : Pool
+  private supervisorPool : WorkerInstance → Pool
 
 /-- Check the retained native history and retain the configured worker route. -/
 public def reopenScoped (tx : Transaction) (c : Config) (claimant : UInt64) :
-    IO (ScopedPool (c.route claimant)) :=
-  ScopedPool.mk <$> reopen tx c claimant
+    IO (ScopedPool (c.route claimant)) := do
+  let pools ← openPools tx c claimant
+  return ⟨pools none, fun actor => pools (some actor)⟩
 
 /-- Project only the admission operations from the checked pool. -/
 public def ScopedPool.admission {route : Agent.NamedAuthority.Route} (opened : ScopedPool route) :

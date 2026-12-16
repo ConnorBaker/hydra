@@ -8,8 +8,8 @@ import all HydraElasticityPostgres.Managed
 Attach an active worker to the same checked pool that supplies its admission
 port. One trusted supervisor owns the worker boundary for a claimant. Give
 each claimant its own protected boundary and authenticate the worker instance.
-The gate transaction protects fresh claims. A deployment must exclude an
-obsolete supervisor from issuing maintenance during replacement.
+The writer checks the supervisor's instance in each maintenance transaction.
+Keep the execution directory and its whole-attempt evidence across replacement.
 -/
 
 namespace Hydra.Controller.WarmPool.Postgres.Managed
@@ -59,7 +59,7 @@ this instance at the opened route and observe whole-attempt closure. -/
 public def ScopedPool.openWorker {route : Route} {Output : Type} (opened : ScopedPool route)
     (actor : WorkerInstance) (boundary : ManagedExecution UInt64 UInt64 String Output) :
     IO (Supervisor route Output) := do
-  let pool := opened.pool
+  let pool := opened.supervisorPool actor
   let some native := pool.store.lineage | throw (IO.userError "missing managed PostgreSQL history")
   let some original := pool.journal.managed | throw (IO.userError "missing managed launch journal")
   let lineage := { native with identity := route.history }
