@@ -594,4 +594,29 @@ public def ReleaseAuthority.releaseAttached (authority : ReleaseAuthority) (hand
     unless binding.attachment? == some attachment do return false
     retireRoots registry handle binding
 
+/-- Outcome of opportunistic cleanup in a protected, single-use
+namespace. Busy says nothing about the binding. -/
+public inductive Cleanup where
+  | busy
+  | missing
+  | mismatch
+  | released
+  deriving DecidableEq
+
+/-- An authority that owns the lifetime of an immutable key can retry
+cleanup by key and attachment. Check both under the same exclusive lock.
+Never queue behind a blocked preparation or handoff. -/
+public def ReleaseAuthority.tryReleaseAttached (authority : ReleaseAuthority) (key attachment : String) :
+    IO Cleanup := do
+  requireKey key
+  let registry := authority.registry
+  IO.FS.withFile (registry.directory / ".lock") .append fun lock => do
+    unless ← lock.tryLock true do return .busy
+    let retire : IO Cleanup := do
+      let some binding ← readBinding registry key | return .missing
+      unless binding.attachment? == some attachment do return .mismatch
+      discard <| retireRoots registry binding.handle binding
+      return .released
+    try retire finally lock.unlock
+
 end Hydra.Store.Retention

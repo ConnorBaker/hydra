@@ -214,12 +214,11 @@ public theorem retained_quiet {owner : InputRetention} {quiet}
     (joined : owner.quiesce nix scopes (owner.boundary.identity h) h s =
       .ok (some (quiet, .ok ())) t) :
     quiet.identity = owner.boundary.identity h ∧
-    ∃ a b c registry authority reference handle,
+    ∃ a b registry authority,
       owner.boundary.quiesce (owner.boundary.identity h) h s = .ok (some quiet) a ∧
       owner.registry nix scope a = .ok (registry, authority) b ∧
-      registry.lookupReference (owner.boundary.occurrence h) b = .ok (some reference) c ∧
-      Store.Retention.Handle.decodeReference reference = .ok handle ∧
-      authority.releaseAttached handle (owner.attachment h) c = .ok true t := by
+      authority.tryReleaseAttached (owner.boundary.occurrence h) (owner.attachment h) b =
+        .ok .released t := by
   unfold InputRetention.quiesce InputRetention.work at joined
   obtain ⟨outcome, a, drained, rest⟩ := EST.bind_ok.mp joined
   cases outcome with
@@ -239,19 +238,9 @@ public theorem retained_quiet {owner : InputRetention} {quiet}
         rfl
       unfold InputRetention.cleanup at cleaned
       obtain ⟨⟨registry, authority⟩, b, opened, rest⟩ := EST.bind_ok.mp cleaned
-      obtain ⟨ref, c, found, rest⟩ := EST.bind_ok.mp rest
-      cases ref with
-      | none => cases rest
-      | some ref =>
-        obtain ⟨handle, d, got, rest⟩ := EST.bind_ok.mp rest
-        have eq : Store.Retention.Handle.decodeReference ref = .ok handle ∧ c = d := by
-          change IO.ofExcept (Store.Retention.Handle.decodeReference ref) c = _ at got
-          cases result : Store.Retention.Handle.decodeReference ref <;> rw [result] at got <;> cases got
-          exact ⟨rfl, rfl⟩
-        obtain ⟨decoded, rfl⟩ := eq
-        obtain ⟨result, _, released, done⟩ := EST.bind_ok.mp rest
-        cases result <;> cases done
-        exact ⟨same, a, b, _, registry, authority, ref, handle, drained, opened, found, decoded, released⟩
+      obtain ⟨result, _, released, done⟩ := EST.bind_ok.mp rest
+      cases result <;> cases done
+      exact ⟨same, a, b, registry, authority, drained, opened, released⟩
     · cases rest
 
 /-- A cleanup error after a verified join is reported independently.

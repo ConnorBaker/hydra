@@ -252,6 +252,69 @@ public theorem ReleaseAuthority.releaseAttached_recorded {authority : ReleaseAut
     apply lock_run opened enter _ leave
     exact EST.bind_ok.mpr ⟨_, _, read, body⟩
 
+/-- The exclusive lock on the protected registry was unavailable. -/
+public def RegistryBusy (authority : ReleaseAuthority) (key : String) (s t : World) : Prop :=
+  ∃ lock start u, requireKey key s = .ok () start ∧
+    IO.FS.Handle.mk (authority.registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.tryLock true u = .ok false t
+
+/-- A busy registry returns without reading any binding or touching roots. -/
+public theorem ReleaseAuthority.tryReleaseAttached_busy {authority : ReleaseAuthority}
+    (failed : RegistryBusy authority key s t) (attachment : String) :
+    authority.tryReleaseAttached key attachment s = .ok .busy t := by
+  obtain ⟨lock, start, u, valid, opened, busy⟩ := failed
+  unfold tryReleaseAttached IO.FS.withFile
+  exact EST.bind_ok.mpr ⟨_, _, valid, EST.bind_ok.mpr ⟨_, _, opened,
+    EST.bind_ok.mpr ⟨_, _, busy, rfl⟩⟩⟩
+
+/-- The nonblocking release acquired the lock, checked the attached
+binding and retired its roots before unlocking. -/
+public def AttachedCleanup (authority : ReleaseAuthority) (key attachment : String)
+    (s t : World) : Prop :=
+  let registry := authority.registry
+  ∃ lock start u v w x binding,
+    requireKey key s = .ok () start ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.tryLock true u = .ok true v ∧ readBinding registry key v = .ok (some binding) w ∧
+    binding.attachment? = some attachment ∧ binding.selector = registry.client.store ∧
+    binding.storeDir = registry.storeDir.toString ∧
+    retireRoots registry binding.handle binding w = .ok true x ∧ lock.unlock x = .ok () t
+
+public theorem ReleaseAuthority.tryReleaseAttached_recorded {authority : ReleaseAuthority}
+    {attachment : String} (ok : authority.tryReleaseAttached key attachment s = .ok .released t) :
+    AttachedCleanup authority key attachment s t := by
+  unfold tryReleaseAttached IO.FS.withFile at ok
+  obtain ⟨_, start, valid, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨lock, u, opened, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨acquired, v, enter, ok⟩ := EST.bind_ok.mp ok
+  cases acquired
+  · cases ok
+  simp only [↓reduceIte] at ok
+  obtain ⟨x, body, leave⟩ := finally_ok ok
+  obtain ⟨binding, w, read, body⟩ := EST.bind_ok.mp body
+  cases binding
+  · cases body
+  dsimp only at body
+  split at body
+  case isFalse => cases body
+  rename_i same
+  obtain ⟨_, _, retired, done⟩ := EST.bind_ok.mp body
+  cases done
+  obtain ⟨selector, dir⟩ := checked_store read
+  refine ⟨lock, start, u, v, w, _, _, valid, opened, enter, read,
+    beq_iff_eq.mp same, selector, dir, ?_, leave⟩
+  obtain ⟨answer, _, ran, done⟩ := EST.bind_ok.mp retired
+  cases done
+  cases answer
+  · unfold retireRoots at ran
+    obtain ⟨marker, _, _, rest⟩ := EST.bind_ok.mp ran
+    cases marker
+    case' false => obtain ⟨_, _, _, rest⟩ := EST.bind_ok.mp rest
+    all_goals
+      obtain ⟨_, _, _, finish⟩ := EST.bind_ok.mp rest
+      cases finish
+  exact ran
+
 /-- Both first release and retry need the complete retirement loop and
 unlock. Seeing a pre-existing marker alone cannot justify an acknowledgement. -/
 public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} {handle : Handle} :
