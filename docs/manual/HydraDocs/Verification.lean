@@ -393,6 +393,8 @@ nix build -L --no-link .#checks.x86_64-linux.lean-laws
 
 Build logs name the fixtures as they run. Use the {ref "retained-publication-check"}[retained-publication check] or `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal` for focused evidence. For another check listed in `scripts/test-lean-linux.sh`, substitute its target name for `lean-laws`. See {ref "local-injected-checks"}[local fault injection] for examples.
 
+At `d15ac28d`, `lean-laws`, `build-ingress`, `delivery-routes` and `lean-imports` passed on x86-64 Linux. The checks cover protected invocation replay, held grants after missing planner advice, and lost publication receipts recovered from retained state.
+
 On Linux, run `python3 nixos-tests/test-lease-gate.py "$TMPDIR"` in the pinned development environment. The temporary filesystem must support file leases and `/proc/sys/fs/lease-break-time` must exceed 15 seconds. The helper's six cases cover both import orders, a lost or replaced reader, a lost lease owner and a timeout.
 
 ## Choose an opt-in run
