@@ -904,7 +904,7 @@ A supervisor supplies its child handle and an independently obtained start token
 
 For this process only, convert cumulative user and system ticks to microseconds using the Mach timebase. Sample physical footprint in bytes and leave runnable demand absent. The elapsed clock reads Mach uptime immediately after the kernel query. It includes process pauses and excludes system sleep.
 
-On Apple silicon run `nix build .#checks.aarch64-darwin.hydra-darwin-process-telemetry`. The check exercises a child waiting on a pipe, a mismatched token, a CPU interval and exit. Cross-compilation alone leaves these runtime checks open.
+The {ref "check-darwin-telemetry"}[native check and replay] exercise a supervised child, a mismatched token, a CPU interval, a departed grandchild and child exit. Cross-compilation alone leaves these runtime checks open.
 :::
 
 :::theorem "macos-process-reading" (parent := "forecast-implementation") (uses := "macos-process-meter, consecutive-phase-accounting") (lean := "Hydra.Usage.Darwin.checkedReading, Hydra.Usage.Darwin.checkedReading_iff, Hydra.Usage.Darwin.cpu_conversion")
