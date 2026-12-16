@@ -1868,7 +1868,7 @@ Independently identify the actual writer for each consumed revision. Match its o
 An eligible page submitted a task for the original grant. Its comparison either returned a win or propagated an error through the round. In the latter case it cannot supply an acknowledged win. The exact receipt still replays at the closing cut. This gives no worker contact guarantee. Count neither poll attempts blocked in admission nor advances on another cursor.
 :::
 
-:::proof "reopened-held-submission"
+:::proof "reopened-held-submission" (uses := "held-cursor-after-refusal")
 The ordered suffix and wrap reach the target position. Preserved receipts identify the complete grant behind that position. The joined tasks include its submission before verification and the comparison. The same callback cannot return both an error and a win.
 
 In `ManagedWarmAdmission.lean`, the managed page runner sees the same error before a PostgreSQL write and after commit. Reopening after the first interruption repeats the first row at revision eight. After the second it resumes at the next row from revision nine. Revision ten repeats the marker from eight but refuses the old comparison. Both grants stay charged and failed route challenges prevent any worker command.
