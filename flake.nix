@@ -364,6 +364,10 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
           };
           tribuchet-agent-protocol = packages.${system}.tribuchet-agent-protocol;
+          tribuchet-reporting = import ./benchmarks/tribuchet-reporting {
+            inherit pkgs tribuchet;
+            leanRuntime = packages.${system}.hydra-lean-runtime;
+          };
           tribuchet-transfer = import ./benchmarks/tribuchet-transfer/comparison.nix {
             inherit pkgs tribuchet;
             transfer = packages.${system}.hydra-nar-transfer;
