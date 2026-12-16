@@ -4,10 +4,17 @@ public import HydraCompletionApi.ReservedEvidence
 public import HydraWorker.LaunchDescriptor.NamedCapacity
 public import HydraCompletionPostgres.ResourceReserved.Decision
 public import HydraWorker.WorkerDispatch
+public import HydraWorker.WorkerDispatch.Observation
+public import HydraWorker.ExecutionAuthority.Observation
+public import HydraWorker.Protocol.WorkerControl.Exchange
 public import HydraQueuePostgres.HeldRound.Cursor
 import all HydraCompletionPostgres.ResourceReserved
 import HydraFoundation.EST
 import HydraQueue.DurableQueue.RequestRange
+import all HydraWorker.WorkerDispatch.Observation
+import all HydraWorker.WorkerDispatch
+import all HydraWorker.Protocol.WorkerControl.Exchange
+import all Init.Control.Except
 import all Init.System.IO
 import all Init.System.ST
 
@@ -154,6 +161,106 @@ public theorem Owner.command_refused {cause : IO.Error}
     simp only [same, exactHandle, and_self, ↓reduceIte]
     erw [EST.bind_apply, failed]
   rw [run, stop]
+
+open Hydra.Protocol.WorkerControl
+open ExecutionAuthority (Worker)
+
+variable {grant : WorkerDispatch.Grant} {c : Token}
+
+/-- With a pending reply, a route failure at Start returns the verifier's
+own failure and final world, independently of the evidence policy. -/
+public theorem Owner.start_refused {cause : IO.Error}
+    (ok : owner.connect pin row grant.handle s = .ok client t)
+    (bound : WorkerDispatch.Sent client grant.handle .bind (.binding .bound) t a)
+    (seen : WorkerDispatch.Sent client grant.handle .observe
+      (.observation (some ⟨.pending, none⟩)) a b)
+    (failed : owner.verify row b = .error cause c) (accept : Control.Evidence → IO Bool) :
+    client.advance grant accept t = .ok (.error (.command .start (.unobserved cause))) c := by
+  have stop := Owner.command_refused (command := .start) ok failed
+  unfold WorkerDispatch.Client.advance
+  rw [WorkerDispatch.continue_ok (WorkerDispatch.bind_of_sent bound)]
+  simp only [↓reduceIte]
+  rw [WorkerDispatch.continue_ok (WorkerDispatch.observe_of_sent seen rfl)]
+  simp only [Option.any_some, beq_self_eq_true, ↓reduceIte]
+  change EST.bind (WorkerDispatch.Client.call client grant .start).run (ExceptT.bindCont _) b = _
+  have refused : (WorkerDispatch.Client.call client grant .start).run b =
+      .ok (.error (.command .start (.unobserved cause))) c := by
+    change EST.bind (client.send grant.handle .start).toIO
+      (fun x => pure (x.mapError (WorkerDispatch.Error.command .start))) b = _
+    unfold EST.bind
+    have e : (client.send grant.handle .start).toIO b =
+        .ok (.error (.unobserved cause)) c := by
+      exact congrArg (fun r : ST.Out IO.RealWorld (Except Control.Failure Control.Reply) =>
+        EST.Out.ok (ε := IO.Error) r.val r.state) stop
+    rw [e]
+    rfl
+  unfold EST.bind
+  rw [refused]
+  rfl
+
+/-- Label each round by its own origin. -/
+public def PendingExchange (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) : Prop :=
+  ∃ finish, (Exchange.network verified).MTr
+    (Exchange.initial first first .pending [.bind, .observe])
+    (Exchange.labels first .pending [(.bind, .pending)] ++
+      Exchange.labels second .pending [(.observe, .pending)]) finish ∧
+    Exchange.completed first .pending finish
+
+/-- The last controller reply must still name the first origin. -/
+public theorem pending_exchange_iff (verified : Scoped.Origin → Prop) (first second : Scoped.Origin) :
+    PendingExchange verified first second ↔ first = second := by
+  constructor
+  · rintro ⟨finish, run, done⟩
+    obtain ⟨front, before, cmd, after, eq, _⟩ := Exchange.last_observation run done.1
+    have last := congrArg List.getLast? eq
+    simp [Exchange.labels] at last
+    exact last.1.symm
+  · rintro rfl
+    obtain ⟨events, finish, run, done, log, cmds, rfl, _, chain⟩ :=
+      Exchange.realizes (verified := verified) (o := first)
+        (.cons (.rebound .pending (by decide)) (.cons (.observed .pending) (.nil .pending)))
+    rcases log with _ | ⟨⟨x,p⟩, _ | ⟨⟨y,q⟩, _ | _⟩⟩ <;> simp at cmds
+    obtain ⟨rfl, rfl⟩ := cmds
+    obtain ⟨step, tail⟩ := List.isChain_cons_cons.mp chain
+    obtain ⟨next, _⟩ := List.isChain_cons_cons.mp tail
+    cases step
+    cases next
+    exact ⟨finish, run, done⟩
+
+/-- Pair the two actual checked transports with independently witnessed
+worker calls. Bind must be a rebind at pending. Attribution of these
+calls and protection of their order are deployment premises. -/
+public theorem Owner.pending_rebind {Output Decision : Type}
+    {first second : Worker UInt64 UInt64 String Output Decision}
+    {x y : String} {prior priorEnd i j k l : Token}
+    (ok : owner.connect pin row grant.handle s = .ok client t)
+    (bound : WorkerDispatch.Sent client grant.handle .bind (.binding .bound) t a)
+    (seen : WorkerDispatch.Sent client grant.handle .observe
+      (.observation (some ⟨.pending, none⟩)) a b)
+    (binding : ∀ v, (owner.transport.send owner.scope grant.handle .bind).toIO v =
+        .ok (.ok (.binding .bound)) a →
+      first.ledgerIdentity = some x ∧ first.bind grant.handle i = .ok .bound j ∧
+      ∃ value, first.observe grant.handle prior = .ok (some value) priorEnd ∧ value.phase = .pending)
+    (observing : ∀ v, (owner.transport.send owner.scope grant.handle .observe).toIO v =
+        .ok (.ok (.observation (some ⟨.pending, none⟩))) b →
+      second.ledgerIdentity = some y ∧
+      ∃ value, second.observe grant.handle k = .ok (some value) l ∧ value.phase = .pending)
+    (verified : Scoped.Origin → Prop) :
+    first.bind grant.handle i = .ok .bound j ∧
+    (∃ rows, first.CacheRead prior rows ∧ (grant.handle, .pending) ∈ rows) ∧
+    (∃ rows, second.CacheRead k rows ∧ (grant.handle, .pending) ∈ rows) ∧
+    (PendingExchange verified (x, grant.handle) (y, grant.handle) ↔
+      first.ledgerIdentity = second.ledgerIdentity) := by
+  obtain ⟨_, _, _, _, _, v, _, _, _, _, _, _, _, sent⟩ := Owner.command_checked ok bound
+  obtain ⟨_, _, _, _, _, w, _, _, _, _, _, _, _, replied⟩ := Owner.command_checked ok seen
+  obtain ⟨left, rebound, _, earlier, pending⟩ := binding v sent
+  obtain ⟨right, value, read, phase⟩ := observing w replied
+  obtain ⟨old, cached, held⟩ := Worker.observe_cache earlier
+  rw [pending] at held
+  obtain ⟨rows, cache, entry⟩ := Worker.observe_cache read
+  rw [phase] at entry
+  refine ⟨rebound, ⟨old, cached, held⟩, ⟨rows, cache, entry⟩, ?_⟩
+  simp [pending_exchange_iff, left, right]
 
 private inductive Visit where
   | superseded
