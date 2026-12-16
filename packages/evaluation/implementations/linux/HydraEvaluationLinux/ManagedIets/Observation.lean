@@ -209,6 +209,34 @@ public theorem completed {c d : ExitClaim} {s t u v : Token} {reports code manag
   obtain ⟨rfl, issuedCommand⟩ := attributed input done delivery codec checked
   exact ⟨rfl, issuedCommand, rfl⟩
 
+/-- The actual capture callback returned a command result after attempting
+to archive its manager observation. A return alone gives no archive receipt. -/
+public def ArchiveObserved (c : ExitClaim) (reports : Nat) (manager : UInt32)
+    (authority : Option JournalAuthority.Id) (code : UInt32) (unit : Option String) (s t : Token) : Prop :=
+  c.command.completeAndRetain reports manager authority s = .ok (code, unit) t
+
+/-- Archiving can advance IO state. The callback still delivers exactly
+the checked command exit and the unit chosen by the manager's status. -/
+public theorem archived {c : ExitClaim} {reports manager authority code unit} {s t : Token}
+    (seen : c.ArchiveObserved reports manager authority code unit s t) :
+    (∃ u, c.observe reports s = .ok code u) ∧
+      unit = if manager == 0 then some (commandUnit c.nonce) else none := by
+  unfold ArchiveObserved Command.completeAndRetain at seen
+  obtain ⟨⟨observed, joined⟩, u, completed, returned⟩ := Hydra.EST.bind_ok.mp seen
+  have result : observed = code ∧ joined = unit := by
+    cases authority <;> cases joined <;> dsimp only at returned
+    all_goals
+      first
+      | cases returned; exact ⟨rfl, rfl⟩
+      | obtain ⟨⟨⟩, _, _, saved⟩ := Hydra.EST.bind_ok.mp returned
+        cases saved
+        exact ⟨rfl, rfl⟩
+  obtain ⟨rfl, rfl⟩ := result
+  unfold Command.completion at completed
+  obtain ⟨checked, u, receipt, returned⟩ := Hydra.EST.bind_ok.mp completed
+  cases returned
+  exact ⟨⟨u, receipt⟩, rfl⟩
+
 /-- An independently checked recording of this command identifies the
 same unit as the successful completion callback. Sampling is optional and
 does not authorize settlement. -/

@@ -150,6 +150,7 @@ public def execute (file : String) : IO (Attempt × Profiles.CaptureResult) := d
     return result }
   let result ← ManagedIets.capture authority.execution acknowledging request.attempt request.source
     request.producerExecutable (request.profile.evaluationArgs.push request.profile.source) telemetry provider prepare
+    (identity := identity)
   return (request.attempt, result)
 
 /-- Check for replay at the same SQLite path and authority sent to the

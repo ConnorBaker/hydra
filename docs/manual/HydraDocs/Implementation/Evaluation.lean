@@ -1304,6 +1304,14 @@ Assume the protected supervisor read delivers the helper’s exit receipt and de
 The manager must cover every consuming descendant. A test wrapper can return zero after the helper exits while a descendant with closed output streams is still running. Protect the handoff, use fresh nonces and establish whole-service drain independently.
 :::
 
+:::theorem "managed-evaluator-join-archive" (parent := "evaluation-admission-implementation") (uses := "managed-evaluator-completion-receipt, authority-indexed-evaluator, managed-evaluation-marker-binding") (lean := "Hydra.Evaluator.ManagedIets.JoinReceipt.Claim, Hydra.Evaluator.ManagedIets.JoinReceipt.Claim.confirmed_read, Hydra.Evaluator.ManagedIets.ExitClaim.ArchiveObserved, Hydra.Evaluator.ManagedIets.ExitClaim.archived")
+A protected managed capture can archive the manager’s join in its private directory. The capture owner checks the command exit receipt and waits for a successful manager reply. The archive carries the journal identity, attempt, complete source, provider, unit, report count and exit code. Its reader validates the unit before deriving the file name and compares the exact canonical bytes.
+
+The file preserves the same manager observation as the joined journal marker. A caller qualifies retirement by reading the attributed terminal and confirming the matching archive in the trusted capture directory. A capture can write the archive before the journal seals. A missing or interrupted archive leaves that extra evidence unavailable and preserves the logical terminal behavior. The execution boundary still supplies the guarantee that the manager covered every descendant.
+
+`ManagedEvalJobs.lean` runs the actual command helper under a fixture manager. A missing manager success or an unprotected capture leaves no qualifying archive. The fixture changes identity, attempt, source, provider, unit, count and exit code independently. A truncated or missing file is unconfirmed, and a failed exclusive write preserves the journal’s command result and join marker.
+:::
+
 :::theorem "managed-evaluator-retirement" (parent := "evaluation-admission-implementation") (uses := "managed-command-settlement, evaluation-replacement-grant, prelaunch-dispatch, evaluation-prelaunch-race") (lean := "Hydra.Controller.RemoteEvaluationWork.NamedCapacity.retirement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.PairedRetirement, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.retired, Hydra.Controller.RemoteEvaluationWork.NamedCapacity.Sent.pending")
 After protected Start, recheck the exact grant. An open attempt stops settlement at the read, even with fencing enabled. A missing attempt or reserved cancellation marker can lead to retirement. Pair the protected receipt with the actual exchange in one history.
 

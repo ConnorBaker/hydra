@@ -25,10 +25,12 @@ private structure JoinedJson where
   outcome : Json
   deriving FromJson, ToJson
 
-private def validUnit (unit : String) : Bool :=
+/-- Recover the command nonce from an exact managed evaluator unit name. -/
+public def commandNonce? (unit : String) : Option String := do
   let nonce := (unit.drop 11 |>.dropEnd 8).toString
-  unit.startsWith "hydra-iets-" && unit.endsWith ".service" && nonce.length == 32 &&
-    nonce.toList.all ("0123456789abcdef".contains ·)
+  guard (unit.startsWith "hydra-iets-" && unit.endsWith ".service" && nonce.length == 32 &&
+    nonce.toList.all ("0123456789abcdef".contains ·))
+  return nonce
 
 private def decodeTerminalEnvelope (bytes : ByteArray) :
     Except String (TerminalOutcome × Option JoinedJson) := do
@@ -37,7 +39,7 @@ private def decodeTerminalEnvelope (bytes : ByteArray) :
   if (json.getObjVal? "managedIets").isOk then
     let record : JoinedJson ← fromJson? json
     unless (toJson record).compress == text && record.managedIets == 1 &&
-        validUnit record.unit && record.source.all (· < 256) do
+        (commandNonce? record.unit).isSome && record.source.all (· < 256) do
       throw "invalid managed evaluator terminal record"
     let outcome ← decodeOutcome record.outcome
     if let .prelaunchRejected _ := outcome then
@@ -51,7 +53,7 @@ public def encodeJoined (attempt : Attempt) (source : ByteArray) (unit : String)
     (outcome : ByteArray) : Option ByteArray := do
   let text ← String.fromUTF8? outcome
   let value ← (Json.parse text).toOption
-  guard (validUnit unit)
+  guard (commandNonce? unit).isSome
   let record : JoinedJson := ⟨1, attempt.invocation, attempt.number, source.data.map UInt8.toNat, unit, value⟩
   return (toJson record).compress.toUTF8
 

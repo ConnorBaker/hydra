@@ -155,6 +155,9 @@ if [[ -v changed ]]; then
 fi
 printf '%s\n' "$line"
 if [[ $mode == unconfirmed ]]; then exit 7; fi
+if [[ $mode == staleArchive ]]; then
+  printf '%s' 'incomplete record' > "${3%.command.json}.joined.json"
+fi
 "#
 
 private def oneJob := r#"
@@ -166,16 +169,22 @@ private def checkReceipts (root : System.FilePath) (worker sqlite manager job : 
   -- Both providers can issue this argv with different configured options.
   expect (ManagedIets.Provider.iets.argv #[] "input" ==
     ManagedIets.Provider.nixEvalJobs.argv #["eval-jobs"] "input") "provider control lost its argv alias"
-  for mode in ["control", "provider", "count", "attempt", "swapped", "unconfirmed"] do
+  for mode in ["control", "provider", "count", "attempt", "swapped", "unconfirmed", "legacy", "staleArchive"] do
     let dir := root / "controls" / mode
     IO.FS.createDirAll dir
     IO.FS.writeFile (dir / "mode") mode
     let cfg : ManagedIets.Configuration := ⟨dir, manager, worker⟩
     cfg.validate
-    let journal ← SQLiteJournal.openJournal sqlite (dir / "journal.sqlite")
+    let database := dir / "journal.sqlite"
+    let (journal, authority) ← if mode == "legacy" then
+        pure (← SQLiteJournal.openJournal sqlite database, none)
+      else do
+        let id ← JournalAuthority.SQLite.provision sqlite database
+        let handle ← SQLiteJournal.openProtected sqlite database id
+        pure (handle.store, some id)
     let attempt : Attempt := ⟨72, 9⟩
     let source := "op".toUTF8
-    let .ok outcome ← ManagedIets.capture cfg journal attempt source job #["input"]
+    let .ok outcome ← ManagedIets.capture cfg journal attempt source job #["input"] (identity := authority)
       | throw (IO.userError s!"capture failed for {mode}")
     let .page page ← journal.reader.readPage attempt 0 2 | throw (IO.userError s!"missing page for {mode}")
     let #[row] := page.reports | throw (IO.userError s!"missing positive for {mode}")
@@ -192,6 +201,43 @@ private def checkReceipts (root : System.FilePath) (worker sqlite manager job : 
       let .commandFailed 23 _ := seen.outcome | throw (IO.userError s!"wrong command exit for {mode}")
       expect (seen.joined.isSome == (mode != "unconfirmed") && marker.reportCount == 1)
         s!"wrong manager evidence for {mode}"
+
+    let #[command] := (← dir.readDir).filter (·.fileName.endsWith ".exit.json")
+      | throw (IO.userError "missing actual command receipt")
+    let nonce := (command.fileName.dropEnd 10).toString
+    let unit := ManagedIets.commandUnit nonce
+    let foreign ← JournalAuthority.fresh
+    let claim : ManagedIets.JoinReceipt.Claim := ⟨authority.getD foreign, attempt, source, .iets, unit, 1, 23⟩
+    let archiveFile ← IO.ofExcept (claim.path dir)
+    if mode == "control" || mode == "swapped" then
+      expect (← claim.confirmed dir) "matching manager join archive missing"
+      for crossed in [{claim with authority := foreign}, {claim with attempt.number := 10},
+          {claim with source := "other source".toUTF8}, {claim with provider := .nixEvalJobs},
+          {claim with reportCount := 2}, {claim with exitCode := 0},
+          {claim with unit := ManagedIets.commandUnit "00000000000000000000000000000000"}] do
+        expect (!(← crossed.confirmed dir)) "crossed claim recovered the manager join"
+      let malformed := {claim with unit := "hydra-iets-../../not-an-authorized-unit.service"}
+      let .error _ ← (malformed.confirmed dir).toBaseIO
+        | throw (IO.userError "unvalidated unit reached the archive reader")
+      let retained ← IO.FS.readFile archiveFile
+      let other := { claim with unit := ManagedIets.commandUnit "00000000000000000000000000000000" }
+      let otherFile ← IO.ofExcept (other.path dir)
+      IO.FS.writeFile otherFile retained
+      try expect (!(← other.confirmed dir)) "copied record qualified another command unit"
+      finally IO.FS.removeFile otherFile
+      try
+        IO.FS.writeFile archiveFile "{"
+        expect (!(← claim.confirmed dir)) "truncated archive confirmed"
+        IO.FS.removeFile archiveFile
+        expect (!(← claim.confirmed dir)) "missing archive confirmed"
+      finally
+        IO.FS.writeFile archiveFile retained
+    else
+      expect (!(← claim.confirmed dir)) s!"manager join archive unexpectedly qualified {mode}"
+      if mode == "staleArchive" then
+        expect ((← IO.FS.readFile archiveFile) == "incomplete record") "manager overwrote an existing archive"
+      else
+        expect (!(← archiveFile.pathExists)) s!"manager published an archive for {mode}"
 
 -- A synthetic manager forwards the actual launch environment to the helper.
 -- The child waits for a complete interval before returning.
