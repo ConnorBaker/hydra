@@ -2,7 +2,8 @@ module
 
 public import HydraCompletionApi.ManagedRetention
 import HydraCompletionSQLite.Evidence.History
-import HydraCompletionSQLite.History
+public import HydraCompletionSQLite.History
+import all Init.System.ST
 import HydraCompletionSql.Codec
 
 /-!
@@ -55,7 +56,7 @@ private def referenceLiteral (reference : ByteArray) : IO String := do
   if reference.size > 16384 then throw (IO.userError "SQLite retention reference exceeds 16384 bytes")
   return s!"X'{Sql.encodeBlob reference}'"
 
-private def stage (sqlite database : System.FilePath) (key : Key)
+private def stage (execute : String → IO String) (key : Key)
     (dispatch : GrantRecovery.Dispatch UInt64 UInt64 String) (reference : ByteArray) :
     IO Staging := do
   let literal ← referenceLiteral reference
@@ -63,7 +64,7 @@ private def stage (sqlite database : System.FilePath) (key : Key)
   let matchingGrant := s!"{keyCondition key "g."} AND g.operation = '{dispatch.operation}'
       AND g.claimant = '{dispatch.claimant}' AND g.assignment = '{dispatch.assignment}'
       AND g.descriptor = X'{descriptor}'"
-  let answer ← query sqlite database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_references (reference, request_id, generation, operation)
     SELECT {literal}, g.request_id, g.generation, g.operation
@@ -82,9 +83,9 @@ private def stage (sqlite database : System.FilePath) (key : Key)
   | "conflict" => return .conflict
   | _ => throw (IO.userError "invalid SQLite retention staging reply")
 
-private def confirm (sqlite database : System.FilePath) (reference : ByteArray) : IO Bool := do
+private def confirm (execute : String → IO String) (reference : ByteArray) : IO Bool := do
   let literal ← referenceLiteral reference
-  let answer ← query sqlite database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     UPDATE {tablePrefix}_references SET confirmed = 1 WHERE reference = {literal} AND closed = 0;
     SELECT changes();
@@ -94,10 +95,10 @@ private def confirm (sqlite database : System.FilePath) (reference : ByteArray) 
   | "0" => return false
   | _ => throw (IO.userError "invalid SQLite retention confirmation reply")
 
-private def acquire (sqlite database : System.FilePath) (reference : ByteArray) (id : HoldId) :
+private def acquire (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
     IO Holding := do
   let literal ← referenceLiteral reference
-  let answer ← query sqlite database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
     SELECT p.reference, '{id.consumer}', '{id.operation}', 1
@@ -118,10 +119,10 @@ private def acquire (sqlite database : System.FilePath) (reference : ByteArray) 
   | "unavailable" => return .unavailable
   | _ => throw (IO.userError "invalid SQLite retention hold reply")
 
-private def endUse (sqlite database : System.FilePath) (reference : ByteArray) (id : HoldId) :
+private def endUse (execute : String → IO String) (reference : ByteArray) (id : HoldId) :
     IO Bool := do
   let literal ← referenceLiteral reference
-  let answer ← query sqlite database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     INSERT INTO {tablePrefix}_holds (reference, consumer, operation, active)
     SELECT reference, '{id.consumer}', '{id.operation}', 0
@@ -139,10 +140,10 @@ private def decodeId (raw : String) : IO UInt64 := do
   unless value < UInt64.size do throw (IO.userError "invalid SQLite retention owner")
   return value.toUInt64
 
-private def retire (sqlite database : System.FilePath) (reference : ByteArray) :
+private def retire (execute : String → IO String) (reference : ByteArray) :
     IO (Retirement UInt64) := do
   let literal ← referenceLiteral reference
-  let answer ← query sqlite database s!"
+  let answer ← execute s!"
     BEGIN IMMEDIATE;
     UPDATE {tablePrefix}_references AS p SET closed = 1
     WHERE p.reference = {literal} AND p.closed = 0 AND NOT EXISTS (
@@ -167,28 +168,86 @@ private def retire (sqlite database : System.FilePath) (reference : ByteArray) :
     return .ready ⟨⟨← decodeId request, ← decodeId generation⟩, ← decodeId operation⟩
   | _ => throw (IO.userError "invalid SQLite retention retirement reply")
 
-/-- Opt in to a distinct completion history with guarded success and durable
-consumer holds. All commands for this scope share this history. Preserve it
-and its reference bindings across failure. The application gives stage
-authority to the prepared-publication bridge for this scope. -/
+/-- Build the retention authority from a transactional executor for the fixed schema. -/
+public def commands (execute : String → IO String) : Authority UInt64 UInt64 String ByteArray :=
+  {
+    completion := {
+      reserve := reserveCheckedUsing execute tablePrefix
+      grant := grantRecoverableUsing execute tablePrefix
+      dispatch := dispatchRecoverableUsing execute tablePrefix
+      resolve := fun key claimant assignment decision =>
+        resolveUsing execute tablePrefix key claimant assignment
+          (.inr decision) (confirmedReference "r")
+      read := SQLiteEvidence.History.readAtUsing execute tablePrefix
+    }
+    stage := stage execute
+    confirm := confirm execute
+    acquire := acquire execute
+    endUse := endUse execute
+    retire := retire execute
+  }
+
+/-- Retain this value for one roster entry across restarts. The path is
+resolved independently and may change when moving the same history. -/
+public structure Identity where
+  /-- The persisted SQLite lineage, encoded as hexadecimal. -/
+  value : String
+  deriving DecidableEq
+
+/-- The fixed executor for all completion and retention commands in one
+history. Each transaction checks the saved identity before its work. -/
+public def executeAt (sqlite database : System.FilePath) (identity : Identity) : String → IO String :=
+  queryPinnedLines (atIdentity tablePrefix identity.value sqlite database) sqlite database
+
+/-- Recover a saved roster entry. A missing database or identity fails
+without creating a new history. Keep writable copies mutually exclusive. -/
+public def reopenStore (sqlite database : System.FilePath) (identity : Identity) :
+    IO (Authority UInt64 UInt64 String ByteArray) := do
+  let path ← absoluteDatabasePath database
+  let execute := executeAt sqlite path identity
+  if (← execute "SELECT 1;") = "1" then return commands execute
+  else throw (IO.userError "missing SQLite retention history")
+
+/-- A recovered authority uses the same executable, resolved path and
+identity as the successful check, including for hold endings and replay. -/
+public theorem reopenStore_commands {sqlite database : System.FilePath} {identity : Identity}
+    {authority : Authority UInt64 UInt64 String ByteArray} {s t : ST.Internal.Void IO.RealWorld}
+    (opened : reopenStore sqlite database identity s = .ok authority t) :
+    ∃ path mid, absoluteDatabasePath database s = .ok path mid ∧
+      executeAt sqlite path identity "SELECT 1;" mid = .ok "1" t ∧
+      authority = commands (executeAt sqlite path identity) := by
+  unfold reopenStore at opened
+  change EST.bind _ _ _ = _ at opened
+  unfold EST.bind at opened
+  split at opened
+  · rename_i path mid resolved
+    change EST.bind _ _ _ = _ at opened
+    unfold EST.bind at opened
+    split at opened
+    · rename_i answer after checked
+      by_cases same : answer = "1"
+      · subst answer
+        cases opened
+        exact ⟨path, mid, resolved, checked, rfl⟩
+      · simp only [same, ↓reduceIte] at opened
+        cases opened
+    · contradiction
+  · contradiction
+
+/-- Provision or enroll a history at a trusted path. Retain the identity
+with the roster for recovery. Enrollment cannot authenticate an earlier
+history that lacked an identity. -/
+public def openPinned (sqlite database : System.FilePath) :
+    IO (Identity × Authority UInt64 UInt64 String ByteArray) := do
+  let path ← Hydra.Sql.SQLite.initializeStoreLines sqlite database schema
+  let lineage ← pinLines sqlite path tablePrefix
+  let identity : Identity := ⟨lineage.identity⟩
+  return (identity, commands (executeAt sqlite path identity))
+
+/-- Open the history currently provisioned here, creating it if needed.
+Use reopenStore with a retained identity for restart continuity. -/
 public def openStore (sqlite database : System.FilePath) :
     IO (Authority UInt64 UInt64 String ByteArray) := do
-  let database ← initializeStore sqlite database schema
-  return {
-    completion := {
-      reserve := reserveRecoverable sqlite database tablePrefix
-      grant := grantRecoverable sqlite database tablePrefix
-      dispatch := dispatchRecoverable sqlite database tablePrefix
-      resolve := fun key claimant assignment decision =>
-        resolveUsing (fun sql => query sqlite database sql) tablePrefix key claimant assignment
-          (.inr decision) (confirmedReference "r")
-      read := SQLiteEvidence.History.readAt sqlite database tablePrefix
-    }
-    stage := stage sqlite database
-    confirm := confirm sqlite database
-    acquire := acquire sqlite database
-    endUse := endUse sqlite database
-    retire := retire sqlite database
-  }
+  return (← openPinned sqlite database).2
 
 end Hydra.Completion.SQLiteManagedRetention

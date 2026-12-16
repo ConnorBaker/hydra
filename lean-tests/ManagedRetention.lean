@@ -66,6 +66,82 @@ private def sharedUses (sqlite database : System.FilePath) (reuse : Bool) : IO U
       (← recovered.retire ref) = .ready ⟨key, 1⟩)
       "the final independent use did not drain the reference"
 
+-- The same owner and reference can occur in two independent histories.
+-- Retain the identity of each roster member separately from its path.
+private def rosterRecovery (sqlite database : System.FilePath) : IO Unit := do
+  let left := database.addExtension "left"
+  let right := database.addExtension "right"
+  let moved := database.addExtension "moved"
+  let owner : Owner UInt64 := ⟨key, 1⟩
+  let prepare (path : System.FilePath) := do
+    let (identity, db) ← SQLiteManagedRetention.openPinned sqlite path
+    db.completion.reserve key
+    require ((← db.completion.grant key 1 ⟨8, none, "shared"⟩) = .recorded (.granted 0))
+      "missing roster grant"
+    let some dispatch ← db.completion.dispatch key | throw (IO.userError "missing roster dispatch")
+    require ((← db.stage key dispatch current) = .staged ∧ (← db.confirm current))
+      "missing roster confirmation"
+    return (identity, db, dispatch)
+  let (first, active, dispatch) ← prepare left
+  let (second, other, _) ← prepare right
+  require (first ≠ second) "independent histories shared an identity"
+  let reopen := SQLiteManagedRetention.reopenStore sqlite
+  let refused (label : String) (action : IO Unit) := do
+    let .error _ ← EIO.toBaseIO action | throw (IO.userError s!"unexpected success for {label}")
+  refused "unknown path" (discard (reopen moved first))
+  require (!(← moved.pathExists)) "reopening provisioned a missing history"
+  refused "other history" (discard (reopen right first))
+  require ((← active.completion.resolve key 8 0 (.succeeded current)) = .committed ∧
+    (← active.acquire current holder) = .held) "missing active use"
+  let released ← IO.mkRef false
+  let backend : Releaser UInt64 ByteArray := ⟨fun who ref => do
+    require (who = owner ∧ ref = current) "release changed the binding"
+    unless ← released.get do
+      released.set true
+      throw (IO.userError "release reply lost")⟩
+  let attempt := fun a b => reclaimTogether a [b] backend owner current
+  let saved ← reopen left first
+  require ((← attempt other saved) = .completionPending) "pending completion allowed release"
+  require ((← other.completion.resolve key 8 0 (.succeeded current)) = .committed)
+    "pending history could not complete"
+  -- Move the held history and put the drained history at its old path.
+  IO.FS.rename left moved
+  IO.FS.rename right left
+  let drained ← reopen left second
+  refused "reserve" (active.completion.reserve ⟨8, 9⟩)
+  refused "grant" (discard (saved.completion.grant key 1 ⟨8, none, "shared"⟩))
+  refused "dispatch" (discard (saved.completion.dispatch key))
+  refused "resolve" (discard (saved.completion.resolve key 8 0 (.succeeded current)))
+  refused "read" (discard (saved.completion.read key))
+  refused "stage" (discard (saved.stage key dispatch current))
+  refused "confirm" (discard (saved.confirm current))
+  refused "acquire" (discard (saved.acquire current holder))
+  refused "end use" (discard (saved.endUse current holder))
+  refused "retire" (discard (attempt drained saved))
+  let .unknown ← drained.completion.read ⟨8, 9⟩ | throw (IO.userError "wrong history reserved work")
+  let held ← reopen moved first
+  require ((← attempt drained held) = .consumersActive ∧ !(← released.get))
+    "a live hold allowed release"
+  require (← held.endUse current holder) "could not end the held use"
+  let .error (.userError "release reply lost") ← EIO.toBaseIO (attempt drained held)
+    | throw (IO.userError "expected lost release reply")
+  let recovered ← reopen moved first
+  let peer ← reopen left second
+  require ((← attempt peer recovered) = .ready owner ∧ (← recovered.acquire current holder) = .ended)
+    "release retry changed the owner or forgot the ended use"
+  for db in [peer, recovered] do
+    require ((← db.acquire current ⟨9, 1⟩) = .unavailable) "retry reopened a closed reference"
+    let .terminal (.succeeded ref) ← db.completion.read key | throw (IO.userError "lost decision")
+    require (ref = current) "retry changed the success reference"
+  -- Once enrolled, loss of the identity row must stop both recovery and enrollment.
+  discard <| IO.Process.run {
+    cmd := sqlite.toString
+    args := #["-batch", "-bail", "-init", "/dev/null", "--", left.toString,
+      "DELETE FROM hydra_retained_lineage;"]
+  }
+  refused "missing identity" (discard (reopen left second))
+  refused "replace lost identity" (discard (SQLiteManagedRetention.openPinned sqlite left))
+
 private def sql (sqlite database : System.FilePath) : IO Unit := do
   let first ← SQLiteManagedRetention.openStore sqlite database
   let competing ← SQLiteManagedRetention.openStore sqlite database
@@ -135,6 +211,7 @@ private def sql (sqlite database : System.FilePath) : IO Unit := do
   for index in [:8] do race first competing index
   sharedUses sqlite database false
   sharedUses sqlite database true
+  rosterRecovery sqlite database
 
 private def live (sqlite nix nixStore directory : System.FilePath) : IO Unit := do
   let directory ← IO.FS.realPath directory

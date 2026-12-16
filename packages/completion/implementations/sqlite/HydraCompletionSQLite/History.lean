@@ -26,14 +26,11 @@ public def atIdentity (domain identity : String) (executable database : System.F
     LedgerLineage :=
   ⟨domain, identity, discard (guarded domain identity executable database "SELECT 1;")⟩
 
-/-- Bind to one reservation history. Provision a fresh identity only when
-the lineage table is first introduced. An existing but empty table indicates
-lost identity and must not silently acquire a replacement. Writable copies of
-a single history still require deployment fencing. -/
-public def pin (executable database : System.FilePath) (tablePrefix : String) : IO LedgerLineage := do
+private def pinUsing (execute : System.FilePath → System.FilePath → String → IO String)
+    (executable database : System.FilePath) (tablePrefix : String) : IO LedgerLineage := do
   unless validPrefix tablePrefix do throw (IO.userError "invalid SQLite ledger namespace")
   let database ← absoluteDatabasePath database
-  let identity ← query executable database s!"
+  let identity ← execute executable database s!"
     PRAGMA temp_store = MEMORY;
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE provision AS SELECT NOT EXISTS (
@@ -48,6 +45,24 @@ public def pin (executable database : System.FilePath) (tablePrefix : String) : 
   unless identity.utf8ByteSize == 64 && (Sql.decodeBlob identity).isSome do
     throw (IO.userError "missing or invalid SQLite ledger identity")
   return atIdentity tablePrefix identity executable database
+
+/-- Bind to one reservation history. Provision a fresh identity only when
+the lineage table is first introduced. An existing but empty table indicates
+lost identity and must not silently acquire a replacement. Writable copies of
+a single history still require deployment fencing. -/
+public def pin (executable database : System.FilePath) (tablePrefix : String) : IO LedgerLineage :=
+  pinUsing (fun exe path sql => query exe path sql) executable database tablePrefix
+
+/-- Provision with a post-commit marker, including when first enrolling
+an existing completion history. -/
+public def pinLines (executable database : System.FilePath) (tablePrefix : String) : IO LedgerLineage :=
+  pinUsing (fun exe path sql => queryLines exe path sql) executable database tablePrefix
+
+/-- Require the saved identity inside the transaction and a completion
+marker after the commit. Statements terminate on separate lines. -/
+public def queryPinnedLines (lineage : LedgerLineage) (executable database : System.FilePath)
+    (sql : String) : IO String :=
+  Hydra.Sql.SQLite.Lineage.guardedLines lineage.domain lineage.identity executable database sql
 
 /-- Execute a single statement or a single explicit transaction beginning
 with BEGIN or BEGIN IMMEDIATE against the pinned SQLite history. The identity
@@ -123,9 +138,10 @@ public def reserveRecoverableUsing (execute : String → IO String)
     ON CONFLICT (request_id, generation) DO UPDATE SET state = 'pending'
       WHERE {tablePrefix}_requests.state = 'unknown';"
 
-public def reserveRecoverable (executable database : System.FilePath)
-    (tablePrefix : String) (key : Key) : IO Unit :=
-  discard <| queryLines executable database s!"
+/-- Check both reservation insertion and the resulting pending state. -/
+public def reserveCheckedUsing (execute : String → IO String) (tablePrefix : String)
+    (key : Key) : IO Unit :=
+  discard <| execute s!"
     BEGIN IMMEDIATE;
     CREATE TEMP TABLE reservation (ok INTEGER NOT NULL CHECK (ok = 1));
     INSERT INTO reservation SELECT 1 WHERE NOT EXISTS (
@@ -138,6 +154,10 @@ public def reserveRecoverable (executable database : System.FilePath)
       SELECT 1 FROM {tablePrefix}_requests WHERE {keyCondition key}
         AND state = 'pending' AND winning_operation IS NULL);
     COMMIT;"
+
+public def reserveRecoverable (executable database : System.FilePath)
+    (tablePrefix : String) (key : Key) : IO Unit :=
+  reserveCheckedUsing (fun sql => queryLines executable database sql) tablePrefix key
 
 private def insertGrant (tablePrefix : String) (key : Key) (operation : UInt64)
     (request : GrantRecovery.Request UInt64 String) (descriptor : String) : String := Id.run do
@@ -188,12 +208,17 @@ public def grantBatch (tablePrefix : String) (key : Key) (operation : UInt64)
 
 /-- Share the exact comparison and receipt transaction for unreserved
 SQLite histories. The prefix names the adapter's fixed table namespace. -/
-public def grantRecoverable (executable database : System.FilePath) (tablePrefix : String)
+public def grantRecoverableUsing (execute : String → IO String) (tablePrefix : String)
     (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
     IO GrantRecovery.Result := do
   let descriptor ← Sql.encodeDispatchDescriptor request.descriptor
   let command := grantBatch tablePrefix key operation request descriptor
-  Sql.parseGrantResult (← queryLines executable database command)
+  Sql.parseGrantResult (← execute command)
+
+public def grantRecoverable (executable database : System.FilePath) (tablePrefix : String)
+    (key : Key) (operation : UInt64) (request : GrantRecovery.Request UInt64 String) :
+    IO GrantRecovery.Result :=
+  grantRecoverableUsing (fun sql => queryLines executable database sql) tablePrefix key operation request
 
 /-- Record a first grant and hand off the attempt only on the fresh insertion
 that won it. A lost reply can leave a durable grant, whose observation alone
