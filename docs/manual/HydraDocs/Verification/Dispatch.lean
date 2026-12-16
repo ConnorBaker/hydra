@@ -143,6 +143,16 @@ The guest keeps its disk and address. Placing SQLite and its sidecars on `/run` 
 
 The replacement journal contains no attempts or reports. Only the new registration changes the compared PostgreSQL histories. The original slot stays charged, the writer stays at epoch zero and the first output still matches the worker’s copy. The listener, reconciler, worker and both PostgreSQL services keep their original systemd invocation IDs. This check leaves authorization of a successor and eventual release of the outstanding charge open.
 
+The six-guest {ref "bare-metal-nixos-ha"}[bare-metal NixOS] check passed at `59f3d752d` on x86-64 Linux in 58.55 s (59.18 s including cleanup). The first frontend withheld the committed redirect and lost power. Its successor took the same browser address. The worker built the first reported output from a pre-staged derivation while the evaluator journal was still open. Cutting power to the evaluator erased its tmpfs journal. The browser repeated the same form while the host was down and again after reboot. Both replies redirected to the original jobset with HTTP 303. The next page confirmed the original run, and the saved invocation, scope, token, submission and binding matched exactly.
+
+The new journal at the old address stayed empty. The controller reported `wrong evaluator authority` and kept the original evaluation pending and charged. The worker’s output still verified. A separately enrolled spare on the builder host evaluated a different jobset with a fresh token. Both the derivation and the output were absent there before submission. The worker built and verified the new output. The spare’s evaluation and both builds released their slots. The controller, its SQLite registry and ledger, and the launch authority survived throughout. This check leaves recovery of the lost attempt and failover of those authorities open.
+
+```
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-browser-journal-spare
+```
+
+The result was `/nix/store/6hgm1azaxy98kym0lbszwwa557y402jf-vm-test-run-hydra-nixos-ha-browser-journal-spare`.
+
 ## Bind the grant to a worker and ledger
 
 :::table +header
