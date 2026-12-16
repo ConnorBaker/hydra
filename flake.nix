@@ -422,6 +422,10 @@
             hydra = self;
             openEvaluation = true;
           };
+          nixos-ha-browser-journal-spare = import ./examples/nixos-ha/browser/test.nix {
+            hydra = self;
+            journalSpare = true;
+          };
           nixos-ha-route-authority = import ./examples/nixos-ha/routed/test.nix {
             hydra = self;
             managedRoute = true;

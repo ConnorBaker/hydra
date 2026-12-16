@@ -2,13 +2,28 @@
   hydra,
   executionRecovery ? false,
   openEvaluation ? false,
+  journalSpare ? false,
   system ? "x86_64-linux",
 }:
 assert !(executionRecovery && openEvaluation);
+assert !journalSpare || (!executionRecovery && !openEvaluation);
 let
   pkgs = hydra.inputs.nixpkgs.legacyPackages.${system};
   inherit (pkgs) lib;
   retainDisk = executionRecovery || openEvaluation;
+  freshJobs = pkgs.writeText "spare-jobs.nix" ''
+    { greeting = derivation {
+        name = "hydra-spare-greeting";
+        system = "builtin";
+        builder = "builtin:buildenv";
+        derivations = [
+          "true" 5 1 (builtins.storePath "${pkgs.writeTextDir "greeting.txt" "Hello from the spare!\n"}")
+        ];
+        manifest = builtins.toFile "manifest.nix" "[]";
+        allowSubstitutes = false;
+      };
+    }
+  '';
   gatedIets = pkgs.writeShellScript "browser-gated-iets" ''
     set -eu
     state=/var/lib/hydra-fleet/data
@@ -35,7 +50,7 @@ pkgs.testers.runNixOSTest (
         second = address "second";
         caller = address "caller";
       }
-      // lib.optionalAttrs retainDisk {
+      // lib.optionalAttrs (retainDisk || journalSpare) {
         # Detail reads can depend on a live evaluator. Probe local HTTP instead.
         probePath = "/static/css/hydra.css";
       }
@@ -47,7 +62,9 @@ pkgs.testers.runNixOSTest (
   in
   {
     name =
-      if openEvaluation then
+      if journalSpare then
+        "hydra-nixos-ha-browser-journal-spare"
+      else if openEvaluation then
         "hydra-nixos-ha-browser-open-evaluation"
       else if executionRecovery then
         "hydra-nixos-ha-browser-execution"
@@ -68,6 +85,16 @@ pkgs.testers.runNixOSTest (
       };
       second = host "second" 1024;
       caller = { };
+    }
+    // lib.optionalAttrs journalSpare {
+      primary = {
+        imports = [ (host "worker" 2048) ];
+        services.hydra-fleet.bindAddress = lib.mkForce (address "primary");
+        virtualisation.fileSystems."/var/lib/hydra-fleet" = {
+          device = "tmpfs";
+          fsType = "tmpfs";
+        };
+      };
     };
     testScript = ''
       import json
@@ -89,13 +116,24 @@ pkgs.testers.runNixOSTest (
       first_probe = "${nodes.first.services.keepalived.vrrpScripts.web.script}"
       second_probe = "${nodes.second.services.keepalived.vrrpScripts.web.script}"
       ${builtins.readFile ./wait_for_frontend.py}
-      gated_iets = ${builtins.toJSON (if openEvaluation then toString gatedIets else "")}
-      ${builtins.readFile ./prepare.py}
+      gated_iets = ${builtins.toJSON (if openEvaluation || journalSpare then toString gatedIets else "")}
       ${
-        if openEvaluation then
+        builtins.readFile ./forms.py
+        + (if journalSpare then "" else "\n\n" + builtins.readFile ./prepare.py)
+      }
+      ${
+        if journalSpare then
           ''
             gate_sleep = "${pkgs.coreutils}/bin/sleep"
-            ${builtins.readFile ./open_evaluation.py}
+            primary_ip = "${address "primary"}"
+            fresh_jobs = "${freshJobs}"
+            ${builtins.readFile ./capture.py}
+            ${builtins.readFile ./journal_spare.py}
+          ''
+        else if openEvaluation then
+          ''
+            gate_sleep = "${pkgs.coreutils}/bin/sleep"
+            ${builtins.readFile ./capture.py + "\n\n" + builtins.readFile ./open_evaluation.py}
           ''
         else
           builtins.readFile ./browser.py
