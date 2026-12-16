@@ -51,8 +51,7 @@ Run the six-guest check from the Hydra root on x86_64 Linux.
 ```sh
 mkdir -p .lake/tmp
 export TMPDIR="$PWD/.lake/tmp"
-nix build -L --no-link --impure --expr \
-  'import ./examples/nixos-ha/automatic/test.nix { hydra = builtins.getFlake (toString ./.); }'
+nix build -L --no-link .#checks.x86_64-linux.nixos-ha-patroni
 ```
 
 The driver briefly stops the asynchronous replica's Patroni supervisor
