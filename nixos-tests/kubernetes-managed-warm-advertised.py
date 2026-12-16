@@ -105,6 +105,8 @@ class AdvertisedTransfer(InputTransfer):
             origin.succeed(f"mv {info} {state}/removed && mv {state}/hidden {archive}")
             self.blocked(narinfo(self.input), [input_url])
             assert kube1.succeed("cat " + quote(self.input)) == "managed scheduled result\n"
+            if replication is not None:
+                replication.recover(self)
             origin.succeed(f"mv {state}/removed {info}")
 
     def preseal(self):
