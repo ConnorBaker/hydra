@@ -34,27 +34,40 @@ public abbrev Inbox := State (List String) Job String Bool
 /-- The protected prefix can include a terminal marker. Its coverage and
 outcome need independent evidence for this invocation and input. -/
 public structure Producer where
+  /-- Identity of this run, even for repeated evaluation of the same inputs. -/
   invocation : Nat
+  /-- The observed inputs and their provenance. -/
   source : Evaluation.InputObservation Nat Nat Nat
+  /-- Reports and any terminal marker from the protected history. -/
   journal : List Delivery
+  /-- All entries agree by position and name and respect the declared bound. -/
   consistent : ∃ inbox, Witnesses inbox journal
+  /-- Independent evidence rule for terminal results and coverage. -/
   certifies : Nat → Evaluation.InputObservation Nat Nat Nat →
     ReportStream.EndMarker (List String) Bool → Prop
+  /-- The actual marker meets that rule for this invocation and source. -/
   verified : ∀ m, .ended m ∈ journal → certifies invocation source m
 
 /-- A policy refresh changes permissions or input availability while
 keeping the shared ledger and its charges. -/
 public structure Policy where
+  /-- Current permission for the key, worker and work. -/
   allowed : Key → Nat → Work → Bool
+  /-- Current worker compatibility with this job. -/
   compatible : Nat → Job → Bool
+  /-- Availability of the required inputs at the worker. -/
   usable : Nat → Work → Bool
 
 /-- A page may repeat or omit entries, including the end marker. -/
 public inductive Contact where
+  /-- Read reports or a terminal marker with their attribution. -/
   | page (invocation : Nat) (source : Evaluation.InputObservation Nat Nat Nat)
       (events : List Delivery)
+  /-- Lose contact and resume with the durable state unchanged. -/
   | cut
+  /-- Observe a policy change at the authority. -/
   | refresh (policy : Policy)
+  /-- Request first assignment under the current policy. -/
   | attempt (candidate : Candidate)
 
 /-- Journal inclusion specifies an authenticated page independently of
