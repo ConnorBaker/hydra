@@ -296,7 +296,7 @@ To enforce fixed registration ownership, add the same optional `scopeOwners` arr
 ]
 ```
 
-1. Add `remote.independentRegistry` with `authority`, `host`, `port`, optional `timeoutMs` (default 2000) and the complete `invocationRanges` array described below. Start the gateway once with the listener offline. It pins the quota and range plan before failing its startup probe. Verify that the failure was the expected connection refusal.
+1. Add `remote.independentRegistry` with `authority`, `host`, `port`, optional `timeoutMs` (default 2000) and the complete `invocationRanges` array described below. Start the gateway once with the listener offline. It pins the quota and range plan before failing its startup probe. Their combined SQLite binding, including any scope map, must fit in 16,384 UTF-8 bytes. Verify that the failure was the expected connection refusal.
 2. Read the policy from that gateway database. Set the listener’s top-level `admissionPolicy` to the resulting JSON object. Keep the entire quota, including the sorted `scopeOwners` if present. Copy `authority` and `invocationRanges` from the route. Use `hydra-trigger-registry --initialize registry.json` once for this empty owner. Initialization exits without serving.
 
 ```
