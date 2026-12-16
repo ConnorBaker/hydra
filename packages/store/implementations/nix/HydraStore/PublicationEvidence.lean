@@ -297,6 +297,42 @@ establish physical identity, NAR availability or continuous retention. -/
   checkReferences client receipt.table paths.toList
   return paths
 
+/-- Preserve every occurrence in the selection, including repeated roots.
+Check each recursive answer before combining their paths. -/
+@[expose] public def requisitesFor (client : Nix.Client) (table : Table) :
+    List Artifact → IO (List String)
+  | [] => pure []
+  | root :: rest => do
+    let paths ← client.requisites root.path
+    unless checkRequisites table root.path paths do
+      throw (IO.userError s!"Nix requisites differ for {root.path}")
+    return paths.toList ++ (← requisitesFor client table rest)
+
+/-- Require the precise union, even when a closed table has extra components. -/
+@[expose] public def exactCoverage (table : Table) (paths : List String) : Bool :=
+  decide (table.keys = (Std.TreeSet.ofList paths).toList)
+
+/-- Each covered path has a unique position among the direct queries. -/
+public theorem exactCoverage_sound {table : Table} {paths : List String}
+    (covered : exactCoverage table paths = true) :
+    table.keys.Nodup ∧ {x | x ∈ table.keys} = {x | x ∈ paths} := by
+  refine ⟨Std.TreeMap.nodup_keys, ?_⟩
+  unfold exactCoverage at covered
+  rw [of_decide_eq_true covered]
+  ext
+  simp [Std.TreeSet.mem_toList, Std.TreeSet.mem_ofList]
+
+/-- Audit one complete selection. Check the direct row of a shared
+dependency once. Output names and attachments belong to the caller's
+selection check. This operation does not acquire a lease. -/
+@[expose] public def Receipt.auditSelection (receipt : Receipt) (client : Nix.Client) : IO Unit := do
+  unless receipt.selector == client.store do
+    throw (IO.userError "expected the captured store selector")
+  let paths ← requisitesFor client receipt.table receipt.roots.toList
+  unless exactCoverage receipt.table paths do
+    throw (IO.userError "the selected closures do not cover precisely the recorded rows")
+  checkReferences client receipt.table receipt.table.keys
+
 private def invoke (nix : System.FilePath) (client : Nix.Client) (arguments : Array String)
     (input : Option String := none) : IO String := do
   let result ← IO.Process.output {
