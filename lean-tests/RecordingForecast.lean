@@ -148,10 +148,52 @@ private def rejectionCases (input : Json) : IO Unit := do
   -- Each worker supports a cell, but no common slot remains.
   reject "disjoint cells" (baseline #[seriesA, cpu "B" #[some 0, none, some 0, none, some 0]])
 
+open Hydra.Controller.Planning in
+private def checkRun (cfg : RecordingForecast.Config) (retained : RecordingForecast.RetainedCpu)
+    (pick : Snapshot.Selection) : IO Unit := do
+  let run : RecordingFile.Run := {
+    request := pick.requestId, alternative := pick.alternative.id, worker := "B"
+    execution := ⟨"authority", pick.requestId, "assigned-B"⟩
+    build := "current-B", scope := ⟨"meter", "active-B", .resourceGroup, some .charged⟩
+    reference := .postSpawn, originMs := cfg.grid.originMs, originUsec := 700, eventUsec := 700 }
+  let collect (event delay : Nat) (counters : Array (Option Nat)) : IO Recording := do
+    let index ← IO.mkRef 0
+    let source : Hydra.Usage.PhaseSampler.Source := {
+      execution := run.execution, incarnation := run.build, worker := run.worker
+      workKey := "jobs", kind := .evaluation, scope := run.scope, clock := .elapsed
+      read := do
+        let i ← index.get
+        index.set (i + 1)
+        let some value := counters[i]? | return none
+        return some ⟨run.build, event + delay + i * 100, value, none, none⟩ }
+    let some row ← collectFrom source run.reference event 4 (pure ())
+      | throw (IO.userError "lost selected execution")
+    return row
+  let check := fun (x : RecordingFile.Run) => x.fits cfg retained
+  let busy := #[some 70, some 165]
+  let row ← collect 700 0 busy
+  let late := { run with eventUsec := 800 }
+  expect (!(check run { row with profile.citation.recordedAtMs := run.originMs - 1 }))
+    "recorded before the calibrated origin"
+  expect (check run row && check run (← collect 700 0 (busy.push (some 165))))
+    "aligned selected prefix did not fit"
+  expect (check late (← collect 800 0 #[some 70, some 70])) "measured zero in idle slot"
+  expect (!(check late (← collect 800 0 busy)) && !(check run (← collect 700 100 busy)))
+    "late event or first reading reused the busy slot"
+  expect (!(check run (← collect 700 0 #[some 70, some 165, some 165, some 315])) &&
+    !(check run (← collect 700 1 busy))) "clipped high phase or partial cell"
+  for endValue in [none, some 69, some 166] do
+    expect (!(check run (← collect 700 0 #[some 70, endValue]))) "unknown or excessive CPU"
+  for other in [{ run with worker := "A" }, { run with execution.occurrence := "replacement" },
+      { run with build := "other" }, { run with reference := .launch },
+      { run with originMs := run.originMs + 1 }, { run with eventUsec := 699 },
+      { run with scope.identity := "other" }] do
+    expect (!(check other row)) "unmatched selected occurrence"
+
 private inductive ForecastCase where
   | disabled
   | unavailable
-  | projected (heldA heldB : Nat)
+  | projected (heldA heldB : Nat) (tailB : Nat := 950)
 
 open Hydra.Controller.Planning in
 private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (path : System.FilePath)
@@ -190,12 +232,12 @@ private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (pa
     | .unavailable, [] => do
       expect (effect == some .unavailable) "silent loss of comparison"
       pure incumbent
-    | .projected heldA heldB, [(forecast, proposed)] => do
+    | .projected heldA heldB tailB, [(forecast, proposed)] => do
       let dimensions := fun (w : String) (held : Nat) =>
         #[0, 1].map fun slot => (⟨PhaseTelemetry.name w .cpuMilli slot, 1000, held⟩ : Snapshot.Resource)
       let expected : Snapshot := ⟨hard.id ++ "/forecast",
         hard.resources ++ dimensions "A" heldA ++ dimensions "B" heldB,
-        #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1,950,950,0,0]⟩, ⟨"b", "B", #[1,0,0,950,950]⟩]⟩]⟩
+        #[⟨"1/0", .evaluation, #[⟨"a", "A", #[1,950,950,0,0]⟩, ⟨"b", "B", #[1,0,0,950,tailB]⟩]⟩]⟩
       expect (forecast == expected) "unexpected projection or changed offers"
       -- Files stay fixed during this comparison and its diagnostic replay.
       let raw ← IO.ofExcept (Json.parse (← IO.FS.readFile path))
@@ -229,6 +271,11 @@ private def checkComparison (clippedA : Bool) (solver : Option Highs.Config) (pa
         pure incumbent
       else
         let #[pick] := proposed.selected | throw (IO.userError "missed a feasible offer")
+        if tailB == 0 then
+          let some retained := single pick.alternative.id | throw (IO.userError "missing replay")
+          expect (retained.projection == forecast && retained.alternative == pick.alternative)
+            "wrong selected replay"
+          checkRun cfg retained pick
         let restored := chosen pick.alternative.id pick.alternative.machine
         expect (effect == some (if restored == incumbent then .preserved else .changed))
           "effect did not describe the projected choice"
@@ -549,6 +596,8 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
   write sourceB other
   let manifest := observed.setObjVal! "validUntilMs" (toJson (now + 10))
     |>.setObjVal! "offers" (toJson #[target now "a" busy a, target now "b" other b])
+  -- The synthetic cut is one millisecond past both historical captures.
+  IO.sleep 2
   let capture ← captureFor b.request.descriptor
   let load := fun worker n => IO.FS.writeFile (file worker) (sample worker (some n) now).compress
   for backend in [none, some solver] do
@@ -558,6 +607,10 @@ private def checkCalls (solver : Highs.Config) (directory : System.FilePath) (in
     load "B" 5
     run "without" .disabled
     run "only B fits" (.projected 100 50)
+    write sourceB { other with
+      profile.points := #[⟨100, some 95, none, none⟩, ⟨100, some 0, none, none⟩] }
+    run "busy then idle" (.projected 100 50 0)
+    write sourceB other
     -- Keep the two visible slots unchanged and append a busier interval
     -- to A alone. Checking the winning B would miss A's unscored tail.
     write sourceA { busy with profile.points := busy.profile.points.push ⟨100, some 150, none, none⟩ }
