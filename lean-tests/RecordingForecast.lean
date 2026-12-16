@@ -644,6 +644,54 @@ private def checkSpan : IO Unit := do
     long.report.issues.any (·.dimension == some (PhaseTelemetry.name "A" .cpuMilli 2)))
     "unmeasured tail changed the two covered slots"
 
+-- Replay the two meter contracts through collection and the aligned
+-- projector. A third, synthetic source can actually observe runnable zero.
+private def endpointGauges : IO Unit := do
+  let capture := fun (scope : Hydra.Usage.PhaseProfile.Scope) (runnable : Option Nat) => do
+    let samples : Array Hydra.Usage.PhaseSampler.Reading := #[
+      ⟨"child", 500, some 7, none, some 999⟩,
+      ⟨"child", 600, some 7, none, some 17⟩,
+      ⟨"child", 700, some 57, runnable, some 0⟩,
+      ⟨"replacement", 800, some 57, some 1000, some 999⟩]
+    let next ← IO.mkRef 0
+    let source : Hydra.Usage.PhaseSampler.Source := {
+      execution := ⟨"history", "1", "start"⟩
+      incarnation := "child", worker := "A", workKey := "jobs", scope, clock := .elapsed
+      read := do
+        let i ← next.get
+        next.set (i + 1)
+        return samples[i]? }
+    let some row ← collectFrom source .launch 500 4 (pure ())
+      | throw (IO.userError "missing realization recording")
+    expect (row.stopped == .sourceUnavailable && row.profile.points.size == 2)
+      "replacement contributed a gauge"
+    return row
+  let process ← capture ⟨"process", "child", .process, some .physicalFootprint⟩ none
+  let group ← capture ⟨"group", "unit", .resourceGroup, some .charged⟩ none
+  let measured ← capture ⟨"probe", "child", .process, some .physicalFootprint⟩ (some 0)
+  let charges := fun (row : Recording) (worker : String) (metric : Metric)
+      (basis : Measurement) (width : Nat) =>
+    let offer : RecordingForecast.Offer := ⟨"1/0", "a", 0,
+      ⟨"A", "jobs", .realization, row.profile.citation, row.profile.execution, .launch, 1⟩⟩
+    let series : Series := ⟨worker, metric, 1000, #[some 0, some 0], some basis⟩
+    let grid : Grid := ⟨row.profile.citation.recordedAtMs, width, 2, #[series], some .elapsed⟩
+    (offer.recordedCharges grid row grid.originMs series).map Except.toOption
+  let footprint : Measurement := ⟨.process, some .physicalFootprint⟩
+  let charged : Measurement := ⟨.resourceGroup, some .charged⟩
+  for (row, basis) in [(process, footprint), (group, charged)] do
+    expect (charges row "A" .cpuMilli basis 100 == #[some 0, some 500] &&
+      charges row "A" .memoryBytes basis 100 == #[some 17, some 0] &&
+      charges row "A" .runnableMilli basis 100 == #[none, none] &&
+      charges row "B" .runnableMilli basis 100 == #[some 0, some 0])
+      "mixed CPU use, endpoint gauges or other-worker zeros"
+  expect (charges process "A" .cpuMilli charged 100 == #[none, none] &&
+    charges group "A" .cpuMilli footprint 100 == #[none, none] &&
+    charges process "A" .memoryBytes { footprint with memoryBasis := some .charged } 100 == #[none, none])
+    "crossed measurement domain or byte basis"
+  expect (charges measured "A" .runnableMilli footprint 100 == #[none, some 0] &&
+    charges measured "A" .runnableMilli footprint 200 == #[none, none])
+    "a measured zero filled an overlapping gap"
+
 private def fixture (solver : Highs.Config) (exe : String) (directory : System.FilePath) : IO Unit := do
   checkSpan
   let input ← inputs directory
@@ -702,4 +750,5 @@ private def fixture (solver : Highs.Config) (exe : String) (directory : System.F
 
 def main (args : List String) : IO Unit := do
   let [exe, solver, timeout] := args | throw (IO.userError "expected hydra-phase-forecast, highs and timeout")
+  endpointGauges
   IO.FS.withTempDir (fixture ⟨solver, timeout, 5000⟩ exe)
