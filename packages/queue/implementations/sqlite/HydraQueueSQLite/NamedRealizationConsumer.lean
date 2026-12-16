@@ -13,7 +13,7 @@ import all Init.System.IO
 public import HydraCompletionSQLite.History
 import all HydraCompletionSQLite.History
 import all Init.System.ST
-import HydraQueueSQLite.DurableQueue.Cursor
+import HydraQueueSQLite.DurableQueue.HeldRound
 public import Std.Data.HashMap
 
 /-! Recover a bounded page of named realization holds from a SQLite queue. -/
@@ -215,26 +215,15 @@ public def runFile (file : System.FilePath) (first last : UInt64) (once : Bool)
   let ledger ← attach id store journal inspect
   let settleUnused := fun (h : Control.DispatchHandle) =>
     discard <| Recovery.settleUnusedNamedSQLite sqlite config.ledger lineage scope h.key h.dispatch
-  let observe ← DurableQueue.SQLiteCursor.openRealizationSweep sqlite config.ledger
-    (config.realizationWorkers.map (·.claimant)) lineage
+  let source ← DurableQueue.HeldRound.SQLite.openSource sqlite config.ledger
+    (.realization first last (config.realizationWorkers.map (·.claimant))) lineage batch
   repeat
     if ← IO.checkCanceled then return
     try
       verify
-      DurableQueue.WindowCursor.withPage observe
-        (fun after => ResourceReservedSQLite.heldRound sqlite config.ledger last after batch first
-          (some lineage)) fun rows finish => do
-        let tasks ← rows.mapM fun row => IO.asTask (prio := .dedicated) do
-          advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
-            (some settleUnused) row.call row.assignment
-        let mut failed := false
-        for (row, task) in rows.zip tasks do
-          if let .error cause ← IO.wait task then
-            failed := true
-            IO.eprintln s!"hydra-scheduler: held realization {row.anchor}: {cause}"
-        verify
-        finish do
-          if failed && once then throw (IO.userError "the realization pass had unavailable observations")
+      DurableQueue.HeldRound.run source (fun row =>
+        advanceWith ledger (verifySQLite id sqlite config.ledger) clients[row.call.request.claimant]?
+          (some settleUnused) row.call row.assignment) verify once
     catch cause =>
       if once then throw cause
       IO.eprintln s!"hydra-scheduler: realization sweep: {cause}"
