@@ -295,6 +295,7 @@ public import HydraSessions.JointObservation
 public import HydraWorkerLaws.Protocol.NamedAuthority
 public import HydraWorkerLaws.Protocol.NamedAuthority.Rebind
 public import HydraWorkerLaws.Protocol.NamedAuthority.Staging
+public import HydraWorkerFilesystemLaws.NixExecutionBoundary.InputRetention
 public import HydraDeliveryProtocolLaws.Protocol.NamedDelivery
 public import HydraEvaluationLaws.Protocol.PagedReportDelivery
 public import HydraPlacementSession.Protocol.Placement

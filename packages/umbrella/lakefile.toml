@@ -305,6 +305,10 @@ name = "hydra-lib-worker-filesystem"
 path = "../worker/implementations/filesystem"
 
 [[require]]
+name = "hydra-lib-worker-filesystem-laws"
+path = "../worker/implementations/filesystem-laws"
+
+[[require]]
 name = "hydra-lib-worker-laws"
 path = "../worker/laws"
 

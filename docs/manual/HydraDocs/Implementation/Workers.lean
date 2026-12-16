@@ -48,6 +48,7 @@ import HydraNixExecutionRecovery.Boundary
 import HydraManagedBuild.NixExecutionBoundary.Build
 import HydraNixExecution.NixExecutionBoundary.Result
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Retirement
+import HydraWorkerFilesystemLaws.NixExecutionBoundary.InputRetention
 import HydraWorkerLaws.ExecutionAuthority.ReportCut
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Joined
 import HydraWorkerFilesystemLaws.NixExecutionBoundary.Positive
