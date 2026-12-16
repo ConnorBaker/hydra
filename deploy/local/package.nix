@@ -36,6 +36,8 @@ in
 pkgs.writeShellApplication {
   name = "hydra";
   inheritPath = false;
+  # The local scheduler runs the raw component and decodes compressed gRPC replies.
+  runtimeInputs = pkgs.lib.optional (scheduler != null) pkgs.gzip;
   derivationArgs.postCheck = ''
     ${python} ${./lean-local-test.py} ${./lean-local.py}
   '';
