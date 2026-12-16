@@ -1,3 +1,4 @@
+import HydraEvaluationShardSQLite.Delegation
 import HydraEvaluationShardGrpc.Calls
 import Std.Sync.Mutex
 
@@ -136,7 +137,92 @@ private def drive (input : Input) (leftHost rightHost : String) (port : UInt16) 
     | throw (IO.userError "the changed binding created a journal attempt")
   IO.println (Json.mkObj observed.toList).compress
 
+namespace Delegated
+
+open Hydra.Controller.ShardAuthority
+open Hydra.Controller.ShardAuthority.SQLite
+
+-- The VM client checks the exact source, report ordinals and terminal on each
+-- page. These are its normalized observations, not authenticated journal reads.
+private structure Evidence where
+  input : String
+  left : String
+  leftOrdinal : Nat
+  diagnostic : String
+  right : String
+  deriving FromJson
+
+private def applyEntry (registry : Registry) (parent : Parent) : Ledger.Committed → IO Unit
+  | .command op request reply => do
+    check s!"unexpected receipt for {op}"
+      (decide ((← registry.submit parent.id op request) = .recorded reply))
+  | .report submitted canonical => do
+    check s!"wrong canonical citation for {submitted.name}"
+      (decide ((← registry.acceptReport submitted) = .recorded canonical))
+
+def runPhase (phase sqlite database payload : String) : IO Unit := do
+  let evidence : Evidence ← IO.ofExcept (Json.parse payload >>= fromJson?)
+  let parent : Parent := ⟨"42", evidence.input, ⟨"root", "left,right"⟩⟩
+  let right : Obligation := ⟨"right", "right"⟩
+  let root : Assignment := ⟨1, "left/42/5"⟩
+  let old : Assignment := ⟨1, "right/42/6"⟩
+  let fresh : Assignment := ⟨2, "right/42/8"⟩
+  let roster : Ledger.Roster := ⟨parent, "fixture top-level names v1",
+    [("root", root.worker), (right.id, old.worker), (right.id, fresh.worker)]⟩
+  let leftJob : Report := ⟨parent, "root", root, evidence.leftOrdinal, ["left", "job"], evidence.left⟩
+  let rightJob : Report := ⟨parent, right.id, old, 0, ["right", "job"], evidence.right⟩
+  let replacement := { rightJob with assignment := fresh }
+  let incompatible := { replacement with fact := "incompatible" }
+  let delegate := Command.settle "root" root "left" evidence.diagnostic #[right]
+  let finish := Command.settle right.id fresh "right" "completed" #[]
+  let seed : Array Ledger.Committed := #[
+    .command "start" (.claim "root" 0 root.worker) (.assigned root),
+    .report leftJob leftJob,
+    .command "delegate" delegate .settled,
+    .command "assign" (.claim right.id 0 old.worker) (.assigned old),
+    .report rightJob rightJob]
+  let claim := Ledger.Committed.command "replace" (.claim right.id 1 fresh.worker) (.assigned fresh)
+  let suffix : Array Ledger.Committed := #[
+    .report replacement rightJob,
+    .command "finish" finish .settled]
+  let verify : CheckSettlement := fun bound scope owner covered proof children => do
+    let request := Command.settle scope.id owner covered proof children
+    return bound == parent && (request == delegate || (phase == "finish" && request == finish)) &&
+      Ledger.partitionsNames (·.splitOn ",") scope covered children
+  let reports : CheckReport := fun _ report => pure (report == leftJob || report == rightJob ||
+    (phase == "finish" && (report == replacement || report == incompatible)))
+  let registry ← openRegistry ⟨sqlite⟩ ⟨database⟩ verify (some reports) (roster := some roster)
+  let inspect := fun (done : Bool) => do
+    let view ← readCheckpoint ⟨sqlite⟩ ⟨database⟩ roster
+    let owner := if done then fresh else old
+    let entries : Array Entry := #[
+      ⟨parent.root, none, 1, some root.worker, some delegate⟩,
+      ⟨right, some "root", owner.epoch, some owner.worker, if done then some finish else none⟩]
+    check "wrong ordered receipts" (view.history == if done then seed.push claim ++ suffix else seed)
+    check "wrong frontier" (view.frontier.entries.size == 2 && entries.all view.frontier.entries.contains)
+    check "wrong first citations" (view.canonical.size == 2 &&
+      #[leftJob, rightJob].all view.canonical.contains)
+  match phase with
+  | "seed" =>
+    check "expected a new delegated evaluation" (decide ((← registry.ensure parent) = .created))
+    seed.forM (applyEntry registry parent)
+    inspect false
+  | "pending" => inspect false
+  | "finish" =>
+    inspect false
+    applyEntry registry parent claim
+    check "a new physical citation changed the original job"
+      (decide ((← registry.acceptReport incompatible) = .conflict))
+    suffix.forM (applyEntry registry parent)
+    inspect true
+  | "recover" => inspect true
+  | _ => throw (IO.userError "unknown checkpoint phase")
+  IO.println "true"
+
+end Delegated
+
 def main : List String → IO Unit
+  | ["checkpoint", phase, sqlite, database, payload] => Delegated.runPhase phase sqlite database payload
   | ["profiles", source, executable] => printProfiles (fixtureInput source executable)
   | ["cancellation", source, executable] => checkCancellation (fixtureInput source executable)
   | ["drive", source, executable, leftHost, rightHost, port] => do
@@ -144,4 +230,4 @@ def main : List String → IO Unit
     let input := fixtureInput source executable
     checkCancellation input
     drive input leftHost rightHost number.toUInt16
-  | _ => throw (IO.userError "expected profiles, cancellation, or drive and their arguments")
+  | _ => throw (IO.userError "expected checkpoint, profiles, cancellation, or drive and their arguments")

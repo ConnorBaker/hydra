@@ -235,6 +235,39 @@ let
                 assert union == by_name(whole_reports), (union, whole_reports)
                 abandoned, reports = read(right, "2", "right")
                 assert not abandoned.HasField("terminal") and by_name(reports) == by_name(right_reports), abandoned
+            elif phase in ("paired", "retained", "replace"):
+                number = "8" if phase == "replace" else "6"
+                if phase == "paired":
+                    start(left, "5", "left", start_wire.ADMITTED)
+                    start(left, "7", "whole", start_wire.ADMITTED)
+                start(right, number, "right", start_wire.EXISTING if phase == "retained" else start_wire.ADMITTED)
+                _, left_reports = await_reports(left, "5", "left", sealed=True)
+                observed, right_reports = await_reports(right, number, "right", sealed=True)
+                _, whole_reports = await_reports(left, "7", "whole", sealed=True)
+                assert set(by_name(left_reports)) == {LEFT_JOB, LEFT_ERROR}, left_reports
+                assert set(by_name(right_reports)) == {RIGHT_JOB}, right_reports
+                union = by_name(left_reports + right_reports)
+                assert union == by_name(whole_reports), (union, whole_reports)
+                def encode(value):
+                    return json.dumps(value, sort_keys=True, separators=(",", ":"))
+                print(json.dumps({
+                    "page": observed.SerializeToString(deterministic=True).hex(),
+                    "evidence": {
+                        "input": encode(binding("whole")),
+                        "left": encode(union[LEFT_JOB]),
+                        "leftOrdinal": next(i for i, row in enumerate(left_reports) if tuple(row["attrPath"]) == LEFT_JOB),
+                        "diagnostic": encode(union[LEFT_ERROR]),
+                        "right": encode(union[RIGHT_JOB]),
+                    },
+                }))
+            elif phase == "lost":
+                reply = ReportPagesStub(right).ReadPage(page_wire.PageRequest(
+                    invocation=INVOCATION, attempt="6", start="0", limit=16,
+                ), timeout=TIMEOUT)
+                assert reply == page_wire.PageReply(
+                    invocation=INVOCATION, attempt="6", start="0", disposition=page_wire.UNKNOWN,
+                ), reply
+                await_reports(left, "5", "left", sealed=True)
             else:
                 raise AssertionError(f"unknown test phase: {phase}")
 
@@ -324,12 +357,18 @@ in
         owner.succeed(verify, timeout=timeout)
         peer.fail(verify, timeout=timeout)
 
-    def native(phase, *args):
+    def driver(*args):
         cmd = [
-            "env", "TMPDIR=${state}", "${pkgs.lib.getExe leanPrograms.hydra-lean}", "--run", "${nativeDriver}", phase,
-            "${nativeJobs}", "${ietsBin}", *args,
+            "env", "TMPDIR=${state}", "${pkgs.lib.getExe leanPrograms.hydra-lean}", "--run", "${nativeDriver}", *args,
         ]
         return json.loads(left.succeed(shlex.join(cmd), timeout=timeout))
+
+    def native(phase, *args):
+        return driver(phase, "${nativeJobs}", "${ietsBin}", *args)
+
+    def checkpoint(phase, evidence):
+        assert driver("checkpoint", phase, "${pkgs.sqlite}/bin/sqlite3", "${state}/authority.sqlite",
+                      json.dumps(evidence)) is True
 
     left.succeed("install -d ${state}")
     native_profiles = native("profiles")
@@ -366,6 +405,38 @@ in
         for node in [left, right]:
             node.succeed(f"rm {gate} && printf '%s\\n' {release} > {gate}")
         client("compare")
+
+    # Keep the release file unchanged across this entire comparison.
+    with subtest("Delegate the right subtree and retain both first citations before settlement"):
+        paired = json.loads(client("paired"))
+        checkpoint("seed", paired["evidence"])
+
+    with subtest("Reboot with the producer disk retained and recover the exact sealed page"):
+        boot_id = "cat /proc/sys/kernel/random/boot_id"
+        before = right.succeed(boot_id)
+        right.shutdown()
+        right.start()
+        right.wait_for_unit("nix-daemon.socket", timeout=timeout)
+        assert right.succeed(boot_id) != before
+        right.succeed("systemctl start " + unit)
+        right.wait_for_open_port(port, timeout=timeout)
+        assert json.loads(client("retained")) == paired
+        checkpoint("pending", paired["evidence"])
+
+    with subtest("Losing just the producer journal leaves the right obligation open"):
+        right.succeed("systemctl stop " + unit)
+        right.succeed("test -s ${state}/reports.sqlite && rm -f ${state}/reports.sqlite ${state}/reports.sqlite-*")
+        right.succeed("systemctl start " + unit)
+        right.wait_for_open_port(port, timeout=timeout)
+        client("lost")
+        checkpoint("pending", paired["evidence"])
+
+    with subtest("A fresh right attempt agrees with the whole run and preserves the first citation"):
+        replacement = json.loads(client("replace"))
+        assert replacement["evidence"] == paired["evidence"]
+        client("lost")
+        checkpoint("finish", replacement["evidence"])
+        checkpoint("recover", paired["evidence"])
 
     with subtest("The native Lean driver collects sealed shards and rejects changed attribution"):
         reports = native("drive", left_host, right_host, str(port))
