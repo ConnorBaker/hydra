@@ -176,6 +176,60 @@ public theorem check_sound {request : Request} {cut : Cut} {excluded : Option Ex
     exact ⟨joined.1.2.1, joined.2, exactFence, exactFence.symm ▸ joined.1.2.2⟩
   · simp at accepted
 
+/-- The exclusive supervisor for one physical incarnation. A stop observation
+covers every backend, including work already admitted. A paused process or a
+lost response leaves `stopped` false. The restart hold survives supervisor loss. -/
+public structure Supervisor where
+  /-- The pinned old incarnation. -/
+  writer : Route
+  /-- The first request that durably prohibited launches. -/
+  heldBy : Option Request
+  /-- Positive confirmation that no old execution remains. -/
+  stopped : Bool
+
+namespace Supervisor
+
+/-- Only a stopped writer with a retained hold for this operation is excluded. -/
+public def confirm (state : Supervisor) (request : Request) : Option Exclusion :=
+  if state.writer = request.expected ∧ state.heldBy = some request ∧ state.stopped = true then
+    some ⟨request⟩
+  else none
+
+/-- A launch is serialized with hold acquisition through process start. A
+cached transaction can still commit while the hold is in force, until stop.
+Unchanged observations (including lost replies) need no transition. -/
+public inductive Step : Supervisor → Supervisor → Prop where
+  /-- Reserve the restart prohibition, even while the writer remains live. -/
+  | hold {s : Supervisor} (request : Request) (matchesWriter : s.writer = request.expected)
+      (free : s.heldBy = none) : Step s { s with heldBy := some request }
+  /-- Observe termination of the pinned writer and all its backends. -/
+  | stop (s : Supervisor) : Step s { s with stopped := true }
+  /-- Launching the old writer invalidates a previous stop observation. -/
+  | launch {s : Supervisor} (free : s.heldBy = none) : Step s { s with stopped := false }
+  /-- Include the final effects of a transaction admitted before withdrawal. -/
+  | commit {s : Supervisor} (live : s.stopped = false) : Step s s
+
+/-- A checked fence backed by this supervisor rules out both old commits
+and restarts through every further mediated execution. Exact retry retains
+the same confirmation. -/
+public theorem permanent {request : Request} {cut : Cut} {fence : Fence} {s later : Supervisor}
+    (accepted : check request cut (s.confirm request) = some fence)
+    (history : Relation.ReflTransGen Step s later) :
+    later.writer = request.expected ∧ later.heldBy = some request ∧ later.stopped = true ∧
+      later.confirm request = some ⟨request⟩ := by
+  induction history with
+  | refl =>
+    have confirmed := (check_sound accepted).2.1
+    refine ⟨?_, ?_, ?_, confirmed⟩ <;> simp [confirm] at confirmed <;> tauto
+  | tail _ step ih =>
+    obtain ⟨writer, held, stopped, confirmed⟩ := ih
+    cases step with
+    | hold _ _ free | launch free => simp [held] at free
+    | commit live => simp [stopped] at live
+    | stop => exact ⟨writer, held, rfl, by simp [confirm, writer, held]⟩
+
+end Supervisor
+
 /-- The candidate confirmed by the coordinator covers an earlier authorized
 reply through a partition. The joined fence must carry the exact frozen cut
 from the independent acknowledgement authority. -/

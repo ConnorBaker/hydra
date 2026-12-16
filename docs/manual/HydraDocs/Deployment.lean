@@ -247,10 +247,20 @@ Append `--consumed-before-send` to the `PostgresPartition.py` invocation in `lea
 Before delivery an independent acknowledgement authority protects each authoritative reply position. Closure freezes a cut covering prior authorizations, including in-flight replies. Activation requires applied successor coverage and independent durable exclusion of the exact old incarnation. Missing exclusion leaves promotion unconfirmed.
 :::
 
-:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "partition-promotion-cut, database-failover-refinement") (tags := "open-obligation")
+:::theorem "partition-writer-exclusion" (parent := "authority-promotion") (uses := "partition-promotion-cut") (lean := "Hydra.Completion.Promotion.PartitionFence.Supervisor.confirm, Hydra.Completion.Promotion.PartitionFence.Supervisor.permanent")
+Assume a supervisor serializes every launch through process start with acquisition of a durable restart hold. A stop must cover the pinned writer and all its backends. Once the fence check accepts the stop and hold for the exact operation, every continuation under this supervisor retains both facts. No cached transaction can commit and no launcher can restart that incarnation.
+:::
+
+:::proof "partition-writer-exclusion"
+Extract the writer, hold and stop from the accepted fence. Induct over later transitions. A launch or another hold requires an empty reservation. A commit requires a live backend. Only a repeated stop remains possible and it preserves the confirmation.
+:::
+
+:::theorem "partition-promotion-provider-refinement" (parent := "deployment-refinement") (uses := "partition-promotion-cut, partition-writer-exclusion, database-failover-refinement") (tags := "open-obligation")
 *Open obligation.* Gate every authoritative read and write durably. Validate positions against replayable off-writer data and bind exclusion to the exact incarnation across restarts. Require independent applied coverage from the successor. Direct PostgreSQL needs a cooperative close marker. Partition activation needs the independent witnesses.
 
-The {ref "partition-fence-fixture"}[static pair] uses a separate acknowledgement register and exclusive process supervisor. Other deployments must justify equivalent observations under their failure model.
+The {ref "partition-fence-fixture"}[static pair] uses a separate acknowledgement register and exclusive process supervisor. Pause the old PostgreSQL postmaster while its backends run. A fresh launcher refuses restart under the hold, yet a cached transaction still inserts a row after the stop times out. The route remains pending. Resuming the postmaster lets shutdown finish. Retry observes the stopped server, the cached commit fails and the supervisor keeps that writer stopped.
+
+This test assumes exclusive control of the process, directory and launch path. It does not exercise read-only rejoin. A partitioned host needs an independent authority that can confirm termination and prevent every restart of the old incarnation even across host recovery. Lease expiry or an unreachable endpoint cannot supply that evidence.
 :::
 
 :::theorem "terminal-read-handoff" (parent := "authority-promotion") (uses := "authority-handoff-history, guarded-resolution-retry") (lean := "Hydra.Completion.GrantRecovery.terminal_origin, Hydra.Completion.GrantRecovery.record_origin, Hydra.Completion.GrantRecovery.terminal_handoff, Hydra.Completion.GrantRecovery.unprotected_terminal_read")

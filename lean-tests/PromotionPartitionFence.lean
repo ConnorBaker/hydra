@@ -118,7 +118,15 @@ def main : IO Unit := do
   expect (.refused .fence) #[.close, .exclude]
   excluded.set (some ⟨different⟩)
   expect (.refused .fence) #[.close, .exclude]
-  excluded.set (some ⟨request⟩)
+  let held : Supervisor := ⟨request.expected, some request, false⟩
+  -- The exclusive launcher can prohibit restart while a cached transaction
+  -- can still commit. Conversely, a stop without a hold permits relaunch.
+  let stopped : Supervisor := { held with stopped := true }
+  for insufficient in [held, { stopped with heldBy := none }, { stopped with heldBy := some different },
+      { stopped with writer := { request.expected with epoch := 1 } }] do
+    excluded.set (insufficient.confirm request)
+    expect (.refused .fence) #[.close, .exclude]
+  excluded.set (stopped.confirm request)
   expect (.refused .replay) #[.close, .exclude, .replay]
 
   let crossed := { cut.watermark with lineage := "another timeline", offset := 99 }
