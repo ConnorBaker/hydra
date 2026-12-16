@@ -207,6 +207,51 @@ private theorem lock_run {α : Type} {x : IO α} {a : α}
   rw [body]
   simp [leave]
 
+/-- A derivation root command passes the bare validated path to the
+configured Nix store. There is no output selection or build capacity. -/
+public theorem Registry.derivation_command {path : String} (drv : path.endsWith ".drv" = true)
+    (registry : Registry) (link : System.FilePath) :
+    let command := registry.rootCommand link path
+    command.cmd = registry.nix.toString ∧
+    command.args = #["--store", registry.client.store, "--option", "substitute", "false",
+      "--option", "max-jobs", "0", "--option", "builders", "",
+      "--extra-experimental-features", "nix-command", "build", "--out-link", link.toString, "--", path] := by
+  unfold Registry.rootCommand
+  rw [ite_eq_left drv]
+  exact ⟨rfl, rfl⟩
+
+/-- The release transaction inspected the exact attachment under its lock. -/
+public def AttachedAtRelease (authority : ReleaseAuthority) (handle : Handle)
+    (attachment : String) (s : World) : Prop :=
+  let registry := authority.registry
+  ∃ lock start u v w binding,
+    registry.checkHandle handle s = .ok () start ∧
+    IO.FS.Handle.mk (registry.directory / ".lock") .append start = .ok lock u ∧
+    lock.lock true u = .ok () v ∧ readForHandle registry handle v = .ok (some binding) w ∧
+    binding.attachment? = some attachment
+
+/-- Positive release requires the originally attached bytes at the
+locked handle read and the entire ordinary release trace. -/
+public theorem ReleaseAuthority.releaseAttached_recorded {authority : ReleaseAuthority} {handle : Handle}
+    {attachment : String} (ok : authority.releaseAttached handle attachment s = .ok true t) :
+    RecordedRelease authority handle s t ∧ AttachedAtRelease authority handle attachment s := by
+  unfold releaseAttached at ok
+  obtain ⟨_, start, valid, ok⟩ := EST.bind_ok.mp ok
+  obtain ⟨lock, u, v, y, opened, enter, body, leave⟩ := lock_ok ok
+  obtain ⟨binding, w, read, body⟩ := EST.bind_ok.mp body
+  cases binding with
+  | none => cases body
+  | some binding =>
+    dsimp only at body
+    split at body
+    case isFalse => cases body
+    rename_i same
+    refine ⟨release_recorded ?_, lock, start, u, v, w, binding, valid, opened, enter, read, beq_iff_eq.mp same⟩
+    unfold release
+    refine EST.bind_ok.mpr ⟨_, _, valid, ?_⟩
+    apply lock_run opened enter _ leave
+    exact EST.bind_ok.mpr ⟨_, _, read, body⟩
+
 /-- Both first release and retry need the complete retirement loop and
 unlock. Seeing a pre-existing marker alone cannot justify an acknowledgement. -/
 public theorem ReleaseAuthority.release_true_iff {authority : ReleaseAuthority} {handle : Handle} :

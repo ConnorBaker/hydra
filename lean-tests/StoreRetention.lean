@@ -418,6 +418,44 @@ private def family (nix nixStore directory : System.FilePath) (registry : Regist
   require (#[a.root.path, b.root.path, leaf].all (gone.splitOn "\n").contains)
     "private collection did not remove the released family"
 
+-- An unusable builder and no substitution ensure that keeping the
+-- derivation does not depend on a successful realization.
+private def derivation (nix nixStore : System.FilePath) (directory : System.FilePath)
+    (registry : Registry) (authority : ReleaseAuthority) : IO Unit := do
+  let drv ← artifact nix directory r#"(derivation {
+    name = "retained-input"; system = "unbuildable"; builder = "/never";
+    input = builtins.toFile "retained-leaf" "test";
+  }).drvPath"#
+  let snapshot ← evidence nix directory drv "input"
+  let some row := snapshot.table[drv]? | throw (IO.userError "missing derivation")
+  let #[leaf] := row.references | throw (IO.userError "expected one leaf")
+  let output := (← checked nixStore directory #["--query", "--outputs", "--", drv]).trimAscii.toString
+  let cold := do
+    let missing ← checked nixStore directory #["--check-validity", "--print-invalid", "--", output]
+    require (!output.isEmpty && missing.trimAscii == output.toSlice) "derivation output became valid"
+  cold
+  let key := "input-1"
+  let pin ← registry.ensure key snapshot (some "dispatch")
+  let retry ← registry.ensure key snapshot (some "dispatch")
+  require (pin.handle == retry.handle && !(← authority.releaseAttached pin.handle "other"))
+    "retry or crossed release changed the binding"
+  rejects (registry.ensure key snapshot (some "other")) "a different dispatch acquired the same root"
+  discard <| checked nixStore directory #["--gc"]
+  let .retained live ← registry.observe pin.handle "after-gc" |
+    throw (IO.userError "collection lost the derivation or its leaf")
+  require (sameMetadata live.observation.table snapshot.table && snapshot.table.size == 2)
+    "collection changed the input closure"
+  cold
+  require ((← authority.releaseAttached pin.handle "dispatch") &&
+    (← authority.releaseAttached pin.handle "dispatch")) "exact release or replay failed"
+  rejects (registry.ensure key snapshot (some "dispatch")) "late retry resurrected a released pin"
+  let late ← IO.Process.output (registry.rootCommand (pins directory / "input-1.root-0") drv)
+  require (late.exitCode != 0) "late command overwrote the released root reservation"
+  discard <| checked nixStore directory #["--gc"]
+  let invalid ← checked nixStore directory #["--check-validity", "--print-invalid", "--", drv, leaf]
+  require (#[drv, leaf].all (invalid.splitOn "\n").contains) "released inputs remained registered"
+  cold
+
 private def recover (nix nixStore bash : System.FilePath) (directory : System.FilePath) : IO Unit := do
   let path ← IO.FS.readFile (directory / "root")
   let reference ← IO.FS.readBinFile (directory / "reference")
@@ -569,7 +607,11 @@ def main (args : List String) : IO Unit := do
   let nix := System.FilePath.mk nix
   let nixStore := System.FilePath.mk nixStore
   match mode with
-  | "prepare" => prepare nix directory
+  | "prepare" =>
+    let (registry, authority) ← openLocal nix ⟨nixStore, store directory⟩ (pins directory)
+      (scope "input").destination (scope "input").storeDir
+    derivation nix nixStore directory registry authority
+    prepare nix directory
   | "recover" => recover nix nixStore bash directory
   | "release" => release nix nixStore directory
   | "replace" => replace nix nixStore directory
