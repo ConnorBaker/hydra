@@ -107,6 +107,78 @@ public theorem Segment.verified (ok : seg.verify snap = some (record, rows)) :
   exact ⟨⟨json, by cases e : Json.parse snap.recording <;> rw [e] at parsed <;> cases parsed; rfl,
     checked⟩, first, tail, last, rfl, mem chain, chain, start.trans guardOk.1, stop.symm.trans guardOk.2⟩
 
+/-- Independent cumulative CPU readings taken immediately before and
+after each end of a segment, in chronological order and microseconds. -/
+public structure CpuBrackets where
+  /-- Before the first reading. -/
+  firstLow : Nat
+  /-- After the first reading. -/
+  firstHigh : Nat
+  /-- Before the last reading. -/
+  lastLow : Nat
+  /-- After the last reading. -/
+  lastHigh : Nat
+
+/-- Require measured intervals and check both absolute counters. Verified
+replay makes the first counter plus the total the final counter. -/
+public def Segment.cpuWithin (seg : Segment) (snap : Snapshot) (b : CpuBrackets) : Option Nat := do
+  let (r, rs) ← seg.verify snap
+  let first ← rs.head?
+  let start ← first.cpuUsec
+  let n ← PhaseAccounting.cpuTotal r.profile.points.toList
+  guard (b.firstLow ≤ start ∧ start ≤ b.firstHigh ∧ b.firstHigh ≤ b.lastLow ∧
+    b.lastLow ≤ start + n ∧ start + n ≤ b.lastHigh)
+  return n
+
+variable {b : CpuBrackets} {n : Nat}
+
+/-- Even a shift preserving every interval charge fails when either
+absolute endpoint leaves its bracket. A decrease between successive samples
+leaves no measured total. -/
+public theorem Segment.cpuWithin_iff {first tail last}
+    (verified : seg.verify snap = some (record, first :: tail))
+    (chain : PhaseAccounting.Chain first tail record.profile.points.toList last) :
+    seg.cpuWithin snap b = some n ↔
+      PhaseAccounting.cpuTotal record.profile.points.toList = some n ∧
+      ∃ start, first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) ∧
+        b.firstLow ≤ start ∧ start ≤ b.firstHigh ∧ b.firstHigh ≤ b.lastLow ∧
+        b.lastLow ≤ start + n ∧ start + n ≤ b.lastHigh := by
+  simp only [cpuWithin, verified, Bind.bind, Option.bind_some, List.head?_cons]
+  cases total : PhaseAccounting.cpuTotal record.profile.points.toList with
+  | none => cases first.cpuUsec <;> simp
+  | some used =>
+    obtain ⟨_, _, start, left, right⟩ := (chain.cpu_exact used).mp total
+    simp [left, right, guard]
+    grind
+
+/-- With independent provider evidence the checked total belongs to one
+launch across the reopened interval. The bounds require external reads
+of the same cumulative meter, including continuity between observations. -/
+public theorem Segment.cpuWithin_launch {Launch : Type} {provider : PhaseTelemetry.Provider Launch}
+    (opened : seg.reopen commands recordings snap s = .ok (some (record, rows)) t)
+    (origin : provider.evidence seg.target rows)
+    (accepted : seg.cpuWithin snap b = some n) :
+    ∃ launch first tail last start,
+      provider.started launch seg.target.execution seg.target.startedUsec ∧
+      provider.owns launch seg.target.worker seg.target.scope seg.target.incarnation ∧
+      (∀ y, provider.owns y seg.target.worker seg.target.scope seg.target.incarnation → y = launch) ∧
+      (∀ r ∈ rows, provider.measured launch r) ∧
+      rows = first :: tail ∧ last ∈ rows ∧
+      PhaseAccounting.Chain first tail record.profile.points.toList last ∧
+      PhaseAccounting.cpuTotal record.profile.points.toList = some n ∧
+      rows.IsChain PhaseAccounting.Advances ∧
+      first.clockUsec = seg.firstUsec ∧ last.clockUsec = seg.lastUsec ∧
+      first.cpuUsec = some start ∧ last.cpuUsec = some (start + n) ∧
+      b.lastLow - b.firstHigh ≤ n ∧ n ≤ b.lastHigh - b.firstLow := by
+  obtain ⟨_, _, _, verified⟩ := reopened opened
+  obtain ⟨⟨_, _, checked⟩, first, tail, last, rfl, mem, chain, left, right⟩ :=
+    Segment.verified verified
+  obtain ⟨_, _, _, valid⟩ := checked_binding checked
+  obtain ⟨launch, started, owns, measured, unique⟩ := PhaseTelemetry.Provider.attached valid origin
+  obtain ⟨total, start, a, z, lo, hi, _, lo', hi'⟩ := (cpuWithin_iff verified chain).mp accepted
+  exact ⟨launch, first, tail, last, start, started, owns, unique, measured, rfl, mem, chain, total,
+    ((chain.cpu_exact n).mp total).2.1, left, right, a, z, by omega, by omega⟩
+
 variable {Key Owner : Type}
 
 /-- A revision identifies the retained text pair and owner for each key.
