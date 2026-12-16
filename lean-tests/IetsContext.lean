@@ -1,3 +1,4 @@
+import HydraEvaluation.IetsInventoryProfile.Manifest
 import HydraEvaluation.IetsInventoryProfile
 import HydraCompletionSQLite.Reserved
 import HydraEvaluationShards.ParallelEvaluation
@@ -211,11 +212,89 @@ private def checkRelease (sqlite database : System.FilePath) : IO Unit := do
   let .ok (.settled _ .alreadyCommitted false) ← RemoteEvaluationWork.settle executionDecoder pool (.legacy endpoint) call (fun _ => pure true)
     | throw (IO.userError "replaying the preparation refusal released capacity twice")
 
+private def runManifest (sqlite scratch nixStore executable source sourceNarHash evaluatorNarHash
+    stock mode : String) : IO Unit := do
+  let dir : System.FilePath := ⟨scratch⟩
+  let bound := { input ⟨nixStore, sourceNarHash, evaluatorNarHash⟩ source executable with
+    inventoryRowLimit := some 16 }
+  let configured ← profile bound
+  let some partition ← IO.ofExcept (IetsInventoryProfile.ofDescriptor configured.bindingDescriptor)
+    | throw (IO.userError "missing collector mode")
+  let some token := bound.operation | throw (IO.userError "missing operation")
+  let db := dir / "aggregate.sqlite3"
+  let store ← SQLiteJournal.openJournal ⟨sqlite⟩ db
+  let request : Profiles.Request := ⟨⟨2, 0⟩, configured.key⟩
+  let expected := configured.binding executable
+  let invocation := partition.invocation request.attempt (Profiles.journalBinding expected bound.operation)
+  let path := dir / "manifest.json"
+  let create := IetsInventoryProfile.Manifest.prepare path dir configured executable stock
+    "top" request.attempt token
+  if mode == "invalid" then
+    let .error _ ← create.toBaseIO | throw (IO.userError "unsupported traversal supplied a manifest")
+    check (!(← path.pathExists)) "unsupported traversal published evidence"
+    return
+  let .error _ ← (IetsInventoryProfile.Manifest.prepare path dir configured executable
+    (dir / "unavailable").toString "top" request.attempt token).toBaseIO
+    | throw (IO.userError "unavailable stock evaluator supplied evidence")
+  let pin ← create
+  let .error _ ← create.toBaseIO | throw (IO.userError "replaced a prior manifest")
+  let .unknown ← store.reader.readPage request.attempt 0 1
+    | throw (IO.userError "producer existed before manifest")
+  check (pin == (← IO.FS.readBinFile path)) "manifest was unavailable before Start"
+  let captured ← IO.Promise.new (α := Option Profiles.CaptureResult)
+  let worker ← Profiles.openService store executable #[configured]
+    (fun _ result => captured.resolve (some result)) (some dir)
+  let .ok .admitted ← worker.start request (some expected) bound.operation
+    | throw (IO.userError "controlled aggregate did not begin")
+  let some (some _) ← IO.wait captured.result? | throw (IO.userError "lost capture result")
+  let reopened ← SQLiteJournal.openJournal ⟨sqlite⟩ db
+  let .ok sealed ← IetsInventoryJournal.replay invocation (fun producer =>
+    pure (if producer == invocation.producer then some reopened.reader else none)) 1 16
+    | throw (IO.userError "missing controlled aggregate journal")
+  let some tree := sealed.reportTree | throw (IO.userError "missing full named inventory")
+  let some root := tree.reportAt ["top"] | throw (IO.userError "no aggregate positive")
+  let wire ← IO.FS.readBinFile path
+  let verify := fun pin wire => IetsInventoryProfile.Manifest.check invocation stock "top" pin wire sealed
+  let entries := fun (bytes : ByteArray) => do
+    let some text := String.fromUTF8? bytes | throw (IO.userError "missing manifest")
+    IO.ofExcept (Json.parse text >>= fun json =>
+      json.getObjValAs? (List IetsInventoryProfile.Manifest.Declared) "jobs")
+  match mode with
+  | "present" =>
+    let some cited := verify pin wire | throw (IO.userError "missing covered aggregate")
+    check (cited.ordinal == root.ordinal && cited.raw == root.raw) "lost physical ordinal"
+    check ((verify pin (wire ++ " ".toUTF8)).isNone && (verify pin ByteArray.empty).isNone) "ignored changed manifest"
+    let altered := (← entries pin).map fun r => if r.name == "leaf" then
+      { r with output := r.output ++ "-other" } else r
+    let changed := IetsInventoryProfile.Manifest.encode stock "top" invocation altered
+    check ((verify changed changed).isNone) "ignored a member output mismatch"
+    let foreign := partition.invocation request.attempt (Profiles.journalBinding expected
+      (some ⟨Array.replicate 32 8⟩))
+    check ((IetsInventoryProfile.Manifest.check foreign stock "top" pin wire sealed).isNone)
+      "crossed operation"
+  | "missing" =>
+    let some parent := dir.parent | throw (IO.userError "missing control directory")
+    let other ← IO.FS.readBinFile (parent / "present" / "manifest.json")
+    let outputs := fun entries => List.map (fun (r : IetsInventoryProfile.Manifest.Declared) =>
+      (r.name, r.drv, r.output)) entries
+    check (outputs (← entries other) == outputs (← entries pin)) "aggregate change altered visible declarations"
+    check ((verify pin wire).isNone && (verify other other).isNone &&
+      (sealed.requireJobs [⟨["top"], [["mid"]]⟩]).isSome) "missing edge or crossed input"
+  | _ => throw (IO.userError "unknown manifest case")
+  let .ok .existing ← worker.start request (some expected) bound.operation
+    | throw (IO.userError "controlled aggregate did not replay")
+  let .page page ← reopened.reader.readPage request.attempt root.ordinal 1
+    | throw (IO.userError "positive disappeared")
+  let #[row] := page.reports | throw (IO.userError "missing original positive")
+  check (row.report == root.raw && row.ordinal == root.ordinal) "changed original cited report"
+
 def main (args : List String) : IO Unit := do
   checkContract
   match args with
   | [] => pure ()
   | ["quota", sqlite, database] => checkRelease ⟨sqlite⟩ ⟨database⟩
+  | ["manifest", sqlite, scratch, nixStore, executable, source, sourceNarHash, evaluatorNarHash, stock, mode] =>
+    runManifest sqlite scratch nixStore executable source sourceNarHash evaluatorNarHash stock mode
   | [sqlite, scratch, nixStore, executable, source, sourceNarHash, evaluatorNarHash, mode] =>
     runNative sqlite scratch nixStore executable source sourceNarHash evaluatorNarHash mode
   | _ => throw (IO.userError "expected pinned tools, scratch, source and NAR hashes for the native probe")

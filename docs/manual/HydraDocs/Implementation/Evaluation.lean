@@ -89,6 +89,7 @@ import HydraEvaluation.IetsInventoryLive
 import HydraEvaluationApi.ExecutionEvidence
 import HydraEvaluation.IetsInventoryProfile
 import HydraEvaluation.IetsInventoryProfile.Binding
+import HydraEvaluation.IetsInventoryProfile.Manifest
 import HydraEvaluation.IetsJournal
 import HydraEvaluationLaws.IetsStats
 import HydraIngestion.Ingestion
@@ -249,7 +250,19 @@ In both runs, `top` names `mid` and all three named jobs agree. Changing only th
 At `4e95558da`, `nix build -L --no-link .#checks.x86_64-linux.iets-inventory-journal` passed with the patched Iets collector, stock Nix 2.35.6 and SQLite. It rejected a missing dependency row and duplicate rows. A table falsely declaring `mid` a leaf still passed. The caller must independently establish the complete dependency table for the authenticated expression, collector and evaluation context. The fixture establishes no general interpretation of aggregate syntax or cross-slice agreement.
 :::
 
-:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-inventory-launch") (tags := "open-obligation")
+:::theorem "iets-controlled-members" (parent := "evaluator-backend") (uses := "iets-transitive-members, iets-controlled-inventory-launch") (lean := "Hydra.Evaluator.IetsInventoryProfile.Manifest.Declared, Hydra.Evaluator.IetsInventoryProfile.Manifest.declarations, Hydra.Evaluator.IetsInventoryProfile.Manifest.encode, Hydra.Evaluator.IetsInventoryProfile.Manifest.prepare, Hydra.Evaluator.IetsInventoryProfile.Manifest.requirements, Hydra.Evaluator.IetsInventoryProfile.Manifest.check, Hydra.Evaluator.IetsInventoryProfile.Manifest.check_cited")
+For a single direct {bpref "iets-controlled-inventory-launch"}[controlled partition], pin a stock Nix manifest before Start. On successful comparison, the reopened bytes equal that pin. They bind the producer, attempt, operation-qualified profile, partition, stock tool and selected name. The selected positive cites its physical journal row and matches the manifest’s derivation and `out` path. The {bpref "iets-transitive-members"}[dependency check] covers the listed members without selecting them for realization.
+:::
+
+:::proof "iets-controlled-members"
+`IetsControlledInventory.py` and `IetsContext.lean` exercise the direct profile service. Preparation reads the verified expression, supplies it as a separate argument to stock `nix-instantiate` and uses the controlled working directory and environment with pure evaluation and IFD disabled. This profile accepts top-level derivations with one output named `out`. Job names and evaluated constituent names must be context-free strings matching `[a-z]+`. Glob mode, derivation-valued members and an unavailable stock executable yield no manifest.
+
+The fixture creates a fresh file, pins its bytes and checks that the journal is still unknown. After Start, it reopens SQLite and compares the physical rows against the earlier file. Two sources have identical declared outputs. One replaces the transitive member `leaf` with `absent`. Both the new manifest and a substitution of the first manifest fail on this second replay. A retry still exposes the original aggregate positive. Changing the operation or the retained bytes also fails.
+
+The caller serializes preparation and Start, preserves the original pin and authenticates the stock tool and its agreement with the collector on these inputs. File creation and flushing do not establish survival of power loss. This opt-in comparison supplies no default managed or sharded policy.
+:::
+
+:::theorem "iets-discovery-refinement" (parent := "evaluator-backend") (uses := "iets-report-stream, iets-positive-discovery-refinement, absence-requires-coverage, iets-required-job-paths, iets-transitive-members, iets-controlled-members, iets-controlled-inventory-launch") (tags := "open-obligation")
 *Open obligation.* Establish discovery coverage for the actual snapshot and context despite traversal errors, late failure or aggregate-only reporting. A journal prefix and terminal count alone cannot establish coverage.
 :::
 
