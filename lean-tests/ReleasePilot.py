@@ -1,6 +1,7 @@
 """Negative controls for the release pilot's live observations."""
 from io import BytesIO
 from pathlib import Path
+import os
 import runpy
 import sys
 from tempfile import TemporaryDirectory
@@ -103,3 +104,27 @@ with TemporaryDirectory() as tmp:
 
     samples = pilot["sample_pages"](base, str(source), str(base / "absent"))
     assert len(samples) == 4 and all(sample["pages"] is None for sample in samples)
+
+    # Only the VM requests strict residency. The evaluator can still read
+    # through the original path even with a private NIX_REMOTE.
+    verify_samples = pilot["verify_samples"]
+    observed = []
+    for tree in (source, copy):
+        top = tree / "pkgs/top-level"
+        top.mkdir(parents=True)
+        for name in ("release.nix", "all-packages.nix"):
+            path = top / name
+            size = os.sysconf("SC_PAGE_SIZE") + 1
+            path.write_bytes(b"x" * size)
+            observed.append(dict(file=str(path), size=size, pages=2))
+    cold = [dict(sample, pages=0) for sample in observed]
+    verify_samples(base, str(source), observed, "warm")
+    verify_samples(base, str(source), cold, "cold")
+    for bad in (cold[:2] + observed[2:], observed[:2] + cold[2:], observed[:-1], observed[::-1],
+                [dict(observed[0], pages=None), *observed[1:]], [dict(observed[0], pages=1), *observed[1:]]):
+        for treatment in ("warm", "cold"):
+            try:
+                verify_samples(base, str(source), bad, treatment)
+            except ValueError:
+                continue
+            raise AssertionError((bad, treatment))

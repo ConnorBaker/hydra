@@ -32,6 +32,7 @@ let
 in
 pkgs.writeShellApplication {
   name = "hydra-compare-releases";
+  passthru = { inherit config pilot; };
   inheritPath = false;
   runtimeInputs = [ pkgs.coreutils ];
   text = ''

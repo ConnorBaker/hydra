@@ -98,6 +98,20 @@ def sample_pages(directory, source, fincore):
     return samples
 
 
+def verify_samples(directory, source, samples, treatment):
+    """Repeat the VM residency gate on the final per-file spot checks."""
+    require(treatment in ("warm", "cold"), "invalid residency treatment")
+    page = os.sysconf("SC_PAGE_SIZE")
+    paths = [tree / "pkgs/top-level" / name for tree in source_trees(directory, source)
+             for name in ("release.nix", "all-packages.nix")]
+    for path, row in zip(paths, samples, strict=True):
+        size = path.stat().st_size
+        expected = (size + page - 1) // page if treatment == "warm" else 0
+        require(row["file"] == str(path) and row.get("size") == size > 0
+                and type(row.get("pages")) is int and row["pages"] == expected,
+                f"invalid final residency reading: {row}")
+
+
 def warmup(directory, source, treatment):
     if treatment == "seeded":
         return []
@@ -171,19 +185,19 @@ def build_command(config, store, drv):
             drv + "^out"]
 
 
-def observe(directory, config, cell, expected, roots, scope, position, provider):
+def observe(directory, config, cell, expected, roots, scope, position, provider, condition):
     pin = config["revisions"][cell.pin]
     directory.mkdir()
     print("Preparing", directory, flush=True)
     store, remote = prepare(directory, pin, expected, roots)
-    files = warmup(directory, pin["source"], cell.warmup)
+    files, residency = condition(directory, pin["source"], cell.warmup)
     env = driver["environment"](directory, config["shell"])
     env.update(NIX_REMOTE=remote, IETS_PROGRESS="false", IETS_OFFLINE="1")
     argv = cell.command(config, provider)
     group = scope / directory.name
     group.mkdir()
     launch = evaluator_command(config, group, argv)
-    status = dict(cell=asdict(cell), filesRead=files,
+    status = dict(cell=asdict(cell), filesRead=files, residency=residency,
                   pageSamples=sample_pages(directory, pin["source"], config["fincore"]),
                   revision=pin["rev"], provider=provider, position=position, argv=argv, command=launch,
                   scope="full", shell=config["shell"], environment=env, exit=None, complete=False,
@@ -191,6 +205,8 @@ def observe(directory, config, cell, expected, roots, scope, position, provider)
                   elapsed=None, buildExit=None, load=os.getloadavg())
     path = directory / "status.json"
     write(path, status)
+    if residency is not None:
+        verify_samples(directory, pin["source"], status["pageSamples"], residency["treatment"])
     print("Evaluating", directory, flush=True)
     with (directory / "reports.jsonl").open("xb") as sink, (directory / "stderr").open("xb") as errors, \
             (directory / "reports.jsonl").open("rb") as stream, (directory / "build.log").open("w+b") as log, \
@@ -361,7 +377,11 @@ def publish(base, expected, config, scope, cell):
         prior = actual
 
 
-def collect(config, base, cell):
+def host_condition(directory, source, treatment):
+    return warmup(directory, source, treatment), None
+
+
+def collect(config, base, cell, condition=host_condition):
     require(not any(c in str(base) for c in "?#&%"), "unsupported store URI character")
     scope = delegate()
     base.mkdir(parents=True)
@@ -374,7 +394,7 @@ def collect(config, base, cell):
     write(base / "inputs.json", dict(config=config, cell=asdict(cell), expected=expected, roots=roots,
                                      nix=output("nix", "--version"), environment=dict(os.environ)))
     for position, provider in enumerate(driver["ORDER"], 1):
-        observe(base / f"{position}-{provider}", config, cell, expected, roots, scope, position, provider)
+        observe(base / f"{position}-{provider}", config, cell, expected, roots, scope, position, provider, condition)
     require(reports["main"](base, release_jobs=["hello"]) == 0, "report disagreement")
     publish(base, expected, config, scope, cell)
 
