@@ -287,6 +287,33 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let runtime := { tools.runtime with dispatch := fun _ _ => pure (.ok built), workerName := fun _ => some "original worker" }
   let .ok observed ← runtime.observeBundle work | throw (IO.userError "fixture output was not checked")
   let description := Hydra.Web.Jobsets.Publication.describe tools.store 7 work
+  let config : Hydra.Web.Jobsets.Config := {
+    tools := { tools with iets := "/unused", nix := fixture.directory / "missing-tool" }
+    jobsets := #[]
+    workers := some #[⟨"worker", "daemon", #["x86_64-linux", "aarch64-linux"], 1⟩] }
+  let unavailable ← config.runtime
+  let .error (.unconfirmed _) ← unavailable.observeBundle work
+    | throw (IO.userError "missing requirement transport decided the request")
+  let policy := fun c => IO.ofExcept (Hydra.Web.Jobsets.SharedResult.binding c)
+  let current ← policy config
+  let bind := fun (file : System.FilePath) => do
+    discard <| Hydra.Controller.SQLiteJobsetRunRegistry.openRegistry fixture.sqlite file
+    discard <| Hydra.Controller.SQLiteRealizationRegistration.openRegistration fixture.sqlite file 0 20
+    discard <| Hydra.Completion.SQLite.openGuardedStore fixture.sqlite file
+    pure (Hydra.Web.Jobsets.SQLiteMode.bind fixture.sqlite file)
+  let checked ← bind (fixture.directory / "checked.sqlite")
+  checked (.sharedResult current)
+  checked (.sharedResult (← policy { config with
+    workers := some #[⟨"other", "local", #["aarch64-linux", "x86_64-linux", "aarch64-linux"], 2⟩] }))
+  for changed in #[{ config with workers := some #[⟨"worker", "daemon", #["aarch64-linux"], 1⟩] },
+      { config with workers := none }, { config with tools := { config.tools with store := "other" } }] do
+    let .error _ ← (checked (.sharedResult (← policy changed))).toBaseIO
+      | throw (IO.userError "shared admission accepted a changed policy")
+  checked (.sharedResult current)
+  let historical ← bind database
+  let old := (Lean.Json.mkObj [("directSharedEvidence", Lean.toJson (1 : Nat)),
+    ("originStore", Lean.toJson tools.store), ("storeDir", Lean.toJson tools.storeDir)]).compress.toUTF8
+  historical (.sharedResult old)
   let pool ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
   let .acquired lease ← pool.acquire first description.encode | throw (IO.userError "could not acquire observed grant")
   let authority ← ReservedSQLite.openEvidenceStore fixture.sqlite database "direct evidence" 1
@@ -312,6 +339,9 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   let .full ← interrupted.acquire fourth "unrelated"
     | throw (IO.userError "another operation consumed the unreleased slot")
   admin "DROP TRIGGER suppress;"
+  let .error _ ← (historical (.sharedResult current)).toBaseIO
+    | throw (IO.userError "an inventory-free binding authorized a new policy")
+  historical (.sharedResult old)
   let reopened ← openEvidenceSQLite fixture.sqlite database "direct evidence" 1
   let (.terminal .succeeded, some result) ← Hydra.Web.Jobsets.SharedResult.observe reopened first description
     | throw (IO.userError "the exact historical result was not observed")
@@ -321,8 +351,12 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
     "a recovered release left a charge or repeated a fresh change"
   expect (← Hydra.Web.Jobsets.SharedResult.recover reopened first description)
     "an already released dispatch could not replay"
-  let (_, wrong) ← Hydra.Web.Jobsets.SharedResult.observe reopened first { description with ordinal := 8 }
-  expect wrong.isNone "a different report ordinal recovered the grant's observation"
+  for other in #[{ description with ordinal := 8 }, { description with output := "dev" },
+      { description with origin := "other" }, { description with derivationPath := "/nix/store/other.drv" }] do
+    let (.terminal .succeeded, none) ← Hydra.Web.Jobsets.SharedResult.observe reopened first other
+      | throw (IO.userError "crossed work lost raw status or recovered the original result")
+    let .error _ ← (Hydra.Web.Jobsets.SharedResult.recover reopened first other).toBaseIO
+      | throw (IO.userError "crossed work passed the replay descriptor check")
   let .terminal (.succeeded bytes) ← reopened.read first | throw (IO.userError "missing original evidence")
   -- A replacement has the same pool name, grant and assignment. The old
   -- handle must recheck its lineage inside the settlement transaction.
@@ -365,12 +399,9 @@ private def Fixture.exactHistory (fixture : Fixture) : IO Unit := do
   expect (!(← Hydra.Web.Jobsets.SharedResult.recover reopened next description)) "a foreign receipt justified release"
 
   let legacy := fixture.directory / "legacy-shared.sqlite"
-  discard <| Hydra.Controller.SQLiteJobsetRunRegistry.openRegistry fixture.sqlite legacy
-  discard <| Hydra.Controller.SQLiteRealizationRegistration.openRegistration fixture.sqlite legacy 0 20
-  discard <| Hydra.Completion.SQLite.openGuardedStore fixture.sqlite legacy
-  let mode := Hydra.Web.Jobsets.SQLiteMode.bind fixture.sqlite legacy
+  let mode ← bind legacy
   mode .shared
-  let .error _ ← (mode (.sharedResult (Hydra.Web.Jobsets.SharedResult.binding tools))).toBaseIO
+  let .error _ ← (mode (.sharedResult current)).toBaseIO
     | throw (IO.userError "an old status-only registry accepted reinterpretation")
   mode .shared
 

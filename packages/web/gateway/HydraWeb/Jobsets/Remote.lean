@@ -291,7 +291,7 @@ private def openDriver (role : Reconciliation)
     NativeAdmission.openWith journal pool.pool pool.slots native plan
   return worker.map fun pool => ⟨advance pool, admission⟩
 
-private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools)
+private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Config)
     (reservations : Option RemoteReservations) (publication : Option Publication.Config)
     (evaluation : Option (EvaluationAdmission.Config × Array String))
     (worker : Option NativeWorker.Config) (managedEvaluation scheduled : Bool)
@@ -315,7 +315,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
     let completion ← Hydra.Completion.SQLite.openGuardedStore sqlite database
     if scheduled then
       return ⟨triggers, intents, completion, none, none, none, none, none, none, none, none⟩
-    let some tools := direct | throw (IO.userError "missing direct execution tools")
+    let some gateway := direct | throw (IO.userError "missing direct execution tools")
+    let tools := gateway.tools
     if let some worker := worker then
       let some declared := reservations | throw (IO.userError "native worker dispatch requires a reservation pool")
       unless worker.movableEndpoint == some true || worker.dynamicScope.isSome do
@@ -331,7 +332,7 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       SQLiteMode.bind sqlite database (.reservedRetained destination.binding)
       return ⟨triggers, intents, completion, none, none, some ⟨destination, pool⟩, evaluation, none, none, none, none⟩
     | some declared, none =>
-      SQLiteMode.bind sqlite database (.sharedResult (SharedResult.binding tools))
+      SQLiteMode.bind sqlite database (.sharedResult (← IO.ofExcept (SharedResult.binding gateway)))
       let shared ← SharedRealization.openEvidenceSQLite sqlite database declared.pool declared.slots.toUInt64
       return ⟨triggers, intents, completion, some shared, none, none, evaluation, none, none, none, none⟩
     | none, some configuration =>
@@ -342,7 +343,8 @@ private def RemoteRegistry.open (config : RemoteRegistry) (direct : Option Tools
       SQLiteMode.bind sqlite database .ordinary
       return ⟨triggers, intents, completion, none, none, none, evaluation, none, none, none, none⟩
   | .postgres executable target routed =>
-    let some tools := direct | throw (IO.userError "missing direct execution tools")
+    let some gateway := direct | throw (IO.userError "missing direct execution tools")
+    let tools := gateway.tools
     if worker.isSome && target.isNone && routed.isNone then
       throw (IO.userError "native PostgreSQL realization requires an explicit registry service")
     if routed.isSome && worker.isNone then
@@ -550,10 +552,17 @@ private def sharedWork (store : String) (intent : SelectedIntent)
   ⟨evidence.derivationPath, evidence.originStore.getD store, intent.ordinal,
     intent.origin.name, output, (evidence.outputs.find? (·.1 == output)).bind Prod.snd⟩
 
+/-- Recheck the retained parent and requested output before acquiring or
+recovering a direct shared grant. A work descriptor alone omits the parent. -/
+def selectedForShared (run : DurableReceipt) (intent : SelectedIntent) (e : WorkEvidence) : Bool :=
+  decide (intent.origin.attempt = run.attempt) &&
+    (run.selectedOutputs intent.origin.name (e.outputs.map Prod.fst)).contains intent.origin.selection
+
 private def RemoteService.buildShared (service : RemoteService) (pool : SharedResult.Pool)
     (run : DurableReceipt) (intent : SelectedIntent) (key : Key) : IO Bool := do
   let (runtime, store) ← service.dispatcher
   let evidence ← WorkEvidence.decode intent
+  unless selectedForShared run intent evidence do return false
   if ← IO.checkCanceled then return false
   let work := sharedWork store intent evidence
   let lease ← match ← pool.acquire key work.encode with
@@ -1217,7 +1226,7 @@ private def configureRemoteService (jobsets : Array Jobset) (remote : RemoteConf
   let evaluation := remote.evaluationAdmission.map (·, authorities)
   let policy : NativeWorker.Policy := if remote.plannedRealization then .planned
     else if remote.headlessReconciliation then .headless else .direct
-  let stores ← remote.registry.open (direct.map (·.tools)) remote.reservations remote.publication evaluation
+  let stores ← remote.registry.open direct remote.reservations remote.publication evaluation
     remote.realizationWorker managedEvaluation remote.namedQueue.isSome policy remote.readGrants role
     remote.notifications remote.independentRegistry
   let stores := match attached with

@@ -253,16 +253,24 @@ Two callbacks can return the same message with `failed` and `unconfirmed`. The t
 :::
 
 :::theorem "shared-direct-refusal" (parent := "jobset-web-implementation") (uses := "direct-worker-refusal, request-evidence-guard, request-policy-substitution") (lean := "Hydra.Web.Jobsets.SharedRefusal.Demand, Hydra.Web.Jobsets.SharedRefusal.selection, Hydra.Web.Jobsets.SharedRefusal.selected, Hydra.Web.Jobsets.SharedRefusal.policy, Hydra.Web.Jobsets.SharedRefusal.citation, Hydra.Web.Jobsets.SharedRefusal.noted, Hydra.Web.Jobsets.SharedRefusal.Acknowledged, Hydra.Web.Jobsets.SharedRefusal.pending, Hydra.Web.Jobsets.SharedRefusal.classified, Hydra.Web.Jobsets.SharedRefusal.lost_support, Hydra.Web.Jobsets.SharedRefusal.noExtra_iff")
-Follow `buildShared` through dispatch, decoding, the cancellation check, acquisition of a fresh launch claim and the start of local activity. After an unconfirmed observation the remaining calls record the diagnostic and clear local activity. The caller returns false.
+Follow `buildShared` through dispatch, decoding, selection, the cancellation check, acquisition of a fresh launch claim and the start of local activity. After an unconfirmed observation the remaining calls record the diagnostic and clear local activity. The caller returns false.
 
 For a typed refusal by the configured pool, the origin read identifies the unsupported system. The caller returns true exactly when resolution reports a commit or replay for the lease, release of that assignment returns either Boolean and local bookkeeping finishes at the reported state. A missing reply can hide a commit. A release reply alone cannot establish physical quiescence.
 
 Under the refusal policy, that same read warrants a failure proposal exactly when the generation and demand match, the intent names the parent attempt and the originally accepted inventory lacks support. For the same request and read, a replacement inventory permits no extra decisions under this refusal-only policy exactly when it preserves support for the returned requirement.
 
-With one worker, changing its advertised system from x86-64 Linux to AArch64 Linux can turn the same x86-64 requirement into a refusal. The shared store binding omits this inventory.
+With one worker, changing its advertised system from x86-64 Linux to AArch64 Linux can turn the same x86-64 requirement into a refusal. Version 1 of the shared store binding omitted this inventory.
 :::
 
-{bpref "request-policy-refinement"}[Deployment] must supply the accepted demand and inventory independently, trust the store’s requirement and preserve support for previously accepted requirements when replacing workers. This classification covers a fresh claim. It does not authorize another launch on replay.
+:::theorem "shared-direct-policy" (parent := "jobset-web-implementation") (uses := "shared-direct-refusal, shared-gateway-completion-calls") (lean := "Hydra.Web.Jobsets.SharedResult.binding, Hydra.Web.Jobsets.SharedResult.same_support, Hydra.Web.Jobsets.selectedForShared, Hydra.Web.Jobsets.SharedRefusal.not_selected, Hydra.Web.Jobsets.Config.requirement_error, Hydra.Web.Jobsets.SharedRefusal.unavailable, Hydra.Web.Jobsets.SharedRefusal.noExtra, Hydra.Web.Jobsets.SharedRefusal.retained_refusal, Hydra.Web.Jobsets.SharedRefusal.succeeded")
+Version 2 binds the default origin, store directory and sorted set of supported systems when a direct pool is configured. An absent pool has its own encoding. Two successful encodings with the same bytes give the same support answer for every system. A replacement may change worker names or capacity. For the same requirement read it admits no additional refusal.
+
+A different parent attempt or missing selected output stops the caller before it can acquire or recover a grant. After fresh acquisition a failed requirement read makes the caller record the diagnostic and return false without calling resolution or release. A positive requirement read for an unsupported system justifies refusal under the original support policy exactly when the key and demand match. A successful build acknowledgement after an output observation requires the checked output path, worker attribution from the runtime, matching work descriptor and completion calls for this lease.
+:::
+
+The SQLite opener rejects version 1. Keep its historical receipts with their original registry. New decisions require separate provisioning or an audited migration establishing the accepted policy for outstanding work. The history fixture checks that a rejected upgrade preserves the original result and that a changed origin, derivation, ordinal or output keeps only the raw terminal status.
+
+{bpref "request-policy-refinement"}[Deployment] must link the accepted generation to the parent, ordinal and report bytes, maintain the bound registry through use, and trust the store’s observations. A pending claim requires independent recovery evidence. Reopening it gives no permission to relaunch.
 
 :::theorem "local-jobset-uncertainty" (parent := "jobset-web-implementation") (uses := "jobset-web-gateway") (lean := "Hydra.Web.Jobsets.localBuild_unconfirmed_iff, Hydra.Web.Jobsets.localStatus_of_unconfirmed")
 A local build is unconfirmed exactly when its dispatch observation is unconfirmed. If any build is unconfirmed, the aggregate reports failure when the discovery check or a build failed. Otherwise the aggregate is unconfirmed.

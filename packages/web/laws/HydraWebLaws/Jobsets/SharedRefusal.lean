@@ -31,6 +31,7 @@ variable {service : RemoteService} {pool : SharedResult.Pool} {run : DurableRece
 
 variable (direct : RemoteService.dispatcher service s = .ok (r, store) u)
   (decoded : WorkEvidence.decode intent u = .ok e v)
+  (picked : selectedForShared run intent e = true)
   (live : IO.checkCanceled v = ⟨false, w⟩)
   (held : pool.acquire key (sharedWork store intent e).encode w = .ok (.acquired lease) x)
   (active : RemoteService.noteBuild service run key (fun _ => BuildObservation.mk true none) x = ⟨(), y⟩)
@@ -39,6 +40,17 @@ private theorem lift {α} {f : BaseIO α} {a : α} (h : f s = ⟨a,t⟩) :
     (liftM f : IO α) s = .ok a t := by
   change EST.Out.ok (f s).val (f s).state = _
   rw [h]
+
+include direct decoded in
+/-- A crossed parent or absent selection stops before pool acquisition. -/
+theorem not_selected (rejected : selectedForShared run intent e = false) :
+    RemoteService.buildShared service pool run intent key s = .ok false v := by
+  unfold RemoteService.buildShared
+  erw [Hydra.EST.bind_of_ok _ direct]
+  dsimp only
+  erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [rejected, Bool.false_eq_true, ↓reduceIte]
+  rfl
 
 private theorem through {α} {f : IO α} {a : α} (k : α → IO Bool) (cleanup : IO Unit)
     (h : f s = .ok a t) : tryFinally (f >>= k) cleanup s = tryFinally (k a) cleanup t := by
@@ -72,7 +84,7 @@ def noted (service : RemoteService) (run : DurableReceipt) (key : Key)
     (liftM (RemoteService.noteBuild service run key (fun b =>
       BuildObservation.mk false (BuildObservation.result b))) : IO Unit)
 
-include direct decoded live held active in
+include direct decoded picked live held active in
 /-- After an unconfirmed observation the acquired caller records the diagnostic
 and finishes activity with false. There is no terminal or release step here. -/
 theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
@@ -82,7 +94,9 @@ theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent 
   unfold RemoteService.buildShared
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
-  erw [Hydra.EST.bind_of_ok _ decoded, Hydra.EST.bind_of_ok _ (lift live)]
+  erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ (lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
   dsimp only
@@ -91,7 +105,7 @@ theorem pending (seen : r.observeBundleFrom e.originStore (selection run intent 
   erw [Hydra.EST.bind_of_ok _ (lift active), through _ _ (lift seen)]
   exact ⟨rfl, _, rfl⟩
 
-include direct decoded live held active in
+include direct decoded picked live held active in
 private theorem terminal (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
     ⟨.error (.failed m), z⟩) :
     RemoteService.buildShared service pool run intent key s = .ok true t ↔
@@ -99,7 +113,9 @@ private theorem terminal (seen : r.observeBundleFrom e.originStore (selection ru
   unfold RemoteService.buildShared
   erw [Hydra.EST.bind_of_ok _ direct]
   dsimp only
-  erw [Hydra.EST.bind_of_ok _ decoded, Hydra.EST.bind_of_ok _ (lift live)]
+  erw [Hydra.EST.bind_of_ok _ decoded]
+  simp only [picked, ↓reduceIte]
+  erw [Hydra.EST.bind_of_ok _ (lift live)]
   simp only [Bool.false_eq_true, ↓reduceIte]
   erw [Hydra.EST.bind_of_ok _ held]
   dsimp only
@@ -117,6 +133,45 @@ private theorem terminal (seen : r.observeBundleFrom e.originStore (selection ru
     cases b <;> simp
     · exact fun h => by cases h
     · rfl
+
+include direct decoded picked live held active in
+/-- A positive acknowledgement after a checked observation requires both
+the admitted output path and completion calls for this exact lease. -/
+theorem succeeded {result : ObservedRealization (selection run intent e)}
+    (seen : r.observeBundleFrom e.originStore (selection run intent e) none y =
+      ⟨.ok result, z⟩)
+    (done : RemoteService.buildShared service pool run intent key s = .ok true t) :
+    result.result.worker = r.workerName result.bundle ∧
+    result.bundle.interpretation.output e.derivationPath intent.origin.selection = some result.result.path ∧
+    OutputPath.agrees e.outputs intent.origin.selection result.result.path = true ∧
+    (sharedWork store intent e).encode = lease.dispatch.descriptor ∧
+    ∃ a, SharedResult.CompletionCalls lease result z a := by
+  obtain ⟨_, worker, path, agrees⟩ := Runtime.observeBundleFrom_sound seen
+  refine ⟨worker, path, agrees, ?_⟩
+  unfold RemoteService.buildShared at done
+  erw [Hydra.EST.bind_of_ok _ direct] at done
+  dsimp only at done
+  erw [Hydra.EST.bind_of_ok _ decoded] at done
+  simp only [picked, ↓reduceIte] at done
+  erw [Hydra.EST.bind_of_ok _ (lift live)] at done
+  simp only [Bool.false_eq_true, ↓reduceIte] at done
+  erw [Hydra.EST.bind_of_ok _ held] at done
+  dsimp only at done
+  erw [Hydra.EST.bind_of_ok _ (show (pure lease : IO _) x = .ok lease x from rfl)] at done
+  unfold RemoteService.withBuildActivity at done
+  erw [Hydra.EST.bind_of_ok _ (lift active), through _ _ (lift seen)] at done
+  dsimp only at done
+  cases h : SharedResult.complete lease (sharedWork store intent e).origin intent.ordinal
+      (selection run intent e) result z with
+  | error err a =>
+    erw [throughError _ _ h] at done
+    cases done
+  | ok b a =>
+    erw [through _ _ h] at done
+    cases b
+    · cases done
+    · obtain ⟨matchesWork, calls⟩ := (SharedResult.complete_iff result).mp h
+      exact ⟨matchesWork, a, calls⟩
 
 open private Hydra.Controller.SharedRealization.Pool.store
   Hydra.Controller.SharedRealization.Lease.pool from HydraAdmission.SharedRealization
@@ -179,7 +234,7 @@ def Acknowledged (pool : SharedResult.Pool) (key : Key) (lease : SharedResult.Le
     (reply = .committed ∨ reply = .alreadyCommitted) ∧
     authority.release key lease.dispatch.assignment u = .ok changed t
 
-include direct decoded live held active in
+include direct decoded picked live held active in
 /-- The observed refusal identifies a system at the selected origin. Returning
 true then requires exactly the resolve, release and local bookkeeping calls.
 The original demand and inventory independently determine admissibility. -/
@@ -208,7 +263,7 @@ theorem classified {c : Config} {processes : Option Iets.Processes}
       _ _ none y z m).mp seen
   obtain ⟨same, descriptor, authority⟩ := acquired held
   refine ⟨system, read, unsupported, message, ?_, ?_⟩
-  · rw [terminal direct decoded live held active seen]
+  · rw [terminal direct decoded picked live held active seen]
     simp only [Hydra.Controller.SharedRealization.completed, Acknowledged, authority, same]
   · rw [Request.propose_eq_some_iff]
     simp only [Request.admits, citation, policy, same, descriptor, WorkerObservation.proposal, and_true]
@@ -217,8 +272,8 @@ theorem classified {c : Config} {processes : Option Iets.Processes}
 
 include held in
 /-- With the same read and held lease, changing only one worker's advertised
-systems turns inadmissible evidence into a failure proposal. The versioned
-store binding takes no inventory argument. -/
+systems turns inadmissible evidence into a failure proposal. Version one of the
+store binding omitted inventory. -/
 theorem lost_support (tools : Tools) (atTime : Nat)
     (parent : intent.origin.attempt = run.attempt)
     (read : Agent.requiredSystem tools.nix ⟨tools.nixStore, e.originStore.getD store⟩
@@ -267,5 +322,67 @@ theorem noExtra_iff (request : Request Unit Demand Nat) (tools : Tools) (s t : T
     | true =>
       rw [same] at read
       exact Bool.noConfusion ((keep system read h).symm.trans unsupported)
+
+section Bound
+
+variable {old c : Config} {bytes : ByteArray}
+  {first next : Array JobsetDispatch.Worker}
+  (original : SharedResult.binding old = .ok bytes)
+  (reopened : SharedResult.binding c = .ok bytes)
+  (before : old.workers = some first) (after : c.workers = some next)
+  {processes : Option Iets.Processes} {planner : Option JobsetDispatch.Planner} {p q : Token}
+  (started : c.runtime processes planner p = .ok r q) (origin : store = c.tools.store)
+
+include original reopened before after in
+/-- Every replacement that opens the same policy admits no additional
+refusal for the same provider observation. -/
+theorem noExtra (request : Request Unit Demand Nat) (s t : Token) :
+    request.NoExtra (policy next c.tools s t) request (policy first c.tools s t) := by
+  apply (noExtra_iff ..).mpr
+  intro system _ supported
+  rw [← (SharedResult.same_support original reopened before after).2.2 system]
+  exact supported
+
+include direct decoded picked live held active after started origin in
+/-- A failed requirement call reaches the pending branch even when the
+diagnostic coincides with the text of a policy refusal. -/
+theorem unavailable {cause : IO.Error}
+    (missing : Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, e.originStore.getD store⟩
+      c.tools.storeDir (selection run intent e).job intent.origin.selection y = .error cause z) :
+    RemoteService.buildShared service pool run intent key s =
+      noted service run key cause.toString false z ∧
+    ∃ t, RemoteService.buildShared service pool run intent key s = .ok false t := by
+  subst store
+  exact pending direct decoded picked live held active
+    (Config.requirement_error c processes planner next after r p q started _ _ _ _ _ _ missing)
+
+include direct decoded picked live held active original reopened before after started origin in
+/-- A definitive unsupported result admits refusal under the original
+support policy for the retained key and demand. Returning true additionally
+requires the matching authority calls and local cleanup. -/
+theorem retained_refusal {system : String}
+    (read : Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, e.originStore.getD store⟩
+      c.tools.storeDir (selection run intent e).job intent.origin.selection y = .ok system z)
+    (unsupported : next.any (·.systems.contains system) = false)
+    (request : Request Unit Demand Nat) (atTime : Nat) :
+    (request.propose (policy first c.tools y z)
+        (citation lease (selected run intent e store) intent.origin.attempt atTime)
+        (.failure system) = some .failed ↔
+      key = request.key ∧ selected run intent e store = request.intent) ∧
+    (RemoteService.buildShared service pool run intent key s = .ok true t ↔
+      ∃ a, Acknowledged pool key lease z a ∧
+        noted service run key s!"no configured realization worker supports {system}" true a = .ok true t) := by
+  subst store
+  have seen := (Config.runtime_failed_iff c processes planner next after r p q started
+    (selection run intent e) e.originStore none y z _).mpr ⟨system, read, unsupported, rfl⟩
+  obtain ⟨other, same, _, _, done, admissible⟩ :=
+    classified (t := t) direct decoded picked live held active after started rfl seen request first atTime
+  rw [read] at same
+  cases same
+  have parent : intent.origin.attempt = run.attempt := of_decide_eq_true (Bool.and_eq_true_iff.mp picked).1
+  rw [admissible, parent, (SharedResult.same_support original reopened before after).2.2, unsupported]
+  exact ⟨by simp, done⟩
+
+end Bound
 
 end Hydra.Web.Jobsets.SharedRefusal

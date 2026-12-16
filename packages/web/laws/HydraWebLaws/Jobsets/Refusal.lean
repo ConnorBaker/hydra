@@ -177,6 +177,45 @@ public theorem Config.runtime_failed_iff (c : Config) (processes : Option Evalua
     simp only [Option.getD, Option.some.injEq, exists_eq_left', Pool.dispatch_failed_iff,
       Pool.supports, hw]
 
+/-- An unavailable requirement at the selected origin reaches the caller
+as an unconfirmed observation with the original diagnostic and world. -/
+public theorem Config.requirement_error (c : Config) (processes : Option Evaluator.Iets.Processes)
+    (planner : Option Planner) (workers : Array Worker) (configured : c.workers = some workers)
+    (r : Runtime) (u v : Token) (started : c.runtime processes planner u = .ok r v)
+    (a : Admission) (store : Option String) (observer : Option Store.Realization.Observer)
+    (s t : Token) (cause : IO.Error)
+    (missing : Agent.requiredSystem c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
+      c.tools.storeDir a.job a.selection.output s = .error cause t) :
+    r.observeBundleFrom store a observer s = ⟨.error (.unconfirmed cause.toString), t⟩ := by
+  unfold Config.runtime at started
+  simp only [configured] at started
+  split at started
+  case isFalse => cases started
+  split at started
+  case isTrue => cases started
+  obtain ⟨pool, _, _, done⟩ := Hydra.EST.bind_ok.mp started
+  cases done
+  have read := show pool.realize c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
+      c.tools.storeDir a.job a.selection.output observer s = ⟨.error (.requirementFailed cause), t⟩ from by
+    unfold Pool.realize
+    rw [Hydra.Controller.JobsetDispatch.baseStep]
+    unfold EIO.toBaseIO
+    rw [missing]
+    rfl
+  have dispatch : pool.dispatch c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
+      c.tools.storeDir observer a s = .ok (.error (.unconfirmed cause.toString)) t := by
+    let action := pool.realize c.tools.nix ⟨c.tools.nixStore, store.getD c.tools.store⟩
+      c.tools.storeDir a.job a.selection.output observer
+    change EST.Out.ok (Except.mapError Error.failure (Except.map Observed.value (action s).val))
+      (action s).state = _
+    unfold action
+    rw [read]
+    rfl
+  have pureBase {α} (x : α) (u : Token) : (pure x : BaseIO α) u = ⟨x, u⟩ := rfl
+  cases store <;> simp only [Option.getD] at dispatch <;>
+    simp only [Runtime.observeBundleFrom, Hydra.Controller.JobsetDispatch.baseStep, pureBase,
+      EIO.toBaseIO, dispatch] <;> rfl
+
 /-- Two callbacks with identical diagnostics can disagree on whether to
 keep recovering. The throwing convenience API erases that distinction. -/
 public theorem Runtime.realize_forgets_failure (r : Runtime) (a : Admission) (m : String) (s : Token) :

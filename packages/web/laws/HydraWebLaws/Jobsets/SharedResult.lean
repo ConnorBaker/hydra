@@ -174,6 +174,33 @@ open Hydra.Controller.SharedRealization
 
 local notation "Token" => ST.Internal.Void IO.RealWorld
 
+private theorem policy_read {config : Config} {bytes : ByteArray}
+    (ok : binding config = .ok bytes) :
+    Policy.read bytes = some ⟨2, config.tools.store, config.tools.storeDir.toString,
+      config.workers.map support⟩ := by
+  unfold binding at ok
+  dsimp only at ok
+  split at ok
+  · cases ok; assumption
+  · cases ok
+
+/-- The policy bytes pin exactly what the requirement check consults.
+No JSON round-trip premise is needed because each opener checks its encoding. -/
+public theorem same_support {old current : Config} {bytes : ByteArray}
+    {first next : Array Hydra.Controller.JobsetDispatch.Worker}
+    (original : binding old = .ok bytes) (reopened : binding current = .ok bytes)
+    (before : old.workers = some first) (after : current.workers = some next) :
+    old.tools.store = current.tools.store ∧ old.tools.storeDir.toString = current.tools.storeDir.toString ∧
+      ∀ system, first.any (·.systems.contains system) = next.any (·.systems.contains system) := by
+  have eq := Option.some.inj ((policy_read original).symm.trans (policy_read reopened))
+  simp only [Policy.mk.injEq, before, after, Option.map_some, Option.some.injEq, true_and] at eq
+  refine ⟨eq.1, eq.2.1, fun system => ?_⟩
+  have supported (ws : Array Hydra.Controller.JobsetDispatch.Worker) :
+      system ∈ support ws ↔ ws.any (·.systems.contains system) = true := by
+    simp [support, Array.any_eq_true, Array.mem_iff_getElem]
+  apply Bool.eq_iff_iff.mpr
+  rw [← supported, ← supported, eq.2.2]
+
 private def resolveReceipt (lease : Lease) {admission : Admission}
     (observed : ObservedRealization admission) : IO Hydra.Completion.Authorized.ResolveResult :=
   let receipt : Receipt := ⟨Binding.forDispatch lease.key lease.dispatch,

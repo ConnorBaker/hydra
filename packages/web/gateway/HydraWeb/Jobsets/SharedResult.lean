@@ -40,11 +40,30 @@ private def Receipt.read (key : Key) (dispatch : Dispatch UInt64 UInt64 String) 
   guard (receipt.binding == Binding.forDispatch key dispatch)
   return ⟨receipt.outputPath, receipt.worker⟩
 
-/-- The direct shared authority has an independent, versioned evidence
-binding. An older status-only registry cannot be reinterpreted by this route. -/
-public def binding (tools : Tools) : ByteArray :=
-  (Json.mkObj [("directSharedEvidence", toJson (1 : Nat)), ("originStore", toJson tools.store),
-    ("storeDir", toJson tools.storeDir)]).compress.toUTF8
+/-- Only the union of advertised systems affects a pre-launch refusal.
+Worker order, duplicate advertisements, capacities and placement can vary. -/
+public def support (workers : Array JobsetDispatch.Worker) : List String :=
+  ((workers.toList.flatMap fun w => w.systems.toList).eraseDups).mergeSort (· ≤ ·)
+
+private structure Policy where
+  directSharedEvidence : Nat
+  originStore : String
+  storeDir : String
+  supportedSystems : Option (List String)
+  deriving DecidableEq, FromJson, ToJson
+
+private def Policy.read (bytes : ByteArray) : Option Policy := do
+  let text ← String.fromUTF8? bytes
+  (Json.parse text >>= fromJson?).toOption
+
+/-- Pin the refusal policy together with the original store selection.
+No pool and a configured pool have distinct encodings. Version one omitted
+support and cannot authorize new decisions under this policy. -/
+public def binding (config : Config) : Except String ByteArray := do
+  let policy : Policy := ⟨2, config.tools.store, config.tools.storeDir.toString, config.workers.map support⟩
+  let bytes := (toJson policy).compress.toUTF8
+  unless Policy.read bytes = some policy do throw "invalid direct shared policy encoding"
+  return bytes
 
 /-- Commit the selected path and actual worker scope from a checked result
 together with the terminal success of this exact held grant. -/
