@@ -130,6 +130,27 @@ def capture(executable, scratch, collector=False):
         refused = subprocess.run([*command, "--constituents"], env=env, capture_output=True, timeout=30)
         assert refused.returncode != 0 and b"--emit-branch-inventory requires" in refused.stderr
 
+        # Keep two different segmented parents with the same dot-joined
+        # spelling. One split inventory for solo must be explicitly empty.
+        forest = """{
+          broken = throw "terminal diagnostic";
+          nested = { a = d; b = d; };
+          solo.a = d;
+          "literal.dot".leaf = d;
+          literal.dot.leaf = d;
+        }"""
+        slices = []
+        for chunks, chunk in [(1, 0), (2, 0), (2, 1)]:
+            command = [executable, "eval-jobs", "--workers", "2", *flags, "--force-recurse",
+                       "--chunks", str(chunks), "--chunk", str(chunk), "--chunk-depth", "2",
+                       "--expr", declaration + forest, "--emit-branch-inventory"]
+            run = subprocess.run(command, env=env, capture_output=True, timeout=30, check=True)
+            (scratch / f"partition-{chunks}-{chunk}.jsonl").write_bytes(run.stdout)
+            slices.append(read_frames(run.stdout))
+        assert ordinary_rows(slices[0]) == ordinary_rows(slices[1] + slices[2])
+        assert sorted(row["attrs"] for row in slices[1] + slices[2]
+                      if row["attrPath"] == ["solo"]) == [[], ["a"]]
+
         # The slice can look complete at every observed node while omitting a peer.
         partial = [executable, "eval-jobs", "--workers", "1", *flags,
                    "--force-recurse", "--chunks", "2", "--chunk", "0", "--chunk-depth", "1",

@@ -90,6 +90,7 @@ import HydraNix.IetsContext
 import HydraEvaluation.IetsInventory
 import HydraEvaluationLaws.IetsInventory.Agreement
 import HydraEvaluation.IetsInventoryJournal
+import HydraEvaluation.IetsInventoryJournal.Partition
 import HydraEvaluation.IetsInventoryLive
 import HydraEvaluationApi.ExecutionEvidence
 import HydraEvaluation.IetsInventoryProfile
@@ -1084,7 +1085,19 @@ In the pinned Iets source, `src/jobs/mod.rs` selects Job, Recurse or Skip in `no
 
 The pinned `IetsInventoryProbe.py` and SQLite replay accept a tree containing a job, a named diagnostic and an aggregate below a nested branch. Removing the root, nested inventory or aggregate row preserves the sibling job but blocks closure. A complete slice of a two-worker split also fails. Changing the aggregate’s named constituent from that sibling to a missing name leaves the ordinary reports unchanged. Iets gates `extract_constituents` on the constituents option, which the patched inventory collector rejects.
 
-:::theorem "iets-unrestricted-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-discovery-refinement, durable-shard-runtime-refinement, iets-mixed-inventory-observations, iets-live-inventory-capture, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency, iets-closed-report-tree") (tags := "open-obligation")
+:::theorem "iets-partition-report-tree" (parent := "shard-discovery-implementation") (uses := "iets-closed-report-tree, iets-overlapping-inventory-agreement, iets-inventory-ancestor-consistency") (lean := "Hydra.Evaluator.IetsInventoryJournal.partitionTree, Hydra.Evaluator.IetsInventoryJournal.partitionTree_roster, Hydra.Evaluator.IetsInventoryJournal.partitionTree_sound")
+For a static partition, pin one ordered roster of producers. Require a successful mixed journal for each chunk, matching the authority, attempt and exact binding. No authority and attempt pair can recur. Suppose these producers observe one immutable traversal. Each cited report is a true leaf, each cited inventory faithfully describes its slice of a branch, and each report requires the edges on its path. Then a successful check gives exactly the traversal’s named reports across all projections, including diagnostics.
+
+This decides whether a report occurs. A diagnostic at a prefix leaves job membership below it unresolved. Refusing whole-tree coverage preserves individual finite answers. The operator must authenticate the assignments, journal histories and effective inputs. The check does not seal a parent, reconcile prior assignments or recover aggregate membership.
+:::
+
+:::proof "iets-partition-report-tree"
+Check the root and every listed child in the union of segmented indices. Compare overlapping inventories and test every observed prefix, including reports from peers that stop descent. At a branch immediately before the split require an inventory for every chunk. For each edge on the way to an expected report, use its owner’s slice there and any complete frame elsewhere. Induction reaches an indexed report. Conversely each projected answer cites a retained row.
+
+The patched collector probe compares a single run with both pieces of the same expression. SQLite replay distinguishes `["literal.dot", "leaf"]` from `["literal", "dot", "leaf"]`. Removing an explicitly empty slice leaves all reports but prevents closure. Swapping chunks, substituting another attempt with identical bytes, failing one producer or adding a locally accepted job beneath another shard’s diagnostic also prevents closure.
+:::
+
+:::theorem "iets-unrestricted-discovery-coverage" (parent := "shard-discovery-implementation") (uses := "iets-discovery-refinement, durable-shard-runtime-refinement, iets-mixed-inventory-observations, iets-live-inventory-capture, iets-overlapping-inventory-agreement, iets-inventory-positive-consistency, iets-inventory-ancestor-consistency, iets-closed-report-tree, iets-partition-report-tree") (tags := "open-obligation")
 *Open obligation.* Establish unreported-name coverage under one effective input. Direct opt-in capture retains matched same-run inventories. Authenticate worker configuration, source closure and resolved inputs. Beyond the {bpref "iets-closed-report-tree"}[closed report tree], account for unresolved ancestors, skipped nodes and aggregate membership. The {bpref "iets-controlled-inventory-launch"}[controlled collector] fixes the client settings for self-contained raw input. Unqualified profiles can still inherit different fetch policies.
 :::
 

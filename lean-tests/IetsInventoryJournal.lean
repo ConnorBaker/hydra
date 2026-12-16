@@ -1,4 +1,5 @@
 import HydraEvaluation.IetsInventoryJournal
+import HydraEvaluation.IetsInventoryJournal.Partition
 import HydraEvaluationSQLite.Journal
 
 open Hydra.Evaluator
@@ -262,6 +263,84 @@ private def treeChecks {partition : Geometry} (store : Journal.Store ByteArray B
   check (partialTree.project.isOk && partialTree.reportTree.isNone)
     "a closed slice supplied the whole report tree"
 
+private def partitionChecks (store : Journal.Store ByteArray ByteArray ByteArray)
+    (location : System.FilePath) : IO Unit := do
+  let pair ← IO.ofExcept (geometry 2 2 2)
+  let #[left, right] := pair.chunks | throw (IO.userError "expected two shards")
+  let a := invocation pair left 50
+  let b := invocation pair right 51
+  let rowsA ← observe (location / "partition-2-0.jsonl")
+  let rowsB ← observe (location / "partition-2-1.jsonl")
+  record store a rowsA
+  record store b rowsB
+  let x ← read store a rowsA
+  let y ← read store b rowsB
+  let expected := [a.producer, b.producer]
+  let some [p, q] := partitionTree expected [x, y]
+    | throw (IO.userError "the two collector slices did not close")
+  let some (.error _) := p.answer ["broken"] | throw (IO.userError "lost the ancestor diagnostic")
+  check ((p.omission ["broken", "a"]).isNone && (q.omission ["broken", "a"]).isNone &&
+    (p.answer ["nested", "b"]).isSome && (q.answer ["nested", "a"]).isSome &&
+    (q.answer ["literal.dot", "leaf"]).isSome && (q.answer ["literal", "dot", "leaf"]).isSome)
+    "lost an owned leaf, merged segmented paths or turned a diagnostic into absence"
+  check ((partitionTree expected [y, x]).isNone && (partitionTree expected [x, x]).isNone &&
+    (partitionTree [a.producer] [x]).isNone) "a shuffled, repeated or incomplete roster closed"
+  for changed in [{ b.producer with authority := "another journal" },
+      { b.producer with binding := "another launch".toUTF8 }] do
+    check (partitionTree [a.producer, changed] [x, y]).isNone
+      "the expected producer did not bind both authority and launch bytes"
+  -- Another attempt can have the very same launch bytes and paths.
+  let other := { b with producer := { b.producer with attempt := ⟨99, 52⟩ } }
+  record store other rowsB
+  let replacement ← read store other rowsB
+  check ((partitionTree expected [x, replacement]).isNone &&
+      (partitionTree [a.producer, other.producer] [x, replacement]).isSome)
+    "the checker did not distinguish active assignments"
+  -- An empty inventory for solo covers its slice. Removing that row must
+  -- fail even though every report still exists in the two journals.
+  let empty := invocation pair left 53
+  let trimmed := x.rows.filterMap fun row =>
+    if row.event.path == ["solo"] then none else some row.raw
+  record store empty trimmed
+  let missing ← read store empty trimmed
+  check ((partitionTree [empty.producer, b.producer] [missing, y]).isNone &&
+      (missing.cover [["nested", "b"]]).isSome) "a missing inventory closed or hid an early job"
+  let failed := invocation pair left 54
+  record store failed rowsA (.error (.commandFailed 1 "failed shard"))
+  let failedView ← read store failed rowsA
+  check (partitionTree [failed.producer, b.producer] [failedView, y]).isNone
+    "a failed shard closed the tree"
+  -- There is no local report at broken in B. The descendant is on B's
+  -- slice, but A already stopped with a diagnostic at its parent.
+  let extra := invocation pair right 55
+  let forged := rowsB.push (positive "[\"broken\",\"a\"]").toUTF8
+  record store extra forged
+  let orphan ← read store extra forged
+  check ((orphan.cover [["broken", "a"]]).isSome &&
+      (partitionTree [a.producer, extra.producer] [x, orphan]).isNone)
+    "an individually accepted descendant bypassed a peer's diagnostic"
+
+  -- Removing a local ancestor cannot hide a contradiction with a peer's
+  -- inventory. A's root omitted b and B has no root left to check locally.
+  let skipped := invocation pair right 57
+  let noRoot := y.rows.filterMap fun row => if row.event.path.isEmpty then none else some row.raw
+  let inserted := noRoot.push (positive "[\"b\",\"x\"]").toUTF8
+  record store skipped inserted
+  let unexpected ← read store skipped inserted
+  check ((unexpected.cover [["b", "x"]]).isSome &&
+      (partitionTree [a.producer, skipped.producer] [x, unexpected]).isNone)
+    "an absent local ancestor hid a peer's omission"
+  -- A nonfatal root diagnostic decodes under either chunk. Reusing the
+  -- same journal twice cannot supply two independent observations.
+  let root := invocation pair left 56
+  let rows := #[(namedError "[]").toUTF8]
+  record store root rows
+  let original ← read store root rows
+  let aliasView ← read store { root with chunk := right } rows
+  check (original.project.isOk && aliasView.project.isOk &&
+      (partitionTree [root.producer, root.producer] [original, aliasView]).isNone)
+    "one root diagnostic journal masqueraded as two producers"
+
 def main (args : List String) : IO Unit := do
   let sqlite :: database :: rest := args | throw (IO.userError "expected SQLite and a fixture database")
   let store ← SQLiteJournal.openJournal ⟨sqlite⟩ ⟨database⟩
@@ -275,6 +354,7 @@ def main (args : List String) : IO Unit := do
   | [] => pure ()
   | [location] =>
     treeChecks store only ⟨location⟩
+    partitionChecks store ⟨location⟩
     for (count, part) in [(1, 0), (2, 0), (2, 1)] do
       let partition ← IO.ofExcept (geometry count count 2)
       let some chunk := partition.chunks[part]? | throw (IO.userError "missing native producer")
