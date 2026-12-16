@@ -211,12 +211,17 @@ Four evaluation-pool cases passed on pinned PostgreSQL 17 without evaluator proc
 * * Replace the gRPC process during {bpref "detached-managed-evaluator-capture"}[detached capture].
   * Death before submission leaves no begin. After commit, death and blocked acknowledgement leave capture alive. Replacement reads the prefix while owner and Iets run. Further replacement replays completion with one producer launch.
 * * Standalone native Start
-  * A 40 KiB argument crosses both protected handoffs and retry recovers the original joined result.
+  * With a 40,000-byte argument, Start returns `admitted` and retry returns `existing`. A journal read confirms the exact source and a completed terminal with no reports.
 :::
 
 ## Match the evaluator recording to the forecast
+%%%
+tag := "managed-iets-recording-check"
+%%%
 
-The same VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. Iets computes hashes and waits.
+At `283bb597c`, `checks.x86_64-linux.managed-iets-evaluator` passed. While the fixture withheld the committed begin reply, the guest saved the attempt and exact source bytes from the sole SQLite row. All three reads of the live {bpref "managed-evaluation-sample-source"}[start marker] matched that source. The row still matched when the recording appeared. The command exit receipt and joined failure seal carried the same bytes. The full script took 86.64 seconds and cleanup finished at 87.68 seconds.
+
+The VM enables the {bpref "managed-evaluation-phase-observer"}[observer] on a provisioned journal. The fixture makes pinned Iets wait before and after a burst of hashing. The launcher starts a detached descendant.
 
 :::table +header
 * * Measurement
