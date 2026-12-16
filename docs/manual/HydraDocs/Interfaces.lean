@@ -29,6 +29,7 @@ import HydraExecutionLaws.BackendSubstitution.Ports
 import HydraExecutionLaws.CompletionContext
 import HydraExecutionLaws.GrantAuthorization.Handoff
 import HydraExecutionLaws.GrantAuthorization.History
+import HydraExecutionLaws.GrantAuthorization.Recovery
 import HydraExecutionLaws.GrantAuthorization.Release
 import HydraExecutionLaws.GrantAuthorization.Replay
 import HydraExecutionLaws.InvocationHistory
@@ -697,16 +698,22 @@ Follow one handoff history sampled across finite intervals. Suppose a fenced cut
 The premise requires joint opportunities. The result concerns the comparison at that cut. Delivery, current launch permission and the hold on capacity require separate evidence.
 :::
 
-## Open obligations for grants and terminal decisions
+## Assignment recovery and terminal decisions
 
-:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, dispatch-obligation, persistence-contract") (tags := "open-obligation")
-*Open obligation.* Exact replay by the same authenticated claimant under the same operation must recover the recorded grant or refusal, even after replacement. Replay leaves current authority unchanged. A superseded receipt cannot authorize a fresh launch.
+:::theorem "assignment-grant-recovery" (parent := "completion-contracts") (uses := "recoverable-completion-store, unit-reserved-completion-store, dispatch-obligation, persistence-contract, protected-invocation-history") (lean := "Hydra.GrantAuthorization.Recovery.available, Hydra.GrantAuthorization.Recovery.available_iff, Hydra.GrantAuthorization.Recovery.serving_history, Hydra.GrantAuthorization.Recovery.replaced, Hydra.GrantAuthorization.Recovery.Pool, Hydra.GrantAuthorization.Recovery.Command, Hydra.GrantAuthorization.Recovery.Answer, Hydra.GrantAuthorization.Recovery.submit, Hydra.GrantAuthorization.Recovery.step, Hydra.GrantAuthorization.Recovery.run, Hydra.GrantAuthorization.Recovery.receipt_origin, Hydra.GrantAuthorization.Recovery.fresh, Hydra.GrantAuthorization.Recovery.replay_iff, Hydra.GrantAuthorization.Recovery.protected_iff, Hydra.GrantAuthorization.Recovery.caller, Hydra.GrantAuthorization.Recovery.dispatch_iff, Hydra.GrantAuthorization.Recovery.current_iff, Hydra.GrantAuthorization.Recovery.served, Hydra.GrantAuthorization.Recovery.superseded, Hydra.GrantAuthorization.Recovery.unanswered, Hydra.GrantAuthorization.Recovery.same_reply_without_hold, Hydra.GrantAuthorization.Recovery.draining_predecessor")
+Fix one authority and authenticate the claimant. At each covered failure, require a protected prefix and an authorized snapshot whose continuation has a compatible explanation by actual invocations. Include unanswered effects. The two orders must respect reply precedence across the cut.
 
-For a pending generation, return the current grant and descriptor only while the current assignment is held. Establish this equivalence under concurrency and covered failures.
+Every protected grant or comparison refusal comes from an invoked operation. Replaying the exact generation, operation, claimant, expectation and descriptor returns that receipt without changing authority, even after replacement. The current assignment can belong to a different operation. For a pending assigned generation, recover the winning operation and full descriptor and identify a matching invocation. A capacity-aware dispatch read returns that work exactly when the same generation and assignment are held at the same cut. The base store has no hold filter. A superseded receipt cannot pass a fresh launch check requiring current authority, even while its old hold remains.
+
+In a unit-slot pool one order accounts for overlapping calls, including grants, releases and dispatch reads. Every explanation places the original comparison at an invocation with a free slot and no prior record. A capacity refusal leaves the operation fresh. An exact retry settles an uncertain preparation once the protected receipt returns. A changed request conflicts. A different claimant gets a mismatch.
 :::
 
 :::proof "assignment-grant-recovery" (uses := "protected-replay-criterion, fresh-comparison-same-reply, recurring-grant-replay, grant-receipt-replay, current-dispatch-recovery, invoked-grant-receipt, uninvoked-promotion, prepared-grant-recovery, interrupted-grant-handoff, postgres-dispatch-after-close, postgres-replay-after-close, recovered-dispatch-interval, named-start-grant-interval, recovered-worker-report")
-*Proof plan.* Locate the reserve and any comparison in the {bpref "prepared-grant-recovery"}[serving history]. Reserve failure may leave no comparison. Establish {bpref "protected-replay-criterion"}[protection at the fence] and justify {bpref "recurring-grant-replay"}[joint retry opportunities] for any promised progress. Authenticate the preparation and justify lookup and settlement. Explain assignment and hold at one cut. Relate separate reads to the {bpref "recovered-dispatch-interval"}[same grant interval]. Exclude {bpref "uninvoked-promotion"}[uninvoked successor commands] across concurrency and recovery.
+Join the protected and serving orders. Use each invocation’s own position to interpret the answer. For a dispatch, join the winning operation to its recorded assignment and check the hold there. For an exact retry, the receipt persists across the whole suffix. At a fence this protection is necessary too. A successor may serve the protected prefix alone.
+
+An unanswered grant admits two histories. A later submission returns assignment zero in both but only one allocates a new slot. Conversely, releasing a current assignment leaves its receipt and pending stamp intact. The dispatch read then returns no work even if a predecessor still holds a slot.
+
+Adapters must justify authentication, the order of effects, protection across failures and settlement. A {bpref "named-start-grant-interval"}[fresh Start] checks authority at acquisition. A delayed reply to an earlier acquisition may still arrive. Delivery progress needs {bpref "recurring-grant-replay"}[joint retry opportunities].
 :::
 
 :::theorem "guarded-outcome-refinement" (parent := "completion-contracts") (uses := "guarded-completion-store, request-policy-refinement, persistence-contract") (tags := "open-obligation")
