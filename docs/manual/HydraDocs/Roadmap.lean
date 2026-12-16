@@ -342,8 +342,8 @@ Check an acceptance task when its full scope has evidence for one revision. Reco
 * ☐ Validate Linux freeze and thaw with real workload and telemetry, holding capacity until the whole attempt is quiescent. Validate comparable scheduler inputs and missing-data behavior on real Darwin hardware, including delegated work and departed processes where the adapter claims coverage.
 * ☐ Verify the local launcher with separately built services on the supported platform profiles. Publish a reproducible Darwin result or state exactly which capabilities need a remote provider.
   * The {ref "check-launcher-profiles"}[three launcher profiles] evaluated for both Linux targets and Apple Silicon Darwin using the packages at `1e930500`. The x86-64 Linux VM passed at `010b5278`. Current Linux runtime checks remain open. Darwin needs a Linux provider for managed supervision, cgroup measurements and freezer control.
-* ☐ Keep reusable mechanisms from Tribuchet independently buildable and replaceable. Compare transfer, execution, and reporting components through their interfaces, including acceptance and replay after interruption.
-  * At `248a5ed2` both {ref "distribution-study"}[matched component checks] passed. The two packers recovered the same Nix archive after an interrupted transfer. The report check recovered exact evidence after a lost reply and a fresh adoption. Matched execution and durable end-to-end reporting remain open.
+* ☑ Keep reusable mechanisms from Tribuchet independently buildable and replaceable. Compare transfer, execution, and reporting components through their interfaces, including acceptance and replay after interruption.
+  * All three {ref "distribution-study"}[matched component checks] passed at `ec4e0317`. The transfer check recovered the same Nix archive after interruption. The execution check recovered one child result on each side and exposed the loss of upstream live adoption state. The report check recovered exact evidence after a lost reply and a fresh adoption. Durable hub reporting and full agent lifecycle remain open.
 
 ## Failure domains and deployment profiles
 
