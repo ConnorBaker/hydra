@@ -364,6 +364,10 @@
             leanRuntime = packages.${system}.hydra-lean-runtime;
           };
           tribuchet-agent-protocol = packages.${system}.tribuchet-agent-protocol;
+          tribuchet-transfer = import ./benchmarks/tribuchet-transfer/comparison.nix {
+            inherit pkgs tribuchet;
+            transfer = packages.${system}.hydra-nar-transfer;
+          };
           validate-openapi = hydraJobs.nixosTests.validate-openapi.${system};
           worker-admission = hydraJobs.nixosTests.worker-admission.${system};
           worker-recovery = hydraJobs.nixosTests.worker-recovery.${system};
