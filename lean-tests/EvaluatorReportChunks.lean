@@ -536,6 +536,12 @@ private def checkBinding (sqlite : String) (db : System.FilePath) (exe : String)
     require (page.attempt == other && page.start == 0 && page.source == binding &&
       page.reports.isEmpty && page.terminal == some terminal) "wrong reconstructed seal"
 
+private inductive TerminalCall where
+  | page (limit : Nat) (overflow : Bool)
+  | report (offset : Nat) (absent : Bool)
+  | terminal (offset : Nat)
+  deriving BEq
+
 /-- The consumer has already read one report. Recover only the terminal
 at the exact next ordinal, under the existing protected reader policy. -/
 private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := do
@@ -559,12 +565,19 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
   let marker : Journal.Terminal ByteArray := ⟨1, bytes⟩
   require ((← handle.store.begin attempt binding) == .created) "missing protected begin"
   require ((← handle.store.append attempt 0 source) == .appended) "missing protected append"
-  let pages := Grpc.registerBounded _root_.Grpc.Server.empty
-    (SQLiteJournal.readBounded sqlite db (some id)) (some id)
-  let server := Grpc.registerChunks pages handle.reportChunks (some id)
+  let path ← IO.mkRef (#[] : Array (Attempt × Nat × TerminalCall))
+  let pages := Grpc.registerBounded _root_.Grpc.Server.empty (fun bound key start limit => do
+    let result ← SQLiteJournal.readBounded sqlite db (some id) bound key start limit
+    path.modify (·.push (key, start, .page limit result.isNone))
+    return result) (some id)
+  let server := Grpc.registerChunks pages (fun key ordinal offset limit metadata => do
+    let result ← handle.reportChunks key ordinal offset limit metadata
+    path.modify (·.push (key, ordinal, .report offset (result matches .absent)))
+    return result) (some id)
   let ranges := SQLiteJournal.terminalChunks sqlite db (some id)
   let offsets ← IO.mkRef (#[] : Array Nat)
   let current := Grpc.registerTerminalChunks server (fun key count offset limit bound => do
+    path.modify (·.push (key, count, .terminal offset))
     offsets.modify (·.push offset)
     ranges key count offset limit bound) (some id) budget
   withPeer current fun ep => do
@@ -580,11 +593,14 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
     let .error (.invalidReply _) ← Grpc.readPageAtAuthority ep id attempt 1 1 (budget - 1)
       | throw (IO.userError "ignored client budget")
     require ((← offsets.get) == #[0]) "continued after learning the terminal size"
-    offsets.set #[]
-    let .page p ← route.reader.reader.readPage attempt 1 1 | throw (IO.userError "missing terminal page")
+    path.set #[]
+    let .page p ← route.reader.reader.readPage attempt 1 5 | throw (IO.userError "missing terminal page")
     require (p.attempt == attempt && p.start == 1 && p.source == binding &&
       p.reports.isEmpty && p.terminal == some marker) "changed protected seal"
-    require ((← offsets.get) == (List.range 5).toArray.map (· * Grpc.maxChunkBytes)) "wrong terminal offsets"
+    let expected : Array TerminalCall :=
+      #[.page 5 true, .page 2 true, .page 1 true, .report 0 true] ++
+      (List.range 5).toArray.map (fun i => .terminal (i * Grpc.maxChunkBytes))
+    require ((← path.get) == expected.map (attempt, 1, ·)) "wrong route to the retained terminal"
   withPeer (Grpc.registerTerminalChunks server ranges (some id) (budget - 1)) fun ep => do
     let .error (.status rpc) ← Grpc.readPageAtAuthority ep id attempt 1 1 budget
       | throw (IO.userError "ignored server budget")
@@ -609,8 +625,17 @@ private def checkTerminal (sqlite : String) (db : System.FilePath) : IO Unit := 
       (Grpc.registerTerminalChunks server changed (some id))
       (fun _ _ _ _ _ => do opened.set true; return .absent) (some id)
     withPeer monitored fun ep => do
-      match ← Grpc.readPageAtAuthority { ep with timeoutMs := 120000 } id attempt 1 1 with
-      | .error (.status rpc) => require (expected == some rpc.code) "wrong terminal suffix refusal"
+      let ep := { ep with timeoutMs := 120000 }
+      match ← Grpc.readPageAtAuthority ep id attempt 1 1 with
+      | .error (.status rpc) =>
+        require (expected == some rpc.code) "wrong terminal suffix refusal"
+        if rpc.code == .notFound then
+          require ((← offsets.get) == #[0, Grpc.maxChunkBytes]) "wrong typed interruption offsets"
+          offsets.set #[]
+          let reader := Grpc.readerAtAuthority ep id
+          let .error (.userError message) ← (reader.reader.readPage attempt 1 5).toBaseIO
+            | throw (IO.userError "missing suffix did not fail the public reader")
+          require (message == (Grpc.ReadError.status rpc).message) "lost terminal suffix error"
       | .error (.invalidReply _) => require expected.isNone "wrong snapshot refusal"
       | _ => throw (IO.userError "accepted missing or mismatched terminal suffix")
     require ((← offsets.get) == #[0, Grpc.maxChunkBytes] && !(← opened.get))
