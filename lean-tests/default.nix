@@ -899,6 +899,8 @@ pkgs.runCommand "hydra-lean-laws" { passthru = { inherit tests; }; } ''
         ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/native-publication"
     done
     cmp "$TMPDIR/native-publication-pg/comparison.json" "$TMPDIR/native-publication/comparison.json"
+    NIX_CONFIG="$native_nix_config" check_lean --run ${./NamedNativeResult.lean} \
+      ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/named-native-result"
     mkdir "$TMPDIR/reserved-evidence"
     NIX_CONFIG="$retention_nix_config" check_lean --run ${./ReservedEvidence.lean} nix \
       ${pkgs.sqlite.bin}/bin/sqlite3 ${pkgs.nix}/bin/nix ${pkgs.nix}/bin/nix-store "$TMPDIR/reserved-evidence"

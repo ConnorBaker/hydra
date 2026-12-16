@@ -168,17 +168,18 @@ def register (server : _root_.Grpc.Server) (worker : NixWorker)
 
 private def completeEvidenced (worker : NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    (handle : DispatchHandle) (echo : Evidence) : IO CompletionReply := do
+    (handle : DispatchHandle) (echo : Evidence) (mode : NativeResult.DescriptorMode := .exact) :
+    IO CompletionReply := do
   let history ← read handle.key
   match history with
   | .terminal (.succeeded bytes) =>
-    let some receipt := NativeResult.read handle bytes | return .unknown
+    let some receipt := NativeResult.read handle bytes mode | return .unknown
     return .decided (if receipt.result.evidence = echo then .alreadyCommitted else .conflict)
   | .terminal .failed => return .unknown
   | _ =>
     completionReply (← worker.complete handle fun result => do
       let .ok bundle := result | return none
-      let receipt ← NativeResult.capture nix handle echo bundle
+      let receipt ← NativeResult.captureIn mode nix handle echo bundle
       return receipt.map fun attested => .succeeded attested.encode)
 
 /-- Register a native worker whose guarded completion stores the exact result
@@ -187,8 +188,10 @@ same reservation authority. Exact historical completion replay uses the
 retained receipt independently of live availability. -/
 def registerEvidenced (server : _root_.Grpc.Server) (worker : NixWorker (Evidenced.Decision ByteArray))
     (read : Key → IO (Evidenced.Observation ByteArray)) (nix : System.FilePath)
-    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none) : _root_.Grpc.Server :=
-  registerControl server worker.ledgerIdentity (interpret worker (completeEvidenced worker read nix))
+    (launchAllowed : String → Bool) (authority : Option RouteAuthority := none)
+    (mode : NativeResult.DescriptorMode := .exact) : _root_.Grpc.Server :=
+  registerControl server worker.ledgerIdentity
+    (interpret worker fun handle echo => completeEvidenced worker read nix handle echo mode)
     launchAllowed authority
 
 section Completion
@@ -239,8 +242,8 @@ the evidenced callback installed by `registerEvidenced`. The supplied read
 must observe the same history as the worker for a ledger interpretation. -/
 def InterpretedCompletion (worker : Native) (read : Key → IO (Evidenced.Observation ByteArray))
     (nix : System.FilePath) (handle : DispatchHandle) (echo : Evidence)
-    (result : Authorized.ResolveResult) (s t : Token) : Prop :=
-  interpret worker (completeEvidenced worker read nix) ⟨handle, .complete echo⟩ s =
+    (result : Authorized.ResolveResult) (s t : Token) (mode : NativeResult.DescriptorMode := .exact) : Prop :=
+  interpret worker (fun h e => completeEvidenced worker read nix h e mode) ⟨handle, .complete echo⟩ s =
     .ok (.completion (.decided result)) t
 
 /-- Historical success requires the exact canonical receipt and echoed
@@ -249,12 +252,12 @@ successful capture and guarded call. Either branch can report replay. -/
 theorem interpreted_completion {worker : Native}
     {read : Key → IO (Evidenced.Observation ByteArray)}
     {nix : System.FilePath} {handle : DispatchHandle} {echo : Evidence}
-    {result : Authorized.ResolveResult} {s t : Token}
-    (called : InterpretedCompletion worker read nix handle echo result s t)
+    {result : Authorized.ResolveResult} {s t : Token} {mode : NativeResult.DescriptorMode}
+    (called : InterpretedCompletion worker read nix handle echo result s t mode)
     (positive : result = .committed ∨ result = .alreadyCommitted) :
-    Completion.Source worker read nix handle echo result s t := by
+    Completion.Source worker read nix handle echo result s t mode := by
   simp only [InterpretedCompletion, interpret] at called
-  change (completeEvidenced worker read nix handle echo >>= fun x => pure (.completion x : Reply)) s =
+  change (completeEvidenced worker read nix handle echo mode >>= fun x => pure (.completion x : Reply)) s =
     .ok (.completion (.decided result)) t at called
   obtain ⟨_, _, returned, ret⟩ := EST.bind_ok.mp called
   cases ret
@@ -265,7 +268,7 @@ theorem interpreted_completion {worker : Native}
     cases decision
     case failed => cases rest
     case succeeded bytes =>
-      cases decoded : NativeResult.read handle bytes with
+      cases decoded : NativeResult.read handle bytes mode with
       | none => simp only [decoded] at rest; cases rest
       | some receipt =>
         simp only [decoded] at rest

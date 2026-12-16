@@ -920,6 +920,14 @@ Native completion checks echoed derivation, name and learned path against the he
 The ledger commits the first accepted receipt with success. Exact replay returns it. Changed results conflict. Other grants fail binding. A historical observation leaves destination retention open.
 :::
 
+:::theorem "named-native-evidenced-result" (parent := "worker-control-implementation") (uses := "native-evidenced-result, worker-native-completion") (lean := "Hydra.Agent.NativeResult.DescriptorMode, Hydra.Agent.NativeResult.captureIn, Hydra.Agent.NativeResult.Receipt.named_output, Hydra.Agent.Grpc.Completion.read_unique, Hydra.Agent.Grpc.interpreted_completion")
+The worker's named reservation mode checks the exact launch selected inside the demand descriptor. Its receipt binds the full dispatch, including the demand. Successful interpretation in this mode either reads the original checked receipt for the echoed evidence or submits newly captured evidence to the completion guard. The same artifact may satisfy another demand's work selection. Its receipt remains specific to the original demand.
+:::
+
+:::proof "named-native-evidenced-result"
+`lean-tests/NamedNativeResult.lean` realizes a built-in derivation in a private Nix store. The bare descriptor listener leaves a pending named reservation unchanged. The named listener verifies the output, commits the exact NAR receipt and replays it from an empty worker cache. Changing the submitted output or the handle's demand fails the evidence or receipt check. A bare descriptor listener refuses the retained named receipt.
+:::
+
 :::theorem "provisioned-worker-launch-scope" (parent := "worker-control-implementation") (uses := "exact-worker-launch-descriptor, iets-derivation-correspondence") (lean := "Hydra.Agent.LaunchScope.resolve_exact, Hydra.Agent.LaunchScope.Launch.same_work, Hydra.Agent.LaunchScope.Launch.prepare")
 Dynamic descriptors specify both stores, directory, derivation and output. Any two accepting scopes agree on addresses and work. Preflight checks the origin derivation’s required system against eligible systems. Launch still requires the hold. Unknown paths stay unresolved at admission and require retained result evidence after success.
 :::
