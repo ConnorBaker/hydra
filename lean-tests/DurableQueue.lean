@@ -331,7 +331,10 @@ private def remoteFixture (scheduler : String) (sqlite directory : System.FilePa
     | throw (IO.userError "could not simulate a committed grant with a lost reply")
   let checkUnavailable := fun (expected : String) => do
     let result ← launch scheduler config
-    expect ((← authority.held) == #[(original.key, assignment)] && (← journal.pending).isEmpty &&
+    let .settled recovered (.granted number) ← journal.lookup original.key original.operation
+      | throw (IO.userError s!"unavailable advice ({expected}) lost the original grant receipt")
+    expect (recovered == original && number == assignment &&
+      (← authority.held) == #[(original.key, assignment)] && (← journal.pending).isEmpty &&
       (← authority.dispatch evaluation).isNone && (← authority.dispatch realization).isNone)
       s!"unavailable advice ({expected}) changed grants or skipped receipt recovery: {result.stderr}"
     expect (result.exitCode != 0 && result.stderr.contains "remote planner:" &&
